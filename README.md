@@ -24,6 +24,9 @@ It is a single agent, not ten. The brief that inspired it described a triage age
 
 ## What it does on its own
 
+The complete list is in [docs/FEATURES.md](docs/FEATURES.md).
+
+
 | | |
 |---|---|
 | **Notices first** | Monitor alerts are correlated into one incident per root cause (20 sites down after one deploy is one incident, not 20 tickets). Athena checks from outside, scopes the blast radius, and prepares customer notices. |

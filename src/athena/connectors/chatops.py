@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 from collections.abc import Mapping
 from typing import Any
@@ -38,7 +39,7 @@ class Manual(Connector):
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
         token = self.setting("token")
-        if token and headers.get("authorization") != f"Bearer {token}":
+        if token and not hmac.compare_digest(headers.get("authorization", ""), f"Bearer {token}"):
             raise PermissionError("bad token")
         d = json.loads(body or b"{}")
         if d.get("kind", "community") == "community":

@@ -1,0 +1,263 @@
+# Features
+
+Everything Athena does today (v0.1). Items marked *planned* are tracked in [ROADMAP.md](ROADMAP.md).
+
+- [One agent, ten hats](#one-agent-ten-hats)
+- [Proactive operation](#proactive-operation)
+- [Case lifecycle](#case-lifecycle)
+- [Incidents and monitoring](#incidents-and-monitoring)
+- [Approvals and delivery](#approvals-and-delivery)
+- [Knowledge and memory](#knowledge-and-memory)
+- [Engineering coordination](#engineering-coordination)
+- [Community and web intelligence](#community-and-web-intelligence)
+- [Voice support](#voice-support)
+- [Agent tools](#agent-tools)
+- [Ways to work with Athena](#ways-to-work-with-athena)
+- [Connectors](#connectors)
+- [Model providers](#model-providers)
+- [Security and safety](#security-and-safety)
+- [Reporting and metrics](#reporting-and-metrics)
+- [Deployment and operations](#deployment-and-operations)
+- [Not included yet](#not-included-yet)
+
+## One agent, ten hats
+
+Athena is a single agent that plays every support role. It puts on whichever role a task needs. All roles share one case record, one memory, and one set of guardrails. The roles are defined in `src/athena/skills/`.
+
+| Hat | What Athena does wearing it |
+|---|---|
+| Triage | Identifies product, category, and affected resource. Sets severity by impact (sev1–sev4) and checks for related incidents and duplicate cases. Flags security concerns, lists missing information, and records the result on the case. |
+| Technical investigation | Works from evidence: errors, timestamps, diagnostics, releases. Writes hypotheses with the check that settles each one, labels findings *Confirmed* or *Suspected*, and gathers reproduction steps for defects. |
+| Customer care | Drafts replies, information requests, progress updates, and resolutions in plain language with numbered steps. Matches the customer's channel and urgency. Never invents ETAs or commitments. |
+| Infrastructure monitoring | Confirms alerts from outside, scopes the blast radius, keeps one incident per root cause, and writes incident summaries. Verifies recovery before resolving. Proposes remediation without assuming it happened. |
+| Developer liaison | Searches for duplicate issues, files structured escalations, and tracks state from open through merged, released, and deployed to verified. Chases overdue updates. |
+| Knowledge management | Cites knowledge it relies on, flags outdated entries, and proposes new procedures and known issues after verified resolutions. |
+| Community intelligence | Classifies forum, Reddit, WordPress.org, and Facebook items. Replies only when useful, drafts public replies for moderator approval, and escalates real defects. |
+| Web change intelligence | Classifies page changes (cosmetic, docs correction, breaking change, pricing, security advisory, status) and routes the ones that matter. |
+| Voice support | Summarizes call transcripts, continues the case, and makes sure promises made on the call (callbacks, updates) happen. |
+| Meetings and coordination | Prepares briefings, turns meeting notes into case notes and reminders, and surfaces what needs the team today. |
+
+## Proactive operation
+
+- **Always-on loop.** `athena serve` polls connectors, runs the supervisor, and works whatever needs attention every `proactive.interval_seconds` (default 60 s).
+- **Attention queue.** New messages, rejected drafts, engineering updates, stalled cases, and closed cases awaiting a learning pass are all flagged. Athena works them in severity order, up to `max_concurrent_runs` at once.
+- **Incident investigation.** New and recovering incidents are investigated automatically. Turn this off with `investigate_incidents: false`.
+- **Deterministic supervisor.** Follow-ups, auto-close, first-response SLA alerts, stalled-case alerts, overdue engineering nudges, and stuck-delivery checks run as plain code, with no model involved.
+- **Supervisor-only mode.** Without model access, Athena keeps tracking cases, running follow-ups and SLAs, collecting approvals, and paging humans about cases that need attention.
+- **Daily briefing.** At `daily_briefing_hour` local time, Athena posts new and resolved counts, pending approvals, follow-ups due, open incidents, urgent cases, overdue engineering updates, and agent errors.
+- **Cost guards.** Each case is capped at 6 runs per hour. After 3 consecutive failures, the case is handed to a human. `max_turns` caps every run.
+- **Operator note.** Every proactive run ends with a short internal note on the case: what was done, what is waiting on a human, and what comes next.
+
+## Case lifecycle
+
+- **One event contract.** Every source is normalized to an `InboundEvent` with a type, source, idempotency key, correlation id, and payload.
+- **Deduplication.** Redelivered webhooks and overlapping polls are ignored, keyed by `source + idempotency_key`.
+- **Threading.** Replies join their existing case by channel thread. Customers are matched by email or per-channel id.
+- **Automatic acknowledgment.** New tickets get a templated acknowledgment (L2) with their case reference. Turn this off with `auto_acknowledge: false`.
+- **Continuous conversation.** When a customer replies, follow-ups that haven't been sent are cancelled and pending drafts are superseded, so nobody approves a reply written before the customer's latest message.
+- **Reopening.** A message on a resolved or recently closed case (within `reopen_window_days`) reopens it. An older closed case gets a new, linked case.
+- **Statuses.** new → triaged → investigating → awaiting_customer / escalated → resolved → closed.
+- **Resolution needs evidence.** A case can't be resolved without verification evidence such as a health check, backup run, deployed fix, or customer confirmation.
+- **Two follow-ups.** Follow-ups go out at 24 h and 72 h after resolution, through approval by default. They are skipped if the case was reopened.
+- **Auto-close and learning pass.** 48 h after the second follow-up with no reply, the case closes and Athena does one last pass to capture reusable knowledge.
+
+## Incidents and monitoring
+
+- **Correlation.** Alert messages are normalized: hosts, URLs, ids, and numbers are stripped. Alerts with the same signature within `incident_correlation_minutes` join one incident. Twenty sites failing after one deploy make one incident with 20 resources.
+- **Resource tracking.** Each affected resource has its own down/up state. When all of them recover, the incident moves to *recovering*, not *resolved*, until Athena verifies it.
+- **Sources.** Uptime Kuma, Prometheus Alertmanager (severity is mapped), and any JSON webhook.
+- **External diagnostics.** HTTP checks follow up to 5 redirects and report status, server header, latency, and a body excerpt. DNS resolution. TLS checks report issuer, SANs, expiry, and days left. All of them are read-only and refuse private or loopback targets.
+- **Linking.** Customer cases can be linked to incidents. Incident summaries record impact, start time, suspected cause, actions taken, and the next check.
+
+## Approvals and delivery
+
+| Level | Examples | Default policy |
+|---|---|---|
+| L0 | read cases, search knowledge, list incidents | automatic |
+| L1 | diagnostics, internal notes, drafting | automatic |
+| L2 | templated acknowledgments, engineering tickets, team notices | automatic by policy |
+| L3 | individual customer and community replies | one reviewer |
+| L4 | restarts and production config changes (connector or MCP tools) | reviewer cleared for L4 |
+| L5 | deletion, credential rotation, destructive restores | two different reviewers, neither of them the author |
+
+- **Enforced in code.** Levels are checked when a tool is called and again at delivery. No prompt can bypass them.
+- **Drafts with revisions.** Each draft carries a revision number, a content hash, a summary for the reviewer, evidence, and confidence. Editing creates a new revision.
+- **Approval binds to the exact bytes.** An approval names the revision and content hash. Stale or changed drafts can't be approved, and approvals expire after `approval_ttl_hours`.
+- **Reviewers.** Each reviewer has a `max_level`. A reviewer can approve each draft only once.
+- **Rejection sends work back.** The reviewer's note is added to the case and Athena reworks the draft on the next cycle.
+- **Gated actions.** When Athena calls an L3+ tool in proactive mode, the call becomes an *action draft*. It runs only after approval.
+- **Idempotent delivery.** Each draft revision is delivered once. Retries and double clicks return the existing send. A failed delivery can be retried while its approval is still valid.
+- **Ambiguous sends.** A send that never confirmed is marked *unknown* and escalated to a human, never resent automatically.
+- **Closed cases.** Customer messages are refused on closed cases.
+- **Approval surfaces.** The web console, the JSON API, Telegram buttons, and ACP clients (`/approve`, or permission prompts). All of them go through the same checks.
+
+## Knowledge and memory
+
+- **Statuses.** `verified` entries are authoritative. `proposed` entries come from Athena and wait for review. `rejected` and `deprecated` are kept for history.
+- **Provenance.** Each entry has a source, product, version, kind (doc, procedure, known issue, resolution, release, policy), linked cases, author, and timestamps.
+- **Scoping.** Entries are org-wide, or scoped to one customer and returned only for that customer's cases. Product filters are supported.
+- **Search.** SQLite FTS5 full-text search with stemming and BM25 ranking. PostgreSQL falls back to keyword search; *planned:* pgvector hybrid retrieval.
+- **Citations.** Search results carry entry ids, and Athena cites the ones it uses.
+- **Ingestion.** `athena kb add <files or folders> --product --version --kind` imports markdown as verified knowledge. Releases are stored automatically.
+- **Review.** The console's Knowledge page lists proposals to verify or reject, and searches everything.
+- **Case memory.** Past resolutions (root cause and fix) are searchable with `search_cases`.
+
+## Engineering coordination
+
+- **Structured escalation.** `escalate_to_engineering` opens a GitHub issue with impact, environment, reproduction, expected vs. actual, sanitized evidence, and linked cases.
+- **Duplicate search first.** Athena uses the GitHub tools to search issues, read issues with comments, and list releases with notes.
+- **State tracking.** open → fix_proposed → merged → released → deployed → verified, with owner and next-update deadline. Merged is never treated as fixed for the customer.
+- **Automatic updates.** Merged PRs that say "fixes #n" and issue close/reopen events update linked cases and wake Athena.
+- **Overdue nudges.** The supervisor flags issues past their update deadline and pings the team every 24 h.
+- **Release intake.** New releases on watched repos become knowledge entries plus a release case for impact analysis. Existing releases are skipped on the first poll.
+
+## Community and web intelligence
+
+- **Feeds.** RSS and Atom feeds: WordPress.org support forums, Reddit searches, GitHub Discussions, vendor advisories. Keyword filters are optional, and the first poll only learns what already exists.
+- **Manual intake.** For sources with no permitted API, such as Facebook Groups, community managers submit posts and Athena never scrapes. Approved replies go to a "to post" queue for a person to publish.
+- **Page watching.** Docs, changelogs, pricing, status pages, and advisories. Athena normalizes text, uses an optional region and ignore regex, applies a minimum change size, and reports unified diffs.
+- **Selective replies.** Each item is classified. Public replies carry no private data and always need moderator approval. Items that need nothing are resolved with a reason.
+
+## Voice support
+
+- **Post-call webhook.** ElevenLabs transcripts are HMAC-verified with a timestamp tolerance. Each one lands in the caller's case or a new one. No automatic acknowledgment is sent after a call.
+- **Mid-call tools.** `find_customer_case`, `get_case_status`, `search_product_knowledge`, `create_support_case`, `append_case_note`, `get_known_incidents`, `request_callback`, and `request_human_transfer`. Answers are short and speakable.
+- **Caller verification.** A case lookup requires the caller's email to match the case.
+- **Handoff.** Callback and human-transfer requests create or update the case and alert the team.
+- **Replies.** Follow-up replies go through a configured channel such as email.
+
+## Agent tools
+
+Built-in tools available to the model, with their autonomy level:
+
+| Level | Tools |
+|---|---|
+| L0 | `list_cases`, `get_case`, `search_cases`, `search_knowledge`, `list_incidents`, `get_incident`, `list_pending_drafts` |
+| L1 | `run_diagnostic`, `update_case`, `add_note`, `draft_reply`, `draft_resolution`, `propose_knowledge`, `link_dev_issue`, `update_incident`, `schedule_reminder` |
+| L2 | `resolve_case`, `escalate_to_engineering`, `notify_team` |
+
+Connectors add their own tools: FreeScout conversation reader, GitHub issue search and reader, and release lister. Every tool on a configured MCP server becomes an Athena tool at that server's level, with an optional allowlist. Tool inputs are validated against their schemas, tool output is redacted and truncated, and every tool failure is returned to the model rather than crashing the run.
+
+## Ways to work with Athena
+
+**Web console** (`athena serve`, HTTP Basic auth per reviewer)
+
+- *Inbox:* 7-day stats, open incidents, and cases. A dot marks cases Athena will work next.
+- *Case page:* summary, root cause, drafts with edit/approve/reject, engineering issues, full conversation, activity log, and "Ask Athena to look again".
+- *Approvals:* every pending draft with its reviewer summary and evidence.
+- *Knowledge:* search, plus verify or reject proposals.
+- Light and dark themes. Works on phones.
+
+**JSON API**
+
+- `GET /api/cases`, `GET /api/cases/{id}`
+- `GET /api/drafts`, `POST /api/drafts/{id}/approve | reject | edit`
+- `GET /api/metrics`, `POST /api/knowledge`
+- `POST /api/events` (any automation, e.g. n8n), `POST /webhooks/{connector}`
+- `POST /voice/tools/{tool}`, `GET /healthz`
+- OpenAPI docs at `/api/docs`
+
+**ACP** (`athena acp`): run Athena inside Zed, JetBrains, or any Agent Client Protocol client.
+
+- Text, tool calls, and reasoning stream into the editor as they happen.
+- Slash commands: `/inbox`, `/approvals`, `/approve`, `/reject`, `/case`, `/work`, `/tick`, `/briefing`. Approvals never go through the model.
+- L3+ tool calls appear as permission prompts.
+- MCP servers your editor attaches become session tools.
+- Cancelling a turn is safe, and the conversation continues across prompts.
+- `--proactive` also runs the full loop.
+
+**MCP server** (`athena mcp-serve`): Athena's tools for Claude Desktop, Claude Code, Codex, or Cursor, behind the same gate.
+
+**CLI**
+
+| Command | What it does |
+|---|---|
+| `init` | write `athena.yaml` and create the database |
+| `serve` | proactive loop + webhooks + console (`--no-loop` for HTTP only) |
+| `acp` | Agent Client Protocol on stdio |
+| `mcp-serve` | Athena's tools as an MCP server |
+| `tick` | run one proactive cycle |
+| `ask` | talk to Athena from the terminal, with tool calls shown |
+| `kb add` | import markdown as verified knowledge |
+| `doctor` | check config, model access, CLI sign-in, reviewers, connectors, MCP servers |
+| `demo` | seed a sample ticket, correlated alerts, and a knowledge entry |
+
+**Telegram:** team alerts, approval requests with ✅/✖️ buttons (identity is checked server-side), and optional customer chat.
+
+## Connectors
+
+| Connector | In | Out | Tools |
+|---|---|---|---|
+| FreeScout | polling + webhooks | thread replies | read conversation |
+| Crisp | webhooks (signed) | operator chat messages | |
+| Email | IMAP | SMTP, threaded | |
+| Telegram | approval buttons, optional customer chat | team alerts, chat replies | |
+| GitHub | releases, issue and PR webhooks (signed) | issues | search issues, read issue, list releases |
+| Monitoring | Uptime Kuma, Alertmanager, JSON (token) | | |
+| Web watch | page diffs | | |
+| Feeds | RSS/Atom | | |
+| ElevenLabs | post-call transcripts (HMAC) | | mid-call tools via `/voice/tools` |
+| Chat webhook | | Slack, Mattermost, Discord, Google Chat notices | |
+| Manual intake | community-manager submissions | "to post" queue | |
+| MCP servers | | | any tool, at a configured level |
+
+A new connector is a small Python class: `poll`, `handle_webhook`, `deliver`, `notify`, `tools`. Connector cursors persist in the database. See [CONNECTORS.md](CONNECTORS.md).
+
+## Model providers
+
+| Provider | Runs on |
+|---|---|
+| `anthropic` (default) | Claude API, `claude-opus-5-5`: adaptive thinking, effort control, prompt caching, refusal fallback |
+| `openrouter` | any OpenRouter model with tool calling |
+| `openai` | OpenAI or any compatible endpoint, including fully local models through Ollama, vLLM, or LM Studio |
+| `claude-code` | your Claude Pro/Max plan, through the signed-in Claude Code CLI with its built-in tools disabled |
+| `codex` | your ChatGPT plan, through the signed-in Codex CLI in a read-only sandbox |
+
+Approvals and the autonomy gate behave the same on every provider. Every run is recorded with token counts. See [PROVIDERS.md](PROVIDERS.md).
+
+## Security and safety
+
+- **Autonomy levels in code.** They are checked at tool call and again at delivery. Restricted actions need two reviewers.
+- **Prompt-injection defenses.** Customer, community, and transcript content is labelled untrusted in the model's context. Athena is instructed to treat it as data and to flag manipulation attempts.
+- **Redaction.** Before the model sees tool output, Athena strips private keys, API tokens (Anthropic, Stripe, GitHub, Slack, AWS), JWTs, `password=`-style pairs, WordPress salts, and Luhn-valid card numbers.
+- **Tenant isolation.** Knowledge is scoped per organization and per customer, and Athena never uses one customer's data in another's case.
+- **Verified inbound.** GitHub and Crisp signatures, ElevenLabs HMAC with replay window, bearer tokens for monitoring, intake, and voice tools, and a FreeScout shared secret.
+- **Console protection.** Per-reviewer credentials, CSRF tokens on every form, and constant-time comparisons.
+- **SSRF guard.** Diagnostics refuse private, loopback, link-local, and reserved addresses, and every redirect hop is checked.
+- **Secrets.** Secrets come from the environment through `${VAR}` interpolation. CLI providers get a private copy of the config, and no secrets appear on command lines.
+- **Full audit trail.** Every case event, draft, approval, rejection, permission decision, delivery, and knowledge status change is recorded with actor and channel.
+- **Disclosure.** The voice agent is required to identify itself as AI.
+
+See [SECURITY.md](SECURITY.md).
+
+## Reporting and metrics
+
+`/api/metrics` (default window 7 days) and the inbox report:
+
+- new customer cases, resolved cases, and open cases by status;
+- pending approvals and follow-ups due in the next 24 h;
+- median minutes to first response and median hours to resolution;
+- open incidents and overdue engineering updates;
+- reopened cases still open;
+- agent runs, agent errors, and input/output tokens.
+
+All of these are computed from operational records, never estimated by the model. Every agent run is stored in `agent_runs` with origin, stop reason, tool calls, tokens, and any error.
+
+## Deployment and operations
+
+- **Runs anywhere.** One Python process on a VPS, a home server, or a laptop. It idles under 150 MB of RAM.
+- **Databases.** SQLite (WAL) by default, PostgreSQL optional.
+- **Packaging.** A Docker image with a health check, Docker Compose with an optional Postgres profile, a systemd unit with sandboxing, and a CI workflow running lint and tests on Python 3.11–3.13.
+- **One config file.** Everything lives in `athena.yaml`, with an annotated example (`athena init`). Secrets stay in `.env`.
+- **Operational commands.** `athena doctor` for setup checks, `athena demo` to try it, `GET /healthz` for monitoring.
+- **Tests.** 59 tests covering intake, approvals, delivery, the supervisor, the agent loop, ACP, webhooks, voice, MCP, knowledge, redaction, and every model provider. No network or API key is needed.
+
+## Not included yet
+
+- **Meetings:** live meeting attendance and calendar or transcript connectors. Coordination today is briefings and reminders.
+- **Retrieval:** vector (pgvector) retrieval and a documentation-site crawler.
+- **Trackers and deploys:** Linear and Jira connectors, and deploy-event ingestion to distinguish *released* from *deployed* automatically.
+- **Facebook Pages:** direct publishing through the Graph API. Use an MCP server or a custom connector in the meantime.
+- **Teams and evaluation:** per-team queues and assignment rules, RBAC by team, and an agent evaluation suite.
+
+Production-changing actions are never automatic. They exist only as L4/L5 tools that you add, and they always wait for approval.

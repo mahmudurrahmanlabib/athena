@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import re
 from collections.abc import Mapping
@@ -69,7 +70,7 @@ class FreeScout(Connector):
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
         secret = self.setting("webhook_secret")
-        if secret and headers.get("x-athena-secret") != secret:
+        if secret and not hmac.compare_digest(headers.get("x-athena-secret", ""), secret):
             raise PermissionError("bad webhook secret")
         data = json.loads(body or b"{}")
         conv = data.get("conversation") or data

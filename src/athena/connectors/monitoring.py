@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 from collections.abc import Mapping
 from typing import Any
@@ -17,7 +18,8 @@ class Monitoring(Connector):
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
         token = self.setting("token")
-        if token and headers.get("authorization") != f"Bearer {token}" and headers.get("x-athena-token") != token:
+        if token and not (hmac.compare_digest(headers.get("authorization", ""), f"Bearer {token}")
+                          or hmac.compare_digest(headers.get("x-athena-token", ""), token)):
             raise PermissionError("bad monitoring token")
         data = json.loads(body or b"{}")
         if "alerts" in data:
