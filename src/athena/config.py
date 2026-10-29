@@ -11,6 +11,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
+_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 
 
 class ModelConfig(BaseModel):
@@ -132,7 +133,7 @@ class Config(BaseModel):
     def db_url(self) -> str:
         if self.database_url:
             return self.database_url
-        data = Path(self.data_dir).resolve()
+        data = Path(self.data_dir).expanduser().resolve()
         data.mkdir(parents=True, exist_ok=True)
         return f"sqlite:///{data / 'athena.db'}"
 
@@ -142,7 +143,8 @@ class Config(BaseModel):
 
 def _interpolate(value: Any) -> Any:
     if isinstance(value, str):
-        return _ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), m.group(2) or ""), value)
+        # like the shell's ${VAR:-default}: the default also covers a variable set to "" (as .env.example leaves them)
+        return _ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1)) or m.group(2) or "", value)
     if isinstance(value, list):
         return [_interpolate(v) for v in value]
     if isinstance(value, dict):
@@ -150,10 +152,36 @@ def _interpolate(value: Any) -> Any:
     return value
 
 
+def athena_home() -> Path:
+    """Where a device-wide Athena keeps athena.yaml, .env, and its data, like ~/.claude or ~/.codex."""
+    return Path(os.environ.get("ATHENA_HOME") or "~/.athena").expanduser()
+
+
+def config_path() -> Path:
+    """ATHENA_CONFIG, else ./athena.yaml (a project or deployment), else the device-wide one in ATHENA_HOME."""
+    if os.environ.get("ATHENA_CONFIG"):
+        return Path(os.environ["ATHENA_CONFIG"])
+    local = Path("athena.yaml")
+    return local if local.exists() else athena_home() / "athena.yaml"
+
+
+def load_env(path: Path) -> None:
+    """KEY=value lines from a .env file. Variables already in the environment win."""
+    if not path.is_file():
+        return
+    for line in path.read_text().splitlines():
+        m = _ENV_LINE.match(line)
+        if m:
+            value = m.group(2)
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            os.environ.setdefault(m.group(1), value)
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> Config:
-    path = path or os.environ.get("ATHENA_CONFIG", "athena.yaml")
-    p = Path(path)
+    p = Path(path) if path else config_path()
     if p.exists():
+        load_env(p.parent / ".env")  # secrets live next to the config, so `athena` works from any directory
         config = Config.model_validate(_interpolate(yaml.safe_load(p.read_text()) or {}))
         config._source_path = str(p.resolve())
     else:

@@ -32,7 +32,7 @@ Other ACP clients (JetBrains IDEs, Neovim plugins, custom consoles) take the sam
 
 ## Who approves over ACP
 
-Mark one reviewer in `athena.yaml` with `acp: true`. That reviewer's identity and `max_level` apply to `/approve` and to permission prompts. Approvals are audited with `via: acp`. Restricted (L5) actions always need two different reviewers, so they are never approved from a single ACP prompt; they are queued as drafts instead. If no reviewer has `acp: true`, high-level tool calls are queued as drafts for the web console or Telegram.
+Mark one reviewer in `athena.yaml` with `acp: true`. That reviewer's identity and `max_level` apply to `/approve` and to permission prompts. Approvals are audited with `via: acp`. Restricted (L5) actions always need two different reviewers, so they are never approved from a single ACP prompt; they are queued as drafts instead. If no reviewer has `acp: true`, high-level tool calls are queued as drafts for the web console or Telegram. The same reviewer is the operator in an `athena` terminal session, where approvals are audited with `via: cli`.
 
 ## Model providers
 
