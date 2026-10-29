@@ -9,6 +9,7 @@
   - GitHub: `X-Hub-Signature-256`.
   - ElevenLabs: HMAC with timestamp tolerance.
   - Crisp: signature, when configured.
+  - Chatwoot: `X-Chatwoot-Signature` with a 5-minute timestamp window, when configured.
   - Monitoring and manual intake: bearer tokens.
   - FreeScout: shared header.
 - **Console forms** are behind HTTP Basic auth (per-reviewer tokens) and carry CSRF tokens.
