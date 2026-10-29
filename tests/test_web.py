@@ -51,6 +51,8 @@ def test_console_requires_a_reviewer_and_shows_cases(setup):
     assert client.get("/", auth=("lead", "wrong")).status_code == 401
     r = client.get("/", auth=("lead", "lead-token"))
     assert r.status_code == 200 and "Help" in r.text
+    assert 'href="/static/owl.svg"' in r.text  # Athena's owl: favicon and header mark
+    assert client.get("/static/owl.svg").headers["content-type"].startswith("image/svg+xml")
 
 
 def test_approve_through_api_and_csrf_on_forms(setup):

@@ -16,29 +16,16 @@ from typing import Any
 
 from .. import __version__
 from ..brain import BrainUnavailable
+from ..commands import COMMANDS, run_command
 from ..config import McpServerConfig
 from ..connectors.mcp import McpConnection
-from ..dispatch import DispatchError
-from ..reports import daily_briefing
 from ..tooling import Tool
-from ..tools import case_snapshot
 
 log = logging.getLogger("athena.acp")
 
 PROTOCOL_VERSION = 1
 ReadLine = Callable[[], Awaitable[bytes]]
 Write = Callable[[bytes], Awaitable[None]]
-
-COMMANDS = [
-    ("inbox", "Open cases that need attention", None),
-    ("approvals", "Drafts waiting for approval", None),
-    ("approve", "Approve a draft as the ACP operator", "draft_id [revision]"),
-    ("reject", "Reject a draft with a note", "draft_id note"),
-    ("case", "Show a case record", "case_id"),
-    ("work", "Have Athena work a case now", "case_id"),
-    ("tick", "Run one proactive cycle (poll, supervise, work)", None),
-    ("briefing", "Today's briefing from operational records", None),
-]
 
 
 class RpcError(Exception):
@@ -271,55 +258,8 @@ class AcpServer:
             return "allow"
         return "cancelled" if outcome.get("outcome") == "cancelled" else "reject"
 
-    # ----- slash commands (deterministic: approvals never go through the model) --------
-
     async def _command(self, session: AcpSession, text: str, listener: _AcpListener) -> str:
-        athena = self.athena
-        name, _, rest = text[1:].partition(" ")
-        args = rest.split()
-        operator = next((r for r in athena.config.reviewers if r.acp), None)
-        say = listener.text
-        try:
-            if name == "inbox":
-                cases, incidents = athena.attention_queue()
-                lines = [f"- `{c.id}` [{c.severity}] {c.title} — {c.status}" for c in cases[:30]]
-                lines += [f"- `{i.id}` incident: {i.title} — {i.status}" for i in incidents]
-                await say("Needs attention:\n" + ("\n".join(lines) if lines else "nothing right now."))
-            elif name == "approvals":
-                drafts = athena.dispatcher.pending()
-                if not drafts:
-                    await say("No drafts waiting.")
-                for d in drafts:
-                    await say(f"**{d.id}** r{d.revision} · {d.kind} · L{d.required_level} · case `{d.case_id}`\n"
-                              f"> {d.internal_summary or '-'}\n\n{d.body}\n\n`/approve {d.id} {d.revision}`\n\n---\n")
-            elif name in ("approve", "reject"):
-                if operator is None:
-                    raise DispatchError("no reviewer has `acp: true` in athena.yaml, so ACP can't approve")
-                if not args:
-                    raise DispatchError(f"usage: /{name} <draft_id> ...")
-                if name == "approve":
-                    d = athena.dispatcher.get(args[0])
-                    rev = int(args[1]) if len(args) > 1 else (d.revision if d else 0)
-                    d = await athena.dispatcher.approve(args[0], operator.id, revision=rev, via="acp")
-                    await say(f"Approved {d.id} r{d.revision} as {operator.id}: now **{d.status}**.")
-                else:
-                    await athena.dispatcher.reject(args[0], operator.id, note=" ".join(args[1:]), via="acp")
-                    await say(f"Rejected {args[0]}. Athena will rework it on the next cycle.")
-            elif name == "case":
-                await say("```json\n" + json.dumps(case_snapshot(athena, args[0]), indent=1, default=str)[:15000] + "\n```")
-            elif name == "work":
-                result = await athena.work_case(args[0], listener=listener)
-                return "end_turn" if result is None else result.stop_reason
-            elif name == "tick":
-                stats = await athena.tick(wait=True, force_poll=True)
-                await say(f"Cycle complete: {stats}")
-            elif name == "briefing":
-                await say(daily_briefing(athena))
-            else:
-                await say("Commands: " + ", ".join(f"/{n}" for n, _, _ in COMMANDS))
-        except (DispatchError, ValueError, IndexError) as e:
-            await say(f"Couldn't do that: {e}")
-        return "end_turn"
+        return await run_command(self.athena, text, listener, via="acp")
 
 
 def _prompt_text(blocks: list[dict[str, Any]]) -> str:

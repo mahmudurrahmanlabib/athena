@@ -72,6 +72,26 @@ connectors:
     mailbox_id: 1
     poll_seconds: 60
 
+  # The same inbox without the API module, through freescout-mcp (https://github.com/ma-04/freescout-mcp),
+  # logged in as a support agent. It has no send tool, so approved replies (and auto-acks) become FreeScout
+  # reply drafts that agent sends. Polling only; no webhook. Enable this or `freescout`, not both.
+  - type: freescout_mcp
+    name: helpdesk-mcp
+    enabled: false
+    mailbox_id: 1                # omit to poll every mailbox the agent can see
+    folders: [unassigned, mine, assigned]
+    poll_seconds: 120            # every changed conversation is a page load on FreeScout
+    command: node
+    args: [/opt/freescout-mcp/dist/index.js]
+    env:
+      FREESCOUT_URL: https://support.example.com
+      FREESCOUT_COOKIE: ${FREESCOUT_COOKIE}       # and/or FREESCOUT_USER + FREESCOUT_PASSWORD
+      FREESCOUT_USER: ${FREESCOUT_USER}
+      FREESCOUT_PASSWORD: ${FREESCOUT_PASSWORD}
+    # Or a shared freescout-mcp-http server instead of command/args/env:
+    # url: http://100.64.0.5:8787/mcp
+    # headers: {Authorization: "Bearer ${FREESCOUT_MCP_TOKEN}", X-FreeScout-Cookie: "${FREESCOUT_COOKIE}"}
+
   - type: crisp
     name: chat
     enabled: false
@@ -79,6 +99,15 @@ connectors:
     identifier: ${CRISP_IDENTIFIER}
     key: ${CRISP_KEY}
     webhook_secret: ${CRISP_WEBHOOK_SECRET}
+
+  - type: chatwoot               # Settings > Integrations > Webhooks: https://athena.example.com/webhooks/chatwoot, event "Message created"
+    name: chatwoot
+    enabled: false
+    url: https://chat.example.com
+    account_id: 1
+    api_token: ${CHATWOOT_API_TOKEN}            # an agent's (or agent bot's) access token; replies are posted as them
+    webhook_secret: ${CHATWOOT_WEBHOOK_SECRET}  # the webhook's secret, for X-Chatwoot-Signature
+    # inbox_ids: [3, 5]                          # only these inboxes; default all
 
   - type: email
     name: mail

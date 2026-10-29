@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Athena's owl">
+  <title>Athena's owl</title>
+  <style>
+    .body { fill: #6d4aff; } .branch { fill: #5f7f3a; stroke: #5f7f3a; }
+    .disc { fill: #fffaf0; } .amber { fill: #e8a33d; } .pupil { fill: #1d1d1b; }
+    .chest { fill: none; stroke: #fffaf0; stroke-opacity: .45; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    @media (prefers-color-scheme: dark) { .body { fill: #9c86ff; } .branch { fill: #8fb35f; stroke: #8fb35f; } }
+  </style>
+  <!-- the olive branch she perches on, as on the Athenian tetradrachm -->
+  <path class="branch" d="M5 58.5 H59" stroke-width="2.6" stroke-linecap="round"/>
+  <ellipse class="branch" cx="11" cy="55" rx="4.6" ry="1.9" transform="rotate(-28 11 55)" stroke="none"/>
+  <ellipse class="branch" cx="18" cy="61.6" rx="3.8" ry="1.6" transform="rotate(24 18 61.6)" stroke="none"/>
+  <ellipse class="branch" cx="53" cy="55" rx="4.6" ry="1.9" transform="rotate(28 53 55)" stroke="none"/>
+  <!-- body and ear tufts -->
+  <path class="body" d="M15 5 C20 9 25 11.5 32 11.5 C39 11.5 44 9 49 5 C53 12 54.5 19 53.5 26 C55.5 42 46.5 54 32 57 C17.5 54 8.5 42 10.5 26 C9.5 19 11 12 15 5 Z"/>
+  <!-- the wide, watchful eyes -->
+  <circle class="disc" cx="23" cy="26" r="9"/>
+  <circle class="disc" cx="41" cy="26" r="9"/>
+  <circle class="amber" cx="23" cy="26" r="6"/>
+  <circle class="amber" cx="41" cy="26" r="6"/>
+  <circle class="pupil" cx="23" cy="26" r="3.2"/>
+  <circle class="pupil" cx="41" cy="26" r="3.2"/>
+  <circle class="disc" cx="24.4" cy="24.6" r="1.1"/>
+  <circle class="disc" cx="42.4" cy="24.6" r="1.1"/>
+  <path class="amber" d="M29.4 33 H34.6 L32 39.5 Z"/>
+  <!-- chest feathers -->
+  <path class="chest" d="M24.5 43.5 Q27.5 47 30.5 43.5 M33.5 43.5 Q36.5 47 39.5 43.5 M29 49.5 Q32 53 35 49.5"/>
+</svg>

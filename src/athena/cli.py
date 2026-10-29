@@ -1,4 +1,4 @@
-"""`athena` command line: init, serve, acp, tick, ask, kb, doctor, demo."""
+"""`athena` command line: an interactive session with no command, plus init, serve, acp, tick, ask, kb, doctor, demo."""
 
 from __future__ import annotations
 
@@ -7,15 +7,38 @@ import asyncio
 import json
 import logging
 import os
-import shutil
+import secrets
 import sys
 from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .config import load_config
+from .config import athena_home, config_path, load_config
 
 EXAMPLE = Path(__file__).parent / "example_config.yaml"
+ENV_TEMPLATE = """\
+# Athena's secrets, read automatically from next to athena.yaml. Keep this file private.
+# ANTHROPIC_API_KEY=            # for model.provider anthropic (or OPENROUTER_API_KEY / OPENAI_API_KEY)
+
+# Web console / API passwords per reviewer (user names: lead, agent1)
+ATHENA_LEAD_TOKEN={lead}
+ATHENA_AGENT1_TOKEN={agent1}
+
+# Inbound webhooks and intake
+ATHENA_INTAKE_TOKEN={intake}
+ATHENA_MONITORING_TOKEN={monitoring}
+
+# Connector secrets go here too (FREESCOUT_API_KEY, CHATWOOT_API_TOKEN, ...): see .env.example in the repo.
+"""
+
+
+def _banner() -> None:
+    """Athena's picture and name, for people at a terminal (never in service logs)."""
+    if sys.stderr.isatty():
+        from .banner import banner
+
+        sys.stderr.write(banner())
+        sys.stderr.flush()
 
 
 def _athena(args: argparse.Namespace) -> Any:
@@ -24,30 +47,48 @@ def _athena(args: argparse.Namespace) -> Any:
     return Athena(load_config(args.config))
 
 
-class _PrintListener:
-    async def thought(self, text: str) -> None:
-        print(f"\033[2m· {text.strip()}\033[0m", file=sys.stderr)
+def _init(target: Path) -> None:
+    """Writes athena.yaml with its database beside it, plus a .env of fresh tokens if there isn't one."""
+    from .runtime import Athena
 
-    async def text(self, text: str) -> None:
-        print(text)
-
-    async def tool_start(self, call_id: str, tool: Any, name: str, tool_input: dict[str, Any]) -> None:
-        print(f"\033[36m→ {name}\033[0m {json.dumps(tool_input, default=str)[:160]}", file=sys.stderr)
-
-    async def tool_end(self, call_id: str, name: str, output: str, is_error: bool) -> None:
-        if is_error:
-            print(f"\033[31m  ✗ {output[:300]}\033[0m", file=sys.stderr)
+    home = target.parent.resolve()
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target.write_text(EXAMPLE.read_text().replace("data_dir: ./data", f"data_dir: {home / 'data'}", 1))
+    env = home / ".env"
+    if not env.exists():
+        env.write_text(ENV_TEMPLATE.format(lead=secrets.token_hex(16), agent1=secrets.token_hex(16),
+                                           intake=secrets.token_hex(24), monitoring=secrets.token_hex(24)))
+        env.chmod(0o600)
+    athena = Athena(load_config(target))
+    print(f"Set up Athena in {home}: athena.yaml, .env, and the database at {athena.db.url}.")
+    print(f"Next: pick model.provider in {target} (anthropic, openrouter, openai, claude-code, codex), put its key in")
+    print(f"{env} or sign in to that CLI, then run `athena doctor`. Type `athena` in any terminal to talk to her.")
 
 
 def cmd_init(args: argparse.Namespace) -> None:
-    target = Path(args.config)
+    target = Path(args.config or os.environ.get("ATHENA_CONFIG") or athena_home() / "athena.yaml")
     if target.exists() and not args.force:
         sys.exit(f"{target} already exists (use --force to overwrite)")
-    shutil.copy(EXAMPLE, target)
-    athena = _athena(args)
-    print(f"Wrote {target} and created the database at {athena.db.url}.")
-    print("Next: pick model.provider (anthropic, openrouter, openai, claude-code, codex) and set its key or sign in,")
-    print("add a reviewer token, enable connectors, then `athena doctor` and `athena serve`. See docs/PROVIDERS.md.")
+    _banner()
+    _init(target)
+
+
+def cmd_chat(args: argparse.Namespace) -> None:
+    """`athena` alone: an interactive session at a terminal, or a one-shot answer for piped input."""
+    if not sys.stdin.isatty():
+        args.prompt = []
+        return cmd_ask(args)
+    path = Path(args.config)
+    _banner()
+    if not path.exists():
+        answer = input(f"Athena isn't set up on this device yet. Set her up in {path.parent}? [Y/n] ")
+        if answer.strip().lower() not in ("", "y", "yes"):
+            return
+        _init(path)
+        print()
+    from .terminal import run
+
+    run(_athena(args))
 
 
 def cmd_serve(args: argparse.Namespace) -> None:
@@ -57,6 +98,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
 
     athena = _athena(args)
     cfg = athena.config.web
+    _banner()
     uvicorn.run(create_app(athena, run_loop=not args.no_loop), host=args.host or cfg.host, port=args.port or cfg.port,
                 log_level="info", proxy_headers=True)
 
@@ -86,12 +128,14 @@ def cmd_tick(args: argparse.Namespace) -> None:
 
 
 def cmd_ask(args: argparse.Namespace) -> None:
+    from .terminal import TerminalListener
+
     async def go() -> None:
         athena = _athena(args)
         await athena.start()
         try:
             prompt = " ".join(args.prompt) or sys.stdin.read()
-            result = await athena.ask(prompt, listener=_PrintListener())
+            result = await athena.ask(prompt, listener=TerminalListener())
             if result.queued_drafts:
                 print(f"\nWaiting for approval: {', '.join(result.queued_drafts)}", file=sys.stderr)
         finally:
@@ -207,12 +251,12 @@ def cmd_demo(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="athena", description="Athena: one proactive AI agent for your whole support desk.")
-    parser.add_argument("-c", "--config", default=os.environ.get("ATHENA_CONFIG", "athena.yaml"))
+    parser.add_argument("-c", "--config", help="athena.yaml to use (default: $ATHENA_CONFIG, ./athena.yaml, then ~/.athena)")
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--version", action="version", version=f"athena {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", metavar="command", help="or none: talk to Athena in this terminal")
 
-    p = sub.add_parser("init", help="write athena.yaml and create the database")
+    p = sub.add_parser("init", help="set up ~/.athena (or -c PATH): athena.yaml, .env, and the database")
     p.add_argument("--force", action="store_true")
     p.set_defaults(fn=cmd_init)
 
@@ -252,9 +296,12 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(fn=cmd_demo)
 
     args = parser.parse_args(argv)
-    logging.basicConfig(stream=sys.stderr, level=logging.DEBUG if args.verbose else logging.INFO,
+    if args.config is None and args.command != "init":  # init picks its own target
+        args.config = str(config_path())
+    quiet = args.command is None  # an interactive session: keep service logs out of the conversation
+    logging.basicConfig(stream=sys.stderr, level=logging.DEBUG if args.verbose else logging.WARNING if quiet else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    args.fn(args)
+    getattr(args, "fn", cmd_chat)(args)
 
 
 if __name__ == "__main__":

@@ -172,7 +172,8 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 
 | Command | What it does |
 |---|---|
-| `init` | write `athena.yaml` and create the database |
+| *(none)* | an interactive session in any terminal, like `claude` or `codex`: conversation, slash commands, approvals; piped input gets a one-shot answer |
+| `init` | set up `~/.athena` (`ATHENA_HOME`): `athena.yaml`, a `.env` of fresh tokens, the database |
 | `serve` | proactive loop + webhooks + console (`--no-loop` for HTTP only) |
 | `acp` | Agent Client Protocol on stdio |
 | `mcp-serve` | Athena's tools as an MCP server |
@@ -182,6 +183,8 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 | `doctor` | check config, model access, CLI sign-in, reviewers, connectors, MCP servers |
 | `demo` | seed a sample ticket, correlated alerts, and a knowledge entry |
 
+At a terminal, `init` and `serve` open with a banner: Athena's picture and name. kitty, Ghostty, iTerm2, and WezTerm show the image itself; other terminals show it in braille. Set `ATHENA_BANNER=off` to hide it, `text` or `image` to force a form, and `NO_COLOR` to drop the colours. It never prints when output goes to a log.
+
 **Telegram:** team alerts, approval requests with ✅/✖️ buttons (identity is checked server-side), and optional customer chat.
 
 ## Connectors
@@ -189,7 +192,9 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 | Connector | In | Out | Tools |
 |---|---|---|---|
 | FreeScout | polling + webhooks | thread replies | read conversation |
+| FreeScout via freescout-mcp | polling | reply drafts for an agent to send | read conversation |
 | Crisp | webhooks (signed) | operator chat messages | |
+| Chatwoot | webhooks (signed) | agent messages on any Chatwoot channel | read conversation |
 | Email | IMAP | SMTP, threaded | |
 | Telegram | approval buttons, optional customer chat | team alerts, chat replies | |
 | GitHub | releases, issue and PR webhooks (signed) | issues | search issues, read issue, list releases |
