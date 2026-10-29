@@ -1,3 +1,5 @@
+![Athena: Agentic Technical Helpdesk with Evolutionary Neural Automation](docs/images/athena-banner.jpg)
+
 # Athena
 
 **One agent that does the work of an entire support crew. Humans approve what goes out.**
@@ -8,7 +10,7 @@ It is a single agent, not ten. The brief that inspired it described a triage age
 
 ```
             ┌──────────── signals ─────────────┐
- FreeScout · Crisp · Email · Telegram · GitHub · Uptime Kuma · Alertmanager
+ FreeScout · Chatwoot · Crisp · Email · Telegram · GitHub · Uptime Kuma · Alertmanager
  RSS/Reddit/WordPress.org · page watches · ElevenLabs calls · manual intake
             └───────────────┬──────────────────┘
                             ▼
@@ -41,7 +43,7 @@ The complete list is in [docs/FEATURES.md](docs/FEATURES.md).
 
 - **ACP (Agent Client Protocol).** `athena acp` makes Athena an agent you can run inside Zed, JetBrains, or any ACP client. Ask it questions, have it work a case, or approve drafts from your editor. Privileged tool calls show up as ACP permission prompts, and MCP servers your client attaches become Athena tools. See [docs/ACP.md](docs/ACP.md).
 - **MCP.** Any MCP server (your hosting control plane, Intercom, Linear, Zendesk, Slack, …) plugs in as a set of Athena tools. Each server gets an autonomy level and an optional tool allowlist. In the other direction, `athena mcp-serve` exposes Athena's own tools, still behind the autonomy gate, to Claude Desktop, Claude Code, Codex, or Cursor.
-- **Built-in connectors.** FreeScout, Crisp, email (IMAP/SMTP), Telegram (alerts plus one-tap approvals), GitHub (issues, PRs, releases), Uptime Kuma, Prometheus Alertmanager, generic JSON alerts, RSS/Atom (WordPress.org forums, Reddit, advisories), page-change watching, ElevenLabs voice (post-call webhooks and mid-call tools), Slack/Mattermost/Discord webhooks, and manual intake for sources with no permitted API, such as Facebook Groups. See [docs/CONNECTORS.md](docs/CONNECTORS.md).
+- **Built-in connectors.** FreeScout (API or freescout-mcp), Chatwoot, Crisp, email (IMAP/SMTP), Telegram (alerts plus one-tap approvals), GitHub (issues, PRs, releases), Uptime Kuma, Prometheus Alertmanager, generic JSON alerts, RSS/Atom (WordPress.org forums, Reddit, advisories), page-change watching, ElevenLabs voice (post-call webhooks and mid-call tools), Slack/Mattermost/Discord webhooks, and manual intake for sources with no permitted API, such as Facebook Groups. See [docs/CONNECTORS.md](docs/CONNECTORS.md).
 
 ## Autonomy levels
 
@@ -60,21 +62,22 @@ Enforced in `dispatch.py` and `tools.py` at the point of execution. Prompts are 
 
 ```bash
 git clone git@github.com:mahmudurrahmanlabib/athena.git && cd athena
-python3 -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
+pipx install --editable .         # puts `athena` on your PATH (or: python3 -m venv .venv && pip install -e ".[dev]")
 
-athena init                       # writes athena.yaml, creates ./data/athena.db
-export ANTHROPIC_API_KEY=...      # default provider; or `ant auth login`
-export ATHENA_LEAD_TOKEN=$(openssl rand -hex 16)
-
+athena init                       # sets up ~/.athena: athena.yaml, .env with fresh tokens, the database
+                                  # then add ANTHROPIC_API_KEY to ~/.athena/.env, or pick another model.provider
 athena demo                       # a sample ticket, 3 correlated alerts, 1 knowledge entry
-athena tick                       # one proactive cycle: Athena works what needs attention
-athena serve                      # console at http://localhost:8088 (user: lead, password: $ATHENA_LEAD_TOKEN)
+athena                            # talk to Athena in any terminal, like `claude` or `codex`
+athena serve                      # console at http://localhost:8088 (user: lead, password: ATHENA_LEAD_TOKEN in ~/.athena/.env)
 ```
 
-To use OpenRouter, OpenAI, a local model through Ollama, or your Claude Code or Codex login instead, set `model.provider` in `athena.yaml` before `athena demo`. See [Models and API keys](#models-and-api-keys).
+Like `claude` and `codex`, Athena lives in a home directory, `~/.athena` (set `ATHENA_HOME` to move it), so `athena` works from any directory. It reads `.env` from next to `athena.yaml`, so nothing needs exporting. A `./athena.yaml` in the current directory, or `ATHENA_CONFIG`, takes precedence, for a project checkout or a deployment.
 
-Other commands: `athena ask "what's stuck right now?"`, `athena kb add ./docs --product hosting`, `athena doctor`, `athena acp`.
+In a session, ask anything, or use `/inbox`, `/approvals`, `/approve <draft>`, `/case <id>`, `/work <id>`, `/tick`, `/briefing`, `/clear`, `/help`, and `/exit`. Approvals are made as the reviewer marked `acp: true`. Piped input gets a one-shot answer: `echo "what's stuck?" | athena`.
+
+To use OpenRouter, OpenAI, a local model through Ollama, or your Claude Code or Codex login instead, set `model.provider` in `~/.athena/athena.yaml`. See [Models and API keys](#models-and-api-keys).
+
+Other commands: `athena ask "what's stuck right now?"`, `athena tick`, `athena kb add ./docs --product hosting`, `athena doctor`, `athena acp`.
 
 ## Deploy on a VPS
 
