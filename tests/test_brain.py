@@ -11,7 +11,7 @@ from conftest import FakeClient, message_event, response, text_block, tool_block
 
 async def test_proactive_run_drafts_but_never_sends(athena, channel):
     case_id = (await athena.ingest(message_event())).case_id
-    athena.brain._client = FakeClient([
+    athena.brain.provider._client = FakeClient([
         response(tool_block("search_knowledge", {"query": "site down"}, "t1")),
         response(tool_block("draft_reply", {"case_id": case_id, "body": "We're on it. Can you share the error?",
                                             "kind": "info_request", "confidence": 0.6}, "t2")),
@@ -31,7 +31,7 @@ async def test_proactive_run_drafts_but_never_sends(athena, channel):
 
 async def test_request_shape(athena):
     client = FakeClient([response(text_block("hi"))])
-    athena.brain._client = client
+    athena.brain.provider._client = client
     await athena.ask("hello")
     req = client.requests[0]
     assert req["model"] == "claude-opus-5-5"
@@ -52,7 +52,7 @@ async def test_high_level_tool_is_queued_for_approval_then_runs(athena):
 
     athena.toolbox.register(Tool("restart_php", "Restart PHP-FPM for a site.", schema({"site": {"type": "string"}}, ["site"]),
                                  restart, level=4, kind="execute"))
-    athena.brain._client = FakeClient([
+    athena.brain.provider._client = FakeClient([
         response(tool_block("restart_php", {"site": "shop.example.com"})),
         response(text_block("Restart proposed.")),
     ])
@@ -76,7 +76,7 @@ async def test_tool_output_is_redacted_before_the_model_sees_it(athena):
 
     athena.toolbox.register(Tool("read_env", "Read env.", schema({}), leaky, level=0))
     client = FakeClient([response(tool_block("read_env", {})), response(text_block("done"))])
-    athena.brain._client = client
+    athena.brain.provider._client = client
     await athena.ask("check env")
     tool_result = client.requests[1]["messages"][-1]["content"][0]["content"]
     assert "hunter2" not in tool_result and "sk-ant-abcdefghijklmnop" not in tool_result
@@ -84,15 +84,15 @@ async def test_tool_output_is_redacted_before_the_model_sees_it(athena):
 
 async def test_invalid_tool_input_returns_error_to_model(athena):
     client = FakeClient([response(tool_block("get_case", {"nope": 1})), response(text_block("ok"))])
-    athena.brain._client = client
+    athena.brain.provider._client = client
     await athena.ask("x")
     result = client.requests[1]["messages"][-1]["content"][0]
     assert result["is_error"] and "missing 'case_id'" in result["content"]
 
 
 async def test_supervisor_only_mode_without_credentials(athena, channel):
-    athena.brain._client = None
-    athena.brain._client_error = "no key"
+    athena.brain.provider._client = None
+    athena.brain.provider.mark_unavailable("no key")
     await athena.ingest(message_event())
     stats = await athena.tick(wait=True)
     assert stats["started"] == 0
@@ -103,5 +103,5 @@ def test_missing_credentials_means_supervisor_only(athena, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     monkeypatch.setenv("ANTHROPIC_PROFILE", "athena-test-nonexistent")
-    athena.brain._client = None
+    athena.brain.provider._client = None
     assert athena.brain.available is False

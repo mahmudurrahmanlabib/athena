@@ -26,13 +26,17 @@
 }
 ```
 
-Open the Agent Panel, start a new **Athena** thread, and type `/inbox`.
+Open the Agent Panel, start a new **Athena** thread, and type `/inbox`. If you use another model provider, pass its key instead (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`), or none for `claude-code` and `codex`.
 
 Other ACP clients (JetBrains IDEs, Neovim plugins, custom consoles) take the same command and arguments.
 
 ## Who approves over ACP
 
 Mark one reviewer in `athena.yaml` with `acp: true`. That reviewer's identity and `max_level` apply to `/approve` and to permission prompts. Approvals are audited with `via: acp`. Restricted (L5) actions always need two different reviewers, so they are never approved from a single ACP prompt; they are queued as drafts instead. If no reviewer has `acp: true`, high-level tool calls are queued as drafts for the web console or Telegram.
+
+## Model providers
+
+Permission prompts need Athena's own tool loop, so they work with the in-process providers (`anthropic`, `openrouter`, `openai`). With `claude-code` or `codex`, the vendor's CLI runs the loop and reaches Athena's tools over MCP, so L3+ tool calls are queued as drafts instead: approve them with `/approve`, the web console, or Telegram. With those two providers, MCP servers the client attaches to a session are not passed through either. See [PROVIDERS.md](PROVIDERS.md).
 
 ## Running the proactive loop too
 

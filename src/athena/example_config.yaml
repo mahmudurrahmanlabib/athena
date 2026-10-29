@@ -9,11 +9,22 @@ data_dir: ./data
 # database_url: postgresql+psycopg://athena:${POSTGRES_PASSWORD}@db:5432/athena   # default: SQLite in data_dir
 
 model:
-  name: claude-opus-5-5
+  # Where Athena's reasoning comes from (docs/PROVIDERS.md):
+  #   anthropic    Claude API key: ANTHROPIC_API_KEY (or `ant auth login`)            [default, recommended]
+  #   openrouter   OPENROUTER_API_KEY; name is an OpenRouter slug, e.g. anthropic/claude-opus-5.5
+  #   openai       any OpenAI-compatible endpoint: OpenAI, Ollama, vLLM, LM Studio (set base_url + name)
+  #   claude-code  your Claude Pro/Max subscription via the signed-in `claude` CLI (personal use)
+  #   codex        your ChatGPT plan via the signed-in `codex` CLI (personal use)
+  provider: anthropic
+  name: claude-opus-5-5   # omit for the provider's default
   effort: high            # low | medium | high | xhigh | max
   max_turns: 30
-  fallbacks: true         # server-side refusal fallback
-  show_thinking: true     # stream reasoning summaries to ACP clients
+  fallbacks: true         # anthropic: server-side refusal fallback
+  show_thinking: true     # stream reasoning to ACP clients where the provider exposes it
+  # api_key_env: MY_KEY_VAR          # if the key lives in a different env var
+  # base_url: http://localhost:11434/v1   # openai provider with Ollama
+  # cli_path: /usr/local/bin/claude       # claude-code / codex binary if not on PATH
+  # timeout_seconds: 900                  # per run, CLI providers
 
 policy:
   human_approval_from: 3          # L3+ (individual customer messages, production changes) waits for a human

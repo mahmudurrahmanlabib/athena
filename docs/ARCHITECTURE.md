@@ -7,7 +7,7 @@ Athena reduces the seven-layer, eleven-agent design in the original brief to one
 | 1. Data and event sources | `connectors/*` → `InboundEvent` |
 | 2. Workflow orchestration (n8n) | `runtime.py` proactive loop + `supervisor.py` (n8n can still post to `/api/events`) |
 | 3. Case management (FastAPI + Postgres) | `db.py`, `events.py`, `dispatch.py`, `supervisor.py`: the source of truth |
-| 4. Multi-agent intelligence (Hermes) | `brain.py`: one Claude agent wearing ten hats (`skills/`) |
+| 4. Multi-agent intelligence (Hermes) | `brain.py` + `providers/`: one agent (Claude by default) wearing ten hats (`skills/`) |
 | 5. Shared memory | `knowledge.py`: sourced, versioned, tenant-scoped, review-gated |
 | 6. Human operations (AgentWebUI) | `web/` console, Telegram buttons, ACP clients |
 | 7. Communication and execution | `dispatch.py` → connector `deliver()`; actions → approved tool execution |
@@ -66,7 +66,9 @@ All tables are org-scoped where it matters. Knowledge is additionally scoped per
 
 ## The agent loop
 
-`Brain.run()` sends the following:
+`Brain` owns each run (system prompt, cancellation, `agent_runs` accounting) and delegates the model calls to a provider in `providers/`. The in-process providers (`anthropic`, `openrouter`, `openai`) run Athena's own tool loop, described below. The CLI providers (`claude-code`, `codex`) run the vendor's agent loop with Athena's tools exposed over MCP (`athena mcp-serve`), and the autonomy gate still runs inside Athena on every call. See [PROVIDERS.md](PROVIDERS.md).
+
+With `provider: anthropic`, each request carries:
 
 - a stable system prompt: `skills/athena.md` plus all hats and the org line;
 - the full tool list, sorted for cache stability;

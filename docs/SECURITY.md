@@ -13,6 +13,10 @@
   - FreeScout: shared header.
 - **Console forms** are behind HTTP Basic auth (per-reviewer tokens) and carry CSRF tokens.
 - **Diagnostics** are read-only and refuse private, loopback, and link-local targets (SSRF guard) unless `diagnostics_allow_private_targets` is set.
+- **CLI model providers** (`claude-code`, `codex`) get only Athena's MCP server, which applies the same gate.
+  - Claude Code runs with every built-in tool disabled.
+  - Codex runs in a read-only sandbox, in an empty directory, with no inherited environment. Its shell can still read what the OS user can, so run it under a dedicated user or in a container.
+  - Neither CLI's credentials are ever read by Athena. See [PROVIDERS.md](PROVIDERS.md).
 
 ## Data handling
 

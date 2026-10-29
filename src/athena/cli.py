@@ -46,7 +46,8 @@ def cmd_init(args: argparse.Namespace) -> None:
     shutil.copy(EXAMPLE, target)
     athena = _athena(args)
     print(f"Wrote {target} and created the database at {athena.db.url}.")
-    print("Next: set ANTHROPIC_API_KEY, add a reviewer token, enable connectors, then `athena serve`.")
+    print("Next: pick model.provider (anthropic, openrouter, openai, claude-code, codex) and set its key or sign in,")
+    print("add a reviewer token, enable connectors, then `athena doctor` and `athena serve`. See docs/PROVIDERS.md.")
 
 
 def cmd_serve(args: argparse.Namespace) -> None:
@@ -64,6 +65,12 @@ def cmd_acp(args: argparse.Namespace) -> None:
     from .acp.server import serve_stdio
 
     asyncio.run(serve_stdio(_athena(args), proactive=args.proactive))
+
+
+def cmd_mcp_serve(args: argparse.Namespace) -> None:
+    from .mcp_server import serve
+
+    asyncio.run(serve(_athena(args)))
 
 
 def cmd_tick(args: argparse.Namespace) -> None:
@@ -113,13 +120,19 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     ok = True
     print(f"Athena {__version__} · config {args.config} ({'found' if Path(args.config).exists() else 'missing, using defaults'})")
     print(f"Database: {cfg.db_url}")
-    print(f"Model: {cfg.model.name} (effort {cfg.model.effort})")
     athena = _athena(args)
-    if athena.brain.available:
-        print("  ✓ Claude credentials found")
+    print(f"Model: {athena.brain.describe()} (effort {cfg.model.effort})")
+    reason = athena.brain.provider.unavailable_reason
+    if reason is None:
+        print("  ✓ model access configured")
+        login = _cli_login_status(cfg.model.provider, athena.brain.provider)
+        if login:
+            signed_in, line = login
+            ok = ok and signed_in
+            print(f"  {'✓' if signed_in else '✗'} {line}")
     else:
         ok = False
-        print("  ✗ no Claude credentials: set ANTHROPIC_API_KEY (Athena runs supervisor-only without it)")
+        print(f"  ✗ {reason} (Athena runs supervisor-only until this is fixed)")
     if not cfg.reviewers:
         ok = False
         print("  ✗ no reviewers: nobody can approve customer messages")
@@ -136,6 +149,31 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             await athena.mcp.stop()
         asyncio.run(check())
     print("Ready." if ok else "Fix the ✗ items above.")
+
+
+def _cli_login_status(provider_name: str, provider: Any) -> tuple[bool, str] | None:
+    """For CLI providers, ask the CLI itself whether it's signed in."""
+    import subprocess
+
+    command = {"claude-code": ["auth", "status"], "codex": ["login", "status"]}.get(provider_name)
+    if not command:
+        return None
+    try:
+        out = subprocess.run([provider.executable(), *command], capture_output=True, text=True, timeout=20)
+    except Exception as e:
+        return False, f"couldn't check {provider.binary} sign-in: {e}"
+    raw = (out.stdout + out.stderr).strip()
+    try:  # `claude auth status` prints JSON
+        info = json.loads(out.stdout)
+        if info.get("loggedIn"):
+            return True, f"{provider.binary}: signed in via {info.get('authMethod', 'unknown')}"
+        return False, f"{provider.binary}: not signed in (run `{provider.login_hint}`)"
+    except (ValueError, AttributeError):
+        pass
+    first = raw.splitlines()[0] if raw else "no output"
+    if out.returncode != 0 or "not logged in" in raw.lower():
+        return False, f"{provider.binary}: {first} (run `{provider.login_hint}`)"
+    return True, f"{provider.binary}: {first}"
 
 
 def cmd_demo(args: argparse.Namespace) -> None:
@@ -187,6 +225,9 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("acp", help="speak Agent Client Protocol on stdio (for Zed, JetBrains, other ACP clients)")
     p.add_argument("--proactive", action="store_true", help="also run the proactive loop in this process")
     p.set_defaults(fn=cmd_acp)
+
+    p = sub.add_parser("mcp-serve", help="expose Athena's tools as a stdio MCP server (used by the claude-code and codex providers)")
+    p.set_defaults(fn=cmd_mcp_serve)
 
     p = sub.add_parser("tick", help="run one proactive cycle and wait for it")
     p.set_defaults(fn=cmd_tick)

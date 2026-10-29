@@ -80,8 +80,8 @@ class Athena:
     async def run_forever(self, stop: asyncio.Event | None = None) -> None:
         stop = stop or asyncio.Event()
         await self.start()
-        log.info("Athena is on duty (every %ss, model %s%s)", self.config.proactive.interval_seconds,
-                 self.config.model.name, "" if self.brain.available else ", SUPERVISOR-ONLY: no Claude credentials")
+        log.info("Athena is on duty (every %ss, model %s%s)", self.config.proactive.interval_seconds, self.brain.describe(),
+                 "" if self.brain.available else f", SUPERVISOR-ONLY: {self.brain.provider.unavailable_reason}")
         while not stop.is_set():
             try:
                 await self.tick()
@@ -235,7 +235,7 @@ class Athena:
                 await self.dispatcher.notify_team(f"Athena declined to continue on {key}; a human should take it.")
             return result
         except BrainUnavailable as e:
-            await self.dispatcher.notify_team(f"Athena can't reach Claude ({e}); {key} needs a human.")
+            await self.dispatcher.notify_team(f"Athena can't reach its model ({e}); {key} needs a human.")
         except Exception as e:
             failures = int(self.db.kv_get("run_failures", key, 0)) + 1
             self.db.kv_set("run_failures", key, failures)

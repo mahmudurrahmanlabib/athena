@@ -8,19 +8,25 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
 
 
 class ModelConfig(BaseModel):
-    name: str = "claude-opus-5-5"
+    # anthropic | openrouter | openai | claude-code | codex
+    provider: Literal["anthropic", "openrouter", "openai", "claude-code", "codex"] = "anthropic"
+    name: str | None = None  # provider-specific model id; None = the provider's default
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     max_tokens: int = 16000
     max_turns: int = 30
-    # Server-side refusal fallback (routes a declined request to another model by category).
+    # anthropic only: server-side refusal fallback, and streaming reasoning summaries to ACP clients
     fallbacks: bool = True
     show_thinking: bool = True
+    api_key_env: str | None = None  # env var holding the key, if not the provider's usual one
+    base_url: str | None = None  # Anthropic-compatible gateway, or an OpenAI-compatible endpoint (Ollama, vLLM, ...)
+    cli_path: str | None = None  # claude / codex binary for the CLI providers
+    timeout_seconds: float = 900  # wall-clock limit per run for the CLI providers
 
 
 class Reviewer(BaseModel):
@@ -115,12 +121,20 @@ class Config(BaseModel):
     # Autonomy level for tools from MCP servers an ACP client attaches; L3+ asks the operator each call.
     acp_client_mcp_level: int = 3
 
+    _source_path: str | None = PrivateAttr(default=None)
+
+    @property
+    def source_path(self) -> str | None:
+        """The athena.yaml this config came from, if any."""
+        return self._source_path
+
     @property
     def db_url(self) -> str:
         if self.database_url:
             return self.database_url
-        Path(self.data_dir).mkdir(parents=True, exist_ok=True)
-        return f"sqlite:///{Path(self.data_dir) / 'athena.db'}"
+        data = Path(self.data_dir).resolve()
+        data.mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{data / 'athena.db'}"
 
     def reviewer(self, reviewer_id: str) -> Reviewer | None:
         return next((r for r in self.reviewers if r.id == reviewer_id), None)
@@ -139,7 +153,11 @@ def _interpolate(value: Any) -> Any:
 def load_config(path: str | os.PathLike[str] | None = None) -> Config:
     path = path or os.environ.get("ATHENA_CONFIG", "athena.yaml")
     p = Path(path)
-    if not p.exists():
-        return Config()
-    raw = yaml.safe_load(p.read_text()) or {}
-    return Config.model_validate(_interpolate(raw))
+    if p.exists():
+        config = Config.model_validate(_interpolate(yaml.safe_load(p.read_text()) or {}))
+        config._source_path = str(p.resolve())
+    else:
+        config = Config()
+    if os.environ.get("ATHENA_DATABASE_URL"):  # set for `athena mcp-serve` started by a CLI provider
+        config.database_url = os.environ["ATHENA_DATABASE_URL"]
+    return config

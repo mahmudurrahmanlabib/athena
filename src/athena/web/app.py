@@ -77,7 +77,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "model": athena.config.model.name, "model_available": athena.brain.available,
+        return {"ok": True, "model": athena.brain.describe(), "model_available": athena.brain.available,
                 "connectors": [{"name": c.name, "type": c.type} for c in athena.connectors.all()],
                 "tools": len(athena.toolbox.tools)}
 

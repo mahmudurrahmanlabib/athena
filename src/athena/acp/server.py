@@ -246,9 +246,9 @@ class AcpServer:
                     extra_tools=session.tools, origin="acp",
                 )
             except BrainUnavailable as e:
-                await listener.text(f"Athena can't reach Claude: {e}. Slash commands still work (/inbox, /approvals, ...).")
+                await listener.text(f"Athena can't reach its model: {e}. Slash commands still work (/inbox, /approvals, ...).")
                 return {"stopReason": "end_turn"}
-            session.history = _seal(result.messages)
+            session.history = self.athena.brain.seal(result.messages)
             return {"stopReason": result.stop_reason if result.stop_reason in
                     ("end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled") else "end_turn"}
         finally:
@@ -335,19 +335,6 @@ def _prompt_text(blocks: list[dict[str, Any]]) -> str:
             if "text" in res:
                 parts.append(f"<resource uri=\"{res.get('uri', '')}\">\n{res['text']}\n</resource>")
     return "\n\n".join(p for p in parts if p).strip()
-
-
-def _seal(messages: list[Any]) -> list[Any]:
-    """Keep history valid after a cancel: every tool_use needs a tool_result."""
-    if not messages:
-        return messages
-    last = messages[-1]
-    if last.get("role") == "assistant":
-        pending = [b for b in last["content"] if getattr(b, "type", None) == "tool_use"]
-        if pending:
-            messages.append({"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": b.id, "content": "Cancelled by the operator.", "is_error": True} for b in pending]})
-    return messages
 
 
 async def serve_stdio(athena: Any, *, proactive: bool = False) -> None:

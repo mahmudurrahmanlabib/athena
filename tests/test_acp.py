@@ -95,7 +95,7 @@ async def test_privileged_tool_asks_permission_over_acp(athena):
 
     athena.toolbox.register(Tool("flush_cache", "Flush a site's page cache.", schema({"site": {"type": "string"}}, ["site"]),
                                  flush_cache, level=4, kind="execute"))
-    athena.brain._client = FakeClient([
+    athena.brain.provider._client = FakeClient([
         response(tool_block("flush_cache", {"site": "shop.example.com"}, "call_9")),
         response(text_block("Flushed the cache.")),
     ])
@@ -124,7 +124,7 @@ async def test_rejected_permission_does_not_run(athena):
         return "x"
 
     athena.toolbox.register(Tool("flush_cache", "Flush cache.", schema({}), flush_cache, level=4))
-    athena.brain._client = FakeClient([response(tool_block("flush_cache", {})), response(text_block("Okay, I won't."))])
+    athena.brain.provider._client = FakeClient([response(tool_block("flush_cache", {})), response(text_block("Okay, I won't."))])
     pipe, task, _, sid = await _start(athena)
     rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "flush"}]})
     ask = await pipe.wait_for(lambda m: m.get("method") == "session/request_permission")

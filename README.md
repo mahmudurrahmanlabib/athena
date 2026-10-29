@@ -37,7 +37,7 @@ It is a single agent, not ten. The brief that inspired it described a triage age
 ## Connects to everything
 
 - **ACP (Agent Client Protocol).** `athena acp` makes Athena an agent you can run inside Zed, JetBrains, or any ACP client. Ask it questions, have it work a case, or approve drafts from your editor. Privileged tool calls show up as ACP permission prompts, and MCP servers your client attaches become Athena tools. See [docs/ACP.md](docs/ACP.md).
-- **MCP.** Any MCP server (your hosting control plane, Intercom, Linear, Zendesk, Slack, …) plugs in as a set of Athena tools. Each server gets an autonomy level and an optional tool allowlist.
+- **MCP.** Any MCP server (your hosting control plane, Intercom, Linear, Zendesk, Slack, …) plugs in as a set of Athena tools. Each server gets an autonomy level and an optional tool allowlist. In the other direction, `athena mcp-serve` exposes Athena's own tools, still behind the autonomy gate, to Claude Desktop, Claude Code, Codex, or Cursor.
 - **Built-in connectors.** FreeScout, Crisp, email (IMAP/SMTP), Telegram (alerts plus one-tap approvals), GitHub (issues, PRs, releases), Uptime Kuma, Prometheus Alertmanager, generic JSON alerts, RSS/Atom (WordPress.org forums, Reddit, advisories), page-change watching, ElevenLabs voice (post-call webhooks and mid-call tools), Slack/Mattermost/Discord webhooks, and manual intake for sources with no permitted API, such as Facebook Groups. See [docs/CONNECTORS.md](docs/CONNECTORS.md).
 
 ## Autonomy levels
@@ -61,13 +61,15 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 
 athena init                       # writes athena.yaml, creates ./data/athena.db
-export ANTHROPIC_API_KEY=...      # or `ant auth login`
+export ANTHROPIC_API_KEY=...      # default provider; or `ant auth login`
 export ATHENA_LEAD_TOKEN=$(openssl rand -hex 16)
 
 athena demo                       # a sample ticket, 3 correlated alerts, 1 knowledge entry
 athena tick                       # one proactive cycle: Athena works what needs attention
 athena serve                      # console at http://localhost:8088 (user: lead, password: $ATHENA_LEAD_TOKEN)
 ```
+
+To use OpenRouter, OpenAI, a local model through Ollama, or your Claude Code or Codex login instead, set `model.provider` in `athena.yaml` before `athena demo`. See [Models and API keys](#models-and-api-keys).
 
 Other commands: `athena ask "what's stuck right now?"`, `athena kb add ./docs --product hosting`, `athena doctor`, `athena acp`.
 
@@ -81,16 +83,27 @@ docker compose up -d --build
 
 SQLite is the default; add `--profile postgres` and set `database_url` for PostgreSQL. Put the console behind your reverse proxy with TLS. [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers Caddy, systemd, and webhook URLs.
 
-## The model
+## Models and API keys
 
-Athena runs on Claude (`claude-opus-5-5` by default) through the official Anthropic SDK. It uses adaptive thinking, an explicit `effort`, prompt caching (the tool list is sorted, so the prefix stays byte-stable), and server-side refusal fallback (`fallbacks: "default"`, which you can turn off in `athena.yaml`). The model, effort, turn limit, and fallback are all set in `athena.yaml`. Every run is recorded in `agent_runs` with token counts. Each case is limited to 6 runs per hour, so a runaway loop can't drain your budget.
+Athena runs on Claude (`claude-opus-5-5`) through the official Anthropic SDK by default. Set `model.provider` in `athena.yaml` to use another:
+
+| provider | Runs on | Credentials |
+|---|---|---|
+| `anthropic` (default) | Claude API | `ANTHROPIC_API_KEY` or `ant auth login` |
+| `openrouter` | any OpenRouter model with tool calling | `OPENROUTER_API_KEY` |
+| `openai` | OpenAI or any compatible endpoint (Ollama, vLLM, LM Studio, Groq, …) | `OPENAI_API_KEY` (optional for local) |
+| `claude-code` | the Claude Code CLI, headless | your `claude` login (Pro/Max plan or API key) |
+| `codex` | the Codex CLI, headless | your `codex` login (ChatGPT plan or API key) |
+
+The autonomy gate, approvals, and audit trail work the same on every provider. With `anthropic`, Athena also uses adaptive thinking, an explicit `effort`, prompt caching (the tool list is sorted, so the prefix stays byte-stable), and server-side refusal fallback. Every run is recorded in `agent_runs` with token counts, and each case is limited to 6 runs per hour, so a runaway loop can't drain your budget or plan limits. `claude-code` and `codex` are for running your own desk on your own subscription; use an API key for a team desk or production. [docs/PROVIDERS.md](docs/PROVIDERS.md) covers setup, feature differences, and terms.
 
 ## Layout
 
 ```
 src/athena/
   runtime.py      wiring + the proactive loop
-  brain.py        Claude tool-use loop (append-only history, cancel, usage accounting)
+  brain.py        agent runs (append-only history, cancel, usage accounting), delegated to a provider
+  providers/      anthropic · openai-compatible (OpenRouter, OpenAI, Ollama) · claude-code · codex
   tools.py        built-in tools + the autonomy gate
   dispatch.py     drafts, approvals bound to revision + hash, idempotent delivery
   supervisor.py   deterministic follow-ups, SLAs, stalls, stuck deliveries
@@ -106,7 +119,7 @@ src/athena/
 
 ```bash
 pip install -e ".[dev]"
-pytest            # 45 tests, SQLite, no network or API key needed
+pytest            # 59 tests, SQLite, no network or API key needed
 ruff check src tests
 ```
 

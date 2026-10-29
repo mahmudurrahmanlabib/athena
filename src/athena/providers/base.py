@@ -1,0 +1,147 @@
+"""What every model provider implements, plus the tool-execution step they share."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar
+
+from ..tooling import Tool, ToolContext
+
+if TYPE_CHECKING:
+    from ..config import Config
+    from ..tools import PermissionFn, Toolbox, ToolOutcome
+
+T = TypeVar("T")
+
+
+class Listener(Protocol):
+    async def thought(self, text: str) -> None: ...
+    async def text(self, text: str) -> None: ...
+    async def tool_start(self, call_id: str, tool: Tool | None, name: str, tool_input: dict[str, Any]) -> None: ...
+    async def tool_end(self, call_id: str, name: str, output: str, is_error: bool) -> None: ...
+
+
+class NullListener:
+    async def thought(self, text: str) -> None:
+        return None
+
+    async def text(self, text: str) -> None:
+        return None
+
+    async def tool_start(self, call_id: str, tool: Tool | None, name: str, tool_input: dict[str, Any]) -> None:
+        return None
+
+    async def tool_end(self, call_id: str, name: str, output: str, is_error: bool) -> None:
+        return None
+
+
+@dataclass
+class RunResult:
+    text: str
+    stop_reason: str  # end_turn | max_tokens | max_turn_requests | refusal | cancelled | error
+    messages: list[Any] = field(default_factory=list)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    tool_calls: int = 0
+    queued_drafts: list[str] = field(default_factory=list)
+
+
+class BrainUnavailable(RuntimeError):
+    """No usable model access (missing or rejected credentials, CLI not installed). Athena runs supervisor-only."""
+
+
+class ProviderError(RuntimeError):
+    pass
+
+
+@dataclass
+class RunRequest:
+    task: str
+    ctx: ToolContext
+    history: list[Any]
+    listener: Listener
+    permission: PermissionFn | None
+    cancel: asyncio.Event | None
+    extra_tools: list[Tool] | None
+
+
+class Provider:
+    name: ClassVar[str] = ""
+    # In-process loops can ask an interactive operator (ACP) before gated tools; CLI providers queue drafts.
+    supports_permission: ClassVar[bool] = True
+
+    def __init__(self, config: Config, toolbox: Toolbox, system_prompt: str):
+        self.config = config
+        self.toolbox = toolbox
+        self.system_prompt = system_prompt
+        self._unavailable: str | None = None
+
+    @property
+    def model(self) -> str | None:
+        return self.config.model.name
+
+    def check(self) -> None:
+        """Raise BrainUnavailable when this provider can't run. Cheap and side-effect free."""
+
+    @property
+    def available(self) -> bool:
+        try:
+            self.check()
+            return True
+        except BrainUnavailable:
+            return False
+
+    @property
+    def unavailable_reason(self) -> str | None:
+        try:
+            self.check()
+            return None
+        except BrainUnavailable as e:
+            return str(e)
+
+    def mark_unavailable(self, reason: str) -> None:
+        self._unavailable = reason
+
+    def describe(self) -> str:
+        return f"{self.name} · {self.model or 'provider default'}"
+
+    async def run(self, req: RunRequest, result: RunResult) -> None:
+        raise NotImplementedError
+
+    def seal(self, messages: list[Any]) -> list[Any]:
+        """Make a cancelled conversation valid to continue (every tool call answered)."""
+        return messages
+
+    def new_history(self) -> list[Any]:
+        return []
+
+    # ----- shared helpers -------------------------------------------------------------
+
+    def lookup(self, name: str, extra: list[Tool] | None) -> Tool | None:
+        return self.toolbox.tools.get(name) or next((t for t in extra or [] if t.name == name), None)
+
+    async def call_tool(self, req: RunRequest, result: RunResult, call_id: str, name: str,
+                        tool_input: dict[str, Any]) -> ToolOutcome:
+        await req.listener.tool_start(call_id, self.lookup(name, req.extra_tools), name, tool_input)
+        outcome = await self.toolbox.call(name, tool_input, req.ctx, permission=req.permission, extra=req.extra_tools)
+        result.tool_calls += 1
+        if outcome.queued_draft:
+            result.queued_drafts.append(outcome.queued_draft)
+        await req.listener.tool_end(call_id, name, outcome.content, outcome.is_error)
+        return outcome
+
+
+async def race(awaitable: Awaitable[T], cancel: asyncio.Event | None) -> T | None:
+    """Await `awaitable` unless `cancel` fires first (then it's cancelled and None is returned)."""
+    task = asyncio.ensure_future(awaitable)
+    if cancel is None:
+        return await task
+    waiter = asyncio.ensure_future(cancel.wait())
+    done, _ = await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+    if task in done:
+        waiter.cancel()
+        return task.result()
+    task.cancel()
+    return None
