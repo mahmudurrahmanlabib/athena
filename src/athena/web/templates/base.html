@@ -3,11 +3,12 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Athena{% endblock %} · {{ org }}</title>
+<link rel="icon" href="/static/owl.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/athena.css">
 </head>
 <body>
 <header>
-  <span class="brand">Athena</span>
+  <span class="brand"><img src="/static/owl.svg" alt="" width="26" height="26">Athena</span>
   <nav>
     <a href="/">Inbox</a>
     <a href="/approvals">Approvals{% if pending_count %} ({{ pending_count }}){% endif %}</a>
