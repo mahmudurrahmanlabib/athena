@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from athena.config import ConnectorConfig
+from athena.db import Case, Incident
+from athena.runtime import Athena
+from athena.web.app import create_app
+
+from conftest import FakeClient, make_config, message_event
+
+
+@pytest.fixture
+def setup(tmp_path):
+    cfg = make_config(tmp_path)
+    cfg.connectors += [
+        ConnectorConfig(type="monitoring", name="monitoring", token="mon-token"),
+        ConnectorConfig(type="elevenlabs", name="voice", webhook_secret="el-secret", tool_secret="voice-secret"),
+    ]
+    athena = Athena(cfg, client=FakeClient([]))
+    with TestClient(create_app(athena, run_loop=False)) as client:
+        yield athena, client
+
+
+def test_uptime_kuma_webhook_opens_incident(setup):
+    athena, client = setup
+    payload = {"heartbeat": {"status": 0, "msg": "timeout of 48000ms exceeded", "time": "2026-10-29 09:00:00"},
+               "monitor": {"id": 7, "name": "shop", "url": "https://shop.example.com"}, "msg": "[shop] down"}
+    assert client.post("/webhooks/monitoring", json=payload).status_code == 401
+    r = client.post("/webhooks/monitoring", json=payload, headers={"Authorization": "Bearer mon-token"})
+    assert r.status_code == 200 and r.json()["incidents"]
+    r = client.post("/webhooks/monitoring", json=payload, headers={"Authorization": "Bearer mon-token"})
+    assert r.json()["duplicates"] == 1
+    with athena.db.session() as s:
+        assert len(s.scalars(select(Incident)).all()) == 1
+
+
+def test_console_requires_a_reviewer_and_shows_cases(setup):
+    athena, client = setup
+    import asyncio
+
+    asyncio.run(athena.ingest(message_event(body="Checkout returns 500")))
+    assert client.get("/").status_code == 401
+    assert client.get("/", auth=("lead", "wrong")).status_code == 401
+    r = client.get("/", auth=("lead", "lead-token"))
+    assert r.status_code == 200 and "Help" in r.text
+
+
+def test_approve_through_api_and_csrf_on_forms(setup):
+    athena, client = setup
+    import asyncio
+
+    case_id = asyncio.run(athena.ingest(message_event())).case_id
+    d = athena.dispatcher.create_draft(kind="reply", body="All fixed.", case_id=case_id)
+    r = client.post(f"/ui/drafts/{d.id}/approve", data={"revision": d.revision, "token": "forged"}, auth=("agent", "agent-token"))
+    assert r.status_code == 403
+    r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": d.revision}, auth=("junior", "junior-token"))
+    assert r.status_code == 409
+    r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": d.revision, "content_hash": d.content_hash},
+                    auth=("agent", "agent-token"))
+    assert r.status_code == 200 and r.json()["status"] == "sent"
+
+
+def test_voice_tools_verify_the_caller(setup):
+    athena, client = setup
+    import asyncio
+
+    case_id = asyncio.run(athena.ingest(message_event())).case_id
+    url = "/voice/tools/get_case_status"
+    assert client.post(url, json={"case_id": case_id}).status_code == 401
+    h = {"x-athena-voice-secret": "voice-secret"}
+    r = client.post(url, json={"case_id": case_id, "email": "someone@else.com"}, headers=h)
+    assert "couldn't verify" in r.json()["result"]
+    r = client.post(url, json={"case_id": case_id, "email": "Priya@Example.com"}, headers=h)
+    assert case_id in r.json()["result"]
+
+
+def test_elevenlabs_post_call_webhook(setup):
+    athena, client = setup
+    body = json.dumps({"type": "post_call_transcription", "data": {
+        "conversation_id": "conv_1", "transcript": [{"role": "user", "message": "My SSL expired"}, {"role": "agent", "message": "Let me check"}],
+        "analysis": {"transcript_summary": "Caller reports expired SSL."},
+        "conversation_initiation_client_data": {"dynamic_variables": {"customer_email": "sam@example.com"}}}}).encode()
+    ts = str(int(time.time()))
+    sig = hmac.new(b"el-secret", f"{ts}.{body.decode()}".encode(), hashlib.sha256).hexdigest()
+    assert client.post("/webhooks/voice", content=body, headers={"ElevenLabs-Signature": f"t={ts},v0=bad"}).status_code == 401
+    r = client.post("/webhooks/voice", content=body, headers={"ElevenLabs-Signature": f"t={ts},v0={sig}"})
+    assert r.status_code == 200 and r.json()["cases"]
+    with athena.db.session() as s:
+        case = s.get(Case, r.json()["cases"][0])
+        assert case.title == "Voice call" and case.first_response_at is None  # no auto-ack after a call
+
+
+def test_health(setup):
+    _, client = setup
+    r = client.get("/healthz").json()
+    assert r["ok"] and {"desk", "monitoring", "voice"} <= {c["name"] for c in r["connectors"]}

@@ -1,0 +1,145 @@
+"""Athena configuration: one YAML file, with ${ENV_VAR} interpolation for secrets."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+_ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
+
+
+class ModelConfig(BaseModel):
+    name: str = "claude-opus-5-5"
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    max_tokens: int = 16000
+    max_turns: int = 30
+    # Server-side refusal fallback (routes a declined request to another model by category).
+    fallbacks: bool = True
+    show_thinking: bool = True
+
+
+class Reviewer(BaseModel):
+    """A human allowed to approve Athena's actions, up to `max_level`."""
+
+    id: str
+    name: str = ""
+    max_level: int = 3
+    token: str = ""  # HTTP Basic password for the web console / API
+    telegram_id: int | None = None
+    acp: bool = False  # the operator driving Athena through an ACP client
+
+
+class PolicyConfig(BaseModel):
+    # Actions at or above this autonomy level wait for a human. L3 = individualized customer replies.
+    human_approval_from: int = 3
+    # Highest level Athena may perform without anyone (L2 = templated acks, internal tasks).
+    auto_allowed_up_to: int = 2
+    approval_ttl_hours: float = 48
+    auto_acknowledge: bool = True
+    acknowledgment_template: str = (
+        "Hi {customer_name},\n\nThanks for reaching out. We've received your request "
+        "(reference {case_id}) and are looking into it now. We'll follow up as soon as we "
+        "have something useful to share.\n\n— {team_name}"
+    )
+    team_name: str = "Support Team"
+    followups_require_approval: bool = True
+    first_followup_hours: float = 24
+    second_followup_hours: float = 72
+    close_after_followup_hours: float = 48
+    reopen_window_days: float = 14
+    stall_hours: float = 24
+    first_response_minutes: float = 30
+    incident_correlation_minutes: float = 30
+
+
+class ProactiveConfig(BaseModel):
+    interval_seconds: float = 60
+    max_concurrent_runs: int = 3
+    daily_briefing_hour: int | None = 8  # local hour; None disables
+    investigate_incidents: bool = True
+
+
+class WebConfig(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 8088
+    public_url: str = "http://127.0.0.1:8088"
+    intake_token: str = ""  # bearer token for /api/events and /api/intake
+
+
+class ConnectorConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    type: str
+    name: str | None = None
+    enabled: bool = True
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        return dict(self.model_extra or {})
+
+
+class McpServerConfig(BaseModel):
+    """An MCP server whose tools Athena may use (stdio or streamable HTTP)."""
+
+    name: str
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    # Autonomy level assigned to this server's tools; >= human_approval_from means each call is approved.
+    level: int = 3
+    allow: list[str] | None = None  # tool allowlist; None = all tools
+
+
+class Config(BaseModel):
+    organization_id: str = "default"
+    organization_name: str = "Support"
+    products: list[str] = Field(default_factory=list)
+    data_dir: str = "./data"
+    database_url: str | None = None
+    timezone: str = "UTC"
+    model: ModelConfig = Field(default_factory=ModelConfig)
+    policy: PolicyConfig = Field(default_factory=PolicyConfig)
+    proactive: ProactiveConfig = Field(default_factory=ProactiveConfig)
+    web: WebConfig = Field(default_factory=WebConfig)
+    reviewers: list[Reviewer] = Field(default_factory=list)
+    connectors: list[ConnectorConfig] = Field(default_factory=list)
+    mcp_servers: list[McpServerConfig] = Field(default_factory=list)
+    diagnostics_allow_private_targets: bool = False
+    # Autonomy level for tools from MCP servers an ACP client attaches; L3+ asks the operator each call.
+    acp_client_mcp_level: int = 3
+
+    @property
+    def db_url(self) -> str:
+        if self.database_url:
+            return self.database_url
+        Path(self.data_dir).mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{Path(self.data_dir) / 'athena.db'}"
+
+    def reviewer(self, reviewer_id: str) -> Reviewer | None:
+        return next((r for r in self.reviewers if r.id == reviewer_id), None)
+
+
+def _interpolate(value: Any) -> Any:
+    if isinstance(value, str):
+        return _ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), m.group(2) or ""), value)
+    if isinstance(value, list):
+        return [_interpolate(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _interpolate(v) for k, v in value.items()}
+    return value
+
+
+def load_config(path: str | os.PathLike[str] | None = None) -> Config:
+    path = path or os.environ.get("ATHENA_CONFIG", "athena.yaml")
+    p = Path(path)
+    if not p.exists():
+        return Config()
+    raw = yaml.safe_load(p.read_text()) or {}
+    return Config.model_validate(_interpolate(raw))

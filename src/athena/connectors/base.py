@@ -1,0 +1,156 @@
+"""The connector contract. Every support tool plugs into Athena through these few methods."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, ClassVar
+
+import httpx
+
+from ..tooling import Tool
+
+if TYPE_CHECKING:
+    from ..config import Config, ConnectorConfig
+    from ..db import Database
+    from ..events import InboundEvent
+
+log = logging.getLogger("athena.connectors")
+
+
+@dataclass
+class Delivery:
+    """One approved outbound item, handed to the connector that owns the channel."""
+
+    draft_id: str
+    kind: str  # reply | info_request | followup | resolution | ack | community_reply | dev_issue | notice | action
+    body: str
+    idempotency_key: str
+    thread_ref: str | None = None
+    destination: str | None = None
+    subject: str | None = None
+    action: dict[str, Any] | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ConnectorContext:
+    db: Database
+    config: Config
+    dispatcher: Any = None  # bound after wiring, for connectors that collect approvals (Telegram)
+
+
+class Connector:
+    type: ClassVar[str] = ""
+    # intake | deliver | notify | approve | webhook | tools
+    capabilities: ClassVar[frozenset[str]] = frozenset()
+
+    def __init__(self, name: str, settings: dict[str, Any], ctx: ConnectorContext):
+        self.name = name
+        self.settings = settings
+        self.ctx = ctx
+        self.poll_seconds = float(settings.get("poll_seconds", 60))
+        self._last_poll = 0.0
+        self._http: httpx.AsyncClient | None = None
+
+    # -- helpers --
+    def setting(self, key: str, default: Any = None, *, required: bool = False) -> Any:
+        value = self.settings.get(key, default)
+        if required and value in (None, ""):
+            raise ValueError(f"connector '{self.name}' ({self.type}) needs setting '{key}'")
+        return value
+
+    @property
+    def http(self) -> httpx.AsyncClient:
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=30.0, headers={"User-Agent": "Athena-Support/0.1"})
+        return self._http
+
+    def cursor(self, key: str, default: Any = None) -> Any:
+        return self.ctx.db.kv_get(f"connector:{self.name}", key, default)
+
+    def save_cursor(self, key: str, value: Any) -> None:
+        self.ctx.db.kv_set(f"connector:{self.name}", key, value)
+
+    def poll_due(self) -> bool:
+        return "intake" in self.capabilities and time.monotonic() - self._last_poll >= self.poll_seconds
+
+    def mark_polled(self) -> None:
+        self._last_poll = time.monotonic()
+
+    # -- lifecycle --
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
+
+    # -- the contract --
+    async def poll(self) -> list[InboundEvent]:
+        return []
+
+    async def deliver(self, d: Delivery) -> str:
+        raise NotImplementedError(f"connector '{self.name}' ({self.type}) cannot deliver '{d.kind}'")
+
+    async def notify(self, text: str, *, draft: dict[str, Any] | None = None) -> None:
+        return None
+
+    async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
+        raise NotImplementedError(f"connector '{self.name}' ({self.type}) has no webhook")
+
+    def tools(self) -> list[Tool]:
+        return []
+
+
+REGISTRY: dict[str, type[Connector]] = {}
+
+
+def register(cls: type[Connector]) -> type[Connector]:
+    REGISTRY[cls.type] = cls
+    return cls
+
+
+class ConnectorSet:
+    def __init__(self, configs: list[ConnectorConfig], ctx: ConnectorContext):
+        self.ctx = ctx
+        self._by_name: dict[str, Connector] = {}
+        for cfg in configs:
+            if not cfg.enabled:
+                continue
+            cls = REGISTRY.get(cfg.type)
+            if cls is None:
+                raise ValueError(f"unknown connector type '{cfg.type}'. Known: {', '.join(sorted(REGISTRY))}")
+            name = cfg.name or cfg.type
+            if name in self._by_name:
+                raise ValueError(f"duplicate connector name '{name}'")
+            self._by_name[name] = cls(name, cfg.settings, ctx)
+
+    def add(self, connector: Connector) -> None:
+        self._by_name[connector.name] = connector
+
+    def get(self, name: str | None) -> Connector | None:
+        return self._by_name.get(name) if name else None
+
+    def all(self) -> list[Connector]:
+        return list(self._by_name.values())
+
+    def with_capability(self, capability: str) -> list[Connector]:
+        return [c for c in self._by_name.values() if capability in c.capabilities]
+
+    async def start(self) -> None:
+        for c in self.all():
+            try:
+                await c.start()
+            except Exception:
+                log.exception("connector %s failed to start", c.name)
+
+    async def stop(self) -> None:
+        for c in self.all():
+            try:
+                await c.stop()
+            except Exception:
+                log.exception("connector %s failed to stop", c.name)

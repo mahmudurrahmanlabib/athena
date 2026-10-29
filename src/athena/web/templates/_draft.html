@@ -1,0 +1,35 @@
+<div class="panel">
+  <div class="actions" style="margin-top:0">
+    <b>{{ d.kind }}</b>
+    <span class="chip">r{{ d.revision }}</span>
+    <span class="chip">L{{ d.required_level }}</span>
+    <span class="chip">{{ d.status }}</span>
+    {% if d.case_id %}<a href="/cases/{{ d.case_id }}">{{ d.case_id }}</a>{% endif %}
+    <span class="note">by {{ d.created_by }} · {{ d.created_at.strftime('%Y-%m-%d %H:%M') }} UTC{% if d.confidence is not none %} · confidence {{ '%.0f' % (d.confidence * 100) }}%{% endif %}</span>
+  </div>
+  {% if d.internal_summary %}<p class="note"><b>For the reviewer:</b> {{ d.internal_summary }}</p>{% endif %}
+  {% if d.evidence %}<details><summary>Evidence ({{ d.evidence|length }})</summary><ul>{% for e in d.evidence %}<li>{{ e }}</li>{% endfor %}</ul></details>{% endif %}
+  {% if d.subject %}<p><b>Subject:</b> {{ d.subject }}</p>{% endif %}
+  {% if d.status == 'pending' %}
+  <form method="post" action="/ui/drafts/{{ d.id }}/edit">
+    <textarea name="body">{{ d.body }}</textarea>
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="actions"><button>Save as new revision</button><span class="note">Editing creates r{{ d.revision + 1 }}; approve that one.</span></div>
+  </form>
+  <div class="actions">
+    {% if me.max_level >= d.required_level %}
+    <form method="post" action="/ui/drafts/{{ d.id }}/approve">
+      <input type="hidden" name="revision" value="{{ d.revision }}"><input type="hidden" name="token" value="{{ csrf }}">
+      <button class="primary">Approve r{{ d.revision }} and send</button>
+    </form>
+    {% else %}<span class="note">Needs a reviewer cleared for L{{ d.required_level }}.</span>{% endif %}
+    <form method="post" action="/ui/drafts/{{ d.id }}/reject" class="actions" style="margin:0">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <input type="text" name="note" placeholder="Why? Athena will rework it">
+      <button class="danger">Reject</button>
+    </form>
+  </div>
+  {% else %}
+  <pre class="body">{{ d.body }}</pre>
+  {% endif %}
+</div>

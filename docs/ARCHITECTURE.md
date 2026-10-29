@@ -1,0 +1,82 @@
+# Architecture
+
+Athena reduces the seven-layer, eleven-agent design in the original brief to one process with clear internal boundaries.
+
+| Brief layer | Athena |
+|---|---|
+| 1. Data and event sources | `connectors/*` → `InboundEvent` |
+| 2. Workflow orchestration (n8n) | `runtime.py` proactive loop + `supervisor.py` (n8n can still post to `/api/events`) |
+| 3. Case management (FastAPI + Postgres) | `db.py`, `events.py`, `dispatch.py`, `supervisor.py`: the source of truth |
+| 4. Multi-agent intelligence (Hermes) | `brain.py`: one Claude agent wearing ten hats (`skills/`) |
+| 5. Shared memory | `knowledge.py`: sourced, versioned, tenant-scoped, review-gated |
+| 6. Human operations (AgentWebUI) | `web/` console, Telegram buttons, ACP clients |
+| 7. Communication and execution | `dispatch.py` → connector `deliver()`; actions → approved tool execution |
+
+## Principles carried over from the brief
+
+1. **The database is authoritative.** The model and workflow runs are not. Every state change is a row, and every decision is an audit event.
+2. **Policy lives in code.** `Policy.needs_human(level)` is checked when a tool is called (`Toolbox.call`) and again when anything is delivered (`Dispatcher._verify_authorization`).
+3. **An approval binds to bytes.** It records the draft revision and a SHA-256 hash of body, subject, channel, destination, and action. Any edit creates a new revision, and approvals expire after `approval_ttl_hours`.
+4. **Delivery is idempotent.** The `outbound.idempotency_key = <draft>:r<revision>` key is unique. A second execute returns the existing `sent` row. A send that never confirmed becomes `unknown` and is escalated to a human; it is never retried automatically.
+5. **The supervisor is deterministic.** Follow-ups, auto-close, first-response SLA, stalled cases, overdue engineering updates, and stuck deliveries all run without the model.
+6. **Resolution needs evidence.** `Supervisor.resolve()` rejects an empty evidence list. Follow-ups are scheduled only from a real resolution, and only fire while the case is still resolved.
+
+## Case lifecycle
+
+```
+new ──triage──► triaged/investigating ──draft info_request (approved)──► awaiting_customer
+ │                    │   ▲                                                 │ customer replies
+ │                    │   └─────────────────────────────────────────────────┘ (stale drafts superseded,
+ │                    ├──escalate_to_engineering──► escalated                    follow-ups cancelled)
+ │                    └──draft_resolution (approved, evidence) ──► resolved
+ │                                                                     │ +24h follow-up 1 (approval)
+ │                                                                     │ +72h follow-up 2 (approval)
+ │                                                                     │ +48h no reply → closed → learning pass
+ └── any inbound on resolved/closed (within reopen window) ──► investigating (reopened)
+```
+
+## Event contract
+
+```json
+{
+  "event_id": "evt_…",
+  "event_type": "case.message.received",
+  "schema_version": 1,
+  "organization_id": "acme",
+  "case_id": null,
+  "source": "helpdesk",
+  "idempotency_key": "thread:8812",
+  "correlation_id": null,
+  "timestamp": "2026-10-29T09:00:00",
+  "payload": { "thread_ref": "4821", "subject": "…", "body": "…", "customer": { "email": "…" } }
+}
+```
+
+Types: `case.message.received`, `voice.call.completed`, `monitor.alert`, `community.item`, `web.changed`, `release.published`, `dev.issue.updated`. Unknown types become internal cases. External automations (n8n, Zapier, cron) can post the same shape to `POST /api/events` with the intake token.
+
+## Incident correlation
+
+`monitor.alert` messages are normalized: hosts, URLs, ids, and numbers are stripped. While an incident is open, alerts that share a signature within `incident_correlation_minutes` attach to it as `incident_resources`. When every resource reports up, the incident moves to `recovering` (not resolved), and Athena verifies with fresh checks before resolving it with evidence.
+
+## Data model
+
+`customers`, `cases`, `messages`, `events`, `audit_events`, `drafts`, `approvals`, `outbound`, `scheduled_jobs`, `incidents`, `incident_resources`, `dev_issues`, `knowledge` (+ `knowledge_fts` on SQLite), `agent_runs`, `kv`.
+
+All tables are org-scoped where it matters. Knowledge is additionally scoped per customer: an entry with `customer_id` is only ever returned for that customer's cases.
+
+## The agent loop
+
+`Brain.run()` sends the following:
+
+- a stable system prompt: `skills/athena.md` plus all hats and the org line;
+- the full tool list, sorted for cache stability;
+- adaptive thinking (summaries streamed to ACP);
+- the configured `effort`;
+- top-level `cache_control`;
+- `fallbacks: "default"`.
+
+It runs tools sequentially, returns every tool result in one user message, and appends assistant content unchanged, which keeps thinking blocks valid. It stops on `end_turn`, `refusal`, `max_tokens`, cancel, or `max_turns`.
+
+Tool output is redacted (`redact.py`) before the model sees it. Customer messages reach the model inside the case record marked `"untrusted": true`.
+
+Proactive runs are limited per case (6 per hour) and back off after 3 consecutive failures, after which the case is handed to a human.

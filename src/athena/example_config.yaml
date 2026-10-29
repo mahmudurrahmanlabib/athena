@@ -1,0 +1,154 @@
+# Athena configuration. ${VAR} reads an environment variable; ${VAR:-default} supplies a fallback.
+# Secrets belong in the environment (.env), not in this file.
+
+organization_id: acme
+organization_name: Acme Hosting
+products: [hosting, commerce]
+timezone: Asia/Dhaka
+data_dir: ./data
+# database_url: postgresql+psycopg://athena:${POSTGRES_PASSWORD}@db:5432/athena   # default: SQLite in data_dir
+
+model:
+  name: claude-opus-5-5
+  effort: high            # low | medium | high | xhigh | max
+  max_turns: 30
+  fallbacks: true         # server-side refusal fallback
+  show_thinking: true     # stream reasoning summaries to ACP clients
+
+policy:
+  human_approval_from: 3          # L3+ (individual customer messages, production changes) waits for a human
+  auto_allowed_up_to: 2           # L2 (templated acks, engineering tickets, team notices) runs by policy
+  auto_acknowledge: true
+  team_name: Acme Support
+  followups_require_approval: true
+  first_followup_hours: 24
+  second_followup_hours: 72
+  close_after_followup_hours: 48
+  first_response_minutes: 30
+  stall_hours: 24
+  approval_ttl_hours: 48
+
+proactive:
+  interval_seconds: 60
+  max_concurrent_runs: 3
+  daily_briefing_hour: 9
+
+web:
+  host: 0.0.0.0
+  port: 8088
+  public_url: ${ATHENA_PUBLIC_URL:-http://localhost:8088}
+  intake_token: ${ATHENA_INTAKE_TOKEN}
+
+reviewers:
+  - id: lead
+    name: Support Lead
+    max_level: 4                 # may approve production actions
+    token: ${ATHENA_LEAD_TOKEN}   # web console / API password (user: lead)
+    telegram_id: ${ATHENA_LEAD_TELEGRAM_ID:-0}
+    acp: true                    # approves from an ACP client (Zed, etc.)
+  - id: agent1
+    name: Support Engineer
+    max_level: 3
+    token: ${ATHENA_AGENT1_TOKEN}
+
+connectors:
+  - type: freescout
+    name: helpdesk
+    enabled: false
+    url: https://support.example.com
+    api_key: ${FREESCOUT_API_KEY}
+    user_id: 1                   # FreeScout user that replies are posted as
+    mailbox_id: 1
+    poll_seconds: 60
+
+  - type: crisp
+    name: chat
+    enabled: false
+    website_id: ${CRISP_WEBSITE_ID}
+    identifier: ${CRISP_IDENTIFIER}
+    key: ${CRISP_KEY}
+    webhook_secret: ${CRISP_WEBHOOK_SECRET}
+
+  - type: email
+    name: mail
+    enabled: false
+    imap_host: imap.example.com
+    smtp_host: smtp.example.com
+    username: support@example.com
+    password: ${SUPPORT_MAIL_PASSWORD}
+    from_address: support@example.com
+
+  - type: telegram
+    name: telegram
+    enabled: false
+    bot_token: ${TELEGRAM_BOT_TOKEN}
+    team_chat_ids: ["${TELEGRAM_TEAM_CHAT_ID:-0}"]
+    customer_intake: false
+
+  - type: chat_webhook
+    name: slack
+    enabled: false
+    url: ${SLACK_WEBHOOK_URL}
+    style: slack                 # slack | discord (Mattermost and Google Chat accept slack)
+
+  - type: github
+    name: github
+    enabled: false
+    token: ${GITHUB_TOKEN}
+    repo: acme/platform
+    release_repos: [acme/commerce]
+    webhook_secret: ${GITHUB_WEBHOOK_SECRET}
+    labels: [support]
+
+  - type: monitoring             # POST Uptime Kuma / Alertmanager webhooks to /webhooks/monitoring
+    name: monitoring
+    enabled: true
+    token: ${ATHENA_MONITORING_TOKEN}
+
+  - type: webwatch
+    name: webwatch
+    enabled: false
+    poll_seconds: 3600
+    pages:
+      - url: https://wordpress.org/news/category/releases/
+        label: WordPress releases
+      - url: https://www.php.net/supported-versions.php
+        label: PHP supported versions
+
+  - type: feeds
+    name: community
+    enabled: false
+    poll_seconds: 900
+    feeds:
+      - url: https://wordpress.org/support/plugin/your-plugin/feed/
+        platform: wordpress.org
+        kind: community
+      - url: https://www.reddit.com/search.rss?q=%22acme+hosting%22&sort=new
+        platform: reddit
+        kind: community
+
+  - type: manual                 # community managers submit Facebook Group posts etc. to /webhooks/community-intake
+    name: community-intake
+    enabled: true
+    token: ${ATHENA_INTAKE_TOKEN}
+
+  - type: elevenlabs
+    name: voice
+    enabled: false
+    webhook_secret: ${ELEVENLABS_WEBHOOK_SECRET}   # post-call webhook HMAC secret
+    tool_secret: ${ATHENA_VOICE_TOOL_SECRET}       # header x-athena-voice-secret on /voice/tools/*
+    reply_connector: mail
+
+# Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
+# L0-L1 run freely, L3+ waits for approval on every call.
+mcp_servers: []
+#  - name: hosting
+#    command: npx
+#    args: ["-y", "@acme/hosting-mcp"]
+#    env: {HOSTING_API_TOKEN: "${HOSTING_API_TOKEN}"}
+#    level: 1
+#    allow: [site_status, php_error_log, backup_history]
+#  - name: hosting-actions
+#    url: https://mcp.acme.internal/actions
+#    headers: {Authorization: "Bearer ${HOSTING_MCP_TOKEN}"}
+#    level: 4                     # restarts and config changes: explicit privileged approval

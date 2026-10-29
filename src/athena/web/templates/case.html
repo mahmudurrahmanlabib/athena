@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% set c = snap.case %}
+{% block title %}{{ c.title }}{% endblock %}
+{% block content %}
+<h1>{{ c.title }}</h1>
+<div class="actions" style="margin-top:-8px;margin-bottom:16px">
+  <span class="chip">{{ c.id }}</span><span class="chip">{{ c.kind }}</span><span class="chip">{{ c.status.replace('_',' ') }}</span>
+  <span class="chip {{ c.severity }}">{{ c.severity }}</span>{% if c.product %}<span class="chip">{{ c.product }}</span>{% endif %}
+  {% if c.channel %}<span class="chip">via {{ c.channel }}</span>{% endif %}
+  <form method="post" action="/ui/cases/{{ c.id }}/work"><input type="hidden" name="token" value="{{ csrf }}"><button>Ask Athena to look again</button></form>
+</div>
+{% if snap.customer %}<p class="note">Customer: {{ snap.customer.name or '—' }} {% if snap.customer.email %}&lt;{{ snap.customer.email }}&gt;{% endif %}</p>{% endif %}
+{% if c.summary %}<div class="panel"><b>Athena's summary</b><pre class="body">{{ c.summary }}</pre></div>{% endif %}
+{% if c.root_cause %}<div class="panel"><b>Root cause</b><pre class="body">{{ c.root_cause }}</pre><b>Resolution</b><pre class="body">{{ c.resolution }}</pre></div>{% endif %}
+
+{% if drafts %}<h2>Drafts</h2>{% for d in drafts %}{% include "_draft.html" %}{% endfor %}{% endif %}
+
+{% if snap.engineering_issues %}
+<h2>Engineering</h2>
+<table><tr><th>Issue</th><th>State</th><th>Owner</th><th>Next update</th></tr>
+{% for i in snap.engineering_issues %}<tr><td><a href="{{ i.url }}">{{ i.title or i.url }}</a></td><td>{{ i.state }}</td><td>{{ i.owner or '—' }}</td><td>{{ i.next_update_due or '—' }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+<h2>Conversation</h2>
+{% for m in snap.messages_newest_first %}
+<div class="msg {{ m.direction }}"><div class="meta">{{ m.direction }} · {{ m.author }} · {{ m.at }}</div><pre class="body">{{ m.body }}</pre></div>
+{% endfor %}
+
+<h2>Activity</h2>
+<table>{% for a in snap.recent_activity %}<tr><td>{{ a.at }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td></tr>{% endfor %}</table>
+{% endblock %}

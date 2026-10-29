@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Knowledge{% endblock %}
+{% block content %}
+<h1>Knowledge</h1>
+<form method="get" class="actions" style="margin-bottom:16px"><input type="search" name="q" value="{{ q }}" placeholder="Search knowledge"><button>Search</button></form>
+{% if q %}
+<h2>Results</h2>
+{% for h in hits %}<div class="panel"><b>{{ h.title }}</b> <span class="chip">{{ h.status }}</span> <span class="chip">{{ h.kind }}</span>{% if h.product %} <span class="chip">{{ h.product }}{% if h.version %} {{ h.version }}{% endif %}</span>{% endif %}
+<div class="note">{{ h.id }} · {{ h.source }}</div><pre class="body">{{ h.excerpt }}</pre></div>
+{% else %}<p class="note">No matches.</p>{% endfor %}
+{% endif %}
+<h2>Proposed by Athena ({{ proposed|length }})</h2>
+<p class="note">Proposals aren't used as official guidance until verified.</p>
+{% for k in proposed %}
+<div class="panel"><b>{{ k.title }}</b> <span class="chip">{{ k.kind }}</span>{% if k.product %} <span class="chip">{{ k.product }}</span>{% endif %}
+<div class="note">{{ k.id }} · {{ k.source }} · {{ k.created_at.strftime('%Y-%m-%d') }}</div>
+<pre class="body">{{ k.body }}</pre>
+<div class="actions">
+  <form method="post" action="/ui/knowledge/{{ k.id }}/verified"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">Verify</button></form>
+  <form method="post" action="/ui/knowledge/{{ k.id }}/rejected"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Reject</button></form>
+</div></div>
+{% else %}<div class="panel note">No proposals.</div>{% endfor %}
+{% endblock %}

@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import select
+
+from athena.db import AgentRun, Draft, Message
+from athena.tooling import Tool, schema
+
+from conftest import FakeClient, message_event, response, text_block, tool_block
+
+
+async def test_proactive_run_drafts_but_never_sends(athena, channel):
+    case_id = (await athena.ingest(message_event())).case_id
+    athena.brain._client = FakeClient([
+        response(tool_block("search_knowledge", {"query": "site down"}, "t1")),
+        response(tool_block("draft_reply", {"case_id": case_id, "body": "We're on it. Can you share the error?",
+                                            "kind": "info_request", "confidence": 0.6}, "t2")),
+        response(text_block("Asked the customer for the exact error; draft waiting for approval.")),
+    ])
+    result = await athena.work_case(case_id)
+    assert result.stop_reason == "end_turn" and result.tool_calls == 2
+    with athena.db.session() as s:
+        draft = s.scalars(select(Draft).where(Draft.kind == "info_request")).one()
+        assert draft.status == "pending"
+        run = s.scalars(select(AgentRun)).one()
+        assert run.case_id == case_id and run.stop_reason == "end_turn" and run.tool_calls == 2
+        notes = s.scalars(select(Message).where(Message.direction == "internal")).all()
+        assert any("draft waiting" in n.body for n in notes)
+    assert [d.kind for d in channel.sent] == ["ack"]
+
+
+async def test_request_shape(athena):
+    client = FakeClient([response(text_block("hi"))])
+    athena.brain._client = client
+    await athena.ask("hello")
+    req = client.requests[0]
+    assert req["model"] == "claude-opus-5-5"
+    assert req["thinking"]["type"] == "adaptive"
+    assert req["output_config"] == {"effort": "high"}
+    assert req["fallbacks"] == "default" and req["betas"] == ["server-side-fallback-2026-07-01"]
+    assert req["cache_control"] == {"type": "ephemeral"}
+    names = [t["name"] for t in req["tools"]]
+    assert names == sorted(names)  # stable order keeps the prompt cache warm
+
+
+async def test_high_level_tool_is_queued_for_approval_then_runs(athena):
+    calls = []
+
+    async def restart(i, ctx):
+        calls.append(i)
+        return "php-fpm restarted"
+
+    athena.toolbox.register(Tool("restart_php", "Restart PHP-FPM for a site.", schema({"site": {"type": "string"}}, ["site"]),
+                                 restart, level=4, kind="execute"))
+    athena.brain._client = FakeClient([
+        response(tool_block("restart_php", {"site": "shop.example.com"})),
+        response(text_block("Restart proposed.")),
+    ])
+    result = await athena.ask("restart php on shop.example.com", origin="proactive")
+    assert calls == [] and len(result.queued_drafts) == 1
+    d = athena.dispatcher.get(result.queued_drafts[0])
+    assert d.kind == "action" and d.required_level == 4
+
+
+    from athena.dispatch import DispatchError
+
+    with pytest.raises(DispatchError):
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)  # L3 reviewer
+    d = await athena.dispatcher.approve(d.id, "lead", revision=d.revision)
+    assert d.status == "sent" and calls == [{"site": "shop.example.com"}]
+
+
+async def test_tool_output_is_redacted_before_the_model_sees_it(athena):
+    async def leaky(i, ctx):
+        return "DB_PASSWORD=hunter2 and key sk-ant-abcdefghijklmnop"
+
+    athena.toolbox.register(Tool("read_env", "Read env.", schema({}), leaky, level=0))
+    client = FakeClient([response(tool_block("read_env", {})), response(text_block("done"))])
+    athena.brain._client = client
+    await athena.ask("check env")
+    tool_result = client.requests[1]["messages"][-1]["content"][0]["content"]
+    assert "hunter2" not in tool_result and "sk-ant-abcdefghijklmnop" not in tool_result
+
+
+async def test_invalid_tool_input_returns_error_to_model(athena):
+    client = FakeClient([response(tool_block("get_case", {"nope": 1})), response(text_block("ok"))])
+    athena.brain._client = client
+    await athena.ask("x")
+    result = client.requests[1]["messages"][-1]["content"][0]
+    assert result["is_error"] and "missing 'case_id'" in result["content"]
+
+
+async def test_supervisor_only_mode_without_credentials(athena, channel):
+    athena.brain._client = None
+    athena.brain._client_error = "no key"
+    await athena.ingest(message_event())
+    stats = await athena.tick(wait=True)
+    assert stats["started"] == 0
+    assert any("Athena offline" in t for t, _ in channel.notices)
+
+
+def test_missing_credentials_means_supervisor_only(athena, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("ANTHROPIC_PROFILE", "athena-test-nonexistent")
+    athena.brain._client = None
+    assert athena.brain.available is False

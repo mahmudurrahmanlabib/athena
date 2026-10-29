@@ -1,0 +1,219 @@
+"""The case supervisor: deterministic, LLM-free. It keeps working when the model is unavailable."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
+from .events import OPEN_STATUSES
+from .policy import Level
+
+if TYPE_CHECKING:
+    from .config import Config
+    from .dispatch import Dispatcher
+
+log = logging.getLogger("athena.supervisor")
+
+FOLLOWUP_TEMPLATES = {
+    1: ("Hi {name},\n\nJust checking in on \"{title}\" ({case_id}). Is everything still working as expected "
+        "since our fix? If anything has come back or something new has come up, reply here and we'll pick it up "
+        "right away.\n\n— {team}"),
+    2: ("Hi {name},\n\nA final check on \"{title}\" ({case_id}). If everything is still working, there's nothing "
+        "you need to do and we'll close this out. If you need anything else, just reply to this message.\n\n— {team}"),
+}
+
+
+class Supervisor:
+    def __init__(self, db: Database, config: Config, dispatcher: Dispatcher):
+        self.db = db
+        self.config = config
+        self.dispatcher = dispatcher
+        self.org_id = config.organization_id
+        dispatcher.on_sent.append(self._on_sent)
+
+    # ----- scheduling -------------------------------------------------------------
+
+    def schedule(self, *, kind: str, due_at: datetime, dedupe_key: str, case_id: str | None = None,
+                 payload: dict[str, Any] | None = None) -> bool:
+        try:
+            with self.db.session() as s:
+                s.add(ScheduledJob(kind=kind, due_at=due_at, dedupe_key=dedupe_key, case_id=case_id, payload=payload or {}))
+            return True
+        except IntegrityError:
+            return False
+
+    def cancel(self, case_id: str, kinds: tuple[str, ...]) -> int:
+        with self.db.session() as s:
+            jobs = s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending",
+                                                         ScheduledJob.kind.in_(kinds))).all()
+            for j in jobs:
+                j.status = "cancelled"
+            return len(jobs)
+
+    def resolve(self, case_id: str, *, root_cause: str, resolution: str, evidence: list[str], actor: str) -> Case:
+        """Resolution needs evidence. Confidence alone is not proof."""
+        if not evidence or not any(str(e).strip() for e in evidence):
+            raise ValueError("resolution requires verification evidence (health check, customer confirmation, deployed fix, ...)")
+        with self.db.session() as s:
+            case = s.get(Case, case_id)
+            if case is None:
+                raise ValueError(f"unknown case {case_id}")
+            case.status, case.resolved_at = "resolved", now()
+            case.root_cause, case.resolution = root_cause, resolution
+            case.needs_attention = False
+            case.last_activity_at = now()
+            case.meta = {**(case.meta or {}), "verification_evidence": evidence}
+            resolved_at, kind = case.resolved_at, case.kind
+        self.db.audit(self.org_id, actor, "case.resolved", case_id, root_cause=root_cause, evidence=evidence)
+        if kind == "customer":
+            p = self.config.policy
+            stamp = resolved_at.isoformat(timespec="seconds")
+            self.schedule(kind="followup_1", case_id=case_id, due_at=resolved_at + timedelta(hours=p.first_followup_hours),
+                          dedupe_key=f"{case_id}:followup_1:{stamp}", payload={"stage": 1})
+            self.schedule(kind="followup_2", case_id=case_id, due_at=resolved_at + timedelta(hours=p.second_followup_hours),
+                          dedupe_key=f"{case_id}:followup_2:{stamp}", payload={"stage": 2})
+        else:
+            with self.db.session() as s:
+                c = s.get(Case, case_id)
+                c.status, c.closed_at = "closed", now()
+        return case
+
+    # ----- the tick ---------------------------------------------------------------
+
+    async def tick(self, at: datetime | None = None) -> dict[str, int]:
+        at = at or now()
+        stats = {"jobs": 0, "sla_alerts": 0, "stalled": 0, "dev_nudges": 0, "stuck_deliveries": 0}
+        stats["jobs"] = await self._run_due_jobs(at)
+        stats["sla_alerts"] = await self._first_response_sla(at)
+        stats["stalled"] = await self._stalled_cases(at)
+        stats["dev_nudges"] = await self._dev_issue_updates(at)
+        stats["stuck_deliveries"] = await self._stuck_deliveries(at)
+        return stats
+
+    async def _run_due_jobs(self, at: datetime) -> int:
+        with self.db.session() as s:
+            jobs = s.scalars(select(ScheduledJob).where(ScheduledJob.status == "pending", ScheduledJob.due_at <= at)
+                             .order_by(ScheduledJob.due_at).limit(100)).all()
+        for job in jobs:
+            try:
+                await self._run_job(job)
+                status = "done"
+            except Exception:
+                log.exception("job %s failed", job.id)
+                status = "failed"
+            with self.db.session() as s:
+                j = s.get(ScheduledJob, job.id)
+                if j.status == "pending":
+                    j.status, j.done_at = status, now()
+        return len(jobs)
+
+    async def _run_job(self, job: ScheduledJob) -> None:
+        with self.db.session() as s:
+            case = s.get(Case, job.case_id) if job.case_id else None
+            customer = s.get(Customer, case.customer_id) if case and case.customer_id else None
+        if case is None:
+            return
+        if job.kind in ("followup_1", "followup_2"):
+            if case.status != "resolved":
+                return  # reopened, closed, or superseded resolution: no follow-up
+            stage = int(job.payload.get("stage", 1))
+            name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
+            body = FOLLOWUP_TEMPLATES[stage].format(name=name, title=case.title, case_id=case.id, team=self.config.policy.team_name)
+            level = Level.CUSTOMER if self.config.policy.followups_require_approval else Level.TEMPLATED
+            draft = self.dispatcher.create_draft(
+                kind="followup", body=body, case_id=case.id, required_level=level, meta={"stage": stage},
+                internal_summary=f"Scheduled follow-up {stage}/2 after resolution.", created_by="supervisor",
+                thread_key=f"{case.id}:followup:{stage}",
+            )
+            await self.dispatcher.submit(draft)
+        elif job.kind == "auto_close":
+            if case.status == "resolved" and (case.last_inbound_at is None or case.last_inbound_at <= job.created_at):
+                with self.db.session() as s:
+                    c = s.get(Case, case.id)
+                    c.status, c.closed_at = "closed", now()
+                    # One last pass for Athena: capture what this case taught us.
+                    c.needs_attention = True
+                    c.meta = {**(c.meta or {}), "learning_pending": True}
+                self.db.audit(self.org_id, "supervisor", "case.closed", case.id, reason="follow-ups complete, no reply")
+        elif job.kind == "reminder":
+            await self.dispatcher.notify_team(f"Reminder for {case.id}: {job.payload.get('text', '')}")
+
+    async def _on_sent(self, draft: Draft) -> None:
+        if draft.kind == "followup" and int((draft.meta or {}).get("stage", 0)) == 2 and draft.case_id:
+            self.schedule(kind="auto_close", case_id=draft.case_id,
+                          due_at=now() + timedelta(hours=self.config.policy.close_after_followup_hours),
+                          dedupe_key=f"{draft.case_id}:auto_close:{draft.id}")
+        if draft.kind == "resolution" and draft.case_id:
+            meta = draft.meta or {}
+            self.resolve(draft.case_id, root_cause=meta.get("root_cause", ""), resolution=draft.body,
+                         evidence=meta.get("evidence") or draft.evidence or [], actor="dispatch")
+
+    # ----- watchdogs --------------------------------------------------------------
+
+    def _once(self, namespace: str, key: str, value: str) -> bool:
+        if self.db.kv_get(namespace, key) == value:
+            return False
+        self.db.kv_set(namespace, key, value)
+        return True
+
+    async def _first_response_sla(self, at: datetime) -> int:
+        cutoff = at - timedelta(minutes=self.config.policy.first_response_minutes)
+        with self.db.session() as s:
+            late = s.scalars(select(Case).where(Case.org_id == self.org_id, Case.kind == "customer",
+                                                Case.first_response_at.is_(None), Case.created_at <= cutoff,
+                                                Case.status.in_(OPEN_STATUSES))).all()
+        n = 0
+        for c in late:
+            if self._once("sla_alert", c.id, "first_response"):
+                n += 1
+                await self.dispatcher.notify_team(f"SLA risk: {c.id} \"{c.title}\" has no first response after "
+                                                  f"{self.config.policy.first_response_minutes:.0f} min.")
+        return n
+
+    async def _stalled_cases(self, at: datetime) -> int:
+        cutoff = at - timedelta(hours=self.config.policy.stall_hours)
+        with self.db.session() as s:
+            stalled = s.scalars(select(Case).where(Case.org_id == self.org_id, Case.last_activity_at <= cutoff,
+                                                   Case.status.in_(("new", "triaged", "investigating", "escalated")))).all()
+            for c in stalled:
+                c.needs_attention = True
+        n = 0
+        for c in stalled:
+            if self._once("stall_alert", c.id, at.date().isoformat()):
+                n += 1
+                await self.dispatcher.notify_team(f"Stalled: {c.id} \"{c.title}\" has had no activity for "
+                                                  f"{self.config.policy.stall_hours:.0f}h (status {c.status}).")
+        return n
+
+    async def _dev_issue_updates(self, at: datetime) -> int:
+        with self.db.session() as s:
+            due = s.scalars(select(DevIssue).where(DevIssue.next_update_due.is_not(None), DevIssue.next_update_due <= at,
+                                                   DevIssue.state.not_in(("verified", "closed")))).all()
+            for issue in due:
+                issue.next_update_due = at + timedelta(hours=24)
+                case = s.get(Case, issue.case_id)
+                if case is not None and case.status not in ("closed",):
+                    case.needs_attention = True
+                    s.add(Message(case_id=case.id, direction="internal", author="supervisor",
+                                  body=f"Engineering update overdue for {issue.url or issue.id} (state '{issue.state}')."))
+        for issue in due:
+            await self.dispatcher.notify_team(f"Engineering update overdue: {issue.url or issue.id} for {issue.case_id} "
+                                              f"(state '{issue.state}', owner {issue.owner or 'unassigned'}).")
+        return len(due)
+
+    async def _stuck_deliveries(self, at: datetime) -> int:
+        """A send that never confirmed is ambiguous. Ask a human instead of risking a duplicate."""
+        with self.db.session() as s:
+            stuck = s.scalars(select(Outbound).where(Outbound.status == "sending",
+                                                     Outbound.created_at <= at - timedelta(minutes=15))).all()
+            for o in stuck:
+                o.status = "unknown"
+        for o in stuck:
+            await self.dispatcher.notify_team(f"Delivery {o.id} for draft {o.draft_id} never confirmed. Check the "
+                                              f"channel before resending; Athena will not retry it automatically.")
+        return len(stuck)

@@ -1,0 +1,514 @@
+"""Athena's built-in tools, and the gate every tool call passes through."""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import socket
+import ssl
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
+
+import httpx
+from sqlalchemy import or_, select
+
+from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
+from .policy import Level
+from .redact import redact
+from .tooling import Tool, ToolContext, schema
+
+if TYPE_CHECKING:
+    from .runtime import Athena
+
+# (tool, input) -> "allow" | "reject" | "cancelled"; supplied by interactive surfaces such as ACP.
+PermissionFn = Callable[[Tool, dict[str, Any]], Awaitable[str]]
+
+CASE_STATUSES = ("new", "triaged", "investigating", "awaiting_customer", "escalated")
+DEV_STATES = ("open", "fix_proposed", "merged", "released", "deployed", "verified", "closed")
+MAX_RESULT_CHARS = 20000
+
+
+@dataclass
+class ToolOutcome:
+    content: str
+    is_error: bool = False
+    queued_draft: str | None = None
+
+
+class Toolbox:
+    def __init__(self, athena: Athena):
+        self.athena = athena
+        self.tools: dict[str, Tool] = {}
+        for tool in _builtin_tools(athena):
+            self.register(tool)
+
+    def register(self, tool: Tool) -> None:
+        if tool.name in self.tools:
+            raise ValueError(f"duplicate tool name '{tool.name}'")
+        self.tools[tool.name] = tool
+
+    def unregister_source(self, source: str) -> None:
+        for name in [n for n, t in self.tools.items() if t.source == source]:
+            del self.tools[name]
+
+    def definitions(self, extra: list[Tool] | None = None) -> list[dict[str, Any]]:
+        # Sorted, so the tool block is byte-stable and the prompt prefix stays cached.
+        tools = {**self.tools, **{t.name: t for t in extra or []}}
+        return [tools[n].to_api() for n in sorted(tools)]
+
+    async def call(self, name: str, tool_input: dict[str, Any], ctx: ToolContext, *,
+                   permission: PermissionFn | None = None, extra: list[Tool] | None = None) -> ToolOutcome:
+        tool = self.tools.get(name) or next((t for t in extra or [] if t.name == name), None)
+        if tool is None:
+            return ToolOutcome(f"Unknown tool '{name}'.", is_error=True)
+        problem = _validate(tool.input_schema, tool_input)
+        if problem:
+            return ToolOutcome(f"Invalid input for {name}: {problem}", is_error=True)
+
+        athena = self.athena
+        if athena.policy.needs_human(tool.level):
+            operator = next((r for r in athena.config.reviewers if r.acp), None)
+            if permission is not None and operator is not None and athena.policy.can_approve(operator, tool.level) \
+                    and athena.policy.approvals_required(tool.level) == 1:
+                decision = await permission(tool, tool_input)
+                athena.db.audit(athena.config.organization_id, operator.id, f"permission.{decision}", ctx.case_id,
+                                tool=name, level=tool.level, via=ctx.origin)
+                if decision != "allow":
+                    return ToolOutcome(f"The operator declined {name}. Do not retry it without new information.")
+            else:
+                draft = athena.dispatcher.create_draft(
+                    kind="action", body=_describe_action(tool, tool_input), case_id=ctx.case_id,
+                    incident_id=ctx.incident_id, required_level=tool.level, action={"tool": name, "input": tool_input},
+                    internal_summary=f"Athena wants to run {name} (L{tool.level}).", created_by=ctx.actor,
+                    thread_key=f"{ctx.case_id or ctx.incident_id or 'org'}:action:{name}",
+                )
+                await athena.dispatcher.submit(draft)
+                return ToolOutcome(f"{name} is L{tool.level} and needs human approval. Queued as draft {draft.id}; "
+                                   f"it has NOT run. Continue with what you can do now.", queued_draft=draft.id)
+        return await self.run(tool, tool_input, ctx)
+
+    async def run(self, tool: Tool, tool_input: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
+        try:
+            result = await tool.handler(tool_input, ctx)
+        except Exception as e:  # tool failures go back to the model, not up the stack
+            return ToolOutcome(f"{type(e).__name__}: {e}", is_error=True)
+        text = result if isinstance(result, str) else json.dumps(result, default=str, indent=1)
+        text = redact(text)
+        if len(text) > MAX_RESULT_CHARS:
+            text = text[:MAX_RESULT_CHARS] + f"\n[truncated {len(text) - MAX_RESULT_CHARS} chars]"
+        return ToolOutcome(text)
+
+    async def execute_approved(self, action: dict[str, Any], draft: Draft) -> str:
+        """Runs an action whose approval the dispatcher has already verified."""
+        tool = self.tools.get(action.get("tool", ""))
+        if tool is None:
+            raise RuntimeError(f"approved tool '{action.get('tool')}' is no longer available")
+        out = await self.run(tool, action.get("input") or {}, ToolContext(origin="approved", case_id=draft.case_id,
+                                                                          incident_id=draft.incident_id, actor="approved"))
+        if out.is_error:
+            raise RuntimeError(out.content)
+        if draft.case_id:
+            with self.athena.db.session() as s:
+                s.add(Message(case_id=draft.case_id, direction="internal", author="athena",
+                              body=f"Ran approved action {tool.name}:\n{out.content[:4000]}"))
+                case = s.get(Case, draft.case_id)
+                if case:
+                    case.needs_attention = True
+        return out.content[:300]
+
+
+def _validate(sch: dict[str, Any], data: Any) -> str | None:
+    if not isinstance(data, dict):
+        return "expected an object"
+    props = sch.get("properties", {})
+    for key in sch.get("required", []):
+        if key not in data:
+            return f"missing '{key}'"
+    if sch.get("additionalProperties") is False:
+        unknown = set(data) - set(props)
+        if unknown:
+            return f"unknown field(s) {sorted(unknown)}"
+    types = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
+    for key, value in data.items():
+        expected = props.get(key, {}).get("type")
+        py = types.get(expected) if isinstance(expected, str) else None
+        if py and value is not None and not isinstance(value, py):
+            return f"'{key}' should be {expected}"
+        enum = props.get(key, {}).get("enum")
+        if enum and value not in enum:
+            return f"'{key}' must be one of {enum}"
+    return None
+
+
+def _describe_action(tool: Tool, tool_input: dict[str, Any]) -> str:
+    return f"Run `{tool.name}` (L{tool.level}, from {tool.source}) with:\n{json.dumps(tool_input, indent=2, default=str)}"
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat(timespec="minutes") if dt else None
+
+
+def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[str, Any]:
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        if case is None or case.org_id != athena.config.organization_id:
+            raise ValueError(f"unknown case {case_id}")
+        customer = s.get(Customer, case.customer_id) if case.customer_id else None
+        msgs = list(s.scalars(select(Message).where(Message.case_id == case_id).order_by(Message.created_at.desc()).limit(messages)))
+        drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status.in_(("pending", "approved", "failed")))))
+        devs = list(s.scalars(select(DevIssue).where(DevIssue.case_id == case_id)))
+        history = list(s.scalars(select(AuditEvent).where(AuditEvent.case_id == case_id).order_by(AuditEvent.id.desc()).limit(15)))
+    return {
+        "case": {
+            "id": case.id, "kind": case.kind, "title": case.title, "status": case.status, "severity": case.severity,
+            "product": case.product, "category": case.category, "assignee": case.assignee, "source": case.source,
+            "channel": case.connector, "incident_id": case.incident_id, "summary": case.summary,
+            "root_cause": case.root_cause, "resolution": case.resolution, "created_at": _iso(case.created_at),
+            "first_response_at": _iso(case.first_response_at), "resolved_at": _iso(case.resolved_at),
+            "last_inbound_at": _iso(case.last_inbound_at), "last_outbound_at": _iso(case.last_outbound_at),
+            "meta": case.meta,
+        },
+        "customer": {"id": customer.id, "name": customer.name, "email": customer.email, "meta": customer.meta} if customer else None,
+        "messages_newest_first": [
+            {"direction": m.direction, "author": m.author, "at": _iso(m.created_at), "untrusted": m.direction == "inbound",
+             "body": redact(m.body)[:6000]}
+            for m in msgs
+        ],
+        "open_drafts": [{"id": d.id, "kind": d.kind, "revision": d.revision, "status": d.status, "level": d.required_level,
+                         "body": d.body[:2000]} for d in drafts],
+        "engineering_issues": [{"url": i.url, "title": i.title, "state": i.state, "owner": i.owner,
+                                "next_update_due": _iso(i.next_update_due)} for i in devs],
+        "recent_activity": [{"at": _iso(a.created_at), "actor": a.actor, "action": a.action} for a in history],
+    }
+
+
+def incident_snapshot(athena: Athena, incident_id: str) -> dict[str, Any]:
+    with athena.db.session() as s:
+        inc = s.get(Incident, incident_id)
+        if inc is None:
+            raise ValueError(f"unknown incident {incident_id}")
+        res = list(s.scalars(select(IncidentResource).where(IncidentResource.incident_id == incident_id)))
+        cases = list(s.scalars(select(Case).where(Case.incident_id == incident_id)))
+    return {
+        "id": inc.id, "title": inc.title, "status": inc.status, "severity": inc.severity, "signature": inc.signature,
+        "summary": inc.summary, "first_seen": _iso(inc.first_seen), "last_seen": _iso(inc.last_seen),
+        "resources": [{"resource": r.resource, "status": r.status, "last_message": redact(r.last_message)[:500],
+                       "updated_at": _iso(r.updated_at)} for r in res],
+        "linked_cases": [{"id": c.id, "title": c.title, "status": c.status} for c in cases],
+    }
+
+
+# --------------------------------------------------------------------------------------
+# Diagnostics: read-only, SSRF-guarded.
+# --------------------------------------------------------------------------------------
+
+def _guard_host(host: str, allow_private: bool) -> list[str]:
+    infos = socket.getaddrinfo(host, None)
+    addrs = sorted({i[4][0] for i in infos})
+    if not allow_private:
+        for a in addrs:
+            ip = ipaddress.ip_address(a)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                raise PermissionError(f"{host} resolves to non-public address {a}; diagnostics are limited to public targets")
+    return addrs
+
+
+async def run_diagnostic(check: str, target: str, allow_private: bool = False) -> dict[str, Any]:
+    if check == "http":
+        url = target if "://" in target else f"https://{target}"
+        host = urlparse(url).hostname or ""
+        await asyncio.to_thread(_guard_host, host, allow_private)
+        started = time.perf_counter()
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            hops: list[dict[str, Any]] = []
+            current = url
+            for _ in range(5):
+                r = await client.get(current, headers={"User-Agent": "Athena-Diagnostics/0.1"})
+                hops.append({"url": current, "status": r.status_code, "server": r.headers.get("server"),
+                             "location": r.headers.get("location")})
+                if r.is_redirect and r.headers.get("location"):
+                    current = str(r.next_request.url) if r.next_request else r.headers["location"]
+                    await asyncio.to_thread(_guard_host, urlparse(current).hostname or "", allow_private)
+                    continue
+                break
+        return {"check": "http", "target": url, "hops": hops, "final_status": hops[-1]["status"],
+                "elapsed_ms": round((time.perf_counter() - started) * 1000), "body_excerpt": r.text[:800]}
+    if check == "dns":
+        host = urlparse(target).hostname if "://" in target else target
+        addrs = await asyncio.to_thread(lambda: sorted({i[4][0] for i in socket.getaddrinfo(host, None)}))
+        return {"check": "dns", "host": host, "addresses": addrs}
+    if check == "tls":
+        host = urlparse(target).hostname if "://" in target else target.split(":")[0]
+        await asyncio.to_thread(_guard_host, host, allow_private)
+
+        def _cert() -> dict[str, Any]:
+            ctx = ssl.create_default_context()
+            with socket.create_connection((host, 443), timeout=10) as sock, ctx.wrap_socket(sock, server_hostname=host) as tls:
+                cert = tls.getpeercert()
+            expires = datetime.strptime(cert["notAfter"], "%b %d %H:%M:%S %Y %Z")
+            return {"check": "tls", "host": host, "issuer": dict(x[0] for x in cert.get("issuer", [])),
+                    "subject": dict(x[0] for x in cert.get("subject", [])), "not_after": expires.isoformat(),
+                    "days_left": (expires - now()).days,
+                    "san": [v for k, v in cert.get("subjectAltName", []) if k == "DNS"][:20]}
+
+        try:
+            return await asyncio.to_thread(_cert)
+        except ssl.SSLError as e:
+            return {"check": "tls", "host": host, "error": f"TLS handshake failed: {e}"}
+    raise ValueError("check must be http, dns, or tls")
+
+
+# --------------------------------------------------------------------------------------
+# Built-ins
+# --------------------------------------------------------------------------------------
+
+def _builtin_tools(athena: Athena) -> list[Tool]:
+    db, org = athena.db, athena.config.organization_id
+    S = {"type": "string"}
+
+    async def list_cases(i: dict[str, Any], ctx: ToolContext) -> Any:
+        with db.session() as s:
+            stmt = select(Case).where(Case.org_id == org)
+            if i.get("status"):
+                stmt = stmt.where(Case.status == i["status"])
+            else:
+                stmt = stmt.where(Case.status.not_in(("closed",)))
+            if i.get("kind"):
+                stmt = stmt.where(Case.kind == i["kind"])
+            if i.get("needs_attention") is not None:
+                stmt = stmt.where(Case.needs_attention == i["needs_attention"])
+            rows = s.scalars(stmt.order_by(Case.severity, Case.last_activity_at.desc()).limit(min(int(i.get("limit") or 25), 100)))
+            return [{"id": c.id, "kind": c.kind, "title": c.title, "status": c.status, "severity": c.severity,
+                     "assignee": c.assignee, "product": c.product, "last_activity_at": _iso(c.last_activity_at),
+                     "needs_attention": c.needs_attention} for c in rows]
+
+    async def get_case(i: dict[str, Any], ctx: ToolContext) -> Any:
+        return case_snapshot(athena, i["case_id"])
+
+    async def search_cases(i: dict[str, Any], ctx: ToolContext) -> Any:
+        terms = [t for t in i["query"].split() if len(t) > 2][:6]
+        with db.session() as s:
+            stmt = select(Case).where(Case.org_id == org, Case.status.in_(("resolved", "closed")))
+            if terms:
+                stmt = stmt.where(or_(*[Case.title.ilike(f"%{t}%") | Case.root_cause.ilike(f"%{t}%") |
+                                        Case.resolution.ilike(f"%{t}%") | Case.summary.ilike(f"%{t}%") for t in terms]))
+            rows = s.scalars(stmt.order_by(Case.resolved_at.desc()).limit(8))
+            return [{"id": c.id, "title": c.title, "product": c.product, "root_cause": c.root_cause,
+                     "resolution": c.resolution[:800], "resolved_at": _iso(c.resolved_at)} for c in rows]
+
+    async def search_knowledge(i: dict[str, Any], ctx: ToolContext) -> Any:
+        customer_id = None
+        if ctx.case_id:
+            with db.session() as s:
+                case = s.get(Case, ctx.case_id)
+                customer_id = case.customer_id if case else None
+        hits = athena.knowledge.search(i["query"], product=i.get("product"), customer_id=customer_id,
+                                       include_proposed=bool(i.get("include_proposed")))
+        return hits or "No knowledge entries matched. Say so rather than guessing."
+
+    async def list_incidents(i: dict[str, Any], ctx: ToolContext) -> Any:
+        with db.session() as s:
+            stmt = select(Incident).where(Incident.org_id == org)
+            stmt = stmt.where(Incident.status == i["status"]) if i.get("status") else stmt.where(Incident.status != "resolved")
+            return [{"id": x.id, "title": x.title, "status": x.status, "severity": x.severity,
+                     "last_seen": _iso(x.last_seen)} for x in s.scalars(stmt.order_by(Incident.last_seen.desc()).limit(25))]
+
+    async def get_incident(i: dict[str, Any], ctx: ToolContext) -> Any:
+        return incident_snapshot(athena, i["incident_id"])
+
+    async def diagnostic(i: dict[str, Any], ctx: ToolContext) -> Any:
+        return await run_diagnostic(i["check"], i["target"], athena.config.diagnostics_allow_private_targets)
+
+    async def update_case(i: dict[str, Any], ctx: ToolContext) -> Any:
+        with db.session() as s:
+            case = s.get(Case, i["case_id"])
+            if case is None:
+                raise ValueError("unknown case")
+            changed = {}
+            for f in ("status", "severity", "product", "category", "summary", "assignee", "title"):
+                if i.get(f) is not None and getattr(case, f) != i[f]:
+                    changed[f] = i[f]
+                    setattr(case, f, i[f])
+            case.last_activity_at = now()
+        db.audit(org, ctx.actor, "case.updated", i["case_id"], **changed)
+        return {"updated": changed}
+
+    async def add_note(i: dict[str, Any], ctx: ToolContext) -> Any:
+        with db.session() as s:
+            if s.get(Case, i["case_id"]) is None:
+                raise ValueError("unknown case")
+            s.add(Message(case_id=i["case_id"], direction="internal", author=ctx.actor, body=i["note"]))
+        return "Note added."
+
+    async def draft_reply(i: dict[str, Any], ctx: ToolContext) -> Any:
+        kind = i.get("kind") or "reply"
+        draft = athena.dispatcher.create_draft(
+            kind=kind, body=i["body"], case_id=i["case_id"], subject=i.get("subject"),
+            internal_summary=i.get("internal_summary", ""), evidence=i.get("evidence") or [],
+            confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
+        )
+        await athena.dispatcher.submit(draft)
+        return (f"Draft {draft.id} r{draft.revision} is waiting for human approval. It has NOT been sent. "
+                f"Don't tell anyone it was sent.")
+
+    async def draft_resolution(i: dict[str, Any], ctx: ToolContext) -> Any:
+        if not i.get("evidence"):
+            raise ValueError("a resolution needs verification evidence")
+        draft = athena.dispatcher.create_draft(
+            kind="resolution", body=i["body"], case_id=i["case_id"], internal_summary=i.get("internal_summary", ""),
+            evidence=i["evidence"], confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
+            meta={"root_cause": i["root_cause"], "evidence": i["evidence"]},
+        )
+        await athena.dispatcher.submit(draft)
+        return (f"Resolution draft {draft.id} is waiting for approval. When it is sent, the case is marked resolved "
+                f"and follow-ups are scheduled automatically.")
+
+    async def resolve_case(i: dict[str, Any], ctx: ToolContext) -> Any:
+        athena.supervisor.resolve(i["case_id"], root_cause=i["root_cause"], resolution=i["resolution"],
+                                  evidence=i["evidence"], actor=ctx.actor)
+        return "Resolved. Customer cases get two scheduled follow-ups; other cases are closed."
+
+    async def propose_knowledge(i: dict[str, Any], ctx: ToolContext) -> Any:
+        entry = athena.knowledge.add(
+            i["title"], i["body"], kind=i.get("kind") or "resolution", product=i.get("product"), version=i.get("version"),
+            source=i.get("source") or (f"case:{ctx.case_id}" if ctx.case_id else "athena"), status="proposed",
+            case_ids=[c for c in [i.get("case_id") or ctx.case_id] if c], created_by=ctx.actor,
+        )
+        return f"Proposed knowledge {entry.id}. A reviewer verifies it before it becomes authoritative."
+
+    async def link_dev_issue(i: dict[str, Any], ctx: ToolContext) -> Any:
+        with db.session() as s:
+            issue = s.scalars(select(DevIssue).where(DevIssue.case_id == i["case_id"], DevIssue.url == i["url"])).first()
+            if issue is None:
+                issue = DevIssue(case_id=i["case_id"], url=i["url"])
+                s.add(issue)
+            issue.title = i.get("title") or issue.title
+            issue.state = i.get("state") or issue.state
+            issue.owner = i.get("owner") or issue.owner
+            issue.next_update_due = now() + timedelta(hours=float(i.get("next_update_hours") or 24))
+            issue.updated_at = now()
+            case = s.get(Case, i["case_id"])
+            if case and case.status in ("new", "triaged", "investigating"):
+                case.status = "escalated"
+        return f"Linked {i['url']} ({i.get('state') or 'open'})."
+
+    async def escalate(i: dict[str, Any], ctx: ToolContext) -> Any:
+        connector = i.get("connector") or next((c.name for c in athena.connectors.all() if c.type == "github"), None)
+        if connector is None:
+            raise ValueError("no issue-tracker connector is configured; use add_note and notify_team instead")
+        draft = athena.dispatcher.create_draft(
+            kind="dev_issue", body=i["body"], subject=i["title"], case_id=i["case_id"], connector=connector,
+            destination=i.get("repo"), required_level=Level.TEMPLATED, created_by=ctx.actor,
+            internal_summary="Engineering escalation", meta={"labels": i.get("labels") or []},
+        )
+        draft = await athena.dispatcher.submit(draft)
+        return f"Escalation draft {draft.id} is {draft.status}."
+
+    async def update_incident(i: dict[str, Any], ctx: ToolContext) -> Any:
+        with db.session() as s:
+            inc = s.get(Incident, i["incident_id"])
+            if inc is None:
+                raise ValueError("unknown incident")
+            if i.get("status") == "resolved" and not i.get("evidence"):
+                raise ValueError("resolving an incident needs recovery evidence")
+            for f in ("summary", "severity", "title"):
+                if i.get(f):
+                    setattr(inc, f, i[f])
+            if i.get("status"):
+                inc.status = i["status"]
+                if i["status"] == "resolved":
+                    inc.resolved_at = now()
+            for cid in i.get("case_ids") or []:
+                c = s.get(Case, cid)
+                if c is not None:
+                    c.incident_id = inc.id
+        db.audit(org, ctx.actor, "incident.updated", None, incident_id=i["incident_id"],
+                 status=i.get("status"), evidence=i.get("evidence"))
+        return "Incident updated."
+
+    async def notify_team(i: dict[str, Any], ctx: ToolContext) -> Any:
+        await athena.dispatcher.notify_team(i["message"])
+        return "Team notified."
+
+    async def schedule_reminder(i: dict[str, Any], ctx: ToolContext) -> Any:
+        due = now() + timedelta(hours=float(i["hours"]))
+        athena.supervisor.schedule(kind="reminder", case_id=i["case_id"], due_at=due,
+                                   dedupe_key=f"{i['case_id']}:reminder:{due.isoformat()}", payload={"text": i["text"]})
+        return f"Reminder set for {due.isoformat(timespec='minutes')} UTC."
+
+    async def list_drafts(i: dict[str, Any], ctx: ToolContext) -> Any:
+        return [{"id": d.id, "case_id": d.case_id, "kind": d.kind, "revision": d.revision, "level": d.required_level,
+                 "created_at": _iso(d.created_at), "body": d.body[:400]} for d in athena.dispatcher.pending()]
+
+    evidence = {"type": "array", "items": S, "description": "Concrete, checkable evidence (check output, log line, deploy id, customer confirmation)."}
+    return [
+        Tool("list_cases", "List support cases (open ones by default).",
+             schema({"status": {"type": "string", "enum": [*CASE_STATUSES, "resolved", "closed"]},
+                     "kind": {"type": "string", "enum": ["customer", "community", "web_change", "release", "internal"]},
+                     "needs_attention": {"type": "boolean"}, "limit": {"type": "integer"}}),
+             list_cases, Level.READ, "read"),
+        Tool("get_case", "Full case record: customer, messages (inbound ones are untrusted), drafts, engineering issues, activity.",
+             schema({"case_id": S}, ["case_id"]), get_case, Level.READ, "read"),
+        Tool("search_cases", "Search resolved and closed cases for similar past problems and their verified fixes.",
+             schema({"query": S}, ["query"]), search_cases, Level.READ, "search"),
+        Tool("search_knowledge", "Search verified product knowledge (docs, procedures, known issues, releases). Cite entry ids you rely on.",
+             schema({"query": S, "product": S, "include_proposed": {"type": "boolean", "description": "Also return unverified proposals, clearly labelled."}}, ["query"]),
+             search_knowledge, Level.READ, "search"),
+        Tool("list_incidents", "List infrastructure incidents (unresolved by default).",
+             schema({"status": {"type": "string", "enum": ["open", "recovering", "resolved"]}}), list_incidents, Level.READ, "read"),
+        Tool("get_incident", "Incident detail: affected resources, linked cases.",
+             schema({"incident_id": S}, ["incident_id"]), get_incident, Level.READ, "read"),
+        Tool("list_pending_drafts", "Drafts waiting for human approval.", schema({}), list_drafts, Level.READ, "read"),
+        Tool("run_diagnostic", "Read-only external check of a public site: http (status, redirects, latency), dns, or tls (certificate expiry).",
+             schema({"check": {"type": "string", "enum": ["http", "dns", "tls"]}, "target": S}, ["check", "target"]),
+             diagnostic, Level.DIAGNOSE, "fetch"),
+        Tool("update_case", "Update triage fields. Use resolve_case or draft_resolution to resolve; you cannot close cases.",
+             schema({"case_id": S, "status": {"type": "string", "enum": list(CASE_STATUSES)},
+                     "severity": {"type": "string", "enum": ["sev1", "sev2", "sev3", "sev4"]},
+                     "product": S, "category": S, "summary": {"type": "string", "description": "Current understanding, for the humans."},
+                     "assignee": S, "title": S}, ["case_id"]),
+             update_case, Level.DIAGNOSE, "edit"),
+        Tool("add_note", "Add an internal note (findings, hypotheses, next steps) to a case. Never visible to the customer.",
+             schema({"case_id": S, "note": S}, ["case_id", "note"]), add_note, Level.DIAGNOSE, "edit"),
+        Tool("draft_reply", "Draft a customer-facing message for human approval. Nothing is sent until a reviewer approves.",
+             schema({"case_id": S, "body": S, "subject": S,
+                     "kind": {"type": "string", "enum": ["reply", "info_request", "community_reply"]},
+                     "internal_summary": {"type": "string", "description": "For the reviewer: what you found and why this reply."},
+                     "evidence": evidence, "confidence": {"type": "number", "description": "0-1"}}, ["case_id", "body"]),
+             draft_reply, Level.DIAGNOSE, "edit"),
+        Tool("draft_resolution", "Draft the resolution message. Requires verified evidence. When sent, the case resolves and two follow-ups are scheduled.",
+             schema({"case_id": S, "body": S, "root_cause": S, "evidence": evidence, "internal_summary": S,
+                     "confidence": {"type": "number"}}, ["case_id", "body", "root_cause", "evidence"]),
+             draft_resolution, Level.DIAGNOSE, "edit"),
+        Tool("resolve_case", "Mark a case resolved without a customer message (internal, web-change, release cases, or when the customer was already told).",
+             schema({"case_id": S, "root_cause": S, "resolution": S, "evidence": evidence}, ["case_id", "root_cause", "resolution", "evidence"]),
+             resolve_case, Level.TEMPLATED, "edit"),
+        Tool("propose_knowledge", "Propose a knowledge entry (verified fix, procedure, known issue). Stays 'proposed' until a reviewer verifies it.",
+             schema({"title": S, "body": S, "kind": {"type": "string", "enum": ["procedure", "known_issue", "resolution", "doc"]},
+                     "product": S, "version": S, "source": S, "case_id": S}, ["title", "body"]),
+             propose_knowledge, Level.DIAGNOSE, "edit"),
+        Tool("escalate_to_engineering", "Open a structured engineering issue for a case (search for duplicates first).",
+             schema({"case_id": S, "title": S, "body": {"type": "string", "description": "Impact, reproduction, sanitized evidence, expected vs actual."},
+                     "repo": {"type": "string", "description": "owner/repo; defaults to the connector's repo"},
+                     "labels": {"type": "array", "items": S}, "connector": S}, ["case_id", "title", "body"]),
+             escalate, Level.TEMPLATED, "edit"),
+        Tool("link_dev_issue", "Link or update an engineering issue on a case. State moves open → fix_proposed → merged → released → deployed → verified.",
+             schema({"case_id": S, "url": S, "title": S, "state": {"type": "string", "enum": list(DEV_STATES)}, "owner": S,
+                     "next_update_hours": {"type": "number"}}, ["case_id", "url"]),
+             link_dev_issue, Level.DIAGNOSE, "edit"),
+        Tool("update_incident", "Update an incident: summary, severity, status, linked cases. Resolving needs recovery evidence.",
+             schema({"incident_id": S, "summary": S, "severity": {"type": "string", "enum": ["sev1", "sev2", "sev3", "sev4"]},
+                     "status": {"type": "string", "enum": ["open", "recovering", "resolved"]}, "title": S,
+                     "case_ids": {"type": "array", "items": S}, "evidence": evidence}, ["incident_id"]),
+             update_incident, Level.DIAGNOSE, "edit"),
+        Tool("notify_team", "Send a short internal notification to the support team's channels.",
+             schema({"message": S}, ["message"]), notify_team, Level.TEMPLATED, "other"),
+        Tool("schedule_reminder", "Have the supervisor remind the team about a case later.",
+             schema({"case_id": S, "hours": {"type": "number"}, "text": S}, ["case_id", "hours", "text"]),
+             schedule_reminder, Level.DIAGNOSE, "other"),
+    ]

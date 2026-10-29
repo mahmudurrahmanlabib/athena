@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Athena{% endblock %} · {{ org }}</title>
+<link rel="stylesheet" href="/static/athena.css">
+</head>
+<body>
+<header>
+  <span class="brand">Athena</span>
+  <nav>
+    <a href="/">Inbox</a>
+    <a href="/approvals">Approvals{% if pending_count %} ({{ pending_count }}){% endif %}</a>
+    <a href="/knowledge">Knowledge</a>
+    <a href="/api/docs">API</a>
+  </nav>
+  <span class="me">{{ me.name or me.id }} · up to L{{ me.max_level }}</span>
+</header>
+<main>
+{% if request.query_params.get('error') %}<div class="error">{{ request.query_params.get('error') }}</div>{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

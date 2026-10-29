@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Inbox{% endblock %}
+{% block content %}
+{% if not model_available %}<div class="banner">Athena has no model access right now. The supervisor keeps running (follow-ups, SLAs, alerts), but cases need humans.</div>{% endif %}
+<div class="grid">
+  <div class="stat"><b>{{ metrics.new_customer_cases }}</b><span>new cases · 7d</span></div>
+  <div class="stat"><b>{{ metrics.resolved }}</b><span>resolved · 7d</span></div>
+  <div class="stat"><b>{{ metrics.pending_approvals }}</b><span>waiting for you</span></div>
+  <div class="stat"><b>{{ metrics.median_minutes_to_first_response if metrics.median_minutes_to_first_response is not none else '–' }}</b><span>median min to first response</span></div>
+  <div class="stat"><b>{{ metrics.median_hours_to_resolution if metrics.median_hours_to_resolution is not none else '–' }}</b><span>median h to resolution</span></div>
+  <div class="stat"><b>{{ metrics.followups_due_24h }}</b><span>follow-ups due · 24h</span></div>
+</div>
+{% if incidents %}
+<h2>Incidents</h2>
+<table><tr><th>Incident</th><th>Status</th><th>Severity</th><th>Last seen</th></tr>
+{% for i in incidents %}<tr><td>{{ i.title }}<div class="note">{{ i.id }}</div></td><td>{{ i.status }}</td><td class="{{ i.severity }}">{{ i.severity }}</td><td>{{ i.last_seen.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+<h2>Cases</h2>
+<table>
+<tr><th>Case</th><th>Status</th><th>Sev</th><th>Kind</th><th>Activity</th></tr>
+{% for c in cases %}
+<tr>
+  <td>{% if c.id in attention %}<span class="dot" title="Athena will work this"></span>{% endif %}<a href="/cases/{{ c.id }}">{{ c.title }}</a><div class="note">{{ c.id }}{% if c.assignee %} · {{ c.assignee }}{% endif %}</div></td>
+  <td>{{ c.status.replace('_', ' ') }}{% if c.meta and c.meta.get('awaiting_approval') %} <span class="chip">draft waiting</span>{% endif %}</td>
+  <td class="{{ c.severity }}">{{ c.severity }}</td>
+  <td>{{ c.kind }}</td>
+  <td>{{ c.last_activity_at.strftime('%m-%d %H:%M') }}</td>
+</tr>
+{% else %}<tr><td colspan="5" class="note">No open cases.</td></tr>{% endfor %}
+</table>
+{% endblock %}

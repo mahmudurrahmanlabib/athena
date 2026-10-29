@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from athena.db import Approval, Case, Draft, Message, Outbound, now
+from athena.dispatch import DispatchError
+
+from conftest import message_event
+
+
+async def _case(athena):
+    return (await athena.ingest(message_event())).case_id
+
+
+async def test_customer_reply_needs_approval(athena, channel):
+    case_id = await _case(athena)
+    d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=case_id))
+    assert d.status == "pending"
+    with pytest.raises(DispatchError, match="lacks a valid approval"):
+        await athena.dispatcher.execute(d.id)
+    assert [x.kind for x in channel.sent] == ["ack"]
+    assert any(n[1] and n[1]["id"] == d.id for n in channel.notices)  # reviewers were asked
+
+
+async def test_unauthorized_reviewer_cannot_approve(athena):
+    case_id = await _case(athena)
+    d = athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=case_id)
+    with pytest.raises(DispatchError, match="may not approve L3"):
+        await athena.dispatcher.approve(d.id, "junior", revision=d.revision)
+    with pytest.raises(DispatchError):
+        await athena.dispatcher.approve(d.id, "stranger", revision=d.revision)
+
+
+async def test_stale_revision_is_rejected(athena):
+    case_id = await _case(athena)
+    d1 = athena.dispatcher.create_draft(kind="reply", body="v1", case_id=case_id)
+    d2 = athena.dispatcher.edit(d1.id, body="v2", editor="agent")
+    assert d2.revision == d1.revision + 1
+    with pytest.raises(DispatchError, match="superseded"):
+        await athena.dispatcher.approve(d1.id, "agent", revision=d1.revision)
+    with pytest.raises(DispatchError, match="stale"):
+        await athena.dispatcher.approve(d2.id, "agent", revision=d1.revision)
+    with pytest.raises(DispatchError, match="stale"):
+        await athena.dispatcher.approve(d2.id, "agent", revision=d2.revision, content_hash="0" * 64)
+
+
+async def test_approved_message_is_sent_exactly_once(athena, channel):
+    case_id = await _case(athena)
+    d = athena.dispatcher.create_draft(kind="info_request", body="Which PHP version?", case_id=case_id)
+    d = await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    assert d.status == "sent"
+    again = await athena.dispatcher.execute(d.id)  # e.g. a retried webhook or a double click
+    assert again.status == "sent"
+    assert [x.body for x in channel.sent].count("Which PHP version?") == 1
+    with athena.db.session() as s:
+        assert s.get(Case, case_id).status == "awaiting_customer"
+        assert len(s.scalars(select(Outbound).where(Outbound.draft_id == d.id)).all()) == 1
+        assert s.scalars(select(Message).where(Message.direction == "outbound", Message.body == "Which PHP version?")).one()
+
+
+async def test_failed_delivery_can_retry_but_not_after_approval_expires(athena, channel):
+    case_id = await _case(athena)
+    d = athena.dispatcher.create_draft(kind="reply", body="Fixed!", case_id=case_id)
+    channel.fail_next = True
+    with pytest.raises(DispatchError, match="provider timeout"):
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    assert athena.dispatcher.get(d.id).status == "failed"
+    with athena.db.session() as s:
+        s.scalars(select(Approval).where(Approval.draft_id == d.id)).one().expires_at = now() - timedelta(minutes=1)
+    with pytest.raises(DispatchError, match="lacks a valid approval"):
+        await athena.dispatcher.execute(d.id)
+    with athena.db.session() as s:
+        s.scalars(select(Approval).where(Approval.draft_id == d.id)).one().expires_at = now() + timedelta(hours=1)
+    out = await athena.dispatcher.execute(d.id)
+    assert out.status == "sent" and out.attempts == 2
+
+
+async def test_restricted_actions_need_two_independent_reviewers(athena):
+    ran = []
+
+    async def executor(action, draft):
+        ran.append(action)
+        return "ok"
+
+    athena.dispatcher.action_executor = executor
+    d = athena.dispatcher.create_draft(kind="action", body="Restore backup over production", required_level=5,
+                                       action={"tool": "restore", "input": {}}, created_by="athena")
+    d = await athena.dispatcher.approve(d.id, "cto", revision=d.revision)
+    assert d.status == "pending" and not ran
+    with pytest.raises(DispatchError, match="already approved"):
+        await athena.dispatcher.approve(d.id, "cto", revision=d.revision)
+    d = await athena.dispatcher.approve(d.id, "sec", revision=d.revision)
+    assert d.status == "sent" and len(ran) == 1
+
+
+async def test_rejection_sends_athena_back_with_the_note(athena):
+    case_id = await _case(athena)
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = False
+    d = athena.dispatcher.create_draft(kind="reply", body="Reinstall WordPress", case_id=case_id)
+    await athena.dispatcher.reject(d.id, "agent", note="Too drastic; check the plugin first")
+    with athena.db.session() as s:
+        assert s.get(Case, case_id).needs_attention
+        assert s.get(Draft, d.id).status == "rejected"
+        assert "Too drastic" in s.scalars(select(Message).where(Message.direction == "internal")).one().body
+
+
+async def test_no_messages_to_closed_cases(athena):
+    case_id = await _case(athena)
+    d = athena.dispatcher.create_draft(kind="reply", body="Late reply", case_id=case_id)
+    with athena.db.session() as s:
+        s.get(Case, case_id).status = "closed"
+    with pytest.raises(DispatchError, match="closed"):
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)

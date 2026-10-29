@@ -1,0 +1,100 @@
+"""Telegram: team alerts, one-tap approvals (verified server-side), and optional customer chat."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from ..events import InboundEvent
+from .base import Connector, Delivery, register
+
+log = logging.getLogger("athena.telegram")
+
+
+@register
+class Telegram(Connector):
+    type = "telegram"
+    capabilities = frozenset({"intake", "notify", "approve", "deliver"})
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.poll_seconds = float(self.settings.get("poll_seconds", 5))
+
+    @property
+    def api(self) -> str:
+        return f"https://api.telegram.org/bot{self.setting('bot_token', required=True)}"
+
+    @property
+    def team_chats(self) -> list[int]:
+        return [int(c) for c in self.setting("team_chat_ids", [])]
+
+    async def _call(self, method: str, **payload: Any) -> Any:
+        r = await self.http.post(f"{self.api}/{method}", json=payload)
+        r.raise_for_status()
+        data = r.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"Telegram {method}: {data.get('description')}")
+        return data.get("result")
+
+    async def notify(self, text: str, *, draft: dict[str, Any] | None = None) -> None:
+        markup = None
+        if draft:
+            body = draft["body"] if len(draft["body"]) < 2500 else draft["body"][:2500] + "…"
+            text = (f"{text}\n\nCase: {draft.get('case_title') or draft.get('case_id') or '-'}\n"
+                    f"Reviewer note: {draft.get('internal_summary') or '-'}\n\n---\n{body}\n---\n{draft['console_url']}")
+            key = f"{draft['id']}:{draft['revision']}"
+            markup = {"inline_keyboard": [[
+                {"text": "✅ Approve", "callback_data": f"a:{key}"},
+                {"text": "✖️ Reject", "callback_data": f"r:{key}"},
+            ]]}
+        for chat in self.team_chats:
+            await self._call("sendMessage", chat_id=chat, text=text[:4000], reply_markup=markup,
+                             link_preview_options={"is_disabled": True})
+
+    async def poll(self) -> list[InboundEvent]:
+        offset = int(self.cursor("offset", 0))
+        updates = await self._call("getUpdates", offset=offset, timeout=0, allowed_updates=["message", "callback_query"])
+        events: list[InboundEvent] = []
+        for u in updates:
+            offset = max(offset, u["update_id"] + 1)
+            if "callback_query" in u:
+                await self._on_decision(u["callback_query"])
+            elif "message" in u and self.setting("customer_intake", False):
+                m = u["message"]
+                if m.get("chat", {}).get("id") in self.team_chats or not m.get("text"):
+                    continue
+                sender = m.get("from") or {}
+                events.append(InboundEvent(
+                    event_type="case.message.received", source=self.name, idempotency_key=f"msg:{m['chat']['id']}:{m['message_id']}",
+                    payload={"thread_ref": str(m["chat"]["id"]), "body": m["text"], "external_message_id": str(m["message_id"]),
+                             "customer": {"name": " ".join(filter(None, [sender.get("first_name"), sender.get("last_name")])),
+                                          "external_id": sender.get("id")}},
+                ))
+        self.save_cursor("offset", offset)
+        return events
+
+    async def _on_decision(self, cq: dict[str, Any]) -> None:
+        """Telegram is only the surface. The dispatcher re-verifies identity, level, revision, and expiry."""
+        from ..dispatch import DispatchError
+
+        tg_user = (cq.get("from") or {}).get("id")
+        reviewer = next((r for r in self.ctx.config.reviewers if r.telegram_id == tg_user), None)
+        try:
+            verb, draft_id, rev = cq.get("data", "").split(":")
+            if reviewer is None:
+                raise DispatchError("your Telegram account is not mapped to a reviewer")
+            if verb == "a":
+                d = await self.ctx.dispatcher.approve(draft_id, reviewer.id, revision=int(rev), via="telegram")
+                answer = f"Approved r{rev} — {d.status}"
+            else:
+                await self.ctx.dispatcher.reject(draft_id, reviewer.id, note="Rejected from Telegram", via="telegram")
+                answer = "Rejected. Athena will rethink it."
+        except (DispatchError, ValueError) as e:
+            answer = f"Not done: {e}"
+        await self._call("answerCallbackQuery", callback_query_id=cq["id"], text=answer[:190], show_alert=True)
+
+    async def deliver(self, d: Delivery) -> str:
+        if not d.thread_ref:
+            raise ValueError("no Telegram chat for this case")
+        result = await self._call("sendMessage", chat_id=int(d.thread_ref), text=d.body[:4000])
+        return str(result.get("message_id"))

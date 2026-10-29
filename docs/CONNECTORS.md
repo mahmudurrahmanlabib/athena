@@ -1,0 +1,108 @@
+# Connectors
+
+Every connector implements a small contract (`src/athena/connectors/base.py`):
+
+| Method | Purpose |
+|---|---|
+| `poll()` | pull new items → `InboundEvent`s (capability `intake`) |
+| `handle_webhook(body, headers)` | verify and parse pushes at `POST /webhooks/<name>` (capability `webhook`) |
+| `deliver(delivery)` | send an *approved* draft (capability `deliver`) |
+| `notify(text, draft=)` | alert the team; may carry approve/reject buttons (capability `notify`) |
+| `tools()` | extra tools Athena can call, each with an autonomy level |
+
+The intake dedupes every event by `source + idempotency_key`, so redelivered webhooks and overlapping polls are harmless.
+
+## Built-in
+
+| type | In | Out | Settings |
+|---|---|---|---|
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`) |
+| `crisp` | webhook `message:send` | operator messages | `website_id`, `identifier`, `key`, `webhook_secret` |
+| `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |
+| `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
+| `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues | `token`, `repo`, `release_repos`, `webhook_secret`, `labels` |
+| `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
+| `webwatch` | page fetch → normalized text → diff | — | `pages: [{url, label, region_regex, ignore_regex, min_changed_chars}]` |
+| `feeds` | RSS/Atom (WordPress.org, Reddit search, GitHub Discussions, advisories) | — | `feeds: [{url, platform, kind, keywords, reply_connector}]` |
+| `elevenlabs` | HMAC-verified post-call transcripts | — | `webhook_secret`, `tool_secret`, `reply_connector` |
+| `chat_webhook` | — | Slack/Mattermost/Discord/Google Chat notices | `url`, `style` |
+| `manual` | community-manager submissions | a "to post" queue for a human | `token` |
+
+### Uptime Kuma
+
+Add a **Webhook** notification. Set the URL to `https://athena.example.com/webhooks/monitoring`, the body to "Preset – application/json", and add the header `Authorization: Bearer <token>`.
+
+### Alertmanager
+
+```yaml
+receivers:
+  - name: athena
+    webhook_configs:
+      - url: https://athena.example.com/webhooks/monitoring
+        http_config: { authorization: { credentials: <token> } }
+```
+
+### ElevenLabs
+
+- **Post-call webhook:** `https://athena.example.com/webhooks/voice`, with the HMAC secret set to `webhook_secret`.
+- **Server tools:** point each tool at `https://athena.example.com/voice/tools/<tool>` with the header `x-athena-voice-secret`. Available tools:
+  - `find_customer_case`
+  - `get_case_status`
+  - `search_product_knowledge`
+  - `create_support_case`
+  - `append_case_note`
+  - `get_known_incidents`
+  - `request_callback`
+  - `request_human_transfer`
+- Case lookups require the caller's email to match the case.
+- The agent's first message must disclose that it is an AI assistant.
+
+### Facebook
+
+Meta discontinued the Groups API in April 2024. Athena never scrapes. Community managers submit group posts to the `manual` connector:
+
+```bash
+curl -X POST https://athena.example.com/webhooks/community-intake \
+  -H "Authorization: Bearer $ATHENA_INTAKE_TOKEN" -H 'content-type: application/json' \
+  -d '{"platform":"facebook-group","author":"…","title":"…","body":"…","url":"…"}'
+```
+
+Approved replies go to a "to post" queue for a person to publish. For Facebook *Pages*, use an MCP server or a custom connector built on the Graph API.
+
+## MCP servers
+
+```yaml
+mcp_servers:
+  - name: hosting
+    command: npx
+    args: ["-y", "@acme/hosting-mcp"]
+    env: { HOSTING_API_TOKEN: "${HOSTING_API_TOKEN}" }
+    level: 1                       # read-only diagnostics run freely
+    allow: [site_status, php_error_log, backup_history]
+  - name: hosting-actions
+    url: https://mcp.acme.internal/actions
+    headers: { Authorization: "Bearer ${HOSTING_MCP_TOKEN}" }
+    level: 4                       # every call becomes an approval request
+```
+
+Tools appear to Athena as `mcp__<server>__<tool>`. Use the `level` field to say what a server's tools are allowed to do. Split read-only and mutating tools into two entries with different levels.
+
+## Writing a connector
+
+```python
+from athena.connectors.base import Connector, Delivery, register
+from athena.events import InboundEvent
+
+@register
+class Zendesk(Connector):
+    type = "zendesk"
+    capabilities = frozenset({"intake", "deliver"})
+
+    async def poll(self) -> list[InboundEvent]:
+        ...  # use self.http, self.cursor()/self.save_cursor() for incremental sync
+
+    async def deliver(self, d: Delivery) -> str:
+        ...  # post d.body to ticket d.thread_ref; return the provider's message id
+```
+
+Import the module in `connectors/__init__.py` (or anywhere before `Athena(...)` is constructed), then add `- type: zendesk` to `athena.yaml`.

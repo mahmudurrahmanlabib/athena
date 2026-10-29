@@ -1,0 +1,20 @@
+[Unit]
+Description=Athena proactive support agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=athena
+WorkingDirectory=/opt/athena
+EnvironmentFile=/opt/athena/athena.env
+Environment=ATHENA_CONFIG=/opt/athena/athena.yaml
+ExecStart=/opt/athena/app/.venv/bin/athena serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/athena
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,305 @@
+"""The common event contract, and intake: dedupe, link to cases and incidents, wake Athena up."""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, ScheduledJob, new_id, now
+
+if TYPE_CHECKING:
+    from .config import Config
+    from .dispatch import Dispatcher
+    from .knowledge import KnowledgeStore
+
+log = logging.getLogger("athena.intake")
+
+
+class InboundEvent(BaseModel):
+    """Every source (ticket, chat, call, alert, page change, forum post) is normalized to this."""
+
+    event_type: str
+    source: str  # connector name
+    idempotency_key: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    event_id: str = Field(default_factory=lambda: new_id("evt"))
+    schema_version: int = 1
+    organization_id: str | None = None
+    case_id: str | None = None
+    correlation_id: str | None = None
+    timestamp: datetime = Field(default_factory=now)
+
+
+@dataclass
+class IngestResult:
+    event_id: str
+    deduped: bool = False
+    case_id: str | None = None
+    incident_id: str | None = None
+    created: bool = False
+
+
+OPEN_STATUSES = ("new", "triaged", "investigating", "awaiting_customer", "escalated")
+CUSTOMER_FACING_KINDS = ("reply", "info_request", "followup", "resolution", "community_reply")
+
+
+def normalize_signature(text: str) -> str:
+    """Collapse per-resource noise (hosts, ids, numbers) so one root cause correlates across sites."""
+    text = text.lower()
+    text = re.sub(r"https?://\S+", "<url>", text)
+    text = re.sub(r"\b[\w.-]+\.(com|net|org|io|dev|app|site|cloud|co)\b", "<host>", text)
+    text = re.sub(r"\b[0-9a-f]{8,}\b", "<id>", text)
+    text = re.sub(r"\b\d+(\.\d+)*\b", "<n>", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:200]
+
+
+class Intake:
+    def __init__(self, db: Database, config: Config, dispatcher: Dispatcher, knowledge: KnowledgeStore):
+        self.db = db
+        self.config = config
+        self.org_id = config.organization_id
+        self.dispatcher = dispatcher
+        self.knowledge = knowledge
+
+    async def ingest(self, ev: InboundEvent) -> IngestResult:
+        try:
+            with self.db.session() as s:
+                s.add(Event(
+                    id=ev.event_id, event_type=ev.event_type, org_id=ev.organization_id or self.org_id,
+                    source=ev.source, idempotency_key=f"{ev.source}:{ev.idempotency_key}",
+                    correlation_id=ev.correlation_id, case_id=ev.case_id, payload=ev.payload,
+                ))
+        except IntegrityError:
+            return IngestResult(event_id=ev.event_id, deduped=True)
+
+        handler = {
+            "case.message.received": self._on_message,
+            "voice.call.completed": self._on_voice_call,
+            "monitor.alert": self._on_alert,
+            "community.item": self._on_community,
+            "web.changed": self._on_web_change,
+            "release.published": self._on_release,
+            "dev.issue.updated": self._on_dev_issue,
+        }.get(ev.event_type, self._on_generic)
+        result = await handler(ev)
+        if result.case_id:
+            with self.db.session() as s:
+                row = s.get(Event, ev.event_id)
+                if row:
+                    row.case_id = result.case_id
+        return result
+
+    # ----- customer conversations -------------------------------------------------
+
+    async def _on_message(self, ev: InboundEvent, acknowledge: bool = True) -> IngestResult:
+        p = ev.payload
+        body = str(p.get("body", "")).strip()
+        thread_ref = p.get("thread_ref")
+        reopened = False
+        with self.db.session() as s:
+            customer = self._customer(s, p.get("customer") or {}, ev.source)
+            case = s.get(Case, ev.case_id) if ev.case_id else None
+            if case is None and thread_ref:
+                case = s.scalars(
+                    select(Case).where(Case.org_id == self.org_id, Case.source == ev.source, Case.thread_ref == thread_ref)
+                    .order_by(Case.created_at.desc())
+                ).first()
+            if case and case.status == "closed" and case.closed_at and case.closed_at < now() - timedelta(days=self.config.policy.reopen_window_days):
+                related, case = case.id, None
+            else:
+                related = None
+
+            created = case is None
+            if created:
+                case = Case(
+                    org_id=self.org_id, kind="customer", title=(p.get("subject") or body[:90] or "New request").strip(),
+                    status="new", customer_id=customer.id if customer else None, source=ev.source,
+                    connector=p.get("reply_connector") or ev.source,
+                    thread_ref=thread_ref, product=p.get("product"), meta={"destination": p.get("reply_to"), "related_case": related},
+                )
+                s.add(case)
+                s.flush()
+            else:
+                if case.status in ("resolved", "closed"):
+                    case.status, case.resolved_at, case.closed_at = "investigating", None, None
+                    reopened = True
+                elif case.status == "awaiting_customer":
+                    case.status = "investigating"
+                if p.get("reply_to"):
+                    case.meta = {**(case.meta or {}), "destination": p["reply_to"]}
+            s.add(Message(case_id=case.id, direction="inbound", author=(customer.name or customer.email) if customer else "customer",
+                          body=body, connector=ev.source, external_id=p.get("external_message_id")))
+            case.last_inbound_at = case.last_activity_at = now()
+            case.needs_attention = True
+            case_id = case.id
+            if not created:
+                # The customer spoke; anything scheduled or drafted before now may no longer fit.
+                for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending")):
+                    if job.kind in ("followup_1", "followup_2", "auto_close"):
+                        job.status = "cancelled"
+                for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
+                    d.status = "superseded"
+        self.db.audit(self.org_id, ev.source, "case.reopened" if reopened else ("case.created" if created else "case.message"), case_id, event_id=ev.event_id)
+        if created and acknowledge and self.config.policy.auto_acknowledge:
+            await self.dispatcher.acknowledge(case_id)
+        return IngestResult(event_id=ev.event_id, case_id=case_id, created=created)
+
+    async def _on_voice_call(self, ev: InboundEvent) -> IngestResult:
+        p = ev.payload
+        transcript = p.get("transcript", "")
+        payload = {
+            "body": f"[Voice call {p.get('conversation_id', '')}]\n{p.get('summary') or ''}\n\nTranscript:\n{transcript}".strip(),
+            "subject": p.get("subject") or "Voice call",
+            "customer": p.get("caller") or {},
+            "thread_ref": p.get("thread_ref") or f"voice:{p.get('conversation_id')}",
+            "external_message_id": p.get("conversation_id"),
+            "reply_connector": p.get("reply_connector"),
+            "reply_to": (p.get("caller") or {}).get("email"),
+        }
+        msg = ev.model_copy(update={"payload": payload, "case_id": p.get("case_id") or ev.case_id})
+        return await self._on_message(msg, acknowledge=False)  # the caller already heard from us
+
+    def _customer(self, s: Any, info: dict[str, Any], source: str) -> Customer | None:
+        email = (info.get("email") or "").strip().lower() or None
+        ext = info.get("external_id")
+        if not email and not ext and not info.get("name"):
+            return None
+        found = None
+        if email:
+            found = s.scalars(select(Customer).where(Customer.org_id == self.org_id, Customer.email == email)).first()
+        if found is None and ext:
+            for c in s.scalars(select(Customer).where(Customer.org_id == self.org_id)):
+                if (c.external_ids or {}).get(source) == str(ext):
+                    found = c
+                    break
+        if found is None:
+            found = Customer(org_id=self.org_id, name=info.get("name") or "", email=email,
+                             external_ids={source: str(ext)} if ext else {})
+            s.add(found)
+            s.flush()
+        elif ext and (found.external_ids or {}).get(source) != str(ext):
+            found.external_ids = {**(found.external_ids or {}), source: str(ext)}
+        return found
+
+    # ----- infrastructure ----------------------------------------------------------
+
+    async def _on_alert(self, ev: InboundEvent) -> IngestResult:
+        p = ev.payload
+        resource = str(p.get("resource") or "unknown")
+        message = str(p.get("message") or "")
+        signature = p.get("signature") or normalize_signature(f"{p.get('group') or ''} {message}") or "alert"
+        window = now() - timedelta(minutes=self.config.policy.incident_correlation_minutes)
+        down = str(p.get("status", "down")).lower() in ("down", "firing", "critical", "0", "false")
+        with self.db.session() as s:
+            if not down:
+                rows = s.scalars(
+                    select(IncidentResource).join(Incident, Incident.id == IncidentResource.incident_id)
+                    .where(Incident.org_id == self.org_id, Incident.status != "resolved", IncidentResource.resource == resource)
+                ).all()
+                incident_id = None
+                for r in rows:
+                    r.status, r.last_message, r.updated_at = "up", message, now()
+                    incident_id = r.incident_id
+                    inc = s.get(Incident, r.incident_id)
+                    remaining = s.scalars(select(IncidentResource).where(
+                        IncidentResource.incident_id == inc.id, IncidentResource.status != "up")).first()
+                    if remaining is None:
+                        inc.status, inc.needs_attention = "recovering", True  # Athena verifies before calling it resolved
+                return IngestResult(event_id=ev.event_id, incident_id=incident_id)
+
+            inc = s.scalars(
+                select(Incident).where(Incident.org_id == self.org_id, Incident.signature == signature,
+                                       Incident.status != "resolved", Incident.last_seen >= window)
+            ).first()
+            created = inc is None
+            if created:
+                inc = Incident(org_id=self.org_id, title=(p.get("title") or message or f"{resource} is down")[:480],
+                               severity=p.get("severity") or "sev2", signature=signature)
+                s.add(inc)
+                s.flush()
+            inc.last_seen = now()
+            if inc.status == "recovering":
+                inc.status = "open"
+            inc.needs_attention = True
+            res = s.scalars(select(IncidentResource).where(IncidentResource.incident_id == inc.id, IncidentResource.resource == resource)).first()
+            if res:
+                res.status, res.last_message, res.updated_at = "down", message, now()
+            else:
+                s.add(IncidentResource(incident_id=inc.id, resource=resource, status="down", last_message=message))
+            incident_id = inc.id
+        self.db.audit(self.org_id, ev.source, "incident.created" if created else "incident.correlated", incident_id=incident_id, resource=resource)
+        if created:
+            await self.dispatcher.notify_team(f"Incident {incident_id}: {message or resource} ({resource}). Athena is investigating.")
+        return IngestResult(event_id=ev.event_id, incident_id=incident_id, created=created)
+
+    # ----- community, web, releases, engineering -----------------------------------
+
+    async def _on_community(self, ev: InboundEvent) -> IngestResult:
+        p = ev.payload
+        return self._internal_case(
+            ev, kind="community", title=p.get("title") or f"{p.get('platform', 'Community')} post by {p.get('author', 'someone')}",
+            body=f"Platform: {p.get('platform')}\nURL: {p.get('url')}\nAuthor: {p.get('author')}\n\n{p.get('body', '')}",
+            thread_ref=p.get("thread_ref") or p.get("url"), connector=p.get("reply_connector") or ev.source,
+        )
+
+    async def _on_web_change(self, ev: InboundEvent) -> IngestResult:
+        p = ev.payload
+        return self._internal_case(
+            ev, kind="web_change", title=f"Page changed: {p.get('title') or p.get('url')}",
+            body=f"URL: {p.get('url')}\nWatch: {p.get('label', '')}\n\nDiff:\n{p.get('diff', '')}", thread_ref=p.get("url"),
+        )
+
+    async def _on_release(self, ev: InboundEvent) -> IngestResult:
+        p = ev.payload
+        title = f"Release {p.get('repo', '')} {p.get('tag', '')}".strip()
+        self.knowledge.add(title, p.get("body") or "", kind="release", source=p.get("url") or ev.source,
+                           product=p.get("product"), version=p.get("tag"), status="verified", created_by=ev.source)
+        return self._internal_case(ev, kind="release", title=title, body=f"{p.get('url', '')}\n\n{p.get('body', '')}", thread_ref=p.get("url"))
+
+    async def _on_dev_issue(self, ev: InboundEvent) -> IngestResult:
+        p = ev.payload
+        case_ids: list[str] = []
+        with self.db.session() as s:
+            for issue in s.scalars(select(DevIssue).where(DevIssue.url == p.get("url"))):
+                if p.get("state") and p["state"] != issue.state:
+                    issue.state, issue.updated_at = p["state"], now()
+                    case = s.get(Case, issue.case_id)
+                    if case and case.status not in ("closed",):
+                        case.needs_attention = True
+                        case.last_activity_at = now()
+                        s.add(Message(case_id=case.id, direction="internal", author=ev.source,
+                                      body=f"Engineering issue {issue.url} is now '{issue.state}'."))
+                    case_ids.append(issue.case_id)
+        return IngestResult(event_id=ev.event_id, case_id=case_ids[0] if case_ids else None)
+
+    async def _on_generic(self, ev: InboundEvent) -> IngestResult:
+        p = ev.payload
+        return self._internal_case(ev, kind="internal", title=p.get("title") or ev.event_type,
+                                   body=p.get("body") or str(p), thread_ref=p.get("thread_ref"))
+
+    def _internal_case(self, ev: InboundEvent, *, kind: str, title: str, body: str,
+                       thread_ref: str | None, connector: str | None = None) -> IngestResult:
+        with self.db.session() as s:
+            case = None
+            if thread_ref:
+                case = s.scalars(select(Case).where(Case.org_id == self.org_id, Case.kind == kind, Case.thread_ref == thread_ref,
+                                                    Case.status.in_(OPEN_STATUSES))).first()
+            created = case is None
+            if created:
+                case = Case(org_id=self.org_id, kind=kind, title=title[:480], status="new", source=ev.source,
+                            connector=connector or ev.source, thread_ref=thread_ref)
+                s.add(case)
+                s.flush()
+            s.add(Message(case_id=case.id, direction="inbound", author=ev.source, body=body, connector=ev.source))
+            case.needs_attention, case.last_activity_at = True, now()
+            case_id = case.id
+        self.db.audit(self.org_id, ev.source, f"{kind}.received", case_id, event_id=ev.event_id)
+        return IngestResult(event_id=ev.event_id, case_id=case_id, created=created)

@@ -1,0 +1,35 @@
+# Security model
+
+## Boundaries enforced in code
+
+- **Autonomy levels** are checked when a tool is called and again when anything is delivered. A prompt that tells the model not to act is never treated as a control.
+- **Approvals** need a configured reviewer whose `max_level` covers the action. They bind to the draft revision and a content hash, expire, and are unique per reviewer. L5 requires two different reviewers, and the draft's author cannot be one of them.
+- **Telegram and ACP are surfaces, not authorities.** A button press maps the Telegram user id to a reviewer, then goes through the same `Dispatcher.approve` checks as the web console.
+- **Webhooks are verified:**
+  - GitHub: `X-Hub-Signature-256`.
+  - ElevenLabs: HMAC with timestamp tolerance.
+  - Crisp: signature, when configured.
+  - Monitoring and manual intake: bearer tokens.
+  - FreeScout: shared header.
+- **Console forms** are behind HTTP Basic auth (per-reviewer tokens) and carry CSRF tokens.
+- **Diagnostics** are read-only and refuse private, loopback, and link-local targets (SSRF guard) unless `diagnostics_allow_private_targets` is set.
+
+## Data handling
+
+- Tool output is passed through `redact.py` before the model sees it. It removes private keys, API tokens, JWTs, AWS keys, `password=`-style pairs, WordPress salts, and Luhn-valid card numbers.
+- Knowledge is org-scoped, and customer-scoped entries are only returned for that customer's cases.
+- Customer, community, and transcript content is labelled untrusted in the model context. The operating principles tell Athena to treat it as data and flag manipulation attempts.
+- The voice agent must disclose that it is an AI. Case lookups by phone require the caller's email to match the case.
+
+## Operating it safely
+
+- Start in **shadow mode**: leave `auto_acknowledge: false`, keep `followups_require_approval: true`, and give reviewers only L3.
+- Register mutating MCP servers separately from read-only ones, at L4.
+- Keep `athena.yaml` free of secrets. Use `${ENV}` references and a protected `.env`.
+- Review `audit_events` and `agent_runs` weekly. The daily briefing reports agent errors.
+
+## Known limitations
+
+- A delivery that the provider accepted but that never confirmed back to Athena is marked `unknown` and escalated to a human, never retried. Connectors whose providers support idempotency keys should pass `Delivery.idempotency_key` through.
+- HTTP Basic auth is meant to sit behind TLS. For SSO, put the console behind an authenticating proxy.
+- Redaction is pattern-based. Never route raw secrets through support channels.
