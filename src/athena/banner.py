@@ -1,6 +1,6 @@
 """The terminal banner: Athena's muse, owl, and hourglass, then her name.
 
-Terminals that draw pictures (kitty, Ghostty, iTerm2, WezTerm) get the image itself, gold lines on a transparent
+Terminals that draw pictures (kitty, Ghostty, iTerm2, WezTerm, Warp) get the image itself, gold lines on a transparent
 background. Every other terminal gets the same picture in braille dots.
 """
 
@@ -38,7 +38,7 @@ def image_protocol(env: Mapping[str, str] = os.environ) -> str | None:
         return None  # multiplexers swallow image escapes
     if term in ("xterm-kitty", "xterm-ghostty") or env.get("KITTY_WINDOW_ID") or program == "ghostty":
         return "kitty"
-    if program in ("iTerm.app", "WezTerm") or env.get("LC_TERMINAL") == "iTerm2":
+    if program in ("iTerm.app", "WezTerm", "WarpTerminal") or env.get("LC_TERMINAL") == "iTerm2":
         return "iterm2"
     return None
 
