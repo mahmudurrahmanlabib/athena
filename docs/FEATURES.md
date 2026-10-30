@@ -183,7 +183,7 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 | `doctor` | check config, model access, CLI sign-in, reviewers, connectors, MCP servers |
 | `demo` | seed a sample ticket, correlated alerts, and a knowledge entry |
 
-At a terminal, `init` and `serve` open with a banner: Athena's picture and name. kitty, Ghostty, iTerm2, and WezTerm show the image itself; other terminals show it in braille. Set `ATHENA_BANNER=off` to hide it, `text` or `image` to force a form, and `NO_COLOR` to drop the colours. It never prints when output goes to a log.
+At a terminal, `init` and `serve` open with a banner: Athena's picture and name. kitty, Ghostty, iTerm2, WezTerm, and Warp show the image itself; other terminals show it in braille. Set `ATHENA_BANNER=off` to hide it, `text` or `image` to force a form, and `NO_COLOR` to drop the colours. It never prints when output goes to a log.
 
 **Telegram:** team alerts, approval requests with ✅/✖️ buttons (identity is checked server-side), and optional customer chat.
 

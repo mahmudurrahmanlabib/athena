@@ -23,6 +23,7 @@ class _Terminal(io.StringIO):
     ({"TERM_PROGRAM": "iTerm.app"}, "iterm2"),
     ({"LC_TERMINAL": "iTerm2"}, "iterm2"),
     ({"TERM_PROGRAM": "WezTerm"}, "iterm2"),
+    ({"TERM_PROGRAM": "WarpTerminal"}, "iterm2"),
     ({"TERM_PROGRAM": "Apple_Terminal"}, None),
     ({"TERM_PROGRAM": "iTerm.app", "TMUX": "/tmp/tmux-1/default,1,0"}, None),
 ])
