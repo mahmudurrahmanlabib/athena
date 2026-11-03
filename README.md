@@ -41,6 +41,7 @@ The complete list is in [docs/FEATURES.md](docs/FEATURES.md).
 
 ## Connects to everything
 
+- **Agent WebUI and the browser.** `athena serve` speaks the chat protocol of Agent WebUI and Pydantic AI's chat UI: `/api/chat` streams the Vercel AI SDK protocol, and `/api/configure` and `/api/health` sit alongside it. `/chat` opens that UI in your browser. L3+ tool calls become Approve/Deny cards that resume the same run. AG-UI is at `/api/ag-ui`. See [docs/WEBUI.md](docs/WEBUI.md).
 - **ACP (Agent Client Protocol).** `athena acp` makes Athena an agent you can run inside Zed, JetBrains, or any ACP client. Ask it questions, have it work a case, or approve drafts from your editor. Privileged tool calls show up as ACP permission prompts, and MCP servers your client attaches become Athena tools. See [docs/ACP.md](docs/ACP.md).
 - **MCP.** Any MCP server (your hosting control plane, Intercom, Linear, Zendesk, Slack, …) plugs in as a set of Athena tools. Each server gets an autonomy level and an optional tool allowlist. In the other direction, `athena mcp-serve` exposes Athena's own tools, still behind the autonomy gate, to Claude Desktop, Claude Code, Codex, or Cursor.
 - **Built-in connectors.** FreeScout (API or freescout-mcp), Chatwoot, Crisp, email (IMAP/SMTP), Telegram (alerts plus one-tap approvals), GitHub (issues, PRs, releases), Uptime Kuma, Prometheus Alertmanager, generic JSON alerts, RSS/Atom (WordPress.org forums, Reddit, advisories), page-change watching, ElevenLabs voice (post-call webhooks and mid-call tools), Slack/Mattermost/Discord webhooks, and manual intake for sources with no permitted API, such as Facebook Groups. See [docs/CONNECTORS.md](docs/CONNECTORS.md).
@@ -67,17 +68,141 @@ pipx install --editable .         # puts `athena` on your PATH (or: python3 -m v
 athena init                       # sets up ~/.athena: athena.yaml, .env with fresh tokens, the database
                                   # then add ANTHROPIC_API_KEY to ~/.athena/.env, or pick another model.provider
 athena demo                       # a sample ticket, 3 correlated alerts, 1 knowledge entry
-athena                            # talk to Athena in any terminal, like `claude` or `codex`
-athena serve                      # console at http://localhost:8088 (user: lead, password: ATHENA_LEAD_TOKEN in ~/.athena/.env)
+athena                            # the terminal UI, in the style of Claude Code
+athena serve                      # console at http://localhost:8088 and chat at /chat (user: lead, password: ATHENA_LEAD_TOKEN in ~/.athena/.env)
 ```
 
 Like `claude` and `codex`, Athena lives in a home directory, `~/.athena` (set `ATHENA_HOME` to move it), so `athena` works from any directory. It reads `.env` from next to `athena.yaml`, so nothing needs exporting. A `./athena.yaml` in the current directory, or `ATHENA_CONFIG`, takes precedence, for a project checkout or a deployment.
 
-In a session, ask anything, or use `/inbox`, `/approvals`, `/approve <draft>`, `/case <id>`, `/work <id>`, `/tick`, `/briefing`, `/clear`, `/help`, and `/exit`. Approvals are made as the reviewer marked `acp: true`. Piped input gets a one-shot answer: `echo "what's stuck?" | athena`.
+In the terminal UI, ask anything, or type `/` for the command menu: `/inbox`, `/approvals`, `/approve <draft>`, `/case <id>`, `/work <id>`, `/tick`, `/briefing`, `/status`, `/clear`, `/help`, and `/exit`. Draft and case ids are suggested as you type. L3+ tool calls ask for permission in place, Esc interrupts, and messages typed while Athena works are queued. Approvals are made as the reviewer marked `acp: true`. `ATHENA_TUI=plain` gives the line-by-line session. Piped input gets a one-shot answer: `echo "what's stuck?" | athena`.
 
 To use OpenRouter, OpenAI, a local model through Ollama, or your Claude Code or Codex login instead, set `model.provider` in `~/.athena/athena.yaml`. See [Models and API keys](#models-and-api-keys).
 
 Other commands: `athena ask "what's stuck right now?"`, `athena tick`, `athena kb add ./docs --product hosting`, `athena doctor`, `athena acp`.
+
+New here? Follow [Try it: a guided tour](#try-it-a-guided-tour).
+
+## Try it: a guided tour
+
+Ten minutes, all local: the terminal UI first, then the browser chat.
+
+### 1. Install and check
+
+```bash
+cd athena
+pipx install --editable . --force   # --force also picks up new dependencies after a pull
+athena init                         # first time only: ~/.athena with athena.yaml, .env, and the database
+athena doctor                       # should end with "Ready."
+athena demo                         # a sample ticket, 3 correlated alerts, 1 knowledge entry
+athena
+```
+
+You don't need an API key to try it. Set `model.provider: claude-code` (or `codex`) in `~/.athena/athena.yaml`, and Athena uses the CLI you're already signed in to.
+
+### 2. What you'll see
+
+`athena` first prints Athena's banner, the same kind of big-text wordmark Hermes opens with. Above it is Athena's picture: a real image in iTerm2, kitty, Ghostty, WezTerm, and Warp, braille dots elsewhere. Then the session starts:
+
+```
+ █████╗ ████████╗██╗  ██╗███████╗███╗   ██╗ █████╗
+██╔══██╗╚══██╔══╝██║  ██║██╔════╝████╗  ██║██╔══██╗
+███████║   ██║   ███████║█████╗  ██╔██╗ ██║███████║
+██╔══██║   ██║   ██╔══██║██╔══╝  ██║╚██╗██║██╔══██║
+██║  ██║   ██║   ██║  ██║███████╗██║ ╚████║██║  ██║
+╚═╝  ╚═╝   ╚═╝   ╚═╝  ╚═╝╚══════╝╚═╝  ╚═══╝╚═╝  ╚═╝
+
+╭──────────────────────────────────────────────────────────╮
+│ ✻ Athena 0.1.0  your support desk, in a terminal         │
+│                                                          │
+│   model   anthropic · claude-opus-5-5                    │
+│   config  ~/.athena/athena.yaml                          │
+│   desk    1 need attention · 1 draft waiting             │
+│                                                          │
+│   /help for commands · esc to interrupt · ctrl-d to exit │
+╰──────────────────────────────────────────────────────────╯
+
+› refund the double charge on A-1042
+
+⏺ Let me check the open incidents first.
+
+⏺ list_incidents()
+  ⎿  0 results
+
+⏺ refund(order: A-1042, reason: double charge)
+╭──────────────────────────────────────────────────────────────────────────╮
+│ Athena wants to run refund (L3)                                          │
+│   order: A-1042                                                          │
+│   reason: double charge                                                  │
+│                                                                          │
+│ Allow it?                                                                │
+│ ❯ 1. Yes                                                                 │
+│   2. No, and tell Athena not to (esc)                                    │
+╰──────────────────────────────────────────────────────────────────────────╯
+  ↑↓ to choose · ⏎ to confirm · esc to decline   claude-opus-5-5 · 1 need attention · 1 waiting
+```
+
+- Answers render as Markdown. Tool calls show as `⏺ name(args)` with a one-line `⎿ result`.
+- While Athena works, a spinner sits above the input: `✻ Investigating… (8s · esc to interrupt)`.
+- The bottom line shows the model, cases needing attention, and drafts waiting.
+- Typing `/` opens the command menu under the input:
+
+```
+› /appro
+────────────────────────────────────────────────
+  /approvals                    Drafts waiting for approval
+  /approve draft_id [revision]  Approve a draft as the operator
+```
+
+`ATHENA_BANNER=off` hides the banner (`text` or `image` forces a form). `NO_COLOR` drops the colours. `ATHENA_TUI=plain` gives the line-by-line session instead.
+
+### 3. Things to type
+
+| Type | What happens |
+|---|---|
+| `/status` | model, config, operator, connectors, tools |
+| `/` | the command menu: ↑↓ or Tab to move, Enter to run |
+| `what needs my attention right now?` | the spinner, `⏺ list_cases(…)` / `⎿ …` tool lines, and a Markdown answer |
+| `/inbox` | the attention queue, straight from the database, with no model involved |
+| `investigate the backup ticket and draft a reply to Priya` | knowledge search and case updates, ending with "Waiting for approval: drf_…" |
+| `/approvals` | the draft Athena just wrote |
+| `/reject ` then Enter, pick the draft, then type `make it shorter` | the draft goes back to Athena with your note |
+| `/tick` | one proactive cycle: Athena reworks the rejected draft |
+| `/case ` then Enter | case ids are suggested; pick the backup ticket |
+| `are the three site alerts one incident or three?` | how Athena correlated the alerts into one incident |
+
+| Key | Does |
+|---|---|
+| Esc | interrupt a reply (twice to force) · decline a permission prompt |
+| Enter while Athena works | queue the message; it's sent when the reply finishes |
+| `⌥⏎`, Ctrl-J, or `\` then Enter | new line |
+| ↑ / → | history / take the ghost-text suggestion |
+| Ctrl-C | interrupt, clear the line, or (twice) exit |
+| Ctrl-D | exit |
+
+A few notes:
+
+- **Demo drafts:** use `/reject`, not `/approve`. Approving sends a draft through its case's channel.
+- **The permission box:** it appears for L3+ tools from connectors or MCP servers (Athena's built-in tools stop at L2). It also needs a provider that runs Athena's own tool loop: `anthropic`, `openrouter`, or `openai`. With `claude-code` and `codex`, those calls become drafts, which you handle with `/approvals`.
+- **Speed:** `claude-code` and `codex` start their CLI for every run, so replies take a few seconds to begin.
+
+### 4. The browser chat
+
+```bash
+athena serve
+grep ATHENA_LEAD_TOKEN ~/.athena/.env   # your password
+```
+
+Open http://localhost:8088/chat and sign in as `lead`. This is Pydantic AI's chat UI, the same protocol Agent WebUI speaks. It streams answers and tool calls, and an L3+ tool call becomes an **Approve / Deny** card that resumes the same run. The console (Inbox, Approvals, Knowledge) is at http://localhost:8088. See [docs/WEBUI.md](docs/WEBUI.md) for Agent WebUI, AG-UI, and curl.
+
+### 5. Laptop or server?
+
+| Where | Run | Good for |
+|---|---|---|
+| Your laptop | `athena` and `athena serve` | trying it, a one-person desk |
+| A server | `athena serve` under Docker Compose behind TLS ([Deploy on a VPS](#deploy-on-a-vps)) | the always-on loop, webhooks, the console, and `/chat` for the team from anywhere |
+| The server's desk from a terminal | `ssh you@server`, then `athena`, or `docker compose exec -it athena athena` | the terminal UI on the shared database |
+
+The terminal UI runs Athena in its own process, using the `athena.yaml` and database on the machine you start it on. It doesn't connect to a remote server, so to use it on a team desk, open it on the server itself. Running it beside `athena serve` there is fine.
 
 ## Deploy on a VPS
 
@@ -117,7 +242,8 @@ src/athena/
   knowledge.py    tenant-scoped, sourced knowledge with FTS search and a review gate
   acp/            Agent Client Protocol server
   connectors/     support-tool connectors + MCP bridge
-  web/            webhooks, JSON API, approval console, voice tools
+  web/            webhooks, JSON API, approval console, browser chat (Vercel AI SDK, AG-UI), voice tools
+  tui.py          the terminal UI
   skills/         Athena's operating principles and its ten hats
 ```
 
@@ -125,7 +251,7 @@ src/athena/
 
 ```bash
 pip install -e ".[dev]"
-pytest            # 59 tests, SQLite, no network or API key needed
+pytest            # 123 tests, SQLite, no network or API key needed
 ruff check src tests
 ```
 

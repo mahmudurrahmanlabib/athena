@@ -89,7 +89,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Idempotent delivery.** Each draft revision is delivered once. Retries and double clicks return the existing send. A failed delivery can be retried while its approval is still valid.
 - **Ambiguous sends.** A send that never confirmed is marked *unknown* and escalated to a human, never resent automatically.
 - **Closed cases.** Customer messages are refused on closed cases.
-- **Approval surfaces.** The web console, the JSON API, Telegram buttons, and ACP clients (`/approve`, or permission prompts). All of them go through the same checks.
+- **Approval surfaces.** The web console, the JSON API, the browser chat (approval cards), Telegram buttons, the terminal UI, and ACP clients (`/approve`, or permission prompts). All of them go through the same checks.
 
 ## Knowledge and memory
 
@@ -146,7 +146,18 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 - *Case page:* summary, root cause, drafts with edit/approve/reject, engineering issues, full conversation, activity log, and "Ask Athena to look again".
 - *Approvals:* every pending draft with its reviewer summary and evidence.
 - *Knowledge:* search, plus verify or reject proposals.
+- *Chat:* talk to Athena in the browser at `/chat` (see below).
 - Light and dark themes. Works on phones.
+
+**Browser chat, Agent WebUI compatible** (`athena serve`; see [WEBUI.md](WEBUI.md))
+
+- Serves the contract that Pydantic AI's `Agent.to_web()` exposes and Agent WebUI wraps: `GET /api/configure`, `GET /api/health`, and `POST /api/chat` (also `/api/chats/messages`) streaming the Vercel AI SDK UI message protocol. Any `useChat` front end works too.
+- `/chat` opens Pydantic AI's chat UI against Athena, signed in as the reviewer.
+- Text, reasoning, and tool calls stream live. An L3+ tool call becomes an Approve/Deny card. Approving resumes the same run, and denying means the tool never runs. Approvals are recorded under the signed-in reviewer.
+- Each conversation stays server-side, so tool calls and thinking carry over between turns. A conversation started elsewhere comes along as context.
+- Slash commands work in the chat, acting as the signed-in reviewer.
+- `POST /api/ag-ui` speaks AG-UI for CopilotKit and other AG-UI clients. There, L3+ tools queue as drafts.
+- `web.cors_origins` lets a UI on another origin call it with credentials.
 
 **JSON API**
 
@@ -154,6 +165,7 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 - `GET /api/drafts`, `POST /api/drafts/{id}/approve | reject | edit`
 - `GET /api/metrics`, `POST /api/knowledge`
 - `POST /api/events` (any automation, e.g. n8n), `POST /webhooks/{connector}`
+- `POST /api/chat`, `POST /api/ag-ui`, `GET /api/configure`, `GET /api/health` (browser chat)
 - `POST /voice/tools/{tool}`, `GET /healthz`
 - OpenAPI docs at `/api/docs`
 
@@ -172,7 +184,7 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 
 | Command | What it does |
 |---|---|
-| *(none)* | an interactive session in any terminal, like `claude` or `codex`: conversation, slash commands, approvals; piped input gets a one-shot answer |
+| *(none)* | the terminal UI, in the style of Claude Code: conversation, slash commands, approvals; piped input gets a one-shot answer |
 | `init` | set up `~/.athena` (`ATHENA_HOME`): `athena.yaml`, a `.env` of fresh tokens, the database |
 | `serve` | proactive loop + webhooks + console (`--no-loop` for HTTP only) |
 | `acp` | Agent Client Protocol on stdio |
@@ -182,6 +194,18 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 | `kb add` | import markdown as verified knowledge |
 | `doctor` | check config, model access, CLI sign-in, reviewers, connectors, MCP servers |
 | `demo` | seed a sample ticket, correlated alerts, and a knowledge entry |
+
+**Terminal UI** (`athena` with no command)
+
+- Works the way Claude Code does. The conversation scrolls in the terminal's own history. Underneath sit the input between two rules, a status line (model, cases needing attention, drafts waiting), and a spinner while Athena works.
+- Answers render as Markdown. Tool calls show as `⏺ name(args)` with a one-line `⎿ result`, and thinking shows dimmed.
+- Typing `/` opens a command menu with descriptions. `/approve`, `/reject`, `/case`, and `/work` then suggest draft and case ids from the desk.
+- L3+ tool calls open a permission box in place: `1. Yes` / `2. No`, arrows and Enter, or Esc to decline.
+- Esc interrupts a reply; press it twice to force a stop. Messages typed while Athena works are queued and sent in order.
+- History persists, with ghost-text suggestions (→ to accept). `\⏎`, `⌥⏎`, or Ctrl-J add a new line. Ctrl-C clears the line, and pressing it twice exits. Ctrl-D exits.
+- `/status` shows model, config, database, operator, connectors, and tools.
+- Service warnings print into the transcript instead of tearing through the input area.
+- `ATHENA_TUI=plain` (or `TERM=dumb`) keeps the line-by-line session. Piped input always gets a one-shot answer.
 
 At a terminal, `init` and `serve` open with a banner: Athena's picture and name. kitty, Ghostty, iTerm2, WezTerm, and Warp show the image itself; other terminals show it in braille. Set `ATHENA_BANNER=off` to hide it, `text` or `image` to force a form, and `NO_COLOR` to drop the colours. It never prints when output goes to a log.
 
@@ -255,7 +279,7 @@ All of these are computed from operational records, never estimated by the model
 - **Packaging.** A Docker image with a health check, Docker Compose with an optional Postgres profile, a systemd unit with sandboxing, and a CI workflow running lint and tests on Python 3.11–3.13.
 - **One config file.** Everything lives in `athena.yaml`, with an annotated example (`athena init`). Secrets stay in `.env`.
 - **Operational commands.** `athena doctor` for setup checks, `athena demo` to try it, `GET /healthz` for monitoring.
-- **Tests.** 59 tests covering intake, approvals, delivery, the supervisor, the agent loop, ACP, webhooks, voice, MCP, knowledge, redaction, and every model provider. No network or API key is needed.
+- **Tests.** 123 tests covering intake, approvals, delivery, the supervisor, the agent loop, ACP, the browser chat (Vercel AI SDK and AG-UI), the terminal UI, webhooks, voice, MCP, knowledge, redaction, and every model provider. No network or API key is needed.
 
 ## Not included yet
 

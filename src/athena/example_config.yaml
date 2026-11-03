@@ -49,6 +49,10 @@ web:
   port: 8088
   public_url: ${ATHENA_PUBLIC_URL:-http://localhost:8088}
   intake_token: ${ATHENA_INTAKE_TOKEN}
+  # Browser chat at /chat (Pydantic AI's chat UI, the protocol Agent WebUI speaks). A URL or a local HTML file; "" turns it off.
+  # chat_ui: https://cdn.jsdelivr.net/npm/@pydantic/ai-chat-ui@2.1.0/dist/index.html
+  # Other origins that may call /api/chat with credentials, e.g. an Agent WebUI deployment on its own host.
+  # cors_origins: [https://webui.example.com]
 
 reviewers:
   - id: lead
