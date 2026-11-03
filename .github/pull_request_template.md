@@ -26,4 +26,4 @@ Closes #
 
 ## Review
 
-Merging needs two approvals, from **both** maintainers (`mahmudurrahmanlabib` and `ma-04`). New pushes dismiss earlier approvals.
+Merging needs approval from the lead maintainer (`mahmudurrahmanlabib`). New pushes dismiss earlier approvals.
