@@ -26,4 +26,4 @@ Closes #
 
 ## Review
 
-Merging needs approval from **both** maintainers (`mahmudurrahmanlabib` and `ma-04`). If one of them opened the PR, the other must approve. New pushes dismiss earlier approvals.
+Merging needs two approvals, from **both** maintainers (`mahmudurrahmanlabib` and `ma-04`). New pushes dismiss earlier approvals.

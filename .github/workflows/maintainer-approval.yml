@@ -1,7 +1,7 @@
-# Required status check: every maintainer except the PR author must have an
-# active (non-dismissed) approval. Together with the main-branch ruleset this
-# means a PR from anyone else needs both maintainers, and a PR from one
-# maintainer needs the other. GitHub never lets authors approve their own PR.
+# Required status check: BOTH maintainers must have an active (non-dismissed)
+# approval on every pull request, whoever opened it. GitHub doesn't let authors
+# approve their own PR, so a PR opened by a maintainer can't pass this check;
+# maintainers' changes must be opened as a PR by someone else.
 #
 # Runs no PR code and only reads review data.
 name: Maintainer approval
@@ -30,7 +30,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
           MAINTAINERS: mahmudurrahmanlabib ma-04
         run: |
           set -euo pipefail
@@ -44,13 +43,10 @@ jobs:
             | from_entries')
           echo "Review states: $states"
 
-          author=$(echo "$AUTHOR" | tr '[:upper:]' '[:lower:]')
           missing=()
           for m in $MAINTAINERS; do
             m=$(echo "$m" | tr '[:upper:]' '[:lower:]')
-            if [ "$m" = "$author" ]; then
-              echo "✓ $m opened this PR (authors can't approve their own PR)"
-            elif [ "$(jq -r --arg m "$m" '.[$m] // ""' <<< "$states")" = "APPROVED" ]; then
+            if [ "$(jq -r --arg m "$m" '.[$m] // ""' <<< "$states")" = "APPROVED" ]; then
               echo "✓ $m approved"
             else
               echo "✗ $m: $(jq -r --arg m "$m" '.[$m] // "no review yet"' <<< "$states")"

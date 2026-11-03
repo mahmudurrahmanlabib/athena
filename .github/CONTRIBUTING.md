@@ -11,8 +11,10 @@
 
 ## Review rules on `main`
 
-- **Both maintainers approve**: `mahmudurrahmanlabib` and `ma-04`. If one of them opened the PR, the other's approval is required (GitHub doesn't allow approving your own PR).
-- Enforced by the `maintainer-approval` status check plus the code-owner review requirement in the branch ruleset. Nobody can bypass these, admins included.
+- Anyone with access can open a pull request.
+- **Every PR needs two approvals, from both maintainers**: `mahmudurrahmanlabib` and `ma-04`. No exceptions.
+- GitHub doesn't let you approve your own PR, so a PR opened by a maintainer can never be merged. Maintainers push their branch, and another contributor opens the PR from it so that both maintainers can approve.
+- Enforced by the `maintainer-approval` status check plus the two-approval and code-owner requirements in the branch ruleset. Nobody can bypass these, admins included.
 - New commits dismiss existing approvals, and the most recent push must be approved by someone other than the person who pushed it.
 - Force pushes and deletion of `main` are blocked, and history stays linear.
 
