@@ -1,7 +1,4 @@
-# Every change needs review from a maintainer. The maintainer-approval check
-# (.github/workflows/maintainer-approval.yml) additionally requires BOTH
-# maintainers to approve every PR.
-* @mahmudurrahmanlabib @ma-04
-
-# Repo governance: rulesets, workflows, templates, ownership.
-/.github/ @mahmudurrahmanlabib @ma-04
+# Lead maintainer. The main-branch ruleset requires a code-owner approval, so
+# only the lead's approval can unblock a merge. Adding someone here makes their
+# approval enough to merge too.
+* @mahmudurrahmanlabib
