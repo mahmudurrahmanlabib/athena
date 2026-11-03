@@ -1,0 +1,65 @@
+# Required status check: every maintainer except the PR author must have an
+# active (non-dismissed) approval. Together with the main-branch ruleset this
+# means a PR from anyone else needs both maintainers, and a PR from one
+# maintainer needs the other. GitHub never lets authors approve their own PR.
+#
+# Runs no PR code and only reads review data.
+name: Maintainer approval
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: maintainer-approval-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  maintainer-approval:
+    name: maintainer-approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check maintainer approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          MAINTAINERS: mahmudurrahmanlabib ma-04
+        run: |
+          set -euo pipefail
+          # Latest decisive review state per reviewer (COMMENTED reviews don't
+          # change approval state). Dismissed approvals show up as DISMISSED.
+          states=$(gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews" | jq -c '
+            add // []
+            | map(select(.state != "COMMENTED" and .state != "PENDING"))
+            | group_by(.user.login | ascii_downcase)
+            | map({key: (.[0].user.login | ascii_downcase), value: (sort_by(.id) | last | .state)})
+            | from_entries')
+          echo "Review states: $states"
+
+          author=$(echo "$AUTHOR" | tr '[:upper:]' '[:lower:]')
+          missing=()
+          for m in $MAINTAINERS; do
+            m=$(echo "$m" | tr '[:upper:]' '[:lower:]')
+            if [ "$m" = "$author" ]; then
+              echo "✓ $m opened this PR (authors can't approve their own PR)"
+            elif [ "$(jq -r --arg m "$m" '.[$m] // ""' <<< "$states")" = "APPROVED" ]; then
+              echo "✓ $m approved"
+            else
+              echo "✗ $m: $(jq -r --arg m "$m" '.[$m] // "no review yet"' <<< "$states")"
+              missing+=("$m")
+            fi
+          done
+
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Waiting on approval from: ${missing[*]}"
+            exit 1
+          fi
+          echo "All required maintainers approved."

@@ -1,0 +1,42 @@
+name: Feature request
+description: Propose a new capability or an improvement.
+title: "[Feature]: "
+labels: ["enhancement", "triage"]
+projects: ["mahmudurrahmanlabib/8"]
+body:
+  - type: markdown
+    attributes:
+      value: Check the [roadmap timeline](https://github.com/users/mahmudurrahmanlabib/projects/8/views/2) first. It may already be planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should Athena do? Include the user-facing behaviour.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: impact
+    attributes:
+      label: Who benefits?
+      multiple: true
+      options:
+        - Support agents
+        - Customers
+        - Developers / maintainers
+        - Operators (self-hosting)
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Links, screenshots, related issues.

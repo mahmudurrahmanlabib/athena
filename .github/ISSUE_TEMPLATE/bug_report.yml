@@ -1,0 +1,71 @@
+name: Bug report
+description: Something in Athena is broken or behaves unexpectedly.
+title: "[Bug]: "
+labels: ["bug", "triage"]
+projects: ["mahmudurrahmanlabib/8"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Remove secrets, API keys, customer data and tokens from anything you paste below.
+        Security issues go through [SECURITY.md](https://github.com/mahmudurrahmanlabib/athena/blob/main/SECURITY.md), not here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `athena ...`
+        2. ...
+        3. See error
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI / terminal session
+        - Web console
+        - Connectors (Chatwoot, FreeScout, Crisp, GitHub, ...)
+        - Model providers
+        - Approvals / dispatch
+        - Monitoring / diagnostics
+        - Voice
+        - Deployment (Docker, compose)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Athena version or commit
+      placeholder: "0.1.0 or a commit SHA"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "macOS 15 / Ubuntu 24.04, Python 3.12, Docker 27"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or output
+      description: Redact anything sensitive. This is rendered as code.
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: I removed secrets and customer data from this report.
+          required: true

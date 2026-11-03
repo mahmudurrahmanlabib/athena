@@ -1,0 +1,39 @@
+name: Task
+description: A planned piece of work for the roadmap (maintainers and contributors).
+title: "[Task]: "
+labels: ["task"]
+projects: ["mahmudurrahmanlabib/8"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What done looks like, in one or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Checklist of the work. Split large items into sub-issues.
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+    validations:
+      required: true
+  - type: input
+    id: dates
+    attributes:
+      label: Proposed dates
+      description: Maintainers copy these into the project's Start date and Target date so the item shows on the timeline.
+      placeholder: "2026-11-10 → 2026-11-21"
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies / blocked by
