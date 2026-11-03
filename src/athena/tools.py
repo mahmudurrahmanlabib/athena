@@ -72,7 +72,7 @@ class Toolbox:
 
         athena = self.athena
         if athena.policy.needs_human(tool.level):
-            operator = next((r for r in athena.config.reviewers if r.acp), None)
+            operator = athena.config.reviewer(ctx.operator) if ctx.operator else next((r for r in athena.config.reviewers if r.acp), None)
             if permission is not None and operator is not None and athena.policy.can_approve(operator, tool.level) \
                     and athena.policy.approvals_required(tool.level) == 1:
                 decision = await permission(tool, tool_input)

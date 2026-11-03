@@ -12,11 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
+from starlette.convertors import Convertor, register_url_convertor
 
 from ..config import Reviewer
 from ..db import Case, Customer, Draft, Incident, Knowledge, Message, now
@@ -25,10 +27,26 @@ from ..events import InboundEvent
 from ..reports import metrics
 from ..runtime import Athena
 from ..tools import case_snapshot
+from .chat import ChatPage, WebChat
 
 log = logging.getLogger("athena.web")
 HERE = Path(__file__).parent
 basic = HTTPBasic(realm="Athena")
+
+
+class _ChatId(Convertor):
+    """The chat UI keeps each conversation at /<21-character nanoid>; nothing else in the console looks like that."""
+
+    regex = "[A-Za-z0-9_-]{21}"
+
+    def convert(self, value: str) -> str:
+        return value
+
+    def to_string(self, value: str) -> str:
+        return value
+
+
+register_url_convertor("chatid", _ChatId())
 
 
 def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
@@ -46,6 +64,10 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         await athena.stop()
 
     app = FastAPI(title="Athena", lifespan=lifespan, docs_url="/api/docs")
+    if athena.config.web.cors_origins:
+        app.add_middleware(CORSMiddleware, allow_origins=athena.config.web.cors_origins, allow_credentials=True,
+                           allow_methods=["GET", "POST"], allow_headers=["authorization", "content-type"])
+    chat, chat_page = WebChat(athena), ChatPage(athena.config)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
 
@@ -71,7 +93,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     def page(request: Request, name: str, r: Reviewer, **ctx: Any) -> HTMLResponse:
         return templates.TemplateResponse(request, name, {"me": r, "csrf": csrf(r), "org": athena.config.organization_name,
-                                                          "pending_count": len(athena.dispatcher.pending()), **ctx})
+                                                          "pending_count": len(athena.dispatcher.pending()),
+                                                          "chat": chat_page.enabled, **ctx})
 
     # ----- machine endpoints --------------------------------------------------------
 
@@ -157,6 +180,25 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         k = athena.knowledge.add(payload["title"], payload["body"], kind=payload.get("kind", "doc"), source=payload.get("source", ""),
                                  product=payload.get("product"), version=payload.get("version"), status="verified", created_by=r.id)
         return {"id": k.id}
+
+    # ----- chat: Agent WebUI / Pydantic AI chat UI (Vercel AI SDK) and AG-UI ----------
+
+    @app.get("/api/health")
+    async def api_health() -> dict[str, Any]:
+        return {"ok": True}
+
+    @app.get("/api/configure")
+    async def api_configure(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        return chat.configure()
+
+    @app.post("/api/chat", response_class=StreamingResponse)
+    @app.post("/api/chats/messages", response_class=StreamingResponse, include_in_schema=False)  # Agent WebUI 2.x path
+    async def api_chat(request: Request, r: Reviewer = Depends(reviewer)) -> StreamingResponse:
+        return await chat.vercel(request, r)
+
+    @app.post("/api/ag-ui", response_class=StreamingResponse)
+    async def api_agui(request: Request, r: Reviewer = Depends(reviewer)) -> StreamingResponse:
+        return await chat.agui(request, r)
 
     # ----- ElevenLabs server tools (mid-call) -----------------------------------------
 
@@ -244,6 +286,18 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             if c is not None:
                 c.needs_attention = True
         return RedirectResponse(f"/cases/{case_id}", status_code=303)
+
+    @app.get("/chat")
+    async def chat_new(r: Reviewer = Depends(reviewer)) -> RedirectResponse:
+        if not chat_page.enabled:
+            raise HTTPException(404, "the browser chat is off (web.chat_ui)")
+        return RedirectResponse(f"/{secrets.token_urlsafe(16)[:21]}", status_code=303)
+
+    @app.get("/{chat_id:chatid}", response_class=HTMLResponse, include_in_schema=False)
+    async def chat_ui(chat_id: str, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
+        if not chat_page.enabled:
+            raise HTTPException(404)
+        return HTMLResponse(await chat_page.html())
 
     return app
 

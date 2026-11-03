@@ -251,9 +251,10 @@ class Athena:
 
     async def ask(self, prompt: str, *, history: list[Any] | None = None, listener: Listener | None = None,
                   permission: PermissionFn | None = None, cancel: asyncio.Event | None = None,
-                  extra_tools: list[Tool] | None = None, origin: str = "cli") -> RunResult:
-        """An operator talking to Athena directly (ACP client or CLI)."""
-        return await self.brain.run(prompt, ctx=ToolContext(origin=origin, actor=f"athena ({origin})"), history=history,
+                  extra_tools: list[Tool] | None = None, origin: str = "cli", operator: str | None = None) -> RunResult:
+        """An operator talking to Athena directly (terminal, ACP client, or web chat)."""
+        ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator)
+        return await self.brain.run(prompt, ctx=ctx, history=history,
                                     listener=listener, permission=permission, cancel=cancel, extra_tools=extra_tools)
 
     # ----- hooks ------------------------------------------------------------------

@@ -1,4 +1,4 @@
-"""Slash commands shared by the ACP server and the terminal session. Deterministic: approvals never go through the model."""
+"""Slash commands shared by the terminal, ACP, and the web chat. Deterministic: approvals never go through the model."""
 
 from __future__ import annotations
 
@@ -20,14 +20,18 @@ COMMANDS = [
     ("tick", "Run one proactive cycle (poll, supervise, work)", None),
     ("briefing", "Today's briefing from operational records", None),
 ]
-SURFACES = {"acp": "ACP", "cli": "the terminal"}
+SURFACES = {"acp": "ACP", "cli": "the terminal", "web": "the web chat"}
 
 
-async def run_command(athena: Any, text: str, listener: Listener, *, via: str) -> str:
-    """Runs `/name args...` and returns a stop reason. The operator is the reviewer marked `acp: true`."""
+async def run_command(athena: Any, text: str, listener: Listener, *, via: str, operator: Any | None = None) -> str:
+    """Runs `/name args...` and returns a stop reason.
+
+    `operator` is the signed-in reviewer (web chat); otherwise it's the reviewer marked `acp: true`.
+    """
     name, _, rest = text.lstrip("/").partition(" ")
     args = rest.split()
-    operator = next((r for r in athena.config.reviewers if r.acp), None)
+    if operator is None:
+        operator = next((r for r in athena.config.reviewers if r.acp), None)
     say = listener.text
     try:
         if name == "inbox":

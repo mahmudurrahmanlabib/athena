@@ -4,7 +4,7 @@
 
 - **Autonomy levels** are checked when a tool is called and again when anything is delivered. A prompt that tells the model not to act is never treated as a control.
 - **Approvals** need a configured reviewer whose `max_level` covers the action. They bind to the draft revision and a content hash, expire, and are unique per reviewer. L5 requires two different reviewers, and the draft's author cannot be one of them.
-- **Telegram and ACP are surfaces, not authorities.** A button press maps the Telegram user id to a reviewer, then goes through the same `Dispatcher.approve` checks as the web console.
+- **Telegram, ACP, the terminal, and the browser chat are surfaces, not authorities.** A button press maps the Telegram user id to a reviewer, then goes through the same `Dispatcher.approve` checks as the web console. A browser approval card resolves a permission only for the signed-in reviewer, and only when that reviewer's `max_level` covers the tool. The answer must be a JSON boolean, and the chat API accepts `application/json` only, so another site can't start a run (see [WEBUI.md](WEBUI.md)).
 - **Webhooks are verified:**
   - GitHub: `X-Hub-Signature-256`.
   - ElevenLabs: HMAC with timestamp tolerance.
