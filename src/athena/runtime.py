@@ -25,6 +25,7 @@ from .policy import Policy
 from .products import ProductStore
 from .reports import daily_briefing
 from .supervisor import Supervisor
+from .techwatch.runner import TechWatch
 from .tooling import Tool, ToolContext
 from .tools import PermissionFn, Toolbox, case_snapshot, incident_snapshot
 
@@ -57,6 +58,7 @@ class Athena:
         self.dispatcher.on_sent.append(self._after_sent)
         self.mcp = McpHub()
         self.brain = Brain(config, self.toolbox, self.db, client)
+        self.techwatch = TechWatch(self)  # off until `features: {vuln_watch: true}`
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -125,6 +127,11 @@ class Athena:
         stats: dict[str, Any] = {"ingested": await self.poll_connectors(force=force_poll)}
         stats.update(await self.supervisor.tick())
         await self._maybe_daily_briefing()
+        try:
+            if (watch := await self.techwatch.tick()) is not None:
+                stats["techwatch"] = watch
+        except Exception:
+            log.exception("techwatch failed")
         stats["started"] = await self._dispatch_work()
         if wait and self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)

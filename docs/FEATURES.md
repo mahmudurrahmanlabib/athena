@@ -118,6 +118,18 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Page watching.** Docs, changelogs, pricing, status pages, and advisories. Athena normalizes text, uses an optional region and ignore regex, applies a minimum change size, and reports unified diffs.
 - **Selective replies.** Each item is classified. Public replies carry no private data and always need moderator approval. Items that need nothing are resolved with a reason.
 
+## Tech and vulnerability watch
+
+Behind `features: {vuln_watch: true}`. Configured per product through `PUT /api/techwatch/products/{slug}`.
+
+- **Know the stack.** A lead declares packages (ecosystem, name, version or constraint, optional CPE), or Athena reads them from the product's repos through the GitHub connector: `package.json` and `package-lock.json`, `composer.json` and `composer.lock`, `requirements*.txt`, `pyproject.toml` (PEP 621 and Poetry), `go.mod`, and a WordPress plugin's main-file header (the plugin, plus the minimum WordPress and PHP versions it supports). Lockfiles pin direct dependencies to the installed version. Without one, the watch checks the lowest version the constraint allows.
+- **Daily sources.** OSV and GitHub Security Advisories by default, NVD by CPE when `nvd` is in `techwatch.sources`, and any RSS/Atom advisory feeds in `techwatch.feeds`. The same vulnerability from two sources is one item, keyed by its CVE, else its GHSA id.
+- **Decided in code.** Package identity plus the affected version range (OSV events, GitHub range expressions, NVD CPE bounds) decide whether an advisory applies. The model never makes that call. Withdrawn advisories never apply.
+- **Act.** An advisory that applies opens an internal `vulnerability` case at the advisory's severity (critical → sev1 … low → sev4), with the advisory text marked untrusted, the in-code decision, the customers who wrote about the product recently, and next steps. The team hears a `security` notice naming the product's security owner. Items code can't decide (no version, a free-text feed entry) open a sev4 case for review. Items that don't apply are recorded with the reason.
+- **Follow-through.** Each run re-checks open items against the current stack from the stored ranges, so an upgrade or a removed package resolves the item and wakes its case.
+- **Daily tech digest** per product (`tech_digest` notice, and `GET /api/techwatch/products/{slug}/digest`): what affects us, what needs a look, what was checked and didn't apply, what no longer applies, and release or page changes seen for the product. Quiet days aren't posted.
+- **Product health** (`GET /api/techwatch/products/{slug}/health`): open incidents touching the product's cases, sev1–sev2 cases, first-response SLA hit rate, open vulnerabilities by severity, and the backlog by status. A weekly product report (`product_report` notice) goes out on `techwatch.weekly_report_weekday`.
+
 ## Voice support
 
 - **Post-call webhook.** ElevenLabs transcripts are HMAC-verified with a timestamp tolerance. Each one lands in the caller's case or a new one. No automatic acknowledgment is sent after a call.

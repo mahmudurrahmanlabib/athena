@@ -125,7 +125,22 @@ FEATURES: dict[str, str] = {
     "crisp_history": "Crisp conversation-history and private-note tools, and the catch-up poll",
     "hello_athena": "\"Hello Athena\" DM setup, shift briefings with quests, nudges, and handoff notes",
     "mattermost_bot": "Mattermost bot connector (type: mattermost)",
+    "vuln_watch": "Daily tech and vulnerability watch per product (techwatch/), the tech digest, and product health reports",
 }
+
+
+class TechWatchConfig(BaseModel):
+    """The daily tech and vulnerability watch (`features: {vuln_watch: true}`). Each product's stack, repos and security
+    owner live in its product settings; these are the install-wide defaults."""
+
+    run_hour: int = Field(7, ge=0, le=23)  # local hour (config.timezone) of the daily run and digest
+    sources: list[Literal["osv", "ghsa", "nvd"]] = Field(default_factory=lambda: ["osv", "ghsa"])
+    github_connector: str | None = None  # whose token reads repos and GitHub advisories; default: the first github connector
+    nvd_api_key_env: str = "NVD_API_KEY"  # NVD works without a key, slowly
+    feeds: list[dict[str, Any]] = Field(default_factory=list)  # [{url, label}] advisory RSS/Atom feeds matched against stacks
+    include_dev: bool = False  # also check development-only dependencies
+    customer_lookback_days: int = 90  # customers who wrote about a product this recently count as possibly affected
+    weekly_report_weekday: int | None = Field(0, ge=0, le=6)  # Monday = 0; None turns the weekly product report off
 
 
 class ConnectorConfig(BaseModel):
@@ -174,6 +189,7 @@ class Config(BaseModel):
     acp_client_mcp_level: int = 3
     # Feature flags (FEATURES above). Everything new is off by default.
     features: dict[str, bool] = Field(default_factory=dict)
+    techwatch: TechWatchConfig = Field(default_factory=TechWatchConfig)
 
     _source_path: str | None = PrivateAttr(default=None)
 

@@ -392,3 +392,7 @@ def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
     cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("PRAGMA foreign_keys=ON")
     cur.close()
+
+
+# Tables that later phases add in their own modules (MASTER_PLAN collision rules). Imported last: they use Base.
+from . import db_techwatch  # noqa: E402,F401
