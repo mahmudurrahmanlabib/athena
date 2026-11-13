@@ -37,6 +37,7 @@ NOTICE_KINDS = (
     "agent_offline",     # no model access
     "agent_failed",      # runs on a case keep failing, or the model declined
     "briefing",          # the daily briefing
+    "handoff",           # someone's end-of-shift handoff note
     "notice",            # anything Athena chose to tell the team (the notify_team tool)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)

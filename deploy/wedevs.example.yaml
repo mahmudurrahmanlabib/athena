@@ -1,0 +1,134 @@
+# weDevs pilot (PRD "First deployment"): Athena on the FlyWP server at athena.flywp.dev, piloted in #wedevs-nightowl.
+#
+# Copy to athena.yaml on the server and fill the variables in .env (deploy/wedevs.md lists them). Nothing in this
+# file is a secret: every token, key and id comes from ${VAR}. It is configuration of the general product only.
+#
+# Phase 1 gate: two weeks in #wedevs-nightowl with 0 unapproved sends and >= 60% of drafts approved without edits.
+
+organization_id: wedevs
+organization_name: weDevs
+products: [Klasio, FlyWP, Dokan, WP User Frontend, WP ERP]   # Klasio first; the rest are placeholders until onboarded
+timezone: Asia/Dhaka
+# The database comes from ATHENA_DATABASE_URL (deploy/agentwebui), or data_dir.
+
+model:                               # any provider works (docs/PROVIDERS.md); the pilot uses OpenRouter
+  provider: openrouter
+  name: anthropic/claude-sonnet-5.5
+  effort: high
+
+policy:
+  # Read and draft freely; humans approve every customer-facing message (PRD "Autonomy").
+  human_approval_from: 3
+  auto_allowed_up_to: 2
+  auto_acknowledge: false            # no templated acks without a person: they are customer-facing too
+  followups_require_approval: true
+  team_name: weDevs Support
+  first_response_minutes: 30
+  stall_hours: 24
+
+proactive:
+  interval_seconds: 60
+  daily_briefing_hour: 9             # Asia/Dhaka
+
+web:
+  host: 0.0.0.0
+  port: 8088
+  public_url: https://athena.flywp.dev
+  intake_token: ${ATHENA_INTAKE_TOKEN}   # n8n (support-automation.flywp.dev) posts to /api/events with it
+
+features:
+  slack_bot: true
+  chat_routing: true
+  crisp_history: true
+  hello_athena: true
+  mattermost_bot: false
+
+team:
+  nudges_per_hour: 3
+  handoff_to_channel: true
+
+reviewers:
+  - id: lead
+    name: Support Lead
+    max_level: 4
+    token: ${ATHENA_LEAD_TOKEN}
+    email: ${WEDEVS_LEAD_EMAIL}
+    slack_user_id: ${WEDEVS_LEAD_SLACK_ID}
+    telegram_id: ${WEDEVS_LEAD_TELEGRAM_ID:-0}
+    acp: true
+  - id: engineer1
+    name: Support Engineer 1
+    max_level: 3
+    token: ${ATHENA_ENGINEER1_TOKEN}
+    email: ${WEDEVS_ENGINEER1_EMAIL}
+    slack_user_id: ${WEDEVS_ENGINEER1_SLACK_ID}
+  - id: engineer2
+    name: Support Engineer 2
+    max_level: 3
+    token: ${ATHENA_ENGINEER2_TOKEN}
+    email: ${WEDEVS_ENGINEER2_EMAIL}
+    slack_user_id: ${WEDEVS_ENGINEER2_SLACK_ID}
+
+connectors:
+  # Team chat: weDevs' own Slack app "Athena" (owl logo), from deploy/slack-app-manifest.yaml.
+  - type: slack
+    name: slack                          # Slack calls https://athena.flywp.dev/webhooks/slack
+    bot_token: ${SLACK_BOT_TOKEN}
+    signing_secret: ${SLACK_SIGNING_SECRET}
+    channel: "#wedevs-nightowl"          # the pilot; later #support
+    alert_channel: "#wedevs-nightowl"
+    routes:                              # every product stays in the pilot channel for now; split them out after the gate
+      - {product: klasio, channel: "#wedevs-nightowl"}
+      # - {product: dokan, channel: "#dokan-support"}
+      # - {severity: sev1, channel: "#support-urgent"}
+
+  # Team alerts (and approval buttons) in the team's Telegram group.
+  - type: telegram
+    name: telegram
+    bot_token: ${TELEGRAM_BOT_TOKEN}
+    team_chat_ids: ["${WEDEVS_TELEGRAM_GROUP_ID}"]
+    customer_intake: false
+
+  # FreeScout through the team's freescout-mcp, signed in as the support agent Athena drafts for. Approved replies
+  # become FreeScout reply drafts that agent sends. If production has the API & Webhooks module, use the
+  # `freescout` connector below instead (enable one, not both).
+  - type: freescout_mcp
+    name: helpdesk
+    folders: [unassigned, mine, assigned]
+    poll_seconds: 120
+    url: ${FREESCOUT_MCP_URL}
+    headers: {Authorization: "Bearer ${FREESCOUT_MCP_TOKEN}", X-FreeScout-Cookie: "${FREESCOUT_COOKIE}"}
+  - type: freescout
+    name: helpdesk-api
+    enabled: false
+    url: ${FREESCOUT_URL}
+    api_key: ${FREESCOUT_API_KEY}
+    user_id: ${FREESCOUT_USER_ID:-1}
+    mailbox_id: ${FREESCOUT_MAILBOX_ID:-1}
+
+  # Crisp live chat, with history and notes tools and the catch-up poll (features.crisp_history).
+  - type: crisp
+    name: crisp                          # Crisp web hook: https://athena.flywp.dev/webhooks/crisp, event message:send
+    website_id: ${CRISP_WEBSITE_ID}
+    identifier: ${CRISP_IDENTIFIER}
+    key: ${CRISP_KEY}
+    webhook_secret: ${CRISP_WEBHOOK_SECRET}
+    poll_seconds: 300
+
+  # Klasio's AppSumo questions and reviews, posted by the existing n8n workflow to /api/events with
+  # source: appsumo (deploy/wedevs.md). AppSumo has no reply API, so approved answers wait in a "to post" queue.
+  - type: manual
+    name: appsumo
+    token: ${ATHENA_INTAKE_TOKEN}
+
+  # Uptime Kuma and other monitors
+  - type: monitoring
+    name: monitoring
+    token: ${ATHENA_MONITORING_TOKEN}
+
+# The internal Product Knowledgebase, as tools Athena may read (L0).
+mcp_servers: []
+#  - name: product-kb
+#    url: ${PRODUCT_KB_MCP_URL}
+#    headers: {Authorization: "Bearer ${PRODUCT_KB_MCP_TOKEN}"}
+#    level: 0

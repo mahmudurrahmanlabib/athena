@@ -1,0 +1,47 @@
+# Athena's Slack app. At https://api.slack.com/apps choose "Create New App" > "From an app manifest", paste this file,
+# and replace athena.example.com with your Athena's public host (web.public_url). Then:
+#   1. Install the app to your workspace and copy the Bot User OAuth Token (xoxb-...) into SLACK_BOT_TOKEN.
+#   2. Copy Basic Information > Signing Secret into SLACK_SIGNING_SECRET.
+#   3. Invite the bot to the team channel: /invite @Athena
+# The connector's name in athena.yaml must match the URL path: /webhooks/slack is the connector named "slack".
+display_information:
+  name: Athena
+  description: The AI support engineer on your desk. Approvals, case threads, and answers.
+  background_color: "#1f2937"
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: Athena
+    always_online: true
+  slash_commands:
+    - command: /athena
+      url: https://athena.example.com/webhooks/slack
+      description: The inbox, approvals, a case, or today's briefing
+      usage_hint: inbox | approvals | case <id> | briefing | help
+      should_escape: false
+oauth_config:
+  scopes:
+    bot:
+      - chat:write          # post notices, approval cards, and answers
+      - app_mentions:read   # @Athena in channels
+      - im:history          # DMs to Athena, and their recent messages as context
+      - im:write            # open DMs
+      - channels:history    # a thread's earlier messages as context when someone asks in it
+      - users:read          # who clicked
+      - users:read.email    # map people to reviewers by email
+      - commands            # /athena
+settings:
+  event_subscriptions:
+    request_url: https://athena.example.com/webhooks/slack
+    bot_events:
+      - app_mention
+      - message.im
+  interactivity:
+    is_enabled: true
+    request_url: https://athena.example.com/webhooks/slack
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

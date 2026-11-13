@@ -192,6 +192,7 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 | `tick` | run one proactive cycle |
 | `ask` | talk to Athena from the terminal, with tool calls shown |
 | `kb add` | import markdown as verified knowledge |
+| `team invite <reviewer>` / `team list` | "Hello Athena": a one-time code that links someone's chat account to a reviewer; who has opted in |
 | `doctor` | check config, model access, CLI sign-in, reviewers, connectors, MCP servers |
 | `demo` | seed a sample ticket, correlated alerts, and a knowledge entry |
 
@@ -211,16 +212,43 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 
 **Telegram:** team alerts, approval requests with ✅/✖️ buttons (identity is checked server-side), and optional customer chat.
 
+**"Hello Athena"** (behind `features.hello_athena`, on the Slack and Mattermost bots): opt-in DMs with each teammate.
+- **Setup.** Someone DMs the bot "Hello Athena".
+  - Athena links them to a reviewer by Slack id or email. If neither matches, an admin runs `athena team invite <reviewer>` and gives them a one-time code.
+  - They set time zone, working days, hours and briefing time (buttons and a form, or typed `set ...`), then a notification level: everything, important only, or briefing only. Then they confirm.
+- **Start of shift.** A briefing with yesterday's numbers (quests done, points, drafts approved, cases resolved, streak) and today's quests, each worth points, with **Open**, **Approve**, **Snooze** and **Done**. Quests come from the records:
+  - drafts they may approve
+  - their cases near the first-response SLA
+  - follow-ups due today
+  - proposed knowledge to verify
+
+  A quest only counts as done when the record shows the work is done.
+- **During the shift.** Nudges for new approvals and SLA risk, at most `team.nudges_per_hour` an hour.
+- **End of shift.** A handoff note in the DM and the team channel: waiting on customers, SLA at risk, approvals pending, and promised updates due.
+- **Never outside their hours,** on days off, while paused, or before they opt in. In the DM: `pause` (or `pause 2h`), `quiet`, `resume`, `stop`, `settings`, `help`.
+- Points and streaks are kept in `quest_log`.
+
+**Slack bot** (`type: slack`, behind `features.slack_bot`; see [CONNECTORS.md](CONNECTORS.md#slack-bot)): the team's own Slack app.
+- A thread per case for every notice, draft and alert about it.
+- Approval cards with Approve, Reject (with a reason) and Edit in console. They go through the same dispatcher checks as the console.
+- @Athena and DMs are answered with the thread and its case as context. L3+ tool calls become drafts.
+- `/athena inbox | approvals | case <id> | briefing`.
+- Chat users map to reviewers by Slack user id or email.
+
+**Mattermost bot** (`type: mattermost`, behind `features.mattermost_bot`; see [CONNECTORS.md](CONNECTORS.md#mattermost-bot)): the same, on a Mattermost bot account.
+
 ## Connectors
 
 | Connector | In | Out | Tools |
 |---|---|---|---|
 | FreeScout | polling + webhooks | thread replies | read conversation |
 | FreeScout via freescout-mcp | polling | reply drafts for an agent to send | read conversation |
-| Crisp | webhooks (signed) | operator chat messages | |
+| Crisp | webhooks (signed), plus a catch-up poll (`crisp_history`) | operator chat messages | read conversation, add private note (`crisp_history`) |
 | Chatwoot | webhooks (signed) | agent messages on any Chatwoot channel | read conversation |
 | Email | IMAP | SMTP, threaded | |
 | Telegram | approval buttons, optional customer chat | team alerts, chat replies | |
+| Slack bot (`slack_bot`) | approval buttons, @Athena, DMs, `/athena` (signed) | case threads, approval cards, answers | |
+| Mattermost bot (`mattermost_bot`) | WebSocket mentions and DMs, buttons, dialogs, `/athena` (tokens) | case threads, approval cards, answers | |
 | GitHub | releases, issue and PR webhooks (signed) | issues | search issues, read issue, list releases |
 | Monitoring | Uptime Kuma, Alertmanager, JSON (token) | | |
 | Web watch | page diffs | | |

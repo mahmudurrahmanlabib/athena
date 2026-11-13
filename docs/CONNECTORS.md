@@ -18,10 +18,12 @@ The intake dedupes every event by `source + idempotency_key`, so redelivered web
 |---|---|---|---|
 | `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`) |
 | `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders` |
-| `crisp` | webhook `message:send` | operator messages | `website_id`, `identifier`, `key`, `webhook_secret` |
+| `crisp` | webhook `message:send`, plus a catch-up poll with `crisp_history` | operator messages | `website_id`, `identifier`, `key`, `webhook_secret`, `poll_seconds` (300), `catchup_hours` (24) |
 | `chatwoot` | webhook `message_created` (signed) | agent messages on the conversation's channel | `url`, `account_id`, `api_token`, `webhook_secret`, `inbox_ids` |
 | `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |
 | `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
+| `mattermost` | WebSocket (mentions, DMs), buttons and dialogs, `/athena` (tokens) | case threads, approval cards, answers | `url`, `bot_token`, `channel`, `alert_channel`, `action_token`, `command_token`; needs `features: {mattermost_bot: true}` |
+| `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`; needs `features: {slack_bot: true}` |
 | `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues | `token`, `repo`, `release_repos`, `webhook_secret`, `labels` |
 | `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
 | `webwatch` | page fetch → normalized text → diff | — | `pages: [{url, label, region_regex, ignore_regex, min_changed_chars}]` |
@@ -38,6 +40,22 @@ The intake dedupes every event by `source + idempotency_key`, so redelivered web
 - **Delivery** never reaches the customer directly. freescout-mcp has no send tool, so every approved reply, follow-up, and auto-acknowledgment is saved with `save_draft`, and that agent sends it from FreeScout. Athena counts a reply as sent once the draft is saved. Set `policy.auto_acknowledge: false` if ack drafts are noise.
 - **Tools** match the `freescout` connector: `<name>_get_conversation`. To give Athena freescout-mcp's other tools (search, notes, tags, close), also list the server under `mcp_servers` with a level per tool group.
 
+### Crisp
+
+In Crisp, create a plugin token (**Marketplace → Plugins → your plugin → Tokens**) for `identifier` and `key`. Then add a web hook for `message:send` pointing at `https://athena.example.com/webhooks/<name>`, and put its secret in `webhook_secret`.
+
+- **Intake** takes visitors' text messages. Operator replies, notes and files are ignored.
+- **Delivery** posts an operator message to the conversation.
+
+With `features: {crisp_history: true}`:
+
+- **Catch-up.** Every `poll_seconds` (default 300), Athena lists the conversations with visitor messages no operator has read. It ingests any visitor message from the last `catchup_hours` (default 24) that the webhook missed. The webhook and the poll use the same key, `<session>:<fingerprint>`, so a message is never taken twice.
+- **Tools:**
+  - `<name>_get_conversation` (L0): a conversation's recent messages, including private notes. Visitor messages are marked untrusted.
+  - `<name>_add_note` (L1): a private note only operators see.
+
+Athena reaches Crisp through its REST API (`CrispRest` in `connectors/crisp.py`). To use an MCP server instead, replace that class with one offering the same three calls: unread conversations, messages, and send.
+
 ### Chatwoot
 
 In Chatwoot, go to **Settings → Integrations → Webhooks** and add `https://athena.example.com/webhooks/<name>` with the **Message created** event. Copy the webhook's secret into `webhook_secret`. Athena checks `X-Chatwoot-Signature` and refuses requests more than 5 minutes old. Chatwoot versions that don't sign webhooks need `webhook_secret` left empty, and the endpoint is then unauthenticated.
@@ -45,6 +63,87 @@ In Chatwoot, go to **Settings → Integrations → Webhooks** and add `https://a
 - **Intake** takes incoming customer messages only. Agent replies, private notes, and Athena's own messages are ignored. Set `inbox_ids` to limit it to some inboxes.
 - **Delivery** posts an outgoing message to the conversation, so Chatwoot sends it on the conversation's own channel (web widget, email, WhatsApp, and so on). It is posted as the owner of `api_token`. Use an agent bot's token to have replies show as the bot.
 - **Tools:** `<name>_get_conversation` reads the conversation's recent messages, including private notes.
+
+### Slack bot
+
+The team's own Slack app, under the team's chosen name and avatar. It needs `features: {slack_bot: true}`. The `chat_webhook` connector stays available as simple mode: one-way notices through an incoming webhook.
+
+**Setup**
+
+1. At [api.slack.com/apps](https://api.slack.com/apps), choose **Create New App → From an app manifest** and paste [`deploy/slack-app-manifest.yaml`](../deploy/slack-app-manifest.yaml). Replace `athena.example.com` with your Athena's public host.
+2. Install it to the workspace. Put the **Bot User OAuth Token** (`xoxb-…`) in `SLACK_BOT_TOKEN` and **Basic Information → Signing Secret** in `SLACK_SIGNING_SECRET`.
+3. Invite the bot to the team channel (`/invite @Athena`) and set `channel` to that channel's id (or `#name`). Set `alert_channel` to send notices that aren't about a case somewhere else.
+4. Map reviewers to Slack users with `slack_user_id: U012AB3CD` in athena.yaml, or with `email`, which is matched against the Slack profile. The id is safer. Unmapped people can ask Athena questions but can't approve or use `/athena`.
+5. Check it with `athena doctor`.
+
+The connector's name is the URL path: a connector named `slack` listens at `/webhooks/slack`.
+
+**What it does**
+
+- **A thread per case.** The first notice about a case posts a parent message (case id, severity, product, title, console link) in the channel. Approval requests, SLA and stall alerts, delivery failures and Athena's own notes for that case then go in its thread. The thread is stored in `case.meta["slack"]`.
+- **Approval cards** show the headline, case, reviewer note and the draft (truncated), with **Approve**, **Reject** and **Edit in console**.
+  - A button is only a request. The dispatcher checks the reviewer, their level, the revision and the content hash, as it does for the console.
+  - **Reject** asks for a reason, and Athena reworks the draft from it.
+  - After a decision, the card shows who decided and what happened. Errors such as a stale revision, a level that's too low, or a second click come back as a message only the clicker sees.
+  - Clicks from unmapped people are refused and audited (`approval.unmapped_user`).
+- **@Athena and DMs.** Athena answers in the thread, with the thread's earlier messages as context. In a case thread it works on that case. There are no permission prompts in chat: an L3+ tool call becomes a draft that waits for approval. Each person may ask `ask_limit_per_hour` times an hour (default 20).
+- **`/athena inbox | approvals | case <id> | briefing | help`** answers only the person who asked, acting as their mapped reviewer. Approving is done with the buttons.
+- **"Hello Athena" DMs** (with `features.hello_athena`). Opt-in shift briefings with quests, nudges and handoff notes. See [FEATURES.md](FEATURES.md#ways-to-work-with-athena). Proactive DMs only go to people who said "Hello Athena", and only during their hours.
+- **Privacy.** Channel posts hide emails, phone numbers, keys and card numbers, and the console shows the full draft. Customer text is escaped, so it can't mention `@channel` or inject links.
+- **Security.** Every request must carry a valid `X-Slack-Signature`, and requests more than 5 minutes old are refused. Slack's retries are ignored because the first delivery was answered at once, and repeated events are dropped. Slow work runs in the background, because Slack gives up after 3 seconds.
+
+### Mattermost bot
+
+The same as the Slack bot (threads, approval cards, @Athena and DMs, `/athena`, "Hello Athena"), on a Mattermost bot account. It needs `features: {mattermost_bot: true}`. The `chat_webhook` connector stays available as simple mode.
+
+**Setup**
+
+1. Enable bot accounts (**System Console → Integrations → Bot Accounts**). Create a bot called `athena` with the owl as its picture, and copy its access token into `MATTERMOST_BOT_TOKEN`. Add the bot to your team and to the support channel.
+2. Allow Athena's host as an integration target: **System Console → Developer → Allowed Untrusted Internal Connections**, if Athena is on a private network.
+3. Create a slash command (**Integrations → Slash Commands**):
+   - trigger `athena`, method POST
+   - request URL `https://athena.example.com/webhooks/<name>`
+   - copy its token into `MATTERMOST_COMMAND_TOKEN`
+4. Set `action_token` to a long random secret (`openssl rand -hex 24`). Athena puts it in every button and dialog it sends and refuses any call that doesn't return it.
+5. Set `channel` to the support channel's **id** (Channel → View Info), and `url` to your Mattermost address. Buttons call back to `web.public_url`, so Mattermost must be able to reach it.
+6. Map reviewers with `mattermost_user_id` (or `email`, if Mattermost shows the bot email addresses).
+
+**How it differs from Slack**
+
+- Mentions and DMs arrive over the WebSocket API, which also covers DMs, where outgoing webhooks don't fire. It reconnects with backoff. Set `websocket: false` to turn it off, for example on a second Athena that only posts.
+- Buttons are interactive message actions, and the console link is in the card text, because Mattermost buttons can't open links.
+- Customer text can't `@mention` anyone or inject Markdown links.
+
+### Routing team notices
+
+With `features: {chat_routing: true}`, the `slack`, `mattermost`, `telegram` and `chat_webhook` connectors take `routes:`, which send a product, severity, case kind or notice kind to its own place:
+
+```yaml
+  - type: slack
+    name: slack
+    channel: "#support"                       # the default
+    routes:
+      - {product: klasio, channel: "#klasio-support"}
+      - {severity: [sev1, sev2], channel: "#support-urgent"}
+      - {kind: community, channel: "#community"}
+      - {notice: briefing, channel: "#support-leads"}
+  - type: telegram
+    team_chat_ids: [-1001]
+    routes: [{severity: sev1, chat_id: -1002}]
+  - type: chat_webhook
+    url: ${SLACK_WEBHOOK_URL}
+    routes: [{product: dokan, url: "${DOKAN_WEBHOOK_URL}"}]
+```
+
+- **Conditions:**
+  - `product` matches the case's product record (the products table, filled from `products:`) or its product name.
+  - `severity` matches `sev1`–`sev4`.
+  - `kind` is the case kind: `customer`, `community`, `web_change`, `release` or `internal`.
+  - `notice` is the notice kind (`dispatch.NOTICE_KINDS`, such as `approval`, `sla_risk` or `briefing`).
+  - A value can be a list.
+- **Matching.** Every condition in a route must match, and the first route that matches wins. A notice that matches no route goes to the connector's default: `channel` (or `alert_channel` for notices without a case), all of `team_chat_ids`, or `url`.
+- **Targets.** Each route names its target with the connector's own setting: `channel`, `chat_id` or `url`. A route without one, without a condition, or with an unknown key stops Athena at start.
+- **Moving threads.** A case keeps its Slack thread while its route stays the same. If the route changes, for example when triage sets the product, the next notice opens a thread in the new channel.
 
 ### Uptime Kuma
 

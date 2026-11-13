@@ -72,6 +72,8 @@ reviewers:
     # email: lead@example.com     # matches chat users by email when their id isn't listed
     # role: lead                  # admin | operator | lead | support_engineer | engineer | viewer (default from max_level)
     telegram_id: ${ATHENA_LEAD_TELEGRAM_ID:-0}
+    # slack_user_id: U012AB3CD    # approves from Slack buttons; or match by `email`
+    # mattermost_user_id: 8xk3...  # approves from Mattermost buttons
     acp: true                    # approves from an ACP client (Zed, etc.)
   - id: agent1
     name: Support Engineer
@@ -115,6 +117,9 @@ connectors:
     identifier: ${CRISP_IDENTIFIER}
     key: ${CRISP_KEY}
     webhook_secret: ${CRISP_WEBHOOK_SECRET}
+    # With features: {crisp_history: true}: history and note tools, and a catch-up poll for missed webhooks
+    # poll_seconds: 300
+    # catchup_hours: 24
 
   - type: chatwoot               # Settings > Integrations > Webhooks: https://athena.example.com/webhooks/chatwoot, event "Message created"
     name: chatwoot
@@ -141,8 +146,33 @@ connectors:
     team_chat_ids: ["${TELEGRAM_TEAM_CHAT_ID:-0}"]
     customer_intake: false
 
-  - type: chat_webhook
-    name: slack
+  # Athena's own Slack app (docs/CONNECTORS.md#slack-bot, deploy/slack-app-manifest.yaml). Needs features: {slack_bot: true}.
+  - type: slack
+    name: slack                  # listens at /webhooks/slack
+    enabled: false
+    bot_token: ${SLACK_BOT_TOKEN}
+    signing_secret: ${SLACK_SIGNING_SECRET}
+    channel: "#support"          # case threads and approval cards (a channel id like C0123 works too)
+    # alert_channel: "#support-alerts"   # notices that aren't about a case
+    # routes:                            # needs features: {chat_routing: true}; first match wins (docs/CONNECTORS.md)
+    #   - {product: hosting, channel: "#hosting-support"}
+    #   - {severity: [sev1, sev2], channel: "#support-urgent"}
+    # ask_limit_per_hour: 20             # @Athena questions per person
+
+  # A Mattermost bot account (docs/CONNECTORS.md#mattermost-bot). Needs features: {mattermost_bot: true}.
+  - type: mattermost
+    name: mattermost             # buttons, dialogs, and /athena call /webhooks/mattermost
+    enabled: false
+    url: https://chat.example.com
+    bot_token: ${MATTERMOST_BOT_TOKEN}
+    channel: 4xp9fdt8pbgk3j6r7c8dgdqhmw     # the support channel's id
+    action_token: ${MATTERMOST_ACTION_TOKEN}   # a random secret Athena puts in its buttons and checks
+    command_token: ${MATTERMOST_COMMAND_TOKEN} # the /athena slash command's token
+    # alert_channel: <channel id>
+    # websocket: true             # mentions and DMs over Mattermost's WebSocket API
+
+  - type: chat_webhook           # simple mode: one-way notices through an incoming webhook
+    name: slack-webhook
     enabled: false
     url: ${SLACK_WEBHOOK_URL}
     style: slack                 # slack | discord (Mattermost and Google Chat accept slack)
@@ -201,6 +231,9 @@ connectors:
 #   chat_routing: true     # routes: on chat connectors
 #   crisp_history: true    # Crisp history and note tools, and the catch-up poll
 #   hello_athena: true     # "Hello Athena" DMs, shift briefings, quests, handoff notes
+# team:                    # "Hello Athena"
+#   nudges_per_hour: 3     # DMs a person gets in an hour of their shift, besides the briefing and handoff
+#   handoff_to_channel: true
 #   mattermost_bot: true   # type: mattermost connector
 #   accounts: true         # email + password sign-in, Settings → Users and Access, 2FA (docs/ACCOUNTS.md)
 #   team_scope: true       # teams own products; people see their teams' work (needs accounts)
