@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from enum import IntEnum
+from typing import Protocol
 
-from .config import Config, Reviewer
+from .config import Config
+
+
+class Approver(Protocol):
+    max_level: int
 
 
 class Level(IntEnum):
@@ -30,5 +35,5 @@ class Policy:
         """Restricted actions need two independent reviewers."""
         return 2 if level >= Level.RESTRICTED else 1
 
-    def can_approve(self, reviewer: Reviewer | None, level: int) -> bool:
+    def can_approve(self, reviewer: Approver | None, level: int) -> bool:
         return reviewer is not None and reviewer.max_level >= level

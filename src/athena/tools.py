@@ -72,7 +72,7 @@ class Toolbox:
 
         athena = self.athena
         if athena.policy.needs_human(tool.level):
-            operator = athena.config.reviewer(ctx.operator) if ctx.operator else next((r for r in athena.config.reviewers if r.acp), None)
+            operator = athena.identity.get(ctx.operator or next((r.id for r in athena.config.reviewers if r.acp), None))
             if permission is not None and operator is not None and athena.policy.can_approve(operator, tool.level) \
                     and athena.policy.approvals_required(tool.level) == 1:
                 decision = await permission(tool, tool_input)
@@ -166,8 +166,8 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
     return {
         "case": {
             "id": case.id, "kind": case.kind, "title": case.title, "status": case.status, "severity": case.severity,
-            "product": case.product, "category": case.category, "assignee": case.assignee, "source": case.source,
-            "channel": case.connector, "incident_id": case.incident_id, "summary": case.summary,
+            "product": case.product, "product_id": case.product_id, "category": case.category, "assignee": case.assignee,
+            "source": case.source, "channel": case.connector, "incident_id": case.incident_id, "summary": case.summary,
             "root_cause": case.root_cause, "resolution": case.resolution, "created_at": _iso(case.created_at),
             "first_response_at": _iso(case.first_response_at), "resolved_at": _iso(case.resolved_at),
             "last_inbound_at": _iso(case.last_inbound_at), "last_outbound_at": _iso(case.last_outbound_at),
@@ -334,6 +334,9 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                 if i.get(f) is not None and getattr(case, f) != i[f]:
                     changed[f] = i[f]
                     setattr(case, f, i[f])
+            if "product" in changed:
+                product = athena.products.resolve(case.product)
+                case.product_id = product.id if product else None
             case.last_activity_at = now()
         db.audit(org, ctx.actor, "case.updated", i["case_id"], **changed)
         return {"updated": changed}
@@ -432,7 +435,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         return "Incident updated."
 
     async def notify_team(i: dict[str, Any], ctx: ToolContext) -> Any:
-        await athena.dispatcher.notify_team(i["message"])
+        await athena.dispatcher.notify_team(i["message"], case=i.get("case_id") or ctx.case_id, kind="notice")
         return "Team notified."
 
     async def schedule_reminder(i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -507,7 +510,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "case_ids": {"type": "array", "items": S}, "evidence": evidence}, ["incident_id"]),
              update_incident, Level.DIAGNOSE, "edit"),
         Tool("notify_team", "Send a short internal notification to the support team's channels.",
-             schema({"message": S}, ["message"]), notify_team, Level.TEMPLATED, "other"),
+             schema({"message": S, "case_id": {"type": "string", "description": "The case it is about, if any, so team chat threads it there."}},
+                    ["message"]), notify_team, Level.TEMPLATED, "other"),
         Tool("schedule_reminder", "Have the supervisor remind the team about a case later.",
              schema({"case_id": S, "hours": {"type": "number"}, "text": S}, ["case_id", "hours", "text"]),
              schedule_reminder, Level.DIAGNOSE, "other"),
