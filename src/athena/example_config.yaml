@@ -203,6 +203,7 @@ connectors:
 #   hello_athena: true     # "Hello Athena" DMs, shift briefings, quests, handoff notes
 #   mattermost_bot: true   # type: mattermost connector
 #   accounts: true         # email + password sign-in, Settings → Users and Access, 2FA (docs/ACCOUNTS.md)
+#   team_scope: true       # teams own products; people see their teams' work (needs accounts)
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.

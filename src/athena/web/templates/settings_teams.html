@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Teams{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% set tab = 'teams' %}{% include "settings_nav.html" %}
+{% if request.query_params.get('done') == 'deleted' %}<div class="banner ok">Team deleted.</div>{% endif %}
+<p class="note">Teams own products. People see the cases, customers, knowledge, metrics and approvals of the products their teams own; Admins see everything.</p>
+<form method="post" action="/settings/teams" class="actions" style="margin-bottom:14px">
+  <input type="hidden" name="token" value="{{ csrf }}"><input type="text" name="name" placeholder="New team name" required><button class="primary">Add team</button>
+</form>
+<table>
+<tr><th>Team</th><th>People</th><th>Products</th></tr>
+{% for t in teams %}
+<tr><td><a href="/settings/teams/{{ t.id }}">{{ t.name or t.slug }}</a></td>
+<td>{% for m in t.members %}<span class="chip">{{ names.get(m, m) }}</span> {% else %}<span class="note">nobody</span>{% endfor %}</td>
+<td>{% for p in t.products %}<span class="chip">{{ p.name or p.slug }}</span> {% else %}<span class="note">none</span>{% endfor %}</td></tr>
+{% else %}<tr><td colspan="3" class="note">No teams yet. Until someone is in a team that owns a product, only Admins see that product's work.</td></tr>{% endfor %}
+</table>
+{% if unowned %}<p class="note">No team owns: {% for p in unowned %}<span class="chip">{{ p.name or p.slug }}</span> {% endfor %}. Only Admins see their cases.</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{{ team.name or team.slug }}{% endblock %}
+{% block content %}
+<h1>{{ team.name or team.slug }}</h1>
+{% set tab = 'teams' %}{% include "settings_nav.html" %}
+{% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
+<form method="post" action="/settings/teams/{{ team.id }}" class="panel stack">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <label>Name<input type="text" name="name" value="{{ team.name }}"></label>
+  <h2>People</h2>
+  <div class="checks">{% for u in users %}<label class="check"><input type="checkbox" name="members" value="{{ u.id }}" {% if u.id in team.members %}checked{% endif %}> {{ u.name or u.email or u.id }} <span class="note">{{ labels.get(u.role, u.role) }}</span></label>{% endfor %}</div>
+  <h2>Products this team owns</h2>
+  {% if products %}<table><tr><th>Product</th><th>Owns</th><th>This team approves up to</th></tr>
+  {% for p in products %}{% set owned = p.id in team.products|map(attribute='id')|list %}
+  <tr><td>{{ p.name or p.slug }}</td><td><input type="checkbox" name="products" value="{{ p.id }}" {% if owned %}checked{% endif %}></td>
+  <td><select name="level:{{ p.id }}"><option value="">each person's own level</option>{% for n in range(0, 6) %}<option value="{{ n }}" {% if levels.get(p.id) == n %}selected{% endif %}>L{{ n }}</option>{% endfor %}</select></td></tr>
+  {% endfor %}</table>
+  <p class="note">A level here applies to this team's people on that product, within each person's role (a Support engineer never goes above L3). A level set on the person wins.</p>
+  {% else %}<p class="note">No products yet. Add them under <code>products:</code> in athena.yaml or through product onboarding.</p>{% endif %}
+  <div class="actions"><button class="primary">Save</button><a href="/settings/teams">Back</a></div>
+</form>
+<form method="post" action="/settings/teams/{{ team.id }}" class="actions"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="delete" value="1"><button class="danger">Delete team</button><span class="note">Its people lose access to its products; nothing else is deleted.</span></form>
+{% endblock %}

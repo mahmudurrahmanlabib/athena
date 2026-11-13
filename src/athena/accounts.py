@@ -55,6 +55,9 @@ class AccessSettings(BaseModel):
     login_max_tries: int = Field(8, ge=3, le=100)
     login_window_minutes: float = Field(10, ge=1, le=24 * 60)
     totp_allowed: bool = True  # people may turn on 2FA for their own account
+    # With per-team access: cases with no product yet are visible to every Lead, Support engineer and Viewer, so someone
+    # triages them. Off: only Admins see them until a product is set.
+    unassigned_cases_visible: bool = True
 
     @field_validator("allowed_email_domains")
     @classmethod

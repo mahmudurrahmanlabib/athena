@@ -40,7 +40,17 @@ class Policy:
         """Restricted actions need two independent reviewers."""
         return 2 if level >= Level.RESTRICTED else 1
 
-    def can_approve(self, reviewer: Approver | None, level: int) -> bool:
+    def can_approve(self, reviewer: Approver | None, level: int, product_id: str | None = None) -> bool:
+        """`product_id`: the product the action is about, whose per-product level (PRD R18) applies instead."""
         if reviewer is None or getattr(reviewer, "role", None) in NOT_REVIEWERS:
             return False
+        if product_id:
+            from .scope import scope_for
+
+            return scope_for(reviewer).level_for(product_id) >= level  # type: ignore[arg-type]
         return reviewer.max_level >= level
+
+    @staticmethod
+    def is_reviewer(person: Approver | None) -> bool:
+        """Whether this person's role may decide on drafts at all (edit, approve, reject)."""
+        return person is not None and getattr(person, "role", None) not in NOT_REVIEWERS
