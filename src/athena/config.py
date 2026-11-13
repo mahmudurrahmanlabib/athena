@@ -67,7 +67,12 @@ class Reviewer(BaseModel):
     name: str = ""
     max_level: int = 3
     token: str = ""  # HTTP Basic password for the web console / API
+    # Who they are elsewhere. Read through athena.identity, never directly.
+    role: str | None = None  # admin | operator | lead | support_engineer | engineer | viewer; default from max_level
+    email: str | None = None  # matches chat users whose id isn't listed (Slack users.info)
     telegram_id: int | None = None
+    slack_user_id: str | None = None  # e.g. U012AB3CD
+    mattermost_user_id: str | None = None
     acp: bool = False  # the operator driving Athena through an ACP client
 
 
@@ -110,6 +115,17 @@ class WebConfig(BaseModel):
     chat_ui: str = "https://cdn.jsdelivr.net/npm/@pydantic/ai-chat-ui@2.1.0/dist/index.html"
     # Other origins allowed to call the chat API with credentials (an Agent WebUI or CopilotKit app on its own host).
     cors_origins: list[str] = Field(default_factory=list)
+
+
+# Features still being rolled out. Each is off until `features: {name: true}` in athena.yaml.
+# Add a line here with the code it guards; remove it (and the checks) once the feature is always on.
+FEATURES: dict[str, str] = {
+    "slack_bot": "Slack bot connector (type: slack): case threads, approval buttons, @Athena, /athena",
+    "chat_routing": "routes: on chat connectors, sending a product, severity, or case kind to its own channel",
+    "crisp_history": "Crisp conversation-history and private-note tools, and the catch-up poll",
+    "hello_athena": "\"Hello Athena\" DM setup, shift briefings with quests, nudges, and handoff notes",
+    "mattermost_bot": "Mattermost bot connector (type: mattermost)",
+}
 
 
 class ConnectorConfig(BaseModel):
@@ -156,6 +172,8 @@ class Config(BaseModel):
     diagnostics_allow_private_targets: bool = False
     # Autonomy level for tools from MCP servers an ACP client attaches; L3+ asks the operator each call.
     acp_client_mcp_level: int = 3
+    # Feature flags (FEATURES above). Everything new is off by default.
+    features: dict[str, bool] = Field(default_factory=dict)
 
     _source_path: str | None = PrivateAttr(default=None)
 
@@ -194,6 +212,16 @@ class Config(BaseModel):
 
     def reviewer(self, reviewer_id: str) -> Reviewer | None:
         return next((r for r in self.reviewers if r.id == reviewer_id), None)
+
+    def feature(self, name: str) -> bool:
+        """Whether a flagged feature is on. Asking about a name missing from FEATURES is a bug, so it raises."""
+        if name not in FEATURES:
+            raise KeyError(f"unknown feature '{name}'. Known: {', '.join(sorted(FEATURES))}")
+        return bool(self.features.get(name, False))
+
+    def unknown_features(self) -> list[str]:
+        """Flags in athena.yaml this version doesn't know (a typo, or a config from a newer Athena)."""
+        return sorted(set(self.features) - set(FEATURES))
 
 
 def _interpolate(value: Any) -> Any:

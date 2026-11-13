@@ -78,7 +78,7 @@ class Telegram(Connector):
         from ..dispatch import DispatchError
 
         tg_user = (cq.get("from") or {}).get("id")
-        reviewer = next((r for r in self.ctx.config.reviewers if r.telegram_id == tg_user), None)
+        reviewer = self.ctx.identity.find_by_chat("telegram", tg_user) if self.ctx.identity else None
         try:
             verb, draft_id, rev = cq.get("data", "").split(":")
             if reviewer is None:

@@ -194,6 +194,13 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     print(f"Connectors ({len(cfg.connectors)}); available types: {', '.join(sorted(REGISTRY))}")
     for c in athena.connectors.all():
         print(f"  ✓ {c.name} ({c.type}): {', '.join(sorted(c.capabilities))}")
+    for name, flag in athena.connectors.gated.items():
+        print(f"  - {name}: off until `features: {{{flag}: true}}`")
+    on = sorted(k for k, v in cfg.features.items() if v and k not in cfg.unknown_features())
+    if on:
+        print(f"Features on: {', '.join(on)}")
+    for name in cfg.unknown_features():
+        print(f"  ? features.{name} is not a feature this version knows (typo?)")
     if cfg.mcp_servers:
         async def check() -> None:
             tools = await athena.mcp.start(cfg.mcp_servers)

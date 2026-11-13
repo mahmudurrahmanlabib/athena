@@ -141,7 +141,7 @@ class Supervisor:
                     c.meta = {**(c.meta or {}), "learning_pending": True}
                 self.db.audit(self.org_id, "supervisor", "case.closed", case.id, reason="follow-ups complete, no reply")
         elif job.kind == "reminder":
-            await self.dispatcher.notify_team(f"Reminder for {case.id}: {job.payload.get('text', '')}")
+            await self.dispatcher.notify_team(f"Reminder for {case.id}: {job.payload.get('text', '')}", case=case.id, kind="reminder")
 
     async def _on_sent(self, draft: Draft) -> None:
         if draft.kind == "followup" and int((draft.meta or {}).get("stage", 0)) == 2 and draft.case_id:
@@ -172,7 +172,8 @@ class Supervisor:
             if self._once("sla_alert", c.id, "first_response"):
                 n += 1
                 await self.dispatcher.notify_team(f"SLA risk: {c.id} \"{c.title}\" has no first response after "
-                                                  f"{self.config.policy.first_response_minutes:.0f} min.")
+                                                  f"{self.config.policy.first_response_minutes:.0f} min.", case=c,
+                                                  kind="sla_risk")
         return n
 
     async def _stalled_cases(self, at: datetime) -> int:
@@ -187,7 +188,7 @@ class Supervisor:
             if self._once("stall_alert", c.id, at.date().isoformat()):
                 n += 1
                 await self.dispatcher.notify_team(f"Stalled: {c.id} \"{c.title}\" has had no activity for "
-                                                  f"{self.config.policy.stall_hours:.0f}h (status {c.status}).")
+                                                  f"{self.config.policy.stall_hours:.0f}h (status {c.status}).", case=c, kind="stalled")
         return n
 
     async def _dev_issue_updates(self, at: datetime) -> int:
@@ -203,7 +204,8 @@ class Supervisor:
                                   body=f"Engineering update overdue for {issue.url or issue.id} (state '{issue.state}')."))
         for issue in due:
             await self.dispatcher.notify_team(f"Engineering update overdue: {issue.url or issue.id} for {issue.case_id} "
-                                              f"(state '{issue.state}', owner {issue.owner or 'unassigned'}).")
+                                              f"(state '{issue.state}', owner {issue.owner or 'unassigned'}).",
+                                              case=issue.case_id, kind="dev_overdue")
         return len(due)
 
     async def _stuck_deliveries(self, at: datetime) -> int:
@@ -211,9 +213,13 @@ class Supervisor:
         with self.db.session() as s:
             stuck = s.scalars(select(Outbound).where(Outbound.status == "sending",
                                                      Outbound.created_at <= at - timedelta(minutes=15))).all()
+            cases = {}
             for o in stuck:
                 o.status = "unknown"
+                draft = s.get(Draft, o.draft_id)
+                cases[o.id] = draft.case_id if draft else None
         for o in stuck:
             await self.dispatcher.notify_team(f"Delivery {o.id} for draft {o.draft_id} never confirmed. Check the "
-                                              f"channel before resending; Athena will not retry it automatically.")
+                                              f"channel before resending; Athena will not retry it automatically.",
+                                              case=cases[o.id], kind="delivery_unknown")
         return len(stuck)

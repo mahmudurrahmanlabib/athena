@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, ScheduledJob, new_id, now
+from .products import ProductStore
 
 if TYPE_CHECKING:
     from .config import Config
@@ -125,6 +126,9 @@ class Intake:
                     connector=p.get("reply_connector") or ev.source,
                     thread_ref=thread_ref, product=p.get("product"), meta={"destination": p.get("reply_to"), "related_case": related},
                 )
+                if case.product:
+                    product = ProductStore(self.db).resolve(case.product)
+                    case.product_id = product.id if product else None
                 s.add(case)
                 s.flush()
             else:
