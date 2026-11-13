@@ -8,6 +8,13 @@
 #   ATHENA_DOMAIN=athena.example.com
 #   PROXY_NETWORK=wordpress-sites               # the Docker network your nginx-proxy watches
 # and put AgentWebUI's own settings in agentwebui.env (PASSWORD, AGENT_ATHENA_COMMAND, BRAND_*).
+#
+# With Athena accounts (features: {accounts: true} in athena.yaml), people sign in with their own Athena account
+# instead of PASSWORD, and nginx.conf publishes Athena's console (setup, Settings) on the same host. In agentwebui.env:
+#   AUTH_MODE=athena
+#   ATHENA_CONSOLE_COOKIE=athena_session        # one sign-in for the chat and the console
+#   ATHENA_CONSOLE_URL=https://athena.example.com/account
+# and in athena.yaml, web.trusted_proxies: [<this project's Docker network>] so sign-in limits see the real address.
 services:
   agentwebui:
     build:
