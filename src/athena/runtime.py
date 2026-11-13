@@ -340,6 +340,10 @@ class Athena:
 
         `case_id` is the case the conversation is about, such as a case thread in Slack. Drafts Athena queues land on it.
         """
+        if case_id and operator and self.access is not None:  # a thread on another team's case is no way in (PRD R18)
+            with self.db.session() as s:
+                if not scope.scope_for(self.identity.get(operator)).allows_case(s.get(Case, case_id)):
+                    case_id = None
         ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id)
         return await self.brain.run(prompt, ctx=ctx, history=history, listener=listener, permission=permission,
                                     cancel=cancel, extra_tools=extra_tools, model_id=model_id)
