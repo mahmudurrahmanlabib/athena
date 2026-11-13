@@ -148,6 +148,9 @@ FEATURES: dict[str, str] = {
     "setup_ui": "First-run setup wizard, Test connection and the Health page in the console (PRD R1). Needs accounts",
     "remote_mcp": "Remote MCP server at /mcp with OAuth against Athena accounts, for each person's own Claude (PRD R17). Needs accounts",
     "background_work": "Settings → Background: supervisor-only, an org API key with a budget, a local model, or wait for engineers (PRD R17)",
+    "companion_services": "Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors for products (PRD R4)",
+    "watched_pages": "Watched pages managed in the console, checked by the built-in webwatch on their own schedules (PRD R4)",
+    "webwatch_js": "webwatch pages with render_js: fetched with a headless browser (needs Playwright installed)",
 }
 
 
