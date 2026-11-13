@@ -34,3 +34,12 @@
   - `notify_team(..., case=, kind=)` and `Connector.notify(..., case=, kind=)`. Older connectors keep working. Supervisor and runtime notices name their case and kind, and the `notify_team` tool takes an optional `case_id`.
   - `features:` flags in athena.yaml, all off by default, with `config.feature("name")`. `athena doctor` lists them.
   - Numbered migrations in `src/athena/migrations/`, recorded in `schema_migrations`. `0101_team_chat` adds `team_members` and `quest_log` for Phase 1. The `agent_runs.model` column moved into `0001`.
+- **Slack bot** (`type: slack`, behind `features.slack_bot`). The team's own Slack app, from `deploy/slack-app-manifest.yaml`:
+  - A thread per case for every notice, draft and alert about it.
+  - Approval cards whose buttons go through the dispatcher.
+  - Reject with a reason.
+  - @Athena and DMs, answered with the thread and case as context.
+  - `/athena inbox | approvals | case | briefing`.
+  - Identity by Slack user id or email.
+  - Shared chat-bot behaviour lives in `connectors/chat_bot.py`, ready for Mattermost.
+  - Plumbing: `Athena.ask(case_id=)`, `WebhookReply` for webhooks that answer with their own body, and `ConnectorContext.runtime`.

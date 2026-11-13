@@ -22,6 +22,7 @@ The intake dedupes every event by `source + idempotency_key`, so redelivered web
 | `chatwoot` | webhook `message_created` (signed) | agent messages on the conversation's channel | `url`, `account_id`, `api_token`, `webhook_secret`, `inbox_ids` |
 | `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |
 | `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
+| `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`; needs `features: {slack_bot: true}` |
 | `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues | `token`, `repo`, `release_repos`, `webhook_secret`, `labels` |
 | `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
 | `webwatch` | page fetch → normalized text → diff | — | `pages: [{url, label, region_regex, ignore_regex, min_changed_chars}]` |
@@ -45,6 +46,33 @@ In Chatwoot, go to **Settings → Integrations → Webhooks** and add `https://a
 - **Intake** takes incoming customer messages only. Agent replies, private notes, and Athena's own messages are ignored. Set `inbox_ids` to limit it to some inboxes.
 - **Delivery** posts an outgoing message to the conversation, so Chatwoot sends it on the conversation's own channel (web widget, email, WhatsApp, and so on). It is posted as the owner of `api_token`. Use an agent bot's token to have replies show as the bot.
 - **Tools:** `<name>_get_conversation` reads the conversation's recent messages, including private notes.
+
+### Slack bot
+
+The team's own Slack app, under the team's chosen name and avatar. It needs `features: {slack_bot: true}`. The `chat_webhook` connector stays available as simple mode: one-way notices through an incoming webhook.
+
+**Setup**
+
+1. At [api.slack.com/apps](https://api.slack.com/apps), choose **Create New App → From an app manifest** and paste [`deploy/slack-app-manifest.yaml`](../deploy/slack-app-manifest.yaml). Replace `athena.example.com` with your Athena's public host.
+2. Install it to the workspace. Put the **Bot User OAuth Token** (`xoxb-…`) in `SLACK_BOT_TOKEN` and **Basic Information → Signing Secret** in `SLACK_SIGNING_SECRET`.
+3. Invite the bot to the team channel (`/invite @Athena`) and set `channel` to that channel's id (or `#name`). Set `alert_channel` to send notices that aren't about a case somewhere else.
+4. Map reviewers to Slack users with `slack_user_id: U012AB3CD` in athena.yaml, or with `email`, which is matched against the Slack profile. The id is safer. Unmapped people can ask Athena questions but can't approve or use `/athena`.
+5. Check it with `athena doctor`.
+
+The connector's name is the URL path: a connector named `slack` listens at `/webhooks/slack`.
+
+**What it does**
+
+- **A thread per case.** The first notice about a case posts a parent message (case id, severity, product, title, console link) in the channel. Approval requests, SLA and stall alerts, delivery failures and Athena's own notes for that case then go in its thread. The thread is stored in `case.meta["slack"]`.
+- **Approval cards** show the headline, case, reviewer note and the draft (truncated), with **Approve**, **Reject** and **Edit in console**.
+  - A button is only a request. The dispatcher checks the reviewer, their level, the revision and the content hash, as it does for the console.
+  - **Reject** asks for a reason, and Athena reworks the draft from it.
+  - After a decision, the card shows who decided and what happened. Errors such as a stale revision, a level that's too low, or a second click come back as a message only the clicker sees.
+  - Clicks from unmapped people are refused and audited (`approval.unmapped_user`).
+- **@Athena and DMs.** Athena answers in the thread, with the thread's earlier messages as context. In a case thread it works on that case. There are no permission prompts in chat: an L3+ tool call becomes a draft that waits for approval. Each person may ask `ask_limit_per_hour` times an hour (default 20).
+- **`/athena inbox | approvals | case <id> | briefing | help`** answers only the person who asked, acting as their mapped reviewer. Approving is done with the buttons.
+- **Privacy.** Channel posts hide emails, phone numbers, keys and card numbers, and the console shows the full draft. Customer text is escaped, so it can't mention `@channel` or inject links.
+- **Security.** Every request must carry a valid `X-Slack-Signature`, and requests more than 5 minutes old are refused. Slack's retries are ignored because the first delivery was answered at once, and repeated events are dropped. Slow work runs in the background, because Slack gives up after 3 seconds.
 
 ### Uptime Kuma
 
