@@ -78,4 +78,7 @@ def daily_briefing(athena: Athena) -> str:
         lines.append("Needs attention: " + "; ".join(f"{c.id} {c.title}" for c in waiting))
     if m["agent_errors"]:
         lines.append(f"Agent errors in the last 24h: {m['agent_errors']}")
+    releases = getattr(athena, "releases", None)  # Phase 2: release readiness items still open
+    if releases is not None:
+        lines += releases.briefing_lines()
     return "\n".join(lines)

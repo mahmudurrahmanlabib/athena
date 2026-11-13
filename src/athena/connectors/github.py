@@ -169,6 +169,37 @@ class GitHub(Connector):
             return await self.auth_headers(), f"\n\n<sub>Filed by Athena for {pid} · draft {d.draft_id}</sub>"
         return await self.auth_headers(), f"\n\n<sub>Filed by Athena · draft {d.draft_id}</sub>"
 
+    async def open_draft_pr(self, repo: str, *, path: str, content: str, title: str, body: str, branch: str) -> str:
+        """Commit one file to a new branch and open a DRAFT pull request. Athena never merges: a person reviews it."""
+        import base64
+
+        headers = await self.auth_headers()
+        r = await self.http.get(f"{API}/repos/{repo}", headers=headers)
+        r.raise_for_status()
+        base = r.json()["default_branch"]
+        r = await self.http.get(f"{API}/repos/{repo}/git/ref/heads/{base}", headers=headers)
+        r.raise_for_status()
+        r = await self.http.post(f"{API}/repos/{repo}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": r.json()["object"]["sha"]},
+                                 headers=headers)
+        r.raise_for_status()
+        existing = await self.http.get(f"{API}/repos/{repo}/contents/{path}", params={"ref": branch}, headers=headers)
+        put: dict[str, Any] = {"message": title, "branch": branch, "content": base64.b64encode(content.encode()).decode()}
+        if existing.status_code == 200 and isinstance(existing.json(), dict) and existing.json().get("sha"):
+            put["sha"] = existing.json()["sha"]
+        r = await self.http.put(f"{API}/repos/{repo}/contents/{path}", json=put, headers=headers)
+        r.raise_for_status()
+        r = await self.http.post(f"{API}/repos/{repo}/pulls", json={"title": title, "head": branch, "base": base, "body": body,
+                                                                   "draft": True}, headers=headers)
+        r.raise_for_status()
+        return r.json()["html_url"]
+
+    async def pull_linked_issues(self, repo: str, number: int) -> list[str]:
+        """The issues a pull request says it fixes ("fixes #12")."""
+        r = await self.http.get(f"{API}/repos/{repo}/pulls/{number}", headers=await self.auth_headers())
+        if r.status_code != 200:
+            return []
+        return _linked_issue_urls(r.json().get("body") or "", f"https://github.com/{repo}")
+
     async def search(self, query: str, repo: str | None = None, limit: int = 5) -> list[dict[str, Any]]:
         """Possible duplicates: open and closed issues matching the words."""
         q = f"{query} repo:{repo or self.repo} is:issue"

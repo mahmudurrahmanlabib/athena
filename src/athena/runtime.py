@@ -18,6 +18,7 @@ from .connectors.base import ConnectorContext, ConnectorSet
 from .connectors.mcp import McpHub
 from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, now
 from .dispatch import Dispatcher
+from .docsgap import DocsGaps
 from .events import InboundEvent, IngestResult, Intake
 from .github_links import GitHubLinks
 from .identity import ConfigIdentityProvider, IdentityProvider
@@ -26,6 +27,7 @@ from .knowledge import KnowledgeStore
 from .onboarding import Onboarding
 from .policy import Policy
 from .products import ProductStore
+from .releases import Releases
 from .reports import daily_briefing
 from .sources import Sources
 from .supervisor import Supervisor
@@ -75,6 +77,11 @@ class Athena:
         self.issues = Issues(self)
         for tool in self.issues.tools():
             self.toolbox.register(tool)
+        # Docs gaps and draft docs PRs (feature: docs_drafts); releases and their follow-ups (feature: release_followups)
+        self.docs_gaps = DocsGaps(self)
+        for tool in self.docs_gaps.tools():
+            self.toolbox.register(tool)
+        self.releases = Releases(self)
         self.brain = Brain(config, self.toolbox, self.db, client)
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
@@ -123,6 +130,8 @@ class Athena:
         result = await self.intake.ingest(event)
         if event.event_type == "web.changed" and not result.deduped:
             self.upkeep.on_web_changed(event.payload.get("url"))  # a docs page a source holds is re-crawled now
+        if event.event_type == "release.published" and not result.deduped:
+            await self.releases.on_published(event.payload, case_id=result.case_id)  # what it fixes, and for whom
         return result
 
     async def poll_connectors(self, force: bool = False) -> int:
@@ -147,6 +156,8 @@ class Athena:
         stats: dict[str, Any] = {"ingested": await self.poll_connectors(force=force_poll)}
         stats.update(await self.supervisor.tick())
         stats["source_syncs"] = self.upkeep.tick()
+        stats["docs_gaps"] = len(self.docs_gaps.tick())
+        stats["release_quests"] = self.releases.tick()
         await self._maybe_daily_briefing()
         stats["started"] = await self._dispatch_work()
         if wait and self._tasks:
