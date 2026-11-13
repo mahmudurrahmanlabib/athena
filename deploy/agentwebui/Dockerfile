@@ -1,6 +1,6 @@
-# athena-webui (Athena's fork of github.com/HackersHostel/AgentWebUI) with Athena as its ACP agent.
-# Build context: this repository. The AgentWebUI checkout (github.com/mahmudurrahmanlabib/athena-webui) comes in
-# as the `agentwebui` build context (see docker-compose.agentwebui.yml). Its only agent is Athena.
+# Athena's chat app: webui/ (Athena's copy of github.com/HackersHostel/AgentWebUI, see webui/UPSTREAM.md) with
+# Athena as its ACP agent. Build context: this repository; webui/ comes in as the `agentwebui` build context
+# (docker-compose.agentwebui.yml and docker-compose.yml set it). Its only agent is Athena.
 FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates openssh-client \

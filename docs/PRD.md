@@ -9,7 +9,7 @@ Athena is a self-hosted AI support agent that any company can install, connect t
 After installing, a team gets three things:
 
 1. **The agent** (`mahmudurrahmanlabib/athena`). It reads every channel, triages by severity, investigates, drafts KB-grounded replies, chases engineering, and runs follow-ups. A human approves anything customer-facing.
-2. **The UI** (`mahmudurrahmanlabib/athena-webui`, a fork of AgentWebUI). Teams chat with Athena and set it up here, and it hosts the support console: inbox, cases, approvals and knowledge.
+2. **The UI** (`webui/` in this repository, Athena's copy of AgentWebUI; it was the separate `athena-webui` repository until 2026-11-13). Teams chat with Athena and set it up here, and it hosts the support console: inbox, cases, approvals and knowledge.
 3. **Companion services, bundled or bring-your-own.** n8n for automation, Uptime Kuma (or any uptime monitor) for incidents, and a change detector for websites, docs and marketplace listings.
 
 Teams connect their own Slack, Mattermost and Telegram bots for internal work, and their own Crisp, Chatwoot and FreeScout for customers. Then they onboard a product by giving Athena its website, docs site and internal knowledge base. From then on, Athena takes responsibility for support of that product with the team: triage, follow-ups, SLAs, metrics and routine tasks.
@@ -82,7 +82,7 @@ The agent core is built; what's missing is mostly packaging, UI-based setup, two
 | Case DB, proactive loop, supervisor, 10 hats, L0–L5 gate, idempotent dispatcher | athena | Built | v0.1, 59 tests |
 | Ticket triage: severity sev1–sev4, product, category, duplicates, incident links | athena | Built | Triage hat + `update_case` |
 | Approvals in console, Telegram buttons, ACP, JSON API | athena | Built | Revision- and hash-bound |
-| Chat UI for agents and models (ACP agents, projects, files, voice, branding) | athena-webui | Built | Fork of AgentWebUI 0.3.x |
+| Chat UI for agents and models (ACP agents, projects, files, voice, branding) | webui/ | Built | Athena's copy of AgentWebUI 0.3.x |
 | Support console (inbox, case, approvals, knowledge) | athena | Partial | Server-rendered, separate from the web UI |
 | Setup from the UI (connectors, products, reviewers) | — | Missing | Today `athena.yaml` + `.env` |
 | Slack | athena | Partial | Incoming webhook only; no own bot, threads or approvals |
@@ -104,7 +104,7 @@ Every connection is set up in the UI and stored with secrets encrypted. Each one
 
 ### R1. Install and setup
 
-- **One compose file, optional profiles.** `core` = athena + athena-webui + database. Profiles `n8n`, `uptime-kuma` and `changedetection` add bundled services. Each one can instead be **connected** to an existing instance by URL and key.
+- **One compose file, optional profiles.** `core` = athena + the chat app (webui/) + database. Profiles `n8n`, `uptime-kuma` and `changedetection` add bundled services. Each one can instead be **connected** to an existing instance by URL and key.
 - **First-run wizard** in the UI, in this order: admin account → model provider (Anthropic, OpenRouter, OpenAI-compatible or local, Claude Code, Codex) → organization name and team name → reviewers and their levels → first team channel → first customer channel → first product.
 - **Health page.** `athena doctor` results in the UI: model access, every connector, MCP servers, webhooks reachable, and the last poll time per source.
 - **One sign-in for both UIs.** Reviewer accounts replace the shared `PASSWORD`, and the existing support console stays as it is. Athena brings each ask to people in chat, and every ask links to the console page for that case or draft.
@@ -494,7 +494,7 @@ The largest product risk is setup friction: if connecting bots and services take
 ## Sources
 
 - [mahmudurrahmanlabib/athena](https://github.com/mahmudurrahmanlabib/athena) — the agent, v0.1 (README, docs/ARCHITECTURE.md, docs/FEATURES.md, docs/CONNECTORS.md, docs/ROADMAP.md)
-- [mahmudurrahmanlabib/athena-webui](https://github.com/mahmudurrahmanlabib/athena-webui) — the UI, a customized fork of [HackersHostel/AgentWebUI](https://github.com/HackersHostel/AgentWebUI)
+- `webui/` (formerly [mahmudurrahmanlabib/athena-webui](https://github.com/mahmudurrahmanlabib/athena-webui)) — the UI, a customized copy of [HackersHostel/AgentWebUI](https://github.com/HackersHostel/AgentWebUI)
 - [ma-04/freescout-mcp](https://github.com/ma-04/freescout-mcp) — FreeScout as an agent session, used by the `freescout_mcp` connector
 - Crisp MCP — the team's repo (link to add)
 - [Athena roadmap project](https://github.com/users/mahmudurrahmanlabib/projects/8)

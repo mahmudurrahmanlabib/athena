@@ -3,7 +3,7 @@
 # Add to .env next to docker-compose.yml, then run `docker compose up -d --build` as usual:
 #   COMPOSE_PROJECT_NAME=athena
 #   COMPOSE_FILE=docker-compose.yml:deploy/agentwebui/docker-compose.agentwebui.yml
-#   AGENTWEBUI_SRC=/path/to/athena-webui        # a checkout of github.com/mahmudurrahmanlabib/athena-webui
+#   AGENTWEBUI_SRC=/path/to/agentwebui          # optional: build the chat app from elsewhere (default: ./webui)
 #   CLAUDE_CODE_OAUTH_TOKEN=...                 # optional: Athena models on your Claude account (`claude setup-token`)
 #   ATHENA_DOMAIN=athena.example.com
 #   PROXY_NETWORK=wordpress-sites               # the Docker network your nginx-proxy watches
@@ -21,7 +21,7 @@ services:
       context: .
       dockerfile: deploy/agentwebui/Dockerfile
       additional_contexts:
-        agentwebui: ${AGENTWEBUI_SRC:?set AGENTWEBUI_SRC in .env}
+        agentwebui: ${AGENTWEBUI_SRC:-./webui}
     restart: unless-stopped
     env_file: [.env, agentwebui.env]   # Athena's secrets reach `athena acp`, which AgentWebUI starts
     environment:

@@ -1,6 +1,6 @@
 # Athena and its companions. `docker compose up -d` starts Athena alone (and is how existing installs keep running).
 # Profiles add the rest; ./install.sh writes COMPOSE_PROFILES into .env for you (docs/DEPLOYMENT.md):
-#   core          Athena's chat and dashboard (athena-webui, signed in with Athena accounts)
+#   core          Athena's chat and dashboard (webui/, signed in with Athena accounts)
 #   postgres      PostgreSQL for Athena (otherwise SQLite in the athena-data volume)
 #   https         Caddy in front, with automatic HTTPS for ATHENA_DOMAIN
 #   n8n           n8n workflows                      (or connect your own: Settings → Services)
@@ -34,10 +34,14 @@ services:
       interval: 10s
 
   webui:
-    # Athena's fork of AgentWebUI, with Athena as its agent. Build it yourself with:
-    #   docker build -f deploy/agentwebui/Dockerfile --build-context agentwebui=<athena-webui checkout> -t athena-webui:local .
-    # and set ATHENA_WEBUI_IMAGE=athena-webui:local in .env (install.sh does this when given --webui-src).
+    # Athena's chat app (webui/, Athena's copy of AgentWebUI), with Athena as its agent. Pulled from GHCR, or built
+    # here: `docker compose build webui` (install.sh --build-webui does it and sets ATHENA_WEBUI_IMAGE).
     image: ${ATHENA_WEBUI_IMAGE:-ghcr.io/mahmudurrahmanlabib/athena-webui:latest}
+    build:
+      context: .
+      dockerfile: deploy/agentwebui/Dockerfile
+      additional_contexts:
+        agentwebui: ./webui
     profiles: [core]
     restart: unless-stopped
     env_file: .env   # model keys and ATHENA_SECRET_KEY: the chat runs `athena acp` inside this container

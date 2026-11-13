@@ -45,7 +45,7 @@ web:
 
 ## Dashboard API
 
-[athena-webui](https://github.com/mahmudurrahmanlabib/athena-webui), Athena's customized Agent WebUI, has an Athena dashboard. Its server calls these reviewer endpoints as one configured reviewer (`ATHENA_URL`, `ATHENA_REVIEWER`, `ATHENA_REVIEWER_TOKEN`), so Athena's console never has to be public.
+The chat app in `webui/` (Athena's customized Agent WebUI, see `webui/UPSTREAM.md`) has an Athena dashboard. Its server calls these reviewer endpoints as one configured reviewer (`ATHENA_URL`, `ATHENA_REVIEWER`, `ATHENA_REVIEWER_TOKEN`), so Athena's console never has to be public.
 
 | Endpoint | Returns |
 |---|---|
