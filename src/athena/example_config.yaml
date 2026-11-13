@@ -114,6 +114,9 @@ connectors:
     identifier: ${CRISP_IDENTIFIER}
     key: ${CRISP_KEY}
     webhook_secret: ${CRISP_WEBHOOK_SECRET}
+    # With features: {crisp_history: true}: history and note tools, and a catch-up poll for missed webhooks
+    # poll_seconds: 300
+    # catchup_hours: 24
 
   - type: chatwoot               # Settings > Integrations > Webhooks: https://athena.example.com/webhooks/chatwoot, event "Message created"
     name: chatwoot

@@ -21,3 +21,8 @@
   - Shared chat-bot behaviour lives in `connectors/chat_bot.py`, ready for Mattermost.
   - Plumbing: `Athena.ask(case_id=)`, `WebhookReply` for webhooks that answer with their own body, and `ConnectorContext.runtime`.
 - **Routing** (behind `features.chat_routing`). `routes:` on `slack`, `telegram` and `chat_webhook` send a product (matched through the products table), severity, case kind or notice kind to its own channel, chat or webhook. The first match wins. A Slack case whose route changes gets a thread in the new channel.
+- **Crisp history and catch-up** (behind `features.crisp_history`):
+  - `<name>_get_conversation` (L0) returns recent messages and private notes.
+  - `<name>_add_note` (L1) adds a private note.
+  - A catch-up poll every 5 minutes ingests visitor messages the webhook missed. It is deduplicated against the webhook by `session:fingerprint`.
+  - Delivery now fails when Crisp answers `error: true`.
