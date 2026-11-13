@@ -94,3 +94,29 @@ def install_log_redaction() -> None:
 
     logging.setLogRecordFactory(factory)
     _factory_installed = True
+_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_PHONE = re.compile(r"(?<![\w-])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?)?\d{2,5}(?:[\s.-]\d{2,6}){1,4}(?![\w-])")
+_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_DATELIKE = re.compile(r"^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}")
+
+
+def _mask_phone(m: re.Match[str]) -> str:
+    text = m.group(0)
+    digits = sum(c.isdigit() for c in text)
+    if not 9 <= digits <= 15 or _DATELIKE.match(text.strip()):
+        return text  # a date, a version, an order number too short to be a phone
+    return "[phone]"
+
+
+def redact_personal(value: str, *, names: list[str] | tuple[str, ...] = ()) -> str:
+    """redact() plus customer personal data: emails, phone numbers, IP addresses, and the given names.
+
+    For text that leaves for places customers' details don't belong: public issue trackers, learned style profiles.
+    """
+    value = redact(value)
+    value = _EMAIL.sub("[email]", value)
+    value = _IPV4.sub("[ip]", value)
+    value = _PHONE.sub(_mask_phone, value)
+    for name in sorted({n.strip() for n in names if n and len(n.strip()) >= 2}, key=len, reverse=True):
+        value = re.sub(rf"(?i)\b{re.escape(name)}\b", "[name]", value)
+    return value

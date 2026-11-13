@@ -16,8 +16,26 @@
     <input type="hidden" name="token" value="{{ csrf }}">
     <div class="actions"><button>Save as new revision</button><span class="note">Editing creates r{{ d.revision + 1 }}; approve that one.</span></div>
   </form>
+  {% set issue_card = d.kind in ('dev_issue', 'dev_issue_comment') and d.action and features and features.get('github_drafts') %}
+  {% if issue_card %}
   <div class="actions">
     {% if me.max_level >= d.required_level %}
+    <form method="post" action="/ui/issues/{{ d.id }}/file-as-me"><input type="hidden" name="revision" value="{{ d.revision }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">File as me</button></form>
+    <form method="post" action="/ui/issues/{{ d.id }}/file-as-athena"><input type="hidden" name="revision" value="{{ d.revision }}"><input type="hidden" name="token" value="{{ csrf }}"><button>File as Athena</button></form>
+    {% else %}<span class="note">Filing needs a reviewer cleared for L{{ d.required_level }}.</span>{% endif %}
+    {% if d.destination %}<span class="note">to {{ d.destination }}</span>{% endif %}
+  </div>
+  {% if d.kind == 'dev_issue' %}
+  <form method="post" action="/ui/issues/{{ d.id }}/link-existing" class="actions">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    {% if d.meta and d.meta.duplicates %}<select name="url">{% for x in d.meta.duplicates %}<option value="{{ x.url }}">{{ x.title }} ({{ x.state }})</option>{% endfor %}</select>{% endif %}
+    <input type="text" name="url_other" placeholder="or paste an issue URL">
+    <button>Link existing</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  <div class="actions">
+    {% if issue_card %}{% elif me.max_level >= d.required_level %}
     <form method="post" action="/ui/drafts/{{ d.id }}/approve">
       <input type="hidden" name="revision" value="{{ d.revision }}"><input type="hidden" name="token" value="{{ csrf }}">
       <button class="primary">Approve r{{ d.revision }} and send</button>
