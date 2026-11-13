@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% set tab = 'users' %}{% include "settings_nav.html" %}
+<div class="actions" style="margin-bottom:12px"><a href="/settings/users/new"><button class="primary">New user</button></a>
+{% if settings.allowed_email_domains %}<span class="note">Accounts must use {{ settings.allowed_email_domains|join(', ') }}.</span>{% else %}<span class="note">Any email domain is allowed. Restrict it under <a href="/settings/access">Access</a>.</span>{% endif %}</div>
+<table>
+<tr><th>Name</th><th>Email</th><th>Role</th><th>Approves</th><th>Status</th><th>Last sign-in</th></tr>
+{% for u in users %}
+<tr>
+  <td><a href="/settings/users/{{ u.id }}">{{ u.name or u.id }}</a>{% if u.source == 'athena.yaml' %} <span class="chip" title="Copied from athena.yaml">yaml</span>{% endif %}</td>
+  <td>{{ u.email or '—' }}</td>
+  <td>{{ u.role_label }}</td>
+  <td>{% if u.max_level %}up to L{{ u.max_level }}{% else %}—{% endif %}</td>
+  <td>{% if u.disabled %}<span class="chip bad">disabled</span>{% elif not u.has_password %}<span class="chip">no password</span>{% elif u.must_change_password %}<span class="chip">temporary password</span>{% else %}<span class="chip ok">active</span>{% endif %}{% if u.totp_enabled %} <span class="chip">2FA</span>{% endif %}</td>
+  <td class="note">{{ (u.last_login_at or '')[:16]|replace('T', ' ') or 'never' }}</td>
+</tr>
+{% endfor %}
+</table>
+{% endblock %}

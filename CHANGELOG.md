@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Phase 3 (accounts and access)
+
+- **Accounts and sign-in** (PRD R15, `features: {accounts: true}`; docs/ACCOUNTS.md). People sign in with an email and password an Admin set up; there is no sign-up.
+  - `users`, `user_sessions` and `login_events` tables (migration `0301_accounts`). Passwords are argon2id; sessions are random tokens stored as SHA-256.
+  - `POST /api/auth/login` (cookie: HttpOnly, SameSite=Strict, Secure over HTTPS; the token is also returned for a same-site proxy such as Agent WebUI), `GET /api/auth/session`, `POST /api/auth/logout`, `POST /api/auth/password`, `/api/auth/totp/*`.
+  - Sign-in is limited per address and per account (8 wrong tries per 10 minutes by default), and every attempt is logged.
+  - A temporary password must be changed before anything else. Admins reset passwords, which signs the person out everywhere.
+  - Console: a sign-in page, Your account (password, optional 2FA), and Settings → Users, Access (allowed email domains, password rules, session length, sign-in limits) and Sign-ins. The same as JSON under `/api/users`, `/api/access`, `/api/auth/events`.
+  - `athena.identity` reads the `users` table. Reviewers in athena.yaml are copied in once at startup and keep their id, level, chat ids and API token. Operators, Engineers and Viewers never approve; an L5 reviewer becomes an Admin.
+  - `athena users add|list|reset-password|enable` and `athena secret-key`. `web.trusted_proxies` for the real client address behind Agent WebUI or nginx.
+
 ### Phase 1 (team chat)
 
 - **Wave 0 contracts.** Shared interfaces so later phases can be built in parallel, with no change in behaviour (docs/ARCHITECTURE.md, "Contracts for later phases"):

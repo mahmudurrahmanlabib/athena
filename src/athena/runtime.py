@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
+from .accounts import Accounts, DbIdentityProvider
 from .brain import Brain, BrainUnavailable, Listener, RunResult
 from .config import Config
 from .connectors.base import ConnectorContext, ConnectorSet
@@ -24,6 +25,7 @@ from .knowledge import KnowledgeStore
 from .policy import Policy
 from .products import ProductStore
 from .reports import daily_briefing
+from .secretbox import SecretBox
 from .supervisor import Supervisor
 from .tooling import Tool, ToolContext
 from .tools import PermissionFn, Toolbox, case_snapshot, incident_snapshot
@@ -42,6 +44,12 @@ class Athena:
         self.db.create_all()
         # Who people are (athena.identity), and the products they support. Look people up here, not in config.
         self.identity: IdentityProvider = ConfigIdentityProvider(config)
+        # Multi-user accounts (PRD R15): reviewers from athena.yaml are copied in, then the users table is who's who.
+        self.accounts: Accounts | None = None
+        if config.feature("accounts"):
+            self.accounts = Accounts(self.db, config.organization_id, SecretBox.from_env(config.data_dir))
+            self.accounts.seed_from_reviewers(config.reviewers)
+            self.identity = DbIdentityProvider(self.accounts)
         self.products = ProductStore(self.db)
         self.products.sync(config.products)
         self.policy = Policy(config)

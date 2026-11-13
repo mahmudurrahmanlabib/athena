@@ -12,6 +12,11 @@ class Approver(Protocol):
     max_level: int
 
 
+# Roles that never approve, whatever their level says (PRD R15): Operators run the install, Engineers fix defects,
+# Viewers read dashboards.
+NOT_REVIEWERS = frozenset({"operator", "engineer", "viewer"})
+
+
 class Level(IntEnum):
     READ = 0  # read, classify, summarize
     DIAGNOSE = 1  # read-only diagnostics, internal notes and drafts
@@ -36,4 +41,6 @@ class Policy:
         return 2 if level >= Level.RESTRICTED else 1
 
     def can_approve(self, reviewer: Approver | None, level: int) -> bool:
-        return reviewer is not None and reviewer.max_level >= level
+        if reviewer is None or getattr(reviewer, "role", None) in NOT_REVIEWERS:
+            return False
+        return reviewer.max_level >= level

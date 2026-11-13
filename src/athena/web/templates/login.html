@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Sign in · Athena{% if org %} · {{ org }}{% endif %}</title>
+<link rel="icon" href="/static/owl.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/athena.css">
+</head>
+<body class="signin">
+<main>
+  <form method="post" action="/login" class="panel signin-card" autocomplete="on">
+    <div class="brand"><img src="/static/owl.svg" alt="" width="40" height="40"><b>Athena</b></div>
+    <h1>Sign in</h1>
+    {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+    <input type="hidden" name="next" value="{{ next }}">
+    <label>Email<input type="email" name="email" value="{{ email }}" autocomplete="username" required {% if not ask_otp %}autofocus{% endif %}></label>
+    <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+    {% if ask_otp %}<label>Code from your authenticator app<input type="text" name="otp" inputmode="numeric" pattern="[0-9 ]{6,7}" autocomplete="one-time-code" autofocus required></label>{% endif %}
+    <div class="actions"><button class="primary">Sign in</button></div>
+    <p class="note">No account? Ask an Admin to create one for you. There is no sign-up.</p>
+  </form>
+</main>
+</body>
+</html>
