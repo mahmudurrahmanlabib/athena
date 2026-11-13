@@ -35,6 +35,7 @@ from . import products as products_web
 from . import releases as releases_web
 from .auth import WebAuth
 from .chat import ChatPage, WebChat
+from .feedback_api import feedback_public_router, feedback_router
 from .techwatch_api import techwatch_router
 
 log = logging.getLogger("athena.web")
@@ -163,6 +164,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     # ----- JSON API (reviewers) -----------------------------------------------------
 
     app.include_router(techwatch_router(athena, reviewer))  # /api/techwatch: features.vuln_watch
+    app.include_router(feedback_router(athena, reviewer))  # /api/feedback: csat_survey, voice_of_customer, review_prompts
+    app.include_router(feedback_public_router(athena))  # /feedback: customers' rating and opt-out pages (no sign-in)
 
     @app.get("/api/inbox")
     async def api_inbox(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
