@@ -19,8 +19,10 @@ from .connectors.mcp import McpHub
 from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, now
 from .dispatch import Dispatcher
 from .events import InboundEvent, IngestResult, Intake
+from .identity import ConfigIdentityProvider, IdentityProvider
 from .knowledge import KnowledgeStore
 from .policy import Policy
+from .products import ProductStore
 from .reports import daily_briefing
 from .supervisor import Supervisor
 from .tooling import Tool, ToolContext
@@ -38,11 +40,15 @@ class Athena:
         self.config = config
         self.db = db or Database(config.db_url)
         self.db.create_all()
+        # Who people are (athena.identity), and the products they support. Look people up here, not in config.
+        self.identity: IdentityProvider = ConfigIdentityProvider(config)
+        self.products = ProductStore(self.db)
+        self.products.sync(config.products)
         self.policy = Policy(config)
-        self.ctx = ConnectorContext(self.db, config)
+        self.ctx = ConnectorContext(self.db, config, identity=self.identity)
         self.connectors = ConnectorSet(config.connectors, self.ctx)
         self.knowledge = KnowledgeStore(self.db, config.organization_id)
-        self.dispatcher = Dispatcher(self.db, config, self.policy, self.connectors)
+        self.dispatcher = Dispatcher(self.db, config, self.policy, self.connectors, identity=self.identity)
         self.ctx.dispatcher = self.dispatcher
         self.supervisor = Supervisor(self.db, config, self.dispatcher)
         self.intake = Intake(self.db, config, self.dispatcher, self.knowledge)
@@ -130,7 +136,8 @@ class Athena:
             for c in cases:
                 if self.db.kv_get("degraded_alert", c.id) != c.last_activity_at.isoformat():
                     self.db.kv_set("degraded_alert", c.id, c.last_activity_at.isoformat())
-                    await self.dispatcher.notify_team(f"[Athena offline: no model access] {c.id} \"{c.title}\" needs a human.")
+                    await self.dispatcher.notify_team(f"[Athena offline: no model access] {c.id} \"{c.title}\" needs a human.", case=c,
+                                                             kind="agent_offline")
             return 0
         started = 0
         for inc in incidents if self.config.proactive.investigate_incidents else []:
@@ -247,10 +254,11 @@ class Athena:
             result = await self.brain.run(task, ctx=ctx, listener=listener)
             self.db.kv_set("run_failures", key, 0)
             if result.stop_reason == "refusal":
-                await self.dispatcher.notify_team(f"Athena declined to continue on {key}; a human should take it.")
+                await self.dispatcher.notify_team(f"Athena declined to continue on {key}; a human should take it.", case=case_id,
+                                                  kind="agent_failed")
             return result
         except BrainUnavailable as e:
-            await self.dispatcher.notify_team(f"Athena can't reach its model ({e}); {key} needs a human.")
+            await self.dispatcher.notify_team(f"Athena can't reach its model ({e}); {key} needs a human.", case=case_id, kind="agent_offline")
         except Exception as e:
             failures = int(self.db.kv_get("run_failures", key, 0)) + 1
             self.db.kv_set("run_failures", key, failures)
@@ -261,7 +269,8 @@ class Athena:
                     if c is not None:
                         c.needs_attention = True  # retry next tick
             else:
-                await self.dispatcher.notify_team(f"Athena failed {failures}x on {key} ({type(e).__name__}); handing it to a human.")
+                await self.dispatcher.notify_team(f"Athena failed {failures}x on {key} ({type(e).__name__}); handing it to a human.",
+                                                  case=case_id, kind="agent_failed")
         return None
 
     async def ask(self, prompt: str, *, history: list[Any] | None = None, listener: Listener | None = None,
@@ -294,4 +303,4 @@ class Athena:
         if local.hour < hour or self.db.kv_get("briefing", "last") == local.date().isoformat():
             return
         self.db.kv_set("briefing", "last", local.date().isoformat())
-        await self.dispatcher.notify_team(daily_briefing(self))
+        await self.dispatcher.notify_team(daily_briefing(self), kind="briefing")

@@ -60,9 +60,28 @@ Types: `case.message.received`, `voice.call.completed`, `monitor.alert`, `commun
 
 ## Data model
 
-`customers`, `cases`, `messages`, `events`, `audit_events`, `drafts`, `approvals`, `outbound`, `scheduled_jobs`, `incidents`, `incident_resources`, `dev_issues`, `knowledge` (+ `knowledge_fts` on SQLite), `agent_runs`, `kv`.
+`customers`, `cases`, `messages`, `events`, `audit_events`, `drafts`, `approvals`, `outbound`, `scheduled_jobs`, `incidents`, `incident_resources`, `dev_issues`, `knowledge` (+ `knowledge_fts` on SQLite), `agent_runs`, `kv`, `products`, `team_members`, `quest_log`, `schema_migrations`.
 
 All tables are org-scoped where it matters. Knowledge is additionally scoped per customer: an entry with `customer_id` is only ever returned for that customer's cases.
+
+### Migrations
+
+`Database.create_all()` runs on every start. It creates the base tables, then runs each file in `src/athena/migrations/` that this database hasn't had, in order, and records it in `schema_migrations`.
+
+- Files are numbered `NNNN_what.py`: `00xx` for the base and shared contracts, `01xx` for Phase 1, `02xx` for Phase 2, and so on, so phases built in parallel don't collide. Two files with the same number stop Athena at start.
+- A file lists the tables it creates in `TABLES` and changes the schema in `upgrade(engine)`. It must be safe to run twice, because `athena serve` and `athena acp` may start against one database at once. The helpers `create_tables`, `add_column` and `create_index` handle that.
+
+## Contracts for later phases
+
+These interfaces exist so later phases can be built in parallel without reworking each other's code. Each does the simplest thing today.
+
+| Contract | Where | Today | Later |
+|---|---|---|---|
+| **Identity.** A `Principal` (id, email, role, max level, Slack, Mattermost and Telegram ids) from an `IdentityProvider`: `get(id)`, `find_by_chat(surface, user_id)`, `find_by_email(email)`, `all()`. | `identity.py`, `athena.identity` | `ConfigIdentityProvider` reads the reviewers in athena.yaml. | Accounts in the database (R15). The dispatcher, tool gate, and chat bots already ask the provider, never `config.reviewer()`. |
+| **Scope.** `scope_for(principal)` returns a `Scope` with `filter_cases(query)` and `allows(product_id)`. | `scope.py` | Allows everything. | Per-product and per-team access (R18). Case list and read paths already call it. |
+| **Products.** A `products` table (id, slug, name, settings), seeded from `products:`, and `cases.product_id`. | `products.py`, `athena.products` | Intake and `update_case` set `product_id` when the product name matches. | Product onboarding (R5–R7), routing and per-product SLAs. |
+| **Notices.** `Dispatcher.notify_team(text, *, draft=None, case=None, kind=None)` and `Connector.notify(text, *, draft=None, case=None, kind=None)`. `case` is `Dispatcher.case_brief()`: id, title, product, severity, kind, status and console link, with no customer details. `kind` is one of `dispatch.NOTICE_KINDS`. | `dispatch.py`, `connectors/base.py` | Supervisor and runtime notices name their case and kind. | Chat bots route and thread by them. Connectors whose `notify()` takes neither keep working. |
+| **Feature flags.** `features:` in athena.yaml and `config.feature("name")`. Names live in `config.FEATURES`. A connector class with `feature = "name"` stays off until the flag is on. | `config.py` | Every Phase 1 feature is off by default. `athena doctor` lists flags and connectors left off. | Remove a flag once its feature is always on. |
 
 ## The agent loop
 

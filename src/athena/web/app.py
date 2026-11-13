@@ -27,6 +27,7 @@ from ..dispatch import DispatchError
 from ..events import InboundEvent
 from ..reports import metrics
 from ..runtime import Athena
+from ..scope import scope_for
 from ..tools import case_snapshot
 from .chat import ChatPage, WebChat
 
@@ -132,6 +133,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     async def api_inbox(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         """What needs attention now: the proactive loop's queue, for the dashboard."""
         cases, incidents = athena.attention_queue()
+        scope = scope_for(athena.identity.get(r.id))
+        cases = [c for c in cases if scope.allows(c.product_id)]
         with athena.db.session() as s:
             return {"cases": _case_rows(s, cases), "incidents": _incident_rows(s, incidents),
                     "pending_approvals": len(athena.dispatcher.pending()), "model_available": athena.brain.available}
@@ -139,7 +142,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     @app.get("/api/cases")
     async def api_cases(status: str | None = None, r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
         with athena.db.session() as s:
-            stmt = select(Case).where(Case.org_id == athena.config.organization_id)
+            stmt = scope_for(athena.identity.get(r.id)).filter_cases(select(Case).where(Case.org_id == athena.config.organization_id))
             stmt = stmt.where(Case.status == status) if status else stmt.where(Case.status != "closed")
             return _case_rows(s, list(s.scalars(stmt.order_by(Case.last_activity_at.desc()).limit(200))))
 
@@ -149,6 +152,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             snap = case_snapshot(athena, case_id, messages=200)
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
+        if not scope_for(athena.identity.get(r.id)).allows(snap["case"].get("product_id")):
+            raise HTTPException(404, f"unknown case {case_id}")
         with athena.db.session() as s:
             pending = s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending")
                                 .order_by(Draft.created_at.desc()).limit(20)).all()
@@ -333,6 +338,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             snap = case_snapshot(athena, case_id, messages=200)
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
+        if not scope_for(athena.identity.get(r.id)).allows(snap["case"].get("product_id")):
+            raise HTTPException(404, f"unknown case {case_id}")
         with athena.db.session() as s:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
         return page(request, "case.html", r, snap=snap, drafts=drafts)
