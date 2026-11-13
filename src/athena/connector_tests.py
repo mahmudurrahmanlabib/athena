@@ -234,7 +234,9 @@ async def _feeds(conn: Any, send: bool) -> TestResult:
 
 @tester("webwatch")
 async def _webwatch(conn: Any, send: bool) -> TestResult:
-    pages = conn.setting("pages", []) or []
+    pages = conn.pages() if hasattr(conn, "pages") else conn.setting("pages", []) or []  # athena.yaml and Watched pages
+    if not pages:
+        return TestResult(None, "no pages to watch yet: add them under Watched pages, or as pages: in athena.yaml")
     return await _urls(conn, [p["url"] if isinstance(p, dict) else str(p) for p in pages], "watched pages")
 
 
