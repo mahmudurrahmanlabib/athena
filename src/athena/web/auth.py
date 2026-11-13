@@ -190,6 +190,10 @@ class WebAuth:
             from . import teams
 
             teams.install(app, self.athena, page=page, check_csrf=check_csrf, require=require, admin=admin)
+        if self.athena.setup is not None:  # features.setup_ui: /setup, Settings → Health, Test connection
+            from . import setup_routes
+
+            setup_routes.install(app, self.athena, self, page=page, check_csrf=check_csrf)
         if self.athena.connector_store is not None:  # features.connector_store: /api/connectors, Settings → Connectors
             from . import connectors_api
 

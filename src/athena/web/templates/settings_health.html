@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Health{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% set tab = 'health' %}{% include "settings_nav.html" %}
+<div class="actions" style="margin-bottom:12px">
+  <form method="post" action="/settings/health/check-all"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">Test everything now</button></form>
+  <span class="note">Tests are read-only calls; nothing is sent.</span>
+</div>
+<h2>Checks</h2>
+<table>{% for c in health.checks %}<tr><td><span class="chip {{ 'ok' if c.level == 'ok' else 'bad' if c.level == 'bad' else '' }}">{{ c.level }}</span></td><td>{{ c.area }}</td><td>{{ c.text }}</td></tr>
+{% else %}<tr><td class="note">Nothing to report.</td></tr>{% endfor %}</table>
+<h2>Model</h2>
+<div class="panel">{{ health.model.describe }} · {% if health.model.available %}<span class="chip ok">configured</span>{% else %}<span class="chip bad">unavailable</span> {{ health.model.reason }}{% endif %}</div>
+<h2>Webhooks</h2>
+<div class="panel">Senders reach Athena at <code>{{ health.public_url }}</code>.
+{% if health.webhooks %} Last check: {% if health.webhooks.ok %}<span class="chip ok">reachable</span>{% else %}<span class="chip bad">not reachable</span> {{ health.webhooks.status or health.webhooks.error }}{% endif %} <span class="note">{{ health.webhooks.checked_at[:16]|replace('T', ' ') }} UTC</span>{% else %} <span class="note">Not checked yet.</span>{% endif %}</div>
+<h2 id="connectors">Connectors</h2>
+<table>
+<tr><th>Name</th><th>Type</th><th>Last poll</th><th>Last test</th><th></th></tr>
+{% for c in health.connectors %}
+<tr><td>{{ c.name }} <span class="chip">{{ c.source }}</span>{% if c.webhook_url %}<div class="note">webhook: {{ c.webhook_url }}</div>{% endif %}</td>
+<td>{{ c.type }}<div class="note">{{ c.capabilities|join(', ') }}</div></td>
+<td>{% if not c.polls %}<span class="note">doesn't poll</span>{% elif c.last_poll %}{% if c.last_poll.ok %}<span class="chip ok">ok</span> {{ c.last_poll.events }} new{% else %}<span class="chip bad">failed</span> {{ c.last_poll.error }}{% endif %}<div class="note">{{ c.last_poll.at[:16]|replace('T', ' ') }} UTC</div>{% else %}<span class="note">not yet</span>{% endif %}</td>
+<td>{% if c.last_test %}{% if c.last_test.ok %}<span class="chip ok">ok</span>{% elif c.last_test.ok is false %}<span class="chip bad">failed</span>{% else %}<span class="chip">n/a</span>{% endif %} {{ c.last_test.summary }}<div class="note">{{ c.last_test.checked_at[:16]|replace('T', ' ') }} UTC · {{ c.last_test.ms }} ms</div>{% else %}<span class="note">not tested</span>{% endif %}</td>
+<td><form method="post" action="/settings/health/test/{{ c.name }}"><input type="hidden" name="token" value="{{ csrf }}"><button>Test</button></form></td></tr>
+{% else %}<tr><td colspan="5" class="note">No connectors yet.</td></tr>{% endfor %}
+</table>
+{% if health.mcp_servers %}<h2>MCP servers</h2>
+<table>{% for m in health.mcp_servers %}<tr><td>{{ m.name }}</td><td>{% if m.connected %}<span class="chip ok">connected</span> {{ m.tools }} tools{% else %}<span class="chip bad">not connected</span>{% endif %}</td></tr>{% endfor %}</table>{% endif %}
+<h2>Features</h2>
+<p>{% for k, on in health.features.items() %}<span class="chip {{ 'ok' if on else '' }}">{{ k }}{% if not on %} off{% endif %}</span> {% endfor %}</p>
+{% endblock %}

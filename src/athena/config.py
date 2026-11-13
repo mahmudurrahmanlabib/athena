@@ -145,6 +145,7 @@ FEATURES: dict[str, str] = {
     "n8n_tools": "n8n webhook workflows registered as Athena tools (n8n_<name>), gated by their level",
     "product_levels": "Per-product action levels: a lead raises or lowers a tool's or draft kind's level for one product",
     "hybrid_search": "Knowledge search by full-text plus pgvector similarity, merged by reciprocal-rank fusion (PostgreSQL)",
+    "setup_ui": "First-run setup wizard, Test connection and the Health page in the console (PRD R1). Needs accounts",
 }
 
 

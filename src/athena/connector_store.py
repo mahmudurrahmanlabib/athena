@@ -33,7 +33,13 @@ RESERVED = frozenset({"type", "name", "enabled", "owner", "shared_with_team", "p
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
+# Settings that are secret for one type only: an incoming webhook's URL is its credential.
+SECRET_BY_TYPE = {"chat_webhook": frozenset({"url"})}
+
+
 def is_secret(key: str, connector_type: str | None = None) -> bool:
+    if key in SECRET_BY_TYPE.get(connector_type or "", ()):
+        return True
     cls = REGISTRY.get(connector_type or "")
     declared = getattr(cls, "secret_settings", None) if cls else None
     if declared and key in declared:

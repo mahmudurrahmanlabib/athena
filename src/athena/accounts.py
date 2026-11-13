@@ -210,12 +210,16 @@ class Accounts:
         with self.db.session() as s:
             return s.scalar(select(func.count()).select_from(User)) or 0
 
+    def admins_with_password(self) -> list[User]:
+        """Admins who can sign in to the console (copied yaml reviewers can't until they get a password)."""
+        return [u for u in self.admins() if u.password_hash and u.email]
+
     def admins(self) -> list[User]:
         with self.db.session() as s:
             return list(s.scalars(select(User).where(User.role == "admin", User.disabled.is_(False))))
 
     def create(self, *, email: str, role: str, by: str, name: str = "", max_level: int | None = None,
-               password: str | None = None, source: str = "console", **chat: Any) -> tuple[User, str]:
+               password: str | None = None, source: str = "console", must_change: bool = True, **chat: Any) -> tuple[User, str]:
         """A new account with a temporary password (made up unless given), which must be changed at first sign-in.
         Returns the account and that password, which is shown once and never stored."""
         email = normalize_email(email)
@@ -234,7 +238,8 @@ class Accounts:
             if s.scalars(select(User.id).where(User.email == email)).first():
                 raise AccountError("an account with that email already exists")
             user = User(id=self._new_id(s, email), email=email, name=name.strip()[:200], role=role, max_level=level,
-                        password_hash=self.hasher.hash(temp), must_change_password=True, source=source, created_by=by,
+                        password_hash=self.hasher.hash(temp), must_change_password=must_change or not password, source=source,
+                        created_by=by, password_changed_at=None if must_change else now(),
                         **self._chat_fields(s, chat))
             s.add(user)
         self.db.audit(self.org_id, by, "user.created", user_id=user.id, email=email, role=role, max_level=level)
