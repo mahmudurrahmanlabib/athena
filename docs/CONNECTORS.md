@@ -22,7 +22,7 @@ The intake dedupes every event by `source + idempotency_key`, so redelivered web
 | `chatwoot` | webhook `message_created` (signed) | agent messages on the conversation's channel | `url`, `account_id`, `api_token`, `webhook_secret`, `inbox_ids` |
 | `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |
 | `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
-| `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues | `token`, `repo`, `release_repos`, `webhook_secret`, `labels` |
+| `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues, issue comments | `token` or `app_id` + `installation_id` + `private_key`, `repo`, `release_repos`, `webhook_secret`, `labels`, `oauth_client_id` |
 | `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
 | `webwatch` | page fetch → normalized text → diff | — | `pages: [{url, label, region_regex, ignore_regex, min_changed_chars}]` |
 | `feeds` | RSS/Atom (WordPress.org, Reddit search, GitHub Discussions, advisories) | — | `feeds: [{url, platform, kind, keywords, reply_connector}]` |
@@ -30,6 +30,35 @@ The intake dedupes every event by `source + idempotency_key`, so redelivered web
 | `chat_webhook` | — | Slack/Mattermost/Discord/Google Chat notices | `url`, `style` |
 | `manual` | community-manager submissions | a "to post" queue for a human | `token` |
 | `marketplace` | listing pages (AppSumo): questions, replies, reviews | the "to post" queue, plus a team card | `listings: [{site, url, product, pages, reviews}]`, `poll_seconds` (900), `delay_seconds` (2), `user_agent` |
+
+### GitHub issues filed by a person
+
+With `features: {github_drafts: true}`, Athena drafts engineering issues and a person files them (PRD R12).
+
+- **`draft_issue`** (L1, only drafts) writes a structured report with these sections:
+  - impact
+  - affected versions
+  - the number of linked customer cases
+  - environment
+  - steps to reproduce
+  - expected vs actual
+  - logs
+  - possible duplicates (found by a search)
+  - links to the support cases
+
+  It also suggests labels and an assignee. Secrets and customer details (names, emails, phone numbers, IP addresses) are scrubbed before anything reaches the tracker.
+- **The repo** is the product's `github_repo` source, else the connector's `repo`.
+- **Approval** needs the product's `issue_level` (in its settings; default 3). Set it to 2 to file automatically.
+- **The card offers four choices:**
+  - **File as me** files it under the reviewer's linked GitHub account.
+  - **File as Athena** uses the GitHub App or the connector's token.
+  - **Edit** saves a new revision.
+  - **Link existing** attaches the case to an issue that's already there, and drafts a "+N customers affected" comment on it.
+
+  Who files it is part of the draft, so the approval covers that choice. Choosing **File as me** without a linked account files it as Athena, and the team is told why.
+- **`draft_issue_comment`** (L1, then approval) posts "+N customers affected" with the case links on an existing issue.
+- **Linking your account** happens at `/github`, or through `GET`/`POST`/`DELETE /api/me/github`. Either paste a fine-grained token (Issues: read and write), or use **Sign in with GitHub**, the device flow, which needs `oauth_client_id`. Athena checks the token with GitHub and stores it encrypted with the server key (`ATHENA_SECRET_KEY`, through Phase 3's `athena.secretbox`).
+- **GitHub App auth.** Set `app_id`, `installation_id` and `private_key` instead of `token`. Athena signs a short-lived JWT and caches the installation token.
 
 ### Marketplaces (AppSumo)
 

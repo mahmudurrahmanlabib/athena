@@ -29,6 +29,13 @@
   - `Connector.auto_acknowledge`: marketplace threads get no automatic acknowledgment.
   - Intake takes `severity` and `case_meta` from a connector.
   - Migration `0203_phase2_post_queue`.
+- **GitHub issues on behalf of an engineer** (PRD R12; `features: {github_drafts: true}`; docs/CONNECTORS.md):
+  - `draft_issue` writes a structured, scrubbed report with a duplicate search and suggested labels and assignee. Routing and the approval level come from the product.
+  - The card offers File as me, File as Athena, Edit, and Link existing. Who files it is part of what's approved.
+  - `draft_issue_comment` posts "+N customers affected" on an existing issue.
+  - GitHub App installation-token auth.
+  - Personal GitHub links, by token or device flow, stored encrypted (`github_links`, migration `0204`).
+  - `redact_personal()` scrubs customer emails, phone numbers, IP addresses and names.
 
 ### Phase 1 (team chat)
 

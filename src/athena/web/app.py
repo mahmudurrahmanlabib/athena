@@ -29,6 +29,7 @@ from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
 from ..tools import case_snapshot
+from . import issues as issues_web
 from . import posting as posting_web
 from . import products as products_web
 from .chat import ChatPage, WebChat
@@ -404,6 +405,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     # Products, sources, and onboarding (Phase 2; feature: product_onboarding).
     products_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)
     posting_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: marketplace
+    issues_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: github_drafts
 
     @app.get("/chat")
     async def chat_new(r: Reviewer = Depends(reviewer)) -> RedirectResponse:

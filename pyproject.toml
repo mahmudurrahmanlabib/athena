@@ -21,6 +21,7 @@ dependencies = [
     "mcp>=2.0",
     "rich>=14.0",
     "prompt_toolkit>=3.0.48",
+    "pyjwt[crypto]>=2.8",  # GitHub App auth (installation tokens)
 ]
 
 [project.optional-dependencies]
