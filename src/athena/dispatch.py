@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -14,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .connectors.base import ConnectorSet, Delivery
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, now
+from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
 
 if TYPE_CHECKING:
@@ -22,6 +24,20 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.dispatch")
 
 CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "community_reply")
+# What a team notice is about, so chat connectors can route it and DMs can filter it (notify_team(kind=...)).
+NOTICE_KINDS = (
+    "approval",          # a draft waits for a reviewer
+    "delivery_failed",   # an approved send failed
+    "delivery_unknown",  # a send never confirmed
+    "sla_risk",          # first response is late
+    "stalled",           # no activity for stall_hours
+    "dev_overdue",       # an engineering update is overdue
+    "reminder",          # a reminder Athena scheduled
+    "agent_offline",     # no model access
+    "agent_failed",      # runs on a case keep failing, or the model declined
+    "briefing",          # the daily briefing
+    "notice",            # anything Athena chose to tell the team (the notify_team tool)
+)
 IN_FLIGHT_GRACE = timedelta(minutes=10)
 
 
@@ -37,9 +53,11 @@ def content_hash(*, body: str, subject: str | None, connector: str | None, desti
 
 
 class Dispatcher:
-    def __init__(self, db: Database, config: Config, policy: Policy, connectors: ConnectorSet):
+    def __init__(self, db: Database, config: Config, policy: Policy, connectors: ConnectorSet,
+                 identity: IdentityProvider | None = None):
         self.db = db
         self.config = config
+        self.identity = identity or ConfigIdentityProvider(config)
         self.policy = policy
         self.connectors = connectors
         self.org_id = config.organization_id
@@ -103,7 +121,7 @@ class Dispatcher:
             except DispatchError as e:
                 log.warning("auto-dispatch of %s failed: %s", draft.id, e)
         else:
-            await self.notify_team(self._headline(draft), draft=self.describe(draft))
+            await self.notify_team(self._headline(draft), draft=self.describe(draft), kind="approval")
         return self.get(draft.id) or draft
 
     async def acknowledge(self, case_id: str) -> Draft | None:
@@ -126,7 +144,7 @@ class Dispatcher:
         old = self.get(draft_id)
         if old is None or old.status != "pending":
             raise DispatchError("only pending drafts can be edited")
-        if self.config.reviewer(editor) is None:
+        if self.identity.get(editor) is None:
             raise DispatchError(f"'{editor}' is not a reviewer")
         return self.create_draft(
             kind=old.kind, body=body, case_id=old.case_id, incident_id=old.incident_id, connector=old.connector,
@@ -140,7 +158,7 @@ class Dispatcher:
 
     async def approve(self, draft_id: str, approver: str, *, revision: int, content_hash: str | None = None,
                       via: str = "web", note: str = "") -> Draft:
-        reviewer = self.config.reviewer(approver)
+        reviewer = self.identity.get(approver)
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
             if d is None:
@@ -172,7 +190,7 @@ class Dispatcher:
         return self.get(draft_id) or d
 
     async def reject(self, draft_id: str, approver: str, *, note: str = "", via: str = "web") -> Draft:
-        if self.config.reviewer(approver) is None:
+        if self.identity.get(approver) is None:
             raise DispatchError(f"'{approver}' is not a reviewer")
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
@@ -237,7 +255,7 @@ class Dispatcher:
                 o.status, o.error = "failed", str(e)[:2000]
                 s.get(Draft, draft_id).status = "failed"
             self.db.audit(self.org_id, actor, "dispatch.failed", d.case_id, draft_id=draft_id, error=str(e)[:500])
-            await self.notify_team(f"Delivery failed for draft {draft_id} ({kind}): {e}")
+            await self.notify_team(f"Delivery failed for draft {draft_id} ({kind}): {e}", case=d.case_id, kind="delivery_failed")
             raise DispatchError(str(e)) from e
 
         with self.db.session() as s:
@@ -275,7 +293,7 @@ class Dispatcher:
                 continue
             if a.expires_at is not None and a.expires_at < now():
                 continue
-            if self.policy.can_approve(self.config.reviewer(a.approver), d.required_level):
+            if self.policy.can_approve(self.identity.get(a.approver), d.required_level):
                 valid.add(a.approver)
         if len(valid) < self.policy.approvals_required(d.required_level):
             raise DispatchError(f"draft {d.id} r{d.revision} lacks a valid approval for L{d.required_level}")
@@ -308,9 +326,40 @@ class Dispatcher:
         where = f" on {d.case_id}" if d.case_id else ""
         return f"Approval needed (L{d.required_level}): {d.kind}{where}, draft {d.id} r{d.revision}"
 
-    async def notify_team(self, text: str, *, draft: dict[str, Any] | None = None) -> None:
+    def case_brief(self, case: Case | str | None) -> dict[str, Any] | None:
+        """What a team channel may know about a case: enough to route and thread a notice, and no customer details."""
+        if isinstance(case, str):
+            with self.db.session() as s:
+                case = s.get(Case, case)
+        if case is None:
+            return None
+        return {"id": case.id, "title": case.title, "product": case.product, "product_id": case.product_id,
+                "severity": case.severity, "kind": case.kind, "status": case.status,
+                "console_url": f"{self.config.web.public_url.rstrip('/')}/cases/{case.id}"}
+
+    async def notify_team(self, text: str, *, draft: dict[str, Any] | None = None, case: Case | str | None = None,
+                          kind: str | None = None) -> None:
+        """Every notify connector hears it. With a case (or a draft on one) and a kind (NOTICE_KINDS), chat bots
+        route and thread it. Connectors whose notify() takes neither still get `notify(text, draft=...)`."""
+        if kind is not None and kind not in NOTICE_KINDS:
+            raise ValueError(f"unknown notice kind '{kind}'. Known: {', '.join(NOTICE_KINDS)}")
+        if case is None and draft and draft.get("case_id"):
+            case = draft["case_id"]
+        extra = {"case": self.case_brief(case), "kind": kind}
         for conn in self.connectors.with_capability("notify"):
+            accepts = _notify_params(conn)
             try:
-                await conn.notify(text, draft=draft)
+                await conn.notify(text, draft=draft, **{k: v for k, v in extra.items() if k in accepts and v is not None})
             except Exception:
                 log.exception("notify via %s failed", conn.name)
+
+
+def _notify_params(conn: Any) -> set[str]:
+    """Which of notify()'s newer keyword arguments (case, kind) a connector accepts."""
+    try:
+        params = inspect.signature(conn.notify).parameters
+    except (TypeError, ValueError):
+        return set()
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return {"case", "kind"}
+    return {"case", "kind"} & set(params)

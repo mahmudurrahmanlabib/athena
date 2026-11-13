@@ -1,0 +1,13 @@
+# Changelog
+
+## Unreleased
+
+### Phase 1 (team chat)
+
+- **Wave 0 contracts.** Shared interfaces so later phases can be built in parallel, with no change in behaviour (docs/ARCHITECTURE.md, "Contracts for later phases"):
+  - `athena.identity`: a `Principal` per person and an `IdentityProvider`. Today it reads the reviewers in athena.yaml. The dispatcher, the tool gate and Telegram ask it instead of `config.reviewer()`. Reviewers gain optional `email`, `role`, `slack_user_id` and `mattermost_user_id`.
+  - `athena.scope`: `scope_for(principal)`, which allows everything for now. The case API calls it.
+  - A `products` table seeded from `products:`, and `cases.product_id`, set by intake and `update_case` when the product name matches.
+  - `notify_team(..., case=, kind=)` and `Connector.notify(..., case=, kind=)`. Older connectors keep working. Supervisor and runtime notices name their case and kind, and the `notify_team` tool takes an optional `case_id`.
+  - `features:` flags in athena.yaml, all off by default, with `config.feature("name")`. `athena doctor` lists them.
+  - Numbered migrations in `src/athena/migrations/`, recorded in `schema_migrations`. `0101_team_chat` adds `team_members` and `quest_log` for Phase 1. The `agent_runs.model` column moved into `0001`.

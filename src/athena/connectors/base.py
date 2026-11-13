@@ -40,12 +40,15 @@ class ConnectorContext:
     db: Database
     config: Config
     dispatcher: Any = None  # bound after wiring, for connectors that collect approvals (Telegram)
+    identity: Any = None  # athena.identity.IdentityProvider, bound after wiring: who a chat user is
 
 
 class Connector:
     type: ClassVar[str] = ""
     # intake | deliver | notify | approve | webhook | tools
     capabilities: ClassVar[frozenset[str]] = frozenset()
+    # A connector type still behind a flag (config.FEATURES): configured instances stay off until `features.<name>: true`.
+    feature: ClassVar[str | None] = None
 
     def __init__(self, name: str, settings: dict[str, Any], ctx: ConnectorContext):
         self.name = name
@@ -96,7 +99,10 @@ class Connector:
     async def deliver(self, d: Delivery) -> str:
         raise NotImplementedError(f"connector '{self.name}' ({self.type}) cannot deliver '{d.kind}'")
 
-    async def notify(self, text: str, *, draft: dict[str, Any] | None = None) -> None:
+    async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
+                     kind: str | None = None) -> None:
+        """Tell the team. `draft` asks for an approval. `case` (Dispatcher.case_brief) and `kind` (dispatch.NOTICE_KINDS)
+        let the connector route and thread the notice. Connectors whose notify() predates them still get called."""
         return None
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
@@ -118,6 +124,7 @@ class ConnectorSet:
     def __init__(self, configs: list[ConnectorConfig], ctx: ConnectorContext):
         self.ctx = ctx
         self._by_name: dict[str, Connector] = {}
+        self.gated: dict[str, str] = {}  # configured connectors left off by a feature flag: name -> flag
         for cfg in configs:
             if not cfg.enabled:
                 continue
@@ -125,6 +132,10 @@ class ConnectorSet:
             if cls is None:
                 raise ValueError(f"unknown connector type '{cfg.type}'. Known: {', '.join(sorted(REGISTRY))}")
             name = cfg.name or cfg.type
+            if cls.feature and not ctx.config.feature(cls.feature):
+                log.warning("connector %s (%s) is off until `features: {%s: true}` in athena.yaml", name, cfg.type, cls.feature)
+                self.gated[name] = cls.feature
+                continue
             if name in self._by_name:
                 raise ValueError(f"duplicate connector name '{name}'")
             self._by_name[name] = cls(name, cfg.settings, ctx)

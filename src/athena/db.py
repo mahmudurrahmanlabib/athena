@@ -6,7 +6,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any
 
 from sqlalchemy import (
     JSON,
@@ -20,10 +20,8 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
-    inspect,
     text,
 )
-from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -60,6 +58,8 @@ class Case(Base):
     status: Mapped[str] = mapped_column(String(32), default="new", index=True)
     severity: Mapped[str] = mapped_column(String(8), default="sev3")
     product: Mapped[str | None] = mapped_column(String(100))
+    # products.id when `product` names a known product. Not a database foreign key, so older databases gain it by ALTER TABLE.
+    product_id: Mapped[str | None] = mapped_column(String(40), index=True)
     category: Mapped[str | None] = mapped_column(String(100))
     customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"))
     assignee: Mapped[str | None] = mapped_column(String(64))
@@ -273,6 +273,67 @@ class KV(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
 
+class Product(Base):
+    """A product the team supports. Seeded from `products:` in athena.yaml; onboarding (PRD R5) fills in `settings`."""
+
+    __tablename__ = "products"  # created by migrations/0002_products.py
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("prd"))
+    slug: Mapped[str] = mapped_column(String(100), unique=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    settings: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class TeamMember(Base):
+    """A person who said "Hello Athena" in a DM: where to reach them, their hours, and how much they want to hear."""
+
+    __tablename__ = "team_members"  # created by migrations/0101_team_chat.py
+    __table_args__ = (UniqueConstraint("surface", "chat_user_id", name="uq_team_member_chat_user"),)
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("tm"))
+    principal_id: Mapped[str | None] = mapped_column(String(100), index=True)  # athena.identity; None until linked
+    surface: Mapped[str] = mapped_column(String(16))  # slack | mattermost | telegram
+    connector: Mapped[str] = mapped_column(String(64), default="")  # the connector whose bot they talk to
+    chat_user_id: Mapped[str] = mapped_column(String(100))
+    dm_channel: Mapped[str] = mapped_column(String(100), default="")
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    work_days: Mapped[list[Any]] = mapped_column(default=lambda: [0, 1, 2, 3, 4])  # datetime.weekday(): Monday is 0
+    work_start: Mapped[str] = mapped_column(String(5), default="09:00")  # local HH:MM
+    work_end: Mapped[str] = mapped_column(String(5), default="18:00")
+    briefing_time: Mapped[str] = mapped_column(String(5), default="09:00")
+    notify_level: Mapped[str] = mapped_column(String(16), default="important")  # all | important | briefing
+    paused_until: Mapped[datetime | None] = mapped_column(DateTime)
+    opted_in_at: Mapped[datetime | None] = mapped_column(DateTime)  # None: not opted in, so never messaged first
+    setup: Mapped[dict[str, Any]] = mapped_column(default=dict)  # progress through the DM setup
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class QuestLog(Base):
+    """One quest on one person's day. Points and streaks are computed from these rows."""
+
+    __tablename__ = "quest_log"  # created by migrations/0101_team_chat.py
+    __table_args__ = (UniqueConstraint("principal_id", "day", "quest_key", name="uq_quest_once_per_day"),)
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("qst"))
+    principal_id: Mapped[str] = mapped_column(String(100), index=True)
+    day: Mapped[str] = mapped_column(String(10), index=True)  # the person's local date, YYYY-MM-DD
+    quest_key: Mapped[str] = mapped_column(String(200))  # e.g. approve:drf_123:r2
+    kind: Mapped[str] = mapped_column(String(32))  # approval | sla | followup | knowledge
+    title: Mapped[str] = mapped_column(String(500), default="")
+    ref: Mapped[str | None] = mapped_column(String(100))  # the draft, case, or knowledge entry it is about
+    points: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open | done | snoozed | expired
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class SchemaMigration(Base):
+    """Which migrations/ files have run on this database."""
+
+    __tablename__ = "schema_migrations"
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)  # the file name without .py, e.g. 0101_team_chat
+    applied_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class Database:
     def __init__(self, url: str):
         self.url = url
@@ -286,35 +347,15 @@ class Database:
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
 
     def create_all(self) -> None:
-        Base.metadata.create_all(self.engine)
-        self._add_missing_columns()
+        """Create the base tables, then run any migrations/ files this database hasn't had yet."""
+        from . import migrations
+
+        owned = migrations.owned_tables()
+        Base.metadata.create_all(self.engine, tables=[t for t in Base.metadata.sorted_tables if t.name not in owned])
+        migrations.run(self)
         if self.is_sqlite:
             with self.engine.begin() as conn:
                 conn.execute(text("CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(kid UNINDEXED, title, body, tokenize='porter unicode61')"))
-
-    # Columns added after a table first shipped. create_all() makes new tables but never alters old ones.
-    _LATER_COLUMNS: ClassVar[dict[str, dict[str, str]]] = {
-        "agent_runs": {"model": "VARCHAR(160) NOT NULL DEFAULT ''"},
-    }
-
-    def _add_missing_columns(self) -> None:
-        names = inspect(self.engine).get_table_names()
-        for table, columns in self._LATER_COLUMNS.items():
-            if table not in names:
-                continue
-            have = {c["name"] for c in inspect(self.engine).get_columns(table)}
-            for column, ddl in columns.items():
-                if column in have:
-                    continue
-                try:
-                    with self.engine.begin() as conn:
-                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
-                except OperationalError as e:  # another process (athena serve / athena acp) just added it
-                    if "duplicate column" not in str(e).lower():
-                        raise
-                except ProgrammingError as e:  # PostgreSQL's word for the same race
-                    if "already exists" not in str(e).lower():
-                        raise
 
     @contextmanager
     def session(self) -> Iterator[Session]:
