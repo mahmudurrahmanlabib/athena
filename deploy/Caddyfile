@@ -1,0 +1,33 @@
+# Caddy in front of Athena (the `https` compose profile): automatic HTTPS for ATHENA_DOMAIN.
+#
+#   /               athena-webui: chat with Athena and the dashboard (sign in with your Athena account)
+#   /webhooks/      Athena connectors: helpdesk, monitoring (Uptime Kuma), community intake (token-checked by Athena)
+#   /voice/tools/   Athena voice tools (ElevenLabs, secret-checked by Athena)
+#   /api/events     Athena generic event intake (Bearer ATHENA_INTAKE_TOKEN), e.g. from n8n
+#   /healthz        Athena health
+#
+# Athena's own console isn't published. Reach it on the server at 127.0.0.1:8088 (ssh -L 8088:127.0.0.1:8088 <server>).
+# Caddy sets X-Forwarded-For to the real client and ignores one the client sent; athena-webui (TRUST_PROXY=true) and
+# Athena (web.trusted_proxies) believe it from inside the compose network.
+
+{$ATHENA_DOMAIN} {
+	encode zstd gzip
+
+	@athena path /webhooks/* /voice/tools/* /api/events /healthz
+	handle @athena {
+		reverse_proxy athena:8088
+	}
+
+	handle {
+		reverse_proxy webui:3000 {
+			flush_interval -1
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}
