@@ -129,6 +129,7 @@ FEATURES: dict[str, str] = {
     "csat_survey": "One-question satisfaction survey after a verified resolution, and recovery tasks for low scores",
     "voice_of_customer": "Weekly voice-of-the-customer report per product",
     "review_prompts": "Review (Trustpilot) invite drafts for every eligible customer when a case closes",
+    "risk_flags": "VIP and risk flags on cases and customers (refund, legal, churn, anger), routed to the product lead or on-call",
 }
 
 
@@ -191,6 +192,18 @@ class FeedbackConfig(BaseModel):
     reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)
 
 
+class RiskFlagsConfig(BaseModel):
+    """VIP and risk flags (`features: {risk_flags: true}`). Flags route a case to a person; they never change what a
+    customer is sent."""
+
+    vip_emails: list[str] = Field(default_factory=list)  # customers who are always VIP
+    vip_domains: list[str] = Field(default_factory=list)  # e.g. bigcustomer.com
+    # A new flag raises the case to at least this severity. Never lowers it.
+    raise_severity: dict[str, Literal["sev1", "sev2", "sev3"]] = Field(default_factory=lambda: {"legal": "sev2", "vip": "sev2"})
+    long_wait_hours: float = 8  # a customer waiting this long for our reply is at risk
+    reopen_threshold: int = Field(2, ge=1)  # reopened this many times: at risk
+
+
 class ConnectorConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -239,6 +252,7 @@ class Config(BaseModel):
     features: dict[str, bool] = Field(default_factory=dict)
     techwatch: TechWatchConfig = Field(default_factory=TechWatchConfig)
     feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
+    risk_flags: RiskFlagsConfig = Field(default_factory=RiskFlagsConfig)
 
     _source_path: str | None = PrivateAttr(default=None)
 

@@ -163,7 +163,7 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
         drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status.in_(("pending", "approved", "failed")))))
         devs = list(s.scalars(select(DevIssue).where(DevIssue.case_id == case_id)))
         history = list(s.scalars(select(AuditEvent).where(AuditEvent.case_id == case_id).order_by(AuditEvent.id.desc()).limit(15)))
-    return {
+    snapshot = {
         "case": {
             "id": case.id, "kind": case.kind, "title": case.title, "status": case.status, "severity": case.severity,
             "product": case.product, "product_id": case.product_id, "category": case.category, "assignee": case.assignee,
@@ -185,6 +185,11 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
                                 "next_update_due": _iso(i.next_update_due)} for i in devs],
         "recent_activity": [{"at": _iso(a.created_at), "actor": a.actor, "action": a.action} for a in history],
     }
+    if athena.config.feature("risk_flags"):  # badges for people, context for the model
+        from .riskflags import as_dict
+
+        snapshot["flags"] = [as_dict(f) for f in athena.riskflags.active(case_id)]
+    return snapshot
 
 
 def incident_snapshot(athena: Athena, incident_id: str) -> dict[str, Any]:

@@ -149,6 +149,28 @@ Three flags, switched on separately. Per-product switches live in the product's 
   - **Opting out:** the customer replies "stop" or uses the opt-out page.
 - **API.** `GET /api/feedback/csat` (sent, answered, average, distribution, low scores) and `GET /api/feedback/review-invites`. The public pages live under `/feedback/`, so a reverse proxy in front of Athena must route that path to it (see `deploy/agentwebui/nginx.conf`).
 
+## VIP and risk flags
+
+Behind `features: {risk_flags: true}`. Flags are internal badges (VIP, At risk, Refund, Angry, Legal) on a case and its customer, each with a reason and the evidence that triggered it.
+
+- **Raised from records**, every tick:
+  - refund, cancellation and chargeback phrases → Refund
+  - "switching to", "going elsewhere", or taking it public (Trustpilot, Twitter, Reddit, G2…) → At risk
+  - lawyers, legal action, court → Legal
+  - a customer waiting `risk_flags.long_wait_hours` (8) for a real answer (the automatic acknowledgment doesn't count) → At risk
+  - a case reopened `reopen_threshold` (2) times → At risk
+  - a satisfaction score at or below `feedback.csat.low_score` → At risk
+  - a customer on `vip_emails` or `vip_domains`, or marked VIP by a person → VIP
+- **Raised by the model** with the `flag_case` tool (L1, quoted evidence required): anger and frustration, and value it learned from billing or CRM through an n8n tool or MCP server.
+- **Severity.** A new flag can raise the case's severity (`raise_severity`, default Legal and VIP → sev2), never lower it.
+- **Routing.** A new flag goes to the product's lead, or to the on-call person outside hours, as a `risk_flag` notice with a next step for that kind of flag. On an open case Athena then drafts a reply for them to approve. The same flag isn't announced twice; new evidence is added to it.
+- **Never changes what's sent.** No automatic message, draft or approval level depends on a flag. Refunds still run only through an approved L4 action.
+- **Where they show:**
+  - badges on the console's case page
+  - `flags` in the case record (the API, and what the model sees)
+  - `GET /api/flags`, `POST /api/flags/cases/{id}` (a person flags), `POST /api/flags/{id}/clear`
+  - `GET /api/flags/customers/{id}` (the customer's badges) and `POST /api/flags/customers/{id}/vip`
+
 ## Voice support
 
 - **Post-call webhook.** ElevenLabs transcripts are HMAC-verified with a timestamp tolerance. Each one lands in the caller's case or a new one. No automatic acknowledgment is sent after a call.

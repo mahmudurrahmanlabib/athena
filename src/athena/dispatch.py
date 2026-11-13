@@ -45,6 +45,7 @@ NOTICE_KINDS = (
     "csat_low",          # a customer rated a resolved case low: a recovery task for the lead (feedback)
     "voc",               # the weekly voice-of-the-customer report for a product (feedback)
     "review_prompt",     # a review invite is drafted for an engineer to approve (feedback)
+    "risk_flag",         # a case was flagged VIP, at risk, refund, angry or legal (riskflags)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
 

@@ -10,6 +10,7 @@
   - `voice_of_customer`: a weekly per-product report with top issues, feature requests by linked issue and customer count, risk phrases, and the satisfaction trend.
   - `review_prompts`: Trustpilot-compliant review invites for every eligible customer when a case closes, drafted at L3 for the engineer. They never depend on the rating, skip customers who opted out or were invited within the cooldown, and use linted templates.
   - New tables `csat_responses` and `review_invites` (migration `0405_feedback`), the intake hook `Intake.interceptors`, draft kinds `survey` and `review_invite`, public pages under `/feedback/`, and `/api/feedback/*`.
+- **VIP and risk flags** (PRD R22, behind `features.risk_flags`). Rules raise flags from records: refund, churn, legal and public-escalation phrases, long waits for a real answer, repeated reopens, low satisfaction, and VIP lists. The model raises anger and CRM value through the `flag_case` tool, with evidence. A new flag can raise severity (never lower it) and goes to the product lead, or on-call outside hours, with a next step, and Athena drafts a reply for approval. Flags never change what a customer is sent. Badges show on the case page and in the case record. New table `case_flags` (migration `0406_case_flags`), the `risk_flag` notice kind, and `/api/flags/*`.
 
 ### Phase 1 (team chat)
 
