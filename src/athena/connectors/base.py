@@ -49,6 +49,8 @@ class Connector:
     capabilities: ClassVar[frozenset[str]] = frozenset()
     # A connector type still behind a flag (config.FEATURES): configured instances stay off until `features.<name>: true`.
     feature: ClassVar[str | None] = None
+    # False for public threads (marketplace Q&A): they get a real answer, never an automatic acknowledgment.
+    auto_acknowledge: ClassVar[bool] = True
 
     def __init__(self, name: str, settings: dict[str, Any], ctx: ConnectorContext):
         self.name = name

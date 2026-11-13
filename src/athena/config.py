@@ -126,6 +126,7 @@ FEATURES: dict[str, str] = {
     "hello_athena": "\"Hello Athena\" DM setup, shift briefings with quests, nudges, and handoff notes",
     "mattermost_bot": "Mattermost bot connector (type: mattermost)",
     "product_onboarding": "Product sources, the crawler, internal KB import, onboarding runs and proposals, Products pages",
+    "marketplace": "Marketplace connector (type: marketplace): AppSumo questions, replies, and reviews; the to-post queue",
 }
 
 
