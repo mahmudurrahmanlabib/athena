@@ -15,6 +15,7 @@
   - `n8n_tools`: n8n webhook workflows registered through `/api/n8n-tools` become `n8n_<name>` tools behind the usual gate. At L3+ a call becomes an action draft. Workflows that change customer data are L4 at least, carry an idempotency key per approval, and keep their secrets in environment variables.
   - `product_levels`: a lead overrides a tool's or draft kind's level per product (`/api/levels/products/{slug}`). Actions that need a person by default always do, and L4/L5 can only be raised. The tool gate (`Toolbox.call`) and `Dispatcher.create_draft` use the case's product.
   - New tables `n8n_tools` and `product_action_levels` (migration `0402_routine_work`).
+- **Hybrid knowledge search** (behind `features.hybrid_search`, PostgreSQL with pgvector). Knowledge entries are embedded through any OpenAI-compatible endpoint (`embeddings:`) and re-embedded when they change. The `search_knowledge` tool merges PostgreSQL full-text and vector rankings by reciprocal-rank fusion, and vector hits pass the same tenancy filters as full-text ones. SQLite keeps full-text only. Migration `0409_knowledge_embeddings` adds `knowledge.embedding` where pgvector is installed, and the compose `db` service now uses `pgvector/pgvector:pg16`.
 
 ### Phase 1 (team chat)
 

@@ -22,6 +22,7 @@ from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, no
 from .dispatch import Dispatcher
 from .events import InboundEvent, IngestResult, Intake
 from .feedback.service import Feedback
+from .hybrid import HybridSearch
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .knowledge import KnowledgeStore
 from .policy import Policy
@@ -68,6 +69,7 @@ class Athena:
         self.feedback = Feedback(self)  # off until csat_survey, voice_of_customer or review_prompts is on
         self.riskflags = RiskFlags(self)  # off until `features: {risk_flags: true}`
         self.n8n = N8nTools(self)  # off until `features: {n8n_tools: true}`
+        self.hybrid = HybridSearch(self)  # off until `features: {hybrid_search: true}`, and PostgreSQL with pgvector
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -152,6 +154,11 @@ class Athena:
                 stats["risk_flags"] = flags
         except Exception:
             log.exception("risk flags failed")
+        try:
+            if (embedded := await self.hybrid.tick()) is not None:
+                stats["embedded"] = embedded
+        except Exception:
+            log.exception("embedding knowledge failed")
         stats["started"] = await self._dispatch_work()
         if wait and self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
