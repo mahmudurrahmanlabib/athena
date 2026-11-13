@@ -1,0 +1,422 @@
+"""Product sources: add them, and sync them into product-scoped knowledge (PRD R5, R6).
+
+Crawled sites (website, docs, changelog, status, pricing) go through `crawl.Crawler`. Internal knowledge comes from an
+MCP server's read tool, a GitHub docs folder, or an upload, and is stored with visibility "internal": the team reads
+it, customers never get it quoted. Every page keeps its knowledge entry id across re-syncs, so citations stay valid.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, urlparse
+
+import httpx
+from sqlalchemy import select
+
+from .crawl import Crawler, CrawlError, CrawlLimits
+from .db import Knowledge, Product, now
+from .db_sources import CRAWLED_KINDS, SCHEDULES, SOURCE_KINDS, TRUST_LEVELS, ProductSource, SourcePage
+
+if TYPE_CHECKING:
+    from .runtime import Athena
+
+log = logging.getLogger("athena.sources")
+
+GITHUB_API = "https://api.github.com"
+_GH_TREE = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:/tree/([^/]+)(?:/(.*?))?)?/?$")
+DOC_EXTENSIONS = (".md", ".mdx", ".markdown", ".txt", ".rst")
+UPLOAD_TYPES = (".md", ".markdown", ".txt", ".pdf")
+MAX_UPLOAD_BYTES = 10_000_000
+MAX_ENTRY_CHARS = 100_000
+# Pages per crawl when a source doesn't set page_cap: a status page is one page, docs can be many.
+DEFAULT_PAGE_CAPS = {"website": 100, "docs": 300, "changelog": 20, "status": 1, "pricing": 3}
+
+
+class SourceError(ValueError):
+    pass
+
+
+@dataclass
+class SyncReport:
+    source_id: str
+    kind: str
+    added: int = 0
+    changed: int = 0
+    unchanged: int = 0
+    gone: int = 0
+    skipped: int = 0
+    error: str = ""
+    note: str = ""
+    changed_entries: list[str] = field(default_factory=list)  # knowledge ids whose text changed
+    gone_entries: list[str] = field(default_factory=list)  # knowledge ids whose page disappeared
+
+    def summary(self) -> str:
+        if self.error:
+            return f"{self.kind}: failed ({self.error})"
+        parts = [f"{n} {label}" for n, label in ((self.added, "new"), (self.changed, "changed"), (self.unchanged, "unchanged"),
+                                                 (self.gone, "gone"), (self.skipped, "skipped")) if n]
+        return f"{self.kind}: {', '.join(parts) or 'nothing'}{f' ({self.note})' if self.note else ''}"
+
+
+@dataclass
+class _Doc:
+    url: str
+    title: str
+    body: str
+
+
+class Sources:
+    def __init__(self, athena: Athena, *, http: httpx.AsyncClient | None = None, crawler_factory: Any = None):
+        self.athena = athena
+        self.db = athena.db
+        self.org_id = athena.config.organization_id
+        self._http = http
+        self.crawler_factory = crawler_factory or self._crawler
+        self._running: set[str] = set()
+
+    @property
+    def http(self) -> httpx.AsyncClient:
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=30.0, headers={"User-Agent": "Athena-Support/0.2"})
+        return self._http
+
+    # ----- records -------------------------------------------------------------------
+
+    def add(self, product_id: str, *, kind: str, url: str | None = None, mcp_server: str | None = None,
+            trust: str | None = None, schedule: str = "nightly", settings: dict[str, Any] | None = None,
+            actor: str = "") -> ProductSource:
+        product = self.athena.products.get(product_id)
+        if product is None:
+            raise SourceError(f"unknown product {product_id}")
+        if kind not in SOURCE_KINDS:
+            raise SourceError(f"kind must be one of {', '.join(SOURCE_KINDS)}")
+        trust = trust or ("internal" if kind == "internal_kb" else "official")
+        if trust not in TRUST_LEVELS:
+            raise SourceError(f"trust must be one of {', '.join(TRUST_LEVELS)}")
+        if kind == "internal_kb" and trust != "internal":
+            raise SourceError("an internal_kb source is always trust: internal")
+        if schedule not in SCHEDULES:
+            raise SourceError(f"schedule must be one of {', '.join(SCHEDULES)}")
+        url = (url or "").strip() or None
+        mcp_server = (mcp_server or "").strip() or None
+        if url and urlparse(url).scheme not in ("http", "https"):
+            raise SourceError("url must be http(s)")
+        if kind == "internal_kb":
+            if bool(url) == bool(mcp_server):
+                raise SourceError("an internal_kb source needs either a GitHub docs-folder url or an mcp_server (not both)")
+            if url and not _GH_TREE.match(url):
+                raise SourceError("internal_kb urls are GitHub folders, like https://github.com/acme/handbook/tree/main/support")
+            if mcp_server and mcp_server not in {m.name for m in self.athena.config.mcp_servers}:
+                raise SourceError(f"no MCP server named '{mcp_server}' in mcp_servers")
+            if mcp_server and not (settings or {}).get("tool"):
+                raise SourceError("an MCP source needs settings.tool: the read tool that returns the documents")
+        elif not url:
+            raise SourceError(f"a {kind} source needs a url")
+        with self.db.session() as s:
+            dupe = next((x for x in s.scalars(select(ProductSource).where(
+                ProductSource.product_id == product_id, ProductSource.kind == kind))
+                if x.url == url and x.mcp_server == mcp_server and (x.settings or {}).get("tool") == (settings or {}).get("tool")), None)
+            if dupe is not None:
+                raise SourceError(f"{product.name} already has that source ({dupe.id})")
+            src = ProductSource(product_id=product_id, kind=kind, url=url, mcp_server=mcp_server, trust=trust,
+                                schedule=schedule, settings=settings or {}, created_by=actor)
+            s.add(src)
+        self.db.audit(self.org_id, actor or "athena", "source.added", source_id=src.id, product_id=product_id, kind=kind, url=url)
+        return src
+
+    def list(self, product_id: str) -> list[ProductSource]:
+        with self.db.session() as s:
+            return list(s.scalars(select(ProductSource).where(ProductSource.product_id == product_id).order_by(ProductSource.created_at)))
+
+    def get(self, source_id: str) -> ProductSource | None:
+        with self.db.session() as s:
+            return s.get(ProductSource, source_id)
+
+    def page_counts(self, product_id: str) -> dict[str, int]:
+        with self.db.session() as s:
+            ids = [x.id for x in s.scalars(select(ProductSource).where(ProductSource.product_id == product_id))]
+            counts: dict[str, int] = {}
+            for p in s.scalars(select(SourcePage).where(SourcePage.source_id.in_(ids), SourcePage.status == "live")):
+                counts[p.source_id] = counts.get(p.source_id, 0) + 1
+            return counts
+
+    # ----- syncing -------------------------------------------------------------------
+
+    async def sync_product(self, product_id: str, *, actor: str = "athena") -> list[SyncReport]:
+        return [await self.sync(src.id, actor=actor) for src in self.list(product_id)]
+
+    async def sync(self, source_id: str, *, actor: str = "athena") -> SyncReport:
+        src = self.get(source_id)
+        if src is None:
+            raise SourceError(f"unknown source {source_id}")
+        product = self.athena.products.get(src.product_id)
+        report = SyncReport(source_id=src.id, kind=src.kind)
+        if product is None:
+            report.error = "its product no longer exists"
+            return report
+        if src.id in self._running:
+            report.error = "already syncing"
+            return report
+        self._running.add(src.id)
+        self._set(src.id, status="syncing")
+        try:
+            if (src.settings or {}).get("uploads"):
+                docs, complete, skipped = None, False, 0
+                report.note = "uploads"
+            elif src.kind in CRAWLED_KINDS:
+                docs, complete, skipped = await self._crawl(src)
+            elif src.kind == "internal_kb" and src.mcp_server:
+                docs, complete, skipped = await self._from_mcp(src), True, 0
+            elif src.kind == "internal_kb":
+                docs, complete, skipped = await self._from_github(src)
+            else:  # github_repo routes issues (Phase 2 §4); marketplace listings are polled by their connector (§3)
+                docs, complete, skipped = None, False, 0
+                report.note = "nothing to import"
+            report.skipped = skipped
+            if docs is not None:
+                self._store(src, product, docs, complete, report, actor)
+            self._set(src.id, status="ok", last_synced_at=now(), last_error="")
+        except (SourceError, CrawlError) as e:
+            report.error = str(e)[:500]
+        except (httpx.HTTPError, RuntimeError, ValueError) as e:
+            report.error = f"{type(e).__name__}: {e}"[:500]
+        finally:
+            self._running.discard(src.id)
+        if report.error:
+            self._set(src.id, status="failed", last_synced_at=now(), last_error=report.error)
+        self.db.audit(self.org_id, actor, "source.synced", source_id=src.id, product_id=src.product_id, added=report.added,
+                      changed=report.changed, gone=report.gone, error=report.error)
+        return report
+
+    def _set(self, source_id: str, **fields: Any) -> None:
+        with self.db.session() as s:
+            src = s.get(ProductSource, source_id)
+            for k, v in fields.items():
+                setattr(src, k, v)
+
+    def _store(self, src: ProductSource, product: Product, docs: list[_Doc], complete: bool, report: SyncReport, actor: str) -> None:
+        """Add new pages, revise changed ones in place, and (after a complete sync) mark missing ones gone."""
+        visibility = "internal" if src.trust == "internal" else "public"
+        seen: set[str] = set()
+        for doc in docs:
+            if not doc.body.strip() or doc.url in seen:
+                continue
+            seen.add(doc.url)
+            body = doc.body[:MAX_ENTRY_CHARS]
+            digest = hashlib.sha256(body.encode()).hexdigest()
+            with self.db.session() as s:
+                page = s.scalars(select(SourcePage).where(SourcePage.source_id == src.id, SourcePage.url == doc.url)).first()
+                entry = s.get(Knowledge, page.knowledge_id) if page and page.knowledge_id else None
+                if page is not None and entry is not None:
+                    page.last_seen, page.status = now(), "live"
+                    if page.content_hash == digest:
+                        report.unchanged += 1
+                        continue
+                    page.content_hash, page.changed_at, page.title = digest, now(), doc.title[:500]
+                    entry_id = entry.id
+                else:
+                    entry_id = None
+            if entry_id is not None:
+                self.athena.knowledge.revise(entry_id, title=doc.title[:500], body=body, actor=f"source:{src.id}")
+                report.changed += 1
+                report.changed_entries.append(entry_id)
+                continue
+            entry = self.athena.knowledge.add(doc.title[:500] or doc.url, body, kind="doc", source=doc.url[:500], product=product.name,
+                                              product_id=product.id, status="verified", visibility=visibility,
+                                              created_by=f"source:{src.id}")
+            with self.db.session() as s:
+                page = s.scalars(select(SourcePage).where(SourcePage.source_id == src.id, SourcePage.url == doc.url)).first()
+                if page is None:
+                    s.add(SourcePage(source_id=src.id, url=doc.url, title=doc.title[:500], content_hash=digest, knowledge_id=entry.id))
+                else:
+                    page.title, page.content_hash, page.knowledge_id, page.status, page.last_seen = \
+                        doc.title[:500], digest, entry.id, "live", now()
+            report.added += 1
+        if complete:
+            with self.db.session() as s:
+                for page in s.scalars(select(SourcePage).where(SourcePage.source_id == src.id, SourcePage.status == "live")):
+                    if page.url not in seen:
+                        page.status, page.changed_at = "gone", now()
+                        report.gone += 1
+                        if page.knowledge_id:
+                            report.gone_entries.append(page.knowledge_id)
+
+    # ----- crawled sites ---------------------------------------------------------------
+
+    def _crawler(self, src: ProductSource) -> Crawler:
+        st = src.settings or {}
+        limits = CrawlLimits(
+            page_cap=max(1, min(int(st.get("page_cap") or DEFAULT_PAGE_CAPS.get(src.kind, 100)), 2000)),
+            delay_seconds=max(0.0, float(st.get("delay_seconds", 1.0))),
+            allow_query=bool(st.get("allow_query", False)),
+        )
+        return Crawler(limits=limits, allow_private=self.athena.config.diagnostics_allow_private_targets)
+
+    async def _crawl(self, src: ProductSource) -> tuple[list[_Doc], bool, int]:
+        crawler = self.crawler_factory(src)
+        try:
+            result = await crawler.crawl(src.url or "", path_prefix=(src.settings or {}).get("path_prefix"))
+        finally:
+            await crawler.aclose()
+        if not result.pages and result.skipped:
+            first = next(iter(result.skipped.items()))
+            raise CrawlError(f"no pages stored; {first[0]}: {first[1]}")
+        docs = [_Doc(p.url, p.title, p.markdown) for p in result.pages]
+        return docs, not result.capped, len(result.skipped)
+
+    async def recrawl_page(self, url: str, *, actor: str = "athena") -> SyncReport | None:
+        """Re-fetch one known page right away (a web.changed event). None if no source holds that URL."""
+        with self.db.session() as s:
+            page = s.scalars(select(SourcePage).where(SourcePage.url == url, SourcePage.status == "live")).first()
+            src = s.get(ProductSource, page.source_id) if page else None
+        if src is None or src.kind not in CRAWLED_KINDS:
+            return None
+        product = self.athena.products.get(src.product_id)
+        report = SyncReport(source_id=src.id, kind=src.kind)
+        crawler = self.crawler_factory(src)
+        try:
+            fetched = await crawler.fetch_page(url)
+        except CrawlError as e:
+            report.error = str(e)
+            return report
+        finally:
+            await crawler.aclose()
+        if fetched is not None and product is not None:
+            self._store(src, product, [_Doc(url, fetched.title, fetched.markdown)], False, report, actor)
+        return report
+
+    # ----- internal knowledge -----------------------------------------------------------
+
+    async def _from_mcp(self, src: ProductSource) -> list[_Doc]:
+        """Documents from an MCP server's read tool. Tools not marked read-only are refused unless a lead confirmed them."""
+        st = src.settings or {}
+        conn = next((c for c in self.athena.mcp.connections if c.cfg.name == src.mcp_server), None)
+        if conn is None:
+            raise SourceError(f"MCP server '{src.mcp_server}' isn't connected (is Athena running, and the server up?)")
+        tool = next((t for t in conn.tools if t.name == st.get("tool")), None)
+        if tool is None:
+            raise SourceError(f"MCP server '{src.mcp_server}' has no tool '{st.get('tool')}'")
+        read_only = bool(getattr(getattr(tool, "annotations", None), "readOnlyHint", False))
+        if not read_only and not st.get("read_only_confirmed"):
+            raise SourceError(f"'{tool.name}' isn't marked read-only by its server. Import only from read tools; a lead can set "
+                              "settings.read_only_confirmed: true after checking it changes nothing.")
+        text = await conn.call(tool.name, dict(st.get("arguments") or {}))
+        return _documents(text, default_title=st.get("title") or f"{src.mcp_server}: {tool.name}",
+                          default_url=f"mcp:{src.mcp_server}/{tool.name}")[:1000]
+
+    def _github_headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        gh = next((c for c in self.athena.connectors.all() if c.type == "github" and c.setting("token")), None)
+        if gh is not None:
+            headers["Authorization"] = f"Bearer {gh.setting('token')}"
+        return headers
+
+    async def _from_github(self, src: ProductSource) -> tuple[list[_Doc], bool, int]:
+        m = _GH_TREE.match(src.url or "")
+        if m is None:
+            raise SourceError("not a GitHub folder url")
+        owner, repo, ref, folder = m.group(1), m.group(2), m.group(3), (m.group(4) or "").strip("/")
+        headers = self._github_headers()
+        if not ref:
+            r = await self.http.get(f"{GITHUB_API}/repos/{owner}/{repo}", headers=headers)
+            r.raise_for_status()
+            ref = r.json()["default_branch"]
+        r = await self.http.get(f"{GITHUB_API}/repos/{owner}/{repo}/git/trees/{quote(ref, safe='')}",
+                                params={"recursive": "1"}, headers=headers)
+        r.raise_for_status()
+        tree = r.json()
+        cap = max(1, min(int((src.settings or {}).get("file_cap") or 200), 1000))
+        paths = [e["path"] for e in tree.get("tree", []) if e.get("type") == "blob"
+                 and (not folder or e["path"].startswith(folder + "/")) and e["path"].lower().endswith(DOC_EXTENSIONS)]
+        docs = []
+        for path in sorted(paths)[:cap]:
+            r = await self.http.get(f"{GITHUB_API}/repos/{owner}/{repo}/contents/{quote(path)}", params={"ref": ref},
+                                    headers={**headers, "Accept": "application/vnd.github.raw"})
+            if r.status_code != 200:
+                continue
+            text = r.text
+            docs.append(_Doc(f"https://github.com/{owner}/{repo}/blob/{ref}/{path}", _title(text, PurePosixPath(path).stem), text))
+        complete = not tree.get("truncated") and len(paths) <= cap
+        return docs, complete, max(0, len(paths) - cap)
+
+    async def import_upload(self, product_id: str, filename: str, data: bytes, *, visibility: str = "internal",
+                            actor: str = "") -> Knowledge:
+        """An uploaded markdown, text, or PDF file, as one knowledge entry. Re-uploading the same file name revises it."""
+        name = PurePosixPath(filename.replace("\\", "/")).name
+        ext = PurePosixPath(name).suffix.lower()
+        if ext not in UPLOAD_TYPES:
+            raise SourceError(f"upload markdown, text, or PDF ({', '.join(UPLOAD_TYPES)}), not '{ext or name}'")
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise SourceError(f"{name} is larger than {MAX_UPLOAD_BYTES // 1_000_000} MB")
+        text = _pdf_text(data) if ext == ".pdf" else data.decode("utf-8", "replace")
+        if not text.strip():
+            raise SourceError(f"{name} has no text")
+        product = self.athena.products.get(product_id)
+        if product is None:
+            raise SourceError(f"unknown product {product_id}")
+        src = self._uploads_source(product_id, "internal" if visibility == "internal" else "official", actor)
+        report = SyncReport(source_id=src.id, kind=src.kind)
+        self._store(src, product, [_Doc(f"upload:{name}", _title(text, PurePosixPath(name).stem), text)], False, report, actor or "upload")
+        with self.db.session() as s:
+            page = s.scalars(select(SourcePage).where(SourcePage.source_id == src.id, SourcePage.url == f"upload:{name}")).first()
+            entry = s.get(Knowledge, page.knowledge_id)
+        self.db.audit(self.org_id, actor or "upload", "knowledge.uploaded", knowledge_id=entry.id, product_id=product_id, file=name)
+        return entry
+
+    def _uploads_source(self, product_id: str, trust: str, actor: str) -> ProductSource:
+        kind = "internal_kb" if trust == "internal" else "docs"
+        with self.db.session() as s:
+            for src in s.scalars(select(ProductSource).where(ProductSource.product_id == product_id, ProductSource.kind == kind)):
+                if (src.settings or {}).get("uploads"):
+                    return src
+            src = ProductSource(product_id=product_id, kind=kind, trust=trust, schedule="manual", status="ok",
+                                settings={"uploads": True}, created_by=actor)
+            s.add(src)
+            return src
+
+
+def _title(text: str, fallback: str) -> str:
+    for line in text.splitlines()[:40]:
+        if line.startswith("#"):
+            return line.lstrip("# ").strip()[:300] or fallback
+        if line.lower().startswith("title:"):
+            return line.split(":", 1)[1].strip().strip("'\"")[:300] or fallback
+    return fallback
+
+
+def _documents(text: str, *, default_title: str, default_url: str) -> list[_Doc]:
+    """An MCP read tool's answer as documents: a JSON list of {title, body|content|text|markdown, url|id}, or one text."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        data = next((data[k] for k in ("documents", "articles", "items", "results", "data") if isinstance(data.get(k), list)), [data])
+    if isinstance(data, list) and data and all(isinstance(d, dict) for d in data):
+        docs = []
+        for i, d in enumerate(data):
+            body = next((str(d[k]) for k in ("body", "content", "text", "markdown", "html") if d.get(k)), "")
+            title = str(d.get("title") or d.get("name") or d.get("subject") or f"{default_title} #{i + 1}")
+            key = str(d.get("url") or d.get("id") or d.get("slug") or title)
+            docs.append(_Doc(key if "://" in key or key.startswith(("mcp:", "upload:")) else f"{default_url}#{key}", title, body))
+        return docs
+    return [_Doc(default_url, _title(text, default_title), text)]
+
+
+def _pdf_text(data: bytes) -> str:
+    try:
+        from pypdf import PdfReader
+    except ImportError as e:
+        raise SourceError("PDF uploads need pypdf: pip install 'athena-support[pdf]'") from e
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        return "\n\n".join((page.extract_text() or "").strip() for page in reader.pages)
+    except Exception as e:  # noqa: BLE001  (pypdf raises many types on damaged files)
+        raise SourceError(f"couldn't read that PDF: {e}") from e

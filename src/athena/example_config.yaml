@@ -238,6 +238,7 @@ connectors:
 #   accounts: true         # email + password sign-in, Settings → Users and Access, 2FA (docs/ACCOUNTS.md)
 #   team_scope: true       # teams own products; people see their teams' work (needs accounts)
 #   connector_store: true  # connectors added through /api/connectors, secrets encrypted with ATHENA_SECRET_KEY
+#   product_onboarding: true  # product sources, crawler, internal KB import, onboarding, Products pages (docs/PRODUCTS.md)
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.
