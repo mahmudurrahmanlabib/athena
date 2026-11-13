@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Connectors{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% set tab = 'connectors' %}{% include "settings_nav.html" %}
+{% if key_source == 'file' %}<div class="banner">ATHENA_SECRET_KEY isn't set, so secrets are encrypted with <code>data/secret.key</code>, which sits next to the database. Set the variable (<code>athena secret-key</code> prints one) on a real deployment.</div>{% endif %}
+<p class="note">Secrets are encrypted at rest and only ever shown masked. Connectors from athena.yaml are managed there. Add or change the others with <code>POST/PATCH /api/connectors</code>; the setup wizard and Test connection come next.</p>
+<table>
+<tr><th>Name</th><th>Type</th><th>Source</th><th>Settings</th><th>Secrets</th><th>Status</th></tr>
+{% for c in connectors %}
+<tr><td>{{ c.name }}{% if c.owner_user_id %} <span class="chip" title="Personal connector">{{ c.owner_user_id }}{% if c.shared_with_team_id %} · shared{% endif %}</span>{% endif %}</td>
+<td>{{ c.type }}</td>
+<td>{% if c.read_only %}<span class="chip">athena.yaml</span>{% else %}<span class="chip">database</span>{% endif %}</td>
+<td class="note">{% for k, v in c.settings.items() %}{{ k }}: {{ v if v is string else v|tojson }}<br>{% endfor %}</td>
+<td class="note">{% for k, v in c.secrets.items() %}{{ k }}: {{ v if v is string else v|tojson }}<br>{% else %}—{% endfor %}</td>
+<td>{% if not c.enabled %}<span class="chip">off</span>{% elif c.running %}<span class="chip ok">running</span>{% else %}<span class="chip bad">not running</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="6" class="note">No connectors.</td></tr>{% endfor %}
+</table>
+{% endblock %}

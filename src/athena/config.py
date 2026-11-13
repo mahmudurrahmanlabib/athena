@@ -130,6 +130,7 @@ FEATURES: dict[str, str] = {
     "mattermost_bot": "Mattermost bot connector (type: mattermost)",
     "accounts": "Multi-user accounts (PRD R15): email and password sign-in, Settings → Users and Access, 2FA",
     "team_scope": "Per-product and per-team access (PRD R18): teams own products, people see their teams' work. Needs accounts",
+    "connector_store": "Connectors kept in the database with encrypted secrets, managed through /api/connectors (PRD R1)",
 }
 
 

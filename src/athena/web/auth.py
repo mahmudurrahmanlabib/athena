@@ -190,6 +190,10 @@ class WebAuth:
             from . import teams
 
             teams.install(app, self.athena, page=page, check_csrf=check_csrf, require=require, admin=admin)
+        if self.athena.connector_store is not None:  # features.connector_store: /api/connectors, Settings → Connectors
+            from . import connectors_api
+
+            connectors_api.install(app, self.athena, page=page, require=require)
 
         def ip_ua(request: Request) -> dict[str, str]:
             return {"ip": self.client_ip(request), "user_agent": request.headers.get("user-agent", "")[:300]}

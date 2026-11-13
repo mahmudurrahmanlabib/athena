@@ -114,7 +114,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         return templates.TemplateResponse(request, name, {"me": r, "csrf": csrf(r), "org": athena.config.organization_name,
                                                           "pending_count": len(athena.dispatcher.pending(scope=scope_for(r))),
                                                           "chat": chat_page.enabled, "accounts": auth.on,
-                                                          "teams_on": athena.access is not None, **ctx})
+                                                          "teams_on": athena.access is not None,
+                                                          "connectors_on": athena.connector_store is not None, **ctx})
 
     auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
 
