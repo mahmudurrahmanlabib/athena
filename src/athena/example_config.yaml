@@ -259,6 +259,7 @@ connectors:
 #   csat_survey: true      # one-question survey after a verified resolution, recovery tasks for low scores
 #   voice_of_customer: true  # weekly voice-of-the-customer report per product
 #   review_prompts: true   # review invite drafts for every eligible customer when a case closes
+#   risk_flags: true       # VIP and risk flags on cases and customers, routed to the product lead or on-call
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.
@@ -278,6 +279,14 @@ connectors:
 #     invite_url: https://www.trustpilot.com/evaluate/example.com
 #     cooldown_days: 180        # at most one invite per customer in this many days
 #     # template: checked at load; no incentives, no "positive review", must contain {invite_url} and {opt_out_url}
+
+# VIP and risk flags (features.risk_flags). Flags route a case to a person; they never change what a customer is sent.
+# risk_flags:
+#   vip_emails: [ceo@bigcustomer.com]
+#   vip_domains: [bigcustomer.com]
+#   raise_severity: {legal: sev2, vip: sev2}
+#   long_wait_hours: 8
+#   reopen_threshold: 2
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.
