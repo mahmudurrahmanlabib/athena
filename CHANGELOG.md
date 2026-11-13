@@ -58,6 +58,15 @@
   - GitHub App installation-token auth.
   - Personal GitHub links, by token or device flow, stored encrypted (`github_links`, migration `0204`).
   - `redact_personal()` scrubs customer emails, phone numbers, IP addresses and names.
+- **Docs drafts and release follow-ups** (PRD R13; docs/PRODUCTS.md):
+  - Flag `docs_drafts`:
+    - A daily docs-gap scan: 3 or more uncited cases on the same cause or category in 30 days, or a stale docs page. Each gap opens an internal case with a docs draft built in code.
+    - `open_docs_pr` (L2) opens a draft PR on the product's docs repo. It never merges.
+  - Flag `release_followups`:
+    - Release notes are matched against linked issues (including PRs that fix them), open cases, and known issues.
+    - Follow-up drafts are created only once a release is marked deployed.
+    - Each release gets a readiness checklist (`releases`, `release_checklists`; migration `0205`). Open items go into the daily briefing and become quests.
+    - A Releases page and API.
 
 ### Phase 1 (team chat)
 
