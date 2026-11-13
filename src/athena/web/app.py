@@ -128,9 +128,18 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
                                                           "connectors_on": athena.connector_store is not None,
                                                           "setup_on": athena.setup is not None,
                                                           "setup_pending": athena.setup is not None and r.role == "admin"
-                                                          and not athena.setup.complete(), **ctx})
+                                                          and not athena.setup.complete(),
+                                                          "background_on": athena.background is not None, **ctx})
 
     auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
+    if athena.accounts is not None and athena.config.feature("remote_mcp"):  # /mcp and its OAuth routes (PRD R17)
+        from .remote_mcp import install as install_remote_mcp
+
+        install_remote_mcp(app, athena, auth=auth, page=page, check_csrf=check_csrf)
+    if athena.accounts is not None and athena.background is not None:  # Settings → Background
+        from .background import install as install_background
+
+        install_background(app, athena, auth=auth, page=page, check_csrf=check_csrf)
 
     # ----- machine endpoints --------------------------------------------------------
 

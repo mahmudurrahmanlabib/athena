@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Connect {{ client_name }}{% endblock %}
+{% block content %}
+<h1>Connect {{ client_name }} to Athena?</h1>
+<div class="panel stack">
+  <p><b>{{ client_name }}</b> wants to use Athena as <b>{{ me.name or me.id }}</b>{% if me.email %} ({{ me.email }}){% endif %}. After you allow it, you'll be sent back to <code>{{ redirect_host }}</code>.</p>
+  <p>It will see and do only what your account can, on your teams' products: {% for t in tools %}<span class="chip">{{ t }}</span> {% endfor %}</p>
+  <p class="note">Replies it drafts wait for a reviewer. Approvals go through the same checks as the console, up to your level. Athena logs every call under your name. It never asks for or keeps your Claude credentials; your Claude plan does the thinking.</p>
+  <form method="post" action="/oauth/consent" class="actions">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="request" value="{{ request_id }}">
+    <button class="primary" name="decision" value="allow">Allow</button>
+    <button name="decision" value="deny">Deny</button>
+  </form>
+  <p class="note">You can disconnect it any time in <a href="/account/connections">Connected apps</a>.</p>
+</div>
+{% endblock %}

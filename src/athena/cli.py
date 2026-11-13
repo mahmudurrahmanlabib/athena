@@ -118,9 +118,29 @@ def cmd_acp(args: argparse.Namespace) -> None:
 
 
 def cmd_mcp_serve(args: argparse.Namespace) -> None:
+    if getattr(args, "http", False):
+        _mcp_http(args)
+        return
     from .mcp_server import serve
 
     asyncio.run(serve(_athena(args)))
+
+
+def _mcp_http(args: argparse.Namespace) -> None:
+    """The remote MCP server (PRD R17) on its own: /mcp, its OAuth routes, and the sign-in and consent pages, without
+    the proactive loop (run `athena serve` for that)."""
+    import uvicorn
+
+    from .runtime import Athena
+    from .web.app import create_app
+
+    cfg = load_config(args.config)
+    if not cfg.feature("accounts"):
+        raise SystemExit("The remote MCP server signs people in with Athena accounts: set `features: {accounts: true}` first.")
+    cfg.features["remote_mcp"] = True
+    athena = Athena(cfg)
+    uvicorn.run(create_app(athena, run_loop=False), host=args.host or cfg.web.host, port=args.port or cfg.web.port,
+                log_level="info", proxy_headers=True)
 
 
 def cmd_tick(args: argparse.Namespace) -> None:
@@ -385,6 +405,9 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(fn=cmd_acp)
 
     p = sub.add_parser("mcp-serve", help="expose Athena's tools as a stdio MCP server (used by the claude-code and codex providers)")
+    p.add_argument("--http", action="store_true", help="serve the remote MCP endpoint (/mcp, OAuth) for people's own Claude apps instead")
+    p.add_argument("--host")
+    p.add_argument("--port", type=int)
     p.set_defaults(fn=cmd_mcp_serve)
 
     p = sub.add_parser("tick", help="run one proactive cycle and wait for it")

@@ -264,6 +264,8 @@ connectors:
 #   product_levels: true   # per-product action levels (PUT /api/levels/products/{slug}), floors enforced
 #   hybrid_search: true    # knowledge search by full-text + pgvector, merged by RRF (PostgreSQL with pgvector)
 #   setup_ui: true         # the setup wizard at /setup, Test connection and the Health page (needs accounts)
+#   remote_mcp: true       # /mcp with OAuth: each person adds Athena to their own Claude (docs/BYO_CLAUDE.md)
+#   background_work: true  # Settings → Background: supervisor-only, org key with a budget, local model, or wait for engineers
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.
