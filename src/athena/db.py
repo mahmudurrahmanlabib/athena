@@ -6,9 +6,24 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event, text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    event,
+    inspect,
+    text,
+)
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -237,6 +252,7 @@ class AgentRun(Base):
     case_id: Mapped[str | None] = mapped_column(String(40), index=True)
     incident_id: Mapped[str | None] = mapped_column(String(40))
     origin: Mapped[str] = mapped_column(String(32))  # proactive | acp | cli | voice
+    model: Mapped[str] = mapped_column(String(160), default="")  # provider · model that ran it
     task: Mapped[str] = mapped_column(Text)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -271,9 +287,34 @@ class Database:
 
     def create_all(self) -> None:
         Base.metadata.create_all(self.engine)
+        self._add_missing_columns()
         if self.is_sqlite:
             with self.engine.begin() as conn:
                 conn.execute(text("CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(kid UNINDEXED, title, body, tokenize='porter unicode61')"))
+
+    # Columns added after a table first shipped. create_all() makes new tables but never alters old ones.
+    _LATER_COLUMNS: ClassVar[dict[str, dict[str, str]]] = {
+        "agent_runs": {"model": "VARCHAR(160) NOT NULL DEFAULT ''"},
+    }
+
+    def _add_missing_columns(self) -> None:
+        names = inspect(self.engine).get_table_names()
+        for table, columns in self._LATER_COLUMNS.items():
+            if table not in names:
+                continue
+            have = {c["name"] for c in inspect(self.engine).get_columns(table)}
+            for column, ddl in columns.items():
+                if column in have:
+                    continue
+                try:
+                    with self.engine.begin() as conn:
+                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+                except OperationalError as e:  # another process (athena serve / athena acp) just added it
+                    if "duplicate column" not in str(e).lower():
+                        raise
+                except ProgrammingError as e:  # PostgreSQL's word for the same race
+                    if "already exists" not in str(e).lower():
+                        raise
 
     @contextmanager
     def session(self) -> Iterator[Session]:

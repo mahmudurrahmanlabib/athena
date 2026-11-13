@@ -43,6 +43,24 @@ web:
   cors_origins: [https://webui.example.com]
 ```
 
+## Dashboard API
+
+[athena-webui](https://github.com/mahmudurrahmanlabib/athena-webui), Athena's customized Agent WebUI, has an Athena dashboard. Its server calls these reviewer endpoints as one configured reviewer (`ATHENA_URL`, `ATHENA_REVIEWER`, `ATHENA_REVIEWER_TOKEN`), so Athena's console never has to be public.
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/inbox` | The attention queue: cases and incidents that need attention, the pending approvals count, and whether the model is reachable |
+| `GET /api/cases?status=` | Case rows with customer, timestamps and attention flag (open cases by default) |
+| `GET /api/cases/{id}` | The case record, plus `drafts_pending` in the same shape as `GET /api/drafts` |
+| `POST /api/cases/{id}/work` | 202 `{queued, reason}`: Athena works the case now, or says why not and leaves it flagged |
+| `GET /api/drafts` | Pending drafts, with `status`, `subject`, `connector`, `destination` and `created_at` |
+| `GET /api/incidents?status=` | Incident rows with resources down/total and linked case count (unresolved by default, `all` for everything) |
+| `GET /api/incidents/{id}` | One incident with its resources and cases |
+| `GET /api/knowledge?status=&q=` | Knowledge entries (`proposed` by default), or search results for `q` |
+| `POST /api/knowledge/{id}/status` | `{"status": "verified" \| "rejected" \| "deprecated"}` |
+| `GET /api/usage?days=` | Runs, errors and tokens: totals, by model, by origin and per day |
+| `GET /api/status` | Organization, default model and every model with availability, connectors, policy, and the signed-in reviewer |
+
 ## AG-UI
 
 `POST /api/ag-ui` takes a standard `RunAgentInput` (`threadId`, `runId`, `messages`, …) and streams these events:

@@ -51,6 +51,28 @@ Keys stay in the environment. `api_key_env` names a variable; it never holds the
 | `openai`, at other endpoints | not sent |
 | `claude-code`, `codex` | not sent; the CLI's own default applies |
 
+## Several models
+
+`model` is the default: the proactive loop always runs on it, and chats start on it. List more under `models`, and operators can switch between them per conversation from an ACP client's model menu. Agent WebUI shows the menu in its agent bar, grouped by provider.
+
+```yaml
+model:
+  id: sonnet                       # the default model's id is "default" unless you name it
+  label: Claude Sonnet 5.5 (OpenRouter)
+  provider: openrouter
+  name: anthropic/claude-sonnet-5.5
+models:
+  - {id: haiku, label: Claude Haiku 5.5 (OpenRouter), name: anthropic/claude-haiku-5.5}
+  - {id: gpt-luna, label: GPT-6 Luna (OpenRouter), name: openai/gpt-6-luna}
+  - {id: my-opus, label: Claude Opus 5.5 (my Claude account), provider: claude-code, name: claude-opus-5-5}
+```
+
+- Fields a choice leaves out come from `model`. A choice on another provider doesn't inherit `name`, `base_url`, or `api_key_env`, which belong to the default's provider.
+- Ids must be unique, and a typo in a field name is an error.
+- Each conversation keeps its history in its model's own format. When an operator switches models, the next model gets the conversation so far as text, without the earlier tool calls.
+- `agent_runs.model` records which provider and model did each run. `GET /api/usage` sums runs and tokens by model.
+- A model that can't run (no key, CLI not signed in) still shows in the menu, marked unavailable with the reason.
+
 ## Setup
 
 Each setup ends with `athena doctor`. It reports the active provider and whether it found credentials (API providers) or the CLI and its login (CLI providers).
@@ -151,6 +173,10 @@ For each run, Athena starts `claude -p … --output-format stream-json` in an em
 - Athena's prompt as the system prompt.
 
 The stream-json events become the same text and tool-call updates that ACP clients and `athena ask` show.
+
+#### Claude Code in Docker
+
+Build the image with `AGENTS=claude` (`ATHENA_AGENTS=claude` in `.env` for the compose file) to add the `claude` CLI. A container has no Keychain or browser, so sign in with a long-lived token. On any machine where you're signed in to Claude Code, run `claude setup-token`, then put the token in `.env` as `CLAUDE_CODE_OAUTH_TOKEN`. On Linux, Athena marks `claude-code` models unavailable until it finds that token, `ANTHROPIC_API_KEY`, or `~/.claude/.credentials.json`.
 
 ### codex
 

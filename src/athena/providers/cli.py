@@ -139,6 +139,21 @@ class ClaudeCodeProvider(CliProvider):
     name = "claude-code"
     binary = "claude"
     login_hint = "claude auth login"
+    LOGIN_ENV: ClassVar[tuple[str, ...]] = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+
+    def check(self) -> None:
+        super().check()
+        # On Linux (servers, containers) a sign-in is an env token or ~/.claude/.credentials.json. macOS keeps it
+        # in the Keychain, which there's no cheap way to read, so there we find out on the first run.
+        if sys.platform != "darwin" and not self._signed_in():
+            raise BrainUnavailable("Claude Code is not signed in: set CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token` "
+                                   f"on any machine where you're signed in) or run `{self.login_hint}`")
+
+    def _signed_in(self) -> bool:
+        if any(os.environ.get(k) for k in self.LOGIN_ENV):
+            return True
+        home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        return (home / ".credentials.json").is_file()
 
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()

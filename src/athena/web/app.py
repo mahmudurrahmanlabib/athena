@@ -8,6 +8,7 @@ import hmac
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +18,11 @@ from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import select
+from sqlalchemy import func, select
 from starlette.convertors import Convertor, register_url_convertor
 
 from ..config import Reviewer
-from ..db import Case, Customer, Draft, Incident, Knowledge, Message, now
+from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, now
 from ..dispatch import DispatchError
 from ..events import InboundEvent
 from ..reports import metrics
@@ -127,20 +128,65 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     # ----- JSON API (reviewers) -----------------------------------------------------
 
+    @app.get("/api/inbox")
+    async def api_inbox(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """What needs attention now: the proactive loop's queue, for the dashboard."""
+        cases, incidents = athena.attention_queue()
+        with athena.db.session() as s:
+            return {"cases": _case_rows(s, cases), "incidents": _incident_rows(s, incidents),
+                    "pending_approvals": len(athena.dispatcher.pending()), "model_available": athena.brain.available}
+
     @app.get("/api/cases")
     async def api_cases(status: str | None = None, r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
         with athena.db.session() as s:
             stmt = select(Case).where(Case.org_id == athena.config.organization_id)
             stmt = stmt.where(Case.status == status) if status else stmt.where(Case.status != "closed")
-            return [{"id": c.id, "title": c.title, "kind": c.kind, "status": c.status, "severity": c.severity,
-                     "assignee": c.assignee, "needs_attention": c.needs_attention} for c in s.scalars(stmt.limit(200))]
+            return _case_rows(s, list(s.scalars(stmt.order_by(Case.last_activity_at.desc()).limit(200))))
 
     @app.get("/api/cases/{case_id}")
     async def api_case(case_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         try:
-            return case_snapshot(athena, case_id, messages=200)
+            snap = case_snapshot(athena, case_id, messages=200)
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
+        with athena.db.session() as s:
+            pending = s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending")
+                                .order_by(Draft.created_at.desc()).limit(20)).all()
+        snap["drafts_pending"] = [athena.dispatcher.describe(d) for d in pending]
+        return snap
+
+    @app.post("/api/cases/{case_id}/work", status_code=202)
+    async def api_work_case(case_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        queued, reason = athena.queue_case(case_id)
+        if reason == "no such case":
+            raise HTTPException(404, reason)
+        athena.db.audit(athena.config.organization_id, r.id, "case.work_requested", case_id=case_id, via="api", queued=queued)
+        return {"queued": queued, "reason": reason}
+
+    @app.get("/api/incidents")
+    async def api_incidents(status: str | None = None, r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
+        with athena.db.session() as s:
+            stmt = select(Incident).where(Incident.org_id == athena.config.organization_id)
+            if status and status != "all":
+                stmt = stmt.where(Incident.status == status)
+            elif not status:
+                stmt = stmt.where(Incident.status != "resolved")
+            return _incident_rows(s, list(s.scalars(stmt.order_by(Incident.last_seen.desc()).limit(100))))
+
+    @app.get("/api/incidents/{incident_id}")
+    async def api_incident(incident_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        with athena.db.session() as s:
+            inc = s.get(Incident, incident_id)
+            if inc is None or inc.org_id != athena.config.organization_id:
+                raise HTTPException(404, "no such incident")
+            out = _incident_rows(s, [inc])[0]
+            out["resources"] = [{"resource": x.resource, "status": x.status, "last_message": x.last_message,
+                                 "updated_at": _iso(x.updated_at)}
+                                for x in s.scalars(select(IncidentResource).where(IncidentResource.incident_id == inc.id)
+                                                   .order_by(IncidentResource.resource))]
+            out["cases"] = _case_rows(s, list(s.scalars(select(Case).where(Case.incident_id == inc.id)
+                                                        .order_by(Case.created_at.desc()).limit(100))))
+            return out
 
     @app.get("/api/drafts")
     async def api_drafts(r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
@@ -174,6 +220,64 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     @app.get("/api/metrics")
     async def api_metrics(days: int = 7, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         return metrics(athena, days)
+
+    @app.get("/api/knowledge")
+    async def api_knowledge(status: str = "proposed", q: str = "", r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
+        with athena.db.session() as s:
+            stmt = select(Knowledge).where(Knowledge.org_id == athena.config.organization_id)
+            if q:
+                ids = [h["id"] for h in athena.knowledge.search(q, include_proposed=True, limit=30)]
+                rows = {k.id: k for k in s.scalars(stmt.where(Knowledge.id.in_(ids)))} if ids else {}
+                return [_knowledge_row(rows[i]) for i in ids if i in rows]
+            if status != "all":
+                stmt = stmt.where(Knowledge.status == status)
+            return [_knowledge_row(k) for k in s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(200))]
+
+    @app.post("/api/knowledge/{entry_id}/status")
+    async def api_knowledge_status(entry_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        status = payload.get("status")
+        if status not in ("verified", "rejected", "deprecated"):
+            raise HTTPException(422, "status must be verified, rejected or deprecated")
+        entry = athena.knowledge.set_status(entry_id, status, r.id)
+        if entry is None:
+            raise HTTPException(404, "no such knowledge entry")
+        return {"id": entry.id, "status": entry.status}
+
+    @app.get("/api/usage")
+    async def api_usage(days: int = 7, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """Agent runs and tokens by model, by origin, and per day."""
+        days = max(1, min(days, 90))
+        since = now() - timedelta(days=days)
+        with athena.db.session() as s:
+            runs = s.execute(select(AgentRun.model, AgentRun.origin, AgentRun.started_at, AgentRun.input_tokens,
+                                    AgentRun.output_tokens, AgentRun.error).where(AgentRun.started_at >= since)).all()
+
+        def bucket(rows: list[Any]) -> dict[str, int]:
+            return {"runs": len(rows), "errors": sum(1 for x in rows if x.error),
+                    "input_tokens": sum(x.input_tokens for x in rows), "output_tokens": sum(x.output_tokens for x in rows)}
+
+        def grouped(key: Any, name: str) -> list[dict[str, Any]]:
+            groups: dict[str, list[Any]] = {}
+            for x in runs:
+                groups.setdefault(key(x), []).append(x)
+            return [{name: k, **bucket(v)} for k, v in sorted(groups.items(), key=lambda kv: -len(kv[1]))]
+
+        return {"window_days": days, "total": bucket(list(runs)),
+                "by_model": grouped(lambda x: x.model or "unrecorded", "model"),
+                "by_origin": grouped(lambda x: x.origin, "origin"),
+                "daily": sorted(grouped(lambda x: x.started_at.date().isoformat(), "date"), key=lambda d: d["date"])}
+
+    @app.get("/api/status")
+    async def api_status(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        menu = athena.brain.menu()
+        policy = athena.config.policy
+        return {"organization": athena.config.organization_name,
+                "model": next(m for m in menu if m["default"]), "models": menu,
+                "connectors": [{"name": c.name, "type": c.type, "capabilities": sorted(c.capabilities)} for c in athena.connectors.all()],
+                "policy": {"human_approval_from": policy.human_approval_from, "auto_allowed_up_to": policy.auto_allowed_up_to,
+                           "auto_acknowledge": policy.auto_acknowledge},
+                "proactive": {"interval_seconds": athena.config.proactive.interval_seconds},
+                "reviewer": {"id": r.id, "name": r.name, "max_level": r.max_level}}
 
     @app.post("/api/knowledge")
     async def api_add_knowledge(payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
@@ -355,3 +459,52 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
             await athena.dispatcher.notify_team(f"{label} on {result.case_id}: {p.get('reason') or p.get('summary') or ''}")
         return {"result": f"Done. Your reference is {result.case_id}.", "case_id": result.case_id}
     raise HTTPException(404, f"unknown voice tool {tool}")
+
+
+# ----- dashboard rows ---------------------------------------------------------------
+
+
+def _iso(value: Any) -> str | None:
+    """ISO-8601 in UTC. The database keeps naive UTC, so say so with a Z for browsers."""
+    if not value:
+        return None
+    return value.isoformat() + "Z" if value.tzinfo is None else value.isoformat()
+
+
+def _case_rows(s: Any, cases: list[Case]) -> list[dict[str, Any]]:
+    ids = {c.customer_id for c in cases if c.customer_id}
+    customers = {c.id: c for c in s.scalars(select(Customer).where(Customer.id.in_(ids)))} if ids else {}
+    rows = []
+    for c in cases:
+        cust = customers.get(c.customer_id or "")
+        rows.append({"id": c.id, "title": c.title, "kind": c.kind, "status": c.status, "severity": c.severity,
+                     "assignee": c.assignee, "needs_attention": c.needs_attention, "product": c.product,
+                     "customer_name": cust.name if cust else None, "customer_email": cust.email if cust else None,
+                     "incident_id": c.incident_id, "created_at": _iso(c.created_at), "last_activity_at": _iso(c.last_activity_at),
+                     "last_inbound_at": _iso(c.last_inbound_at), "first_response_at": _iso(c.first_response_at)})
+    return rows
+
+
+def _incident_rows(s: Any, incidents: list[Incident]) -> list[dict[str, Any]]:
+    ids = [i.id for i in incidents]
+    down: dict[str, int] = {}
+    total: dict[str, int] = {}
+    cases: dict[str, int] = {}
+    if ids:
+        for inc_id, status, n in s.execute(select(IncidentResource.incident_id, IncidentResource.status, func.count())
+                                           .where(IncidentResource.incident_id.in_(ids))
+                                           .group_by(IncidentResource.incident_id, IncidentResource.status)):
+            total[inc_id] = total.get(inc_id, 0) + n
+            if status != "up":
+                down[inc_id] = down.get(inc_id, 0) + n
+        cases = dict(s.execute(select(Case.incident_id, func.count()).where(Case.incident_id.in_(ids)).group_by(Case.incident_id)).all())
+    return [{"id": i.id, "title": i.title, "status": i.status, "severity": i.severity, "summary": i.summary,
+             "needs_attention": i.needs_attention, "first_seen": _iso(i.first_seen), "last_seen": _iso(i.last_seen),
+             "resolved_at": _iso(i.resolved_at), "resources_down": down.get(i.id, 0), "resources_total": total.get(i.id, 0),
+             "case_count": cases.get(i.id, 0)} for i in incidents]
+
+
+def _knowledge_row(k: Knowledge) -> dict[str, Any]:
+    return {"id": k.id, "title": k.title, "body": k.body, "kind": k.kind, "status": k.status, "source": k.source,
+            "product": k.product, "version": k.version, "created_by": k.created_by, "created_at": _iso(k.created_at),
+            "updated_at": _iso(k.updated_at), "case_ids": k.case_ids or []}

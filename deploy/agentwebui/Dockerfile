@@ -1,0 +1,38 @@
+# athena-webui (Athena's fork of github.com/HackersHostel/AgentWebUI) with Athena as its ACP agent.
+# Build context: this repository. The AgentWebUI checkout (github.com/mahmudurrahmanlabib/athena-webui) comes in
+# as the `agentwebui` build context (see docker-compose.agentwebui.yml). Its only agent is Athena.
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates openssh-client \
+ && rm -rf /var/lib/apt/lists/*
+
+# Same uid as the athena service, so both can write Athena's SQLite database in the shared volume.
+RUN useradd --create-home --uid 10001 agentwebui \
+ && mkdir -p /data /work /athena-data && chown agentwebui /data /work /athena-data
+
+# Claude Code, for Athena models on `provider: claude-code` (your Claude account via CLAUDE_CODE_OAUTH_TOKEN).
+ARG AGENTS="claude"
+ARG CLAUDE_CODE_VERSION=2.1.322
+RUN if [ -n "$AGENTS" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends nodejs npm \
+      && case ",$AGENTS," in *",claude,"*) npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION";; esac \
+      && npm cache clean --force && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+# Athena in its own virtualenv, so its dependencies stay apart from AgentWebUI's.
+COPY pyproject.toml README.md /tmp/athena/
+COPY src /tmp/athena/src
+RUN python -m venv /opt/athena && /opt/athena/bin/pip install --no-cache-dir /tmp/athena && rm -rf /tmp/athena
+
+WORKDIR /app
+COPY --from=agentwebui pyproject.toml README.md ./
+COPY --from=agentwebui agentwebui ./agentwebui
+RUN pip install --no-cache-dir . && mkdir -p /app/brand
+COPY src/athena/web/static/owl.svg /app/brand/athena.svg
+
+USER agentwebui
+ENV HOST=0.0.0.0 PORT=3000 DATA_DIR=/data WORKSPACE_DIR=/work FILES_ROOTS=/work AWL_ENV_FILE=/app/.env \
+    ATHENA_CONFIG=/config/athena.yaml ATHENA_DATABASE_URL=sqlite:////athena-data/athena.db
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s CMD curl -fsS http://127.0.0.1:3000/api/health || exit 1
+CMD ["agentwebui"]
