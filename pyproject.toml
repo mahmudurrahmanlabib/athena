@@ -30,6 +30,8 @@ dependencies = [
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.2"]
 pdf = ["pypdf>=5.0"]  # PDF uploads to product knowledge
+kuma = ["python-socketio[asyncio_client]>=5.11"]   # creating Uptime Kuma monitors (Settings → Services)
+browser = ["playwright>=1.45"]                      # webwatch render_js (then: playwright install chromium)
 dev = ["pytest>=8.0", "pytest-asyncio>=0.24"]
 
 [project.scripts]

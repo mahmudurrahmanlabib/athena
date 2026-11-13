@@ -19,6 +19,7 @@ from .automation.levels import ActionLevels
 from .automation.n8n import N8nTools
 from .background import Background
 from .brain import Brain, BrainUnavailable, Listener, RunResult
+from .companions import wire as wire_companions
 from .config import Config
 from .connector_store import ConnectorStore, split
 from .connectors.base import ConnectorContext, ConnectorSet
@@ -109,6 +110,7 @@ class Athena:
         self.dispatcher.level_for = self.levels.for_draft
         self.dispatcher.action_executor = self.toolbox.execute_approved
         self.dispatcher.on_sent.append(self._after_sent)
+        wire_companions(self)  # Phase 3 §4: companion services, Uptime Kuma, watched pages (each behind its flag)
         self.mcp = McpHub()
         # Phase 2: product sources and onboarding (feature: product_onboarding). The apply tool runs only once approved.
         self.sources = Sources(self)

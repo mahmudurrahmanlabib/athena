@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Services{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% set tab = 'services' %}{% include "settings_nav.html" %}
+{% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
+<p class="note">Companion services run next to Athena from the compose file (<code>COMPOSE_PROFILES</code>, see docs/DEPLOYMENT.md), or Athena connects to ones you already run. Secrets are encrypted and only shown masked; leave a masked value as it is to keep it.</p>
+{% for svc in services %}{% set spec = specs[svc.name] %}
+<form method="post" action="/settings/services/{{ svc.name }}" class="panel stack">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <h2 style="margin-top:0">{{ svc.label }} {% if svc.connected %}<span class="chip ok">{{ svc.mode }}</span>{% else %}<span class="chip">off</span>{% endif %}</h2>
+  <p class="note">{{ svc.help }}</p>
+  <label>How<select name="mode">
+    <option value="off" {% if svc.mode == 'off' %}selected{% endif %}>Not used</option>
+    <option value="bundled" {% if svc.mode == 'bundled' %}selected{% endif %}>Bundled: the "{{ svc.profile }}" compose profile ({{ svc.bundled_url }})</option>
+    <option value="existing" {% if svc.mode == 'existing' %}selected{% endif %}>Connect an existing instance</option>
+  </select></label>
+  <label>URL<input type="text" name="url" value="{{ svc.url if svc.mode == 'existing' else '' }}" placeholder="https://{{ svc.profile }}.example.com (existing instances)"></label>
+  {% for f in spec.fields %}
+  <label>{{ f|replace('_', ' ')|capitalize }}{% if f in spec.secrets %}<input type="password" name="set_{{ f }}" value="{{ svc.secrets.get(f, '') }}" autocomplete="off">{% else %}<input type="text" name="set_{{ f }}" value="{{ svc.settings.get(f, '') }}">{% endif %}</label>
+  {% endfor %}
+  <div class="actions"><button class="primary">Save {{ svc.label }}</button></div>
+</form>
+{% endfor %}
+{% endblock %}
