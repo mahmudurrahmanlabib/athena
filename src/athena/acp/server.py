@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .. import __version__
-from ..brain import BrainUnavailable
+from ..brain import BrainUnavailable, history_text
 from ..commands import COMMANDS, run_command
 from ..config import McpServerConfig
 from ..connectors.mcp import McpConnection
@@ -24,6 +24,10 @@ from ..tooling import Tool
 log = logging.getLogger("athena.acp")
 
 PROTOCOL_VERSION = 1
+# How the model menu groups models, by provider.
+PROVIDER_GROUPS = {"anthropic": "Anthropic API", "openrouter": "OpenRouter", "openai": "OpenAI-compatible",
+                   "claude-code": "Claude account", "codex": "ChatGPT account"}
+MAX_CARRY = 24_000  # characters of an earlier conversation carried over when the model changes
 ReadLine = Callable[[], Awaitable[bytes]]
 Write = Callable[[bytes], Awaitable[None]]
 
@@ -43,6 +47,9 @@ class AcpSession:
     mcp: list[McpConnection] = field(default_factory=list)
     tools: list[Tool] = field(default_factory=list)
     busy: bool = False
+    model_id: str | None = None  # None = the default model
+    # A conversation held by a model the operator switched away from: replayed as text to the next one.
+    carry: list[tuple[str, str]] = field(default_factory=list)
 
 
 class _AcpListener:
@@ -147,6 +154,8 @@ class AcpServer:
             "session/new": self.session_new,
             "session/prompt": self.session_prompt,
             "session/cancel": self.session_cancel,
+            "session/set_config_option": self.session_set_config_option,
+            "session/set_model": self.session_set_model,
         }.get(method)
         try:
             if handler is None:
@@ -201,7 +210,56 @@ class AcpServer:
             except Exception as e:
                 log.warning("client MCP server %s unavailable: %s", cfg.name, e)
         self.sessions[sid] = session
-        return {"sessionId": sid}
+        return {"sessionId": sid, "configOptions": self._config_options(session)}
+
+    def _config_options(self, session: AcpSession) -> list[dict[str, Any]]:
+        """The model menu (ACP `configOptions`), grouped by provider when there is more than one."""
+        brain = self.athena.brain
+        groups: dict[str, list[dict[str, str]]] = {}
+        for m in brain.menu():
+            notes = [m["name"] or m["provider"]]
+            if not m["available"]:
+                notes.append(f"unavailable: {m['reason']}")
+            elif not m["approvals_in_chat"]:
+                notes.append("L3+ actions are queued as drafts")
+            groups.setdefault(PROVIDER_GROUPS.get(m["provider"], m["provider"]), []).append(
+                {"value": m["id"], "name": m["label"], "description": " · ".join(notes)})
+        options: list[dict[str, Any]] = (
+            [{"group": g, "name": g, "options": opts} for g, opts in groups.items()] if len(groups) > 1
+            else next(iter(groups.values())))
+        return [{"id": "model", "name": "Model", "category": "model", "type": "select",
+                 "description": "The model Athena thinks with in this conversation. Background work uses the default.",
+                 "currentValue": session.model_id or brain.default_id, "options": options}]
+
+    def _session(self, params: dict[str, Any]) -> AcpSession:
+        session = self.sessions.get(params.get("sessionId", ""))
+        if session is None:
+            raise RpcError(-32602, "unknown session")
+        return session
+
+    def _switch_model(self, session: AcpSession, model_id: str) -> None:
+        if model_id not in self.athena.brain.choices:
+            raise RpcError(-32602, f"unknown model '{model_id}'")
+        if session.busy:
+            raise RpcError(-32000, "a prompt is running; switch models when it ends")
+        if model_id == (session.model_id or self.athena.brain.default_id):
+            return
+        # Each provider keeps history in its own format, so the next model gets the conversation as text.
+        session.carry += history_text(session.history)
+        session.history = []
+        session.model_id = model_id
+
+    async def session_set_config_option(self, params: dict[str, Any]) -> dict[str, Any]:
+        session = self._session(params)
+        if params.get("configId") != "model":
+            raise RpcError(-32602, f"unknown option '{params.get('configId')}'")
+        self._switch_model(session, str(params.get("value") or ""))
+        return {"configOptions": self._config_options(session)}
+
+    async def session_set_model(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The older ACP shape of the same thing."""
+        self._switch_model(self._session(params), str(params.get("modelId") or ""))
+        return {}
 
     async def _advertise_commands(self, sid: str) -> None:
         cmds = [{"name": n, "description": d, **({"input": {"hint": h}} if h else {})} for n, d, h in COMMANDS]
@@ -228,14 +286,17 @@ class AcpServer:
                 return {"stopReason": await self._command(session, text, listener)}
             try:
                 result = await self.athena.ask(
-                    text, history=session.history, listener=listener, cancel=session.cancel,
+                    _with_carry(text, session.carry), history=session.history, listener=listener, cancel=session.cancel,
                     permission=lambda tool, tool_input: self._permission(session, listener, tool, tool_input),
-                    extra_tools=session.tools, origin="acp",
+                    extra_tools=session.tools, origin="acp", model_id=session.model_id,
                 )
             except BrainUnavailable as e:
-                await listener.text(f"Athena can't reach its model: {e}. Slash commands still work (/inbox, /approvals, ...).")
+                label = self.athena.brain.label(session.model_id)
+                await listener.text(f"Athena can't reach its model ({label}): {e}. Pick another model, or use "
+                                    "slash commands (/inbox, /approvals, ...), which work without one.")
                 return {"stopReason": "end_turn"}
-            session.history = self.athena.brain.seal(result.messages)
+            session.carry = []
+            session.history = self.athena.brain.seal(result.messages, session.model_id)
             return {"stopReason": result.stop_reason if result.stop_reason in
                     ("end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled") else "end_turn"}
         finally:
@@ -298,3 +359,12 @@ async def serve_stdio(athena: Any, *, proactive: bool = False) -> None:
         if background:
             await background
         await athena.stop()
+
+
+def _with_carry(prompt: str, carry: list[tuple[str, str]]) -> str:
+    """The conversation so far, as text, for a model that didn't hold it."""
+    if not carry:
+        return prompt
+    who = {"user": "Operator", "assistant": "Athena"}
+    prior = "\n\n".join(f"{who[role]}: {text}" for role, text in carry)[-MAX_CARRY:]
+    return f"<earlier_conversation>\n{prior}\n</earlier_conversation>\n\n{prompt}"
