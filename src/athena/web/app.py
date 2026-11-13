@@ -34,6 +34,7 @@ from . import posting as posting_web
 from . import products as products_web
 from . import releases as releases_web
 from .auth import WebAuth
+from .automation_api import automation_router
 from .chat import ChatPage, WebChat
 from .feedback_api import feedback_public_router, feedback_router
 from .flags_api import flags_router
@@ -168,6 +169,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     app.include_router(feedback_router(athena, reviewer))  # /api/feedback: csat_survey, voice_of_customer, review_prompts
     app.include_router(feedback_public_router(athena))  # /feedback: customers' rating and opt-out pages (no sign-in)
     app.include_router(flags_router(athena, reviewer))  # /api/flags: features.risk_flags
+    app.include_router(automation_router(athena, reviewer))  # /api/n8n-tools, /api/levels: n8n_tools, product_levels
 
     @app.get("/api/inbox")
     async def api_inbox(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:

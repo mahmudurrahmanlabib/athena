@@ -260,6 +260,8 @@ connectors:
 #   voice_of_customer: true  # weekly voice-of-the-customer report per product
 #   review_prompts: true   # review invite drafts for every eligible customer when a case closes
 #   risk_flags: true       # VIP and risk flags on cases and customers, routed to the product lead or on-call
+#   n8n_tools: true        # n8n webhook workflows as tools (POST /api/n8n-tools), gated by their level
+#   product_levels: true   # per-product action levels (PUT /api/levels/products/{slug}), floors enforced
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.

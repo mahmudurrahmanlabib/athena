@@ -15,6 +15,8 @@ from . import connectors as _connectors  # noqa: F401  (registers connector type
 from . import scope
 from .access import Access
 from .accounts import Accounts, DbIdentityProvider
+from .automation.levels import ActionLevels
+from .automation.n8n import N8nTools
 from .brain import Brain, BrainUnavailable, Listener, RunResult
 from .config import Config
 from .connector_store import ConnectorStore, split
@@ -92,6 +94,8 @@ class Athena:
         self.team = TeamDesk(self)  # "Hello Athena" DMs; dormant unless features.hello_athena
         self.intake = Intake(self.db, config, self.dispatcher, self.knowledge)
         self.toolbox = Toolbox(self)
+        self.levels = ActionLevels(self)  # per-product action levels; defaults until `features: {product_levels: true}`
+        self.dispatcher.level_for = self.levels.for_draft
         self.dispatcher.action_executor = self.toolbox.execute_approved
         self.dispatcher.on_sent.append(self._after_sent)
         self.mcp = McpHub()
@@ -123,6 +127,7 @@ class Athena:
         self.techwatch = TechWatch(self)  # off until `features: {vuln_watch: true}`
         self.feedback = Feedback(self)  # off until csat_survey, voice_of_customer or review_prompts is on
         self.riskflags = RiskFlags(self)  # off until `features: {risk_flags: true}`
+        self.n8n = N8nTools(self)  # off until `features: {n8n_tools: true}`
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -169,6 +174,7 @@ class Athena:
                 self.toolbox.register(tool)
         for tool in await self.mcp.start(self.config.mcp_servers):
             self.toolbox.register(tool)
+        self.n8n.reload()
 
     async def stop(self) -> None:
         for task in list(self._tasks.values()):
