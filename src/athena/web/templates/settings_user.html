@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}{% if user %}{{ user.name or user.id }}{% else %}New user{% endif %}{% endblock %}
+{% block content %}
+<h1>{% if user %}{{ user.name or user.id }}{% else %}New user{% endif %}</h1>
+{% set tab = 'users' %}{% include "settings_nav.html" %}
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+{% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
+{% set v = values or user or {} %}
+<form method="post" action="{% if user %}/settings/users/{{ user.id }}{% else %}/settings/users{% endif %}" class="panel stack">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <label>Email<input type="email" name="email" value="{{ v.email or '' }}" required></label>
+  <label>Name<input type="text" name="name" value="{{ v.name or '' }}"></label>
+  <label>Role<select name="role">{% for r in roles %}<option value="{{ r }}" {% if (v.role or 'support_engineer') == r %}selected{% endif %}>{{ labels[r] }}{% if caps[r] %} (up to L{{ caps[r] }}){% endif %}</option>{% endfor %}</select></label>
+  <label>Approves up to<select name="max_level"><option value="">the role's most</option>{% for n in range(0, 6) %}<option value="{{ n }}" {% if v.max_level is not none and v.max_level|string == n|string and user %}selected{% endif %}>L{{ n }}</option>{% endfor %}</select></label>
+  <p class="note">Admin up to L5, Lead up to L4, Support engineer up to L3. Operators, Engineers and Viewers never approve.</p>
+  <details {% if v.slack_user_id or v.mattermost_user_id or v.telegram_id or v.github_login %}open{% endif %}><summary>Chat and GitHub identities</summary>
+    <div class="stack">
+    <label>Slack user id<input type="text" name="slack_user_id" value="{{ v.slack_user_id or '' }}" placeholder="U012AB3CD"></label>
+    <label>Mattermost user id<input type="text" name="mattermost_user_id" value="{{ v.mattermost_user_id or '' }}"></label>
+    <label>Telegram id<input type="text" name="telegram_id" value="{{ v.telegram_id or '' }}" inputmode="numeric"></label>
+    <label>GitHub login<input type="text" name="github_login" value="{{ v.github_login or '' }}"></label>
+    </div>
+  </details>
+  {% if not user %}<p class="note">Athena makes up a temporary password and shows it once. They choose their own when they first sign in.</p>{% endif %}
+  <div class="actions"><button class="primary">{% if user %}Save{% else %}Create account{% endif %}</button><a href="/settings/users">Cancel</a></div>
+</form>
+{% if user %}
+<h2>Access</h2>
+<div class="panel actions">
+  <form method="post" action="/settings/users/{{ user.id }}/reset-password"><input type="hidden" name="token" value="{{ csrf }}"><button>{% if user.has_password %}Reset password{% else %}Set a temporary password{% endif %}</button></form>
+  {% if user.totp_enabled %}<form method="post" action="/settings/users/{{ user.id }}/reset-2fa"><input type="hidden" name="token" value="{{ csrf }}"><button>Turn off 2FA</button></form>{% endif %}
+  {% if user.id != me.id %}{% if user.disabled %}<form method="post" action="/settings/users/{{ user.id }}/enable"><input type="hidden" name="token" value="{{ csrf }}"><button>Enable</button></form>
+  {% else %}<form method="post" action="/settings/users/{{ user.id }}/disable"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Disable</button></form>{% endif %}{% endif %}
+  <span class="note">Resetting or disabling signs them out everywhere. Accounts are never deleted, so the audit trail keeps their name.</span>
+</div>
+{% if events %}
+<h2>Recent sign-ins</h2>
+<table><tr><th>When</th><th>Result</th><th>IP</th><th>Browser</th></tr>
+{% for e in events %}<tr><td class="note">{{ e.created_at[:16]|replace('T', ' ') }}</td><td>{{ e.reason }}</td><td>{{ e.ip }}</td><td class="note">{{ e.user_agent[:60] }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+{% endif %}
+{% endblock %}
