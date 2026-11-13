@@ -39,6 +39,9 @@ NOTICE_KINDS = (
     "briefing",          # the daily briefing
     "handoff",           # someone's end-of-shift handoff note
     "notice",            # anything Athena chose to tell the team (the notify_team tool)
+    "security",          # an advisory affects a product (techwatch)
+    "tech_digest",       # the daily tech digest for a product (techwatch)
+    "product_report",    # the weekly product health report (techwatch)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
 

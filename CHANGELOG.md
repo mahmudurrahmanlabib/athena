@@ -73,6 +73,9 @@
   - Weekly style profiles per product, approved by a lead at L4, are injected into case work for that product.
   - Answers sent 3 or more times become proposed saved replies.
   - `/api/metrics` gains `drafts_accepted_unedited`, overall, per product, and per reviewer.
+### Phase 4 (own the desk)
+
+- **Tech and vulnerability watch** (PRD R14, behind `features.vuln_watch`). A product's stack is declared through `PUT /api/techwatch/products/{slug}` or read from its repos' manifests. Once a day Athena asks OSV and GitHub Security Advisories (plus NVD by CPE and RSS advisory feeds when configured) about it, and decides in code, from the affected version ranges, whether each advisory applies. Items that apply open an internal `vulnerability` case and send a `security` notice naming the product's security owner. Undecidable items open a case for review, and the rest are recorded with the reason. Upgrades resolve open items on the next run. A daily tech digest and a weekly product report are posted per product, and `/api/techwatch/products/{slug}/health` gives the product owner's view. New table `vuln_items` (migration `0404_tech_watch`).
 
 ### Phase 1 (team chat)
 
