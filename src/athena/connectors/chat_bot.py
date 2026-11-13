@@ -58,6 +58,33 @@ class ChatMessage:
 
 
 @dataclass
+class Button:
+    label: str
+    action: str  # action id, e.g. athena_quest_done
+    value: str = ""
+    url: str | None = None  # a link button: opens the URL, sends nothing to Athena
+    style: str | None = None  # primary | danger
+
+
+@dataclass
+class Row:
+    """A line of text with its buttons (one quest, one setup choice)."""
+
+    text: str
+    buttons: list[Button]
+
+
+@dataclass
+class Field:
+    """One input in a dialog."""
+
+    name: str
+    label: str
+    value: str = ""
+    hint: str = ""
+
+
+@dataclass
 class Posted:
     channel: str  # the channel id the surface reports (a name in config becomes an id here)
     id: str
@@ -97,11 +124,13 @@ class ChatBot(Connector):
 
     # ----- transport: each surface implements these --------------------------------------
 
-    async def post(self, channel: str, text: str, *, thread: str | None = None, draft: dict[str, Any] | None = None) -> Posted:
+    async def post(self, channel: str, text: str, *, thread: str | None = None, draft: dict[str, Any] | None = None,
+                   rows: list[Row] | None = None) -> Posted:
+        """Post `text` (already in this surface's markup), with an approval card for `draft`, or rows of buttons."""
         raise NotImplementedError
 
     async def update(self, channel: str, message_id: str, text: str, *, draft: dict[str, Any] | None = None,
-                     outcome: str | None = None) -> None:
+                     outcome: str | None = None, rows: list[Row] | None = None) -> None:
         raise NotImplementedError
 
     async def ephemeral(self, channel: str, user: str, text: str, *, thread: str | None = None) -> None:
@@ -116,6 +145,10 @@ class ChatBot(Connector):
 
     async def open_reject_dialog(self, trigger: str, value: str, channel: str, message_id: str, thread: str | None) -> bool:
         """Ask the reviewer for a reason. False if this surface can't, and the draft is rejected without one."""
+        return False
+
+    async def open_dialog(self, trigger: str, callback: str, title: str, fields: list[Field], meta: dict[str, Any]) -> bool:
+        """A form. Its submission comes back to on_dialog(callback, ...). False if this surface can't."""
         return False
 
     def escape(self, text: str) -> str:
@@ -167,7 +200,8 @@ class ChatBot(Connector):
     # ----- identity ------------------------------------------------------------------------
 
     async def principal(self, user: str) -> Any:
-        """The Principal behind a chat user: by their user id, else by the email the surface reports."""
+        """The Principal behind a chat user: by their user id, else by the email the surface reports, else by an
+        invite code they redeemed in "Hello Athena"."""
         ids = self.ctx.identity
         if ids is None:
             return None
@@ -178,9 +212,17 @@ class ChatBot(Connector):
                     self._emails[user] = await self.lookup_email(user)
                 except Exception:
                     log.warning("%s: could not look up %s's email", self.name, user, exc_info=True)
-                    return None
-            found = ids.find_by_email(self._emails[user])
+                    self._emails.pop(user, None)
+            found = ids.find_by_email(self._emails.get(user))
+        if found is None and self.team is not None:
+            found = ids.get(self.team.linked(self.surface, user))
         return found
+
+    @property
+    def team(self) -> Any:
+        """The "Hello Athena" desk (athena.team.TeamDesk), when that feature is on."""
+        runtime = self.ctx.runtime
+        return getattr(runtime, "team", None) if runtime is not None and self.ctx.config.feature("hello_athena") else None
 
     def _unmapped(self) -> str:
         return (f"Your {self.label} account isn't mapped to an Athena reviewer, so I can't take that from you. "
@@ -245,32 +287,37 @@ class ChatBot(Connector):
             quoted += f"\n_({', '.join(note)}: the console shows the full text)_"
         return self.markup(summary), self.markup(quoted)
 
-    async def decide(self, *, user: str, verb: str, value: str, channel: str, message_id: str,
-                     thread: str | None = None, note: str = "") -> None:
-        """A reviewer clicked Approve, or confirmed Reject. The dispatcher decides whether it counts."""
+    async def decision(self, user: str, verb: str, draft_id: str, revision: int, note: str = "") -> tuple[bool, str]:
+        """Approve or reject as the chat user's reviewer, through the dispatcher. Returns (done, what to tell them)."""
         from ..dispatch import DispatchError
 
+        dispatcher = self.ctx.dispatcher
+        who = await self.principal(user)
+        if who is None:
+            d = dispatcher.get(draft_id)
+            self.ctx.db.audit(self.ctx.config.organization_id, f"{self.surface}:{user}", "approval.unmapped_user",
+                              d.case_id if d else None, draft_id=draft_id, verb=verb, via=self.surface)
+            return False, self._unmapped()
+        try:
+            if verb == "approve":
+                d = await dispatcher.approve(draft_id, who.id, revision=revision, via=self.surface)
+                return True, f"✅ Approved by {who.display_name} (r{revision}): {d.status}"
+            await dispatcher.reject(draft_id, who.id, note=note or f"Rejected from {self.label}", via=self.surface)
+            return True, f"✖️ Rejected by {who.display_name}: {note or 'no reason given'}. Athena will rework it."
+        except DispatchError as e:
+            return False, f"Not done: {e}"
+
+    async def decide(self, *, user: str, verb: str, value: str, channel: str, message_id: str,
+                     thread: str | None = None, note: str = "") -> None:
+        """A reviewer clicked Approve on a card, or confirmed Reject. The dispatcher decides whether it counts."""
         dispatcher = self.ctx.dispatcher
         draft_id, _, rev = value.rpartition(":")
         if not draft_id or not rev.isdigit():
             await self.ephemeral(channel, user, "That button doesn't name a draft. Open the console instead.", thread=thread)
             return
-        who = await self.principal(user)
-        d = dispatcher.get(draft_id)
-        if who is None:
-            self.ctx.db.audit(self.ctx.config.organization_id, f"{self.surface}:{user}", "approval.unmapped_user",
-                              d.case_id if d else None, draft_id=draft_id, verb=verb, via=self.surface)
-            await self.ephemeral(channel, user, self._unmapped(), thread=thread)
-            return
-        try:
-            if verb == "approve":
-                d = await dispatcher.approve(draft_id, who.id, revision=int(rev), via=self.surface)
-                outcome = f"✅ Approved by {who.display_name} (r{rev}): {d.status}"
-            else:
-                await dispatcher.reject(draft_id, who.id, note=note or f"Rejected from {self.label}", via=self.surface)
-                outcome = f"✖️ Rejected by {who.display_name}: {note or 'no reason given'}. Athena will rework it."
-        except DispatchError as e:
-            await self.ephemeral(channel, user, f"Not done: {e}", thread=thread)
+        done, outcome = await self.decision(user, verb, draft_id, int(rev), note)
+        if not done:
+            await self.ephemeral(channel, user, outcome, thread=thread)
             return
         current = dispatcher.get(draft_id)
         described = dispatcher.describe(current)
@@ -298,8 +345,23 @@ class ChatBot(Connector):
         return True
 
     async def on_message(self, msg: ChatMessage) -> None:
-        """A DM or a mention. Subclasses of this method (Hello Athena) handle their words first."""
+        """A DM or a mention. In a DM, "Hello Athena" and its commands come first; anything else is a question."""
+        if msg.dm and self.team is not None and await self.team.on_dm(self, msg):
+            return
         await self.answer(msg)
+
+    async def on_action(self, *, user: str, action_id: str, value: str, channel: str, message_id: str, thread: str | None,
+                        trigger: str | None = None) -> None:
+        """Buttons other than Approve and Reject: quests and setup go to the team desk. Link buttons need nothing."""
+        if self.team is not None:
+            await self.team.on_action(self, user=user, action=action_id, value=value, channel=channel,
+                                      message_id=message_id, trigger=trigger)
+
+    async def on_dialog(self, *, user: str, callback: str, values: dict[str, str], meta: dict[str, Any]) -> dict[str, str]:
+        """A submitted form. Returns field errors to show, or {} to close it."""
+        if self.team is not None:
+            return await self.team.on_dialog(self, user=user, callback=callback, values=values, meta=meta)
+        return {}
 
     async def answer(self, msg: ChatMessage) -> None:
         reply_in = msg.thread or (None if msg.dm else msg.id)

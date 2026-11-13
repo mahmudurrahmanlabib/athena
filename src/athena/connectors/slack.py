@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import ChatBot, ChatMessage, Posted
+from .chat_bot import Button, ChatBot, ChatMessage, Field, Posted, Row
 
 log = logging.getLogger("athena.slack")
 
@@ -112,15 +112,37 @@ class Slack(ChatBot):
         blocks.append({"type": "actions", "block_id": "athena_draft", "elements": buttons})
         return blocks
 
-    async def post(self, channel: str, text: str, *, thread: str | None = None, draft: dict[str, Any] | None = None) -> Posted:
+    @staticmethod
+    def button(b: Button) -> dict[str, Any]:
+        out: dict[str, Any] = {"type": "button", "action_id": b.action, "text": {"type": "plain_text", "text": b.label[:75]}}
+        if b.url:
+            out["url"] = b.url
+        if b.value:
+            out["value"] = b.value
+        if b.style:
+            out["style"] = b.style
+        return out
+
+    def row_blocks(self, text: str, rows: list[Row]) -> list[dict[str, Any]]:
+        blocks: list[dict[str, Any]] = [{"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}] if text else []
+        for i, row in enumerate(rows[:20]):
+            if row.text:
+                blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": row.text[:2900]}})
+            if row.buttons:
+                blocks.append({"type": "actions", "block_id": f"row{i}", "elements": [self.button(b) for b in row.buttons[:5]]})
+        return blocks
+
+    async def post(self, channel: str, text: str, *, thread: str | None = None, draft: dict[str, Any] | None = None,
+                   rows: list[Row] | None = None) -> Posted:
+        blocks = self.blocks(draft) if draft else self.row_blocks(text, rows) if rows else None
         data = await self.call("chat.postMessage", channel=channel, text=text[:12000], thread_ts=thread,
-                               blocks=self.blocks(draft) if draft else None, unfurl_links=False, unfurl_media=False)
+                               blocks=blocks, unfurl_links=False, unfurl_media=False)
         return Posted(channel=data.get("channel") or channel, id=data["ts"])
 
     async def update(self, channel: str, message_id: str, text: str, *, draft: dict[str, Any] | None = None,
-                     outcome: str | None = None) -> None:
-        await self.call("chat.update", channel=channel, ts=message_id, text=text[:12000],
-                        blocks=self.blocks(draft, outcome) if draft else [])
+                     outcome: str | None = None, rows: list[Row] | None = None) -> None:
+        blocks = self.blocks(draft, outcome) if draft else self.row_blocks(text, rows) if rows is not None else []
+        await self.call("chat.update", channel=channel, ts=message_id, text=text[:12000], blocks=blocks)
 
     async def ephemeral(self, channel: str, user: str, text: str, *, thread: str | None = None) -> None:
         await self.call("chat.postEphemeral", channel=channel, user=user, text=text[:3000], thread_ts=thread)
@@ -145,6 +167,19 @@ class Slack(ChatBot):
             "close": {"type": "plain_text", "text": "Cancel"},
             "blocks": [{"type": "input", "block_id": "reason", "label": {"type": "plain_text", "text": "Why? Athena reworks it from this."},
                         "element": {"type": "plain_text_input", "action_id": "reason", "multiline": True}}],
+        })
+        return True
+
+    async def open_dialog(self, trigger: str, callback: str, title: str, fields: list[Field], meta: dict[str, Any]) -> bool:
+        await self.call("views.open", trigger_id=trigger, view={
+            "type": "modal", "callback_id": callback, "private_metadata": json.dumps(meta),
+            "title": {"type": "plain_text", "text": title[:24]},
+            "submit": {"type": "plain_text", "text": "Save"},
+            "close": {"type": "plain_text", "text": "Cancel"},
+            "blocks": [{"type": "input", "block_id": f.name, "label": {"type": "plain_text", "text": f.label[:2000]},
+                        **({"hint": {"type": "plain_text", "text": f.hint}} if f.hint else {}),
+                        "element": {"type": "plain_text_input", "action_id": f.name, **({"initial_value": f.value} if f.value else {})}}
+                       for f in fields],
         })
         return True
 
@@ -214,22 +249,34 @@ class Slack(ChatBot):
                 elif aid == REJECT:
                     self.spawn(self.reject_clicked(user=user, value=value, channel=channel, message_id=message_id, thread=thread,
                                                    trigger=p.get("trigger_id")))
-                else:
+                elif aid != CONSOLE and not action.get("url"):
                     self.spawn(self.on_action(user=user, action_id=aid or "", value=value, channel=channel,
-                                              message_id=message_id, thread=thread))
+                                              message_id=message_id, thread=thread, trigger=p.get("trigger_id")))
             return WebhookReply()
         view = p.get("view") or {}
-        if p.get("type") == "view_submission" and view.get("callback_id") == REJECT_VIEW:
-            meta = json.loads(view.get("private_metadata") or "{}")
-            values = (view.get("state") or {}).get("values") or {}
-            reason = ((values.get("reason") or {}).get("reason") or {}).get("value") or ""
+        if p.get("type") != "view_submission":
+            return WebhookReply()
+        meta = json.loads(view.get("private_metadata") or "{}")
+        values = {block: (next(iter(fields.values()), {}) or {}).get("value") or ""
+                  for block, fields in ((view.get("state") or {}).get("values") or {}).items()}
+        if view.get("callback_id") == REJECT_VIEW:
             self.spawn(self.decide(user=user, verb="reject", value=meta.get("value", ""), channel=meta.get("channel", ""),
-                                   message_id=meta.get("ts", ""), thread=meta.get("thread"), note=reason.strip()))
-        return WebhookReply()  # an empty 200 closes a modal
+                                   message_id=meta.get("ts", ""), thread=meta.get("thread"), note=values.get("reason", "").strip()))
+            return WebhookReply()  # an empty 200 closes a modal
+        return self._dialog_reply(user, view.get("callback_id") or "", values, meta)
 
-    async def on_action(self, *, user: str, action_id: str, value: str, channel: str, message_id: str, thread: str | None) -> None:
-        """Buttons other than Approve and Reject. The console link needs nothing from Athena."""
-        return None
+    def _dialog_reply(self, user: str, callback: str, values: dict[str, str], meta: dict[str, Any]) -> WebhookReply:
+        """Other forms are checked in code first, so a bad value is shown on the form instead of closing it."""
+        errors = self.check_dialog(callback, values)
+        if errors:
+            return WebhookReply({"response_action": "errors", "errors": errors})
+        self.spawn(self.on_dialog(user=user, callback=callback, values=values, meta=meta))
+        return WebhookReply()
+
+    def check_dialog(self, callback: str, values: dict[str, str]) -> dict[str, str]:
+        if self.team is not None:
+            return self.team.check_dialog(callback, values)
+        return {}
 
     async def _respond(self, url: str, text: str) -> None:
         if not url.startswith("https://hooks.slack.com/"):
