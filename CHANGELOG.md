@@ -67,6 +67,12 @@
     - Follow-up drafts are created only once a release is marked deployed.
     - Each release gets a readiness checklist (`releases`, `release_checklists`; migration `0205`). Open items go into the daily briefing and become quests.
     - A Releases page and API.
+- **Learning from edits** (PRD R20; `features: {edit_learning: true}`; docs/PRODUCTS.md):
+  - Reviewers' edits are captured when a draft is sent (`draft_edits`, migration `0206`), scrubbed of personal data, and tagged by heuristics: tone, factual, policy, length, structure, saved_reply.
+  - Factual edits become proposed corrections.
+  - Weekly style profiles per product, approved by a lead at L4, are injected into case work for that product.
+  - Answers sent 3 or more times become proposed saved replies.
+  - `/api/metrics` gains `drafts_accepted_unedited`, overall, per product, and per reviewer.
 
 ### Phase 1 (team chat)
 

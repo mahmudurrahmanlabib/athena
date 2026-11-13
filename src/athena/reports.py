@@ -63,6 +63,9 @@ def metrics(athena: Athena, days: int = 7, *, scope: Scope | None = None) -> dic
         "agent_runs": len(runs),
         "agent_errors": sum(1 for r in runs if r.error),
         "agent_tokens": {"input": sum(r.input_tokens for r in runs), "output": sum(r.output_tokens for r in runs)},
+        # Phase 2 (R20): customer drafts sent exactly as Athena wrote them, per product and per reviewer
+        **({"drafts_accepted_unedited": athena.learning.acceptance(days)}
+           if getattr(athena, "learning", None) is not None and athena.learning.enabled else {}),
     }
 
 
