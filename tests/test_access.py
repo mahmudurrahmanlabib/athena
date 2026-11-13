@@ -251,3 +251,40 @@ def test_mcp_tools_from_a_cli_provider_run_as_the_chat_operator(world, monkeypat
     ctx = context_from_env()
     assert ctx.operator == "kim"
     assert asyncio.run(athena.toolbox.call("get_case", {"case_id": cases["dokan"]}, ctx)).is_error
+
+
+# ----- with Phase 1 (team chat) ------------------------------------------------------------
+
+
+def test_quests_and_nudges_only_cover_the_persons_teams(world):
+    from datetime import timedelta
+
+    from athena.db import TeamMember, now
+
+    athena, cases, _, _ = world
+    dokan = athena.dispatcher.create_draft(kind="reply", body="Dokan fix", case_id=cases["dokan"])
+    klasio = athena.dispatcher.create_draft(kind="reply", body="Klasio fix", case_id=cases["klasio"])
+    member = TeamMember(surface="slack", chat_user_id="UKIM", principal_id="kim", opted_in_at=now() - timedelta(days=1),
+                        timezone="UTC", work_days=[0, 1, 2, 3, 4, 5, 6], work_start="00:00", work_end="23:59")
+    kim = athena.identity.get("kim")
+    refs = {q.ref for q in athena.team.quests(kim, now(), member)}
+    assert klasio.id in refs and dokan.id not in refs
+    nudged = {key for key, _, _ in athena.team.nudges(member, kim, now())}
+    assert f"approval:{klasio.id}" in nudged and f"approval:{dokan.id}" not in nudged
+
+
+def test_chat_commands_use_the_full_case_check(world):
+    from athena.commands import run_command
+
+    athena, cases, _, _ = world
+    said: list[str] = []
+
+    class Listener:
+        async def text(self, chunk: str) -> None:
+            said.append(chunk)
+
+    kim, sam = athena.identity.get("kim"), athena.identity.get("sam")
+    asyncio.run(run_command(athena, f"/case {cases['personal']}", Listener(), via="slack", operator=kim))
+    assert "unknown case" in said[-1]
+    asyncio.run(run_command(athena, f"/case {cases['personal']}", Listener(), via="slack", operator=sam))
+    assert cases["personal"] in said[-1] and "unknown case" not in said[-1]
