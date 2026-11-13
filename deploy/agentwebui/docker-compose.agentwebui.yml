@@ -1,0 +1,54 @@
+# AgentWebUI in front of Athena, behind an nginx whose config lives in this folder.
+#
+# Add to .env next to docker-compose.yml, then run `docker compose up -d --build` as usual:
+#   COMPOSE_PROJECT_NAME=athena
+#   COMPOSE_FILE=docker-compose.yml:deploy/agentwebui/docker-compose.agentwebui.yml
+#   AGENTWEBUI_SRC=/path/to/athena-webui        # a checkout of github.com/mahmudurrahmanlabib/athena-webui
+#   CLAUDE_CODE_OAUTH_TOKEN=...                 # optional: Athena models on your Claude account (`claude setup-token`)
+#   ATHENA_DOMAIN=athena.example.com
+#   PROXY_NETWORK=wordpress-sites               # the Docker network your nginx-proxy watches
+# and put AgentWebUI's own settings in agentwebui.env (PASSWORD, AGENT_ATHENA_COMMAND, BRAND_*).
+services:
+  agentwebui:
+    build:
+      context: .
+      dockerfile: deploy/agentwebui/Dockerfile
+      additional_contexts:
+        agentwebui: ${AGENTWEBUI_SRC:?set AGENTWEBUI_SRC in .env}
+    restart: unless-stopped
+    env_file: [.env, agentwebui.env]   # Athena's secrets reach `athena acp`, which AgentWebUI starts
+    environment:
+      TRUST_PROXY: "true"
+      # The Athena dashboard: AgentWebUI calls Athena's reviewer API as this reviewer.
+      ATHENA_URL: http://athena:8088
+      ATHENA_REVIEWER: lead
+      ATHENA_REVIEWER_TOKEN: ${ATHENA_LEAD_TOKEN:?set ATHENA_LEAD_TOKEN in .env}
+    ports:
+      - "127.0.0.1:3000:3000"   # on the server only: ssh -L 3000:127.0.0.1:3000 <server>
+    volumes:
+      - ./athena.yaml:/config/athena.yaml:ro
+      - athena-data:/athena-data
+      - agentwebui-data:/data
+      - agentwebui-home:/home/agentwebui
+      - agentwebui-work:/work
+
+  web:
+    image: nginxinc/nginx-unprivileged:1.31.7-alpine
+    restart: unless-stopped
+    volumes:
+      - ./deploy/agentwebui/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    environment:
+      VIRTUAL_HOST: ${ATHENA_DOMAIN:?set ATHENA_DOMAIN in .env}
+      VIRTUAL_PORT: "8080"
+    networks: [default, proxy]
+    depends_on: [agentwebui, athena]
+
+networks:
+  proxy:
+    name: ${PROXY_NETWORK:?set PROXY_NETWORK in .env}
+    external: true
+
+volumes:
+  agentwebui-data:
+  agentwebui-home:
+  agentwebui-work:

@@ -148,6 +148,21 @@ class Athena:
         cases.sort(key=lambda c: (SEVERITY_ORDER.get(c.severity, 9), c.last_inbound_at or c.created_at))
         return cases, incidents
 
+    def queue_case(self, case_id: str) -> tuple[bool, str | None]:
+        """An operator asked Athena to work a case now. Returns (started, why not)."""
+        with self.db.session() as s:
+            case = s.get(Case, case_id)
+            if case is None or case.org_id != self.config.organization_id:
+                return False, "no such case"
+            case.needs_attention = True  # if it can't start now, the next tick picks it up
+        if not self.brain.available:
+            return False, f"no model access ({self.brain.provider.unavailable_reason}); flagged for a human and the next run"
+        if f"case:{case_id}" in self._tasks:
+            return False, "Athena is already working this case"
+        if not self._spawn(f"case:{case_id}", self.work_case(case_id)):
+            return False, "this case used its hourly run budget; it stays flagged"
+        return True, None
+
     def _spawn(self, key: str, coro: Any) -> int:
         if key in self._tasks or not self._within_budget(key):
             coro.close()
@@ -251,11 +266,12 @@ class Athena:
 
     async def ask(self, prompt: str, *, history: list[Any] | None = None, listener: Listener | None = None,
                   permission: PermissionFn | None = None, cancel: asyncio.Event | None = None,
-                  extra_tools: list[Tool] | None = None, origin: str = "cli", operator: str | None = None) -> RunResult:
-        """An operator talking to Athena directly (terminal, ACP client, or web chat)."""
+                  extra_tools: list[Tool] | None = None, origin: str = "cli", operator: str | None = None,
+                  model_id: str | None = None) -> RunResult:
+        """An operator talking to Athena directly (terminal, ACP client, or web chat), on any configured model."""
         ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator)
-        return await self.brain.run(prompt, ctx=ctx, history=history,
-                                    listener=listener, permission=permission, cancel=cancel, extra_tools=extra_tools)
+        return await self.brain.run(prompt, ctx=ctx, history=history, listener=listener, permission=permission,
+                                    cancel=cancel, extra_tools=extra_tools, model_id=model_id)
 
     # ----- hooks ------------------------------------------------------------------
 
