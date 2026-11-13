@@ -165,6 +165,26 @@ def cmd_kb_add(args: argparse.Namespace) -> None:
     print(f"Added {n} verified knowledge entries.")
 
 
+def cmd_team(args: argparse.Namespace) -> None:
+    """`athena team invite <reviewer>` and `athena team list`: people who said "Hello Athena"."""
+    athena = _athena(args)
+    if args.team_command == "invite":
+        try:
+            code = athena.team.invite(args.reviewer)
+        except ValueError as e:
+            sys.exit(str(e))
+        print(f"Invite code for {args.reviewer}: {code}")
+        print("They DM the Athena bot `hello athena`, then `code " + code + "`. It works once, for 7 days.")
+        return
+    members = athena.team.members()
+    if not members:
+        print("Nobody has said Hello Athena yet.")
+    for m in members:
+        state = "opted in" if m.opted_in_at else f"setup: {(m.setup or {}).get('step', '-')}"
+        print(f"{m.principal_id or '(unlinked)'} · {m.surface} {m.chat_user_id} · {state} · {m.timezone} "
+              f"{m.work_start}-{m.work_end} · notify {m.notify_level}{' · paused' if m.paused_until else ''}")
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
     from .connectors import REGISTRY
 
@@ -303,6 +323,14 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("--version")
     k.add_argument("--kind", default="doc", choices=["doc", "procedure", "known_issue", "policy"])
     k.set_defaults(fn=cmd_kb_add)
+
+    p = sub.add_parser("team", help="\"Hello Athena\" DMs: invite codes and who has opted in")
+    team = p.add_subparsers(dest="team_command", required=True)
+    t = team.add_parser("invite", help="a one-time code that links someone's chat account to a reviewer")
+    t.add_argument("reviewer")
+    t.set_defaults(fn=cmd_team)
+    t = team.add_parser("list", help="people who said Hello Athena, their hours and settings")
+    t.set_defaults(fn=cmd_team)
 
     p = sub.add_parser("doctor", help="check configuration, credentials, connectors")
     p.set_defaults(fn=cmd_doctor)

@@ -128,6 +128,13 @@ FEATURES: dict[str, str] = {
 }
 
 
+class TeamConfig(BaseModel):
+    """"Hello Athena" DMs (features.hello_athena)."""
+
+    nudges_per_hour: int = 3  # most DMs a person gets in an hour during their shift, besides the briefing and handoff
+    handoff_to_channel: bool = True  # also post each end-of-shift handoff note in the team channel
+
+
 class ConnectorConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -172,6 +179,7 @@ class Config(BaseModel):
     diagnostics_allow_private_targets: bool = False
     # Autonomy level for tools from MCP servers an ACP client attaches; L3+ asks the operator each call.
     acp_client_mcp_level: int = 3
+    team: TeamConfig = Field(default_factory=TeamConfig)
     # Feature flags (FEATURES above). Everything new is off by default.
     features: dict[str, bool] = Field(default_factory=dict)
 

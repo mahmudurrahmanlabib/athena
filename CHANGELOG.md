@@ -26,3 +26,8 @@
   - `<name>_add_note` (L1) adds a private note.
   - A catch-up poll every 5 minutes ingests visitor messages the webhook missed. It is deduplicated against the webhook by `session:fingerprint`.
   - Delivery now fails when Crisp answers `error: true`.
+- **"Hello Athena"** (behind `features.hello_athena`). Opt-in DMs on the Slack bot:
+  - **Setup** links the person to a reviewer by chat id, email, or a one-time invite code (`athena team invite`). It records their hours, briefing time and notification level in `team_members`.
+  - **The shift:** a start-of-shift briefing with yesterday's numbers and today's quests (points in `quest_log`, with Open, Approve, Snooze and Done), rate-limited nudges, and an end-of-shift handoff note in the DM and the team channel. All of it is computed in code and only sent within the person's hours.
+  - **DM commands:** `pause`, `quiet`, `resume`, `stop`, `settings`, `help`.
+  - New `team:` settings and an `athena team list` command.
