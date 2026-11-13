@@ -50,6 +50,7 @@ class Athena:
         self.knowledge = KnowledgeStore(self.db, config.organization_id)
         self.dispatcher = Dispatcher(self.db, config, self.policy, self.connectors, identity=self.identity)
         self.ctx.dispatcher = self.dispatcher
+        self.ctx.runtime = self
         self.supervisor = Supervisor(self.db, config, self.dispatcher)
         self.intake = Intake(self.db, config, self.dispatcher, self.knowledge)
         self.toolbox = Toolbox(self)
@@ -276,9 +277,12 @@ class Athena:
     async def ask(self, prompt: str, *, history: list[Any] | None = None, listener: Listener | None = None,
                   permission: PermissionFn | None = None, cancel: asyncio.Event | None = None,
                   extra_tools: list[Tool] | None = None, origin: str = "cli", operator: str | None = None,
-                  model_id: str | None = None) -> RunResult:
-        """An operator talking to Athena directly (terminal, ACP client, or web chat), on any configured model."""
-        ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator)
+                  model_id: str | None = None, case_id: str | None = None) -> RunResult:
+        """Someone talking to Athena directly (terminal, ACP client, web chat, team chat), on any configured model.
+
+        `case_id` is the case the conversation is about, such as a case thread in Slack. Drafts Athena queues land on it.
+        """
+        ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id)
         return await self.brain.run(prompt, ctx=ctx, history=history, listener=listener, permission=permission,
                                     cancel=cancel, extra_tools=extra_tools, model_id=model_id)
 

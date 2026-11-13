@@ -70,6 +70,7 @@ reviewers:
     # email: lead@example.com     # matches chat users by email when their id isn't listed
     # role: lead                  # admin | operator | lead | support_engineer | engineer | viewer (default from max_level)
     telegram_id: ${ATHENA_LEAD_TELEGRAM_ID:-0}
+    # slack_user_id: U012AB3CD    # approves from Slack buttons; or match by `email`
     acp: true                    # approves from an ACP client (Zed, etc.)
   - id: agent1
     name: Support Engineer
@@ -139,8 +140,18 @@ connectors:
     team_chat_ids: ["${TELEGRAM_TEAM_CHAT_ID:-0}"]
     customer_intake: false
 
-  - type: chat_webhook
-    name: slack
+  # Athena's own Slack app (docs/CONNECTORS.md#slack-bot, deploy/slack-app-manifest.yaml). Needs features: {slack_bot: true}.
+  - type: slack
+    name: slack                  # listens at /webhooks/slack
+    enabled: false
+    bot_token: ${SLACK_BOT_TOKEN}
+    signing_secret: ${SLACK_SIGNING_SECRET}
+    channel: "#support"          # case threads and approval cards (a channel id like C0123 works too)
+    # alert_channel: "#support-alerts"   # notices that aren't about a case
+    # ask_limit_per_hour: 20             # @Athena questions per person
+
+  - type: chat_webhook           # simple mode: one-way notices through an incoming webhook
+    name: slack-webhook
     enabled: false
     url: ${SLACK_WEBHOOK_URL}
     style: slack                 # slack | discord (Mattermost and Google Chat accept slack)

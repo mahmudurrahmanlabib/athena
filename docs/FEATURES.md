@@ -211,6 +211,13 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 
 **Telegram:** team alerts, approval requests with ✅/✖️ buttons (identity is checked server-side), and optional customer chat.
 
+**Slack bot** (`type: slack`, behind `features.slack_bot`; see [CONNECTORS.md](CONNECTORS.md#slack-bot)): the team's own Slack app.
+- A thread per case for every notice, draft and alert about it.
+- Approval cards with Approve, Reject (with a reason) and Edit in console. They go through the same dispatcher checks as the console.
+- @Athena and DMs are answered with the thread and its case as context. L3+ tool calls become drafts.
+- `/athena inbox | approvals | case <id> | briefing`.
+- Chat users map to reviewers by Slack user id or email.
+
 ## Connectors
 
 | Connector | In | Out | Tools |

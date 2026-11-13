@@ -36,11 +36,24 @@ class Delivery:
 
 
 @dataclass
+class WebhookReply:
+    """A webhook answer for callers that expect more than the intake summary.
+
+    Slack's url_verification wants its challenge back, and a modal closes on an empty 200. `body` None answers with
+    an empty 200, a dict with JSON, a str with plain text.
+    """
+
+    body: dict[str, Any] | str | None = None
+    events: list[InboundEvent] = field(default_factory=list)
+
+
+@dataclass
 class ConnectorContext:
     db: Database
     config: Config
     dispatcher: Any = None  # bound after wiring, for connectors that collect approvals (Telegram)
     identity: Any = None  # athena.identity.IdentityProvider, bound after wiring: who a chat user is
+    runtime: Any = None  # the Athena instance, bound after wiring, for chat bots that answer questions and run commands
 
 
 class Connector:
@@ -105,7 +118,7 @@ class Connector:
         let the connector route and thread the notice. Connectors whose notify() predates them still get called."""
         return None
 
-    async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
+    async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent] | WebhookReply:
         raise NotImplementedError(f"connector '{self.name}' ({self.type}) has no webhook")
 
     def tools(self) -> list[Tool]:

@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -22,6 +22,7 @@ from sqlalchemy import func, select
 from starlette.convertors import Convertor, register_url_convertor
 
 from ..config import Reviewer
+from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, now
 from ..dispatch import DispatchError
 from ..events import InboundEvent
@@ -106,19 +107,24 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
                 "connectors": [{"name": c.name, "type": c.type} for c in athena.connectors.all()],
                 "tools": len(athena.toolbox.tools)}
 
-    @app.post("/webhooks/{name}")
-    async def webhook(name: str, request: Request) -> dict[str, Any]:
+    @app.post("/webhooks/{name}", response_model=None)
+    async def webhook(name: str, request: Request) -> Any:
         conn = athena.connectors.get(name)
         if conn is None or "webhook" not in conn.capabilities:
             raise HTTPException(404, "no such webhook")
         body = await request.body()
         try:
-            events = await conn.handle_webhook(body, {k.lower(): v for k, v in request.headers.items()})
+            got = await conn.handle_webhook(body, {k.lower(): v for k, v in request.headers.items()})
         except PermissionError as e:
             raise HTTPException(401, str(e)) from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        results = [await athena.ingest(ev) for ev in events]
+        reply = got if isinstance(got, WebhookReply) else None
+        results = [await athena.ingest(ev) for ev in (reply.events if reply else got)]
+        if reply is not None:  # the caller wants its own answer (Slack challenge, modal close, slash command)
+            if reply.body is None:
+                return Response(status_code=200)
+            return PlainTextResponse(reply.body) if isinstance(reply.body, str) else JSONResponse(reply.body)
         return {"accepted": sum(not r.deduped for r in results), "duplicates": sum(r.deduped for r in results),
                 "cases": [r.case_id for r in results if r.case_id], "incidents": [r.incident_id for r in results if r.incident_id]}
 
