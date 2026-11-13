@@ -144,6 +144,7 @@ FEATURES: dict[str, str] = {
     "risk_flags": "VIP and risk flags on cases and customers (refund, legal, churn, anger), routed to the product lead or on-call",
     "n8n_tools": "n8n webhook workflows registered as Athena tools (n8n_<name>), gated by their level",
     "product_levels": "Per-product action levels: a lead raises or lowers a tool's or draft kind's level for one product",
+    "hybrid_search": "Knowledge search by full-text plus pgvector similarity, merged by reciprocal-rank fusion (PostgreSQL)",
 }
 
 
@@ -225,6 +226,19 @@ class RiskFlagsConfig(BaseModel):
     reopen_threshold: int = Field(2, ge=1)  # reopened this many times: at risk
 
 
+class EmbeddingsConfig(BaseModel):
+    """The embeddings endpoint for hybrid search (`features: {hybrid_search: true}`): any OpenAI-compatible
+    POST /embeddings, such as OpenAI, Ollama (http://localhost:11434/v1), vLLM, LiteLLM or Voyage."""
+
+    base_url: str = "https://api.openai.com/v1"
+    model: str = "text-embedding-3-small"
+    api_key_env: str | None = "OPENAI_API_KEY"
+    dimensions: int | None = None  # ask for this many dimensions, where the model supports it
+    batch_size: int = Field(32, ge=1, le=512)
+    batches_per_tick: int = Field(4, ge=1)  # entries embedded per proactive tick = batch_size x this
+    timeout_seconds: float = 30
+
+
 class ConnectorConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -275,6 +289,7 @@ class Config(BaseModel):
     techwatch: TechWatchConfig = Field(default_factory=TechWatchConfig)
     feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
     risk_flags: RiskFlagsConfig = Field(default_factory=RiskFlagsConfig)
+    embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
 
     _source_path: str | None = PrivateAttr(default=None)
 

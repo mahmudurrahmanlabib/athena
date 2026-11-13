@@ -193,6 +193,15 @@ Behind `features: {risk_flags: true}`. Flags are internal badges (VIP, At risk, 
 
   The gate uses the case's product, both for tool calls and for new drafts. `GET /api/levels/products/{slug}` shows each action's default, floor, override and effective level.
 
+## Hybrid knowledge search
+
+Behind `features: {hybrid_search: true}`, on PostgreSQL with pgvector (the compose file's `db` service uses `pgvector/pgvector:pg16`).
+
+- **Embeddings.** Each verified or proposed knowledge entry is embedded through any OpenAI-compatible `POST /embeddings` endpoint (`embeddings:` in athena.yaml: OpenAI by default, or Ollama, vLLM, LiteLLM, Voyage) and stored in `knowledge.embedding`. Entries are re-embedded when they change or the model changes, a few batches per proactive tick.
+- **Search.** The model's `search_knowledge` tool ranks entries by PostgreSQL full-text search and by cosine similarity, then merges the two lists with reciprocal-rank fusion (k = 60). Each hit says whether it matched by text, meaning, or both.
+- **The same filters.** Vector hits go through exactly the filters full-text hits do: organization, status, product, and never another customer's entries.
+- **Fallbacks.** If the embeddings endpoint fails, search answers from full text. SQLite installs, and PostgreSQL without pgvector, keep full-text search only. The console's knowledge search and the voice tools stay full-text.
+
 ## Voice support
 
 - **Post-call webhook.** ElevenLabs transcripts are HMAC-verified with a timestamp tolerance. Each one lands in the caller's case or a new one. No automatic acknowledgment is sent after a call.
@@ -387,7 +396,7 @@ All of these are computed from operational records, never estimated by the model
 ## Not included yet
 
 - **Meetings:** live meeting attendance and calendar or transcript connectors. Coordination today is briefings and reminders.
-- **Retrieval:** vector (pgvector) retrieval and a documentation-site crawler.
+- **Retrieval:** a documentation-site crawler. (Vector retrieval is `hybrid_search`, above.)
 - **Trackers and deploys:** Linear and Jira connectors, and deploy-event ingestion to distinguish *released* from *deployed* automatically.
 - **Facebook Pages:** direct publishing through the Graph API. Use an MCP server or a custom connector in the meantime.
 - **Teams and evaluation:** per-team queues and assignment rules, RBAC by team, and an agent evaluation suite.

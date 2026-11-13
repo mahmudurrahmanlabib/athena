@@ -343,8 +343,11 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             with db.session() as s:
                 case = s.get(Case, ctx.case_id)
                 customer_id = case.customer_id if case else None
-        hits = athena.knowledge.search(i["query"], product=i.get("product"), customer_id=customer_id,
-                                       include_proposed=bool(i.get("include_proposed")))
+        args = {"product": i.get("product"), "customer_id": customer_id, "include_proposed": bool(i.get("include_proposed"))}
+        if athena.hybrid.enabled:  # full-text plus vectors (PostgreSQL with pgvector)
+            hits = await athena.hybrid.search(i["query"], **args)
+        else:
+            hits = athena.knowledge.search(i["query"], **args)
         scope = tool_scope(athena, ctx)
         hits = [h for h in hits if scope.allows_knowledge(h.get("product"))]
         return hits or "No knowledge entries matched. Say so rather than guessing."
