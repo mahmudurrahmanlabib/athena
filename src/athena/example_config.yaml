@@ -263,6 +263,7 @@ connectors:
 #   n8n_tools: true        # n8n webhook workflows as tools (POST /api/n8n-tools), gated by their level
 #   product_levels: true   # per-product action levels (PUT /api/levels/products/{slug}), floors enforced
 #   hybrid_search: true    # knowledge search by full-text + pgvector, merged by RRF (PostgreSQL with pgvector)
+#   setup_ui: true         # the setup wizard at /setup, Test connection and the Health page (needs accounts)
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.
