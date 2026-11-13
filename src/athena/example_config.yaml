@@ -251,6 +251,9 @@ connectors:
 #   connector_store: true  # connectors added through /api/connectors, secrets encrypted with ATHENA_SECRET_KEY
 #   product_onboarding: true  # product sources, crawler, internal KB import, onboarding, Products pages (docs/PRODUCTS.md)
 #   marketplace: true      # type: marketplace connector (AppSumo) and the to-post queue
+#   github_drafts: true    # draft_issue, File as me / as Athena / Link existing, /github account linking
+#   docs_drafts: true      # docs-gap cases and open_docs_pr (draft PRs only)
+#   release_followups: true  # releases matched to cases; follow-ups after deploy; readiness checklists
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.
