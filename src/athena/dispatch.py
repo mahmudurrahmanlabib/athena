@@ -132,7 +132,7 @@ class Dispatcher:
             if case is None:
                 return None
             conn = self.connectors.get(case.connector)
-            if conn is None or "deliver" not in conn.capabilities:
+            if conn is None or "deliver" not in conn.capabilities or not conn.auto_acknowledge:
                 return None
             customer = s.get(Customer, case.customer_id) if case.customer_id else None
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
