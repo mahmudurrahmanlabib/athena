@@ -395,4 +395,4 @@ def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
 
 
 # Tables that later phases add in their own modules (MASTER_PLAN collision rules). Imported last: they use Base.
-from . import db_techwatch  # noqa: E402,F401
+from . import db_feedback, db_techwatch  # noqa: E402,F401
