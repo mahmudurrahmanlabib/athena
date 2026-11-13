@@ -26,6 +26,7 @@ from typing import Any, ClassVar
 from ..db import Case
 from ..redact import redact
 from .base import Connector
+from .routing import Routes
 
 log = logging.getLogger("athena.chat")
 
@@ -92,6 +93,7 @@ class ChatBot(Connector):
         self._emails: dict[str, str | None] = {}
         self._asks: dict[str, deque[float]] = {}
         self._thread_lock = asyncio.Lock()
+        self.routes = Routes(self, "channel")
 
     # ----- transport: each surface implements these --------------------------------------
 
@@ -153,7 +155,11 @@ class ChatBot(Connector):
         return str(self.setting("channel", required=True))
 
     def route(self, case: dict[str, Any] | None, kind: str | None) -> str:
-        """The channel a notice goes to. Notices about no case go to alert_channel, if set."""
+        """The channel a notice goes to: the first matching route, else `channel`. Notices about no case go to
+        `alert_channel` if set. A case whose route changes (triage set its product) gets a new thread there."""
+        picked = self.routes.pick(case, kind)
+        if picked:
+            return picked
         if case is None:
             return str(self.setting("alert_channel") or self.channel)
         return self.channel

@@ -150,6 +150,9 @@ connectors:
     signing_secret: ${SLACK_SIGNING_SECRET}
     channel: "#support"          # case threads and approval cards (a channel id like C0123 works too)
     # alert_channel: "#support-alerts"   # notices that aren't about a case
+    # routes:                            # needs features: {chat_routing: true}; first match wins (docs/CONNECTORS.md)
+    #   - {product: hosting, channel: "#hosting-support"}
+    #   - {severity: [sev1, sev2], channel: "#support-urgent"}
     # ask_limit_per_hour: 20             # @Athena questions per person
 
   - type: chat_webhook           # simple mode: one-way notices through an incoming webhook
