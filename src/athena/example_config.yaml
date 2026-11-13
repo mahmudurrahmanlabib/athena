@@ -216,6 +216,7 @@ connectors:
 #   github_drafts: true    # draft_issue, File as me / as Athena / Link existing, /github account linking
 #   docs_drafts: true      # docs-gap cases and open_docs_pr (draft PRs only)
 #   release_followups: true  # releases matched to cases; follow-ups after deploy; readiness checklists
+#   edit_learning: true    # learn from reviewers' edits: tags, style profiles, saved replies, corrections
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.

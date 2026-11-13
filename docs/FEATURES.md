@@ -101,6 +101,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Ingestion.** `athena kb add <files or folders> --product --version --kind` imports markdown as verified knowledge. Releases are stored automatically.
 - **Review.** The console's Knowledge page lists proposals to verify or reject, and searches everything.
 - **Case memory.** Past resolutions (root cause and fix) are searchable with `search_cases`.
+- **Learning from edits** (flag `edit_learning`). Reviewers' edits are kept and tagged. They feed proposed corrections, saved replies, and a weekly style profile per product that a lead approves. `/api/metrics` reports how many drafts went out unedited, per product and per reviewer. See [PRODUCTS.md](PRODUCTS.md).
 - **Docs gaps and releases** (flags `docs_drafts` and `release_followups`). Recurring problems with no docs open a gap with a draft, and `open_docs_pr` opens draft PRs only. Releases are matched to the cases and known issues they fix. Follow-ups wait until a release is deployed, and each release has a readiness checklist. See [PRODUCTS.md](PRODUCTS.md).
 - **Products and onboarding** (flag `product_onboarding`). Athena crawls each product's sources and imports its internal KB. Internal entries are never quoted to customers. She then writes a brief where every line is cited and proposes settings, which a lead approves. See [PRODUCTS.md](PRODUCTS.md).
 

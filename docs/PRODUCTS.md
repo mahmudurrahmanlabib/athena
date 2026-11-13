@@ -139,3 +139,20 @@ Each release has a **readiness checklist**:
 - follow-ups sent
 
 Code checks "KB updated" (nothing it flagged is still in review) and "follow-ups sent" (deployed, with every follow-up decided). People check the rest. Unchecked items appear in the daily briefing. They are also quests for the product lead, refreshed hourly.
+
+## Learning from edits
+
+With `features: {edit_learning: true}`, Athena learns from what reviewers change before they approve:
+
+- **Every edit is kept.** When a customer-facing draft is sent, its text is compared with Athena's original, found by following the `edited_from` chain that editing leaves. If they differ, both texts are stored in `draft_edits`, along with the product and the editor. Emails, phone numbers, IP addresses, secrets and the customer's name are scrubbed first.
+- **Tags.** Heuristics in code tag each edit:
+  - `factual`: numbers, versions or links changed
+  - `policy`: refunds, terms, credits and the like changed
+  - `length`: a third longer or shorter
+  - `structure`: paragraphs, lists or headings changed
+  - `saved_reply`: the result matches a saved reply
+  - `tone`: whatever is left
+- **Factual edits become proposed corrections** (kind `correction`), sourced to the case, for a reviewer to verify.
+- **A style profile per product, weekly.** Once a product has at least 3 edits in a week, Athena proposes a profile: length, greeting, sign-off, phrases reviewers add, phrases they remove, and what they change most. A lead approves it as an L4 action. From then on, every time Athena works one of that product's cases, the profile is added to the task as the customer-care hat's style.
+- **Saved replies.** An answer sent on 3 or more cases with nearly the same text (85% similar) becomes a proposed `saved_reply` entry. Once verified, drafts can cite it.
+- **Metric.** `/api/metrics` gains `drafts_accepted_unedited`: the share of Athena's customer drafts that went out exactly as she wrote them, overall, per product, and per reviewer. It is the number behind the pilot's "60% accepted unedited" gate.

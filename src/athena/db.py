@@ -411,6 +411,7 @@ def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
 # Tables that live in their own modules (MASTER_PLAN collision rules), imported here so create_all() and the
 # migrations see them. They import Base from this module, so they come last.
 from . import db_github as _db_github  # noqa: E402,F401
+from . import db_learning as _db_learning  # noqa: E402,F401
 from . import db_posting as _db_posting  # noqa: E402,F401
 from . import db_releases as _db_releases  # noqa: E402,F401
 from . import db_sources as _db_sources  # noqa: E402,F401
