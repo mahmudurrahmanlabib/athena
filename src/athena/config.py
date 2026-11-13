@@ -131,6 +131,7 @@ FEATURES: dict[str, str] = {
     "accounts": "Multi-user accounts (PRD R15): email and password sign-in, Settings → Users and Access, 2FA",
     "team_scope": "Per-product and per-team access (PRD R18): teams own products, people see their teams' work. Needs accounts",
     "connector_store": "Connectors kept in the database with encrypted secrets, managed through /api/connectors (PRD R1)",
+    "product_onboarding": "Product sources, the crawler, internal KB import, onboarding runs and proposals, Products pages",
 }
 
 

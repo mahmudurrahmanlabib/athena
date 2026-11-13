@@ -244,6 +244,11 @@ class Knowledge(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
     review_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Added by migrations/0201 (PRD R5, R6). products.id, like cases.product_id. `product` stays for older entries.
+    product_id: Mapped[str | None] = mapped_column(String(40), index=True)
+    # public | internal. Internal entries (internal KB, trust: internal sources) are never quoted to customers.
+    visibility: Mapped[str | None] = mapped_column(String(16), default="public")
+    derived_from: Mapped[list[Any] | None] = mapped_column(JSON, default=list)  # the entries this one was extracted from
 
 
 class AgentRun(Base):
@@ -282,6 +287,15 @@ class Product(Base):
     name: Mapped[str] = mapped_column(String(200), default="")
     settings: Mapped[dict[str, Any]] = mapped_column(default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    # Added by migrations/0201 (PRD R5, R6, R20). Onboarding proposes them; a lead approves.
+    description: Mapped[str | None] = mapped_column(Text, default="")
+    signature: Mapped[str | None] = mapped_column(Text, default="")  # how customer messages about it are signed
+    tone: Mapped[str | None] = mapped_column(Text, default="")
+    categories: Mapped[list[Any] | None] = mapped_column(JSON, default=list)  # triage categories
+    style_profile: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)  # learned from edits (R20)
+    brief: Mapped[str | None] = mapped_column(Text, default="")  # the onboarding brief; every claim cites a knowledge id
+    brief_meta: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)
+    onboarded_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class TeamMember(Base):
@@ -395,4 +409,4 @@ def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
 
 
 # Tables kept in their own modules (one per area, so phases built in parallel don't collide).
-from . import db_access, db_accounts, db_connectors  # noqa: E402,F401,I001
+from . import db_access, db_accounts, db_connectors, db_sources  # noqa: E402,F401,I001

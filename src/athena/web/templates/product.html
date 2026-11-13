@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ p.name }}{% endblock %}
+{% block content %}
+<h1>{{ p.name }}</h1>
+<p class="note">{{ p.slug }} · {{ p.id }} · {{ p.knowledge_entries }} knowledge entries{% if p.onboarded_at %} · onboarded {{ p.onboarded_at }}{% endif %}</p>
+{% if p.description %}<p>{{ p.description }}</p>{% endif %}
+
+<h2>Onboarding</h2>
+<div class="panel">
+  {% set o = p.onboarding %}
+  {% if o.status %}<b>{{ o.status }}</b> <span class="note">started {{ o.started_at }} by {{ o.by }}{% if o.finished_at %} · finished {{ o.finished_at }}{% endif %}</span>
+    {% if o.error %}<div class="error">{{ o.error }}</div>{% endif %}
+    {% for n in o.notes or [] %}<div class="note">{{ n }}</div>{% endfor %}
+  {% else %}<span class="note">Not run yet. Add sources, then onboard: Athena syncs them, proposes FAQs, limits and known issues, writes a cited brief, and proposes settings for you to approve.</span>{% endif %}
+  {% if is_lead %}<div class="actions" style="margin-top:10px">
+    <form method="post" action="/ui/products/{{ p.id }}/onboard"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary"{% if o.status == 'running' %} disabled{% endif %}>Onboard</button></form>
+    <form method="post" action="/ui/products/{{ p.id }}/sync"><input type="hidden" name="token" value="{{ csrf }}"><button>Sync sources now</button></form>
+  </div>{% endif %}
+</div>
+
+<h2>Sources</h2>
+<table>
+<tr><th>Kind</th><th>Where</th><th>Trust</th><th>Schedule</th><th>Status</th><th>Pages</th></tr>
+{% for s in p.sources %}
+<tr>
+  <td>{{ s.kind }}</td>
+  <td>{% if s.url %}<a href="{{ s.url }}" rel="noopener noreferrer">{{ s.url }}</a>{% elif s.mcp_server %}MCP: {{ s.mcp_server }} · {{ s.settings.tool }}{% elif s.settings.uploads %}uploads{% endif %}<div class="note">{{ s.id }}</div></td>
+  <td>{{ s.trust }}</td>
+  <td>{{ s.schedule }}</td>
+  <td>{{ s.status }}{% if s.last_synced_at %}<div class="note">{{ s.last_synced_at }}</div>{% endif %}{% if s.last_error %}<div class="error">{{ s.last_error }}</div>{% endif %}</td>
+  <td>{{ s.pages }}</td>
+</tr>
+{% else %}<tr><td colspan="6" class="note">No sources yet.</td></tr>{% endfor %}
+</table>
+{% if is_lead %}
+<div class="panel">
+<form method="post" action="/ui/products/{{ p.id }}/sources" class="actions">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <select name="kind">{% for k in ['docs', 'website', 'changelog', 'status', 'pricing', 'internal_kb', 'github_repo', 'marketplace'] %}<option>{{ k }}</option>{% endfor %}</select>
+  <input name="url" placeholder="https://… (internal_kb: a GitHub folder)" size="40">
+  <input name="mcp_server" placeholder="or an MCP server (internal_kb)">
+  <select name="schedule">{% for k in ['nightly', 'hourly', 'weekly', 'manual'] %}<option>{{ k }}</option>{% endfor %}</select>
+  <input name="settings" placeholder='settings JSON, e.g. {"page_cap": 50}' size="28">
+  <button>Add source</button>
+</form>
+<form method="post" action="/ui/products/{{ p.id }}/upload" enctype="multipart/form-data" class="actions" style="margin-top:8px">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <input type="file" name="file" accept=".md,.markdown,.txt,.pdf">
+  <select name="visibility"><option value="internal">internal: never quoted to customers</option><option value="public">public</option></select>
+  <button>Upload to knowledge</button>
+</form>
+</div>
+{% endif %}
+
+<h2>Brief</h2>
+{% if p.brief %}
+<div class="panel"><pre class="body">{{ p.brief }}</pre>
+<div class="note">Generated {{ p.brief_meta.generated_at }} by {{ p.brief_meta.model }}. Every line cites knowledge ids; {{ (p.brief_meta.dropped_uncited or [])|length }} uncited line(s) were dropped.</div></div>
+{% else %}<div class="panel note">No brief yet. Onboarding writes one.</div>{% endif %}
+
+<h2>Settings proposal</h2>
+{% if p.proposal %}
+<div class="panel">
+  <div class="note">{{ p.proposal.id }} by {{ p.proposal.created_by }} · {{ p.proposal.created_at }}</div>
+  {% if p.proposal.note %}<pre class="body">{{ p.proposal.note }}</pre>{% endif %}
+  <p><a href="/drafts/{{ p.proposal.draft_id }}">Review and approve</a> (an L4 approval; approving applies the settings).</p>
+  {% if is_lead %}
+  <form method="post" action="/ui/products/{{ p.id }}/proposal">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <textarea name="settings" rows="18" style="width:100%;font-family:monospace">{{ proposal_json }}</textarea>
+    <div class="actions"><button>Save edits as a new proposal</button></div>
+  </form>
+  {% else %}<pre class="body">{{ proposal_json }}</pre>{% endif %}
+</div>
+{% else %}<div class="panel note">No pending proposal.</div>{% endif %}
+
+{% if p.settings %}
+<h2>Applied settings</h2>
+<div class="panel"><pre class="body">{{ p.settings|tojson(indent=2) }}</pre>
+{% if p.categories %}<div class="note">Categories: {{ p.categories|join(', ') }}</div>{% endif %}
+{% if p.tone %}<div class="note">Tone: {{ p.tone }}</div>{% endif %}</div>
+{% endif %}
+{% endblock %}
