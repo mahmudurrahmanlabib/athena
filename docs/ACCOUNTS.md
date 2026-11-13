@@ -124,3 +124,13 @@ With `features: {connector_store: true}` (and `accounts`), Admins and Operators 
 - **Redacted everywhere:** Athena replaces every connector secret it knows (from here or from athena.yaml) in tool output, model input and log lines.
 - **Rotating the key:** put a new key first in `ATHENA_SECRET_KEY` and keep the old one after a comma, then run `athena secret-key --rotate`. Once it reports success, drop the old key.
 
+## First-run setup, Test connection and Health
+
+With `features: {accounts: true, setup_ui: true}` (and `connector_store` for adding channels from the UI):
+
+- **The setup wizard** is at `/setup`. Its steps run in this order: admin account → model provider → organization and team name → people → first team channel → first customer channel → first product. Every step after the first can be skipped and revisited, and the console shows Admins a banner until all of them are done or skipped.
+- **The first Admin.** Until an Admin who can sign in exists, `/setup` asks for a one-time setup token. Athena prints the link with the token in its log at startup, and `athena setup-token` prints a fresh one. The token works once.
+- **What athena.yaml sets stays there.** The wizard's model and organization steps only fill in what athena.yaml leaves out. The model's API key is encrypted with the server key, and both apply right away and again at every start.
+- **Test connection.** Every connector can run one cheap, read-only call that proves its settings work (`POST /api/connectors/{name}/test`). Telegram checks the bot and its team chats, Slack and Mattermost the bot and channel, FreeScout and Chatwoot the key and mailboxes or inboxes, Crisp the website, GitHub that the token can open issues, email IMAP and SMTP sign-in, and feeds and watched pages that they answer. Inbound-only webhooks say where to point the sender. Incoming chat webhooks can only be checked by posting, so that needs `{"send": true}`.
+- **The Health page** (Settings → Health, `GET /api/health/details`, for Admins and Operators) shows `athena doctor`'s checks, model access, every connector's last poll and last test, MCP servers, feature flags, and whether `public_url` reaches Athena from outside.
+

@@ -19,13 +19,14 @@
     {% if features and features.get('release_followups') %}<a href="/releases">Releases</a>{% endif %}
     {% if chat %}<a href="/chat">Chat</a>{% endif %}
     <a href="/api/docs">API</a>
-    {% if accounts and me.role == 'admin' %}<a href="/settings/users">Settings</a>{% elif accounts and me.role == 'operator' and connectors_on %}<a href="/settings/connectors">Connectors</a>{% endif %}
+    {% if accounts and me.role == 'admin' %}<a href="/settings/users">Settings</a>{% elif accounts and me.role == 'operator' and setup_on %}<a href="/settings/health">Health</a>{% elif accounts and me.role == 'operator' and connectors_on %}<a href="/settings/connectors">Connectors</a>{% endif %}
   </nav>
   {% if accounts %}<span class="me"><a href="/account">{{ me.name or me.id }}</a> · {% if me.max_level %}up to L{{ me.max_level }}{% else %}{{ me.role|replace('_', ' ') }}{% endif %}
     <form method="post" action="/logout" class="inline"><button class="link">Sign out</button></form></span>
   {% else %}<span class="me">{{ me.name or me.id }} · up to L{{ me.max_level }}</span>{% endif %}
 </header>
 <main>
+{% if setup_pending and request.url.path != '/setup' %}<div class="banner">Athena isn't fully set up yet. <a href="/setup">Continue setup</a></div>{% endif %}
 {% if request.query_params.get('error') %}<div class="error">{{ request.query_params.get('error') }}</div>{% endif %}
 {% block content %}{% endblock %}
 </main>

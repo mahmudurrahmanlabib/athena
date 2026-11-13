@@ -126,6 +126,13 @@ class Connector:
     def tools(self) -> list[Tool]:
         return []
 
+    async def test(self, *, send: bool = False) -> Any:
+        """Test connection (PRD R1): a cheap read-only call proving the settings work, as connector_tests.TestResult.
+        `send` also posts a test message where that's the only check (incoming webhooks). Override for custom types."""
+        from ..connector_tests import run
+
+        return await run(self, send=send)
+
 
 REGISTRY: dict[str, type[Connector]] = {}
 
