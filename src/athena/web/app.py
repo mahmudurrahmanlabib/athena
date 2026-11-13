@@ -35,6 +35,7 @@ from . import products as products_web
 from . import releases as releases_web
 from .auth import WebAuth
 from .chat import ChatPage, WebChat
+from .techwatch_api import techwatch_router
 
 log = logging.getLogger("athena.web")
 Reviewer = Principal  # who the console's `reviewer` dependency returns (athena.identity), however they signed in
@@ -160,6 +161,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         return {"event_id": r.event_id, "deduped": r.deduped, "case_id": r.case_id, "incident_id": r.incident_id}
 
     # ----- JSON API (reviewers) -----------------------------------------------------
+
+    app.include_router(techwatch_router(athena, reviewer))  # /api/techwatch: features.vuln_watch
 
     @app.get("/api/inbox")
     async def api_inbox(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
