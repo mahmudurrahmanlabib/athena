@@ -134,6 +134,8 @@ FEATURES: dict[str, str] = {
     "product_onboarding": "Product sources, the crawler, internal KB import, onboarding runs and proposals, Products pages",
     "marketplace": "Marketplace connector (type: marketplace): AppSumo questions, replies, and reviews; the to-post queue",
     "github_drafts": "draft_issue and draft_issue_comment, File as me / File as Athena / Link existing, GitHub account linking",
+    "docs_drafts": "Docs gap detection (internal cases with a docs draft) and the open_docs_pr tool (draft PRs only)",
+    "release_followups": "Releases matched to cases and known issues, follow-ups once deployed, readiness checklists, Releases page",
 }
 
 

@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Releases{% endblock %}
+{% block content %}
+<h1>Releases</h1>
+<p class="note">What each release fixed, matched in code from its notes. Follow-ups to affected customers are drafted when you mark a release deployed: published isn't the same as in customers' hands.</p>
+{% for rel in releases %}
+<div class="panel">
+  <b>{{ rel.tag }}</b> <span class="chip">{{ rel.repo }}</span> <span class="chip">{{ rel.status }}</span>
+  {% if rel.url %}<a href="{{ rel.url }}" target="_blank" rel="noopener noreferrer">notes</a>{% endif %}
+  {% if rel.case_id %} · <a href="/cases/{{ rel.case_id }}">{{ rel.case_id }}</a>{% endif %}
+  <div class="note">published {{ rel.created_at }}{% if rel.deployed_at %} · deployed {{ rel.deployed_at }} by {{ rel.deployed_by }}{% endif %}</div>
+  <p>Fixes {{ rel.matched.issue_urls|length }} linked issue(s) · {{ rel.matched.case_ids|length }} affected case(s) · {{ rel.matched.knowledge_ids|length }} known issue(s) sent to review</p>
+  {% for u in rel.matched.issue_urls %}<div class="note"><a href="{{ u }}" target="_blank" rel="noopener noreferrer">{{ u }}</a></div>{% endfor %}
+  {% if rel.status != 'deployed' %}
+  <form method="post" action="/ui/releases/{{ rel.id }}/deployed" class="actions"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">Mark deployed and draft follow-ups</button></form>
+  {% endif %}
+  <h3>Readiness</h3>
+  {% for i in rel.checklist %}
+  <form method="post" action="/ui/releases/{{ rel.id }}/{{ 'uncheck' if i.done else 'check' }}" class="actions" style="margin:2px 0">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="key" value="{{ i.key }}">
+    <span>{{ '☑' if i.done else '☐' }} {{ i.label }}</span>
+    {% if i.automatic %}<span class="note">checked automatically</span>{% else %}<button>{{ 'Undo' if i.done else 'Done' }}</button>{% endif %}
+    {% if i.done_by %}<span class="note">{{ i.done_by }}</span>{% endif %}
+  </form>
+  {% endfor %}
+</div>
+{% else %}<div class="panel note">No releases yet. They arrive from the GitHub connector, or as release.published events.</div>{% endfor %}
+{% endblock %}

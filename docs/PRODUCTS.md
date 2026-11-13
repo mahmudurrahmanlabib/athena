@@ -107,3 +107,35 @@ All endpoints need the feature flag. Reading needs a reviewer who can see the pr
 | POST | `/api/products/{id}/knowledge/upload` | multipart `file`, `visibility=internal\|public` |
 
 Approve the proposal with the existing draft endpoints (`/api/drafts/{draft_id}/approve`), or on its page at `/drafts/{draft_id}`.
+
+## Docs gaps and draft docs PRs
+
+With `features: {docs_drafts: true}`, Athena looks for gaps in the docs once a day:
+
+- **A recurring problem with no docs.** At least 3 customer cases resolved in the last 30 days share a category or a root cause, and none of them cited a knowledge entry. "Cited" means a `kb_…` id appears in the case's resolution, its drafts, or its internal notes.
+- **A stale docs page.** A doc entry is in `needs_review` because its source page changed or disappeared.
+
+Each gap opens one internal case. It holds a markdown docs draft built in code from the cases' symptoms, causes and fixes, with customer details scrubbed. A gap isn't reopened while its case is under 30 days old.
+
+`open_docs_pr` (L2) commits one markdown page to a new `athena/docs-…` branch of the product's docs repo and opens a **draft** pull request. The docs repo is a `github_repo` source with settings `{"docs": true, "docs_path": "docs"}`, or `docs_repo` in the product's settings. The page is scrubbed of personal data first. Athena never merges: a person reviews and merges the PR.
+
+## Releases
+
+With `features: {release_followups: true}`, every `release.published` event is matched against what Athena knows. The event comes from the GitHub connector, or from `/api/events`. Matching is done in code:
+
+- **Issues:** the issues the notes reference, directly (`#12`, `acme/klasio#14`, full URLs) or through a pull request that says it fixes them (`fixes #15`). Linked engineering issues move to `released`.
+- **Cases:** open cases linked to those issues are noted as affected.
+- **Known issues:** known-issue entries naming those issues go to `needs_review`, since the release says they're fixed.
+- **Docs:** the release case gets a note listing what to update in the docs.
+
+**Follow-ups wait for deploy.** A published fix isn't a fix the customer has yet. Mark the release **deployed**, on the Releases page or with `POST /api/releases/{id}/deployed`. Athena then drafts a follow-up (L3) for each affected case, and moves the issues to `deployed`.
+
+Each release has a **readiness checklist**:
+
+- known issues documented
+- KB updated
+- saved replies updated
+- team briefed
+- follow-ups sent
+
+Code checks "KB updated" (nothing it flagged is still in review) and "follow-ups sent" (deployed, with every follow-up decided). People check the rest. Unchecked items appear in the daily briefing. They are also quests for the product lead, refreshed hourly.
