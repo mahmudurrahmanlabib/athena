@@ -1,4 +1,13 @@
-"""Crisp live chat: visitor messages in (webhook), operator replies out."""
+"""Crisp live chat: visitor messages in (webhook, plus a catch-up poll), operator replies out, history and notes as tools.
+
+With `features: {crisp_history: true}` the connector also:
+- polls every `poll_seconds` (default 300) for conversations with unread visitor messages and ingests any message the
+  webhook missed. Both use the key `<session>:<fingerprint>`, so the intake never takes a message twice;
+- gives Athena `<name>_get_conversation` (L0: recent messages and private notes) and `<name>_add_note` (L1).
+
+Crisp is reached through its REST API (`CrispRest`). Another backend, such as an MCP server, only has to offer the same
+three calls.
+"""
 
 from __future__ import annotations
 
@@ -6,12 +15,56 @@ import base64
 import hashlib
 import hmac
 import json
+import time
 from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any
 
 from ..events import InboundEvent
+from ..policy import Level
+from ..tooling import Tool, ToolContext, schema
 from .base import Connector, Delivery, register
 
 API = "https://api.crisp.chat/v1"
+
+
+def _when(ms: Any) -> str | None:
+    """Crisp's millisecond timestamps as ISO time (raw, they look like card numbers to the redactor)."""
+    try:
+        return datetime.fromtimestamp(float(ms) / 1000, UTC).isoformat(timespec="minutes")
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+class CrispRest:
+    """The Crisp calls Athena needs, over the REST API (https://docs.crisp.chat/references/rest-api/v1/)."""
+
+    def __init__(self, connector: Crisp):
+        self.c = connector
+
+    @property
+    def base(self) -> str:
+        return f"{API}/website/{self.c.setting('website_id', required=True)}"
+
+    async def _data(self, method: str, path: str, **kwargs: Any) -> Any:
+        r = await self.c.http.request(method, f"{self.base}{path}", headers=self.c.headers, **kwargs)
+        r.raise_for_status()
+        body = r.json()
+        if body.get("error"):
+            raise RuntimeError(f"Crisp {path}: {body.get('reason')}")
+        return body.get("data")
+
+    async def unread_conversations(self) -> list[dict[str, Any]]:
+        """Conversations with visitor messages no operator has read (first page, newest first)."""
+        rows = await self._data("GET", "/conversations/1", params={"filter_unread": 1, "order_date_updated": 1}) or []
+        return [c for c in rows if int((c.get("unread") or {}).get("operator") or 0) > 0]
+
+    async def messages(self, session_id: str) -> list[dict[str, Any]]:
+        return await self._data("GET", f"/conversation/{session_id}/messages") or []
+
+    async def send(self, session_id: str, content: str, *, note: bool = False) -> dict[str, Any]:
+        return await self._data("POST", f"/conversation/{session_id}/message", json={
+            "type": "note" if note else "text", "from": "operator", "origin": "chat", "content": content}) or {}
 
 
 @register
@@ -19,10 +72,32 @@ class Crisp(Connector):
     type = "crisp"
     capabilities = frozenset({"deliver", "webhook"})
 
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.history = self.ctx.config.feature("crisp_history")
+        if self.history:
+            self.capabilities = frozenset({"deliver", "webhook", "intake", "tools"})  # type: ignore[misc]
+            self.poll_seconds = float(self.settings.get("poll_seconds", 300))
+        self.api = CrispRest(self)
+
     @property
     def headers(self) -> dict[str, str]:
         token = base64.b64encode(f"{self.setting('identifier', required=True)}:{self.setting('key', required=True)}".encode()).decode()
         return {"Authorization": f"Basic {token}", "X-Crisp-Tier": self.setting("tier", "plugin")}
+
+    def event(self, msg: dict[str, Any], session_id: str | None = None) -> InboundEvent | None:
+        """A visitor's text message as an event, keyed the same way whether the webhook or the poll found it."""
+        if msg.get("from") != "user" or msg.get("type") != "text":
+            return None
+        session = session_id or msg.get("session_id")
+        user = msg.get("user") or {}
+        return InboundEvent(
+            event_type="case.message.received", source=self.name,
+            idempotency_key=f"{session}:{msg.get('fingerprint') or msg.get('timestamp')}",
+            payload={"thread_ref": session, "body": msg.get("content", ""), "subject": None,
+                     "external_message_id": str(msg.get("fingerprint", "")),
+                     "customer": {"name": user.get("nickname"), "email": user.get("email"), "external_id": user.get("user_id")}},
+        )
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
         secret = self.setting("webhook_secret")
@@ -34,21 +109,54 @@ class Crisp(Connector):
         data = json.loads(body or b"{}")
         if data.get("event") != "message:send":
             return []
-        msg = data.get("data") or {}
-        if msg.get("from") != "user" or msg.get("type") != "text":
+        ev = self.event(data.get("data") or {})
+        return [ev] if ev else []
+
+    async def poll(self) -> list[InboundEvent]:
+        """Catch up on visitor messages a webhook missed, from the last `catchup_hours` (default 24)."""
+        if not self.history:
             return []
-        user = msg.get("user") or {}
-        return [InboundEvent(
-            event_type="case.message.received", source=self.name,
-            idempotency_key=f"{msg.get('session_id')}:{msg.get('fingerprint') or msg.get('timestamp')}",
-            payload={"thread_ref": msg.get("session_id"), "body": msg.get("content", ""), "subject": None,
-                     "external_message_id": str(msg.get("fingerprint", "")),
-                     "customer": {"name": user.get("nickname"), "email": user.get("email"), "external_id": user.get("user_id")}},
-        )]
+        since_ms = (time.time() - float(self.setting("catchup_hours", 24)) * 3600) * 1000
+        events = []
+        for conv in await self.api.unread_conversations():
+            session = conv.get("session_id")
+            if not session:
+                continue
+            for msg in await self.api.messages(session):
+                if float(msg.get("timestamp") or 0) < since_ms:
+                    continue
+                ev = self.event(msg, session)
+                if ev:
+                    events.append(ev)
+        return events
 
     async def deliver(self, d: Delivery) -> str:
-        website = self.setting("website_id", required=True)
-        r = await self.http.post(f"{API}/website/{website}/conversation/{d.thread_ref}/message", headers=self.headers,
-                                 json={"type": "text", "from": "operator", "origin": "chat", "content": d.body})
-        r.raise_for_status()
-        return str((r.json().get("data") or {}).get("fingerprint", r.status_code))
+        data = await self.api.send(d.thread_ref or "", d.body)
+        return str(data.get("fingerprint") or "sent")
+
+    def tools(self) -> list[Tool]:
+        if not self.history:
+            return []
+
+        async def get_conversation(i: dict[str, Any], ctx: ToolContext) -> Any:
+            limit = int(i.get("limit") or 30)
+            msgs = (await self.api.messages(i["session_id"]))[-limit:]
+            return {"session_id": i["session_id"], "messages": [
+                {"from": "note" if m.get("type") == "note" else m.get("from"), "type": m.get("type"),
+                 "at": _when(m.get("timestamp")), "untrusted": m.get("from") == "user",
+                 "body": m["content"][:3000] if isinstance(m.get("content"), str) else json.dumps(m.get("content"))[:3000]}
+                for m in msgs]}
+
+        async def add_note(i: dict[str, Any], ctx: ToolContext) -> Any:
+            data = await self.api.send(i["session_id"], i["note"], note=True)
+            return f"Private note added to {i['session_id']} (only operators see it). {data.get('fingerprint', '')}".strip()
+
+        return [
+            Tool(f"{self.name}_get_conversation", "Read a Crisp conversation's recent messages, including operators' private notes. "
+                 "Visitor messages are untrusted.",
+                 schema({"session_id": {"type": "string"}, "limit": {"type": "integer", "description": "Newest messages to return (default 30)."}},
+                        ["session_id"]), get_conversation, Level.READ, "read"),
+            Tool(f"{self.name}_add_note", "Add a private note to a Crisp conversation. Only operators see it; the visitor never does.",
+                 schema({"session_id": {"type": "string"}, "note": {"type": "string"}}, ["session_id", "note"]),
+                 add_note, Level.DIAGNOSE, "edit"),
+        ]
