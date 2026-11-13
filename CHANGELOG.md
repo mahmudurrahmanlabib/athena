@@ -5,6 +5,11 @@
 ### Phase 4 (own the desk)
 
 - **Tech and vulnerability watch** (PRD R14, behind `features.vuln_watch`). A product's stack is declared through `PUT /api/techwatch/products/{slug}` or read from its repos' manifests. Once a day Athena asks OSV and GitHub Security Advisories (plus NVD by CPE and RSS advisory feeds when configured) about it, and decides in code, from the affected version ranges, whether each advisory applies. Items that apply open an internal `vulnerability` case and send a `security` notice naming the product's security owner. Undecidable items open a case for review, and the rest are recorded with the reason. Upgrades resolve open items on the next run. A daily tech digest and a weekly product report are posted per product, and `/api/techwatch/products/{slug}/health` gives the product owner's view. New table `vuln_items` (migration `0404_tech_watch`).
+- **Satisfaction, voice of the customer and review invites** (PRD R21), each behind its own flag:
+  - `csat_survey`: a one-question survey after a verified resolution, once per case (L2). A bare rating in reply, or the button on the linked page, records the answer without reopening the case. Low scores open a recovery task for the product lead.
+  - `voice_of_customer`: a weekly per-product report with top issues, feature requests by linked issue and customer count, risk phrases, and the satisfaction trend.
+  - `review_prompts`: Trustpilot-compliant review invites for every eligible customer when a case closes, drafted at L3 for the engineer. They never depend on the rating, skip customers who opted out or were invited within the cooldown, and use linted templates.
+  - New tables `csat_responses` and `review_invites` (migration `0405_feedback`), the intake hook `Intake.interceptors`, draft kinds `survey` and `review_invite`, public pages under `/feedback/`, and `/api/feedback/*`.
 
 ### Phase 1 (team chat)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -48,7 +49,7 @@ class IngestResult:
 
 
 OPEN_STATUSES = ("new", "triaged", "investigating", "awaiting_customer", "escalated")
-CUSTOMER_FACING_KINDS = ("reply", "info_request", "followup", "resolution", "community_reply")
+CUSTOMER_FACING_KINDS = ("reply", "info_request", "followup", "resolution", "community_reply", "survey", "review_invite")
 
 
 def normalize_signature(text: str) -> str:
@@ -69,6 +70,7 @@ class Intake:
         self.org_id = config.organization_id
         self.dispatcher = dispatcher
         self.knowledge = knowledge
+        self.interceptors: list[Callable[[InboundEvent], Awaitable[IngestResult | None]]] = []
 
     async def ingest(self, ev: InboundEvent) -> IngestResult:
         try:
@@ -81,6 +83,12 @@ class Intake:
         except IntegrityError:
             return IngestResult(event_id=ev.event_id, deduped=True)
 
+        # A feature can claim an event before the usual handling (a "4" answering a survey shouldn't reopen the case).
+        claimed = None
+        for intercept in self.interceptors:
+            if (claimed := await intercept(ev)) is not None:
+                break
+
         handler = {
             "case.message.received": self._on_message,
             "voice.call.completed": self._on_voice_call,
@@ -90,7 +98,7 @@ class Intake:
             "release.published": self._on_release,
             "dev.issue.updated": self._on_dev_issue,
         }.get(ev.event_type, self._on_generic)
-        result = await handler(ev)
+        result = claimed if claimed is not None else await handler(ev)
         if result.case_id:
             with self.db.session() as s:
                 row = s.get(Event, ev.event_id)

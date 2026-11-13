@@ -130,6 +130,25 @@ Behind `features: {vuln_watch: true}`. Configured per product through `PUT /api/
 - **Daily tech digest** per product (`tech_digest` notice, and `GET /api/techwatch/products/{slug}/digest`): what affects us, what needs a look, what was checked and didn't apply, what no longer applies, and release or page changes seen for the product. Quiet days aren't posted.
 - **Product health** (`GET /api/techwatch/products/{slug}/health`): open incidents touching the product's cases, sev1–sev2 cases, first-response SLA hit rate, open vulnerabilities by severity, and the backlog by status. A weekly product report (`product_report` notice) goes out on `techwatch.weekly_report_weekday`.
 
+## Customer satisfaction, voice of the customer and reviews
+
+Three flags, switched on separately. Per-product switches live in the product's settings: `feedback: {csat, reviews, invite_url, lead}`.
+
+- **Satisfaction survey** (`csat_survey`). It goes out `feedback.csat.delay_hours` after a *verified* resolution (the case carries verification evidence), once per case, on the case's own channel, as an L2 template that needs no reviewer. The customer answers with a bare number in reply ("4", "2/5 - slow"), which is recorded without reopening the case, or through the 1–5 links. The links open a page, and the rating is recorded only when the customer presses a button, so mail scanners that open every link can't answer for them. Replies that only start with a number ("2 more problems…") go through as normal messages.
+- **Recovery for low scores.** `feedback.csat.low_score` (default 2) or lower marks the case for recovery. It names the product lead, wakes the case so Athena drafts a response for approval, and sends a `csat_low` notice.
+- **Voice of the customer** (`voice_of_customer`). A weekly report per product, posted on `feedback.voc.weekday` (`voc` notice) and at `GET /api/feedback/products/{slug}/voc`. It covers:
+  - top issues by triage category, with case and customer counts
+  - feature requests grouped by the engineering issue they're linked to, with the number of customers asking
+  - refund, cancellation, churn, legal and public-escalation phrases in what customers wrote (`signals.py`)
+  - the satisfaction trend over four weeks
+- **Review invites** (`review_prompts`) follow [Trustpilot's guidelines for businesses](https://ca.corporate.trustpilot.com/legal/for-businesses/guidelines-for-businesses):
+  - **Who:** every customer whose case closes is considered once. The eligibility check takes no rating, sentiment or flag, by design.
+  - **Skipped:** customers who opted out, customers invited within `cooldown_days` (default 180), products with invites off, and cases with no review link or no channel. Each skip is recorded with its reason.
+  - **Approval:** the invite is drafted at L3 for the engineer who handled the case, and goes out only when approved (`review_prompt` notice with the draft).
+  - **Template lint:** templates are checked at config load and again after rendering. Asking for a positive or 5-star review, inviting only happy customers, or offering any incentive fails the check, and every template must carry `{invite_url}` and `{opt_out_url}`.
+  - **Opting out:** the customer replies "stop" or uses the opt-out page.
+- **API.** `GET /api/feedback/csat` (sent, answered, average, distribution, low scores) and `GET /api/feedback/review-invites`. The public pages live under `/feedback/`, so a reverse proxy in front of Athena must route that path to it (see `deploy/agentwebui/nginx.conf`).
+
 ## Voice support
 
 - **Post-call webhook.** ElevenLabs transcripts are HMAC-verified with a timestamp tolerance. Each one lands in the caller's case or a new one. No automatic acknowledgment is sent after a call.

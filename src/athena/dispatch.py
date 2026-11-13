@@ -23,7 +23,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("athena.dispatch")
 
-CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "community_reply")
+CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "community_reply", "survey")
+# Customer messages that are meant for a closed case (a review invite goes out when a case closes).
+AFTER_CLOSE_KINDS = ("review_invite",)
 # What a team notice is about, so chat connectors can route it and DMs can filter it (notify_team(kind=...)).
 NOTICE_KINDS = (
     "approval",          # a draft waits for a reviewer
@@ -40,6 +42,9 @@ NOTICE_KINDS = (
     "security",          # an advisory affects a product (techwatch)
     "tech_digest",       # the daily tech digest for a product (techwatch)
     "product_report",    # the weekly product health report (techwatch)
+    "csat_low",          # a customer rated a resolved case low: a recovery task for the lead (feedback)
+    "voc",               # the weekly voice-of-the-customer report for a product (feedback)
+    "review_prompt",     # a review invite is drafted for an engineer to approve (feedback)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
 
@@ -92,7 +97,7 @@ class Dispatcher:
             case = s.get(Case, case_id) if case_id else None
             if case_id and case is None:
                 raise DispatchError(f"unknown case {case_id}")
-            if case is not None and kind in CUSTOMER_KINDS:
+            if case is not None and (kind in CUSTOMER_KINDS or kind in AFTER_CLOSE_KINDS):
                 connector = connector or case.connector
                 destination = destination or (case.meta or {}).get("destination") or case.thread_ref
             thread_key = thread_key or f"{case_id or incident_id or 'org'}:{kind}"
@@ -269,7 +274,7 @@ class Dispatcher:
             case = s.get(Case, d.case_id) if d.case_id else None
             if case is not None:
                 if kind != "action":
-                    s.add(Message(case_id=case.id, direction="outbound" if kind in CUSTOMER_KINDS else "internal",
+                    s.add(Message(case_id=case.id, direction="outbound" if kind in CUSTOMER_KINDS or kind in AFTER_CLOSE_KINDS else "internal",
                                   author=f"athena ({actor})", body=d.body, connector=d.connector, external_id=o.provider_ref))
                 if kind in CUSTOMER_KINDS:
                     case.last_outbound_at = now()
