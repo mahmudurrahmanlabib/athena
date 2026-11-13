@@ -392,3 +392,7 @@ def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
     cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("PRAGMA foreign_keys=ON")
     cur.close()
+
+
+# Tables kept in their own modules (one per area, so phases built in parallel don't collide).
+from . import db_accounts  # noqa: E402,F401

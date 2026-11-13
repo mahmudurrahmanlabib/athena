@@ -15,25 +15,25 @@ from typing import Any
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from starlette.convertors import Convertor, register_url_convertor
 
-from ..config import Reviewer
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, now
 from ..dispatch import DispatchError
 from ..events import InboundEvent
+from ..identity import Principal
 from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
 from ..tools import case_snapshot
+from .auth import WebAuth
 from .chat import ChatPage, WebChat
 
 log = logging.getLogger("athena.web")
+Reviewer = Principal  # who the console's `reviewer` dependency returns (athena.identity), however they signed in
 HERE = Path(__file__).parent
-basic = HTTPBasic(realm="Athena")
 
 
 class _ChatId(Convertor):
@@ -75,11 +75,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     # ----- auth -------------------------------------------------------------------
 
-    def reviewer(creds: HTTPBasicCredentials = Depends(basic)) -> Reviewer:
-        r = athena.config.reviewer(creds.username)
-        if r is None or not r.token or not hmac.compare_digest(r.token.encode(), creds.password.encode()):
-            raise HTTPException(401, "unknown reviewer", headers={"WWW-Authenticate": 'Basic realm="Athena"'})
-        return r
+    auth = WebAuth(athena, templates)
+
+    def reviewer(request: Request) -> Reviewer:
+        """The signed-in person: a session (accounts flag) or HTTP Basic with an athena.yaml reviewer's token."""
+        return auth.require(request)
 
     def csrf(r: Reviewer) -> str:
         return hmac.new(csrf_secret, r.id.encode(), hashlib.sha256).hexdigest()
@@ -96,7 +96,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     def page(request: Request, name: str, r: Reviewer, **ctx: Any) -> HTMLResponse:
         return templates.TemplateResponse(request, name, {"me": r, "csrf": csrf(r), "org": athena.config.organization_name,
                                                           "pending_count": len(athena.dispatcher.pending()),
-                                                          "chat": chat_page.enabled, **ctx})
+                                                          "chat": chat_page.enabled, "accounts": auth.on, **ctx})
+
+    auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
 
     # ----- machine endpoints --------------------------------------------------------
 

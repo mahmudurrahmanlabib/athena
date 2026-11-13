@@ -166,7 +166,6 @@ def cmd_kb_add(args: argparse.Namespace) -> None:
 
 
 def cmd_doctor(args: argparse.Namespace) -> None:
-    from .connectors import REGISTRY
 
     cfg = load_config(args.config)
     ok = True
@@ -191,7 +190,14 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     for r in cfg.reviewers:
         print(f"  reviewer {r.id}: up to L{r.max_level}{' · web token set' if r.token else ' · NO web token'}"
               f"{' · telegram' if r.telegram_id else ''}{' · ACP operator' if r.acp else ''}")
-    print(f"Connectors ({len(cfg.connectors)}); available types: {', '.join(sorted(REGISTRY))}")
+    if athena.accounts is not None:  # features.accounts
+        admins = athena.accounts.admins()
+        ok = ok and bool(admins)
+        print(f"Accounts: {athena.accounts.count()}, Admins: {', '.join(a.id for a in admins) or 'none'}")
+        if not admins:
+            print("  ✗ no Admin: athena users add you@example.com --role admin")
+        if athena.accounts.box.source == "file":
+            print("  ! ATHENA_SECRET_KEY is not set: secrets are encrypted with data/secret.key, next to the database")
     for c in athena.connectors.all():
         print(f"  ✓ {c.name} ({c.type}): {', '.join(sorted(c.capabilities))}")
     for name, flag in athena.connectors.gated.items():
@@ -309,6 +315,10 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("demo", help="seed sample data to try Athena locally")
     p.set_defaults(fn=cmd_demo)
+
+    from .cli_accounts import register as register_accounts
+
+    register_accounts(sub)  # athena users ..., athena secret-key
 
     args = parser.parse_args(argv)
     if args.config is None and args.command != "init":  # init picks its own target

@@ -1,0 +1,570 @@
+"""Multi-user accounts (PRD R15): no sign-up, Admin-made accounts with temporary passwords, sessions, optional 2FA.
+
+Everything here is deterministic and audited. The web layer (web/auth.py) only calls these methods.
+- Passwords are argon2id. A wrong email costs the same as a wrong password (a dummy hash is checked).
+- Sign-in tries are counted in `login_events`: per IP and per account, `login_max_tries` per `login_window_minutes`.
+- A session is a random token; only its SHA-256 is stored. Changing or resetting a password ends the other sessions.
+- An account with `must_change_password` can do nothing but change it (enforced by the web layer).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func, select
+
+from . import totp
+from .db import Database, now
+from .db_accounts import LoginEvent, User, UserSession
+from .identity import CHAT_SURFACES, ROLES, Principal
+from .secretbox import SecretBox
+
+# The most a role may approve (PRD R15). Roles at 0 are not reviewers at all.
+ROLE_MAX_LEVEL = {"admin": 5, "lead": 4, "support_engineer": 3, "engineer": 0, "operator": 0, "viewer": 0}
+REVIEWER_ROLES = frozenset(r for r, cap in ROLE_MAX_LEVEL.items() if cap > 0)
+ROLE_LABELS = {"admin": "Admin", "operator": "Operator", "lead": "Lead", "support_engineer": "Support engineer",
+               "engineer": "Engineer", "viewer": "Viewer"}
+_EMAIL = re.compile(r"^[^@\s]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$")
+_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_DOMAIN = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
+TOUCH_EVERY = timedelta(minutes=1)  # how often a session's last_seen_at is written
+COUNTED = ("bad_credentials", "disabled", "bad_otp")  # what the sign-in rate limit counts
+
+
+class AccountError(Exception):
+    """A refusal the person can act on; the message is safe to show."""
+
+
+class AccessSettings(BaseModel):
+    """Settings → Access. Stored in the database (kv access/settings), changed by Admins."""
+
+    allowed_email_domains: list[str] = Field(default_factory=list)  # empty: any domain
+    password_min_length: int = Field(12, ge=8, le=128)
+    password_require_mixed_case: bool = False
+    password_require_digit: bool = False
+    password_require_symbol: bool = False
+    session_hours: float = Field(168, ge=0.25, le=24 * 90)
+    login_max_tries: int = Field(8, ge=3, le=100)
+    login_window_minutes: float = Field(10, ge=1, le=24 * 60)
+    totp_allowed: bool = True  # people may turn on 2FA for their own account
+
+    @field_validator("allowed_email_domains")
+    @classmethod
+    def _domains(cls, value: list[str]) -> list[str]:
+        out = []
+        for d in value:
+            d = d.strip().lower().lstrip("@")
+            if not d:
+                continue
+            if not _DOMAIN.match(d):
+                raise ValueError(f"'{d}' is not a domain")
+            if d not in out:
+                out.append(d)
+        return out
+
+
+@dataclass
+class LoginResult:
+    ok: bool
+    reason: str  # ok | bad_credentials | rate_limited | otp_required | bad_otp
+    user: User | None = None
+    token: str | None = None
+    session: UserSession | None = None
+
+
+def normalize_email(email: str | None) -> str:
+    return (email or "").strip().lower()
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def temporary_password() -> str:
+    """Easy to read out and type once: four groups of four, no look-alike characters."""
+    alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    return "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(4))
+
+
+def principal_of(u: User) -> Principal:
+    tg = int(u.telegram_id) if u.telegram_id and u.telegram_id.lstrip("-").isdigit() else None
+    return Principal(id=u.id, name=u.name, email=u.email, role=u.role, max_level=effective_level(u.role, u.max_level),
+                     slack_user_id=u.slack_user_id or None, mattermost_user_id=u.mattermost_user_id or None, telegram_id=tg)
+
+
+def effective_level(role: str, max_level: int) -> int:
+    return max(0, min(int(max_level), ROLE_MAX_LEVEL.get(role, 0)))
+
+
+def user_row(u: User) -> dict[str, Any]:
+    """An account as the API and the console show it. Never the hash or the 2FA seed."""
+    return {"id": u.id, "email": u.email, "name": u.name, "role": u.role, "role_label": ROLE_LABELS.get(u.role, u.role),
+            "max_level": effective_level(u.role, u.max_level), "must_change_password": u.must_change_password,
+            "has_password": bool(u.password_hash), "totp_enabled": u.totp_enabled, "disabled": u.disabled,
+            "slack_user_id": u.slack_user_id, "mattermost_user_id": u.mattermost_user_id, "telegram_id": u.telegram_id,
+            "github_login": u.github_login, "source": u.source, "created_by": u.created_by,
+            "created_at": _iso(u.created_at), "last_login_at": _iso(u.last_login_at)}
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() + "Z" if value else None
+
+
+class Accounts:
+    def __init__(self, db: Database, org_id: str, box: SecretBox, *, hasher: PasswordHasher | None = None):
+        self.db = db
+        self.org_id = org_id
+        self.box = box
+        self.hasher = hasher or PasswordHasher()  # argon2id, RFC 9106 low-memory profile
+        self._dummy: str | None = None
+
+    @property
+    def _dummy_hash(self) -> str:
+        """Checked when there's no such account, so a wrong email takes as long as a wrong password."""
+        if self._dummy is None:
+            self._dummy = self.hasher.hash(secrets.token_urlsafe(16))
+        return self._dummy
+
+    # ----- settings ---------------------------------------------------------------------
+
+    def settings(self) -> AccessSettings:
+        return AccessSettings.model_validate(self.db.kv_get("access", "settings", {}) or {})
+
+    def update_settings(self, changes: dict[str, Any], *, by: str) -> AccessSettings:
+        current = self.settings().model_dump()
+        unknown = set(changes) - set(current)
+        if unknown:
+            raise AccountError(f"unknown setting: {', '.join(sorted(unknown))}")
+        try:
+            new = AccessSettings.model_validate({**current, **changes})
+        except ValueError as e:
+            raise AccountError(_first_error(e)) from None
+        self.db.kv_set("access", "settings", new.model_dump())
+        self.db.audit(self.org_id, by, "access.updated", changes=sorted(changes))
+        return new
+
+    def password_problem(self, password: str, *, email: str | None = None, settings: AccessSettings | None = None) -> str | None:
+        rules = settings or self.settings()
+        if len(password) < rules.password_min_length:
+            return f"use at least {rules.password_min_length} characters"
+        if len(password) > 256:
+            return "use at most 256 characters"
+        if rules.password_require_mixed_case and not (re.search(r"[a-z]", password) and re.search(r"[A-Z]", password)):
+            return "use upper- and lowercase letters"
+        if rules.password_require_digit and not re.search(r"\d", password):
+            return "include a digit"
+        if rules.password_require_symbol and not re.search(r"[^A-Za-z0-9]", password):
+            return "include a symbol"
+        email = normalize_email(email)
+        if email and password.lower() in (email, email.split("@")[0]):
+            return "don't use your email address as your password"
+        return None
+
+    def domain_allowed(self, email: str, settings: AccessSettings | None = None) -> bool:
+        domains = (settings or self.settings()).allowed_email_domains
+        return not domains or email.rsplit("@", 1)[-1] in domains
+
+    # ----- people -----------------------------------------------------------------------
+
+    def get(self, user_id: str | None) -> User | None:
+        if not user_id:
+            return None
+        with self.db.session() as s:
+            return s.get(User, user_id)
+
+    def by_email(self, email: str | None) -> User | None:
+        email = normalize_email(email)
+        if not email:
+            return None
+        with self.db.session() as s:
+            return s.scalars(select(User).where(User.email == email)).first()
+
+    def by_chat(self, surface: str, chat_user_id: str | int | None) -> User | None:
+        if surface not in CHAT_SURFACES:
+            raise ValueError(f"unknown chat surface '{surface}'. Known: {', '.join(CHAT_SURFACES)}")
+        if chat_user_id in (None, ""):
+            return None
+        column = {"slack": User.slack_user_id, "mattermost": User.mattermost_user_id, "telegram": User.telegram_id}[surface]
+        with self.db.session() as s:
+            return s.scalars(select(User).where(column == str(chat_user_id), User.disabled.is_(False))).first()
+
+    def list(self, *, include_disabled: bool = True) -> list[User]:
+        with self.db.session() as s:
+            stmt = select(User).order_by(User.disabled, User.name, User.id)
+            if not include_disabled:
+                stmt = stmt.where(User.disabled.is_(False))
+            return list(s.scalars(stmt))
+
+    def count(self) -> int:
+        with self.db.session() as s:
+            return s.scalar(select(func.count()).select_from(User)) or 0
+
+    def admins(self) -> list[User]:
+        with self.db.session() as s:
+            return list(s.scalars(select(User).where(User.role == "admin", User.disabled.is_(False))))
+
+    def create(self, *, email: str, role: str, by: str, name: str = "", max_level: int | None = None,
+               password: str | None = None, source: str = "console", **chat: Any) -> tuple[User, str]:
+        """A new account with a temporary password (made up unless given), which must be changed at first sign-in.
+        Returns the account and that password, which is shown once and never stored."""
+        email = normalize_email(email)
+        if not _EMAIL.match(email):
+            raise AccountError("enter a valid email address")
+        settings = self.settings()
+        if not self.domain_allowed(email, settings):
+            raise AccountError(f"accounts must use an allowed email domain ({', '.join(settings.allowed_email_domains)})")
+        level = self._level(role, max_level)
+        temp = password or temporary_password()
+        if password:
+            problem = self.password_problem(password, email=email, settings=settings)
+            if problem:
+                raise AccountError(f"temporary password: {problem}")
+        with self.db.session() as s:
+            if s.scalars(select(User.id).where(User.email == email)).first():
+                raise AccountError("an account with that email already exists")
+            user = User(id=self._new_id(s, email), email=email, name=name.strip()[:200], role=role, max_level=level,
+                        password_hash=self.hasher.hash(temp), must_change_password=True, source=source, created_by=by,
+                        **self._chat_fields(s, chat))
+            s.add(user)
+        self.db.audit(self.org_id, by, "user.created", user_id=user.id, email=email, role=role, max_level=level)
+        return user, temp
+
+    def update(self, user_id: str, *, by: str, **changes: Any) -> User:
+        allowed = {"name", "email", "role", "max_level", "disabled", "github_login", *(f"{c}_user_id" for c in ("slack", "mattermost")),
+                   "telegram_id"}
+        unknown = set(changes) - allowed
+        if unknown:
+            raise AccountError(f"can't change {', '.join(sorted(unknown))} here")
+        with self.db.session() as s:
+            u = s.get(User, user_id)
+            if u is None:
+                raise AccountError("no such account")
+            role = changes.get("role", u.role)
+            if "email" in changes:
+                email = normalize_email(changes["email"])
+                if not _EMAIL.match(email):
+                    raise AccountError("enter a valid email address")
+                if email != u.email and not self.domain_allowed(email):
+                    raise AccountError("that email domain is not allowed (Settings → Access)")
+                if s.scalars(select(User.id).where(User.email == email, User.id != u.id)).first():
+                    raise AccountError("an account with that email already exists")
+                u.email = email
+            if "role" in changes or "max_level" in changes:
+                level = self._level(role, changes.get("max_level", min(u.max_level, ROLE_MAX_LEVEL.get(role, 0))))
+                if u.role == "admin" and role != "admin":
+                    self._keep_an_admin(s, u.id)
+                u.role, u.max_level = role, level
+            if "disabled" in changes:
+                disabled = bool(changes["disabled"])
+                if disabled and u.id == by:
+                    raise AccountError("you can't disable your own account")
+                if disabled and u.role == "admin":
+                    self._keep_an_admin(s, u.id)
+                u.disabled = disabled
+            if "name" in changes:
+                u.name = str(changes["name"] or "").strip()[:200]
+            if "github_login" in changes:
+                u.github_login = str(changes["github_login"] or "").strip()[:100] or None
+            for key, value in self._chat_fields(s, {k: v for k, v in changes.items() if k.endswith("_id")}, skip=u.id).items():
+                setattr(u, key, value)
+        if changes.get("disabled"):
+            self.revoke_sessions(user_id)
+        self.db.audit(self.org_id, by, "user.updated", user_id=user_id, changes=sorted(changes))
+        return self.get(user_id)  # type: ignore[return-value]
+
+    def reset_password(self, user_id: str, *, by: str) -> str:
+        """A new temporary password, which must be changed at next sign-in. Ends every session the account has."""
+        temp = temporary_password()
+        with self.db.session() as s:
+            u = s.get(User, user_id)
+            if u is None:
+                raise AccountError("no such account")
+            if not u.email:
+                raise AccountError("give the account an email address first: people sign in with it")
+            u.password_hash, u.must_change_password = self.hasher.hash(temp), True
+        self.revoke_sessions(user_id)
+        self.db.audit(self.org_id, by, "user.password_reset", user_id=user_id)
+        return temp
+
+    def change_password(self, user_id: str, current: str, new: str, *, keep_session: str | None = None) -> None:
+        with self.db.session() as s:
+            u = s.get(User, user_id)
+            if u is None or u.disabled:
+                raise AccountError("no such account")
+            if not self._verify(u.password_hash, current):
+                raise AccountError("your current password is wrong")
+            if current == new:
+                raise AccountError("choose a password different from the current one")
+            problem = self.password_problem(new, email=u.email)
+            if problem:
+                raise AccountError(problem)
+            u.password_hash, u.must_change_password, u.password_changed_at = self.hasher.hash(new), False, now()
+        self.revoke_sessions(user_id, keep=keep_session)
+        self.db.audit(self.org_id, user_id, "user.password_changed", user_id=user_id)
+
+    def seed_from_reviewers(self, reviewers: list[Any]) -> list[str]:
+        """Copy athena.yaml reviewers that aren't accounts yet. They keep their id (so approvals and the audit log still
+        name them), level and chat ids, and keep signing in to the API with their yaml token. The database is the
+        source of truth from then on: editing a reviewer in athena.yaml no longer changes their account."""
+        added = []
+        with self.db.session() as s:
+            have = set(s.scalars(select(User.id)))
+            emails = {e for e in s.scalars(select(User.email)) if e}
+            for r in reviewers:
+                if r.id in have:
+                    continue
+                role = getattr(r, "role", None) or ("admin" if r.max_level >= 5 else "lead" if r.max_level >= 4 else "support_engineer")
+                if role not in ROLES:
+                    role = "support_engineer"
+                email = normalize_email(getattr(r, "email", None)) or None
+                if email in emails:
+                    email = None
+                s.add(User(id=r.id, email=email, name=r.name or "", role=role, max_level=effective_level(role, r.max_level),
+                           password_hash=None, must_change_password=True, source="athena.yaml", created_by="athena.yaml",
+                           telegram_id=str(r.telegram_id) if getattr(r, "telegram_id", None) else None,
+                           slack_user_id=getattr(r, "slack_user_id", None) or None,
+                           mattermost_user_id=getattr(r, "mattermost_user_id", None) or None))
+                have.add(r.id)
+                if email:
+                    emails.add(email)
+                added.append(r.id)
+        for rid in added:
+            self.db.audit(self.org_id, "athena.yaml", "user.seeded", user_id=rid)
+        return added
+
+    # ----- sign-in ----------------------------------------------------------------------
+
+    def login(self, email: str, password: str, *, otp: str | None = None, ip: str = "", user_agent: str = "") -> LoginResult:
+        email = normalize_email(email)[:320]
+        settings = self.settings()
+        if self.rate_limited(ip=ip, email=email, settings=settings):
+            self._record(email, None, ip, user_agent, False, "rate_limited")
+            return LoginResult(False, "rate_limited")
+        user = self.by_email(email) if email else None
+        ok = self._verify(user.password_hash if user else None, password)
+        if user is None or not ok:
+            self._record(email, user.id if user else None, ip, user_agent, False, "bad_credentials")
+            return LoginResult(False, "bad_credentials")
+        if user.disabled:
+            self._record(email, user.id, ip, user_agent, False, "disabled")
+            return LoginResult(False, "bad_credentials")  # same answer as a wrong password
+        if user.totp_enabled and user.totp_secret:
+            if not otp:
+                self._record(email, user.id, ip, user_agent, False, "otp_required")
+                return LoginResult(False, "otp_required", user=user)
+            step = totp.verify(self.box.decrypt(user.totp_secret), otp, after=user.totp_last_step)
+            if step is None:
+                self._record(email, user.id, ip, user_agent, False, "bad_otp")
+                return LoginResult(False, "bad_otp", user=user)
+            with self.db.session() as s:
+                s.get(User, user.id).totp_last_step = step
+        with self.db.session() as s:
+            u = s.get(User, user.id)
+            u.last_login_at = now()
+            if self.hasher.check_needs_rehash(u.password_hash):
+                u.password_hash = self.hasher.hash(password)
+        token, session = self.start_session(user.id, ip=ip, user_agent=user_agent, settings=settings)
+        self._record(email, user.id, ip, user_agent, True, "ok")
+        return LoginResult(True, "ok", user=self.get(user.id), token=token, session=session)
+
+    def rate_limited(self, *, ip: str, email: str, settings: AccessSettings | None = None) -> bool:
+        rules = settings or self.settings()
+        since = now() - timedelta(minutes=rules.login_window_minutes)
+        base = select(func.count()).select_from(LoginEvent).where(LoginEvent.created_at >= since, LoginEvent.success.is_(False),
+                                                                  LoginEvent.reason.in_(COUNTED))
+        with self.db.session() as s:
+            by_ip = s.scalar(base.where(LoginEvent.ip == ip)) if ip else 0
+            by_email = s.scalar(base.where(LoginEvent.email == email)) if email else 0
+        return max(by_ip or 0, by_email or 0) >= rules.login_max_tries
+
+    def start_session(self, user_id: str, *, ip: str = "", user_agent: str = "",
+                      settings: AccessSettings | None = None) -> tuple[str, UserSession]:
+        token = secrets.token_urlsafe(32)
+        hours = (settings or self.settings()).session_hours
+        row = UserSession(id=hash_token(token), user_id=user_id, expires_at=now() + timedelta(hours=hours), ip=ip[:64],
+                          user_agent=user_agent[:300])
+        with self.db.session() as s:
+            s.add(row)
+        return token, row
+
+    def session(self, token: str | None) -> tuple[User, UserSession] | None:
+        """The live account behind a session token, or None (unknown, expired, revoked, or the account is disabled).
+        A shorter session length in Settings → Access also shortens sessions already running."""
+        if not token or len(token) > 200:
+            return None
+        hours = self.settings().session_hours
+        with self.db.session() as s:
+            row = s.get(UserSession, hash_token(token))
+            if row is None or row.revoked_at is not None:
+                return None
+            t = now()
+            if t >= min(row.expires_at, row.created_at + timedelta(hours=hours)):
+                return None
+            user = s.get(User, row.user_id)
+            if user is None or user.disabled:
+                return None
+            if t - row.last_seen_at >= TOUCH_EVERY:
+                row.last_seen_at = t
+            return user, row
+
+    def logout(self, token: str | None, *, ip: str = "", user_agent: str = "") -> None:
+        live = self.session(token)
+        if live is None:
+            return
+        user, row = live
+        with self.db.session() as s:
+            s.get(UserSession, row.id).revoked_at = now()
+        self._record(user.email or "", user.id, ip, user_agent, True, "logout")
+
+    def revoke_sessions(self, user_id: str, *, keep: str | None = None) -> int:
+        keep_id = hash_token(keep) if keep else None
+        with self.db.session() as s:
+            rows = s.scalars(select(UserSession).where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))).all()
+            for row in rows:
+                if row.id != keep_id:
+                    row.revoked_at = now()
+            return sum(1 for r in rows if r.id != keep_id)
+
+    def login_events(self, *, limit: int = 200, user_id: str | None = None) -> list[dict[str, Any]]:
+        with self.db.session() as s:
+            stmt = select(LoginEvent).order_by(LoginEvent.id.desc()).limit(max(1, min(limit, 1000)))
+            if user_id:
+                stmt = stmt.where(LoginEvent.user_id == user_id)
+            return [{"id": e.id, "email": e.email, "user_id": e.user_id, "ip": e.ip, "user_agent": e.user_agent,
+                     "success": e.success, "reason": e.reason, "created_at": _iso(e.created_at)} for e in s.scalars(stmt)]
+
+    # ----- two-factor -------------------------------------------------------------------
+
+    def begin_totp(self, user_id: str) -> tuple[str, str]:
+        """A new secret for an authenticator app. 2FA turns on only after enable_totp() sees a code from it."""
+        if not self.settings().totp_allowed:
+            raise AccountError("two-factor sign-in is turned off in Settings → Access")
+        secret = totp.new_secret()
+        with self.db.session() as s:
+            u = s.get(User, user_id)
+            if u is None:
+                raise AccountError("no such account")
+            if u.totp_enabled:
+                raise AccountError("two-factor sign-in is already on; turn it off first")
+            u.totp_secret = self.box.encrypt(secret)
+            account = u.email or u.id
+        return secret, totp.provisioning_uri(secret, account)
+
+    def enable_totp(self, user_id: str, code: str) -> None:
+        with self.db.session() as s:
+            u = s.get(User, user_id)
+            if u is None or not u.totp_secret or u.totp_enabled:
+                raise AccountError("start two-factor setup first")
+            step = totp.verify(self.box.decrypt(u.totp_secret), code)
+            if step is None:
+                raise AccountError("that code didn't match; check your device's clock and try the next one")
+            u.totp_enabled, u.totp_last_step = True, step
+        self.db.audit(self.org_id, user_id, "user.totp_enabled", user_id=user_id)
+
+    def disable_totp(self, user_id: str, *, by: str, password: str | None = None) -> None:
+        """Turn 2FA off: by the person (with their password), or by an Admin for someone who lost their device."""
+        with self.db.session() as s:
+            u = s.get(User, user_id)
+            if u is None:
+                raise AccountError("no such account")
+            if by == user_id and not self._verify(u.password_hash, password or ""):
+                raise AccountError("your password is wrong")
+            u.totp_enabled, u.totp_secret, u.totp_last_step = False, None, 0
+        self.db.audit(self.org_id, by, "user.totp_disabled", user_id=user_id)
+
+    # ----- internals --------------------------------------------------------------------
+
+    def _verify(self, password_hash: str | None, password: str) -> bool:
+        try:
+            return self.hasher.verify(password_hash or self._dummy_hash, password) and password_hash is not None
+        except (VerificationError, InvalidHashError):
+            return False
+
+    def _record(self, email: str, user_id: str | None, ip: str, user_agent: str, success: bool, reason: str) -> None:
+        with self.db.session() as s:
+            s.add(LoginEvent(email=email[:320], user_id=user_id, ip=ip[:64], user_agent=user_agent[:300], success=success, reason=reason))
+
+    @staticmethod
+    def _level(role: str, max_level: int | None) -> int:
+        if role not in ROLES:
+            raise AccountError(f"role must be one of: {', '.join(ROLES)}")
+        cap = ROLE_MAX_LEVEL[role]
+        level = cap if max_level is None else int(max_level)
+        if level < 0 or level > cap:
+            raise AccountError(f"a {ROLE_LABELS[role]} can approve up to L{cap}" if cap else f"a {ROLE_LABELS[role]} can't approve anything")
+        return level
+
+    def _keep_an_admin(self, s: Any, leaving: str) -> None:
+        others = s.scalar(select(func.count()).select_from(User).where(User.role == "admin", User.disabled.is_(False), User.id != leaving))
+        if not others:
+            raise AccountError("this is the last Admin: make someone else an Admin first")
+
+    @staticmethod
+    def _new_id(s: Any, email: str) -> str:
+        base = re.sub(r"[^a-z0-9._-]+", "-", email.split("@")[0]).strip("-._")[:56] or "user"
+        if not _ID.match(base):
+            base = "user"
+        candidate, n = base, 1
+        while s.get(User, candidate) is not None:
+            n += 1
+            candidate = f"{base}-{n}"
+        return candidate
+
+    @staticmethod
+    def _chat_fields(s: Any, chat: dict[str, Any], *, skip: str | None = None) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        columns = {"slack_user_id": User.slack_user_id, "mattermost_user_id": User.mattermost_user_id, "telegram_id": User.telegram_id}
+        for key, value in chat.items():
+            if key == "github_login":
+                out[key] = str(value or "").strip()[:100] or None
+                continue
+            if key not in columns:
+                raise AccountError(f"unknown field {key}")
+            text = str(value).strip() if value not in (None, "") else None
+            if text and key == "telegram_id" and not text.lstrip("-").isdigit():
+                raise AccountError("a Telegram id is a number")
+            if text:
+                taken = s.scalars(select(User.id).where(columns[key] == text, User.id != (skip or ""))).first()
+                if taken:
+                    raise AccountError(f"that {key.replace('_', ' ')} already belongs to {taken}")
+            out[key] = text
+        return out
+
+
+def _first_error(e: Exception) -> str:
+    errors = getattr(e, "errors", None)
+    if callable(errors):
+        first = errors()[0]
+        where = ".".join(str(p) for p in first.get("loc", ()))
+        return f"{where}: {first.get('msg', 'invalid')}" if where else str(first.get("msg", "invalid"))
+    return str(e)
+
+
+class DbIdentityProvider:
+    """athena.identity backed by the users table. A disabled account is nobody: it can't approve or sign in."""
+
+    def __init__(self, accounts: Accounts):
+        self.accounts = accounts
+
+    def get(self, principal_id: str | None) -> Principal | None:
+        u = self.accounts.get(principal_id)
+        return principal_of(u) if u is not None and not u.disabled else None
+
+    def find_by_chat(self, surface: str, chat_user_id: str | int | None) -> Principal | None:
+        u = self.accounts.by_chat(surface, chat_user_id)
+        return principal_of(u) if u is not None else None
+
+    def find_by_email(self, email: str | None) -> Principal | None:
+        u = self.accounts.by_email(email)
+        return principal_of(u) if u is not None and not u.disabled else None
+
+    def all(self) -> list[Principal]:
+        return [principal_of(u) for u in self.accounts.list(include_disabled=False)]

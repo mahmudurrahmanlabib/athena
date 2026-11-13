@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Access{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% set tab = 'access' %}{% include "settings_nav.html" %}
+{% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
+<form method="post" action="/settings/access" class="panel stack">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <label>Allowed email domains<input type="text" name="allowed_email_domains" value="{{ settings.allowed_email_domains|join(' ') }}" placeholder="example.com"></label>
+  <p class="note">Space-separated. Admins can't create an account outside these. Empty allows any domain.</p>
+  <h2>Passwords</h2>
+  <label>Shortest password<input type="number" name="password_min_length" min="8" max="128" value="{{ settings.password_min_length }}"></label>
+  <label class="check"><input type="checkbox" name="password_require_mixed_case" {% if settings.password_require_mixed_case %}checked{% endif %}> Upper- and lowercase letters</label>
+  <label class="check"><input type="checkbox" name="password_require_digit" {% if settings.password_require_digit %}checked{% endif %}> A digit</label>
+  <label class="check"><input type="checkbox" name="password_require_symbol" {% if settings.password_require_symbol %}checked{% endif %}> A symbol</label>
+  <h2>Sessions and sign-in</h2>
+  <label>Session length, hours<input type="number" name="session_hours" min="0.25" max="2160" step="0.25" value="{{ settings.session_hours }}"></label>
+  <p class="note">Shortening it also shortens sessions already open.</p>
+  <label>Wrong tries allowed<input type="number" name="login_max_tries" min="3" max="100" value="{{ settings.login_max_tries }}"></label>
+  <label>…per this many minutes, per address and per account<input type="number" name="login_window_minutes" min="1" max="1440" value="{{ settings.login_window_minutes }}"></label>
+  <label class="check"><input type="checkbox" name="totp_allowed" {% if settings.totp_allowed %}checked{% endif %}> People may turn on two-factor sign-in (authenticator app)</label>
+  <div class="actions"><button class="primary">Save</button></div>
+</form>
+{% endblock %}
