@@ -213,6 +213,12 @@ connectors:
         platform: reddit
         kind: community
 
+  # - type: marketplace          # AppSumo questions, replies, reviews (features: {marketplace: true}; docs/CONNECTORS.md)
+  #   name: appsumo
+  #   listings:
+  #     - {site: appsumo, url: "https://appsumo.com/products/klasio/", product: Klasio}
+  #   poll_seconds: 900
+
   - type: manual                 # community managers submit Facebook Group posts etc. to /webhooks/community-intake
     name: community-intake
     enabled: true
@@ -239,6 +245,7 @@ connectors:
 #   team_scope: true       # teams own products; people see their teams' work (needs accounts)
 #   connector_store: true  # connectors added through /api/connectors, secrets encrypted with ATHENA_SECRET_KEY
 #   product_onboarding: true  # product sources, crawler, internal KB import, onboarding, Products pages (docs/PRODUCTS.md)
+#   marketplace: true      # type: marketplace connector (AppSumo) and the to-post queue
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.

@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}To post{% endblock %}
+{% block content %}
+<h1>To post ({{ items|length }})</h1>
+<p class="note">Approved answers for sites Athena can't post to, such as marketplaces. Paste each one exactly as shown, then mark it posted. Athena also marks it once your team's reply appears on the page.</p>
+{% for i in items %}
+<div class="panel">
+  <b>{{ i.case_title or i.draft_id }}</b> <span class="chip">{{ i.site or 'manual' }}</span>
+  <div class="note">{% if i.case_id %}<a href="/cases/{{ i.case_id }}">{{ i.case_id }}</a> · {% endif %}draft {{ i.draft_id }} · queued {{ i.queued_at }}</div>
+  {% if i.where %}<p>Post it here: <a href="{{ i.where }}" target="_blank" rel="noopener noreferrer">{{ i.where }}</a></p>{% endif %}
+  <pre class="body">{{ i.body }}</pre>
+  <div class="actions"><form method="post" action="/ui/to-post/{{ i.id }}/posted"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">Mark posted</button></form></div>
+</div>
+{% else %}<div class="panel note">Nothing waiting to be posted.</div>{% endfor %}
+{% endblock %}

@@ -31,6 +31,40 @@ The intake dedupes every event by `source + idempotency_key`, so redelivered web
 | `elevenlabs` | HMAC-verified post-call transcripts | — | `webhook_secret`, `tool_secret`, `reply_connector` |
 | `chat_webhook` | — | Slack/Mattermost/Discord/Google Chat notices | `url`, `style` |
 | `manual` | community-manager submissions | a "to post" queue for a human | `token` |
+| `marketplace` | listing pages (AppSumo): questions, replies, reviews | the "to post" queue, plus a team card | `listings: [{site, url, product, pages, reviews}]`, `poll_seconds` (900), `delay_seconds` (2), `user_agent` |
+
+### Marketplaces (AppSumo)
+
+`type: marketplace` (feature `marketplace`) watches marketplace listings, with one adapter per site. AppSumo is the first. AppSumo has no partner API for questions and answers, so the adapter reads the `__NEXT_DATA__` JSON on the listing's public questions and reviews pages. robots.txt allows those pages, and it identifies itself as `Athena-Support`.
+
+```yaml
+features: {marketplace: true}
+connectors:
+  - type: marketplace
+    name: appsumo
+    listings:
+      - {site: appsumo, url: "https://appsumo.com/products/klasio/", product: Klasio, pages: 2}
+    poll_seconds: 900
+```
+
+- **Questions** become customer cases, threaded by question. A **customer's reply** joins its question's case.
+- **Your team's replies** (AppSumo "partner" answers) are added to the case as outbound messages. They don't wake Athena.
+- **Reviews** become cases with their rating. Reviews under five stars are flagged: 1–2 stars are sev2, 3–4 stars sev3.
+- **Review counts without readable text.** If the page shows more reviews at some rating than it lets Athena read, a case still opens for that rating, linking to the reviews page.
+- **The first poll is a baseline.** Nothing already on the page becomes a case.
+- **No automatic acknowledgment.** A public thread gets a real answer.
+- **Unreadable pages fail loudly.** If a listing can't be read (the layout changed, or the site answered 403, 429 or 5xx), the connector raises a `monitor.alert`, which opens an incident and tells the team. When the listing reads again, the incident moves to recovering.
+
+AppSumo has no reply API, so approved answers go to the **to-post queue**. The team gets a card with the exact text and the link to post it on. The console's **To post** page (`GET /api/to-post`) lists what's waiting. Click **Mark posted** (`POST /api/to-post/{id}/posted`) after pasting it. Athena also marks it posted on its own once your team's reply shows up on the page.
+
+#### Switching off the n8n workflow
+
+Until this connector shipped, the n8n workflow "Klasio AppSumo - Q&A alerts (Slack + Telegram)" polled the same pages every 15 minutes. Run them side by side for a day, then switch n8n off:
+
+1. Turn the connector on (above) and run `athena tick` once. The first poll only records a baseline.
+2. Compare a day of alerts: every question and customer reply should appear both in n8n's Slack and Telegram alerts and as an Athena case.
+3. In n8n, open the workflow and toggle it **inactive**, or unpublish it. Keep it rather than deleting it, so you can switch back.
+4. If anything still posts AppSumo items to `POST /api/events` with `source: appsumo`, remove that too, or it will duplicate cases.
 
 ### FreeScout without the API module
 
