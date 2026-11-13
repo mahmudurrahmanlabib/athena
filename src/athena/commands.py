@@ -39,7 +39,7 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
     try:
         if name == "inbox":
             cases, incidents = athena.attention_queue()
-            cases = [c for c in cases if scope.allows(c.product_id)]
+            cases = [c for c in cases if scope.allows_case(c)]
             lines = [f"- `{c.id}` [{c.severity}] {c.title} — {c.status}" for c in cases[:30]]
             lines += [f"- `{i.id}` incident: {i.title} — {i.status}" for i in incidents]
             await say("Needs attention:\n" + ("\n".join(lines) if lines else "nothing right now."))
@@ -67,7 +67,7 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
                 await say(f"Rejected {args[0]}. Athena will rework it on the next cycle.")
         elif name == "case":
             snap = case_snapshot(athena, args[0])
-            if not scope.allows(snap["case"].get("product_id")):
+            if not scope.allows_case(snap["case"]):
                 raise ValueError(f"unknown case {args[0]}")
             await say("```json\n" + json.dumps(snap, indent=1, default=str)[:15000] + "\n```")
         elif name == "work":

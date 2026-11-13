@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from .connectors.chat_bot import Button, ChatBot, ChatMessage, Field, Row, private
 from .db import Approval, Case, Draft, Knowledge, QuestLog, ScheduledJob, TeamMember, now
 from .events import OPEN_STATUSES
+from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
     from .identity import Principal
@@ -419,24 +420,25 @@ class TeamDesk:
         base = self.config.web.public_url.rstrip("/")
         day_end = _utc(local(member, at).date() + timedelta(days=1), "00:00", member.timezone)
         out: list[Quest] = []
+        scope = scope_for(who)  # PRD R18: only their teams' products
         with self.db.session() as s:
-            for d in s.scalars(select(Draft).where(Draft.status == "pending", Draft.required_level <= who.max_level)
+            for d in s.scalars(_drafts_in(scope, select(Draft).where(Draft.status == "pending", Draft.required_level <= who.max_level))
                                .order_by(Draft.created_at).limit(MAX_QUESTS)):
                 out.append(Quest(f"approval:{d.id}", "approval", f"Approve or reject {d.kind} {d.id} r{d.revision}"
                                  + (f" on {d.case_id}" if d.case_id else ""), d.id, f"{base}/drafts/{d.id}", f"{d.id}:{d.revision}"))
             mine = self._mine(who)
             near = at - timedelta(minutes=policy.first_response_minutes / 2)
-            for c in s.scalars(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
-                                                  Case.first_response_at.is_(None), Case.created_at <= near, mine)
+            for c in s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
+                                                                     Case.first_response_at.is_(None), Case.created_at <= near, mine))
                                .order_by(Case.created_at).limit(MAX_QUESTS)):
                 out.append(Quest(f"sla:{c.id}", "sla", f"First response on {c.id} \"{c.title[:80]}\" is due", c.id, f"{base}/cases/{c.id}"))
-            for job, case in s.execute(select(ScheduledJob, Case).join(Case, Case.id == ScheduledJob.case_id).where(
+            for job, case in s.execute(scope.filter_cases(select(ScheduledJob, Case).join(Case, Case.id == ScheduledJob.case_id).where(
                     ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")),
-                    ScheduledJob.due_at < day_end, mine).order_by(ScheduledJob.due_at).limit(MAX_QUESTS)):
+                    ScheduledJob.due_at < day_end, mine)).order_by(ScheduledJob.due_at).limit(MAX_QUESTS)):
                 out.append(Quest(f"followup:{job.id}", "followup", f"Follow-up on {case.id} \"{case.title[:80]}\" goes out today",
                                  job.id, f"{base}/cases/{case.id}"))
             if who.max_level >= 3:
-                for k in s.scalars(select(Knowledge).where(Knowledge.org_id == org, Knowledge.status == "proposed")
+                for k in s.scalars(scope.filter_knowledge(select(Knowledge).where(Knowledge.org_id == org, Knowledge.status == "proposed"))
                                    .order_by(Knowledge.created_at).limit(3)):
                     out.append(Quest(f"knowledge:{k.id}", "knowledge", f"Verify or reject knowledge \"{k.title[:80]}\"", k.id, f"{base}/knowledge"))
         return out[:MAX_QUESTS]
@@ -587,14 +589,15 @@ class TeamDesk:
         """(dedupe key, text, draft) for things worth a ping now: new approvals they can make, and SLA risk on their cases."""
         out: list[tuple[str, str, dict[str, Any] | None]] = []
         since = member.opted_in_at or at
+        scope = scope_for(who)
         with self.db.session() as s:
-            drafts = list(s.scalars(select(Draft).where(Draft.status == "pending", Draft.required_level <= who.max_level,
-                                                        Draft.created_at >= since).order_by(Draft.created_at)))
+            drafts = list(s.scalars(_drafts_in(scope, select(Draft).where(Draft.status == "pending", Draft.required_level <= who.max_level,
+                                                                          Draft.created_at >= since)).order_by(Draft.created_at)))
             mine = self._mine(who)
-            risky = list(s.scalars(select(Case).where(
+            risky = list(s.scalars(scope.filter_cases(select(Case).where(
                 Case.org_id == self.config.organization_id, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
                 Case.first_response_at.is_(None), Case.created_at <= at - timedelta(minutes=self.config.policy.first_response_minutes / 2),
-                mine)))
+                mine))))
         for d in drafts:
             described = self.athena.dispatcher.describe(d)
             out.append((f"approval:{d.id}", ChatBot.headline(described), described))
@@ -663,3 +666,10 @@ class TeamDesk:
             sent += 1
         self.db.kv_set("team_nudge_times", member.id, recent)
         return sent
+
+
+def _drafts_in(scope: Scope, stmt: Any) -> Any:
+    """Drafts on cases this person may see (PRD R18), and drafts on no case."""
+    if scope.everything:
+        return stmt
+    return stmt.where(or_(Draft.case_id.is_(None), Draft.case_id.in_(scope.filter_cases(select(Case.id)))))
