@@ -22,6 +22,7 @@ The intake dedupes every event by `source + idempotency_key`, so redelivered web
 | `chatwoot` | webhook `message_created` (signed) | agent messages on the conversation's channel | `url`, `account_id`, `api_token`, `webhook_secret`, `inbox_ids` |
 | `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |
 | `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
+| `mattermost` | WebSocket (mentions, DMs), buttons and dialogs, `/athena` (tokens) | case threads, approval cards, answers | `url`, `bot_token`, `channel`, `alert_channel`, `action_token`, `command_token`; needs `features: {mattermost_bot: true}` |
 | `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`; needs `features: {slack_bot: true}` |
 | `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues | `token`, `repo`, `release_repos`, `webhook_secret`, `labels` |
 | `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
@@ -91,9 +92,31 @@ The connector's name is the URL path: a connector named `slack` listens at `/web
 - **Privacy.** Channel posts hide emails, phone numbers, keys and card numbers, and the console shows the full draft. Customer text is escaped, so it can't mention `@channel` or inject links.
 - **Security.** Every request must carry a valid `X-Slack-Signature`, and requests more than 5 minutes old are refused. Slack's retries are ignored because the first delivery was answered at once, and repeated events are dropped. Slow work runs in the background, because Slack gives up after 3 seconds.
 
+### Mattermost bot
+
+The same as the Slack bot (threads, approval cards, @Athena and DMs, `/athena`, "Hello Athena"), on a Mattermost bot account. It needs `features: {mattermost_bot: true}`. The `chat_webhook` connector stays available as simple mode.
+
+**Setup**
+
+1. Enable bot accounts (**System Console → Integrations → Bot Accounts**). Create a bot called `athena` with the owl as its picture, and copy its access token into `MATTERMOST_BOT_TOKEN`. Add the bot to your team and to the support channel.
+2. Allow Athena's host as an integration target: **System Console → Developer → Allowed Untrusted Internal Connections**, if Athena is on a private network.
+3. Create a slash command (**Integrations → Slash Commands**):
+   - trigger `athena`, method POST
+   - request URL `https://athena.example.com/webhooks/<name>`
+   - copy its token into `MATTERMOST_COMMAND_TOKEN`
+4. Set `action_token` to a long random secret (`openssl rand -hex 24`). Athena puts it in every button and dialog it sends and refuses any call that doesn't return it.
+5. Set `channel` to the support channel's **id** (Channel → View Info), and `url` to your Mattermost address. Buttons call back to `web.public_url`, so Mattermost must be able to reach it.
+6. Map reviewers with `mattermost_user_id` (or `email`, if Mattermost shows the bot email addresses).
+
+**How it differs from Slack**
+
+- Mentions and DMs arrive over the WebSocket API, which also covers DMs, where outgoing webhooks don't fire. It reconnects with backoff. Set `websocket: false` to turn it off, for example on a second Athena that only posts.
+- Buttons are interactive message actions, and the console link is in the card text, because Mattermost buttons can't open links.
+- Customer text can't `@mention` anyone or inject Markdown links.
+
 ### Routing team notices
 
-With `features: {chat_routing: true}`, the `slack`, `telegram` and `chat_webhook` connectors take `routes:`, which send a product, severity, case kind or notice kind to its own place:
+With `features: {chat_routing: true}`, the `slack`, `mattermost`, `telegram` and `chat_webhook` connectors take `routes:`, which send a product, severity, case kind or notice kind to its own place:
 
 ```yaml
   - type: slack

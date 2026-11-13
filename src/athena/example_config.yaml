@@ -73,6 +73,7 @@ reviewers:
     # role: lead                  # admin | operator | lead | support_engineer | engineer | viewer (default from max_level)
     telegram_id: ${ATHENA_LEAD_TELEGRAM_ID:-0}
     # slack_user_id: U012AB3CD    # approves from Slack buttons; or match by `email`
+    # mattermost_user_id: 8xk3...  # approves from Mattermost buttons
     acp: true                    # approves from an ACP client (Zed, etc.)
   - id: agent1
     name: Support Engineer
@@ -157,6 +158,18 @@ connectors:
     #   - {product: hosting, channel: "#hosting-support"}
     #   - {severity: [sev1, sev2], channel: "#support-urgent"}
     # ask_limit_per_hour: 20             # @Athena questions per person
+
+  # A Mattermost bot account (docs/CONNECTORS.md#mattermost-bot). Needs features: {mattermost_bot: true}.
+  - type: mattermost
+    name: mattermost             # buttons, dialogs, and /athena call /webhooks/mattermost
+    enabled: false
+    url: https://chat.example.com
+    bot_token: ${MATTERMOST_BOT_TOKEN}
+    channel: 4xp9fdt8pbgk3j6r7c8dgdqhmw     # the support channel's id
+    action_token: ${MATTERMOST_ACTION_TOKEN}   # a random secret Athena puts in its buttons and checks
+    command_token: ${MATTERMOST_COMMAND_TOKEN} # the /athena slash command's token
+    # alert_channel: <channel id>
+    # websocket: true             # mentions and DMs over Mattermost's WebSocket API
 
   - type: chat_webhook           # simple mode: one-way notices through an incoming webhook
     name: slack-webhook
