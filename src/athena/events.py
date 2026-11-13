@@ -126,6 +126,11 @@ class Intake:
                     connector=p.get("reply_connector") or ev.source,
                     thread_ref=thread_ref, product=p.get("product"), meta={"destination": p.get("reply_to"), "related_case": related},
                 )
+                # A connector may know more than the message says (a marketplace review's rating, PRD R4).
+                if p.get("severity") in ("sev1", "sev2", "sev3", "sev4"):
+                    case.severity = p["severity"]
+                if isinstance(p.get("case_meta"), dict):
+                    case.meta = {**p["case_meta"], **case.meta}
                 if case.product:
                     product = ProductStore(self.db).resolve(case.product)
                     case.product_id = product.id if product else None

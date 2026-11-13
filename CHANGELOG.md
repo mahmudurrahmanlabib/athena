@@ -41,6 +41,16 @@
   - `web.changed` for a known page re-crawls it at once.
   - The Knowledge page lists the entries that need review. A reviewer's decision closes the task and the quest.
   - Migration `0202_phase2_reviews`.
+- **Marketplace connector** (PRD R4; `type: marketplace`; `features: {marketplace: true}`; docs/CONNECTORS.md):
+  - One adapter per site. AppSumo, ported from the n8n workflow, reads the listing's `__NEXT_DATA__`.
+  - Questions become cases, customer replies join them, and the team's own replies are recorded without waking Athena.
+  - Reviews become cases with their rating, flagged below five stars. Counts whose text isn't readable still open a case per rating.
+  - The first poll is a baseline.
+  - An unreadable listing raises a monitor alert, which opens an incident and recovers on its own.
+  - Approved answers wait in the to-post queue (`post_queue`): a team card, the To post page, and Mark posted. Athena marks an answer posted on its own once the team's reply appears on the page.
+  - `Connector.auto_acknowledge`: marketplace threads get no automatic acknowledgment.
+  - Intake takes `severity` and `case_meta` from a connector.
+  - Migration `0203_phase2_post_queue`.
 
 ### Phase 1 (team chat)
 
