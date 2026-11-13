@@ -22,6 +22,7 @@ athena.example.com {
 - Set `web.public_url` so Telegram and Slack approval links point at the console.
 - Webhook endpoints: `/webhooks/<connector-name>`. Generic events: `POST /api/events` with `Authorization: Bearer $ATHENA_INTAKE_TOKEN`.
 - Health check: `GET /healthz`.
+- A full example deployment, weDevs' pilot, is in [`deploy/wedevs.example.yaml`](../deploy/wedevs.example.yaml) with its guide [`deploy/wedevs.md`](../deploy/wedevs.md). The guide covers the Slack app, Telegram alerts, FreeScout, Crisp, and AppSumo questions arriving from n8n through `/api/events`.
 
 ### Model providers in Docker
 

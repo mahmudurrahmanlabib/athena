@@ -55,3 +55,9 @@
   - **DM commands:** `pause`, `quiet`, `resume`, `stop`, `settings`, `help`.
   - New `team:` settings and an `athena team list` command.
 - **Mattermost bot** (`type: mattermost`, behind `features.mattermost_bot`). It does what the Slack bot does: case threads (`root_id`), approval cards (interactive actions checked against `action_token`), reject dialogs, @Athena and DMs over the WebSocket API, `/athena` (checked against the command token), routes and "Hello Athena". Only the transport differs (`connectors/mattermost.py`). `websockets` is now a declared dependency.
+- **weDevs pilot config.** `deploy/wedevs.example.yaml` sets up:
+  - the Slack bot in `#wedevs-nightowl`, Telegram group alerts, FreeScout through freescout-mcp (with the API connector as the alternative), Crisp with history, and the Klasio product plus placeholders
+  - reviewers with Slack ids, the Asia/Dhaka time zone, and every Phase 1 flag on except Mattermost
+  - humans approving every customer-facing message, including acks
+
+  It holds no secrets (`${VAR}` only, enforced by a test). `deploy/wedevs.md` is the setup guide, including how the existing n8n workflow posts AppSumo questions to `/api/events` (`source: appsumo`), so approved answers wait in a "to post" queue.
