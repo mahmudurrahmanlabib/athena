@@ -34,6 +34,8 @@ def register(sub: Any) -> None:
     u.set_defaults(fn=cmd_users_enable)
 
     p = sub.add_parser("secret-key", help=f"print a new key for {ENV_KEY} (encrypts connector secrets and 2FA seeds)")
+    p.add_argument("--rotate", action="store_true",
+                   help=f"re-encrypt stored secrets with the first key in {ENV_KEY} (put the new key first, keep the old one after it)")
     p.set_defaults(fn=cmd_secret_key)
 
 
@@ -102,6 +104,19 @@ def cmd_users_enable(args: argparse.Namespace) -> None:
 
 
 def cmd_secret_key(args: argparse.Namespace) -> None:
+    if args.rotate:
+        from .config import load_config
+        from .connector_store import ConnectorStore
+        from .db import Database
+
+        cfg = load_config(args.config)
+        db = Database(cfg.db_url)
+        db.create_all()
+        box = SecretBox.from_env(cfg.data_dir)
+        connectors = ConnectorStore(db, cfg.organization_id, box).rotate_key()
+        seeds = Accounts(db, cfg.organization_id, box).rotate_key()
+        print(f"Re-encrypted {connectors} connectors and {seeds} 2FA seeds with the first key. You can drop the old key now.")
+        return
     print(new_key())
     print(f"Put it in .env as {ENV_KEY}=... and keep a copy somewhere safe: without it, stored secrets can't be read.",
           file=sys.stderr)

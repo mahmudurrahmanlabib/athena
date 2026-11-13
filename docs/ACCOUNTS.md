@@ -112,3 +112,15 @@ athena users add sam@example.com --role support_engineer
 athena users reset-password sam@example.com
 athena users enable sam
 ```
+
+## Connector secrets kept in Athena
+
+With `features: {connector_store: true}` (and `accounts`), Admins and Operators can add connectors through `/api/connectors` instead of athena.yaml. The setup wizard and **Test connection** build on this.
+
+- **What counts as a secret:** tokens, passwords, keys, webhook secrets, and an MCP server's `env` and `headers`. They are encrypted with `ATHENA_SECRET_KEY` and stored apart from the other settings.
+- **Never shown in full:** the API and Settings → Connectors show `••••last4`. To keep a secret when you update a connector, send that masked value back, or leave the key out. `remove` drops a setting.
+- **Read-only yaml connectors:** connectors from athena.yaml are listed as managed in athena.yaml and can't be changed through the API. A connector added here can't take one of their names.
+- **No restart needed:** changes apply at once in `athena serve`. Other processes such as `athena acp` pick them up when they restart.
+- **Redacted everywhere:** Athena replaces every connector secret it knows (from here or from athena.yaml) in tool output, model input and log lines.
+- **Rotating the key:** put a new key first in `ATHENA_SECRET_KEY` and keep the old one after a comma, then run `athena secret-key --rotate`. Once it reports success, drop the old key.
+

@@ -17,6 +17,7 @@ from .access import Access
 from .accounts import Accounts, DbIdentityProvider
 from .brain import Brain, BrainUnavailable, Listener, RunResult
 from .config import Config
+from .connector_store import ConnectorStore, split
 from .connectors.base import ConnectorContext, ConnectorSet
 from .connectors.mcp import McpHub
 from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, now
@@ -26,6 +27,7 @@ from .identity import ConfigIdentityProvider, IdentityProvider
 from .knowledge import KnowledgeStore
 from .policy import Policy
 from .products import ProductStore
+from .redact import install_log_redaction, remember
 from .reports import daily_briefing
 from .secretbox import SecretBox
 from .supervisor import Supervisor
@@ -48,8 +50,9 @@ class Athena:
         self.identity: IdentityProvider = ConfigIdentityProvider(config)
         # Multi-user accounts (PRD R15): reviewers from athena.yaml are copied in, then the users table is who's who.
         self.accounts: Accounts | None = None
+        self._box: SecretBox | None = None
         if config.feature("accounts"):
-            self.accounts = Accounts(self.db, config.organization_id, SecretBox.from_env(config.data_dir))
+            self.accounts = Accounts(self.db, config.organization_id, self.secret_box)
             self.accounts.seed_from_reviewers(config.reviewers)
             self.identity = DbIdentityProvider(self.accounts)
         # Per-team access (PRD R18): every scope_for() narrows to the person's teams' products.
@@ -61,7 +64,14 @@ class Athena:
         self.products.sync(config.products)
         self.policy = Policy(config)
         self.ctx = ConnectorContext(self.db, config, identity=self.identity)
-        self.connectors = ConnectorSet(config.connectors, self.ctx)
+        # Connector secrets are remembered, so they're replaced in tool output, model input and logs.
+        install_log_redaction()
+        remember(*(split(c.settings, c.type)[1] for c in config.connectors))
+        self.connector_store: ConnectorStore | None = None
+        if config.feature("connector_store"):  # connectors added through the API, with encrypted secrets (PRD R1)
+            self.connector_store = ConnectorStore(self.db, config.organization_id, self.secret_box,
+                                                  yaml_names={c.name or c.type for c in config.connectors})
+        self.connectors = ConnectorSet(config.connectors + (self.connector_store.configs() if self.connector_store else []), self.ctx)
         self.knowledge = KnowledgeStore(self.db, config.organization_id)
         self.dispatcher = Dispatcher(self.db, config, self.policy, self.connectors, identity=self.identity)
         self.ctx.dispatcher = self.dispatcher
@@ -75,6 +85,35 @@ class Athena:
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
+
+    @property
+    def secret_box(self) -> SecretBox:
+        """The server key's box (ATHENA_SECRET_KEY), made on first use."""
+        if self._box is None:
+            self._box = SecretBox.from_env(self.config.data_dir)
+        return self._box
+
+    async def reload_connector(self, name: str) -> None:
+        """Swap in a database connector's new settings (or drop it when deleted or disabled) without a restart."""
+        old = self.connectors.remove(name)
+        self.toolbox.unregister_source(f"connector:{name}")
+        if old is not None:
+            try:
+                await old.stop()
+            except Exception:
+                log.exception("stopping connector %s failed", name)
+        stored = self.connector_store.get(name) if self.connector_store else None
+        if stored is None or not stored.record.enabled:
+            return
+        fresh = ConnectorSet([stored.config()], self.ctx).get(name)
+        if fresh is None:  # its type is still behind a feature flag
+            return
+        self.connectors.add(fresh)
+        if self._started:
+            await fresh.start()
+            for tool in fresh.tools():
+                tool.source = f"connector:{name}"
+                self.toolbox.register(tool)
 
     # ----- lifecycle --------------------------------------------------------------
 
