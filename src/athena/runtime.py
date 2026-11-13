@@ -36,6 +36,7 @@ from .products import ProductStore
 from .redact import install_log_redaction, remember
 from .releases import Releases
 from .reports import daily_briefing
+from .riskflags import RiskFlags
 from .secretbox import SecretBox
 from .sources import Sources
 from .supervisor import Supervisor
@@ -121,6 +122,7 @@ class Athena:
         self.brain = Brain(config, self.toolbox, self.db, client)
         self.techwatch = TechWatch(self)  # off until `features: {vuln_watch: true}`
         self.feedback = Feedback(self)  # off until csat_survey, voice_of_customer or review_prompts is on
+        self.riskflags = RiskFlags(self)  # off until `features: {risk_flags: true}`
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -239,6 +241,11 @@ class Athena:
                 stats["feedback"] = feedback
         except Exception:
             log.exception("feedback failed")
+        try:
+            if (flags := await self.riskflags.tick()) is not None:
+                stats["risk_flags"] = flags
+        except Exception:
+            log.exception("risk flags failed")
         stats["started"] = await self._dispatch_work()
         if wait and self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)

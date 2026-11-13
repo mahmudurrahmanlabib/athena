@@ -1,0 +1,214 @@
+"""VIP and risk flags: raised from records and by the model, routed to a person, and never changing what's sent."""
+
+from __future__ import annotations
+
+import re
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from athena.config import ConnectorConfig
+from athena.connectors.base import Connector, Delivery, register
+from athena.db import AuditEvent, Case, Customer, Draft, Message, now
+from athena.db_feedback import CsatResponse
+from athena.db_flags import CaseFlag
+from athena.runtime import Athena
+from athena.tooling import ToolContext
+from athena.tools import case_snapshot
+from athena.web.app import create_app
+
+from conftest import FakeClient, make_config, message_event
+
+
+@register
+class FlagsDesk(Connector):
+    type = "flags_desk"
+    capabilities = frozenset({"deliver", "notify"})
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.sent: list[Delivery] = []
+        self.notices: list[dict[str, Any]] = []
+
+    async def deliver(self, d: Delivery) -> str:
+        self.sent.append(d)
+        return f"ref-{len(self.sent)}"
+
+    async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
+                     kind: str | None = None) -> None:
+        self.notices.append({"text": text, "case": case, "kind": kind})
+
+
+def build(tmp_path: Any, *, on: bool = True, **risk: Any) -> tuple[Athena, FlagsDesk]:
+    cfg = make_config(tmp_path, products=["Klasio"], features={"risk_flags": on},
+                      connectors=[ConnectorConfig(type="flags_desk", name="desk")])
+    for k, v in risk.items():
+        setattr(cfg.risk_flags, k, v)
+    athena = Athena(cfg, client=FakeClient([]))
+    return athena, athena.connectors.get("desk")  # type: ignore[return-value]
+
+
+def flags(athena: Athena, case_id: str) -> dict[str, CaseFlag]:
+    return {f.type: f for f in athena.riskflags.active(case_id)}
+
+
+async def test_off_without_its_flag(tmp_path):
+    athena, desk = build(tmp_path, on=False)
+    case_id = (await athena.ingest(message_event(body="I want a refund now", product="Klasio"))).case_id
+    assert await athena.riskflags.tick() is None
+    assert "flag_case" not in athena.toolbox.tools and "flags" not in case_snapshot(athena, case_id)
+
+
+async def test_refund_language_raises_a_routed_flag_once(tmp_path):
+    athena, desk = build(tmp_path)
+    case_id = (await athena.ingest(message_event(body="This is broken again. I want a refund for this month.", product="Klasio"))).case_id
+    stats = await athena.riskflags.tick()
+    assert stats["phrases"] == 1
+    refund = flags(athena, case_id)["refund"]
+    assert refund.source == "rule" and "refund for this month" in refund.evidence[0] and refund.routed_to == "lead"
+    [notice] = [n for n in desk.notices if n["kind"] == "risk_flag"]
+    assert "Refund flag" in notice["text"] and "For lead" in notice["text"] and "approved L4 action" in notice["text"]
+    assert notice["case"]["id"] == case_id
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        note = s.scalars(select(Message).where(Message.case_id == case_id, Message.author == "riskflags")).one()
+    assert case.needs_attention and "Draft a reply for lead to approve" in note.body
+
+    await athena.ingest(message_event(body="Still waiting on that refund.", key="m2", product="Klasio"))
+    await athena.riskflags.tick()
+    assert len([n for n in desk.notices if n["kind"] == "risk_flag"]) == 1  # already up: evidence added, nobody re-pinged
+    assert len(flags(athena, case_id)["refund"].evidence) == 2
+
+
+async def test_flags_never_change_what_is_sent(tmp_path):
+    """The auto-acknowledgment and every draft's level are the same with or without a flag."""
+    plain, plain_desk = build(tmp_path / "plain", on=False)
+    flagged, flagged_desk = build(tmp_path / "flagged")
+    body = "My lawyer will hear about this. I'm switching to another provider and want a refund."
+    for athena in (plain, flagged):
+        case_id = (await athena.ingest(message_event(body=body, product="Klasio"))).case_id
+        await athena.riskflags.tick()
+        athena.dispatcher.create_draft(kind="reply", body="We're on it.", case_id=case_id)
+    assert set(flags(flagged, case_id)) == {"legal", "refund", "at_risk"}
+    def sent(desk: FlagsDesk) -> list[tuple[str, str]]:
+        return [(d.kind, re.sub(r"case_[0-9a-f]+", "case_x", d.body)) for d in desk.sent]
+
+    assert sent(plain_desk) == sent(flagged_desk) and sent(flagged_desk)[0][0] == "ack"  # the same automatic acknowledgment
+    for athena in (plain, flagged):
+        with athena.db.session() as s:
+            assert [(d.kind, d.required_level, d.status) for d in s.scalars(select(Draft).where(Draft.kind == "reply"))] == [("reply", 3, "pending")]
+
+
+async def test_a_flag_raises_severity_but_never_lowers_it(tmp_path):
+    athena, desk = build(tmp_path)
+    a = (await athena.ingest(message_event(body="Expect to hear from my attorney.", product="Klasio"))).case_id
+    b = (await athena.ingest(message_event(body="Talking to my attorney now.", thread="t2", key="m2", product="Klasio"))).case_id
+    with athena.db.session() as s:
+        s.get(Case, b).severity = "sev1"
+    await athena.riskflags.tick()
+    with athena.db.session() as s:
+        assert s.get(Case, a).severity == "sev2" and s.get(Case, b).severity == "sev1"
+
+
+async def test_vip_from_the_list_and_from_a_person(tmp_path):
+    athena, desk = build(tmp_path, vip_domains=["bigco.com"])
+    ev = message_event(body="Quick question about exports", product="Klasio")
+    ev.payload["customer"] = {"name": "Ana", "email": "ana@bigco.com"}
+    case_id = (await athena.ingest(ev)).case_id
+    await athena.riskflags.tick()
+    assert flags(athena, case_id)["vip"].source == "rule"
+
+    other = (await athena.ingest(message_event(body="Hello", thread="t9", key="m9", product="Klasio"))).case_id
+    with athena.db.session() as s:
+        customer_id = s.get(Case, other).customer_id
+    with TestClient(create_app(athena, run_loop=False)) as client:
+        r = client.post(f"/api/flags/customers/{customer_id}/vip", json={"vip": True, "note": "Lifetime deal, tier 3"},
+                        auth=("lead", "lead-token"))
+        assert r.status_code == 200 and r.json()["vip"] and r.json()["badges"] == ["vip"]
+    assert flags(athena, other)["vip"].source == "person"
+
+
+async def test_vip_flag_goes_to_on_call_outside_hours(tmp_path, monkeypatch):
+    import athena.ownership as ownership
+
+    athena, desk = build(tmp_path, vip_emails=["priya@example.com"])
+    monkeypatch.setattr(ownership, "in_working_hours", lambda athena, person: False)
+    monkeypatch.setattr(ownership, "on_call", lambda athena, product_id: athena.identity.get("cto"))
+    case_id = (await athena.ingest(message_event(body="Site is down", product="Klasio"))).case_id
+    await athena.riskflags.tick()
+    vip = flags(athena, case_id)["vip"]
+    assert vip.routed_to == "cto"
+    [notice] = [n for n in desk.notices if n["kind"] == "risk_flag"]
+    assert "For cto (on call)" in notice["text"]
+
+
+async def test_waits_reopens_and_low_scores_mean_at_risk(tmp_path):
+    athena, desk = build(tmp_path, long_wait_hours=8, reopen_threshold=2)
+    waiting = (await athena.ingest(message_event(body="Any update?", product="Klasio"))).case_id
+    answered = (await athena.ingest(message_event(body="Any update?", thread="a", key="a0", product="Klasio"))).case_id
+    reply = athena.dispatcher.create_draft(kind="reply", body="Fixed: the cache is purged.", case_id=answered)
+    await athena.dispatcher.approve(reply.id, "agent", revision=reply.revision)
+    await athena.riskflags.tick(now() + timedelta(hours=9))
+    assert "waited 9h" in flags(athena, waiting)["at_risk"].reason  # the automatic acknowledgment isn't an answer
+    assert "at_risk" not in flags(athena, answered)
+
+    reopened = (await athena.ingest(message_event(body="Hi", thread="r", key="r0", product="Klasio"))).case_id
+    with athena.db.session() as s:
+        s.add_all([AuditEvent(org_id="test", case_id=reopened, actor="desk", action="case.reopened") for _ in range(2)])
+    rated = (await athena.ingest(message_event(body="Hi", thread="c", key="c0", product="Klasio"))).case_id
+    with athena.db.session() as s:
+        s.add(CsatResponse(org_id="test", case_id=rated, token="tok", score=1, answered_at=now()))
+    await athena.riskflags.tick()
+    assert "reopened 2 times" in flags(athena, reopened)["at_risk"].reason
+    assert "rated their case 1/5" in flags(athena, rated)["at_risk"].reason
+
+
+async def test_the_model_flags_anger_with_evidence(tmp_path):
+    athena, desk = build(tmp_path)
+    case_id = (await athena.ingest(message_event(body="THIS IS THE THIRD TIME. Unacceptable.", product="Klasio"))).case_id
+    ctx = ToolContext(origin="proactive", case_id=case_id)
+    out = await athena.toolbox.call("flag_case", {"case_id": case_id, "type": "angry", "reason": "Repeated failure, shouting",
+                                                  "evidence": ["THIS IS THE THIRD TIME. Unacceptable."]}, ctx)
+    assert not out.is_error and "Flagged Angry" in out.content
+    assert flags(athena, case_id)["angry"].source == "model"
+    empty = await athena.toolbox.call("flag_case", {"case_id": case_id, "type": "vip", "reason": "big", "evidence": []}, ctx)
+    assert empty.is_error and "needs evidence" in empty.content
+    snap = case_snapshot(athena, case_id)
+    assert [f["type"] for f in snap["flags"]] == ["angry"]
+
+
+def test_api_and_badges(tmp_path):
+    import asyncio
+
+    athena, desk = build(tmp_path)
+    case_id = asyncio.run(athena.ingest(message_event(body="Hello", product="Klasio"))).case_id
+    auth = ("agent", "agent-token")
+    with TestClient(create_app(athena, run_loop=False)) as client:
+        assert client.post(f"/api/flags/cases/{case_id}", json={"type": "nope", "reason": "x"}, auth=auth).status_code == 400
+        raised = client.post(f"/api/flags/cases/{case_id}", json={"type": "at_risk", "reason": "Mentioned a competitor on a call"},
+                             auth=auth).json()
+        assert raised["created"] and raised["source"] == "person"
+        assert [f["type"] for f in client.get("/api/flags", auth=auth).json()] == ["at_risk"]
+        page = client.get(f"/cases/{case_id}", auth=auth)
+        assert 'class="chip flag at_risk"' in page.text and "At risk" in page.text
+        with athena.db.session() as s:
+            customer_id = s.scalars(select(Customer)).one().id
+        assert client.get(f"/api/flags/customers/{customer_id}", auth=auth).json()["badges"] == ["at_risk"]
+        cleared = client.post(f"/api/flags/{raised['id']}/clear", json={"note": "Spoke to them; staying"}, auth=auth).json()
+        assert cleared["cleared_by"] == "agent"
+        assert client.get("/api/flags", auth=auth).json() == []
+        assert client.get("/api/flags").status_code == 401
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Can I get my money back?", {"refund"}), ("Please cancel my subscription", {"cancel"}),
+    ("We're switching to another tool", {"churn"}), ("I'll post this on Twitter", {"public"}),
+    ("My lawyer says otherwise", {"legal"}), ("How do I export my data?", set()),
+])
+def test_signal_phrases(text, expected):
+    from athena.signals import detect
+
+    assert set(detect(text)) == expected
