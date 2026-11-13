@@ -26,6 +26,14 @@ model:
   # cli_path: /usr/local/bin/claude       # claude-code / codex binary if not on PATH
   # timeout_seconds: 900                  # per run, CLI providers
 
+# More models operators can switch to per conversation, from the model menu of an ACP client (Agent WebUI, Zed).
+# The proactive loop always uses `model`. Unset fields come from `model`; a choice on another provider doesn't
+# inherit `name`. See docs/PROVIDERS.md#several-models.
+# models:
+#   - {id: haiku, label: Claude Haiku 5.5, name: claude-haiku-5-5}
+#   - {id: gpt, label: GPT-6.1 Sol (OpenRouter), provider: openrouter, name: openai/gpt-6.1-sol}
+#   - {id: my-claude, label: Claude Opus 5.5 (my Claude account), provider: claude-code, name: claude-opus-5-5}
+
 policy:
   human_approval_from: 3          # L3+ (individual customer messages, production changes) waits for a human
   auto_allowed_up_to: 2           # L2 (templated acks, engineering tickets, team notices) runs by policy

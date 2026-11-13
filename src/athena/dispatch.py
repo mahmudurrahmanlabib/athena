@@ -297,8 +297,9 @@ class Dispatcher:
                 case = s.get(Case, d.case_id)
                 title = case.title if case else ""
         return {
-            "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind,
-            "level": d.required_level, "case_id": d.case_id, "case_title": title, "body": d.body,
+            "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "status": d.status,
+            "level": d.required_level, "case_id": d.case_id, "case_title": title, "subject": d.subject, "body": d.body,
+            "connector": d.connector, "destination": d.destination, "created_at": d.created_at.isoformat() + "Z" if d.created_at else None,
             "internal_summary": d.internal_summary, "confidence": d.confidence, "evidence": d.evidence,
             "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}",
         }

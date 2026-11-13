@@ -105,3 +105,17 @@ def test_missing_credentials_means_supervisor_only(athena, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_PROFILE", "athena-test-nonexistent")
     athena.brain.provider._client = None
     assert athena.brain.available is False
+
+
+def test_system_prompt_names_the_company_only_when_configured(tmp_path):
+    from athena.brain import load_system_prompt
+
+    from conftest import make_config
+
+    cfg = make_config(tmp_path)
+    cfg.organization_name = ""
+    prompt = load_system_prompt(cfg)
+    assert "You work for" not in prompt and '# Your team' in prompt and 'Sign customer messages as "Support Team"' in prompt
+    cfg.organization_name, cfg.products = "FlyWP", ["hosting"]
+    prompt = load_system_prompt(cfg)
+    assert "# Organization\n\nYou work for FlyWP." in prompt and "Supported products: hosting." in prompt

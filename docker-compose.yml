@@ -1,6 +1,9 @@
 services:
   athena:
-    build: .
+    build:
+      context: .
+      args:
+        AGENTS: ${ATHENA_AGENTS:-}   # "claude" adds Claude Code, for `provider: claude-code` models
     restart: unless-stopped
     env_file: .env
     volumes:

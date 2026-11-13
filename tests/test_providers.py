@@ -144,6 +144,8 @@ def fake_cli(tmp_path, flavor, monkeypatch, mode="ok") -> tuple[str, Path]:
     monkeypatch.setenv("FAKE_CLI_FLAVOR", flavor)
     monkeypatch.setenv("FAKE_CLI_RECORD", str(record))
     monkeypatch.setenv("FAKE_CLI_MODE", mode)
+    # The fake CLI plays its own sign-in state (FAKE_CLI_MODE); this only gets it past Athena's Linux pre-check.
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "fake-token")
     return str(script), record
 
 

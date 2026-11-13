@@ -8,15 +8,21 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 
 
+ProviderName = Literal["anthropic", "openrouter", "openai", "claude-code", "codex"]
+
+
 class ModelConfig(BaseModel):
+    # How chat clients (ACP model menu, dashboard) name this model. The default model's id is "default".
+    id: str = "default"
+    label: str | None = None
     # anthropic | openrouter | openai | claude-code | codex
-    provider: Literal["anthropic", "openrouter", "openai", "claude-code", "codex"] = "anthropic"
+    provider: ProviderName = "anthropic"
     name: str | None = None  # provider-specific model id; None = the provider's default
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     max_tokens: int = 16000
@@ -28,6 +34,30 @@ class ModelConfig(BaseModel):
     base_url: str | None = None  # Anthropic-compatible gateway, or an OpenAI-compatible endpoint (Ollama, vLLM, ...)
     cli_path: str | None = None  # claude / codex binary for the CLI providers
     timeout_seconds: float = 900  # wall-clock limit per run for the CLI providers
+
+
+class ModelChoice(BaseModel):
+    """One more model operators can pick in chat (`models:` in athena.yaml).
+
+    Unset fields come from `model`. A choice on another provider doesn't inherit `name`, `base_url`, or
+    `api_key_env`, which only make sense for the provider they were written for.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    label: str | None = None
+    provider: ProviderName | None = None
+    name: str | None = None
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    max_tokens: int | None = None
+    max_turns: int | None = None
+    fallbacks: bool | None = None
+    show_thinking: bool | None = None
+    api_key_env: str | None = None
+    base_url: str | None = None
+    cli_path: str | None = None
+    timeout_seconds: float | None = None
 
 
 class Reviewer(BaseModel):
@@ -110,12 +140,13 @@ class McpServerConfig(BaseModel):
 
 class Config(BaseModel):
     organization_id: str = "default"
-    organization_name: str = "Support"
+    organization_name: str = ""  # the company Athena works for; empty = Athena names no company
     products: list[str] = Field(default_factory=list)
     data_dir: str = "./data"
     database_url: str | None = None
     timezone: str = "UTC"
-    model: ModelConfig = Field(default_factory=ModelConfig)
+    model: ModelConfig = Field(default_factory=ModelConfig)  # the proactive loop's model, and chat's default
+    models: list[ModelChoice] = Field(default_factory=list)  # more models operators can switch to in chat
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
     proactive: ProactiveConfig = Field(default_factory=ProactiveConfig)
     web: WebConfig = Field(default_factory=WebConfig)
@@ -132,6 +163,26 @@ class Config(BaseModel):
     def source_path(self) -> str | None:
         """The athena.yaml this config came from, if any."""
         return self._source_path
+
+    @model_validator(mode="after")
+    def _unique_model_ids(self) -> Config:
+        self.model_choices()
+        return self
+
+    def model_choices(self) -> list[ModelConfig]:
+        """`model` first, then each of `models` filled in from it. Ids are unique."""
+        base = self.model
+        choices = [base]
+        for choice in self.models:
+            if any(c.id == choice.id for c in choices):
+                raise ValueError(f"model id '{choice.id}' is used twice (the default model's id is '{base.id}')")
+            fields = choice.model_dump(exclude_unset=True)
+            fields.setdefault("label", None)  # a label names one model; never inherit the default's
+            if fields.get("provider", base.provider) != base.provider:
+                for key in ("name", "base_url", "api_key_env"):
+                    fields.setdefault(key, None)
+            choices.append(base.model_copy(update=fields))
+        return choices
 
     @property
     def db_url(self) -> str:
