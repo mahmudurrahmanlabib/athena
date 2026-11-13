@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import re
+from typing import Any
 
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[REDACTED PRIVATE KEY]"),
@@ -34,6 +36,61 @@ def _mask_card(m: re.Match[str]) -> str:
 
 
 def redact(value: str) -> str:
+    value = forget_known(value)
     for pattern, repl in _PATTERNS:
         value = pattern.sub(repl, value)
     return _CARD.sub(_mask_card, value)
+
+
+# ----- secrets Athena knows (connector tokens from the UI or athena.yaml) ---------------------
+# Patterns can't recognise every vendor's token, so the values themselves are remembered and replaced wherever they
+# show up: tool output and case text the model reads (redact), and log lines (the record factory below).
+
+_KNOWN: set[str] = set()
+MIN_KNOWN = 8  # shorter values (ports, ids, "true") would blank out ordinary text
+
+
+def remember(*values: Any) -> None:
+    """Treat these values as secrets from now on. Nested dicts and lists are walked."""
+    for v in values:
+        if isinstance(v, dict):
+            remember(*v.values())
+        elif isinstance(v, (list, tuple)):
+            remember(*v)
+        elif isinstance(v, str) and len(v.strip()) >= MIN_KNOWN:
+            _KNOWN.add(v.strip())
+
+
+def forget_known(value: str) -> str:
+    if not _KNOWN or not value:
+        return value
+    for secret in sorted(_KNOWN, key=len, reverse=True):
+        if secret in value:
+            value = value.replace(secret, "[REDACTED SECRET]")
+    return value
+
+
+_factory_installed = False
+
+
+def install_log_redaction() -> None:
+    """Every log record, from any logger or handler, loses the secrets Athena knows. Safe to call more than once."""
+    global _factory_installed
+    if _factory_installed:
+        return
+    previous = logging.getLogRecordFactory()
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = previous(*args, **kwargs)
+        if _KNOWN:
+            try:
+                message = record.getMessage()
+            except Exception:  # a malformed record is the logging module's problem, not ours
+                return record
+            clean = forget_known(message)
+            if clean != message:
+                record.msg, record.args = clean, None
+        return record
+
+    logging.setLogRecordFactory(factory)
+    _factory_installed = True

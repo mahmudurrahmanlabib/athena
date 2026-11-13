@@ -16,7 +16,7 @@
     <a href="/knowledge">Knowledge</a>
     {% if chat %}<a href="/chat">Chat</a>{% endif %}
     <a href="/api/docs">API</a>
-    {% if accounts and me.role == 'admin' %}<a href="/settings/users">Settings</a>{% endif %}
+    {% if accounts and me.role == 'admin' %}<a href="/settings/users">Settings</a>{% elif accounts and me.role == 'operator' and connectors_on %}<a href="/settings/connectors">Connectors</a>{% endif %}
   </nav>
   {% if accounts %}<span class="me"><a href="/account">{{ me.name or me.id }}</a> · {% if me.max_level %}up to L{{ me.max_level }}{% else %}{{ me.role|replace('_', ' ') }}{% endif %}
     <form method="post" action="/logout" class="inline"><button class="link">Sign out</button></form></span>
