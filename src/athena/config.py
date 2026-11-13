@@ -130,6 +130,8 @@ FEATURES: dict[str, str] = {
     "voice_of_customer": "Weekly voice-of-the-customer report per product",
     "review_prompts": "Review (Trustpilot) invite drafts for every eligible customer when a case closes",
     "risk_flags": "VIP and risk flags on cases and customers (refund, legal, churn, anger), routed to the product lead or on-call",
+    "n8n_tools": "n8n webhook workflows registered as Athena tools (n8n_<name>), gated by their level",
+    "product_levels": "Per-product action levels: a lead raises or lowers a tool's or draft kind's level for one product",
 }
 
 

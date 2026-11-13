@@ -71,24 +71,25 @@ class Toolbox:
             return ToolOutcome(f"Invalid input for {name}: {problem}", is_error=True)
 
         athena = self.athena
-        if athena.policy.needs_human(tool.level):
+        level = athena.levels.for_tool(tool, ctx.case_id)  # the product's override, never below the floor
+        if athena.policy.needs_human(level):
             operator = athena.identity.get(ctx.operator or next((r.id for r in athena.config.reviewers if r.acp), None))
-            if permission is not None and operator is not None and athena.policy.can_approve(operator, tool.level) \
-                    and athena.policy.approvals_required(tool.level) == 1:
+            if permission is not None and operator is not None and athena.policy.can_approve(operator, level) \
+                    and athena.policy.approvals_required(level) == 1:
                 decision = await permission(tool, tool_input)
                 athena.db.audit(athena.config.organization_id, operator.id, f"permission.{decision}", ctx.case_id,
-                                tool=name, level=tool.level, via=ctx.origin)
+                                tool=name, level=level, via=ctx.origin)
                 if decision != "allow":
                     return ToolOutcome(f"The operator declined {name}. Do not retry it without new information.")
             else:
                 draft = athena.dispatcher.create_draft(
-                    kind="action", body=_describe_action(tool, tool_input), case_id=ctx.case_id,
-                    incident_id=ctx.incident_id, required_level=tool.level, action={"tool": name, "input": tool_input},
-                    internal_summary=f"Athena wants to run {name} (L{tool.level}).", created_by=ctx.actor,
+                    kind="action", body=_describe_action(tool, tool_input, level), case_id=ctx.case_id,
+                    incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
+                    internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
                     thread_key=f"{ctx.case_id or ctx.incident_id or 'org'}:action:{name}",
                 )
                 await athena.dispatcher.submit(draft)
-                return ToolOutcome(f"{name} is L{tool.level} and needs human approval. Queued as draft {draft.id}; "
+                return ToolOutcome(f"{name} is L{level} and needs human approval. Queued as draft {draft.id}; "
                                    f"it has NOT run. Continue with what you can do now.", queued_draft=draft.id)
         return await self.run(tool, tool_input, ctx)
 
@@ -109,7 +110,8 @@ class Toolbox:
         if tool is None:
             raise RuntimeError(f"approved tool '{action.get('tool')}' is no longer available")
         out = await self.run(tool, action.get("input") or {}, ToolContext(origin="approved", case_id=draft.case_id,
-                                                                          incident_id=draft.incident_id, actor="approved"))
+                                                                          incident_id=draft.incident_id, actor="approved",
+                                                                          extra={"draft_id": draft.id, "revision": draft.revision}))
         if out.is_error:
             raise RuntimeError(out.content)
         if draft.case_id:
@@ -145,8 +147,9 @@ def _validate(sch: dict[str, Any], data: Any) -> str | None:
     return None
 
 
-def _describe_action(tool: Tool, tool_input: dict[str, Any]) -> str:
-    return f"Run `{tool.name}` (L{tool.level}, from {tool.source}) with:\n{json.dumps(tool_input, indent=2, default=str)}"
+def _describe_action(tool: Tool, tool_input: dict[str, Any], level: int | None = None) -> str:
+    level = tool.level if level is None else level
+    return f"Run `{tool.name}` (L{level}, from {tool.source}) with:\n{json.dumps(tool_input, indent=2, default=str)}"
 
 
 def _iso(dt: datetime | None) -> str | None:

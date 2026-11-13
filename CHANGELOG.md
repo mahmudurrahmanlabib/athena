@@ -11,6 +11,10 @@
   - `review_prompts`: Trustpilot-compliant review invites for every eligible customer when a case closes, drafted at L3 for the engineer. They never depend on the rating, skip customers who opted out or were invited within the cooldown, and use linted templates.
   - New tables `csat_responses` and `review_invites` (migration `0405_feedback`), the intake hook `Intake.interceptors`, draft kinds `survey` and `review_invite`, public pages under `/feedback/`, and `/api/feedback/*`.
 - **VIP and risk flags** (PRD R22, behind `features.risk_flags`). Rules raise flags from records: refund, churn, legal and public-escalation phrases, long waits for a real answer, repeated reopens, low satisfaction, and VIP lists. The model raises anger and CRM value through the `flag_case` tool, with evidence. A new flag can raise severity (never lower it) and goes to the product lead, or on-call outside hours, with a next step, and Athena drafts a reply for approval. Flags never change what a customer is sent. Badges show on the case page and in the case record. New table `case_flags` (migration `0406_case_flags`), the `risk_flag` notice kind, and `/api/flags/*`.
+- **Routine work at set levels** (PRD R10):
+  - `n8n_tools`: n8n webhook workflows registered through `/api/n8n-tools` become `n8n_<name>` tools behind the usual gate. At L3+ a call becomes an action draft. Workflows that change customer data are L4 at least, carry an idempotency key per approval, and keep their secrets in environment variables.
+  - `product_levels`: a lead overrides a tool's or draft kind's level per product (`/api/levels/products/{slug}`). Actions that need a person by default always do, and L4/L5 can only be raised. The tool gate (`Toolbox.call`) and `Dispatcher.create_draft` use the case's product.
+  - New tables `n8n_tools` and `product_action_levels` (migration `0402_routine_work`).
 
 ### Phase 1 (team chat)
 

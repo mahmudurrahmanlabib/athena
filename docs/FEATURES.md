@@ -171,6 +171,25 @@ Behind `features: {risk_flags: true}`. Flags are internal badges (VIP, At risk, 
   - `GET /api/flags`, `POST /api/flags/cases/{id}` (a person flags), `POST /api/flags/{id}/clear`
   - `GET /api/flags/customers/{id}` (the customer's badges) and `POST /api/flags/customers/{id}/vip`
 
+## Routine work at set levels
+
+- **n8n workflows as tools** (`features: {n8n_tools: true}`). A lead registers a webhook workflow (`POST /api/n8n-tools`) and Athena exposes it as `n8n_<name>`. Each workflow has:
+  - a name
+  - a description for the model
+  - an input schema (unknown fields are always refused)
+  - the URL
+  - a level
+  - optionally a product it's limited to
+  - optionally a header name plus the *name* of the environment variable holding its value (secrets never go in the database)
+
+  Calls go through the same gate as every tool. At L3+ the call becomes an action draft, and the workflow runs only after a reviewer cleared for that level approves the exact input. Workflows marked `changes_customer_data` (refunds, licences) are L4 at least. An approved run carries `X-Athena-Idempotency-Key: <draft>:r<revision>`, so the workflow can dedupe, and the dispatcher never runs an approval twice. Responses are redacted before the model reads them.
+- **Per-product action levels** (`features: {product_levels: true}`). A lead raises or lowers the level of any tool (`add_note`, `escalate_to_engineering`, an MCP or n8n tool) or draft kind (`draft:reply`, `draft:ack`, …) for one product (`PUT /api/levels/products/{slug}`). Floors are enforced in code:
+  - Anything that needs a person by default (L3+, such as individual customer messages) always does.
+  - L4 and L5 actions can only be raised.
+  - Routine internal work below the approval line can move freely.
+
+  The gate uses the case's product, both for tool calls and for new drafts. `GET /api/levels/products/{slug}` shows each action's default, floor, override and effective level.
+
 ## Voice support
 
 - **Post-call webhook.** ElevenLabs transcripts are HMAC-verified with a timestamp tolerance. Each one lands in the caller's case or a new one. No automatic acknowledgment is sent after a call.

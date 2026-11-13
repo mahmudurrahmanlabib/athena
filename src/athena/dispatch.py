@@ -71,6 +71,8 @@ class Dispatcher:
         self.connectors = connectors
         self.org_id = config.organization_id
         self.action_executor: Callable[[dict[str, Any], Draft], Awaitable[str]] | None = None
+        # (kind, product_id, default level) -> the level a new draft gets (automation.levels: per-product overrides)
+        self.level_for: Callable[[str, str | None, int], int] | None = None
         self.on_sent: list[Callable[[Draft], Awaitable[None]]] = []
 
     # ----- drafting ---------------------------------------------------------------
@@ -98,6 +100,8 @@ class Dispatcher:
             case = s.get(Case, case_id) if case_id else None
             if case_id and case is None:
                 raise DispatchError(f"unknown case {case_id}")
+            if self.level_for is not None and case is not None:
+                required_level = self.level_for(kind, case.product_id, int(required_level))
             if case is not None and (kind in CUSTOMER_KINDS or kind in AFTER_CLOSE_KINDS):
                 connector = connector or case.connector
                 destination = destination or (case.meta or {}).get("destination") or case.thread_ref
