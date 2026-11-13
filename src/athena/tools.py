@@ -32,6 +32,9 @@ PermissionFn = Callable[[Tool, dict[str, Any]], Awaitable[str]]
 CASE_STATUSES = ("new", "triaged", "investigating", "awaiting_customer", "escalated")
 DEV_STATES = ("open", "fix_proposed", "merged", "released", "deployed", "verified", "closed")
 MAX_RESULT_CHARS = 20000
+# Runs that read untrusted documents (crawled pages, imported KBs) may only read: a page can't talk Athena into acting.
+# The origin reaches CLI providers' MCP server through ATHENA_ORIGIN, so this holds for every provider.
+READ_ONLY_ORIGINS = ("onboarding",)
 
 
 @dataclass
@@ -60,12 +63,12 @@ class Toolbox:
     def definitions(self, extra: list[Tool] | None = None) -> list[dict[str, Any]]:
         # Sorted, so the tool block is byte-stable and the prompt prefix stays cached.
         tools = {**self.tools, **{t.name: t for t in extra or []}}
-        return [tools[n].to_api() for n in sorted(tools)]
+        return [tools[n].to_api() for n in sorted(tools) if not tools[n].approved_only]
 
     async def call(self, name: str, tool_input: dict[str, Any], ctx: ToolContext, *,
                    permission: PermissionFn | None = None, extra: list[Tool] | None = None) -> ToolOutcome:
         tool = self.tools.get(name) or next((t for t in extra or [] if t.name == name), None)
-        if tool is None:
+        if tool is None or tool.approved_only:
             return ToolOutcome(f"Unknown tool '{name}'.", is_error=True)
         problem = _validate(tool.input_schema, tool_input)
         if problem:
@@ -73,6 +76,8 @@ class Toolbox:
         # Someone's chat (web, ACP, MCP) only reaches the cases their scope allows (PRD R18): another team's case is unknown.
         if tool_input.get("case_id") and not tool_scope(self.athena, ctx).allows_case(_case_row(self.athena, str(tool_input["case_id"]))):
             return ToolOutcome(f"unknown case {tool_input['case_id']}", is_error=True)
+        if ctx.origin in READ_ONLY_ORIGINS and tool.level > Level.READ:
+            return ToolOutcome(f"{name} isn't available in a {ctx.origin} run, which only reads. Answer from what you have.", is_error=True)
 
         athena = self.athena
         if athena.policy.needs_human(tool.level):
@@ -373,7 +378,15 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             s.add(Message(case_id=i["case_id"], direction="internal", author=ctx.actor, body=i["note"]))
         return "Note added."
 
+    def not_internal(body: str) -> None:
+        """Internal knowledge informs a reply; it is never quoted to a customer (PRD R6)."""
+        quoted = athena.knowledge.internal_quote(body)
+        if quoted is not None:
+            raise ValueError(f"this draft repeats internal knowledge {quoted.id} (\"{quoted.title[:80]}\") word for word. "
+                             "Internal entries are for the team: say it in your own words, with only what the customer needs.")
+
     async def draft_reply(i: dict[str, Any], ctx: ToolContext) -> Any:
+        not_internal(i["body"])
         kind = i.get("kind") or "reply"
         draft = athena.dispatcher.create_draft(
             kind=kind, body=i["body"], case_id=i["case_id"], subject=i.get("subject"),
@@ -387,6 +400,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
     async def draft_resolution(i: dict[str, Any], ctx: ToolContext) -> Any:
         if not i.get("evidence"):
             raise ValueError("a resolution needs verification evidence")
+        not_internal(i["body"])
         draft = athena.dispatcher.create_draft(
             kind="resolution", body=i["body"], case_id=i["case_id"], internal_summary=i.get("internal_summary", ""),
             evidence=i["evidence"], confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,

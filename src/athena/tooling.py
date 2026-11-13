@@ -32,6 +32,8 @@ class Tool:
     # ACP tool-call kind: read | edit | delete | move | search | execute | think | fetch | other
     kind: str = "other"
     source: str = "athena"
+    # Never offered to a model: it only runs as an approved action draft (Toolbox.execute_approved via the Dispatcher).
+    approved_only: bool = False
 
     def to_api(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "input_schema": self.input_schema}

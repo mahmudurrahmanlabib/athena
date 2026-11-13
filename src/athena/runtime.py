@@ -25,11 +25,13 @@ from .dispatch import Dispatcher
 from .events import InboundEvent, IngestResult, Intake
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .knowledge import KnowledgeStore
+from .onboarding import Onboarding
 from .policy import Policy
 from .products import ProductStore
 from .redact import install_log_redaction, remember
 from .reports import daily_briefing
 from .secretbox import SecretBox
+from .sources import Sources
 from .supervisor import Supervisor
 from .team import TeamDesk
 from .tooling import Tool, ToolContext
@@ -84,6 +86,11 @@ class Athena:
         self.dispatcher.action_executor = self.toolbox.execute_approved
         self.dispatcher.on_sent.append(self._after_sent)
         self.mcp = McpHub()
+        # Phase 2: product sources and onboarding (feature: product_onboarding). The apply tool runs only once approved.
+        self.sources = Sources(self)
+        self.onboarding = Onboarding(self)
+        for tool in self.onboarding.tools():
+            self.toolbox.register(tool)
         self.brain = Brain(config, self.toolbox, self.db, client)
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
