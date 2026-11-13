@@ -200,6 +200,8 @@ connectors:
         label: WordPress releases
       - url: https://www.php.net/supported-versions.php
         label: PHP supported versions
+        every_minutes: 1440          # its own schedule (default: poll_seconds)
+        css: "table.standard"        # compare only this part (or region_regex); ignore_regex drops noise
 
   - type: feeds
     name: community
@@ -241,6 +243,9 @@ connectors:
 #   setup_ui: true         # the setup wizard at /setup, Test connection and the Health page (needs accounts)
 #   remote_mcp: true       # /mcp with OAuth: each person adds Athena to their own Claude (docs/BYO_CLAUDE.md)
 #   background_work: true  # Settings → Background: supervisor-only, org key with a budget, local model, or wait for engineers
+#   companion_services: true  # Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors per product
+#   watched_pages: true    # Watched pages in the console, checked by the built-in webwatch on their own schedules
+#   webwatch_js: true      # webwatch pages with render_js (needs: pip install "athena-support[browser]")
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.

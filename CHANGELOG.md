@@ -32,6 +32,12 @@
   - Per-product approval levels for a person or a team, capped by the role. `Policy.can_approve(..., product_id)`.
   - Personal connectors: `owner` and `shared_with_team` on a connector.
   - Teams API for Admins (`/api/teams`, `/api/users/{id}/teams`, `/api/product-levels`) and `/api/me/scope` for everyone.
+- **Install and companion services** (Phase 3 brief section 4, PRD R1 and R4; docs/DEPLOYMENT.md).
+  - `install.sh` for a fresh VPS: it checks Docker, writes `.env` with random secrets and a minimal `athena.yaml`, runs `docker compose up -d`, and creates the first Admin.
+  - Compose profiles `core` (athena-webui signed in with Athena accounts), `postgres`, `https` (Caddy, automatic HTTPS), `n8n` and `uptime-kuma`. With no profile, Athena runs alone, as before.
+  - amd64 and arm64 images built for GHCR on version tags (`.github/workflows/images.yml`).
+  - Settings → Services (`features: {companion_services: true}`): n8n and Uptime Kuma are each off, bundled, or an existing instance, with secrets encrypted and masked (`/api/services`). Uptime Kuma monitors are proposed for a product's website, docs and app URLs, and created through an L2 action draft (`uptime_kuma_add_monitors`) once a person asks.
+  - webwatch extended: per-page `every_minutes`, `css` regions (a small built-in selector engine), `render_js` through Playwright (`features: {webwatch_js: true}`), and Watched pages in the console and `/api/watched-pages` (`features: {watched_pages: true}`, migration `0305_watched_pages`). Pages added there go through the SSRF guard. Default watches come from a product's sources.
 - **Connector secrets kept in Athena** (Phase 3 brief section 3, `features: {connector_store: true}`; docs/ACCOUNTS.md).
   - A `connectors` table (migration `0303_connectors`): settings in the clear, secrets encrypted with `ATHENA_SECRET_KEY`, plus `owner_user_id`, `shared_with_team_id` and `product_id`.
   - `/api/connectors` for Admins and Operators: list (athena.yaml connectors read-only), types, create, update (a masked secret sent back keeps the stored one), delete. Changes apply without a restart. Settings → Connectors lists them, masked.

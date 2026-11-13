@@ -22,7 +22,7 @@ RUN if [ -n "$AGENTS" ]; then \
 # Athena in its own virtualenv, so its dependencies stay apart from AgentWebUI's.
 COPY pyproject.toml README.md /tmp/athena/
 COPY src /tmp/athena/src
-RUN python -m venv /opt/athena && /opt/athena/bin/pip install --no-cache-dir /tmp/athena && rm -rf /tmp/athena
+RUN python -m venv /opt/athena && /opt/athena/bin/pip install --no-cache-dir "/tmp/athena[postgres]" && rm -rf /tmp/athena
 
 WORKDIR /app
 COPY --from=agentwebui pyproject.toml README.md ./

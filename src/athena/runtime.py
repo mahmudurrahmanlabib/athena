@@ -17,6 +17,7 @@ from .access import Access
 from .accounts import Accounts, DbIdentityProvider
 from .background import Background
 from .brain import Brain, BrainUnavailable, Listener, RunResult
+from .companions import wire as wire_companions
 from .config import Config
 from .connector_store import ConnectorStore, split
 from .connectors.base import ConnectorContext, ConnectorSet
@@ -93,6 +94,7 @@ class Athena:
         self.toolbox = Toolbox(self)
         self.dispatcher.action_executor = self.toolbox.execute_approved
         self.dispatcher.on_sent.append(self._after_sent)
+        wire_companions(self)  # Phase 3 §4: companion services, Uptime Kuma, watched pages (each behind its flag)
         self.mcp = McpHub()
         self.brain = Brain(config, self.toolbox, self.db, client)
         self._tasks: dict[str, asyncio.Task[Any]] = {}
