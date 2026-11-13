@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import socket
+
+import pytest
+from aiohttp import web
+
+from agentwebui import athena, config
+
+
+@pytest.fixture
+async def fake_athena(aiohttp_server):
+    """Athena's reviewer API, enough of it to see what the bridge sends and to answer the way FastAPI does."""
+    seen: list[dict] = []
+
+    async def handle(request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else None
+        seen.append({"method": request.method, "path": request.path, "query": dict(request.query), "body": body,
+                     "auth": request.headers.get("Authorization", "")})
+        user, _, token = base64.b64decode(request.headers.get("Authorization", "Basic ")[6:]).decode().partition(":")
+        if (user, token) != ("lead", "secret-token"):
+            return web.json_response({"detail": "unknown reviewer"}, status=401,
+                                     headers={"WWW-Authenticate": 'Basic realm="Athena"'})
+        tail = request.match_info["tail"]
+        if tail == "inbox":
+            return web.json_response({"cases": [{"id": "cas_1", "title": "Site down"}], "incidents": [],
+                                      "pending_approvals": 2, "model_available": False})
+        if tail == "cases":
+            return web.json_response([{"id": "cas_1", "status": request.query.get("status", "open")}])
+        if tail == "cases/cas_1/work":
+            return web.json_response({"queued": True, "reason": None}, status=202)
+        if tail == "drafts/drf_1/approve":
+            return web.json_response({"detail": "draft drf_1 is at r3, not r2"}, status=409)
+        if tail == "slow":
+            await asyncio.sleep(5)
+        if tail == "html":
+            return web.Response(text="<h1>Bad gateway</h1>", status=500, content_type="text/html")
+        return web.json_response({"detail": "Not Found"}, status=404)
+
+    app = web.Application()
+    app.router.add_route("*", "/api/{tail:.+}", handle)
+    server = await aiohttp_server(app)
+    server.seen = seen
+    return server
+
+
+def athena_settings(settings_for, server, **kw):
+    url = str(server.make_url("")).rstrip("/")
+    return settings_for(athena_url=url, athena_reviewer="lead", athena_reviewer_token="secret-token", **kw)
+
+
+async def test_config_says_whether_the_dashboard_is_on(settings_for, client_for, fake_athena):
+    off = await client_for(settings_for())
+    assert (await (await off.get("/api/config")).json())["athena"] == {"enabled": False}
+    on = await client_for(athena_settings(settings_for, fake_athena))
+    assert (await (await on.get("/api/config")).json())["athena"] == {"enabled": True}
+
+
+async def test_without_athena_url_the_route_is_404(settings_for, client_for):
+    client = await client_for(settings_for())
+    response = await client.get("/api/athena/inbox")
+    assert response.status == 404 and "ATHENA_URL" in (await response.json())["error"]
+
+
+async def test_the_bridge_needs_the_session(settings_for, client_for, fake_athena):
+    client = await client_for(athena_settings(settings_for, fake_athena, password="pw"))
+    assert (await client.get("/api/athena/inbox")).status == 401
+    assert (await client.post("/api/athena/cases/cas_1/work", json={})).status == 401
+    assert fake_athena.seen == []
+    assert (await client.post("/api/login", json={"password": "pw"})).status == 200
+    assert (await client.get("/api/athena/inbox")).status == 200
+
+
+async def test_reads_pass_through_with_the_query_and_basic_auth(settings_for, client_for, fake_athena):
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    response = await client.get("/api/athena/inbox")
+    assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+    assert await response.json() == {"cases": [{"id": "cas_1", "title": "Site down"}], "incidents": [],
+                                     "pending_approvals": 2, "model_available": False}
+    assert await (await client.get("/api/athena/cases?status=closed")).json() == [{"id": "cas_1", "status": "closed"}]
+    sent = fake_athena.seen[-1]
+    assert sent["path"] == "/api/cases" and sent["query"] == {"status": "closed"} and sent["method"] == "GET"
+    assert sent["auth"] == "Basic " + base64.b64encode(b"lead:secret-token").decode()
+
+
+async def test_posts_send_the_json_body_and_keep_athenas_status(settings_for, client_for, fake_athena):
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    queued = await client.post("/api/athena/cases/cas_1/work", json={})
+    assert queued.status == 202 and await queued.json() == {"queued": True, "reason": None}
+    stale = await client.post("/api/athena/drafts/drf_1/approve", json={"revision": 2, "content_hash": "abc"})
+    assert stale.status == 409 and await stale.json() == {"detail": "draft drf_1 is at r3, not r2"}
+    assert fake_athena.seen[-1]["body"] == {"revision": 2, "content_hash": "abc"}
+    missing = await client.get("/api/athena/cases/cas_404")
+    assert missing.status == 404 and await missing.json() == {"detail": "Not Found"}
+
+
+@pytest.mark.parametrize("method, path", [
+    ("GET", "secrets"), ("GET", "configure"), ("GET", "chat"), ("GET", "cases/cas_1/messages"),
+    ("GET", "drafts/drf_1/approve"), ("POST", "inbox"), ("POST", "drafts/drf_1/delete"), ("POST", "events"),
+    ("GET", "cases/../configure"), ("GET", "cases/..%2Fconfigure"), ("GET", "cases/a.b"), ("GET", "knowledge/kb_1"),
+    ("POST", "knowledge/kb_1/status/x"), ("GET", "inbox/"),
+])
+async def test_paths_outside_the_allowlist_never_reach_athena(settings_for, client_for, fake_athena, method, path):
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    response = await client.request(method, f"/api/athena/{path}", json={} if method == "POST" else None)
+    assert response.status == 404
+    assert fake_athena.seen == []
+
+
+async def test_the_json_and_cross_site_rules_apply(settings_for, client_for, fake_athena):
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    as_form = await client.post("/api/athena/drafts/drf_1/reject", data="note=x",
+                                headers={"Content-Type": "application/x-www-form-urlencoded"})
+    assert as_form.status == 415
+    elsewhere = await client.post("/api/athena/drafts/drf_1/reject", json={}, headers={"Origin": "https://evil.example"})
+    assert elsewhere.status == 403
+    not_an_object = await client.post("/api/athena/knowledge", json=["title"])
+    assert not_an_object.status == 400
+    assert fake_athena.seen == []
+
+
+async def test_502_when_athena_is_unreachable(settings_for, client_for):
+    with socket.socket() as probe:  # a port nothing listens on
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    client = await client_for(settings_for(athena_url=f"http://127.0.0.1:{port}", athena_reviewer_token="t"))
+    response = await client.get("/api/athena/inbox")
+    assert response.status == 502 and await response.json() == {"error": "Athena is unreachable"}
+
+
+async def test_502_when_athena_is_too_slow(settings_for, client_for, fake_athena, monkeypatch):
+    monkeypatch.setattr(athena, "ALLOWED", {**athena.ALLOWED, "GET": athena.re.compile("slow")})
+    monkeypatch.setattr(athena, "TIMEOUT", athena.aiohttp.ClientTimeout(total=0.2))
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    response = await client.get("/api/athena/slow")
+    assert response.status == 502 and await response.json() == {"error": "Athena is unreachable"}
+
+
+async def test_a_refused_reviewer_is_not_the_browsers_401(settings_for, client_for, fake_athena):
+    url = str(fake_athena.make_url("")).rstrip("/")
+    client = await client_for(settings_for(athena_url=url, athena_reviewer_token="wrong"))
+    response = await client.get("/api/athena/inbox")
+    assert response.status == 502 and "ATHENA_REVIEWER_TOKEN" in (await response.json())["error"]
+
+
+async def test_an_answer_without_json_is_a_502(settings_for, client_for, fake_athena, monkeypatch):
+    monkeypatch.setattr(athena, "ALLOWED", {**athena.ALLOWED, "GET": athena.re.compile("html")})
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    response = await client.get("/api/athena/html")
+    assert response.status == 502 and "without JSON" in (await response.json())["error"]
+
+
+def test_athena_settings_are_read_and_checked(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("ATHENA_URL=http://athena:8088/\nATHENA_REVIEWER_TOKEN=${ATHENA_LEAD_TOKEN}\n")
+    settings = config.load(env, environ={"ATHENA_LEAD_TOKEN": "tok"})
+    assert (settings.athena_url, settings.athena_reviewer, settings.athena_reviewer_token) == ("http://athena:8088", "lead", "tok")
+    assert config.load(tmp_path / "none", environ={}).athena_url == ""
+    with pytest.raises(config.ConfigError, match="ATHENA_REVIEWER_TOKEN"):
+        config.load(env, environ={})
+    with pytest.raises(config.ConfigError, match="full address"):
+        config.load(tmp_path / "none", environ={"ATHENA_URL": "athena:8088", "ATHENA_REVIEWER_TOKEN": "t"})

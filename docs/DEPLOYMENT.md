@@ -20,7 +20,7 @@ It never overwrites an existing `.env` or `athena.yaml`, so running it again is 
 Options:
 - `--sqlite`: SQLite instead of PostgreSQL.
 - `--with n8n,uptime-kuma`: bundle the companions.
-- `--webui-src PATH`: build athena-webui from a checkout instead of pulling its image.
+- `--build-webui`: build the chat app from `webui/` in this repository instead of pulling its image. `--webui-src PATH` builds it from another AgentWebUI checkout.
 - `--no-start`: write the files only.
 - `-y`: take the defaults without asking.
 
@@ -32,15 +32,15 @@ Then put a model key in `.env` and run `docker compose up -d`.
 
 | Profile | Adds | Instead, connect your own |
 | --- | --- | --- |
-| `core` | athena-webui (`ghcr.io/mahmudurrahmanlabib/athena-webui`, or `ATHENA_WEBUI_IMAGE`) on `127.0.0.1:3000`. People sign in with Athena accounts (`AUTH_MODE=athena`). | — |
+| `core` | the chat app from `webui/` (`ghcr.io/mahmudurrahmanlabib/athena-webui`, `ATHENA_WEBUI_IMAGE`, or `docker compose build webui`) on `127.0.0.1:3000`. People sign in with Athena accounts (`AUTH_MODE=athena`). | — |
 | `postgres` | PostgreSQL. Set `ATHENA_DATABASE_URL=postgresql+psycopg://athena:<POSTGRES_PASSWORD>@db:5432/athena` (install.sh does). Without it, Athena uses SQLite in `athena-data`. | `ATHENA_DATABASE_URL` pointing elsewhere |
-| `https` | Caddy on ports 80 and 443 with automatic HTTPS for `ATHENA_DOMAIN`. It routes `/` to athena-webui and `/webhooks/`, `/voice/tools/`, `/api/events` and `/healthz` to Athena (`deploy/Caddyfile`). | your own proxy, as in `deploy/agentwebui/nginx.conf` |
+| `https` | Caddy on ports 80 and 443 with automatic HTTPS for `ATHENA_DOMAIN`. It routes `/` to the chat app and `/webhooks/`, `/voice/tools/`, `/api/events` and `/healthz` to Athena (`deploy/Caddyfile`). | your own proxy, as in `deploy/agentwebui/nginx.conf` |
 | `n8n` | n8n on `127.0.0.1:5678`. Set it to "Bundled" in Settings → Services. | Settings → Services → n8n → existing (URL and API key) |
 | `uptime-kuma` | Uptime Kuma on `127.0.0.1:3001`. Point its webhook notification at `http://athena:8088/webhooks/monitoring` with `Authorization: Bearer <ATHENA_MONITORING_TOKEN>`. | Settings → Services → Uptime Kuma → existing |
 
 Athena's own console isn't published by any profile. Reach it on the server at `127.0.0.1:8088`.
 
-Images for amd64 and arm64 are built by `.github/workflows/images.yml` and pushed to GHCR on version tags (`v*`). The athena-webui image needs the repository secret `ATHENA_WEBUI_TOKEN` with read access to the athena-webui repository.
+Images for amd64 and arm64 are built by `.github/workflows/images.yml` and pushed to GHCR on version tags (`v*`): `athena` from the `Dockerfile`, and `athena-webui` from `deploy/agentwebui/Dockerfile` with `webui/`.
 
 ## VPS with Docker Compose, by hand
 

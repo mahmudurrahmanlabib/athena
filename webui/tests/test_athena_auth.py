@@ -1,0 +1,273 @@
+"""AUTH_MODE=athena: signing in with Athena accounts, against a fake Athena that answers like its /api/auth routes."""
+from __future__ import annotations
+
+import secrets
+import socket
+
+import pytest
+from aiohttp import web
+
+from agentwebui import athena_auth, config, server
+
+
+@pytest.fixture
+async def fake_athena(aiohttp_server):
+    """Just enough of Athena's accounts API (athena PR #14) to see what this server sends it."""
+    users = {
+        "sam@example.com": {"password": "sam-password-1", "must_change": False, "otp": None, "name": "Sam"},
+        "new@example.com": {"password": "temp-pass", "must_change": True, "otp": None, "name": "New"},
+        "otp@example.com": {"password": "otp-password-1", "must_change": False, "otp": "123456", "name": "Otto"},
+    }
+    tokens: dict[str, str] = {}
+    seen: list[dict] = []
+
+    def body_for(email: str) -> dict:
+        u = users[email]
+        return {"signed_in": True, "must_change_password": u["must_change"], "expires_at": "2099-01-01T00:00:00Z",
+                "user": {"id": email.split("@")[0], "email": email, "name": u["name"], "role": "support_engineer",
+                         "role_label": "Support engineer", "max_level": 3, "reviewer": True, "totp_enabled": bool(u["otp"])}}
+
+    def who(request: web.Request) -> str | None:
+        auth = request.headers.get("Authorization", "")
+        return tokens.get(auth[7:]) if auth.startswith("Bearer ") else None
+
+    async def handle(request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else None
+        seen.append({"method": request.method, "path": request.path, "body": body,
+                     "auth": request.headers.get("Authorization", ""), "xff": request.headers.get("X-Forwarded-For"),
+                     "origin": request.headers.get("Origin")})
+        path = request.path
+        if path == "/api/auth/login":
+            email = body["email"].lower()
+            if email == "locked@example.com":
+                return web.json_response({"error": "Too many tries.", "code": "rate_limited"}, status=429)
+            u = users.get(email)
+            if u is None or body["password"] != u["password"]:
+                return web.json_response({"error": "Wrong email or password.", "code": "bad_credentials"}, status=401)
+            if u["otp"] and not body.get("otp"):
+                return web.json_response({"error": "Enter the code.", "code": "otp_required"}, status=401)
+            if u["otp"] and body["otp"] != u["otp"]:
+                return web.json_response({"error": "That code didn't match. Try the next one.", "code": "bad_otp"}, status=401)
+            token = secrets.token_urlsafe(16)
+            tokens[token] = email
+            return web.json_response({**body_for(email), "token": token})
+        email = who(request)
+        if email is None:
+            return web.json_response({"error": "sign in first", "signed_in": False}, status=401)
+        if path == "/api/auth/session":
+            return web.json_response(body_for(email))
+        if path == "/api/auth/logout":
+            tokens.pop(request.headers["Authorization"][7:], None)
+            return web.json_response({"signed_in": False})
+        if path == "/api/auth/password":
+            u = users[email]
+            if body["current_password"] != u["password"]:
+                return web.json_response({"detail": "your current password is wrong"}, status=422)
+            if len(body["new_password"]) < 12:
+                return web.json_response({"detail": "use at least 12 characters"}, status=422)
+            u["password"], u["must_change"] = body["new_password"], False
+            return web.json_response({"ok": True, "must_change_password": False})
+        if users[email]["must_change"]:
+            return web.json_response({"detail": "change your password first"}, status=403)
+        if path == "/api/inbox":
+            return web.json_response({"cases": [], "for": email})
+        return web.json_response({"detail": "Not Found"}, status=404)
+
+    app = web.Application()
+    app.router.add_route("*", "/api/{tail:.+}", handle)
+    srv = await aiohttp_server(app)
+    srv.seen, srv.users, srv.tokens = seen, users, tokens
+    return srv
+
+
+@pytest.fixture
+async def athena_client(settings_for, client_for, fake_athena):
+    url = str(fake_athena.make_url("")).rstrip("/")
+    return await client_for(settings_for(athena_url=url, auth_mode="athena",
+                                         athena_console_url="https://athena.example.com/console"))
+
+
+def calls(fake_athena, path: str) -> list[dict]:
+    return [s for s in fake_athena.seen if s["path"] == path]
+
+
+async def sign_in(client, email="sam@example.com", password="sam-password-1", **extra):
+    return await client.post("/api/login", json={"email": email, "password": password, **extra})
+
+
+# ----- settings ---------------------------------------------------------------------------
+
+
+def test_athena_mode_is_configured_and_checked(tmp_path):
+    none = tmp_path / "none"
+    settings = config.load(none, environ={"AUTH_MODE": "Athena", "ATHENA_URL": "http://athena:8088", "HOST": "0.0.0.0",
+                                          "ATHENA_CONSOLE_URL": "https://athena.example.com"})
+    # No PASSWORD and no ATHENA_REVIEWER_TOKEN needed: people sign in, and the bridge uses their sessions.
+    assert settings.auth_mode == "athena" and settings.protected and settings.athena_console_url == "https://athena.example.com"
+    assert config.load(none, environ={}).auth_mode == "password"
+    with pytest.raises(config.ConfigError, match="needs ATHENA_URL"):
+        config.load(none, environ={"AUTH_MODE": "athena"})
+    with pytest.raises(config.ConfigError, match="password or athena"):
+        config.load(none, environ={"AUTH_MODE": "sso"})
+    with pytest.raises(config.ConfigError, match="AUTH_MODE=password"):
+        config.load(none, environ={"AUTH_MODE": "athena", "ATHENA_URL": "http://a:1", "PASSWORD": "p", "EMBED_SECRET": "x" * 32})
+    with pytest.raises(config.ConfigError, match="ATHENA_CONSOLE_URL"):
+        config.load(none, environ={"AUTH_MODE": "athena", "ATHENA_URL": "http://a:1", "ATHENA_CONSOLE_URL": "athena/console"})
+    with pytest.raises(config.ConfigError, match="set PASSWORD"):  # password mode keeps its rule
+        config.load(none, environ={"HOST": "0.0.0.0"})
+
+
+# ----- signing in -------------------------------------------------------------------------
+
+
+async def test_session_before_and_after_sign_in(athena_client, fake_athena):
+    before = await (await athena_client.get("/api/session")).json()
+    assert before == {"mode": "athena", "password_required": True, "email_required": True, "signed_in": False,
+                      "must_change_password": False, "user": None, "console_url": "https://athena.example.com/console"}
+    assert (await athena_client.get("/api/chats")).status == 401
+    response = await sign_in(athena_client)
+    assert response.status == 200
+    body = await response.json()
+    assert body["signed_in"] and body["user"]["email"] == "sam@example.com" and "token" not in body
+    cookie = response.headers["Set-Cookie"]
+    assert f"{server.COOKIE}=" in cookie and "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Max-Age=" in cookie
+    assert (await athena_client.get("/api/chats")).status == 200
+    after = await (await athena_client.get("/api/session")).json()
+    assert after["signed_in"] and after["user"]["name"] == "Sam"
+    sent = calls(fake_athena, "/api/auth/login")[-1]
+    assert sent["body"] == {"email": "sam@example.com", "password": "sam-password-1"}
+    assert sent["xff"] == "127.0.0.1" and sent["origin"] is None  # the browser's address; no Origin server to server
+
+
+async def test_wrong_password_and_athenas_limit_pass_through(athena_client, fake_athena):
+    wrong = await sign_in(athena_client, password="nope")
+    assert wrong.status == 401 and await wrong.json() == {"error": "Wrong email or password.", "code": "bad_credentials"}
+    assert "Set-Cookie" not in wrong.headers
+    locked = await sign_in(athena_client, email="locked@example.com")
+    assert locked.status == 429 and (await locked.json())["code"] == "rate_limited"
+
+
+async def test_two_factor_asks_for_the_code_then_signs_in(athena_client, fake_athena, monkeypatch):
+    monkeypatch.setattr(server, "LOGIN_TRIES", 2)
+    for _ in range(3):  # waiting for a code isn't a wrong try
+        ask = await sign_in(athena_client, email="otp@example.com", password="otp-password-1")
+        assert ask.status == 401 and (await ask.json())["code"] == "otp_required"
+    bad = await sign_in(athena_client, email="otp@example.com", password="otp-password-1", otp="000000")
+    assert bad.status == 401 and (await bad.json())["code"] == "bad_otp"
+    ok = await sign_in(athena_client, email="otp@example.com", password="otp-password-1", otp=" 123456 ")
+    assert ok.status == 200
+    assert calls(fake_athena, "/api/auth/login")[-1]["body"]["otp"] == "123456"
+
+
+async def test_this_server_limits_wrong_tries_before_asking_athena(athena_client, fake_athena, monkeypatch):
+    monkeypatch.setattr(server, "LOGIN_TRIES", 2)
+    for _ in range(2):
+        assert (await sign_in(athena_client, password="nope")).status == 401
+    asked = len(calls(fake_athena, "/api/auth/login"))
+    limited = await sign_in(athena_client)
+    assert limited.status == 429 and (await limited.json())["code"] == "rate_limited"
+    assert len(calls(fake_athena, "/api/auth/login")) == asked
+
+
+async def test_sessions_are_checked_with_athena_and_cached(athena_client, fake_athena, monkeypatch):
+    await sign_in(athena_client)
+    for _ in range(3):
+        assert (await athena_client.get("/api/chats")).status == 200
+    assert calls(fake_athena, "/api/auth/session") == []  # the sign-in's own answer is cached
+    monkeypatch.setattr(athena_auth, "CHECK_SECONDS", 0)
+    assert (await athena_client.get("/api/chats")).status == 200
+    checked = calls(fake_athena, "/api/auth/session")[-1]
+    assert checked["auth"].startswith("Bearer ") and checked["xff"] == "127.0.0.1"
+    fake_athena.tokens.clear()  # an Admin disabled the account, or reset its password, in Athena
+    assert (await athena_client.get("/api/chats")).status == 401
+    assert (await (await athena_client.get("/api/session")).json())["signed_in"] is False
+
+
+async def test_a_temporary_password_must_change_first(athena_client, fake_athena):
+    response = await sign_in(athena_client, email="new@example.com", password="temp-pass")
+    assert response.status == 200 and (await response.json())["must_change_password"] is True
+    locked = await athena_client.get("/api/chats")
+    assert locked.status == 403
+    assert await locked.json() == {"error": "change your password first", "code": "password_change_required"}
+    assert (await athena_client.get("/api/athena/inbox")).status == 403
+    assert (await (await athena_client.get("/api/session")).json())["must_change_password"] is True
+    short = await athena_client.post("/api/account/password",
+                                     json={"current_password": "temp-pass", "new_password": "short"})
+    assert short.status == 422 and (await short.json())["error"] == "use at least 12 characters"
+    new = {"current_password": "temp-pass", "new_password": "a-long-new-password"}
+    changed = await athena_client.post("/api/account/password", json=new)
+    assert changed.status == 200 and await changed.json() == {"ok": True, "must_change_password": False}
+    assert (await athena_client.get("/api/chats")).status == 200  # asked Athena again: the cache was dropped
+    sent = calls(fake_athena, "/api/auth/password")[-1]
+    assert sent["auth"].startswith("Bearer ") and sent["body"] == new
+
+
+async def test_sign_out_ends_the_athena_session(athena_client, fake_athena):
+    await sign_in(athena_client)
+    out = await athena_client.post("/api/logout", json={})
+    assert out.status == 200 and f"{server.COOKIE}=\"\"" in out.headers["Set-Cookie"]
+    assert len(calls(fake_athena, "/api/auth/logout")) == 1 and fake_athena.tokens == {}
+    assert (await athena_client.get("/api/chats")).status == 401
+
+
+async def test_one_sign_in_for_athenas_console_on_the_same_host(settings_for, client_for, fake_athena):
+    url = str(fake_athena.make_url("")).rstrip("/")
+    client = await client_for(settings_for(athena_url=url, auth_mode="athena", athena_console_cookie="athena_session"))
+    response = await sign_in(client)
+    token = next(iter(fake_athena.tokens))
+    cookies = response.headers.getall("Set-Cookie")
+    console = next(c for c in cookies if c.startswith("athena_session="))
+    assert f"athena_session={token};" in console and "HttpOnly" in console and "SameSite=Strict" in console and "Path=/" in console
+    out = await client.post("/api/logout", json={})
+    assert any(c.startswith('athena_session="";') for c in out.headers.getall("Set-Cookie"))
+    plain = await (await client_for(settings_for(athena_url=url, auth_mode="athena"))).post(
+        "/api/login", json={"email": "sam@example.com", "password": "sam-password-1"})
+    assert not any(c.startswith("athena_session=") for c in plain.headers.getall("Set-Cookie"))  # off unless asked
+
+
+def test_the_console_cookie_needs_athena_mode(tmp_path):
+    none = tmp_path / "none"
+    with pytest.raises(config.ConfigError, match="needs AUTH_MODE=athena"):
+        config.load(none, environ={"ATHENA_CONSOLE_COOKIE": "athena_session", "PASSWORD": "p"})
+    with pytest.raises(config.ConfigError, match="cookie name"):
+        config.load(none, environ={"AUTH_MODE": "athena", "ATHENA_URL": "http://a:1", "ATHENA_CONSOLE_COOKIE": "a b;"})
+    ok = config.load(none, environ={"AUTH_MODE": "athena", "ATHENA_URL": "http://a:1", "ATHENA_CONSOLE_COOKIE": "athena_session"})
+    assert ok.athena_console_cookie == "athena_session"
+
+
+async def test_the_dashboard_bridge_acts_as_the_person(athena_client, fake_athena):
+    await sign_in(athena_client)
+    token = next(iter(fake_athena.tokens))
+    response = await athena_client.get("/api/athena/inbox")
+    assert response.status == 200 and (await response.json())["for"] == "sam@example.com"
+    assert calls(fake_athena, "/api/inbox")[-1]["auth"] == f"Bearer {token}"
+    fake_athena.tokens.clear()  # Athena ended the session after this server last checked it
+    ended = await athena_client.get("/api/athena/inbox")
+    assert ended.status == 401  # the browser's own session: sign in again, not a 502
+
+
+async def test_a_public_host_is_protected_by_athena_sign_in(settings_for, client_for, fake_athena):
+    url = str(fake_athena.make_url("")).rstrip("/")
+    client = await client_for(settings_for(athena_url=url, auth_mode="athena"))
+    assert (await client.get("/api/chats", headers={"Host": "chat.example.com"})).status == 401  # not 403 "localhost only"
+
+
+async def test_athena_unreachable_is_a_502(settings_for, client_for):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    client = await client_for(settings_for(athena_url=f"http://127.0.0.1:{port}", auth_mode="athena"))
+    response = await sign_in(client)
+    assert response.status == 502 and (await response.json())["code"] == "athena_unreachable"
+    assert (await client.get("/api/chats")).status == 401  # no cookie: nothing to check
+
+
+# ----- password mode is unchanged ---------------------------------------------------------
+
+
+async def test_password_mode_has_no_account_password_route(settings_for, client_for):
+    client = await client_for(settings_for(password="secret"))
+    assert (await client.post("/api/login", json={"password": "secret"})).status == 200
+    response = await client.post("/api/account/password", json={"current_password": "secret", "new_password": "x" * 12})
+    assert response.status == 404
+    assert "mode" not in await (await client.get("/api/session")).json()

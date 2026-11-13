@@ -10,7 +10,8 @@
 #   --admin-email EMAIL  create the first Admin and print their temporary password
 #   --sqlite             SQLite instead of PostgreSQL
 #   --with LIST          companions to bundle, comma-separated: n8n,uptime-kuma (default: none)
-#   --webui-src PATH     build athena-webui from a checkout instead of pulling ghcr.io/mahmudurrahmanlabib/athena-webui
+#   --build-webui        build the chat app from ./webui instead of pulling ghcr.io/mahmudurrahmanlabib/athena-webui
+#   --webui-src PATH     build it from another AgentWebUI checkout (implies --build-webui)
 #   --no-start           write the files only
 #   -y, --yes            don't ask; take the defaults
 # Existing .env and athena.yaml files are never overwritten. Re-running it is safe.
@@ -25,10 +26,11 @@ while [ $# -gt 0 ]; do
     --admin-email) ADMIN_EMAIL="${2:-}"; shift 2 ;;
     --sqlite) DB="sqlite"; shift ;;
     --with) WITH="${2:-}"; shift 2 ;;
+    --build-webui) WEBUI_SRC="${WEBUI_SRC:-./webui}"; shift ;;
     --webui-src) WEBUI_SRC="${2:-}"; shift 2 ;;
     --no-start) START=0; shift ;;
     -y|--yes) YES=1; shift ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -137,10 +139,10 @@ reviewers: []                    # people are accounts now: athena users add ...
 YAML
 fi
 
-# ----- athena-webui image -------------------------------------------------------------------------
+# ----- the chat app's image ---------------------------------------------------------------------------
 if [ -n "$WEBUI_SRC" ]; then
-  [ -d "$WEBUI_SRC/agentwebui" ] || die "--webui-src: $WEBUI_SRC isn't an athena-webui checkout"
-  say "Building athena-webui from $WEBUI_SRC"
+  [ -d "$WEBUI_SRC/agentwebui" ] || die "--webui-src: $WEBUI_SRC isn't an AgentWebUI checkout"
+  say "Building the chat app from $WEBUI_SRC"
   docker build -f deploy/agentwebui/Dockerfile --build-context "agentwebui=$WEBUI_SRC" -t athena-webui:local .
   grep -q '^ATHENA_WEBUI_IMAGE=' .env || echo "ATHENA_WEBUI_IMAGE=athena-webui:local" >> .env
 fi

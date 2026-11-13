@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### One repository
+
+- The chat app moved into this repository as `webui/` (Athena's copy of AgentWebUI, MIT), from the separate `athena-webui` repository. `deploy/agentwebui/` builds it from `webui/` by default (`AGENTWEBUI_SRC` still overrides), `docker compose build webui` works, `install.sh --build-webui` builds it, the GHCR image workflow no longer needs `ATHENA_WEBUI_TOKEN`, and CI runs its tests in a `webui` job. `webui/UPSTREAM.md` says how to take upstream changes.
+
 ### Phase 3 (accounts and access)
 
 - **Bring your own Claude** (PRD R17, `features: {remote_mcp: true}` with `accounts`; docs/BYO_CLAUDE.md).

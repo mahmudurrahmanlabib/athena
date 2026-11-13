@@ -1,6 +1,7 @@
 .git
 .venv
 .webui
+webui
 data
 **/__pycache__
 .pytest_cache
