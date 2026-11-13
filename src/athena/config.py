@@ -136,6 +136,7 @@ FEATURES: dict[str, str] = {
     "github_drafts": "draft_issue and draft_issue_comment, File as me / File as Athena / Link existing, GitHub account linking",
     "docs_drafts": "Docs gap detection (internal cases with a docs draft) and the open_docs_pr tool (draft PRs only)",
     "release_followups": "Releases matched to cases and known issues, follow-ups once deployed, readiness checklists, Releases page",
+    "edit_learning": "Learning from reviewers' edits: edit tags, per-product style profiles, saved replies, factual corrections",
 }
 
 
