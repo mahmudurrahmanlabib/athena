@@ -13,10 +13,11 @@ ToolHandler = Callable[[dict[str, Any], "ToolContext"], Awaitable[Any]]
 class ToolContext:
     """Who is running the tool and on whose behalf."""
 
-    origin: str = "proactive"  # proactive | acp | cli | voice
+    origin: str = "proactive"  # proactive | acp | cli | web | voice
     case_id: str | None = None
     incident_id: str | None = None
     actor: str = "athena"
+    operator: str | None = None  # the reviewer answering permission prompts; default: the one marked `acp: true`
     run_id: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 

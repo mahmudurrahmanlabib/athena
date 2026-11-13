@@ -86,9 +86,17 @@ def cmd_chat(args: argparse.Namespace) -> None:
             return
         _init(path)
         print()
-    from .terminal import run
+    try:
+        from . import tui
+    except ImportError as e:  # installed before the TUI's dependencies: reinstall to get it
+        print(f"(The terminal UI needs {e.name}: reinstall Athena, e.g. `pipx install --editable . --force`.)\n")
+        tui = None
+    if tui is not None and tui.available():
+        tui.run(_athena(args))
+    else:
+        from .terminal import run
 
-    run(_athena(args))
+        run(_athena(args))
 
 
 def cmd_serve(args: argparse.Namespace) -> None:

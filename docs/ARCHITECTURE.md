@@ -9,7 +9,7 @@ Athena reduces the seven-layer, eleven-agent design in the original brief to one
 | 3. Case management (FastAPI + Postgres) | `db.py`, `events.py`, `dispatch.py`, `supervisor.py`: the source of truth |
 | 4. Multi-agent intelligence (Hermes) | `brain.py` + `providers/`: one agent (Claude by default) wearing ten hats (`skills/`) |
 | 5. Shared memory | `knowledge.py`: sourced, versioned, tenant-scoped, review-gated |
-| 6. Human operations (AgentWebUI) | `web/` console, Telegram buttons, ACP clients |
+| 6. Human operations (AgentWebUI) | `web/` console and Agent WebUI-compatible chat (`web/chat.py`: Vercel AI SDK stream, AG-UI), the terminal UI (`tui.py`), Telegram buttons, ACP clients |
 | 7. Communication and execution | `dispatch.py` → connector `deliver()`; actions → approved tool execution |
 
 ## Principles carried over from the brief
