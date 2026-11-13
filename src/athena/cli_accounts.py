@@ -1,0 +1,107 @@
+"""`athena users ...` and `athena secret-key`: create the first Admin and manage accounts from a shell (PRD R15)."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Any
+
+from .accounts import ROLE_LABELS, AccountError, Accounts, user_row
+from .identity import ROLES
+from .secretbox import ENV_KEY, SecretBox, new_key
+
+
+def register(sub: Any) -> None:
+    p = sub.add_parser("users", help="accounts: create the first Admin, list people, reset a password")
+    users = p.add_subparsers(dest="users_command", required=True)
+
+    u = users.add_parser("add", help="create an account; prints its temporary password once")
+    u.add_argument("email")
+    u.add_argument("--role", default="support_engineer", choices=ROLES)
+    u.add_argument("--name", default="")
+    u.add_argument("--level", type=int, help="highest level they may approve (default: the role's most)")
+    u.set_defaults(fn=cmd_users_add)
+
+    u = users.add_parser("list", help="everyone with an account")
+    u.set_defaults(fn=cmd_users_list)
+
+    u = users.add_parser("reset-password", help="a new temporary password for an account (id or email)")
+    u.add_argument("who")
+    u.set_defaults(fn=cmd_users_reset)
+
+    u = users.add_parser("enable", help="enable a disabled account (id or email)")
+    u.add_argument("who")
+    u.set_defaults(fn=cmd_users_enable)
+
+    p = sub.add_parser("secret-key", help=f"print a new key for {ENV_KEY} (encrypts connector secrets and 2FA seeds)")
+    p.set_defaults(fn=cmd_secret_key)
+
+
+def _accounts(args: argparse.Namespace) -> Accounts:
+    from .config import load_config
+    from .db import Database
+
+    cfg = load_config(args.config)
+    db = Database(cfg.db_url)
+    db.create_all()
+    accounts = Accounts(db, cfg.organization_id, SecretBox.from_env(cfg.data_dir))
+    accounts.seed_from_reviewers(cfg.reviewers)
+    if not cfg.feature("accounts"):
+        print("Note: sign-in with these accounts starts once athena.yaml has `features: {accounts: true}`.", file=sys.stderr)
+    return accounts
+
+
+def _find(accounts: Accounts, who: str) -> str:
+    user = accounts.by_email(who) if "@" in who else accounts.get(who)
+    if user is None:
+        raise SystemExit(f"no account '{who}'")
+    return user.id
+
+
+def cmd_users_add(args: argparse.Namespace) -> None:
+    accounts = _accounts(args)
+    try:
+        user, temp = accounts.create(email=args.email, role=args.role, name=args.name, max_level=args.level, by="cli", source="cli")
+    except AccountError as e:
+        raise SystemExit(f"Couldn't create the account: {e}") from None
+    print(f"Created {user.id} <{user.email}>, {ROLE_LABELS[user.role]}.")
+    print(f"Temporary password: {temp}")
+    print("They sign in with it at /login and must choose their own password first.")
+
+
+def cmd_users_list(args: argparse.Namespace) -> None:
+    accounts = _accounts(args)
+    rows = [user_row(u) for u in accounts.list()]
+    if not rows:
+        print("No accounts yet. Create the first Admin: athena users add you@example.com --role admin")
+    for r in rows:
+        state = "disabled" if r["disabled"] else "no password" if not r["has_password"] else \
+            "temporary password" if r["must_change_password"] else "active"
+        print(f"{r['id']:<20} {r['email'] or '-':<32} {r['role_label']:<17} L{r['max_level']}  {state}"
+              f"{'  2FA' if r['totp_enabled'] else ''}")
+    if rows and not accounts.admins():
+        print("\nNo Admin yet, so nobody can manage accounts in the console: athena users add you@example.com --role admin")
+
+
+def cmd_users_reset(args: argparse.Namespace) -> None:
+    accounts = _accounts(args)
+    user_id = _find(accounts, args.who)
+    try:
+        temp = accounts.reset_password(user_id, by="cli")
+    except AccountError as e:
+        raise SystemExit(str(e)) from None
+    print(f"Temporary password for {user_id}: {temp}")
+    print("Their sessions were signed out; they must choose a new password at next sign-in.")
+
+
+def cmd_users_enable(args: argparse.Namespace) -> None:
+    accounts = _accounts(args)
+    user_id = _find(accounts, args.who)
+    accounts.update(user_id, by="cli", disabled=False)
+    print(f"Enabled {user_id}.")
+
+
+def cmd_secret_key(args: argparse.Namespace) -> None:
+    print(new_key())
+    print(f"Put it in .env as {ENV_KEY}=... and keep a copy somewhere safe: without it, stored secrets can't be read.",
+          file=sys.stderr)

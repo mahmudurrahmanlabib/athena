@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Sign-ins{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% set tab = 'sign-ins' %}{% include "settings_nav.html" %}
+<p class="note">Every sign-in attempt, sign-out and password change, newest first.</p>
+<table><tr><th>When (UTC)</th><th>Email</th><th>Result</th><th>IP</th><th>Browser</th></tr>
+{% for e in events %}<tr><td class="note">{{ e.created_at[:19]|replace('T', ' ') }}</td><td>{% if e.user_id %}<a href="/settings/users/{{ e.user_id }}">{{ e.email or e.user_id }}</a>{% else %}{{ e.email }}{% endif %}</td>
+<td>{% if e.success %}<span class="chip ok">{{ e.reason }}</span>{% else %}<span class="chip bad">{{ e.reason|replace('_', ' ') }}</span>{% endif %}</td><td>{{ e.ip }}</td><td class="note">{{ e.user_agent[:60] }}</td></tr>
+{% else %}<tr><td colspan="5" class="note">No sign-ins yet.</td></tr>{% endfor %}
+</table>
+{% endblock %}

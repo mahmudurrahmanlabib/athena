@@ -1,0 +1,540 @@
+"""Signing in (PRD R15): the console, the JSON API and Agent WebUI, plus Settings → Users, Access and Sign-ins.
+
+With `features: {accounts: true}` people sign in with the email and password an Admin gave them:
+- the console uses a session cookie (HttpOnly, SameSite=Strict, Secure over HTTPS) and the page at /login;
+- Agent WebUI posts the sign-in to /api/auth/login and sends the session token back as `Authorization: Bearer`;
+- HTTP Basic with a reviewer's id and token from athena.yaml still works for scripts and the dashboard bridge.
+Without the flag only that HTTP Basic sign-in exists, exactly as before, and none of these pages do.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hmac
+import ipaddress
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, urlparse
+
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.templating import Jinja2Templates
+
+from ..accounts import REVIEWER_ROLES, ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, principal_of, user_row
+from ..identity import ROLES, Principal
+from ..secretbox import SecretBoxError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from ..runtime import Athena
+
+COOKIE = "athena_session"
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+# What an account that must change its password may still reach.
+DURING_CHANGE = {"/api/auth/session", "/api/auth/password", "/api/auth/logout", "/account", "/account/password", "/logout"}
+LOGIN_ERRORS = {
+    "bad_credentials": (401, "Wrong email or password."),
+    "otp_required": (401, "Enter the 6-digit code from your authenticator app."),
+    "bad_otp": (401, "That code didn't match. Try the next one."),
+    "rate_limited": (429, "Too many tries. Wait a few minutes, then try again."),
+}
+
+
+class LoginRequired(Exception):
+    def __init__(self, next_url: str):
+        self.next_url = next_url
+
+
+class GoTo(Exception):
+    def __init__(self, url: str):
+        self.url = url
+
+
+@dataclass
+class Who:
+    principal: Principal
+    via: str  # cookie | bearer | basic
+    token: str | None = None
+    must_change: bool = False
+
+
+class WebAuth:
+    def __init__(self, athena: Athena, templates: Jinja2Templates):
+        self.athena = athena
+        self.accounts = athena.accounts  # None while the `accounts` flag is off
+        self.templates = templates
+        self.networks = [ipaddress.ip_network(n, strict=False) for n in athena.config.web.trusted_proxies]
+
+    @property
+    def on(self) -> bool:
+        return self.accounts is not None
+
+    # ----- who is asking ----------------------------------------------------------------
+
+    def _trusted(self, host: str | None) -> bool:
+        try:
+            ip = ipaddress.ip_address(host or "")
+        except ValueError:
+            return False
+        return any(ip in n for n in self.networks)
+
+    def client_ip(self, request: Request) -> str:
+        """The browser's address. A trusted proxy (web.trusted_proxies, such as Agent WebUI or nginx) may say it in
+        X-Forwarded-For; the right-most address that isn't itself a trusted proxy is the client."""
+        peer = request.client.host if request.client else ""
+        if not self._trusted(peer):
+            return peer
+        hops = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+        for hop in reversed(hops):
+            if not self._trusted(hop):
+                return hop
+        return hops[0] if hops else peer
+
+    def secure(self, request: Request) -> bool:
+        if self.athena.config.web.public_url.startswith("https://") or request.url.scheme == "https":
+            return True
+        proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+        return proto == "https" and self._trusted(request.client.host if request.client else None)
+
+    def identify(self, request: Request) -> Who | None:
+        scheme, _, value = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() == "basic":
+            return self._basic(value.strip())
+        if not self.on:
+            return None
+        if scheme.lower() == "bearer" and value.strip():
+            token, via = value.strip(), "bearer"
+        else:
+            token, via = request.cookies.get(COOKIE), "cookie"
+        live = self.accounts.session(token) if token else None  # type: ignore[union-attr]
+        if live is None:
+            return None
+        user, _ = live
+        return Who(principal_of(user), via, token, user.must_change_password)
+
+    def _basic(self, value: str) -> Who | None:
+        """A reviewer from athena.yaml with their token: the console and API sign-in from before accounts."""
+        try:
+            name, _, password = base64.b64decode(value, validate=True).decode().partition(":")
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            return None
+        r = self.athena.config.reviewer(name)
+        if r is None or not r.token or not hmac.compare_digest(r.token.encode(), password.encode()):
+            return None
+        p = self.athena.identity.get(name)  # with accounts on, a disabled account can't use its yaml token either
+        return Who(p, "basic") if p else None
+
+    def require(self, request: Request) -> Principal:
+        who = self.identify(request)
+        path = request.url.path
+        page = request.method in ("GET", "HEAD") and not path.startswith("/api/")
+        if who is None:
+            if self.on and page:
+                raise LoginRequired(path + (f"?{request.url.query}" if request.url.query else ""))
+            raise HTTPException(401, "sign in first" if self.on else "unknown reviewer",
+                                headers={"WWW-Authenticate": 'Basic realm="Athena"'})
+        if who.via == "cookie" and request.method not in SAFE_METHODS:
+            self.check_origin(request)
+        if who.must_change and path not in DURING_CHANGE:
+            if page:
+                raise GoTo("/account/password")
+            raise HTTPException(403, "change your password first (POST /api/auth/password)")
+        request.state.who = who
+        return who.principal
+
+    def require_admin(self, request: Request) -> Principal:
+        p = self.require(request)
+        if p.role != "admin":
+            raise HTTPException(403, "only Admins can do that")
+        return p
+
+    def check_origin(self, request: Request) -> None:
+        """A browser always names the page a cross-site POST comes from; refuse any that isn't us or an allowed origin."""
+        origin = request.headers.get("origin")
+        if not origin:
+            return
+        allowed = self.athena.config.web.cors_origins
+        if urlparse(origin).netloc != request.headers.get("host", "") and origin.rstrip("/") not in allowed:
+            raise HTTPException(403, "cross-site request refused")
+
+    # ----- cookies ----------------------------------------------------------------------
+
+    def set_cookie(self, response: Response, request: Request, token: str) -> None:
+        hours = self.accounts.settings().session_hours  # type: ignore[union-attr]
+        response.set_cookie(COOKIE, token, max_age=int(hours * 3600), httponly=True, samesite="strict",
+                            secure=self.secure(request), path="/")
+
+    def clear_cookie(self, response: Response, request: Request) -> None:
+        response.delete_cookie(COOKIE, httponly=True, samesite="strict", secure=self.secure(request), path="/")
+
+    # ----- routes -----------------------------------------------------------------------
+
+    def install(self, app: FastAPI, *, page: Callable[..., HTMLResponse], csrf: Callable[[Any], str],
+                check_csrf: Callable[[Any, str], None]) -> None:
+        @app.exception_handler(LoginRequired)
+        async def _login_required(request: Request, exc: LoginRequired) -> HTMLResponse:
+            return self._login_page(request, next_url=exc.next_url, status=401)
+
+        @app.exception_handler(GoTo)
+        async def _go(request: Request, exc: GoTo) -> RedirectResponse:
+            return RedirectResponse(exc.url, status_code=303)
+
+        if not self.on:
+            return
+        accounts = self.accounts
+        assert accounts is not None
+        require, admin = self.require, self.require_admin
+
+        def ip_ua(request: Request) -> dict[str, str]:
+            return {"ip": self.client_ip(request), "user_agent": request.headers.get("user-agent", "")[:300]}
+
+        def session_who(request: Request) -> Who:
+            who: Who = request.state.who
+            if who.via == "basic":
+                raise HTTPException(403, "sign in with your email and password for this")
+            return who
+
+        # --- sign-in, both for the console (forms) and Agent WebUI (JSON) ---
+
+        @app.get("/login", response_class=HTMLResponse, include_in_schema=False)
+        async def login_page(request: Request, next: str = "/") -> Response:
+            who = self.identify(request)
+            if who is not None and who.via == "cookie":
+                return RedirectResponse(_safe_next(next), status_code=303)
+            return self._login_page(request, next_url=next)
+
+        @app.post("/login", include_in_schema=False)
+        async def login_form(request: Request, email: str = Form(""), password: str = Form(""), otp: str = Form(""),
+                             next: str = Form("/")) -> Response:
+            self.check_origin(request)
+            result = accounts.login(email, password, otp=otp or None, **ip_ua(request))
+            if not result.ok:
+                status, message = LOGIN_ERRORS[result.reason]
+                return self._login_page(request, next_url=next, email=email, error=message, status=status,
+                                        ask_otp=result.reason in ("otp_required", "bad_otp"))
+            target = "/account/password" if result.user.must_change_password else _safe_next(next)
+            response = RedirectResponse(target, status_code=303)
+            self.set_cookie(response, request, result.token or "")
+            return response
+
+        @app.post("/logout", include_in_schema=False)
+        async def logout_form(request: Request) -> Response:
+            self.check_origin(request)
+            accounts.logout(request.cookies.get(COOKIE), **ip_ua(request))
+            response = RedirectResponse("/login", status_code=303)
+            self.clear_cookie(response, request)
+            return response
+
+        @app.post("/api/auth/login", tags=["auth"])
+        async def api_login(request: Request, payload: dict[str, Any]) -> Response:
+            """Email and password (and `otp` once 2FA is on). Sets the session cookie and also returns the token, for
+            a same-site proxy such as Agent WebUI to send back as `Authorization: Bearer`."""
+            self.check_origin(request)
+            result = accounts.login(str(payload.get("email", "")), str(payload.get("password", "")),
+                                    otp=str(payload.get("otp") or "") or None, **ip_ua(request))
+            if not result.ok:
+                status, message = LOGIN_ERRORS[result.reason]
+                return JSONResponse({"error": message, "code": result.reason}, status_code=status)
+            body = {**_session_body(result.user, result.session), "token": result.token}
+            response = JSONResponse(body, headers={"Cache-Control": "no-store"})
+            self.set_cookie(response, request, result.token or "")
+            return response
+
+        @app.get("/api/auth/session", tags=["auth"])
+        async def api_session(request: Request) -> Response:
+            who = self.identify(request)
+            if who is None:
+                return JSONResponse({"error": "sign in first", "signed_in": False}, status_code=401)
+            if who.via == "basic":
+                p = who.principal
+                return JSONResponse({"signed_in": True, "via": "basic", "must_change_password": False,
+                                     "user": {"id": p.id, "name": p.name, "email": p.email, "role": p.role, "max_level": p.max_level}})
+            live = accounts.session(who.token)
+            assert live is not None
+            return JSONResponse({**_session_body(*live), "via": who.via}, headers={"Cache-Control": "no-store"})
+
+        @app.post("/api/auth/logout", tags=["auth"])
+        async def api_logout(request: Request) -> Response:
+            who = self.identify(request)
+            if who is not None and who.token:
+                accounts.logout(who.token, **ip_ua(request))
+            response = JSONResponse({"signed_in": False})
+            self.clear_cookie(response, request)
+            return response
+
+        @app.post("/api/auth/password", tags=["auth"])
+        async def api_password(request: Request, payload: dict[str, Any], p: Principal = Depends(require)) -> dict[str, Any]:
+            who = session_who(request)
+            try:
+                accounts.change_password(p.id, str(payload.get("current_password", "")), str(payload.get("new_password", "")),
+                                         keep_session=who.token)
+            except AccountError as e:
+                raise HTTPException(422, str(e)) from None
+            return {"ok": True, "must_change_password": False}
+
+        @app.post("/api/auth/totp/{verb}", tags=["auth"])
+        async def api_totp(verb: str, request: Request, payload: dict[str, Any], p: Principal = Depends(require)) -> dict[str, Any]:
+            session_who(request)
+            try:
+                if verb == "setup":
+                    secret, uri = accounts.begin_totp(p.id)
+                    return {"secret": secret, "uri": uri}
+                if verb == "enable":
+                    accounts.enable_totp(p.id, str(payload.get("code", "")))
+                    return {"totp_enabled": True}
+                if verb == "disable":
+                    accounts.disable_totp(p.id, by=p.id, password=str(payload.get("password", "")))
+                    return {"totp_enabled": False}
+            except (AccountError, SecretBoxError) as e:
+                raise HTTPException(422, str(e)) from None
+            raise HTTPException(404)
+
+        # --- the console: your account ---
+
+        @app.get("/account", response_class=HTMLResponse, include_in_schema=False)
+        async def account_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
+            return page(request, "account.html", p, user=accounts.get(p.id), via=request.state.who.via,
+                        settings=accounts.settings(), labels=ROLE_LABELS)
+
+        @app.get("/account/password", response_class=HTMLResponse, include_in_schema=False)
+        async def password_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
+            return page(request, "account.html", p, user=accounts.get(p.id), via=request.state.who.via,
+                        settings=accounts.settings(), labels=ROLE_LABELS, focus="password")
+
+        @app.post("/account/password", include_in_schema=False)
+        async def password_form(request: Request, token: str = Form(""), current_password: str = Form(""),
+                                new_password: str = Form(""), confirm_password: str = Form(""),
+                                p: Principal = Depends(require)) -> Response:
+            check_csrf(p, token)
+            who = session_who(request)
+            try:
+                if new_password != confirm_password:
+                    raise AccountError("the two new passwords don't match")
+                accounts.change_password(p.id, current_password, new_password, keep_session=who.token)
+            except AccountError as e:
+                return RedirectResponse(f"/account/password?error={quote(str(e))}", status_code=303)
+            return RedirectResponse("/account?done=password", status_code=303)
+
+        @app.post("/account/totp/{verb}", include_in_schema=False)
+        async def totp_form(verb: str, request: Request, token: str = Form(""), code: str = Form(""), password: str = Form(""),
+                            p: Principal = Depends(require)) -> Response:
+            check_csrf(p, token)
+            session_who(request)
+            try:
+                if verb == "setup":
+                    secret, uri = accounts.begin_totp(p.id)
+                    return page(request, "account.html", p, user=accounts.get(p.id), via="cookie", settings=accounts.settings(),
+                                labels=ROLE_LABELS, totp_secret=secret, totp_uri=uri)
+                if verb == "enable":
+                    accounts.enable_totp(p.id, code)
+                elif verb == "disable":
+                    accounts.disable_totp(p.id, by=p.id, password=password)
+                else:
+                    raise HTTPException(404)
+            except (AccountError, SecretBoxError) as e:
+                return RedirectResponse(f"/account?error={quote(str(e))}", status_code=303)
+            return RedirectResponse(f"/account?done=totp-{verb}", status_code=303)
+
+        # --- Settings → Users (Admins) ---
+
+        def user_form(request: Request, p: Principal, **ctx: Any) -> HTMLResponse:
+            return page(request, "settings_user.html", p, roles=ROLES, labels=ROLE_LABELS, caps=ROLE_MAX_LEVEL,
+                        settings=accounts.settings(), **ctx)
+
+        @app.get("/settings/users", response_class=HTMLResponse, include_in_schema=False)
+        async def users_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
+            return page(request, "settings_users.html", p, users=[user_row(u) for u in accounts.list()], settings=accounts.settings())
+
+        @app.get("/settings/users/new", response_class=HTMLResponse, include_in_schema=False)
+        async def new_user_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
+            return user_form(request, p, user=None)
+
+        @app.post("/settings/users", include_in_schema=False)
+        async def create_user_form(request: Request, p: Principal = Depends(admin)) -> Response:
+            form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
+            check_csrf(p, form.pop("token", ""))
+            try:
+                user, temp = accounts.create(by=p.id, source="console", **_user_fields(form))
+            except AccountError as e:
+                return user_form(request, p, user=None, error=str(e), values=form)
+            return page(request, "settings_secret.html", p, user=user_row(user), password=temp, created=True)
+
+        @app.get("/settings/users/{user_id}", response_class=HTMLResponse, include_in_schema=False)
+        async def edit_user_page(user_id: str, request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
+            user = accounts.get(user_id)
+            if user is None:
+                raise HTTPException(404, "no such account")
+            return user_form(request, p, user=user_row(user), events=accounts.login_events(user_id=user_id, limit=20))
+
+        @app.post("/settings/users/{user_id}", include_in_schema=False)
+        async def edit_user_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
+            form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
+            check_csrf(p, form.pop("token", ""))
+            try:
+                accounts.update(user_id, by=p.id, **_user_fields(form, editing=True))
+            except AccountError as e:
+                user = accounts.get(user_id)
+                if user is None:
+                    raise HTTPException(404, "no such account") from None
+                return user_form(request, p, user={**user_row(user), **form}, error=str(e))
+            return RedirectResponse(f"/settings/users/{user_id}?done=saved", status_code=303)
+
+        @app.post("/settings/users/{user_id}/{verb}", include_in_schema=False)
+        async def user_action_form(user_id: str, verb: str, request: Request, token: str = Form(""),
+                                   p: Principal = Depends(admin)) -> Response:
+            check_csrf(p, token)
+            try:
+                if verb == "reset-password":
+                    temp = accounts.reset_password(user_id, by=p.id)
+                    return page(request, "settings_secret.html", p, user=user_row(accounts.get(user_id)), password=temp, created=False)
+                if verb == "reset-2fa":
+                    accounts.disable_totp(user_id, by=p.id)
+                elif verb in ("disable", "enable"):
+                    accounts.update(user_id, by=p.id, disabled=verb == "disable")
+                else:
+                    raise HTTPException(404)
+            except AccountError as e:
+                return RedirectResponse(f"/settings/users/{user_id}?error={quote(str(e))}", status_code=303)
+            return RedirectResponse(f"/settings/users/{user_id}?done={verb}", status_code=303)
+
+        @app.get("/settings/access", response_class=HTMLResponse, include_in_schema=False)
+        async def access_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
+            return page(request, "settings_access.html", p, settings=accounts.settings())
+
+        @app.post("/settings/access", include_in_schema=False)
+        async def access_form(request: Request, p: Principal = Depends(admin)) -> Response:
+            form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
+            check_csrf(p, form.pop("token", ""))
+            changes: dict[str, Any] = {
+                "allowed_email_domains": [d for d in str(form.get("allowed_email_domains", "")).replace(",", " ").split() if d],
+                "password_min_length": form.get("password_min_length") or 12,
+                "session_hours": form.get("session_hours") or 168,
+                "login_max_tries": form.get("login_max_tries") or 8,
+                "login_window_minutes": form.get("login_window_minutes") or 10,
+            }
+            for flag in ("password_require_mixed_case", "password_require_digit", "password_require_symbol", "totp_allowed"):
+                changes[flag] = form.get(flag) == "on"
+            try:
+                accounts.update_settings(changes, by=p.id)
+            except AccountError as e:
+                return RedirectResponse(f"/settings/access?error={quote(str(e))}", status_code=303)
+            return RedirectResponse("/settings/access?done=saved", status_code=303)
+
+        @app.get("/settings/sign-ins", response_class=HTMLResponse, include_in_schema=False)
+        async def signins_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
+            return page(request, "settings_signins.html", p, events=accounts.login_events(limit=300))
+
+        # --- the same, as JSON (Admins) ---
+
+        @app.get("/api/users", tags=["users"])
+        async def api_users(p: Principal = Depends(admin)) -> list[dict[str, Any]]:
+            return [user_row(u) for u in accounts.list()]
+
+        @app.post("/api/users", tags=["users"], status_code=201)
+        async def api_create_user(payload: dict[str, Any], p: Principal = Depends(admin)) -> dict[str, Any]:
+            """Returns the temporary password once (`temporary_password`). The person must change it at first sign-in."""
+            try:
+                user, temp = accounts.create(by=p.id, source="api", **_user_fields(payload, json=True))
+            except (AccountError, TypeError) as e:
+                raise HTTPException(422, str(e)) from None
+            return {**user_row(user), "temporary_password": temp}
+
+        @app.get("/api/users/{user_id}", tags=["users"])
+        async def api_user(user_id: str, p: Principal = Depends(admin)) -> dict[str, Any]:
+            user = accounts.get(user_id)
+            if user is None:
+                raise HTTPException(404, "no such account")
+            return user_row(user)
+
+        @app.patch("/api/users/{user_id}", tags=["users"])
+        async def api_update_user(user_id: str, payload: dict[str, Any], p: Principal = Depends(admin)) -> dict[str, Any]:
+            try:
+                return user_row(accounts.update(user_id, by=p.id, **_user_fields(payload, json=True, editing=True)))
+            except (AccountError, TypeError) as e:
+                raise HTTPException(404 if str(e) == "no such account" else 422, str(e)) from None
+
+        @app.post("/api/users/{user_id}/reset-password", tags=["users"])
+        async def api_reset_password(user_id: str, p: Principal = Depends(admin)) -> dict[str, Any]:
+            try:
+                return {"id": user_id, "temporary_password": accounts.reset_password(user_id, by=p.id), "must_change_password": True}
+            except AccountError as e:
+                raise HTTPException(404 if str(e) == "no such account" else 422, str(e)) from None
+
+        @app.post("/api/users/{user_id}/reset-2fa", tags=["users"])
+        async def api_reset_totp(user_id: str, p: Principal = Depends(admin)) -> dict[str, Any]:
+            try:
+                accounts.disable_totp(user_id, by=p.id)
+            except AccountError as e:
+                raise HTTPException(404, str(e)) from None
+            return {"id": user_id, "totp_enabled": False}
+
+        @app.get("/api/access", tags=["users"])
+        async def api_access(p: Principal = Depends(admin)) -> dict[str, Any]:
+            return accounts.settings().model_dump()
+
+        @app.put("/api/access", tags=["users"])
+        async def api_update_access(payload: dict[str, Any], p: Principal = Depends(admin)) -> dict[str, Any]:
+            try:
+                return accounts.update_settings(payload, by=p.id).model_dump()
+            except AccountError as e:
+                raise HTTPException(422, str(e)) from None
+
+        @app.get("/api/auth/events", tags=["users"])
+        async def api_login_events(limit: int = 200, user_id: str | None = None, p: Principal = Depends(admin)) -> list[dict[str, Any]]:
+            """The login audit log: every sign-in attempt, sign-out and password change, newest first."""
+            return accounts.login_events(limit=limit, user_id=user_id)
+
+    def _login_page(self, request: Request, *, next_url: str = "/", email: str = "", error: str = "", status: int = 200,
+                    ask_otp: bool = False) -> HTMLResponse:
+        return self.templates.TemplateResponse(
+            request, "login.html", {"org": self.athena.config.organization_name, "next": _safe_next(next_url), "email": email,
+                                    "error": error, "ask_otp": ask_otp, "on": self.on}, status_code=status)
+
+
+def _safe_next(url: str | None) -> str:
+    """Only a path on this site: never another host, so the sign-in page can't be used to send people elsewhere."""
+    url = (url or "/").strip()
+    if not url.startswith("/") or url.startswith("//") or url.startswith("/\\") or "://" in url.split("?")[0]:
+        return "/"
+    return url
+
+
+def _session_body(user: Any, session: Any) -> dict[str, Any]:
+    p = principal_of(user)
+    return {"signed_in": True, "must_change_password": user.must_change_password,
+            "expires_at": session.expires_at.isoformat() + "Z" if session else None,
+            "user": {"id": p.id, "email": p.email, "name": p.name, "role": p.role, "role_label": ROLE_LABELS.get(p.role, p.role),
+                     "max_level": p.max_level, "reviewer": p.role in REVIEWER_ROLES, "totp_enabled": user.totp_enabled}}
+
+
+def _user_fields(form: dict[str, Any], *, json: bool = False, editing: bool = False) -> dict[str, Any]:
+    """The account fields an Admin may set, from a form or a JSON body. Blank form fields clear chat ids on edit."""
+    keys = ("email", "name", "role", "max_level", "slack_user_id", "mattermost_user_id", "telegram_id", "github_login")
+    out: dict[str, Any] = {}
+    for key in keys:
+        if key not in form:
+            continue
+        value = form[key]
+        if key == "max_level":
+            if value in ("", None):
+                continue
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                raise AccountError("the approval level is a number from 0 to 5") from None
+        elif isinstance(value, str):
+            value = value.strip()
+        if not editing and value in ("", None) and key not in ("email", "role"):
+            continue
+        out[key] = value
+    if json:
+        if "disabled" in form and editing:
+            out["disabled"] = bool(form["disabled"])
+        if "password" in form and not editing:
+            out["password"] = str(form["password"])
+    for key in ("email", "role"):
+        if not editing and key not in out:
+            raise AccountError(f"{key} is required")
+    return out

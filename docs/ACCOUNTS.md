@@ -1,0 +1,88 @@
+# Accounts and sign-in
+
+Athena has one account per person (PRD R15). An Admin creates each one; there is no sign-up page, magic link or SSO. People sign in with their email and a password, to Athena's console and to Agent WebUI.
+
+Turn it on in athena.yaml:
+
+```yaml
+features:
+  accounts: true
+```
+
+and set a server key in `.env` (`athena secret-key` prints one):
+
+```
+ATHENA_SECRET_KEY=...
+```
+
+The key encrypts secrets Athena stores in its database, such as two-factor seeds and, later, connector tokens. Keep a copy somewhere safe: without it they can't be read. Several keys separated by commas rotate it (the first encrypts, all decrypt). Without the variable, Athena creates `data/secret.key` and `athena doctor` warns, because that file sits next to the database.
+
+## The first Admin
+
+Reviewers already in athena.yaml are copied in at startup. They keep their id, level, chat ids and API token, so approvals, the audit log and the Agent WebUI dashboard bridge keep working. A reviewer at L5 becomes an Admin, L4 a Lead, and the rest Support engineers. From then on the database is the source of truth: editing a reviewer in athena.yaml no longer changes their account.
+
+A copied reviewer has no email or password yet. Create a real Admin from the server:
+
+```
+athena users add you@example.com --role admin --name "Your Name"
+```
+
+It prints a temporary password once. Sign in at `/login` with it and choose your own. Then add everyone else in **Settings → Users**.
+
+## Roles
+
+| Role | Approves | Notes |
+| --- | --- | --- |
+| Admin | up to L5 | Settings → Users and Access, everything else |
+| Operator | never | the install, connectors, Health, backups |
+| Lead | up to L4 | |
+| Support engineer | up to L3 | |
+| Engineer | never | |
+| Viewer | never | read-only |
+
+An account's own level can be lower than its role allows, never higher. Per-product and per-team access is the next part of Phase 3 (PRD R18).
+
+## Passwords and sessions
+
+- A new account, or one an Admin reset, has a temporary password. Until the person chooses their own, the only things they can do are change it and sign out.
+- Changing a password signs out the person's other sessions. An Admin reset or disabling an account signs out all of them.
+- Accounts are disabled, never deleted, so the audit trail keeps their name. A disabled account can't sign in, use its yaml token, or approve, and its earlier approvals no longer count for a send that hasn't happened yet.
+- **Settings → Access**: the allowed email domains (an Admin can't create an account outside them), password rules, session length (shortening it also ends long-running sessions), and the sign-in limit.
+- Sign-in is limited per address and per account: 8 wrong tries per 10 minutes by default. A wrong email and a wrong password get the same answer and take the same time.
+- **Two-factor sign-in** is optional per person (Your account → Two-factor sign-in) with any authenticator app. A code can't be used twice. An Admin can turn it off for someone who lost their phone.
+- **Settings → Sign-ins** is the login audit log: every attempt, its result, address and browser.
+
+## Behind a proxy
+
+Sign-in limits and the login log use the client's address. When Agent WebUI or nginx sits in front of Athena, list it so Athena believes its `X-Forwarded-For`:
+
+```yaml
+web:
+  public_url: https://athena.example.com   # https here also marks the session cookie Secure
+  trusted_proxies: [172.16.0.0/12]          # the Docker network Agent WebUI reaches Athena on
+```
+
+## API
+
+| | |
+| --- | --- |
+| `POST /api/auth/login` | `{email, password, otp?}`. Sets the `athena_session` cookie and returns `token` for a same-site proxy to send as `Authorization: Bearer`. `401` with `code`: `bad_credentials`, `otp_required`, `bad_otp`; `429` `rate_limited`. |
+| `GET /api/auth/session` | who is signed in, and `must_change_password` |
+| `POST /api/auth/password` | `{current_password, new_password}` |
+| `POST /api/auth/logout` | |
+| `POST /api/auth/totp/setup`, `enable` `{code}`, `disable` `{password}` | two-factor sign-in |
+| `GET/POST /api/users`, `GET/PATCH /api/users/{id}` | Admins. Creating returns `temporary_password` once. |
+| `POST /api/users/{id}/reset-password`, `/reset-2fa` | Admins |
+| `GET/PUT /api/access` | Admins: Settings → Access |
+| `GET /api/auth/events` | Admins: the login audit log |
+
+Every other `/api/*` route accepts the session cookie, a Bearer session token, or HTTP Basic with a copied reviewer's id and yaml token. A cookie-signed request from another site is refused.
+
+## From the shell
+
+```
+athena users list
+athena users add sam@example.com --role support_engineer
+athena users reset-password sam@example.com
+athena users enable sam
+```

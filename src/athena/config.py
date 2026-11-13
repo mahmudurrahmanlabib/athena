@@ -115,6 +115,9 @@ class WebConfig(BaseModel):
     chat_ui: str = "https://cdn.jsdelivr.net/npm/@pydantic/ai-chat-ui@2.1.0/dist/index.html"
     # Other origins allowed to call the chat API with credentials (an Agent WebUI or CopilotKit app on its own host).
     cors_origins: list[str] = Field(default_factory=list)
+    # Proxies whose X-Forwarded-For / X-Forwarded-Proto are believed (IPs or CIDRs): Agent WebUI, nginx. Sign-in rate
+    # limits and the login audit log use the address they report.
+    trusted_proxies: list[str] = Field(default_factory=list)
 
 
 # Features still being rolled out. Each is off until `features: {name: true}` in athena.yaml.
@@ -125,6 +128,7 @@ FEATURES: dict[str, str] = {
     "crisp_history": "Crisp conversation-history and private-note tools, and the catch-up poll",
     "hello_athena": "\"Hello Athena\" DM setup, shift briefings with quests, nudges, and handoff notes",
     "mattermost_bot": "Mattermost bot connector (type: mattermost)",
+    "accounts": "Multi-user accounts (PRD R15): email and password sign-in, Settings → Users and Access, 2FA",
 }
 
 

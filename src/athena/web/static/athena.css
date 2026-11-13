@@ -43,3 +43,20 @@ button.danger { color: var(--bad); }
 .banner { background: color-mix(in srgb, var(--warn) 14%, var(--panel)); border: 1px solid var(--warn); padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; }
 details summary { cursor: pointer; color: var(--muted); }
 @media (max-width: 640px) { th:nth-child(n+4), td:nth-child(n+4) { display: none; } }
+/* accounts: sign-in, your account, Settings */
+header .me a { color: inherit; } form.inline { display: inline; } button.link { border: 0; background: none; padding: 0 0 0 6px; color: var(--muted); font-size: 13px; text-decoration: underline; }
+body.signin main { max-width: 420px; padding-top: 10vh; }
+.signin-card .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; margin-bottom: 8px; }
+.stack, .signin-card { display: flex; flex-direction: column; gap: 12px; }
+.stack label, .signin-card label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 13px; }
+.stack label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); font-size: 15px; }
+input[type=email], input[type=password], input[type=number], select { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+.stack input[type=text] { padding: 8px 10px; }
+.stack input:not([type=checkbox]), .stack select { max-width: 520px; }
+.tabs { display: flex; gap: 16px; margin: -4px 0 16px; border-bottom: 1px solid var(--line); }
+.tabs a { padding: 6px 0; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; }
+.tabs a.on { color: var(--ink); border-color: var(--accent); }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; } .facts dt { color: var(--muted); } .facts dd { margin: 0; }
+.chip.ok { color: var(--ok); } .chip.bad { color: var(--bad); }
+.banner.ok { background: color-mix(in srgb, var(--ok) 12%, var(--panel)); border-color: var(--ok); }
+code.secret { font-size: 18px; letter-spacing: .04em; padding: 6px 10px; background: var(--chip); border-radius: 6px; user-select: all; }
