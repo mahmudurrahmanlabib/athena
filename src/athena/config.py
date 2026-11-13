@@ -133,6 +133,7 @@ FEATURES: dict[str, str] = {
     "connector_store": "Connectors kept in the database with encrypted secrets, managed through /api/connectors (PRD R1)",
     "product_onboarding": "Product sources, the crawler, internal KB import, onboarding runs and proposals, Products pages",
     "marketplace": "Marketplace connector (type: marketplace): AppSumo questions, replies, and reviews; the to-post queue",
+    "github_drafts": "draft_issue and draft_issue_comment, File as me / File as Athena / Link existing, GitHub account linking",
 }
 
 

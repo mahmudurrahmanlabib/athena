@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}GitHub{% endblock %}
+{% block content %}
+<h1>Your GitHub account</h1>
+<p class="note">Link it so <b>File as me</b> files engineering issues under your name. Athena stores the token encrypted, uses it only for issues and comments you approve, and you can unlink at any time.</p>
+<div class="panel">
+{% if link.linked %}
+  <p>Linked as <b>{{ link.login }}</b> ({{ link.method }}, {{ link.linked_at }}).</p>
+  <form method="post" action="/ui/github/unlink"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Unlink</button></form>
+{% else %}
+  <p>Not linked. Issues you file "as me" are filed by Athena on your behalf.</p>
+{% endif %}
+</div>
+{% if device %}
+<div class="panel">
+  <p>Open <a href="{{ device.verification_uri }}" target="_blank" rel="noopener noreferrer">{{ device.verification_uri }}</a> and enter <b style="font-size:1.4em;letter-spacing:2px">{{ device.user_code }}</b>, then come back and finish.</p>
+  <form method="post" action="/ui/github/device-poll"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">I've entered the code</button></form>
+</div>
+{% endif %}
+<h2>Link</h2>
+{% if link.device_flow %}
+<div class="panel"><form method="post" action="/ui/github/device"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">Sign in with GitHub</button></form></div>
+{% endif %}
+<div class="panel">
+<form method="post" action="/ui/github/token" class="actions">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <input type="password" name="github_token" placeholder="A fine-grained token with Issues: read and write" size="48" autocomplete="off">
+  <button>Link with a token</button>
+</form>
+</div>
+{% endblock %}
