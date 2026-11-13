@@ -74,6 +74,37 @@ The connector's name is the URL path: a connector named `slack` listens at `/web
 - **Privacy.** Channel posts hide emails, phone numbers, keys and card numbers, and the console shows the full draft. Customer text is escaped, so it can't mention `@channel` or inject links.
 - **Security.** Every request must carry a valid `X-Slack-Signature`, and requests more than 5 minutes old are refused. Slack's retries are ignored because the first delivery was answered at once, and repeated events are dropped. Slow work runs in the background, because Slack gives up after 3 seconds.
 
+### Routing team notices
+
+With `features: {chat_routing: true}`, the `slack`, `telegram` and `chat_webhook` connectors take `routes:`, which send a product, severity, case kind or notice kind to its own place:
+
+```yaml
+  - type: slack
+    name: slack
+    channel: "#support"                       # the default
+    routes:
+      - {product: klasio, channel: "#klasio-support"}
+      - {severity: [sev1, sev2], channel: "#support-urgent"}
+      - {kind: community, channel: "#community"}
+      - {notice: briefing, channel: "#support-leads"}
+  - type: telegram
+    team_chat_ids: [-1001]
+    routes: [{severity: sev1, chat_id: -1002}]
+  - type: chat_webhook
+    url: ${SLACK_WEBHOOK_URL}
+    routes: [{product: dokan, url: "${DOKAN_WEBHOOK_URL}"}]
+```
+
+- **Conditions:**
+  - `product` matches the case's product record (the products table, filled from `products:`) or its product name.
+  - `severity` matches `sev1`–`sev4`.
+  - `kind` is the case kind: `customer`, `community`, `web_change`, `release` or `internal`.
+  - `notice` is the notice kind (`dispatch.NOTICE_KINDS`, such as `approval`, `sla_risk` or `briefing`).
+  - A value can be a list.
+- **Matching.** Every condition in a route must match, and the first route that matches wins. A notice that matches no route goes to the connector's default: `channel` (or `alert_channel` for notices without a case), all of `team_chat_ids`, or `url`.
+- **Targets.** Each route names its target with the connector's own setting: `channel`, `chat_id` or `url`. A route without one, without a condition, or with an unknown key stops Athena at start.
+- **Moving threads.** A case keeps its Slack thread while its route stays the same. If the route changes, for example when triage sets the product, the next notice opens a thread in the new channel.
+
 ### Uptime Kuma
 
 Add a **Webhook** notification. Set the URL to `https://athena.example.com/webhooks/monitoring`, the body to "Preset – application/json", and add the header `Authorization: Bearer <token>`.

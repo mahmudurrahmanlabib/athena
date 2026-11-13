@@ -20,3 +20,4 @@
   - Identity by Slack user id or email.
   - Shared chat-bot behaviour lives in `connectors/chat_bot.py`, ready for Mattermost.
   - Plumbing: `Athena.ask(case_id=)`, `WebhookReply` for webhooks that answer with their own body, and `ConnectorContext.runtime`.
+- **Routing** (behind `features.chat_routing`). `routes:` on `slack`, `telegram` and `chat_webhook` send a product (matched through the products table), severity, case kind or notice kind to its own channel, chat or webhook. The first match wins. A Slack case whose route changes gets a thread in the new channel.
