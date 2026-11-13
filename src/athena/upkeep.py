@@ -107,12 +107,12 @@ class Upkeep:
         reviews: list[KnowledgeReview] = []
         for kid in report.changed_entries:
             for dep in self._dependents(kid):
-                reviews += self._flag(dep, "page_changed", self._page_url(kid))
+                reviews += self.flag(dep, "page_changed", self._page_url(kid))
         for kid in report.gone_entries:
             url = self._page_url(kid)
-            reviews += self._flag(kid, "page_gone", url)
+            reviews += self.flag(kid, "page_gone", url)
             for dep in self._dependents(kid):
-                reviews += self._flag(dep, "page_gone", url)
+                reviews += self.flag(dep, "page_gone", url)
         if reviews:
             product = self.athena.products.get(reviews[0].product_id)
             name = product.name if product else "a product"
@@ -136,7 +136,7 @@ class Upkeep:
                                                      Knowledge.status.in_(("verified", "proposed", "needs_review"))))
             return [k.id for k in rows if knowledge_id in (k.derived_from or [])]
 
-    def _flag(self, knowledge_id: str, reason: str, page_url: str) -> list[KnowledgeReview]:
+    def flag(self, knowledge_id: str, reason: str, page_url: str) -> list[KnowledgeReview]:
         """Verified knowledge goes to needs_review with a task for the lead. Proposals are already waiting for review."""
         with self.db.session() as s:
             entry = s.get(Knowledge, knowledge_id)
@@ -154,8 +154,9 @@ class Upkeep:
         self.db.audit(self.org_id, "upkeep", "knowledge.needs_review", knowledge_id=knowledge_id, reason=reason, page=page_url,
                       assignee=assignee)
         if assignee:
-            what = "changed" if reason == "page_changed" else "is gone"
-            self._quest(assignee, knowledge_id, f"Review \"{title[:120]}\": its source page {what}")
+            what = {"page_changed": "its source page changed", "page_gone": "its source page is gone",
+                    "release_fixed": "a release says it's fixed"}.get(reason, reason)
+            self.add_quest(assignee, f"review:{knowledge_id}", f"Review \"{title[:120]}\": {what}", ref=knowledge_id)
         return [review]
 
     def product_lead(self, product_id: str | None) -> str | None:
@@ -174,7 +175,9 @@ class Upkeep:
                 return match.id
         return None
 
-    def _quest(self, principal_id: str, knowledge_id: str, title: str) -> None:
+    def add_quest(self, principal_id: str, quest_key: str, title: str, *, kind: str = "knowledge", ref: str | None = None,
+                  points: int = REVIEW_POINTS) -> None:
+        """One quest on the person's local day (quest_log; Phase 1 shows and scores them). Once per key per day."""
         with self.db.session() as s:
             member = s.scalars(select(TeamMember).where(TeamMember.principal_id == principal_id)).first()
             tz = member.timezone if member else self.athena.config.timezone
@@ -184,8 +187,8 @@ class Upkeep:
             day = now().date().isoformat()
         try:
             with self.db.session() as s:
-                s.add(QuestLog(principal_id=principal_id, day=day, quest_key=f"review:{knowledge_id}", kind="knowledge",
-                               title=title[:500], ref=knowledge_id, points=REVIEW_POINTS))
+                s.add(QuestLog(principal_id=principal_id, day=day, quest_key=quest_key, kind=kind, title=title[:500], ref=ref,
+                               points=points))
         except IntegrityError:
             pass  # already on today's list
 
