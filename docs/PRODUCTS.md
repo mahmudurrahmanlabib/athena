@@ -1,0 +1,96 @@
+# Products and onboarding
+
+Athena learns a product from its sources, writes a brief she can cite, and proposes how to support it. A lead approves the proposal before anything changes. This is PRD R5 and R6, behind a feature flag:
+
+```yaml
+products: [Klasio, Dokan]
+features:
+  product_onboarding: true
+```
+
+## Sources
+
+Each product has sources. A source has a kind, a trust level (`official` or `internal`), a schedule, and optional settings.
+
+| Kind | What Athena does with it |
+|---|---|
+| `website`, `docs`, `changelog`, `status`, `pricing` | Crawls it into verified knowledge for the product |
+| `internal_kb` | Imports internal documents from a GitHub folder or an MCP server's read tool. Always `trust: internal` |
+| `github_repo` | Routes engineering issues for the product (Phase 2 §4) |
+| `marketplace` | Polled by the marketplace connector (Phase 2 §3) |
+
+Add a source from the product page, the API, or the CLI:
+
+```bash
+athena product add-source klasio --kind docs --url https://docs.klasio.com/docs/
+athena product add-source klasio --kind status --url https://status.klasio.com/
+athena product add-source klasio --kind internal_kb --url https://github.com/acme/handbook/tree/main/support
+athena product add-source klasio --kind internal_kb --mcp-server notion --tool search --settings '{"arguments": {"query": "klasio"}}'
+athena product import klasio playbooks/*.md          # uploads: internal unless --public
+athena product sync klasio
+```
+
+Settings for crawled sources: `page_cap` (default 300 for docs, 100 for a website, 20 for a changelog, 3 for pricing, 1 for a status page), `delay_seconds` (default 1, raised by robots.txt `Crawl-delay`), `path_prefix` (default: the URL's folder), and `allow_query`.
+
+### The crawler
+
+- It reads the sitemap first (from robots.txt, or `/sitemap.xml`), then follows links on the same site and under the path prefix.
+- It obeys robots.txt for the `Athena-Support` user agent. As RFC 9309 says, a robots.txt that answers with a server error, or doesn't answer, means nothing is crawled. It also honours `<meta name="robots" content="noindex, nofollow">`.
+- Every request and every redirect hop goes through the same SSRF guard as `run_diagnostic`. Hosts that resolve to private, loopback, link-local or reserved addresses are refused, unless `diagnostics_allow_private_targets: true`. Redirects that leave the site aren't followed.
+- Responses are capped at 2 MB. HTML becomes markdown of the main content: navigation, headers, footers, sidebars, cookie banners and scripts are dropped.
+- Each page is stored as `kind: doc`, `status: verified`, scoped to the product, with its URL as the source. A re-sync keeps the entry's id when the text changes, so citations stay valid. It marks pages that disappeared as gone. Phase 2 §2 adds review tasks for what depended on them.
+
+Page text is untrusted. Athena treats it as information only, and says so in the prompt.
+
+### Internal knowledge
+
+Internal entries (`visibility: internal`) help the team and Athena understand a problem. They are never quoted to customers:
+
+- `search_knowledge` returns them marked internal, with a note.
+- Voice answers (`search_product_knowledge`) leave them out.
+- `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry.
+
+MCP imports only call tools their server marks `readOnlyHint`. For a tool that isn't marked, a lead must check it and set `settings.read_only_confirmed: true`. The tool's answer can be a JSON list of documents (`title`, and one of `body`, `content`, `text` or `markdown`, plus `url` or `id`), or a single text.
+
+PDF uploads need `pip install 'athena-support[pdf]'`.
+
+## Onboarding
+
+`athena product onboard klasio`, **Onboard** on the product page, or `POST /api/products/{id}/onboard` (runs in the background):
+
+1. Syncs every source.
+2. Asks the model, in one run, for three things:
+   - FAQs, limits and known issues, each citing the entries it came from. These become **proposed** knowledge that a reviewer verifies on the Knowledge page. Items that cite nothing real are dropped.
+   - A brief in a fixed template (what it is, who it's for, plans and limits, how it works, common questions, known issues, where answers live). Every line must cite an entry id that exists for this product. Code drops any line that doesn't, and records what was dropped.
+   - Suggestions for the description, tone, signature, triage categories, and acknowledgment template.
+3. Proposes settings. Code computes defaults (SLAs from your policy, watched pages and monitors from the sources) and adds the model's suggestions that validate. An acknowledgment template may only use `{customer_name}`, `{case_id}`, `{team_name}` and `{product_name}`.
+4. Files the proposal as an **L4 action draft**. Approving it needs a lead and goes through the Dispatcher like any other approval: the approval binds to the exact settings, and a stale or edited proposal can't be applied. A lead can edit the proposal on the product page, which supersedes the old draft.
+5. On approval, Athena applies the settings to the product and tells the team: "I now own support for Klasio."
+
+Without model access, onboarding still syncs the sources and proposes the computed defaults.
+
+What uses the applied settings today:
+
+| Setting | Used by |
+|---|---|
+| Acknowledgment template | That product's auto-acknowledgments |
+| Brief, categories, tone | The `get_product` tool, which Athena reads before working a case |
+| SLAs | Stored for the per-product SLAs in Phase 4 |
+| Watched pages, monitors | Stored for `webwatch` and monitoring setup in Phase 3 |
+| Routing | Stored for Phase 1 chat routing |
+
+## API
+
+All endpoints need the feature flag. Reading needs a reviewer who can see the product. Changes need a lead (L4).
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/products` | Products you can see, with knowledge counts and onboarding status |
+| GET | `/api/products/{id}` | Sources, page counts, the brief, the pending proposal |
+| POST | `/api/products/{id}/sources` | `{kind, url?, mcp_server?, trust?, schedule?, settings?}` |
+| POST | `/api/products/{id}/sync` | Sync every source now |
+| POST | `/api/products/{id}/onboard` | 202; poll the product for `onboarding.status` |
+| POST | `/api/products/{id}/proposal` | `{settings}`: a lead's edit, which replaces the pending proposal |
+| POST | `/api/products/{id}/knowledge/upload` | multipart `file`, `visibility=internal\|public` |
+
+Approve the proposal with the existing draft endpoints (`/api/drafts/{draft_id}/approve`), or on its page at `/drafts/{draft_id}`.

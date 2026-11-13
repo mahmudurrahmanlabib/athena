@@ -200,6 +200,7 @@ connectors:
 #   crisp_history: true    # Crisp history and note tools, and the catch-up poll
 #   hello_athena: true     # "Hello Athena" DMs, shift briefings, quests, handoff notes
 #   mattermost_bot: true   # type: mattermost connector
+#   product_onboarding: true  # product sources, crawler, internal KB import, onboarding, Products pages (docs/PRODUCTS.md)
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.

@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .connectors.base import ConnectorSet, Delivery
-from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, now
+from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
 
@@ -134,8 +134,15 @@ class Dispatcher:
                 return None
             customer = s.get(Customer, case.customer_id) if case.customer_id else None
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
-        body = self.config.policy.acknowledgment_template.format(
-            customer_name=name, case_id=case_id, team_name=self.config.policy.team_name)
+            # A product's own acknowledgment (approved during onboarding, PRD R5) wins over the policy default.
+            product = s.get(Product, case.product_id) if case.product_id else None
+            template = (product.settings or {}).get("acknowledgment_template") if product else None
+            product_name = product.name if product else (case.product or "")
+        fields = {"customer_name": name, "case_id": case_id, "team_name": self.config.policy.team_name, "product_name": product_name}
+        try:
+            body = (template or self.config.policy.acknowledgment_template).format(**fields)
+        except (KeyError, IndexError, ValueError):
+            body = self.config.policy.acknowledgment_template.format(**fields)
         draft = self.create_draft(kind="ack", body=body, case_id=case_id, required_level=Level.TEMPLATED,
                                   created_by="policy:auto_acknowledge")
         return await self.submit(draft)

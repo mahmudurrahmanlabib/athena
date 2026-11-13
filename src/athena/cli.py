@@ -165,6 +165,77 @@ def cmd_kb_add(args: argparse.Namespace) -> None:
     print(f"Added {n} verified knowledge entries.")
 
 
+def _product(args: argparse.Namespace) -> tuple[Any, Any]:
+    athena = _athena(args)
+    if not athena.config.feature("product_onboarding"):
+        sys.exit("Products are off. Turn them on with `features: {product_onboarding: true}` in athena.yaml.")
+    if getattr(args, "slug", None) is None:
+        return athena, None
+    product = athena.products.resolve(args.slug) or athena.products.get(args.slug)
+    if product is None:
+        sys.exit(f"No product '{args.slug}'. Known: {', '.join(p.slug for p in athena.products.all()) or 'none (add products: to athena.yaml)'}")
+    return athena, product
+
+
+def cmd_product_list(args: argparse.Namespace) -> None:
+    athena, _ = _product(args)
+    for p in athena.products.all():
+        status = athena.onboarding.status(p.id).get("status") or "not onboarded"
+        print(f"{p.slug:24} {p.name:30} {len(athena.sources.list(p.id))} source(s)  {status}")
+
+
+def cmd_product_add_source(args: argparse.Namespace) -> None:
+    from .sources import SourceError
+
+    athena, product = _product(args)
+    settings = json.loads(args.settings) if args.settings else {}
+    if args.tool:
+        settings["tool"] = args.tool
+    try:
+        src = athena.sources.add(product.id, kind=args.kind, url=args.url, mcp_server=args.mcp_server, trust=args.trust,
+                                 schedule=args.schedule, settings=settings, actor="cli")
+    except SourceError as e:
+        sys.exit(str(e))
+    print(f"Added {src.kind} source {src.id} to {product.name}. Run `athena product sync {product.slug}` or onboard it.")
+
+
+async def _with_mcp(athena: Any, work: Any) -> Any:
+    """MCP-backed sources need their servers connected, as `athena serve` does."""
+    await athena.start()
+    try:
+        return await work
+    finally:
+        await athena.stop()
+
+
+def cmd_product_sync(args: argparse.Namespace) -> None:
+    athena, product = _product(args)
+    for report in asyncio.run(_with_mcp(athena, athena.sources.sync_product(product.id, actor="cli"))):
+        print(report.summary())
+
+
+def cmd_product_onboard(args: argparse.Namespace) -> None:
+    athena, product = _product(args)
+    summary = asyncio.run(_with_mcp(athena, athena.onboarding.run(product.id, actor="cli")))
+    for line in summary["notes"]:
+        print(line)
+    print(f"{summary['extracted']} proposed knowledge entries. Settings proposal {summary['proposal_id']} waits for a lead: "
+          f"{athena.config.web.public_url.rstrip('/')}/drafts/{summary['draft_id']}")
+
+
+def cmd_product_import(args: argparse.Namespace) -> None:
+    from .sources import SourceError
+
+    athena, product = _product(args)
+    for raw in args.paths:
+        try:
+            entry = asyncio.run(athena.sources.import_upload(product.id, Path(raw).name, Path(raw).read_bytes(),
+                                                              visibility="public" if args.public else "internal", actor="cli"))
+        except (SourceError, OSError) as e:
+            sys.exit(f"{raw}: {e}")
+        print(f"{raw}: {entry.id} ({entry.visibility})")
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
     from .connectors import REGISTRY
 
@@ -303,6 +374,33 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("--version")
     k.add_argument("--kind", default="doc", choices=["doc", "procedure", "known_issue", "policy"])
     k.set_defaults(fn=cmd_kb_add)
+
+    p = sub.add_parser("product", help="products: sources, sync, onboarding (features: product_onboarding)")
+    prod = p.add_subparsers(dest="product_command", required=True)
+    k = prod.add_parser("list", help="products, their sources, and onboarding status")
+    k.set_defaults(fn=cmd_product_list)
+    k = prod.add_parser("add-source", help="add a knowledge source to a product")
+    k.add_argument("slug")
+    k.add_argument("--kind", required=True, choices=["website", "docs", "internal_kb", "changelog", "status", "pricing",
+                                                     "marketplace", "github_repo"])
+    k.add_argument("--url", help="the page, site, or (internal_kb) GitHub folder")
+    k.add_argument("--mcp-server", help="internal_kb: an mcp_servers name")
+    k.add_argument("--tool", help="internal_kb via MCP: the read tool that returns the documents")
+    k.add_argument("--trust", choices=["official", "internal"])
+    k.add_argument("--schedule", default="nightly", choices=["hourly", "nightly", "weekly", "manual"])
+    k.add_argument("--settings", help='JSON, e.g. \'{"page_cap": 50, "path_prefix": "/docs/"}\'')
+    k.set_defaults(fn=cmd_product_add_source)
+    k = prod.add_parser("sync", help="sync every source of a product now")
+    k.add_argument("slug")
+    k.set_defaults(fn=cmd_product_sync)
+    k = prod.add_parser("onboard", help="sync, extract knowledge, write the brief, and propose settings")
+    k.add_argument("slug")
+    k.set_defaults(fn=cmd_product_onboard)
+    k = prod.add_parser("import", help="import markdown, text, or PDF files as internal knowledge")
+    k.add_argument("slug")
+    k.add_argument("paths", nargs="+")
+    k.add_argument("--public", action="store_true", help="customer-quotable rather than internal")
+    k.set_defaults(fn=cmd_product_import)
 
     p = sub.add_parser("doctor", help="check configuration, credentials, connectors")
     p.set_defaults(fn=cmd_doctor)

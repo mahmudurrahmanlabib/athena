@@ -13,6 +13,7 @@
     <a href="/">Inbox</a>
     <a href="/approvals">Approvals{% if pending_count %} ({{ pending_count }}){% endif %}</a>
     <a href="/knowledge">Knowledge</a>
+    {% if features and features.get('product_onboarding') %}<a href="/products">Products</a>{% endif %}
     {% if chat %}<a href="/chat">Chat</a>{% endif %}
     <a href="/api/docs">API</a>
   </nav>

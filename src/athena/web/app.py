@@ -29,6 +29,7 @@ from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
 from ..tools import case_snapshot
+from . import products as products_web
 from .chat import ChatPage, WebChat
 
 log = logging.getLogger("athena.web")
@@ -95,7 +96,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     def page(request: Request, name: str, r: Reviewer, **ctx: Any) -> HTMLResponse:
         return templates.TemplateResponse(request, name, {"me": r, "csrf": csrf(r), "org": athena.config.organization_name,
-                                                          "pending_count": len(athena.dispatcher.pending()),
+                                                          "pending_count": len(athena.dispatcher.pending()), "features": athena.config.features,
                                                           "chat": chat_page.enabled, **ctx})
 
     # ----- machine endpoints --------------------------------------------------------
@@ -398,6 +399,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
                 c.needs_attention = True
         return RedirectResponse(f"/cases/{case_id}", status_code=303)
 
+    # Products, sources, and onboarding (Phase 2; feature: product_onboarding).
+    products_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)
+
     @app.get("/chat")
     async def chat_new(r: Reviewer = Depends(reviewer)) -> RedirectResponse:
         if not chat_page.enabled:
@@ -447,7 +451,7 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
             case.needs_attention, case.last_inbound_at = True, now()
             return {"result": "I've added that to your case."}
     if tool == "search_product_knowledge":
-        hits = athena.knowledge.search(str(p.get("query", "")), product=p.get("product"), limit=3)
+        hits = athena.knowledge.search(str(p.get("query", "")), product=p.get("product"), limit=3, audience="customer")
         if not hits:
             return {"result": "I don't have verified guidance on that. I can create a case for the team."}
         return {"result": hits[0]["excerpt"][:900], "source": hits[0]["id"]}

@@ -101,6 +101,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Ingestion.** `athena kb add <files or folders> --product --version --kind` imports markdown as verified knowledge. Releases are stored automatically.
 - **Review.** The console's Knowledge page lists proposals to verify or reject, and searches everything.
 - **Case memory.** Past resolutions (root cause and fix) are searchable with `search_cases`.
+- **Products and onboarding** (flag `product_onboarding`). Athena crawls each product's sources and imports its internal KB. Internal entries are never quoted to customers. She then writes a brief where every line is cited and proposes settings, which a lead approves. See [PRODUCTS.md](PRODUCTS.md).
 
 ## Engineering coordination
 

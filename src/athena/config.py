@@ -125,6 +125,7 @@ FEATURES: dict[str, str] = {
     "crisp_history": "Crisp conversation-history and private-note tools, and the catch-up poll",
     "hello_athena": "\"Hello Athena\" DM setup, shift briefings with quests, nudges, and handoff notes",
     "mattermost_bot": "Mattermost bot connector (type: mattermost)",
+    "product_onboarding": "Product sources, the crawler, internal KB import, onboarding runs and proposals, Products pages",
 }
 
 
