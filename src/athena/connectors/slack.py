@@ -1,0 +1,239 @@
+"""Slack bot (type: slack): the team's own Slack app, from deploy/slack-app-manifest.yaml.
+
+Everything Slack sends arrives at POST /webhooks/<name>: Events API (url_verification, app_mention, message.im),
+interactivity (block_actions, view_submission), and the /athena slash command. Each request is checked against the
+signing secret (v0 HMAC-SHA256, 5-minute window), answered at once, and worked in the background, because Slack
+gives up after 3 seconds. Behaviour shared with Mattermost lives in chat_bot.py.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import re
+import time
+from collections import deque
+from collections.abc import Mapping
+from typing import Any
+from urllib.parse import parse_qs
+
+from .base import WebhookReply, register
+from .chat_bot import ChatBot, ChatMessage, Posted
+
+log = logging.getLogger("athena.slack")
+
+API = "https://slack.com/api"
+APPROVE, REJECT, CONSOLE = "athena_approve", "athena_reject", "athena_console"
+REJECT_VIEW = "athena_reject"
+
+
+def mrkdwn(md: str) -> str:
+    """Markdown (already escaped) to Slack mrkdwn: bold, headings, bullets, links, and quotes."""
+    out, code = [], False
+    for line in md.split("\n"):
+        if line.lstrip().startswith("```"):
+            code = not code
+            out.append(line)
+            continue
+        if not code:
+            line = re.sub(r"^#{1,6}\s+(.+)$", r"**\1**", line)
+            line = re.sub(r"^&gt; ?", "> ", line)
+            line = re.sub(r"^(\s*)[*-] ", r"\1• ", line)
+            line = re.sub(r"\*\*(.+?)\*\*", r"*\1*", line)
+            line = re.sub(r"__(.+?)__", r"_\1_", line)
+            line = re.sub(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)", r"<\2|\1>", line)
+        out.append(line)
+    return "\n".join(out)
+
+
+@register
+class Slack(ChatBot):
+    type = "slack"
+    surface = "slack"
+    label = "Slack"
+    feature = "slack_bot"
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._seen: deque[str] = deque(maxlen=500)
+
+    # ----- the Web API ---------------------------------------------------------------------
+
+    @property
+    def _auth(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.setting('bot_token', required=True)}"}
+
+    async def call(self, method: str, **payload: Any) -> dict[str, Any]:
+        r = await self.http.post(f"{API}/{method}", headers={**self._auth, "Content-Type": "application/json; charset=utf-8"},
+                                 json={k: v for k, v in payload.items() if v is not None})
+        return self._check(method, r)
+
+    async def read(self, method: str, **params: Any) -> dict[str, Any]:
+        r = await self.http.get(f"{API}/{method}", headers=self._auth, params={k: v for k, v in params.items() if v is not None})
+        return self._check(method, r)
+
+    @staticmethod
+    def _check(method: str, r: Any) -> dict[str, Any]:
+        r.raise_for_status()
+        data = r.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"Slack {method}: {data.get('error')}")
+        return data
+
+    # ----- transport -----------------------------------------------------------------------
+
+    def escape(self, text: str) -> str:
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    def markup(self, markdown: str) -> str:
+        return mrkdwn(markdown)
+
+    def blocks(self, draft: dict[str, Any], outcome: str | None = None) -> list[dict[str, Any]]:
+        summary, body = self.card_text(draft)
+        blocks: list[dict[str, Any]] = [
+            {"type": "section", "text": {"type": "mrkdwn", "text": summary[:2900]}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": body[:2900]}},
+        ]
+        if outcome:
+            blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": outcome[:2900]}]})
+            return blocks
+        value = f"{draft['id']}:{draft['revision']}"
+        buttons: list[dict[str, Any]] = [
+            {"type": "button", "action_id": APPROVE, "style": "primary", "value": value,
+             "text": {"type": "plain_text", "text": "Approve"}},
+            {"type": "button", "action_id": REJECT, "style": "danger", "value": value,
+             "text": {"type": "plain_text", "text": "Reject"}},
+        ]
+        if draft.get("console_url"):
+            buttons.append({"type": "button", "action_id": CONSOLE, "url": draft["console_url"],
+                            "text": {"type": "plain_text", "text": "Edit in console"}})
+        blocks.append({"type": "actions", "block_id": "athena_draft", "elements": buttons})
+        return blocks
+
+    async def post(self, channel: str, text: str, *, thread: str | None = None, draft: dict[str, Any] | None = None) -> Posted:
+        data = await self.call("chat.postMessage", channel=channel, text=text[:12000], thread_ts=thread,
+                               blocks=self.blocks(draft) if draft else None, unfurl_links=False, unfurl_media=False)
+        return Posted(channel=data.get("channel") or channel, id=data["ts"])
+
+    async def update(self, channel: str, message_id: str, text: str, *, draft: dict[str, Any] | None = None,
+                     outcome: str | None = None) -> None:
+        await self.call("chat.update", channel=channel, ts=message_id, text=text[:12000],
+                        blocks=self.blocks(draft, outcome) if draft else [])
+
+    async def ephemeral(self, channel: str, user: str, text: str, *, thread: str | None = None) -> None:
+        await self.call("chat.postEphemeral", channel=channel, user=user, text=text[:3000], thread_ts=thread)
+
+    async def history(self, channel: str, thread: str | None, *, limit: int = 20) -> list[tuple[str, str, str]]:
+        if thread:
+            msgs = (await self.read("conversations.replies", channel=channel, ts=thread, limit=limit)).get("messages", [])
+        else:
+            msgs = list(reversed((await self.read("conversations.history", channel=channel, limit=limit)).get("messages", [])))
+        return [(m.get("ts", ""), "" if m.get("bot_id") else m.get("user", ""), m.get("text", "")) for m in msgs]
+
+    async def lookup_email(self, user: str) -> str | None:
+        data = await self.read("users.info", user=user)
+        return ((data.get("user") or {}).get("profile") or {}).get("email")
+
+    async def open_reject_dialog(self, trigger: str, value: str, channel: str, message_id: str, thread: str | None) -> bool:
+        meta = json.dumps({"value": value, "channel": channel, "ts": message_id, "thread": thread})
+        await self.call("views.open", trigger_id=trigger, view={
+            "type": "modal", "callback_id": REJECT_VIEW, "private_metadata": meta,
+            "title": {"type": "plain_text", "text": "Reject draft"},
+            "submit": {"type": "plain_text", "text": "Reject"},
+            "close": {"type": "plain_text", "text": "Cancel"},
+            "blocks": [{"type": "input", "block_id": "reason", "label": {"type": "plain_text", "text": "Why? Athena reworks it from this."},
+                        "element": {"type": "plain_text_input", "action_id": "reason", "multiline": True}}],
+        })
+        return True
+
+    # ----- inbound -------------------------------------------------------------------------
+
+    def verify(self, body: bytes, headers: Mapping[str, str], tolerance: int = 300) -> None:
+        secret = self.setting("signing_secret", required=True)
+        ts, sig = headers.get("x-slack-request-timestamp", ""), headers.get("x-slack-signature", "")
+        if not ts.isdigit() or abs(time.time() - int(ts)) > tolerance:
+            raise PermissionError("stale or missing Slack timestamp")
+        expected = "v0=" + hmac.new(secret.encode(), f"v0:{ts}:".encode() + body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, sig):
+            raise PermissionError("bad Slack signature")
+
+    async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> WebhookReply:
+        self.verify(body, headers)
+        if headers.get("x-slack-retry-num"):
+            return WebhookReply()  # the first delivery was answered in time and its work is already under way
+        if headers.get("content-type", "").startswith("application/json"):
+            data = json.loads(body or b"{}")
+            if data.get("type") == "url_verification":
+                return WebhookReply({"challenge": data.get("challenge", "")})
+            if data.get("type") == "event_callback":
+                self._on_event(data)
+            return WebhookReply()
+        form = {k: v[0] for k, v in parse_qs(body.decode(), keep_blank_values=True).items()}
+        if "payload" in form:
+            return self._on_interaction(json.loads(form["payload"]))
+        if form.get("command"):
+            self.spawn(self.command(form.get("user_id", ""), form.get("text", ""),
+                                    lambda text: self._respond(form.get("response_url", ""), text)))
+            return WebhookReply()
+        raise ValueError("not a Slack event, interaction, or command")
+
+    def _on_event(self, data: dict[str, Any]) -> None:
+        ev = data.get("event") or {}
+        event_id = data.get("event_id") or f"{ev.get('channel')}:{ev.get('ts')}"
+        if event_id in self._seen:
+            return
+        self._seen.append(event_id)
+        me = {a.get("user_id") for a in data.get("authorizations") or [] if a.get("is_bot")}
+        if ev.get("bot_id") or ev.get("subtype") or not ev.get("user") or ev.get("user") in me:
+            return  # Athena's own posts, edits, joins and other bots
+        if ev.get("type") == "app_mention":
+            dm = False
+        elif ev.get("type") == "message" and ev.get("channel_type") == "im":
+            dm = True
+        else:
+            return
+        text = re.sub(r"^\s*<@[A-Z0-9]+>\s*", "", ev.get("text") or "")
+        for bot in me:
+            text = text.replace(f"<@{bot}>", "Athena")
+        self.spawn(self.on_message(ChatMessage(user=ev["user"], channel=ev.get("channel", ""), text=text.strip(),
+                                               id=ev.get("ts", ""), thread=ev.get("thread_ts"), dm=dm)))
+
+    def _on_interaction(self, p: dict[str, Any]) -> WebhookReply:
+        user = (p.get("user") or {}).get("id", "")
+        if p.get("type") == "block_actions":
+            container = p.get("container") or {}
+            channel = container.get("channel_id") or (p.get("channel") or {}).get("id", "")
+            message_id = container.get("message_ts") or (p.get("message") or {}).get("ts", "")
+            thread = (p.get("message") or {}).get("thread_ts")
+            for action in p.get("actions") or []:
+                aid, value = action.get("action_id"), action.get("value", "")
+                if aid == APPROVE:
+                    self.spawn(self.decide(user=user, verb="approve", value=value, channel=channel, message_id=message_id, thread=thread))
+                elif aid == REJECT:
+                    self.spawn(self.reject_clicked(user=user, value=value, channel=channel, message_id=message_id, thread=thread,
+                                                   trigger=p.get("trigger_id")))
+                else:
+                    self.spawn(self.on_action(user=user, action_id=aid or "", value=value, channel=channel,
+                                              message_id=message_id, thread=thread))
+            return WebhookReply()
+        view = p.get("view") or {}
+        if p.get("type") == "view_submission" and view.get("callback_id") == REJECT_VIEW:
+            meta = json.loads(view.get("private_metadata") or "{}")
+            values = (view.get("state") or {}).get("values") or {}
+            reason = ((values.get("reason") or {}).get("reason") or {}).get("value") or ""
+            self.spawn(self.decide(user=user, verb="reject", value=meta.get("value", ""), channel=meta.get("channel", ""),
+                                   message_id=meta.get("ts", ""), thread=meta.get("thread"), note=reason.strip()))
+        return WebhookReply()  # an empty 200 closes a modal
+
+    async def on_action(self, *, user: str, action_id: str, value: str, channel: str, message_id: str, thread: str | None) -> None:
+        """Buttons other than Approve and Reject. The console link needs nothing from Athena."""
+        return None
+
+    async def _respond(self, url: str, text: str) -> None:
+        if not url.startswith("https://hooks.slack.com/"):
+            log.warning("%s: ignoring a response_url outside hooks.slack.com", self.name)
+            return
+        r = await self.http.post(url, json={"response_type": "ephemeral", "text": text})
+        r.raise_for_status()

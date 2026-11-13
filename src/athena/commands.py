@@ -8,6 +8,7 @@ from typing import Any
 from .dispatch import DispatchError
 from .providers.base import Listener
 from .reports import daily_briefing
+from .scope import scope_for
 from .tools import case_snapshot
 
 COMMANDS = [
@@ -20,7 +21,8 @@ COMMANDS = [
     ("tick", "Run one proactive cycle (poll, supervise, work)", None),
     ("briefing", "Today's briefing from operational records", None),
 ]
-SURFACES = {"acp": "ACP", "cli": "the terminal", "web": "the web chat"}
+SURFACES = {"acp": "ACP", "cli": "the terminal", "web": "the web chat", "slack": "Slack", "mattermost": "Mattermost"}
+TEAM_CHAT = ("slack", "mattermost")  # approvals there are buttons on the card, not /approve
 
 
 async def run_command(athena: Any, text: str, listener: Listener, *, via: str, operator: Any | None = None) -> str:
@@ -33,9 +35,11 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
     if operator is None:
         operator = next((r for r in athena.config.reviewers if r.acp), None)
     say = listener.text
+    scope = scope_for(athena.identity.get(operator.id) if operator is not None else None)
     try:
         if name == "inbox":
             cases, incidents = athena.attention_queue()
+            cases = [c for c in cases if scope.allows(c.product_id)]
             lines = [f"- `{c.id}` [{c.severity}] {c.title} — {c.status}" for c in cases[:30]]
             lines += [f"- `{i.id}` incident: {i.title} — {i.status}" for i in incidents]
             await say("Needs attention:\n" + ("\n".join(lines) if lines else "nothing right now."))
@@ -44,8 +48,10 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
             if not drafts:
                 await say("No drafts waiting.")
             for d in drafts:
+                how = (f"[Review in the console]({athena.dispatcher.describe(d)['console_url']})" if via in TEAM_CHAT
+                       else f"`/approve {d.id} {d.revision}`")
                 await say(f"**{d.id}** r{d.revision} · {d.kind} · L{d.required_level} · case `{d.case_id}`\n"
-                          f"> {d.internal_summary or '-'}\n\n{d.body}\n\n`/approve {d.id} {d.revision}`\n\n---\n")
+                          f"> {d.internal_summary or '-'}\n\n{d.body}\n\n{how}\n\n---\n")
         elif name in ("approve", "reject"):
             if operator is None:
                 raise DispatchError(f"no reviewer has `acp: true` in athena.yaml, so {SURFACES.get(via, via)} can't approve")
@@ -60,7 +66,10 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
                 await athena.dispatcher.reject(args[0], operator.id, note=" ".join(args[1:]), via=via)
                 await say(f"Rejected {args[0]}. Athena will rework it on the next cycle.")
         elif name == "case":
-            await say("```json\n" + json.dumps(case_snapshot(athena, args[0]), indent=1, default=str)[:15000] + "\n```")
+            snap = case_snapshot(athena, args[0])
+            if not scope.allows(snap["case"].get("product_id")):
+                raise ValueError(f"unknown case {args[0]}")
+            await say("```json\n" + json.dumps(snap, indent=1, default=str)[:15000] + "\n```")
         elif name == "work":
             result = await athena.work_case(args[0], listener=listener)
             return "end_turn" if result is None else result.stop_reason
