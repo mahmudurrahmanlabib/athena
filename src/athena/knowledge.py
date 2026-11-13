@@ -103,7 +103,8 @@ class KnowledgeStore:
         audience="customer" is for anything read out or shown to a customer as-is (voice): internal entries are left out.
         The team sees them, marked internal, and must not quote them to customers.
         """
-        statuses = ["verified", "proposed"] if include_proposed else ["verified"]
+        # needs_review: its source page changed or vanished (PRD R7), so it is only returned alongside proposals
+        statuses = ["verified", "proposed", "needs_review"] if include_proposed else ["verified"]
         with self.db.session() as s:
             ids = self._fts_ids(s, query, limit * 4) if self.db.is_sqlite else None
             stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.status.in_(statuses))

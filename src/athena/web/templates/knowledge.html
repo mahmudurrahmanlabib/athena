@@ -9,6 +9,19 @@
 <div class="note">{{ h.id }} · {{ h.source }}</div><pre class="body">{{ h.excerpt }}</pre></div>
 {% else %}<p class="note">No matches.</p>{% endfor %}
 {% endif %}
+{% if stale %}
+<h2>Needs review ({{ stale|length }})</h2>
+<p class="note">Their source page changed or disappeared. Athena doesn't rely on them until someone verifies or deprecates them.</p>
+{% for k in stale %}
+<div class="panel"><b>{{ k.title }}</b> <span class="chip">{{ k.kind }}</span>{% if k.product %} <span class="chip">{{ k.product }}</span>{% endif %}
+<div class="note">{{ k.id }} · {{ k.source }} · {{ k.updated_at.strftime('%Y-%m-%d') }}</div>
+<pre class="body">{{ k.body }}</pre>
+<div class="actions">
+  <form method="post" action="/ui/knowledge/{{ k.id }}/verified"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">Still right</button></form>
+  <form method="post" action="/ui/knowledge/{{ k.id }}/deprecated"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Deprecate</button></form>
+</div></div>
+{% endfor %}
+{% endif %}
 <h2>Proposed by Athena ({{ proposed|length }})</h2>
 <p class="note">Proposals aren't used as official guidance until verified.</p>
 {% for k in proposed %}

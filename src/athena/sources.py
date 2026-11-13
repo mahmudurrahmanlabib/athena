@@ -20,7 +20,7 @@ from urllib.parse import quote, urlparse
 import httpx
 from sqlalchemy import select
 
-from .crawl import Crawler, CrawlError, CrawlLimits
+from .crawl import Crawler, CrawlError, CrawlLimits, normalize
 from .db import Knowledge, Product, now
 from .db_sources import CRAWLED_KINDS, SCHEDULES, SOURCE_KINDS, TRUST_LEVELS, ProductSource, SourcePage
 
@@ -273,8 +273,9 @@ class Sources:
 
     async def recrawl_page(self, url: str, *, actor: str = "athena") -> SyncReport | None:
         """Re-fetch one known page right away (a web.changed event). None if no source holds that URL."""
+        candidates = list(dict.fromkeys(u for u in (url, normalize(url)) if u))
         with self.db.session() as s:
-            page = s.scalars(select(SourcePage).where(SourcePage.url == url, SourcePage.status == "live")).first()
+            page = s.scalars(select(SourcePage).where(SourcePage.url.in_(candidates), SourcePage.status == "live")).first()
             src = s.get(ProductSource, page.source_id) if page else None
         if src is None or src.kind not in CRAWLED_KINDS:
             return None
@@ -289,7 +290,7 @@ class Sources:
         finally:
             await crawler.aclose()
         if fetched is not None and product is not None:
-            self._store(src, product, [_Doc(url, fetched.title, fetched.markdown)], False, report, actor)
+            self._store(src, product, [_Doc(page.url, fetched.title, fetched.markdown)], False, report, actor)
         return report
 
     # ----- internal knowledge -----------------------------------------------------------
