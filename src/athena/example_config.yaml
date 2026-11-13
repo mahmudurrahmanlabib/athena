@@ -255,6 +255,16 @@ connectors:
 #   docs_drafts: true      # docs-gap cases and open_docs_pr (draft PRs only)
 #   release_followups: true  # releases matched to cases; follow-ups after deploy; readiness checklists
 #   edit_learning: true    # learn from reviewers' edits: tags, style profiles, saved replies, corrections
+#   vuln_watch: true       # daily tech and vulnerability watch, tech digest, product health
+
+# The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
+# through PUT /api/techwatch/products/{slug}.
+# techwatch:
+#   run_hour: 7                 # local time of the daily run and digest
+#   sources: [osv, ghsa]        # add nvd to match platform CPEs (PHP, WordPress, Node.js, ...); set NVD_API_KEY
+#   feeds:                      # RSS/Atom advisory feeds, matched against package names
+#     - {url: "https://example.com/wordpress-plugin-advisories.xml", label: WordPress plugins}
+#   weekly_report_weekday: 0    # Monday; null turns the weekly product report off
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.

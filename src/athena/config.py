@@ -137,6 +137,7 @@ FEATURES: dict[str, str] = {
     "docs_drafts": "Docs gap detection (internal cases with a docs draft) and the open_docs_pr tool (draft PRs only)",
     "release_followups": "Releases matched to cases and known issues, follow-ups once deployed, readiness checklists, Releases page",
     "edit_learning": "Learning from reviewers' edits: edit tags, per-product style profiles, saved replies, factual corrections",
+    "vuln_watch": "Daily tech and vulnerability watch per product (techwatch/), the tech digest, and product health reports",
 }
 
 
@@ -145,6 +146,20 @@ class TeamConfig(BaseModel):
 
     nudges_per_hour: int = 3  # most DMs a person gets in an hour during their shift, besides the briefing and handoff
     handoff_to_channel: bool = True  # also post each end-of-shift handoff note in the team channel
+
+
+class TechWatchConfig(BaseModel):
+    """The daily tech and vulnerability watch (`features: {vuln_watch: true}`). Each product's stack, repos and security
+    owner live in its product settings; these are the install-wide defaults."""
+
+    run_hour: int = Field(7, ge=0, le=23)  # local hour (config.timezone) of the daily run and digest
+    sources: list[Literal["osv", "ghsa", "nvd"]] = Field(default_factory=lambda: ["osv", "ghsa"])
+    github_connector: str | None = None  # whose token reads repos and GitHub advisories; default: the first github connector
+    nvd_api_key_env: str = "NVD_API_KEY"  # NVD works without a key, slowly
+    feeds: list[dict[str, Any]] = Field(default_factory=list)  # [{url, label}] advisory RSS/Atom feeds matched against stacks
+    include_dev: bool = False  # also check development-only dependencies
+    customer_lookback_days: int = 90  # customers who wrote about a product this recently count as possibly affected
+    weekly_report_weekday: int | None = Field(0, ge=0, le=6)  # Monday = 0; None turns the weekly product report off
 
 
 class ConnectorConfig(BaseModel):
@@ -194,6 +209,7 @@ class Config(BaseModel):
     team: TeamConfig = Field(default_factory=TeamConfig)
     # Feature flags (FEATURES above). Everything new is off by default.
     features: dict[str, bool] = Field(default_factory=dict)
+    techwatch: TechWatchConfig = Field(default_factory=TechWatchConfig)
 
     _source_path: str | None = PrivateAttr(default=None)
 
