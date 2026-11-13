@@ -212,7 +212,7 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 
 **Telegram:** team alerts, approval requests with ✅/✖️ buttons (identity is checked server-side), and optional customer chat.
 
-**"Hello Athena"** (behind `features.hello_athena`, on the Slack bot): opt-in DMs with each teammate.
+**"Hello Athena"** (behind `features.hello_athena`, on the Slack and Mattermost bots): opt-in DMs with each teammate.
 - **Setup.** Someone DMs the bot "Hello Athena".
   - Athena links them to a reviewer by Slack id or email. If neither matches, an admin runs `athena team invite <reviewer>` and gives them a one-time code.
   - They set time zone, working days, hours and briefing time (buttons and a form, or typed `set ...`), then a notification level: everything, important only, or briefing only. Then they confirm.
@@ -235,6 +235,8 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 - `/athena inbox | approvals | case <id> | briefing`.
 - Chat users map to reviewers by Slack user id or email.
 
+**Mattermost bot** (`type: mattermost`, behind `features.mattermost_bot`; see [CONNECTORS.md](CONNECTORS.md#mattermost-bot)): the same, on a Mattermost bot account.
+
 ## Connectors
 
 | Connector | In | Out | Tools |
@@ -246,6 +248,7 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 | Email | IMAP | SMTP, threaded | |
 | Telegram | approval buttons, optional customer chat | team alerts, chat replies | |
 | Slack bot (`slack_bot`) | approval buttons, @Athena, DMs, `/athena` (signed) | case threads, approval cards, answers | |
+| Mattermost bot (`mattermost_bot`) | WebSocket mentions and DMs, buttons, dialogs, `/athena` (tokens) | case threads, approval cards, answers | |
 | GitHub | releases, issue and PR webhooks (signed) | issues | search issues, read issue, list releases |
 | Monitoring | Uptime Kuma, Alertmanager, JSON (token) | | |
 | Web watch | page diffs | | |
