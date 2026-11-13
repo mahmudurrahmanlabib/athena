@@ -19,6 +19,11 @@
   - Per-product approval levels for a person or a team, capped by the role. `Policy.can_approve(..., product_id)`.
   - Personal connectors: `owner` and `shared_with_team` on a connector.
   - Teams API for Admins (`/api/teams`, `/api/users/{id}/teams`, `/api/product-levels`) and `/api/me/scope` for everyone.
+- **Connector secrets kept in Athena** (Phase 3 brief section 3, `features: {connector_store: true}`; docs/ACCOUNTS.md).
+  - A `connectors` table (migration `0303_connectors`): settings in the clear, secrets encrypted with `ATHENA_SECRET_KEY`, plus `owner_user_id`, `shared_with_team_id` and `product_id`.
+  - `/api/connectors` for Admins and Operators: list (athena.yaml connectors read-only), types, create, update (a masked secret sent back keeps the stored one), delete. Changes apply without a restart. Settings → Connectors lists them, masked.
+  - Every connector secret Athena knows, from the database or athena.yaml, is replaced in tool output, model input and log lines (`redact.remember`, a log-record factory).
+  - `athena secret-key --rotate` re-encrypts connector secrets and 2FA seeds under a new first key.
 
 ### Phase 1 (team chat)
 

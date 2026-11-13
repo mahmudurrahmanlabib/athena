@@ -143,6 +143,10 @@ class ConnectorSet:
     def add(self, connector: Connector) -> None:
         self._by_name[connector.name] = connector
 
+    def remove(self, name: str) -> Connector | None:
+        """Take a connector out (a database connector was changed or deleted); the caller stops it."""
+        return self._by_name.pop(name, None)
+
     def get(self, name: str | None) -> Connector | None:
         return self._by_name.get(name) if name else None
 

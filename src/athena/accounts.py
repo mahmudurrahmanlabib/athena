@@ -483,6 +483,15 @@ class Accounts:
             u.totp_enabled, u.totp_secret, u.totp_last_step = False, None, 0
         self.db.audit(self.org_id, by, "user.totp_disabled", user_id=user_id)
 
+    def rotate_key(self) -> int:
+        """Re-encrypt every 2FA seed with the first key in ATHENA_SECRET_KEY."""
+        n = 0
+        with self.db.session() as s:
+            for u in s.scalars(select(User).where(User.totp_secret.is_not(None))):
+                u.totp_secret = self.box.rotate(u.totp_secret)
+                n += 1
+        return n
+
     # ----- internals --------------------------------------------------------------------
 
     def _verify(self, password_hash: str | None, password: str) -> bool:
