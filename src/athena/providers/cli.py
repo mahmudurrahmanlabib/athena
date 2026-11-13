@@ -60,6 +60,8 @@ class CliProvider(Provider):
             env["ATHENA_INCIDENT_ID"] = req.ctx.incident_id
         if req.ctx.run_id:
             env["ATHENA_RUN_ID"] = req.ctx.run_id
+        if req.ctx.operator:  # whose chat this is, so the MCP tools apply their scope (PRD R18)
+            env["ATHENA_OPERATOR"] = req.ctx.operator
         return sys.executable, ["-m", "athena", "mcp-serve"], env
 
     def prompt(self, req: RunRequest) -> str:

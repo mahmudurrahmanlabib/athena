@@ -395,4 +395,4 @@ def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
 
 
 # Tables kept in their own modules (one per area, so phases built in parallel don't collide).
-from . import db_accounts  # noqa: E402,F401
+from . import db_access, db_accounts  # noqa: E402,F401,I001
