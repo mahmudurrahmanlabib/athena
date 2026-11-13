@@ -224,10 +224,11 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 |---|---|---|---|
 | FreeScout | polling + webhooks | thread replies | read conversation |
 | FreeScout via freescout-mcp | polling | reply drafts for an agent to send | read conversation |
-| Crisp | webhooks (signed) | operator chat messages | |
+| Crisp | webhooks (signed), plus a catch-up poll (`crisp_history`) | operator chat messages | read conversation, add private note (`crisp_history`) |
 | Chatwoot | webhooks (signed) | agent messages on any Chatwoot channel | read conversation |
 | Email | IMAP | SMTP, threaded | |
 | Telegram | approval buttons, optional customer chat | team alerts, chat replies | |
+| Slack bot (`slack_bot`) | approval buttons, @Athena, DMs, `/athena` (signed) | case threads, approval cards, answers | |
 | GitHub | releases, issue and PR webhooks (signed) | issues | search issues, read issue, list releases |
 | Monitoring | Uptime Kuma, Alertmanager, JSON (token) | | |
 | Web watch | page diffs | | |

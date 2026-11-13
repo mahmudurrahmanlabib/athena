@@ -18,7 +18,7 @@ The intake dedupes every event by `source + idempotency_key`, so redelivered web
 |---|---|---|---|
 | `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`) |
 | `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders` |
-| `crisp` | webhook `message:send` | operator messages | `website_id`, `identifier`, `key`, `webhook_secret` |
+| `crisp` | webhook `message:send`, plus a catch-up poll with `crisp_history` | operator messages | `website_id`, `identifier`, `key`, `webhook_secret`, `poll_seconds` (300), `catchup_hours` (24) |
 | `chatwoot` | webhook `message_created` (signed) | agent messages on the conversation's channel | `url`, `account_id`, `api_token`, `webhook_secret`, `inbox_ids` |
 | `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |
 | `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
@@ -38,6 +38,22 @@ The intake dedupes every event by `source + idempotency_key`, so redelivered web
 - **Intake** polls `list_conversations` for each folder in `folders` (default `unassigned`, `mine`, `assigned`) and opens only the active conversations whose thread count changed since the last poll. Each one opened is a page load on FreeScout, so keep `poll_seconds` at 120 or more on busy inboxes. There is no webhook.
 - **Delivery** never reaches the customer directly. freescout-mcp has no send tool, so every approved reply, follow-up, and auto-acknowledgment is saved with `save_draft`, and that agent sends it from FreeScout. Athena counts a reply as sent once the draft is saved. Set `policy.auto_acknowledge: false` if ack drafts are noise.
 - **Tools** match the `freescout` connector: `<name>_get_conversation`. To give Athena freescout-mcp's other tools (search, notes, tags, close), also list the server under `mcp_servers` with a level per tool group.
+
+### Crisp
+
+In Crisp, create a plugin token (**Marketplace → Plugins → your plugin → Tokens**) for `identifier` and `key`. Then add a web hook for `message:send` pointing at `https://athena.example.com/webhooks/<name>`, and put its secret in `webhook_secret`.
+
+- **Intake** takes visitors' text messages. Operator replies, notes and files are ignored.
+- **Delivery** posts an operator message to the conversation.
+
+With `features: {crisp_history: true}`:
+
+- **Catch-up.** Every `poll_seconds` (default 300), Athena lists the conversations with visitor messages no operator has read. It ingests any visitor message from the last `catchup_hours` (default 24) that the webhook missed. The webhook and the poll use the same key, `<session>:<fingerprint>`, so a message is never taken twice.
+- **Tools:**
+  - `<name>_get_conversation` (L0): a conversation's recent messages, including private notes. Visitor messages are marked untrusted.
+  - `<name>_add_note` (L1): a private note only operators see.
+
+Athena reaches Crisp through its REST API (`CrispRest` in `connectors/crisp.py`). To use an MCP server instead, replace that class with one offering the same three calls: unread conversations, messages, and send.
 
 ### Chatwoot
 
