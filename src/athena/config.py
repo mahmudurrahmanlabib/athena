@@ -129,6 +129,7 @@ FEATURES: dict[str, str] = {
     "hello_athena": "\"Hello Athena\" DM setup, shift briefings with quests, nudges, and handoff notes",
     "mattermost_bot": "Mattermost bot connector (type: mattermost)",
     "accounts": "Multi-user accounts (PRD R15): email and password sign-in, Settings → Users and Access, 2FA",
+    "team_scope": "Per-product and per-team access (PRD R18): teams own products, people see their teams' work. Needs accounts",
 }
 
 

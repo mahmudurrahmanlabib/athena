@@ -10,13 +10,14 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from .connectors.base import ConnectorSet, Delivery
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, now
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
+from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
     from .config import Config
@@ -144,8 +145,12 @@ class Dispatcher:
         old = self.get(draft_id)
         if old is None or old.status != "pending":
             raise DispatchError("only pending drafts can be edited")
-        if self.identity.get(editor) is None:
+        person = self.identity.get(editor)
+        if not self.policy.is_reviewer(person):
             raise DispatchError(f"'{editor}' is not a reviewer")
+        with self.db.session() as s:
+            if self._out_of_scope(s, old, person):
+                raise DispatchError("draft not found")
         return self.create_draft(
             kind=old.kind, body=body, case_id=old.case_id, incident_id=old.incident_id, connector=old.connector,
             destination=old.destination, subject=subject if subject is not None else old.subject,
@@ -163,7 +168,10 @@ class Dispatcher:
             d = s.get(Draft, draft_id)
             if d is None:
                 raise DispatchError("draft not found")
-            if not self.policy.can_approve(reviewer, d.required_level):
+            if reviewer is not None and self._out_of_scope(s, d, reviewer):
+                self.db.audit(self.org_id, approver, "approval.denied", d.case_id, draft_id=d.id, reason="out of scope")
+                raise DispatchError("draft not found")
+            if not self.policy.can_approve(reviewer, d.required_level, self._product_of(s, d)):
                 self.db.audit(self.org_id, approver, "approval.denied", d.case_id, draft_id=d.id, reason="not authorized")
                 raise DispatchError(f"'{approver}' may not approve L{d.required_level} actions")
             if d.status != "pending":
@@ -190,10 +198,13 @@ class Dispatcher:
         return self.get(draft_id) or d
 
     async def reject(self, draft_id: str, approver: str, *, note: str = "", via: str = "web") -> Draft:
-        if self.identity.get(approver) is None:
+        person = self.identity.get(approver)
+        if not self.policy.is_reviewer(person):
             raise DispatchError(f"'{approver}' is not a reviewer")
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
+            if d is not None and self._out_of_scope(s, d, person):
+                raise DispatchError("draft not found")
             if d is None or d.status != "pending":
                 raise DispatchError("only pending drafts can be rejected")
             d.status = "rejected"
@@ -288,12 +299,16 @@ class Dispatcher:
         if not self.policy.needs_human(d.required_level):
             return
         valid = set()
+        product_id = self._product_of(s, d)
         for a in s.scalars(select(Approval).where(Approval.draft_id == d.id, Approval.decision == "approve")):
             if a.revision != d.revision or a.content_hash != d.content_hash:
                 continue
             if a.expires_at is not None and a.expires_at < now():
                 continue
-            if self.policy.can_approve(self.identity.get(a.approver), d.required_level):
+            person = self.identity.get(a.approver)
+            if person is not None and self._out_of_scope(s, d, person):
+                continue  # their access to this product ended after they approved
+            if self.policy.can_approve(person, d.required_level, product_id):
                 valid.add(a.approver)
         if len(valid) < self.policy.approvals_required(d.required_level):
             raise DispatchError(f"draft {d.id} r{d.revision} lacks a valid approval for L{d.required_level}")
@@ -304,9 +319,24 @@ class Dispatcher:
         with self.db.session() as s:
             return s.get(Draft, draft_id)
 
-    def pending(self, limit: int = 50) -> list[Draft]:
+    def pending(self, limit: int = 50, *, scope: Scope | None = None) -> list[Draft]:
+        """Drafts waiting for a reviewer; with `scope`, only those on cases that person may see (and case-less ones)."""
         with self.db.session() as s:
-            return list(s.scalars(select(Draft).where(Draft.status == "pending").order_by(Draft.created_at).limit(limit)))
+            stmt = select(Draft).where(Draft.status == "pending")
+            if scope is not None and not scope.everything:
+                stmt = stmt.where(or_(Draft.case_id.is_(None), Draft.case_id.in_(scope.filter_cases(select(Case.id)))))
+            return list(s.scalars(stmt.order_by(Draft.created_at).limit(limit)))
+
+    def _out_of_scope(self, s: Any, d: Draft, person: Any) -> bool:
+        """A draft on a case outside this person's scope (PRD R18) doesn't exist for them."""
+        if d.case_id is None:
+            return False
+        return not scope_for(person).allows_case(s.get(Case, d.case_id))
+
+    @staticmethod
+    def _product_of(s: Any, d: Draft) -> str | None:
+        case = s.get(Case, d.case_id) if d.case_id else None
+        return case.product_id if case is not None else None
 
     def describe(self, d: Draft) -> dict[str, Any]:
         title = ""

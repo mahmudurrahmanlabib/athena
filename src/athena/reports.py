@@ -10,29 +10,38 @@ from sqlalchemy import func, select
 
 from .db import AgentRun, Case, DevIssue, Draft, Incident, ScheduledJob, now
 from .events import OPEN_STATUSES
+from .scope import Scope
 
 if TYPE_CHECKING:
     from .runtime import Athena
 
 
-def metrics(athena: Athena, days: int = 7) -> dict[str, Any]:
+def metrics(athena: Athena, days: int = 7, *, scope: Scope | None = None) -> dict[str, Any]:
+    """With `scope` (PRD R18), case counts and their drafts, issues and follow-ups cover only what that person may see."""
     since = now() - timedelta(days=days)
     org = athena.config.organization_id
+    scope = scope or Scope(None)
+    mine = scope.filter_cases(select(Case.id).where(Case.org_id == org))
+
+    def only(stmt: Any, column: Any) -> Any:
+        return stmt if scope.everything else stmt.where(column.in_(mine))
+
     with athena.db.session() as s:
-        created = s.scalars(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.created_at >= since)).all()
-        resolved = s.scalars(select(Case).where(Case.org_id == org, Case.resolved_at.is_not(None), Case.resolved_at >= since)).all()
-        open_by_status = dict(s.execute(select(Case.status, func.count()).where(Case.org_id == org, Case.status.in_(OPEN_STATUSES))
+        created = s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.created_at >= since))).all()
+        resolved = s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.resolved_at.is_not(None),
+                                                                   Case.resolved_at >= since))).all()
+        open_by_status = dict(s.execute(scope.filter_cases(select(Case.status, func.count()).where(Case.org_id == org, Case.status.in_(OPEN_STATUSES)))
                                         .group_by(Case.status)).all())
-        pending = s.scalar(select(func.count()).select_from(Draft).where(Draft.status == "pending")) or 0
+        pending = s.scalar(only(select(func.count()).select_from(Draft).where(Draft.status == "pending"), Draft.case_id)) or 0
         incidents = s.scalars(select(Incident).where(Incident.org_id == org, Incident.status != "resolved")).all()
         runs = s.scalars(select(AgentRun).where(AgentRun.started_at >= since)).all()
-        dev_overdue = s.scalar(select(func.count()).select_from(DevIssue).where(
-            DevIssue.next_update_due <= now(), DevIssue.state.not_in(("verified", "closed")))) or 0
-        followups_due = s.scalar(select(func.count()).select_from(ScheduledJob).where(
+        dev_overdue = s.scalar(only(select(func.count()).select_from(DevIssue).where(
+            DevIssue.next_update_due <= now(), DevIssue.state.not_in(("verified", "closed"))), DevIssue.case_id)) or 0
+        followups_due = s.scalar(only(select(func.count()).select_from(ScheduledJob).where(
             ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")),
-            ScheduledJob.due_at <= now() + timedelta(days=1))) or 0
-        reopened = s.scalar(select(func.count()).select_from(Case).where(
-            Case.org_id == org, Case.status.in_(OPEN_STATUSES), Case.root_cause != "")) or 0
+            ScheduledJob.due_at <= now() + timedelta(days=1)), ScheduledJob.case_id)) or 0
+        reopened = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
+            Case.org_id == org, Case.status.in_(OPEN_STATUSES), Case.root_cause != ""))) or 0
 
     def minutes(deltas: list[timedelta]) -> float | None:
         return round(median(d.total_seconds() / 60 for d in deltas), 1) if deltas else None

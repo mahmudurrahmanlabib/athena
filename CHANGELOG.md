@@ -12,6 +12,13 @@
   - Console: a sign-in page, Your account (password, optional 2FA), and Settings → Users, Access (allowed email domains, password rules, session length, sign-in limits) and Sign-ins. The same as JSON under `/api/users`, `/api/access`, `/api/auth/events`.
   - `athena.identity` reads the `users` table. Reviewers in athena.yaml are copied in once at startup and keep their id, level, chat ids and API token. Operators, Engineers and Viewers never approve; an L5 reviewer becomes an Admin.
   - `athena users add|list|reset-password|enable` and `athena secret-key`. `web.trusted_proxies` for the real client address behind Agent WebUI or nginx.
+- **Per-product and per-team access** (PRD R18, `features: {team_scope: true}` with `accounts`; docs/ACCOUNTS.md).
+  - `teams`, `team_users`, `team_products` and `product_levels` tables (migration `0302_access`), and Settings → Teams.
+  - `athena.scope` is filled in: people see their teams' products; Engineers only their linked cases; Operators no cases; Viewers read-only.
+  - Scope applies to the case, draft, metrics and knowledge queries, the console, the dispatcher (approve, reject, edit, and execute), and Athena's tools when a person drives them (web chat, ACP, and MCP through a CLI provider, which now gets `ATHENA_OPERATOR`). Out of scope reads as not found.
+  - Per-product approval levels for a person or a team, capped by the role. `Policy.can_approve(..., product_id)`.
+  - Personal connectors: `owner` and `shared_with_team` on a connector.
+  - Teams API for Admins (`/api/teams`, `/api/users/{id}/teams`, `/api/product-levels`) and `/api/me/scope` for everyone.
 
 ### Phase 1 (team chat)
 

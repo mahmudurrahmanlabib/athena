@@ -33,6 +33,17 @@
   {% else %}<form method="post" action="/settings/users/{{ user.id }}/disable"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Disable</button></form>{% endif %}{% endif %}
   <span class="note">Resetting or disabling signs them out everywhere. Accounts are never deleted, so the audit trail keeps their name.</span>
 </div>
+{% if team_access %}
+<h2>Teams and product levels</h2>
+<form method="post" action="/settings/users/{{ user.id }}/access" class="panel stack">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <div class="checks">{% for t in team_access.teams %}<label class="check"><input type="checkbox" name="teams" value="{{ t.id }}" {% if t.id in team_access.mine %}checked{% endif %}> {{ t.name or t.slug }}</label>{% else %}<span class="note">No teams yet: <a href="/settings/teams">add one</a>.</span>{% endfor %}</div>
+  {% if team_access.products %}<table><tr><th>Product</th><th>{{ user.name or user.id }} approves up to</th></tr>
+  {% for p in team_access.products %}<tr><td>{{ p.name or p.slug }}</td><td><select name="level:{{ p.id }}"><option value="">their usual level / their team's</option>{% for n in range(0, 6) %}<option value="{{ n }}" {% if team_access.levels.get(p.id) == n %}selected{% endif %}>L{{ n }}</option>{% endfor %}</select></td></tr>{% endfor %}
+  </table>{% endif %}
+  <div class="actions"><button class="primary">Save access</button></div>
+</form>
+{% endif %}
 {% if events %}
 <h2>Recent sign-ins</h2>
 <table><tr><th>When</th><th>Result</th><th>IP</th><th>Browser</th></tr>
