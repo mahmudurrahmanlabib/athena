@@ -192,6 +192,7 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 | `tick` | run one proactive cycle |
 | `ask` | talk to Athena from the terminal, with tool calls shown |
 | `kb add` | import markdown as verified knowledge |
+| `team invite <reviewer>` / `team list` | "Hello Athena": a one-time code that links someone's chat account to a reviewer; who has opted in |
 | `doctor` | check config, model access, CLI sign-in, reviewers, connectors, MCP servers |
 | `demo` | seed a sample ticket, correlated alerts, and a knowledge entry |
 
@@ -210,6 +211,22 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 At a terminal, `init` and `serve` open with a banner: Athena's picture and name. kitty, Ghostty, iTerm2, WezTerm, and Warp show the image itself; other terminals show it in braille. Set `ATHENA_BANNER=off` to hide it, `text` or `image` to force a form, and `NO_COLOR` to drop the colours. It never prints when output goes to a log.
 
 **Telegram:** team alerts, approval requests with ✅/✖️ buttons (identity is checked server-side), and optional customer chat.
+
+**"Hello Athena"** (behind `features.hello_athena`, on the Slack bot): opt-in DMs with each teammate.
+- **Setup.** Someone DMs the bot "Hello Athena".
+  - Athena links them to a reviewer by Slack id or email. If neither matches, an admin runs `athena team invite <reviewer>` and gives them a one-time code.
+  - They set time zone, working days, hours and briefing time (buttons and a form, or typed `set ...`), then a notification level: everything, important only, or briefing only. Then they confirm.
+- **Start of shift.** A briefing with yesterday's numbers (quests done, points, drafts approved, cases resolved, streak) and today's quests, each worth points, with **Open**, **Approve**, **Snooze** and **Done**. Quests come from the records:
+  - drafts they may approve
+  - their cases near the first-response SLA
+  - follow-ups due today
+  - proposed knowledge to verify
+
+  A quest only counts as done when the record shows the work is done.
+- **During the shift.** Nudges for new approvals and SLA risk, at most `team.nudges_per_hour` an hour.
+- **End of shift.** A handoff note in the DM and the team channel: waiting on customers, SLA at risk, approvals pending, and promised updates due.
+- **Never outside their hours,** on days off, while paused, or before they opt in. In the DM: `pause` (or `pause 2h`), `quiet`, `resume`, `stop`, `settings`, `help`.
+- Points and streaks are kept in `quest_log`.
 
 **Slack bot** (`type: slack`, behind `features.slack_bot`; see [CONNECTORS.md](CONNECTORS.md#slack-bot)): the team's own Slack app.
 - A thread per case for every notice, draft and alert about it.

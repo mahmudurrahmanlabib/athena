@@ -31,6 +31,7 @@ from .redact import install_log_redaction, remember
 from .reports import daily_briefing
 from .secretbox import SecretBox
 from .supervisor import Supervisor
+from .team import TeamDesk
 from .tooling import Tool, ToolContext
 from .tools import PermissionFn, Toolbox, case_snapshot, incident_snapshot
 
@@ -77,6 +78,7 @@ class Athena:
         self.ctx.dispatcher = self.dispatcher
         self.ctx.runtime = self
         self.supervisor = Supervisor(self.db, config, self.dispatcher)
+        self.team = TeamDesk(self)  # "Hello Athena" DMs; dormant unless features.hello_athena
         self.intake = Intake(self.db, config, self.dispatcher, self.knowledge)
         self.toolbox = Toolbox(self)
         self.dispatcher.action_executor = self.toolbox.execute_approved
@@ -179,6 +181,8 @@ class Athena:
     async def tick(self, *, wait: bool = False, force_poll: bool = False) -> dict[str, Any]:
         stats: dict[str, Any] = {"ingested": await self.poll_connectors(force=force_poll)}
         stats.update(await self.supervisor.tick())
+        if self.config.feature("hello_athena"):
+            stats["team"] = await self.team.tick()
         await self._maybe_daily_briefing()
         stats["started"] = await self._dispatch_work()
         if wait and self._tasks:
