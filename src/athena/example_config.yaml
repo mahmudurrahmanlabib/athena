@@ -262,6 +262,7 @@ connectors:
 #   risk_flags: true       # VIP and risk flags on cases and customers, routed to the product lead or on-call
 #   n8n_tools: true        # n8n webhook workflows as tools (POST /api/n8n-tools), gated by their level
 #   product_levels: true   # per-product action levels (PUT /api/levels/products/{slug}), floors enforced
+#   hybrid_search: true    # knowledge search by full-text + pgvector, merged by RRF (PostgreSQL with pgvector)
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.
@@ -289,6 +290,12 @@ connectors:
 #   raise_severity: {legal: sev2, vip: sev2}
 #   long_wait_hours: 8
 #   reopen_threshold: 2
+
+# Embeddings for hybrid search (features.hybrid_search, PostgreSQL with pgvector). Any OpenAI-compatible /embeddings.
+# embeddings:
+#   base_url: https://api.openai.com/v1      # Ollama: http://localhost:11434/v1
+#   model: text-embedding-3-small            # Ollama: nomic-embed-text
+#   api_key_env: OPENAI_API_KEY              # null for a local endpoint
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.
