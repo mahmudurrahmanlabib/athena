@@ -9,20 +9,27 @@ from typing import Any
 
 from ..events import InboundEvent
 from .base import Connector, Delivery, register
+from .routing import Routes
 
 
 @register
 class ChatWebhook(Connector):
-    """settings: url, style: slack|discord (Mattermost and Google Chat accept the slack style)."""
+    """settings: url, style: slack|discord (Mattermost and Google Chat accept the slack style), routes (to other urls)."""
 
     type = "chat_webhook"
     capabilities = frozenset({"notify"})
 
-    async def notify(self, text: str, *, draft: dict[str, Any] | None = None) -> None:
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.routes = Routes(self, "url")
+
+    async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
+                     kind: str | None = None) -> None:
         if draft:
             text = f"{text}\nReview: {draft['console_url']}"
         key = "content" if self.setting("style", "slack") == "discord" else "text"
-        r = await self.http.post(self.setting("url", required=True), json={key: text[:3900]})
+        url = self.routes.pick(case, kind) or self.setting("url", required=True)
+        r = await self.http.post(url, json={key: text[:3900]})
         r.raise_for_status()
 
 

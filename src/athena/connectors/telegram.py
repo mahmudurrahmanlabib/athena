@@ -7,6 +7,7 @@ from typing import Any
 
 from ..events import InboundEvent
 from .base import Connector, Delivery, register
+from .routing import Routes
 
 log = logging.getLogger("athena.telegram")
 
@@ -19,6 +20,7 @@ class Telegram(Connector):
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self.poll_seconds = float(self.settings.get("poll_seconds", 5))
+        self.routes = Routes(self, "chat_id")
 
     @property
     def api(self) -> str:
@@ -36,7 +38,8 @@ class Telegram(Connector):
             raise RuntimeError(f"Telegram {method}: {data.get('description')}")
         return data.get("result")
 
-    async def notify(self, text: str, *, draft: dict[str, Any] | None = None) -> None:
+    async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
+                     kind: str | None = None) -> None:
         markup = None
         if draft:
             body = draft["body"] if len(draft["body"]) < 2500 else draft["body"][:2500] + "…"
@@ -47,7 +50,8 @@ class Telegram(Connector):
                 {"text": "✅ Approve", "callback_data": f"a:{key}"},
                 {"text": "✖️ Reject", "callback_data": f"r:{key}"},
             ]]}
-        for chat in self.team_chats:
+        picked = self.routes.pick(case, kind)
+        for chat in [int(picked)] if picked else self.team_chats:
             await self._call("sendMessage", chat_id=chat, text=text[:4000], reply_markup=markup,
                              link_preview_options={"is_disabled": True})
 
