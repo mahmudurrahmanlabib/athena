@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
+from . import scope
+from .access import Access
 from .accounts import Accounts, DbIdentityProvider
 from .brain import Brain, BrainUnavailable, Listener, RunResult
 from .config import Config
@@ -50,6 +52,11 @@ class Athena:
             self.accounts = Accounts(self.db, config.organization_id, SecretBox.from_env(config.data_dir))
             self.accounts.seed_from_reviewers(config.reviewers)
             self.identity = DbIdentityProvider(self.accounts)
+        # Per-team access (PRD R18): every scope_for() narrows to the person's teams' products.
+        self.access: Access | None = None
+        if self.accounts is not None and config.feature("team_scope"):
+            self.access = Access(self.db, config.organization_id, self.accounts, lambda: self.connectors.all())
+        scope.use(self.access.scope if self.access else None)
         self.products = ProductStore(self.db)
         self.products.sync(config.products)
         self.policy = Policy(config)

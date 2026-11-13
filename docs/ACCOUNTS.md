@@ -40,7 +40,33 @@ It prints a temporary password once. Sign in at `/login` with it and choose your
 | Engineer | never | |
 | Viewer | never | read-only |
 
-An account's own level can be lower than its role allows, never higher. Per-product and per-team access is the next part of Phase 3 (PRD R18).
+An account's own level can be lower than its role allows, never higher.
+
+## Teams and per-product access
+
+With `features: {accounts: true, team_scope: true}`, **teams own products** (PRD R18). Set them up in **Settings → Teams**.
+
+- People see the cases, customers, knowledge, metrics and approvals of the products their teams own. Admins see everything.
+- Cases with no product yet are visible to every Lead, Support engineer and Viewer, so someone triages them. To keep them for Admins only, turn off `unassigned_cases_visible` in Settings → Access.
+- **Engineers** see only the cases assigned to them or whose engineering issue they own (their account id or GitHub login). **Operators** see no cases. **Viewers** see their teams' work but can't change it.
+- **Scope is enforced in the queries and in the gate**, not only hidden in the UI:
+  - the JSON API and the console
+  - the dispatcher: approve, reject and edit, and again when a send executes
+  - Athena's tools when a person drives them: web chat, ACP, and MCP through a CLI provider
+- Another team's case or draft reads as "not found". If someone loses access after approving a draft, their approval no longer counts.
+- **Per-product levels:** on one product a person or a team can approve up to a different level, for example L3 on Klasio but L1 on Dokan. A person's own level beats their team's, and no level goes above the role's cap. Set them on the team's page or the person's page.
+- **Personal connectors:** give a connector an `owner` (an account id) and its cases are visible only to that person and Admins. Add `shared_with_team` (a team slug or id) to share them with a team:
+
+  ```yaml
+  connectors:
+    - type: freescout
+      name: sam-inbox
+      owner: sam
+      shared_with_team: dokan-crew   # optional
+  ```
+
+- `GET /api/me/scope` shows what the signed-in person can see and approve. Admins manage teams through `/api/teams`, `/api/users/{id}/teams` and `/api/product-levels`.
+- Without `team_scope`, everyone who can sign in sees everything, as before.
 
 ## Passwords and sessions
 

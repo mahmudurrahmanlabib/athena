@@ -196,6 +196,10 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         print(f"Accounts: {athena.accounts.count()}, Admins: {', '.join(a.id for a in admins) or 'none'}")
         if not admins:
             print("  ✗ no Admin: athena users add you@example.com --role admin")
+        if athena.access is not None:
+            print(f"Teams: {len(athena.access.teams())} (per-team access is on)")
+        if not cfg.web.trusted_proxies:
+            print("  ! web.trusted_proxies is empty: behind Agent WebUI or nginx, every sign-in counts against the proxy's address")
         if athena.accounts.box.source == "file":
             print("  ! ATHENA_SECRET_KEY is not set: secrets are encrypted with data/secret.key, next to the database")
     for c in athena.connectors.all():

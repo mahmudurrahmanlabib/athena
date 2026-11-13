@@ -20,6 +20,7 @@ from sqlalchemy import or_, select
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
 from .policy import Level
 from .redact import redact
+from .scope import Scope, scope_for
 from .tooling import Tool, ToolContext, schema
 
 if TYPE_CHECKING:
@@ -69,6 +70,9 @@ class Toolbox:
         problem = _validate(tool.input_schema, tool_input)
         if problem:
             return ToolOutcome(f"Invalid input for {name}: {problem}", is_error=True)
+        # Someone's chat (web, ACP, MCP) only reaches the cases their scope allows (PRD R18): another team's case is unknown.
+        if tool_input.get("case_id") and not tool_scope(self.athena, ctx).allows_case(_case_row(self.athena, str(tool_input["case_id"]))):
+            return ToolOutcome(f"unknown case {tool_input['case_id']}", is_error=True)
 
         athena = self.athena
         if athena.policy.needs_human(tool.level):
@@ -151,6 +155,23 @@ def _describe_action(tool: Tool, tool_input: dict[str, Any]) -> str:
 
 def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat(timespec="minutes") if dt else None
+
+
+# Athena's own work (the proactive loop, approved actions, voice calls) sees everything; a person's chat sees their scope.
+UNSCOPED_ORIGINS = ("proactive", "approved", "voice")
+
+
+def tool_scope(athena: Athena, ctx: ToolContext) -> Scope:
+    """Whose view a tool call gets: the person driving it (ctx.operator, else the ACP operator), or all of it."""
+    if ctx.origin in UNSCOPED_ORIGINS:
+        return Scope(None)
+    who = ctx.operator or next((r.id for r in athena.config.reviewers if r.acp), None)
+    return scope_for(athena.identity.get(who) if who else None)
+
+
+def _case_row(athena: Athena, case_id: str) -> Case | None:
+    with athena.db.session() as s:
+        return s.get(Case, case_id)
 
 
 def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[str, Any]:
@@ -282,6 +303,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                 stmt = stmt.where(Case.kind == i["kind"])
             if i.get("needs_attention") is not None:
                 stmt = stmt.where(Case.needs_attention == i["needs_attention"])
+            stmt = tool_scope(athena, ctx).filter_cases(stmt)
             rows = s.scalars(stmt.order_by(Case.severity, Case.last_activity_at.desc()).limit(min(int(i.get("limit") or 25), 100)))
             return [{"id": c.id, "kind": c.kind, "title": c.title, "status": c.status, "severity": c.severity,
                      "assignee": c.assignee, "product": c.product, "last_activity_at": _iso(c.last_activity_at),
@@ -297,6 +319,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             if terms:
                 stmt = stmt.where(or_(*[Case.title.ilike(f"%{t}%") | Case.root_cause.ilike(f"%{t}%") |
                                         Case.resolution.ilike(f"%{t}%") | Case.summary.ilike(f"%{t}%") for t in terms]))
+            stmt = tool_scope(athena, ctx).filter_cases(stmt)
             rows = s.scalars(stmt.order_by(Case.resolved_at.desc()).limit(8))
             return [{"id": c.id, "title": c.title, "product": c.product, "root_cause": c.root_cause,
                      "resolution": c.resolution[:800], "resolved_at": _iso(c.resolved_at)} for c in rows]
@@ -309,6 +332,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                 customer_id = case.customer_id if case else None
         hits = athena.knowledge.search(i["query"], product=i.get("product"), customer_id=customer_id,
                                        include_proposed=bool(i.get("include_proposed")))
+        scope = tool_scope(athena, ctx)
+        hits = [h for h in hits if scope.allows_knowledge(h.get("product"))]
         return hits or "No knowledge entries matched. Say so rather than guessing."
 
     async def list_incidents(i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -446,7 +471,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
 
     async def list_drafts(i: dict[str, Any], ctx: ToolContext) -> Any:
         return [{"id": d.id, "case_id": d.case_id, "kind": d.kind, "revision": d.revision, "level": d.required_level,
-                 "created_at": _iso(d.created_at), "body": d.body[:400]} for d in athena.dispatcher.pending()]
+                 "created_at": _iso(d.created_at), "body": d.body[:400]} for d in athena.dispatcher.pending(scope=tool_scope(athena, ctx))]
 
     evidence = {"type": "array", "items": S, "description": "Concrete, checkable evidence (check output, log line, deploy id, customer confirmation)."}
     return [

@@ -81,6 +81,23 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         """The signed-in person: a session (accounts flag) or HTTP Basic with an athena.yaml reviewer's token."""
         return auth.require(request)
 
+    def acting(r: Reviewer) -> None:
+        """Changing cases, drafts and knowledge is for reviewer roles; Operators, Engineers and Viewers only look."""
+        if not athena.policy.is_reviewer(r):
+            raise HTTPException(403, "your role can view this but not change it")
+
+    def visible_case(r: Reviewer, case_id: str) -> None:
+        """Another team's case (PRD R18) is "not found", the same as a case that doesn't exist."""
+        with athena.db.session() as s:
+            if not scope_for(r).allows_case(s.get(Case, case_id)):
+                raise HTTPException(404, f"unknown case {case_id}")
+
+    def visible_knowledge(r: Reviewer, entry_id: str) -> None:
+        with athena.db.session() as s:
+            k = s.get(Knowledge, entry_id)
+            if k is None or not scope_for(r).allows_knowledge(k.product):
+                raise HTTPException(404, "no such knowledge entry")
+
     def csrf(r: Reviewer) -> str:
         return hmac.new(csrf_secret, r.id.encode(), hashlib.sha256).hexdigest()
 
@@ -95,8 +112,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     def page(request: Request, name: str, r: Reviewer, **ctx: Any) -> HTMLResponse:
         return templates.TemplateResponse(request, name, {"me": r, "csrf": csrf(r), "org": athena.config.organization_name,
-                                                          "pending_count": len(athena.dispatcher.pending()),
-                                                          "chat": chat_page.enabled, "accounts": auth.on, **ctx})
+                                                          "pending_count": len(athena.dispatcher.pending(scope=scope_for(r))),
+                                                          "chat": chat_page.enabled, "accounts": auth.on,
+                                                          "teams_on": athena.access is not None, **ctx})
 
     auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
 
@@ -136,10 +154,10 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         """What needs attention now: the proactive loop's queue, for the dashboard."""
         cases, incidents = athena.attention_queue()
         scope = scope_for(athena.identity.get(r.id))
-        cases = [c for c in cases if scope.allows(c.product_id)]
+        cases = [c for c in cases if scope.allows_case(c)]
         with athena.db.session() as s:
             return {"cases": _case_rows(s, cases), "incidents": _incident_rows(s, incidents),
-                    "pending_approvals": len(athena.dispatcher.pending()), "model_available": athena.brain.available}
+                    "pending_approvals": len(athena.dispatcher.pending(scope=scope)), "model_available": athena.brain.available}
 
     @app.get("/api/cases")
     async def api_cases(status: str | None = None, r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
@@ -154,7 +172,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             snap = case_snapshot(athena, case_id, messages=200)
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
-        if not scope_for(athena.identity.get(r.id)).allows(snap["case"].get("product_id")):
+        if not scope_for(athena.identity.get(r.id)).allows_case(snap["case"]):
             raise HTTPException(404, f"unknown case {case_id}")
         with athena.db.session() as s:
             pending = s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending")
@@ -164,6 +182,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.post("/api/cases/{case_id}/work", status_code=202)
     async def api_work_case(case_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        acting(r)
+        visible_case(r, case_id)
         queued, reason = athena.queue_case(case_id)
         if reason == "no such case":
             raise HTTPException(404, reason)
@@ -191,13 +211,13 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
                                  "updated_at": _iso(x.updated_at)}
                                 for x in s.scalars(select(IncidentResource).where(IncidentResource.incident_id == inc.id)
                                                    .order_by(IncidentResource.resource))]
-            out["cases"] = _case_rows(s, list(s.scalars(select(Case).where(Case.incident_id == inc.id)
+            out["cases"] = _case_rows(s, list(s.scalars(scope_for(r).filter_cases(select(Case).where(Case.incident_id == inc.id))
                                                         .order_by(Case.created_at.desc()).limit(100))))
             return out
 
     @app.get("/api/drafts")
     async def api_drafts(r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
-        return [athena.dispatcher.describe(d) for d in athena.dispatcher.pending()]
+        return [athena.dispatcher.describe(d) for d in athena.dispatcher.pending(scope=scope_for(r))]
 
     @app.post("/api/drafts/{draft_id}/approve")
     async def api_approve(draft_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
@@ -218,6 +238,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.post("/api/drafts/{draft_id}/edit")
     async def api_edit(draft_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        acting(r)
         try:
             d = athena.dispatcher.edit(draft_id, body=payload["body"], subject=payload.get("subject"), editor=r.id)
         except (DispatchError, KeyError) as e:
@@ -226,12 +247,12 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.get("/api/metrics")
     async def api_metrics(days: int = 7, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
-        return metrics(athena, days)
+        return metrics(athena, days, scope=scope_for(r))
 
     @app.get("/api/knowledge")
     async def api_knowledge(status: str = "proposed", q: str = "", r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
         with athena.db.session() as s:
-            stmt = select(Knowledge).where(Knowledge.org_id == athena.config.organization_id)
+            stmt = scope_for(r).filter_knowledge(select(Knowledge).where(Knowledge.org_id == athena.config.organization_id))
             if q:
                 ids = [h["id"] for h in athena.knowledge.search(q, include_proposed=True, limit=30)]
                 rows = {k.id: k for k in s.scalars(stmt.where(Knowledge.id.in_(ids)))} if ids else {}
@@ -245,6 +266,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         status = payload.get("status")
         if status not in ("verified", "rejected", "deprecated"):
             raise HTTPException(422, "status must be verified, rejected or deprecated")
+        acting(r)
+        visible_knowledge(r, entry_id)
         entry = athena.knowledge.set_status(entry_id, status, r.id)
         if entry is None:
             raise HTTPException(404, "no such knowledge entry")
@@ -288,6 +311,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.post("/api/knowledge")
     async def api_add_knowledge(payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        acting(r)
+        if not scope_for(r).allows_knowledge(payload.get("product")):
+            raise HTTPException(403, "that product belongs to another team")
         k = athena.knowledge.add(payload["title"], payload["body"], kind=payload.get("kind", "doc"), source=payload.get("source", ""),
                                  product=payload.get("product"), version=payload.get("version"), status="verified", created_by=r.id)
         return {"id": k.id}
@@ -328,11 +354,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     async def inbox(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         cases, incidents = athena.attention_queue()
         with athena.db.session() as s:
-            open_cases = list(s.scalars(select(Case).where(Case.org_id == athena.config.organization_id,
-                                                           Case.status.not_in(("closed",))).order_by(Case.last_activity_at.desc()).limit(100)))
+            open_cases = list(s.scalars(scope_for(r).filter_cases(select(Case).where(Case.org_id == athena.config.organization_id,
+                                                           Case.status.not_in(("closed",)))).order_by(Case.last_activity_at.desc()).limit(100)))
             open_incidents = list(s.scalars(select(Incident).where(Incident.status != "resolved").limit(20)))
         return page(request, "inbox.html", r, cases=open_cases, incidents=open_incidents, attention={c.id for c in cases},
-                    metrics=metrics(athena, 7), model_available=athena.brain.available)
+                    metrics=metrics(athena, 7, scope=scope_for(r)), model_available=athena.brain.available)
 
     @app.get("/cases/{case_id}", response_class=HTMLResponse)
     async def case_page(case_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
@@ -340,7 +366,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             snap = case_snapshot(athena, case_id, messages=200)
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
-        if not scope_for(athena.identity.get(r.id)).allows(snap["case"].get("product_id")):
+        if not scope_for(athena.identity.get(r.id)).allows_case(snap["case"]):
             raise HTTPException(404, f"unknown case {case_id}")
         with athena.db.session() as s:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
@@ -348,19 +374,22 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.get("/approvals", response_class=HTMLResponse)
     async def approvals(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        return page(request, "approvals.html", r, drafts=athena.dispatcher.pending())
+        return page(request, "approvals.html", r, drafts=athena.dispatcher.pending(scope=scope_for(r)))
 
     @app.get("/drafts/{draft_id}", response_class=HTMLResponse)
     async def draft_page(draft_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         d = athena.dispatcher.get(draft_id)
         if d is None:
             raise HTTPException(404, "no such draft")
+        if d.case_id:
+            visible_case(r, d.case_id)
         return page(request, "approvals.html", r, drafts=[d])
 
     @app.post("/ui/drafts/{draft_id}/{verb}")
     async def ui_decide(draft_id: str, verb: str, request: Request, revision: int = Form(0), body: str = Form(""),
                         note: str = Form(""), token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
         check_csrf(r, token)
+        acting(r)
         d = athena.dispatcher.get(draft_id)
         back = f"/cases/{d.case_id}" if d and d.case_id else "/approvals"
         try:
@@ -379,8 +408,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     @app.get("/knowledge", response_class=HTMLResponse)
     async def knowledge_page(request: Request, q: str = "", r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         with athena.db.session() as s:
-            proposed = list(s.scalars(select(Knowledge).where(Knowledge.status == "proposed").order_by(Knowledge.created_at.desc()).limit(50)))
-        hits = athena.knowledge.search(q, include_proposed=True, limit=20) if q else []
+            proposed = list(s.scalars(scope_for(r).filter_knowledge(select(Knowledge).where(Knowledge.status == "proposed"))
+                                      .order_by(Knowledge.created_at.desc()).limit(50)))
+        hits = [h for h in athena.knowledge.search(q, include_proposed=True, limit=20) if scope_for(r).allows_knowledge(h.get("product"))] if q else []
         return page(request, "knowledge.html", r, proposed=proposed, hits=hits, q=q)
 
     @app.post("/ui/knowledge/{entry_id}/{verb}")
@@ -388,12 +418,16 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         check_csrf(r, token)
         if verb not in ("verified", "rejected", "deprecated"):
             raise HTTPException(404)
+        acting(r)
+        visible_knowledge(r, entry_id)
         athena.knowledge.set_status(entry_id, verb, r.id)
         return RedirectResponse("/knowledge", status_code=303)
 
     @app.post("/ui/cases/{case_id}/work")
     async def ui_work(case_id: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
         check_csrf(r, token)
+        acting(r)
+        visible_case(r, case_id)
         with athena.db.session() as s:
             c = s.get(Case, case_id)
             if c is not None:

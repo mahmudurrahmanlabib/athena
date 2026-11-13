@@ -186,6 +186,10 @@ class WebAuth:
         accounts = self.accounts
         assert accounts is not None
         require, admin = self.require, self.require_admin
+        if self.athena.access is not None:  # features.team_scope: Settings → Teams (before /settings/users/{id}/{verb})
+            from . import teams
+
+            teams.install(app, self.athena, page=page, check_csrf=check_csrf, require=require, admin=admin)
 
         def ip_ua(request: Request) -> dict[str, str]:
             return {"ip": self.client_ip(request), "user_agent": request.headers.get("user-agent", "")[:300]}
@@ -340,8 +344,15 @@ class WebAuth:
         # --- Settings → Users (Admins) ---
 
         def user_form(request: Request, p: Principal, **ctx: Any) -> HTMLResponse:
+            team_access = None
+            access = self.athena.access
+            if access is not None and ctx.get("user"):
+                uid = ctx["user"]["id"]
+                team_access = {"teams": access.teams(), "mine": {t.id for t in access.teams_of(uid)},
+                               "products": self.athena.products.all(),
+                               "levels": {r["product_id"]: r["max_level"] for r in access.product_levels() if r["subject"] == f"user:{uid}"}}
             return page(request, "settings_user.html", p, roles=ROLES, labels=ROLE_LABELS, caps=ROLE_MAX_LEVEL,
-                        settings=accounts.settings(), **ctx)
+                        settings=accounts.settings(), team_access=team_access, **ctx)
 
         @app.get("/settings/users", response_class=HTMLResponse, include_in_schema=False)
         async def users_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
