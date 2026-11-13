@@ -14,6 +14,7 @@
     <a href="/">Inbox</a>
     <a href="/approvals">Approvals{% if pending_count %} ({{ pending_count }}){% endif %}</a>
     <a href="/knowledge">Knowledge</a>
+    {% if request.app.state.companions is defined and request.app.state.companions.watched and me.role in ('admin', 'lead', 'operator') %}<a href="/watched-pages">Watched pages</a>{% endif %}
     {% if chat %}<a href="/chat">Chat</a>{% endif %}
     <a href="/api/docs">API</a>
     {% if accounts and me.role == 'admin' %}<a href="/settings/users">Settings</a>{% elif accounts and me.role == 'operator' and connectors_on %}<a href="/settings/connectors">Connectors</a>{% endif %}

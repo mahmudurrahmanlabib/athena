@@ -29,6 +29,7 @@ from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
 from ..tools import case_snapshot
+from . import companions
 from .auth import WebAuth
 from .chat import ChatPage, WebChat
 
@@ -119,6 +120,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
                                                           "connectors_on": athena.connector_store is not None, **ctx})
 
     auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
+    companions.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Phase 3 §4 (flags inside)
 
     # ----- machine endpoints --------------------------------------------------------
 

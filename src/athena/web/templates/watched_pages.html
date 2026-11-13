@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Watched pages{% endblock %}
+{% block content %}
+<h1>Watched pages</h1>
+{% if request.query_params.get('done') %}<div class="banner ok">{{ request.query_params.get('done')|replace('+', ' ') }}.</div>{% endif %}
+<p class="note">Athena checks these pages on their own schedule and opens a case when the part you care about changes: release notes, status, pricing, docs. Pages added here must be public.</p>
+<table>
+<tr><th>Page</th><th>Product</th><th>Every</th><th>Compares</th><th>Last change</th><th></th></tr>
+{% for p in pages %}
+<tr>
+  <td><a href="{{ p.url }}" rel="noreferrer noopener" target="_blank">{{ p.label or p.url }}</a>{% if not p.enabled %} <span class="chip">paused</span>{% endif %}{% if p.render_js %} <span class="chip">JS</span>{% endif %}{% if p.last_error %}<div class="note" style="color:var(--bad)">{{ p.last_error[:140] }}</div>{% endif %}</td>
+  <td>{{ names.get(p.product_id, '—') if p.product_id else '—' }}</td>
+  <td>{% if p.every_minutes >= 1440 %}{{ (p.every_minutes / 1440)|round(1) }} d{% elif p.every_minutes >= 60 %}{{ (p.every_minutes / 60)|round(1) }} h{% else %}{{ p.every_minutes }} min{% endif %}</td>
+  <td class="note">{% if p.css %}<code>{{ p.css }}</code>{% elif p.region_regex %}regex{% else %}whole page{% endif %}</td>
+  <td class="note">{{ (p.last_changed_at or '')[:16]|replace('T', ' ') or (('checked ' ~ p.last_checked_at[:16]|replace('T', ' ')) if p.last_checked_at else 'not checked yet') }}</td>
+  <td><div class="actions" style="margin:0">
+    <form method="post" action="/watched-pages/{{ p.id }}/{{ 'pause' if p.enabled else 'resume' }}"><input type="hidden" name="token" value="{{ csrf }}"><button>{{ 'Pause' if p.enabled else 'Resume' }}</button></form>
+    <form method="post" action="/watched-pages/{{ p.id }}/remove"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Remove</button></form>
+  </div></td>
+</tr>
+{% else %}<tr><td colspan="6" class="note">Nothing watched yet.</td></tr>{% endfor %}
+</table>
+<h2>Watch a page</h2>
+<form method="post" action="/watched-pages" class="panel stack">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <label>URL<input type="text" name="url" placeholder="https://example.com/changelog" required></label>
+  <label>Label<input type="text" name="label" placeholder="Changelog"></label>
+  <label>Product<select name="product_id"><option value="">none</option>{% for x in products %}<option value="{{ x.id }}">{{ x.name or x.slug }}</option>{% endfor %}</select></label>
+  <label>Check every (minutes)<input type="number" name="every_minutes" min="5" max="10080" value="60"></label>
+  <label>Only this part (CSS selector)<input type="text" name="css" placeholder="main .release-notes"></label>
+  <label>…or this regex (group 1 if it has one)<input type="text" name="region_regex"></label>
+  <label>Ignore (regex: dates, counters)<input type="text" name="ignore_regex" placeholder="Updated \d+ minutes ago"></label>
+  <label>Report when at least this many characters change<input type="number" name="min_changed_chars" min="0" value="40"></label>
+  {% if js_on %}<label class="check"><input type="checkbox" name="render_js"> The page builds itself with JavaScript (fetch with a headless browser)</label>{% endif %}
+  <div class="actions"><button class="primary">Watch</button></div>
+</form>
+{% if products %}
+<form method="post" action="/watched-pages" class="actions">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <select name="from_product">{% for x in products %}<option value="{{ x.id }}">{{ x.name or x.slug }}</option>{% endfor %}</select>
+  <button>Watch this product's changelog, status, pricing and docs</button>
+</form>
+{% endif %}
+{% endblock %}

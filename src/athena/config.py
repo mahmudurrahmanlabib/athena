@@ -131,6 +131,9 @@ FEATURES: dict[str, str] = {
     "accounts": "Multi-user accounts (PRD R15): email and password sign-in, Settings → Users and Access, 2FA",
     "team_scope": "Per-product and per-team access (PRD R18): teams own products, people see their teams' work. Needs accounts",
     "connector_store": "Connectors kept in the database with encrypted secrets, managed through /api/connectors (PRD R1)",
+    "companion_services": "Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors for products (PRD R4)",
+    "watched_pages": "Watched pages managed in the console, checked by the built-in webwatch on their own schedules (PRD R4)",
+    "webwatch_js": "webwatch pages with render_js: fetched with a headless browser (needs Playwright installed)",
 }
 
 
