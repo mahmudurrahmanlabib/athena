@@ -116,7 +116,10 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
                                                           "pending_count": len(athena.dispatcher.pending(scope=scope_for(r))),
                                                           "chat": chat_page.enabled, "accounts": auth.on,
                                                           "teams_on": athena.access is not None,
-                                                          "connectors_on": athena.connector_store is not None, **ctx})
+                                                          "connectors_on": athena.connector_store is not None,
+                                                          "setup_on": athena.setup is not None,
+                                                          "setup_pending": athena.setup is not None and r.role == "admin"
+                                                          and not athena.setup.complete(), **ctx})
 
     auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
 

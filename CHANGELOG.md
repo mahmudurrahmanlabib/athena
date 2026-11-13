@@ -24,6 +24,10 @@
   - `/api/connectors` for Admins and Operators: list (athena.yaml connectors read-only), types, create, update (a masked secret sent back keeps the stored one), delete. Changes apply without a restart. Settings → Connectors lists them, masked.
   - Every connector secret Athena knows, from the database or athena.yaml, is replaced in tool output, model input and log lines (`redact.remember`, a log-record factory).
   - `athena secret-key --rotate` re-encrypts connector secrets and 2FA seeds under a new first key.
+- **First-run setup, Test connection and the Health page** (PRD R1, `features: {setup_ui: true}` with `accounts`; docs/ACCOUNTS.md).
+  - `/setup`: admin account (guarded by a one-time setup token from the log or `athena setup-token`) → model provider → organization and team name → people → first team channel → first customer channel → first product. The model and organization are kept in the database (the key encrypted) and only fill in what athena.yaml leaves out.
+  - `Connector.test()`: a read-only check per type (connector_tests.py), at `POST /api/connectors/{name}/test`, with results kept for the Health page and secrets stripped from them.
+  - Settings → Health and `GET /api/health/details`: doctor's checks, model and MCP access, each connector's last poll (now recorded by the loop) and last test, feature flags, and a webhook reachability check.
 
 ### Phase 1 (team chat)
 

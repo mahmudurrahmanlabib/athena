@@ -27,9 +27,10 @@ from .identity import ConfigIdentityProvider, IdentityProvider
 from .knowledge import KnowledgeStore
 from .policy import Policy
 from .products import ProductStore
-from .redact import install_log_redaction, remember
+from .redact import forget_known, install_log_redaction, remember
 from .reports import daily_briefing
 from .secretbox import SecretBox
+from .setup import Setup
 from .supervisor import Supervisor
 from .team import TeamDesk
 from .tooling import Tool, ToolContext
@@ -56,6 +57,11 @@ class Athena:
             self.accounts = Accounts(self.db, config.organization_id, self.secret_box)
             self.accounts.seed_from_reviewers(config.reviewers)
             self.identity = DbIdentityProvider(self.accounts)
+        # First-run setup (PRD R1): the wizard's model and organization, where athena.yaml leaves them out.
+        self.setup: Setup | None = None
+        if self.accounts is not None and config.feature("setup_ui"):
+            self.setup = Setup(self.db, config, self.secret_box)
+            self.setup.apply()
         # Per-team access (PRD R18): every scope_for() narrows to the person's teams' products.
         self.access: Access | None = None
         if self.accounts is not None and config.feature("team_scope"):
@@ -95,6 +101,11 @@ class Athena:
         if self._box is None:
             self._box = SecretBox.from_env(self.config.data_dir)
         return self._box
+
+    def apply_setup(self) -> None:
+        """The wizard saved a model or organization: use it now, without a restart."""
+        if self.setup is not None and self.setup.apply():
+            self.brain = Brain(self.config, self.toolbox, self.db, None)
 
     async def reload_connector(self, name: str) -> None:
         """Swap in a database connector's new settings (or drop it when deleted or disabled) without a restart."""
@@ -168,9 +179,11 @@ class Athena:
             conn.mark_polled()
             try:
                 events = await conn.poll()
-            except Exception:
+            except Exception as e:
                 log.exception("polling %s failed", conn.name)
+                self.db.kv_set("connector_poll", conn.name, {"at": now().isoformat() + "Z", "ok": False, "error": forget_known(f"{type(e).__name__}: {e}")[:300]})
                 continue
+            self.db.kv_set("connector_poll", conn.name, {"at": now().isoformat() + "Z", "ok": True, "events": len(events)})
             for ev in events:
                 result = await self.ingest(ev)
                 count += 0 if result.deduped else 1

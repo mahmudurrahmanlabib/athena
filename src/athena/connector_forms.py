@@ -1,0 +1,103 @@
+"""The fields the setup wizard asks for per connector type, so a team never has to write YAML (PRD R1).
+
+Secret fields are stored encrypted (connector_store). `kind`: text | secret | number | list (comma-separated) | bool.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class FormField:
+    key: str
+    label: str
+    kind: str = "text"
+    required: bool = False
+    help: str = ""
+    placeholder: str = ""
+
+
+TEAM_TYPES = {
+    "telegram": ("Telegram bot", [
+        FormField("bot_token", "Bot token", "secret", True, "From @BotFather."),
+        FormField("team_chat_ids", "Team chat ids", "list", True, "The group(s) that get approvals and alerts. Add the bot first."),
+    ]),
+    "slack": ("Slack bot", [
+        FormField("bot_token", "Bot token", "secret", True, "xoxb-…, from your Slack app (deploy/slack-app-manifest.yaml)."),
+        FormField("signing_secret", "Signing secret", "secret", True),
+        FormField("channel", "Team channel id", "text", True, "", "C012AB3CD"),
+    ]),
+    "mattermost": ("Mattermost bot", [
+        FormField("url", "Mattermost URL", "text", True, "", "https://chat.example.com"),
+        FormField("bot_token", "Bot access token", "secret", True),
+        FormField("action_token", "Action token", "secret", True, "Any long random string; Athena checks it on button clicks."),
+        FormField("channel", "Team channel id", "text", True),
+    ]),
+    "chat_webhook": ("Incoming webhook (Slack, Mattermost, Discord)", [
+        FormField("url", "Webhook URL", "secret", True, "Notifications only: no approval buttons."),
+        FormField("style", "Style", "text", False, "slack or discord", "slack"),
+    ]),
+}
+
+CUSTOMER_TYPES = {
+    "freescout": ("FreeScout (API module)", [
+        FormField("url", "FreeScout URL", "text", True, "", "https://help.example.com"),
+        FormField("api_key", "API key", "secret", True),
+        FormField("mailbox_id", "Mailbox id", "number"),
+        FormField("user_id", "Reply as user id", "number", True, "The FreeScout user approved replies are sent as."),
+        FormField("webhook_secret", "Webhook secret", "secret", False, "Set the same value in FreeScout's webhook."),
+    ]),
+    "chatwoot": ("Chatwoot", [
+        FormField("url", "Chatwoot URL", "text", True, "", "https://app.chatwoot.com"),
+        FormField("account_id", "Account id", "number", True),
+        FormField("api_token", "API access token", "secret", True),
+        FormField("inbox_ids", "Inbox ids", "list", False, "Empty: every inbox."),
+        FormField("webhook_secret", "Webhook secret", "secret"),
+    ]),
+    "crisp": ("Crisp", [
+        FormField("website_id", "Website id", "text", True),
+        FormField("identifier", "Plugin identifier", "secret", True),
+        FormField("key", "Plugin key", "secret", True),
+        FormField("webhook_secret", "Webhook secret", "secret"),
+    ]),
+    "email": ("Email (IMAP and SMTP)", [
+        FormField("imap_host", "IMAP host", "text", True),
+        FormField("smtp_host", "SMTP host", "text", True),
+        FormField("smtp_port", "SMTP port", "number", False, "", "587"),
+        FormField("username", "Username", "text", True),
+        FormField("password", "Password", "secret", True),
+        FormField("from_address", "From address", "text", True, "", "support@example.com"),
+    ]),
+}
+
+
+def form_for(connector_type: str) -> list[FormField]:
+    for group in (TEAM_TYPES, CUSTOMER_TYPES):
+        if connector_type in group:
+            return group[connector_type][1]
+    raise KeyError(connector_type)
+
+
+def parse(connector_type: str, form: dict[str, Any]) -> dict[str, Any]:
+    """Settings from a submitted form. Raises ValueError naming the first problem."""
+    out: dict[str, Any] = {}
+    for f in form_for(connector_type):
+        raw = str(form.get(f.key, "") or "").strip()
+        if not raw:
+            if f.required:
+                raise ValueError(f"{f.label} is required")
+            continue
+        if f.kind == "number":
+            if not raw.lstrip("-").isdigit():
+                raise ValueError(f"{f.label} is a number")
+            out[f.key] = int(raw)
+        elif f.kind == "list":
+            items = [x.strip() for x in raw.replace("\n", ",").split(",") if x.strip()]
+            out[f.key] = [int(x) if x.lstrip("-").isdigit() else x for x in items]
+        elif f.kind == "bool":
+            out[f.key] = raw in ("on", "true", "1", "yes")
+        else:
+            out[f.key] = raw
+    return out

@@ -61,3 +61,7 @@ input[type=email], input[type=password], input[type=number], select { font: inhe
 .banner.ok { background: color-mix(in srgb, var(--ok) 12%, var(--panel)); border-color: var(--ok); }
 code.secret { font-size: 18px; letter-spacing: .04em; padding: 6px 10px; background: var(--chip); border-radius: 6px; user-select: all; }
 .checks { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.steps { display: flex; flex-wrap: wrap; gap: 6px 10px; padding: 0; margin: 0 0 16px; list-style: none; counter-reset: s; }
+.steps li { counter-increment: s; padding: 4px 10px; border-radius: 99px; background: var(--chip); color: var(--muted); font-size: 13px; }
+.steps li::before { content: counter(s) ". "; } .steps li a { color: inherit; text-decoration: none; }
+.steps li.done { color: var(--ok); } .steps li.on { background: var(--accent); color: #fff; }

@@ -33,6 +33,9 @@ def register(sub: Any) -> None:
     u.add_argument("who")
     u.set_defaults(fn=cmd_users_enable)
 
+    p = sub.add_parser("setup-token", help="a one-time link to create the first Admin in the setup wizard (features.setup_ui)")
+    p.set_defaults(fn=cmd_setup_token)
+
     p = sub.add_parser("secret-key", help=f"print a new key for {ENV_KEY} (encrypts connector secrets and 2FA seeds)")
     p.add_argument("--rotate", action="store_true",
                    help=f"re-encrypt stored secrets with the first key in {ENV_KEY} (put the new key first, keep the old one after it)")
@@ -120,3 +123,20 @@ def cmd_secret_key(args: argparse.Namespace) -> None:
     print(new_key())
     print(f"Put it in .env as {ENV_KEY}=... and keep a copy somewhere safe: without it, stored secrets can't be read.",
           file=sys.stderr)
+
+
+def cmd_setup_token(args: argparse.Namespace) -> None:
+    from .config import load_config
+    from .db import Database
+    from .setup import Setup
+
+    cfg = load_config(args.config)
+    db = Database(cfg.db_url)
+    db.create_all()
+    box = SecretBox.from_env(cfg.data_dir)
+    if Accounts(db, cfg.organization_id, box).admins_with_password():
+        raise SystemExit("There is already an Admin who can sign in; use `athena users reset-password` instead.")
+    token = Setup(db, cfg, box).issue_token()
+    print(f"{cfg.web.public_url.rstrip('/')}/setup?token={token}")
+    print("Open it to create the first Admin. It works once; an earlier link stops working.", file=sys.stderr)
+
