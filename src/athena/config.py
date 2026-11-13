@@ -138,6 +138,9 @@ FEATURES: dict[str, str] = {
     "release_followups": "Releases matched to cases and known issues, follow-ups once deployed, readiness checklists, Releases page",
     "edit_learning": "Learning from reviewers' edits: edit tags, per-product style profiles, saved replies, factual corrections",
     "vuln_watch": "Daily tech and vulnerability watch per product (techwatch/), the tech digest, and product health reports",
+    "csat_survey": "One-question satisfaction survey after a verified resolution, and recovery tasks for low scores",
+    "voice_of_customer": "Weekly voice-of-the-customer report per product",
+    "review_prompts": "Review (Trustpilot) invite drafts for every eligible customer when a case closes",
 }
 
 
@@ -160,6 +163,51 @@ class TechWatchConfig(BaseModel):
     include_dev: bool = False  # also check development-only dependencies
     customer_lookback_days: int = 90  # customers who wrote about a product this recently count as possibly affected
     weekly_report_weekday: int | None = Field(0, ge=0, le=6)  # Monday = 0; None turns the weekly product report off
+
+
+class CsatConfig(BaseModel):
+    delay_hours: float = 1  # after a verified resolution
+    max_age_days: float = 3  # cases resolved longer ago than this aren't surveyed (e.g. when the flag is first turned on)
+    low_score: int = Field(2, ge=1, le=4)  # this score or lower opens a recovery task for the lead
+    reply_window_days: float = 7  # how long a bare "1".."5" reply counts as the answer
+    template: str = (
+        "Hi {name},\n\nHow did we do with \"{title}\" ({case_id})? Reply with a number from 1 (poor) to 5 (excellent), "
+        "or pick one:\n{links}\n\nA comment is welcome too.\n\n— {team}"
+    )
+
+
+class VocConfig(BaseModel):
+    weekday: int = Field(0, ge=0, le=6)  # Monday = 0
+    hour: int = Field(9, ge=0, le=23)  # local time (config.timezone)
+
+
+class ReviewsConfig(BaseModel):
+    invite_url: str = ""  # e.g. https://www.trustpilot.com/evaluate/example.com; a product can set its own
+    cooldown_days: int = Field(180, ge=1)  # at most one invite per customer in this many days
+    reply_window_days: float = 30  # how long "stop" in reply to an invite opts the customer out
+    template: str = (
+        "Hi {name},\n\nThanks for getting in touch about \"{title}\". We'd value your honest opinion of our support, "
+        "whatever it is. If you'd like to share it, you can write a review here:\n{invite_url}\n\n"
+        "To stop review requests from us, use this link or reply \"stop\": {opt_out_url}\n\n— {team}"
+    )
+
+    @model_validator(mode="after")
+    def _compliant(self) -> ReviewsConfig:
+        from .feedback.reviews import lint_invite
+
+        problems = lint_invite(self.template)
+        if problems:
+            raise ValueError("feedback.reviews.template: " + "; ".join(problems))
+        return self
+
+
+class FeedbackConfig(BaseModel):
+    """Satisfaction surveys, the voice-of-the-customer report and review invites (PRD R21). Per-product switches live in
+    the product's settings (`feedback: {csat, reviews, invite_url, lead}`)."""
+
+    csat: CsatConfig = Field(default_factory=CsatConfig)
+    voc: VocConfig = Field(default_factory=VocConfig)
+    reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)
 
 
 class ConnectorConfig(BaseModel):
@@ -210,6 +258,7 @@ class Config(BaseModel):
     # Feature flags (FEATURES above). Everything new is off by default.
     features: dict[str, bool] = Field(default_factory=dict)
     techwatch: TechWatchConfig = Field(default_factory=TechWatchConfig)
+    feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
 
     _source_path: str | None = PrivateAttr(default=None)
 

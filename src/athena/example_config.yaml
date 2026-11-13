@@ -256,6 +256,9 @@ connectors:
 #   release_followups: true  # releases matched to cases; follow-ups after deploy; readiness checklists
 #   edit_learning: true    # learn from reviewers' edits: tags, style profiles, saved replies, corrections
 #   vuln_watch: true       # daily tech and vulnerability watch, tech digest, product health
+#   csat_survey: true      # one-question survey after a verified resolution, recovery tasks for low scores
+#   voice_of_customer: true  # weekly voice-of-the-customer report per product
+#   review_prompts: true   # review invite drafts for every eligible customer when a case closes
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.
@@ -265,6 +268,16 @@ connectors:
 #   feeds:                      # RSS/Atom advisory feeds, matched against package names
 #     - {url: "https://example.com/wordpress-plugin-advisories.xml", label: WordPress plugins}
 #   weekly_report_weekday: 0    # Monday; null turns the weekly product report off
+
+# Customer feedback (features.csat_survey, voice_of_customer, review_prompts). A product can switch the survey or
+# invites off, or use its own review link and lead, in its settings: feedback: {csat: false, reviews: false, invite_url, lead}.
+# feedback:
+#   csat: {delay_hours: 1, low_score: 2}
+#   voc: {weekday: 0, hour: 9}
+#   reviews:
+#     invite_url: https://www.trustpilot.com/evaluate/example.com
+#     cooldown_days: 180        # at most one invite per customer in this many days
+#     # template: checked at load; no incentives, no "positive review", must contain {invite_url} and {opt_out_url}
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.

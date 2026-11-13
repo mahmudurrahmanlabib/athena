@@ -24,6 +24,7 @@ from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, no
 from .dispatch import Dispatcher
 from .docsgap import DocsGaps
 from .events import InboundEvent, IngestResult, Intake
+from .feedback.service import Feedback
 from .github_links import GitHubLinks
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .issues import Issues
@@ -119,6 +120,7 @@ class Athena:
             self.toolbox.register(tool)
         self.brain = Brain(config, self.toolbox, self.db, client)
         self.techwatch = TechWatch(self)  # off until `features: {vuln_watch: true}`
+        self.feedback = Feedback(self)  # off until csat_survey, voice_of_customer or review_prompts is on
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -232,6 +234,11 @@ class Athena:
                 stats["techwatch"] = watch
         except Exception:
             log.exception("techwatch failed")
+        try:
+            if (feedback := await self.feedback.tick()) is not None:
+                stats["feedback"] = feedback
+        except Exception:
+            log.exception("feedback failed")
         stats["started"] = await self._dispatch_work()
         if wait and self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
