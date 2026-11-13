@@ -24,6 +24,7 @@ dependencies = [
     "prompt_toolkit>=3.0.48",
     "argon2-cffi>=23.1",
     "cryptography>=42",
+    "pyjwt[crypto]>=2.8",  # GitHub App auth (installation tokens)
 ]
 
 [project.optional-dependencies]

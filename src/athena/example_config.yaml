@@ -185,6 +185,11 @@ connectors:
     release_repos: [acme/commerce]
     webhook_secret: ${GITHUB_WEBHOOK_SECRET}
     labels: [support]
+    # Or a GitHub App instead of `token` (issues filed "as Athena" show as the app):
+    # app_id: "123456"
+    # installation_id: "7890123"
+    # private_key: ${GITHUB_APP_PRIVATE_KEY}
+    # oauth_client_id: Iv1.abc123   # an OAuth app with device flow on, for "Sign in with GitHub" at /github
 
   - type: monitoring             # POST Uptime Kuma / Alertmanager webhooks to /webhooks/monitoring
     name: monitoring

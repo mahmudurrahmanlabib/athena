@@ -23,7 +23,9 @@ from .connectors.mcp import McpHub
 from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, now
 from .dispatch import Dispatcher
 from .events import InboundEvent, IngestResult, Intake
+from .github_links import GitHubLinks
 from .identity import ConfigIdentityProvider, IdentityProvider
+from .issues import Issues
 from .knowledge import KnowledgeStore
 from .onboarding import Onboarding
 from .policy import Policy
@@ -93,6 +95,14 @@ class Athena:
         for tool in self.onboarding.tools():
             self.toolbox.register(tool)
         self.upkeep = Upkeep(self)  # re-syncs sources on schedule and flags knowledge whose pages changed
+        # Engineering issues drafted by Athena and filed by a person (feature: github_drafts)
+        self.github_links = GitHubLinks(self.db, config)
+        for conn in self.connectors.all():
+            if conn.type == "github":
+                conn.links = self.github_links
+        self.issues = Issues(self)
+        for tool in self.issues.tools():
+            self.toolbox.register(tool)
         self.brain = Brain(config, self.toolbox, self.db, client)
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
