@@ -4,6 +4,19 @@
 
 ### Phase 3 (accounts and access)
 
+- **Bring your own Claude** (PRD R17, `features: {remote_mcp: true}` with `accounts`; docs/BYO_CLAUDE.md).
+  - A remote MCP server at `/mcp` (streamable HTTP), in `athena serve` or on its own with `athena mcp-serve --http`.
+  - OAuth 2.1 against Athena accounts, using the MCP SDK's routes with an Athena provider: RFC 8414 and 9728 metadata, dynamic client registration (https, or http on loopback, redirect URIs only), authorization code with S256 PKCE, refresh-token rotation with reuse detection, and revocation.
+  - Sign-in and consent happen on Athena's own pages, and nothing touches claude.ai credentials. Codes and tokens are stored as SHA-256 hashes and client secrets are encrypted (migration `0304_remote_mcp`). Tokens are bound to the `/mcp` resource.
+  - Tools per person, filtered by role, scope and level: `my_queue`, `get_case`, `search_knowledge`, `search_cases`, `add_note`, `draft_issue`, `draft_reply`, `approve_draft` (through the dispatcher, `via="mcp"`), `my_goals`. They run through the toolbox gate as that person, and every call is audited (`mcp.tool`).
+  - Your account → Connected apps lists connections and disconnects them.
+- **Background work** (`features: {background_work: true}`). Settings → Background and `/api/background` pick what runs proactive work:
+  - `default` (as before)
+  - `supervisor_only`
+  - `org_api_key`, with a monthly token or dollar budget, alerts at 80% and 100%, and optional `pause_when_over`
+  - `local_model`
+  - `wait_for_engineer`: cases wait as quests for the next engineer's Claude session (a new `work` quest kind)
+
 - **Accounts and sign-in** (PRD R15, `features: {accounts: true}`; docs/ACCOUNTS.md). People sign in with an email and password an Admin set up; there is no sign-up.
   - `users`, `user_sessions` and `login_events` tables (migration `0301_accounts`). Passwords are argon2id; sessions are random tokens stored as SHA-256.
   - `POST /api/auth/login` (cookie: HttpOnly, SameSite=Strict, Secure over HTTPS; the token is also returned for a same-site proxy such as Agent WebUI), `GET /api/auth/session`, `POST /api/auth/logout`, `POST /api/auth/password`, `/api/auth/totp/*`.

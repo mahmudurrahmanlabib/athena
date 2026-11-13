@@ -1,0 +1,175 @@
+"""Background work (PRD R17): what runs Athena's proactive work when nobody's personal Claude plan may.
+
+Personal plans can't do overnight triage or proactive drafts for other people's cases, so an Admin picks one mode
+(`features: {background_work: true}`; Settings → Background or /api/background):
+- default: today's behaviour, the configured model (`model:` in athena.yaml) runs proactive work;
+- supervisor_only: no model at all; the supervisor still runs SLAs, follow-ups and reminders;
+- org_api_key: the configured model on the organization's own key, with a monthly budget (tokens and, given prices,
+  dollars). The team hears about it at 80% and at 100%; `pause_when_over` then waits for engineers instead;
+- local_model: proactive work runs on one of `models:` (a local or self-hosted model);
+- wait_for_engineer: the model doesn't run; cases that need work wait as quests for the next engineer, who works them
+  in their own Claude through the remote MCP server (my_queue, my_goals).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import func, select
+
+from .db import AgentRun, Case, now
+
+if TYPE_CHECKING:
+    from .runtime import Athena
+
+Mode = Literal["default", "supervisor_only", "org_api_key", "local_model", "wait_for_engineer"]
+MODES: dict[str, str] = {
+    "default": "The configured model runs proactive work (as before)",
+    "supervisor_only": "No model: the supervisor keeps SLAs, follow-ups and reminders going; people do the work",
+    "org_api_key": "The configured model on the organization's API key, with a monthly budget",
+    "local_model": "A local or self-hosted model from `models:` runs proactive work",
+    "wait_for_engineer": "No model in the background: work waits as quests for the next engineer's Claude session",
+}
+
+
+class BackgroundSettings(BaseModel):
+    mode: Mode = "default"
+    model_id: str | None = None  # local_model: one of the ids in `models:`
+    monthly_token_budget: int | None = Field(None, ge=1)  # org_api_key: input + output tokens per calendar month (UTC)
+    usd_per_million_input: float | None = Field(None, ge=0)
+    usd_per_million_output: float | None = Field(None, ge=0)
+    monthly_usd_budget: float | None = Field(None, gt=0)
+    pause_when_over: bool = False  # org_api_key: over budget, wait for engineers instead of running
+
+
+class BackgroundError(Exception):
+    pass
+
+
+class Background:
+    def __init__(self, athena: Athena):
+        self.athena = athena
+        self.db = athena.db
+
+    # ----- the setting --------------------------------------------------------------------
+
+    def settings(self) -> BackgroundSettings:
+        return BackgroundSettings.model_validate(self.db.kv_get("background", "settings", {}) or {})
+
+    def update(self, changes: dict[str, Any], *, by: str) -> BackgroundSettings:
+        current = self.settings().model_dump()
+        unknown = set(changes) - set(current)
+        if unknown:
+            raise BackgroundError(f"unknown setting: {', '.join(sorted(unknown))}")
+        try:
+            new = BackgroundSettings.model_validate({**current, **changes})
+        except ValidationError as e:
+            first = e.errors()[0]
+            raise BackgroundError(f"{'.'.join(str(x) for x in first['loc'])}: {first['msg']}") from None
+        if new.mode == "local_model":
+            if not new.model_id or new.model_id not in self.athena.brain.choices:
+                raise BackgroundError(f"local_model needs model_id, one of: {', '.join(self.athena.brain.choices)}")
+        if new.mode == "org_api_key" and not (new.monthly_token_budget or new.monthly_usd_budget):
+            raise BackgroundError("org_api_key needs a monthly budget (monthly_token_budget or monthly_usd_budget)")
+        if new.monthly_usd_budget and (new.usd_per_million_input is None or new.usd_per_million_output is None):
+            raise BackgroundError("a dollar budget needs usd_per_million_input and usd_per_million_output")
+        self.db.kv_set("background", "settings", new.model_dump())
+        self.db.audit(self.athena.config.organization_id, by, "background.updated", mode=new.mode, changes=sorted(changes))
+        return new
+
+    # ----- what the proactive loop does ----------------------------------------------------
+
+    def model_id(self) -> str | None:
+        """The model proactive work runs on (None: the default model)."""
+        s = self.settings()
+        return s.model_id if s.mode == "local_model" else None
+
+    async def hold(self, cases: list[Case]) -> str | None:
+        """Called before the proactive loop starts runs. A reason means: don't run the model this tick."""
+        s = self.settings()
+        if s.mode == "supervisor_only":
+            return "supervisor_only"
+        if s.mode == "wait_for_engineer":
+            self._wait(cases)
+            return "wait_for_engineer"
+        if s.mode == "org_api_key":
+            over = await self.check_budget(s)
+            if over and s.pause_when_over:
+                self._wait(cases)
+                return "over budget"
+        return None
+
+    def _wait(self, cases: list[Case]) -> None:
+        self.db.kv_set("background", "waiting", [c.id for c in cases])
+
+    def waiting(self) -> list[str]:
+        """Cases waiting for a person (wait_for_engineer, or over budget), still flagged as needing work."""
+        ids = list(self.db.kv_get("background", "waiting", []) or [])
+        if not ids:
+            return []
+        with self.db.session() as s:
+            live = set(s.scalars(select(Case.id).where(Case.id.in_(ids), Case.needs_attention.is_(True))))
+        return [i for i in ids if i in live]
+
+    def claimed(self, case_id: str) -> None:
+        """A person worked the case in their own session: it stops waiting until new activity raises it again."""
+        if self.settings().mode not in ("wait_for_engineer", "org_api_key"):
+            return
+        with self.db.session() as s:
+            case = s.get(Case, case_id)
+            if case is not None:
+                case.needs_attention = False
+        self.db.kv_set("background", "waiting", [i for i in self.db.kv_get("background", "waiting", []) or [] if i != case_id])
+
+    # ----- the monthly budget ----------------------------------------------------------------
+
+    def month_usage(self, at: datetime | None = None) -> dict[str, Any]:
+        at = at or now()
+        start = at.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        with self.db.session() as s:
+            tin, tout, runs = s.execute(select(func.coalesce(func.sum(AgentRun.input_tokens), 0),
+                                               func.coalesce(func.sum(AgentRun.output_tokens), 0), func.count())
+                                        .where(AgentRun.started_at >= start)).one()
+        s_ = self.settings()
+        usd = None
+        if s_.usd_per_million_input is not None and s_.usd_per_million_output is not None:
+            usd = round(tin / 1e6 * s_.usd_per_million_input + tout / 1e6 * s_.usd_per_million_output, 2)
+        return {"month": start.strftime("%Y-%m"), "runs": runs, "input_tokens": int(tin), "output_tokens": int(tout),
+                "tokens": int(tin + tout), "usd": usd}
+
+    def budget_used(self, s: BackgroundSettings | None = None, usage: dict[str, Any] | None = None) -> float | None:
+        """The share of the monthly budget used (1.0 = all of it), the larger of tokens and dollars."""
+        s = s or self.settings()
+        usage = usage or self.month_usage()
+        shares = []
+        if s.monthly_token_budget:
+            shares.append(usage["tokens"] / s.monthly_token_budget)
+        if s.monthly_usd_budget and usage["usd"] is not None:
+            shares.append(usage["usd"] / s.monthly_usd_budget)
+        return max(shares) if shares else None
+
+    async def check_budget(self, s: BackgroundSettings | None = None) -> bool:
+        """Tell the team once at 80% and once at 100% each month. Returns whether the budget is used up."""
+        s = s or self.settings()
+        usage = self.month_usage()
+        used = self.budget_used(s, usage)
+        if used is None:
+            return False
+        for mark in (0.8, 1.0):
+            key = f"{usage['month']}:{int(mark * 100)}"
+            if used >= mark and not self.db.kv_get("background_alert", key):
+                self.db.kv_set("background_alert", key, now().isoformat())
+                spent = f"{usage['tokens']:,} tokens" + (f", ${usage['usd']:.2f}" if usage["usd"] is not None else "")
+                then = (" Proactive work now waits for engineers." if s.pause_when_over else
+                        " Athena keeps working; change it in Settings → Background.") if mark >= 1.0 else ""
+                await self.athena.dispatcher.notify_team(
+                    f"Athena's background work has used {int(used * 100)}% of this month's budget ({spent}).{then}", kind="notice")
+        return used >= 1.0
+
+    def status(self) -> dict[str, Any]:
+        s = self.settings()
+        usage = self.month_usage()
+        return {"settings": s.model_dump(), "modes": MODES, "usage": usage, "budget_used": self.budget_used(s, usage),
+                "waiting": self.waiting(), "models": sorted(self.athena.brain.choices)}

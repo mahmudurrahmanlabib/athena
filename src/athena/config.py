@@ -132,6 +132,8 @@ FEATURES: dict[str, str] = {
     "team_scope": "Per-product and per-team access (PRD R18): teams own products, people see their teams' work. Needs accounts",
     "connector_store": "Connectors kept in the database with encrypted secrets, managed through /api/connectors (PRD R1)",
     "setup_ui": "First-run setup wizard, Test connection and the Health page in the console (PRD R1). Needs accounts",
+    "remote_mcp": "Remote MCP server at /mcp with OAuth against Athena accounts, for each person's own Claude (PRD R17). Needs accounts",
+    "background_work": "Settings → Background: supervisor-only, an org API key with a budget, a local model, or wait for engineers (PRD R17)",
 }
 
 

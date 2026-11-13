@@ -15,6 +15,7 @@ from . import connectors as _connectors  # noqa: F401  (registers connector type
 from . import scope
 from .access import Access
 from .accounts import Accounts, DbIdentityProvider
+from .background import Background
 from .brain import Brain, BrainUnavailable, Listener, RunResult
 from .config import Config
 from .connector_store import ConnectorStore, split
@@ -84,6 +85,9 @@ class Athena:
         self.ctx.dispatcher = self.dispatcher
         self.ctx.runtime = self
         self.supervisor = Supervisor(self.db, config, self.dispatcher)
+        # What runs proactive work (PRD R17), and the remote MCP OAuth provider once web/remote_mcp.py installs it.
+        self.background: Background | None = Background(self) if config.feature("background_work") else None
+        self.remote_mcp: Any = None
         self.team = TeamDesk(self)  # "Hello Athena" DMs; dormant unless features.hello_athena
         self.intake = Intake(self.db, config, self.dispatcher, self.knowledge)
         self.toolbox = Toolbox(self)
@@ -204,7 +208,9 @@ class Athena:
 
     async def _dispatch_work(self) -> int:
         cases, incidents = self.attention_queue()
-        if not self.brain.available:
+        if self.background is not None and await self.background.hold(cases):
+            return 0  # supervisor-only, waiting for an engineer, or over the org budget (Settings → Background)
+        if not self.brain.provider_for(self._proactive_model()).available:
             for c in cases:
                 if self.db.kv_get("degraded_alert", c.id) != c.last_activity_at.isoformat():
                     self.db.kv_set("degraded_alert", c.id, c.last_activity_at.isoformat())
@@ -217,6 +223,10 @@ class Athena:
         for c in cases:
             started += self._spawn(f"case:{c.id}", self.work_case(c.id))
         return started
+
+    def _proactive_model(self) -> str | None:
+        """The model proactive work runs on: Settings → Background's local model, else the default."""
+        return self.background.model_id() if self.background is not None else None
 
     def attention_queue(self) -> tuple[list[Case], list[Incident]]:
         org = self.config.organization_id
@@ -323,7 +333,7 @@ class Athena:
     async def _guarded_run(self, key: str, task: str, ctx: ToolContext, *, listener: Listener | None,
                            case_id: str | None = None) -> RunResult | None:
         try:
-            result = await self.brain.run(task, ctx=ctx, listener=listener)
+            result = await self.brain.run(task, ctx=ctx, listener=listener, model_id=self._proactive_model())
             self.db.kv_set("run_failures", key, 0)
             if result.stop_reason == "refusal":
                 await self.dispatcher.notify_team(f"Athena declined to continue on {key}; a human should take it.", case=case_id,
