@@ -419,8 +419,10 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         with athena.db.session() as s:
             proposed = list(s.scalars(scope_for(r).filter_knowledge(select(Knowledge).where(Knowledge.status == "proposed"))
                                       .order_by(Knowledge.created_at.desc()).limit(50)))
+            stale = list(s.scalars(scope_for(r).filter_knowledge(select(Knowledge).where(Knowledge.status == "needs_review"))
+                                   .order_by(Knowledge.updated_at.desc()).limit(50)))
         hits = [h for h in athena.knowledge.search(q, include_proposed=True, limit=20) if scope_for(r).allows_knowledge(h.get("product"))] if q else []
-        return page(request, "knowledge.html", r, proposed=proposed, hits=hits, q=q)
+        return page(request, "knowledge.html", r, proposed=proposed, stale=stale, hits=hits, q=q)
 
     @app.post("/ui/knowledge/{entry_id}/{verb}")
     async def ui_knowledge(entry_id: str, verb: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:

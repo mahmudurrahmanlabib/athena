@@ -36,6 +36,7 @@ from .supervisor import Supervisor
 from .team import TeamDesk
 from .tooling import Tool, ToolContext
 from .tools import PermissionFn, Toolbox, case_snapshot, incident_snapshot
+from .upkeep import Upkeep
 
 log = logging.getLogger("athena")
 
@@ -91,6 +92,7 @@ class Athena:
         self.onboarding = Onboarding(self)
         for tool in self.onboarding.tools():
             self.toolbox.register(tool)
+        self.upkeep = Upkeep(self)  # re-syncs sources on schedule and flags knowledge whose pages changed
         self.brain = Brain(config, self.toolbox, self.db, client)
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
@@ -165,7 +167,10 @@ class Athena:
     # ----- intake -----------------------------------------------------------------
 
     async def ingest(self, event: InboundEvent) -> IngestResult:
-        return await self.intake.ingest(event)
+        result = await self.intake.ingest(event)
+        if event.event_type == "web.changed" and not result.deduped:
+            self.upkeep.on_web_changed(event.payload.get("url"))  # a docs page a source holds is re-crawled now
+        return result
 
     async def poll_connectors(self, force: bool = False) -> int:
         count = 0
@@ -190,6 +195,7 @@ class Athena:
         stats.update(await self.supervisor.tick())
         if self.config.feature("hello_athena"):
             stats["team"] = await self.team.tick()
+        stats["source_syncs"] = self.upkeep.tick()
         await self._maybe_daily_briefing()
         stats["started"] = await self._dispatch_work()
         if wait and self._tasks:

@@ -34,6 +34,13 @@
   - Console: Products list and product pages (sources, sync, onboard, uploads, the brief, the proposal and its edits). Tool `get_product` (L0).
   - `Tool.approved_only`: tools never offered to a model, run only as approved actions.
   - Migration `0201_phase2_products`: the tables above, the product fields from MASTER_PLAN Wave 0 (description, signature, tone, categories, style_profile) plus brief, and `knowledge.product_id`, `visibility`, `derived_from`.
+- **Keeping knowledge current** (PRD R7):
+  - Sources re-sync on their schedule in the background.
+  - When a page changes, the knowledge derived from it goes to `needs_review`. When a page vanishes, its own entry does too.
+  - Each flagged entry gets a review task (`knowledge_reviews`) and a quest (`quest_log`) for the product lead, and the team gets a notice.
+  - `web.changed` for a known page re-crawls it at once.
+  - The Knowledge page lists the entries that need review. A reviewer's decision closes the task and the quest.
+  - Migration `0202_phase2_reviews`.
 
 ### Phase 1 (team chat)
 

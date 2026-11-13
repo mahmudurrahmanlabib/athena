@@ -54,6 +54,19 @@ MCP imports only call tools their server marks `readOnlyHint`. For a tool that i
 
 PDF uploads need `pip install 'athena-support[pdf]'`.
 
+## Keeping knowledge current
+
+The proactive loop re-syncs each source on its schedule: `hourly`, `nightly` (the default, 24 hours after the last sync), or `weekly`. A `manual` source syncs only when asked. Syncs run in the background, so the loop never waits on a crawl. A source left `syncing` for two hours, for example after a crash, is retried.
+
+Each sync compares pages by content hash:
+
+- **A page changed.** Its own entry is updated in place, since it is the new official text. Knowledge extracted from it (onboarding's FAQs, limits and known issues, linked by `derived_from`) goes to `needs_review`.
+- **A page disappeared.** Its entry, and everything extracted from it, goes to `needs_review`.
+
+`needs_review` entries leave ordinary search results, so Athena stops relying on them. They are still returned when proposals are included, clearly labelled. Each one gets a review task (`knowledge_reviews`) assigned to the product lead: `settings.lead` on the product, or else the first lead listed in athena.yaml. The task also becomes a quest on the lead's day, in `quest_log`. The team gets one notice per sync that flags anything. The Knowledge page lists these entries under **Needs review**, with **Still right** and **Deprecate** buttons. Deciding either way closes the task and the quest.
+
+A `web.changed` event (from `webwatch`, or posted to `/api/events`) for a URL a source holds re-crawls that one page right away, with the same review step.
+
 ## Onboarding
 
 `athena product onboard klasio`, **Onboard** on the product page, or `POST /api/products/{id}/onboard` (runs in the background):

@@ -65,3 +65,19 @@ class ProductProposal(Base):
     created_by: Mapped[str] = mapped_column(String(100), default="athena")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class KnowledgeReview(Base):
+    """A review task: knowledge that depends on a page that changed or disappeared (PRD R7). Assigned to the product lead."""
+
+    __tablename__ = "knowledge_reviews"  # created by migrations/0202_phase2_reviews.py
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("rev"))
+    product_id: Mapped[str | None] = mapped_column(String(40), index=True)
+    knowledge_id: Mapped[str] = mapped_column(String(40), index=True)
+    reason: Mapped[str] = mapped_column(String(32))  # page_changed | page_gone
+    page_url: Mapped[str] = mapped_column(String(1000), default="")
+    assignee: Mapped[str | None] = mapped_column(String(100), index=True)  # a principal id (athena.identity)
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)  # open | done
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    outcome: Mapped[str | None] = mapped_column(String(16))  # the entry's status when it closed: verified | deprecated | rejected
