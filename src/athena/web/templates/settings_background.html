@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Background work{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% set tab = 'background' %}{% include "settings_nav.html" %}
+{% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
+<p class="note">Who does Athena's proactive work (overnight triage, drafts for unassigned cases). Personal Claude plans can't; pick one of these.</p>
+<form method="post" action="/settings/background" class="panel stack">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  {% for key, text in modes.items() %}<label class="check"><input type="radio" name="mode" value="{{ key }}" {% if settings.mode == key %}checked{% endif %}> <b>{{ key|replace('_', ' ') }}</b> <span class="note">{{ text }}</span></label>{% endfor %}
+  <h2>Local model</h2>
+  <label>Model<select name="model_id"><option value="">—</option>{% for m in models %}<option value="{{ m }}" {% if settings.model_id == m %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></label>
+  <h2>Organization API key budget</h2>
+  <label>Tokens per month<input type="number" name="monthly_token_budget" min="1" value="{{ settings.monthly_token_budget or '' }}"></label>
+  <label>Dollars per month<input type="number" name="monthly_usd_budget" min="0" step="0.01" value="{{ settings.monthly_usd_budget or '' }}"></label>
+  <label>$ per million input tokens<input type="number" name="usd_per_million_input" min="0" step="0.01" value="{{ settings.usd_per_million_input if settings.usd_per_million_input is not none else '' }}"></label>
+  <label>$ per million output tokens<input type="number" name="usd_per_million_output" min="0" step="0.01" value="{{ settings.usd_per_million_output if settings.usd_per_million_output is not none else '' }}"></label>
+  <label class="check"><input type="checkbox" name="pause_when_over" {% if settings.pause_when_over %}checked{% endif %}> Over budget, wait for engineers instead of running</label>
+  <p class="note">This month ({{ usage.month }}): {{ "{:,}".format(usage.tokens) }} tokens in {{ usage.runs }} runs{% if usage.usd is not none %}, about ${{ "%.2f"|format(usage.usd) }}{% endif %}{% if budget_used is not none %}, {{ (budget_used * 100)|round|int }}% of the budget{% endif %}. The team hears about it at 80% and 100%.</p>
+  <div class="actions"><button class="primary">Save</button></div>
+</form>
+{% if waiting %}<h2>Waiting for a person ({{ waiting|length }})</h2><p>{% for c in waiting %}<a href="/cases/{{ c }}" class="chip">{{ c }}</a> {% endfor %}</p>{% endif %}
+{% endblock %}

@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.team")
 
 # Points per quest kind: a fixed table for now. Goals and gamification (R16) tune it later.
-POINTS = {"approval": 10, "sla": 15, "followup": 5, "knowledge": 5}
+POINTS = {"approval": 10, "sla": 15, "followup": 5, "knowledge": 5, "work": 10}
 MAX_QUESTS = 10
 NOTIFY_LEVELS = ("all", "important", "briefing")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -437,6 +437,12 @@ class TeamDesk:
                     ScheduledJob.due_at < day_end, mine)).order_by(ScheduledJob.due_at).limit(MAX_QUESTS)):
                 out.append(Quest(f"followup:{job.id}", "followup", f"Follow-up on {case.id} \"{case.title[:80]}\" goes out today",
                                  job.id, f"{base}/cases/{case.id}"))
+            background = getattr(self.athena, "background", None)
+            waiting = background.waiting() if background is not None and who.role != "operator" else []
+            if waiting:  # Settings → Background is waiting for engineers: the cases Athena didn't work itself (PRD R17)
+                for c in s.scalars(scope.filter_cases(select(Case).where(Case.id.in_(waiting))).limit(MAX_QUESTS)):
+                    out.append(Quest(f"work:{c.id}", "work", f"Work {c.id} \"{c.title[:80]}\" in your Claude (Athena is waiting)", c.id,
+                                     f"{base}/cases/{c.id}"))
             if who.max_level >= 3:
                 for k in s.scalars(scope.filter_knowledge(select(Knowledge).where(Knowledge.org_id == org, Knowledge.status == "proposed"))
                                    .order_by(Knowledge.created_at).limit(3)):
@@ -476,6 +482,9 @@ class TeamDesk:
             if q.kind == "knowledge":
                 k = s.get(Knowledge, q.ref)
                 return k is not None and k.status == "proposed"
+            if q.kind == "work":
+                c = s.get(Case, q.ref)
+                return c is not None and c.needs_attention
         return False
 
     async def _quest_action(self, bot: ChatBot, member: TeamMember, user: str, verb: str, value: str, channel: str) -> None:

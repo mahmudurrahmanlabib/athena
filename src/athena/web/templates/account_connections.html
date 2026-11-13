@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Connected apps{% endblock %}
+{% block content %}
+<h1>Connected apps</h1>
+<p class="note">Claude apps that use Athena as you, through <code>{{ resource }}</code>. Disconnecting ends their access at once.</p>
+<table><tr><th>App</th><th>Since</th><th>Until</th><th></th></tr>
+{% for c in connections %}<tr><td>{{ c.client_name }}</td><td class="note">{{ c.since[:16]|replace('T', ' ') }}</td><td class="note">{{ c.expires_at[:10] }}</td>
+<td><form method="post" action="/account/connections/{{ c.grant_id }}/disconnect"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Disconnect</button></form></td></tr>
+{% else %}<tr><td colspan="4" class="note">Nothing connected. See docs/BYO_CLAUDE.md to add Athena to your Claude.</td></tr>{% endfor %}
+</table>
+{% endblock %}
