@@ -200,6 +200,27 @@ def with_api(conn: Connector, handler) -> Connector:
     return conn
 
 
+def test_steps_athena_yaml_manages_count_as_done(tmp_path, monkeypatch):
+    athena = fresh(tmp_path, monkeypatch)
+    athena.config.model_fields_set.add("model")  # as when athena.yaml has a model: section
+    c = admin_client(athena)
+    try:
+        token = csrf_of(c.get("/setup?step=model").text)
+        for step in ("model", "organization", "users"):
+            c.post(f"/setup/skip/{step}", data={"token": token})
+        state = athena.setup.state()
+        assert {k: state[k] for k in ("model", "organization", "users")} == {"model": "done", "organization": "skipped", "users": "skipped"}
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_webwatch_without_pages_is_not_a_failure(tmp_path):
+    from athena.connectors.webwatch import WebWatch
+
+    result = asyncio.run(WebWatch("webwatch", {}, ctx(tmp_path)).test())
+    assert result.ok is None and "no pages to watch yet" in result.summary
+
+
 def test_connection_tests_per_type(tmp_path):
     def telegram(r: httpx.Request) -> httpx.Response:
         if r.url.path.endswith("/getMe"):

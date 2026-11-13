@@ -194,7 +194,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         await form(request, p)
         if step not in dict(STEPS) or step == "admin":
             raise HTTPException(404)
-        setup.mark(step, "skipped")
+        managed = (step == "model" and setup.yaml_sets_model()) or (step == "organization" and setup.yaml_sets_org())
+        setup.mark(step, "done" if managed else "skipped")  # set in athena.yaml: nothing left to do here
         return go()
 
     @app.get("/api/setup", tags=["setup"])
