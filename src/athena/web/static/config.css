@@ -1,0 +1,218 @@
+/* Settings → Configuration, the brain step's model rows, and "Overnight and background work" (Setup → Athena's brain
+   and Settings → Background). Builds on athena.css tokens and components; only what they don't cover lives here. */
+
+/* ----- Configuration: the switch, the section nav, the card ---------------------------------------------------- */
+.cfg-switch { display: flex; align-items: center; gap: 16px; padding: 18px 20px; margin-bottom: 16px; }
+.cfg-switch-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; color: var(--tx-3); }
+.cfg-switch-head { font-size: 16px; font-weight: 600; color: var(--tx); }
+.cfg-restart { margin-bottom: 16px; align-items: center; }
+.cfg-restart .callout-actions { margin: 0 0 0 auto; }
+.shell-main .tabs { margin-top: 4px; }
+
+.cfg-layout { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: 20px; align-items: start; }
+.cfg-nav { position: sticky; top: 20px; display: flex; flex-direction: column; gap: 2px; padding: 8px; border-radius: var(--r); background: var(--glass); border: 1px solid var(--line); }
+.cfg-nav a { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 38px; padding: 0 12px; border-radius: 10px; color: var(--tx-2); font-size: 14px; text-decoration: none; }
+.cfg-nav a:hover { color: var(--tx); background: rgba(255,255,255,.04); text-decoration: none; }
+.cfg-nav a[aria-current] { color: #fff; font-weight: 600; background: var(--ac-soft); box-shadow: inset 0 0 0 1px var(--ac-line); }
+.cfg-nav .count { min-width: 22px; height: 20px; padding: 0 6px; border-radius: var(--pill); background: rgba(124,92,255,.28); color: var(--lav-3); font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+
+.cfg-card { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.cfg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; }
+.cfg-head-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 260px; }
+.cfg-head h2 { margin: 0; font-size: 20px; }
+.cfg-head p { margin: 0; font-size: 14px; color: var(--tx-3); }
+.cfg-body { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.cfg-body:disabled { opacity: .78; }
+.cfg-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 16px; margin-top: 20px; border-top: 1px solid var(--sep); }
+
+/* ----- fields: two to a row in a subgrid, so labels, inputs and help line up across the row --------------------- */
+.cfg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px; row-gap: 0; }
+.cfg-field { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 0; min-width: 0; }
+.cfg-field.span, .cfg-field.wide { grid-column: 1 / -1; }
+.cfg-field.wide { display: flex; flex-direction: column; }
+.cfg-label { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; padding-bottom: 8px; font-size: 14px; font-weight: 500; color: var(--tx-2); }
+.cfg-label > label, .cfg-label > span:first-child { min-width: 0; }
+.cfg-control { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cfg-control > input, .cfg-control > select, .cfg-field textarea { width: 100%; }
+.cfg-control > input, .cfg-control > select { height: 44px; }
+.cfg-help { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; padding: 6px 0 18px; font-size: 13px; line-height: 1.5; color: var(--tx-3); }
+.cfg-help > span { flex: 1 1 200px; min-width: 0; }
+.cfg-field.invalid input, .cfg-field.invalid select, .cfg-field.invalid textarea { border-color: rgba(255,122,127,.6); }
+.cfg-reset { min-height: 0; padding: 0; border: 0; background: none; border-radius: 0; box-shadow: none; color: var(--link); font-size: 13px; font-weight: 500; white-space: nowrap; }
+.cfg-reset:hover { background: none; color: var(--link-hover); text-decoration: underline; }
+.src { flex: none; display: inline-flex; align-items: center; min-height: 20px; padding: 0 7px; border-radius: 6px; font-size: 12px; font-weight: 600; background: rgba(255,255,255,.06); color: var(--tx-3); white-space: nowrap; }
+.src.info { background: rgba(124,92,255,.22); color: var(--lav-3); }
+.src.muted { background: transparent; color: var(--tx-4); box-shadow: inset 0 0 0 1px var(--line-2); }
+.cfg-checks { margin: 0; padding: 0; border: 0; }
+.cfg-checks > legend { width: 100%; float: left; }
+.cfg-checks .cluster { clear: both; gap: 8px 20px; min-height: 44px; }
+
+/* switches: one grouped list, label and help on the left, the switch on the right */
+.cfg-switches { border-radius: var(--r); background: var(--glass-2); border: 1px solid var(--line); overflow: hidden; }
+.cfg-switch-row { position: relative; display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 12px 16px; }
+.cfg-switch-row + .cfg-switch-row::before { content: ''; position: absolute; top: 0; left: 16px; right: 0; border-top: 1px solid var(--sep); }
+.cfg-switch-text { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.cfg-switch-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 15px; color: var(--tx); }
+.cfg-switch-text small { font-size: 13px; line-height: 1.45; color: var(--tx-3); }
+.cfg-switch-row.invalid { background: rgba(255,122,127,.06); }
+
+/* secrets and keys: shown as set / not set, replaced through their own small form */
+.secret, .cfg-key { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 44px; }
+.secret-edit > summary { list-style: none; }
+.secret-edit > summary::-webkit-details-marker { display: none; }
+.secret-edit[open] > summary { background: var(--glass-4); }
+.secret-edit { position: relative; }
+.secret-pop { display: flex; gap: 8px; margin-top: 8px; width: min(420px, 78vw); }
+.secret-pop input { flex: 1; min-width: 0; height: 40px; min-height: 40px; font-family: var(--mono); }
+.secret-edit[open] { flex-basis: 100%; }
+.secret-edit[open] > summary { display: inline-flex; }
+
+/* nested settings and items (models, reviewers, connectors, MCP servers) */
+.cfg-fold > summary small { font-weight: 400; font-size: 13px; color: var(--tx-3); }
+.cfg-fold > .fold-body { padding-top: 4px; gap: 20px; }
+.cfg-items { display: flex; flex-direction: column; gap: 10px; }
+.cfg-items-help, .cfg-items-empty { margin: 0 0 4px; font-size: 14px; color: var(--tx-3); }
+.cfg-item > summary { gap: 12px; min-height: 60px; padding: 8px 16px; }
+.cfg-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cfg-item-text b { font-weight: 600; color: var(--tx); overflow-wrap: anywhere; }
+.cfg-item-text small { font-size: 13px; font-weight: 400; color: var(--tx-3); overflow-wrap: anywhere; }
+.cfg-item > .fold-body { gap: 20px; padding-top: 6px; }
+.cfg-item-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.cfg-add textarea { min-height: 120px; }
+.cfg-raw { display: flex; flex-direction: column; gap: 14px; }
+.cfg-raw textarea { min-height: 420px; font-size: 13px; }
+.cfg-dev { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 16px; margin: 0; }
+.cfg-dev dt { color: var(--tx-2); font-weight: 600; }
+.cfg-dev dd { margin: 0; overflow-wrap: anywhere; }
+
+/* ----- restarting --------------------------------------------------------------------------------------------- */
+.restart-overlay { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(10,9,16,.78); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.restart-card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 460px; padding: 32px; text-align: center; background: var(--pop); }
+.restart-card h1, .restart-card h2 { margin: 4px 0 0; font-size: 24px; }
+.restart-card .lede { font-size: 15px; }
+.spin svg { animation: cfg-spin 1.4s linear infinite; }
+@keyframes cfg-spin { to { transform: rotate(360deg); } }
+
+/* ----- the brain step's rows for the chosen provider (setup.css shows only that provider's rows) ------------------ */
+.brain-rows { margin: 0; padding: 0; min-width: 0; }
+.brain-rows .frow { min-height: 52px; }
+.brain-rows .frow-label { width: 120px; }
+.brain-rows .frow-end { flex: none; color: var(--tx-4); }
+.brain-rows input[list]::-webkit-calendar-picker-indicator { opacity: 0; }
+.frow-text { font-size: 14px; color: var(--tx-2); }
+.status-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+.status-dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.brain-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; padding: 6px 16px 0; font-size: 13px; }
+.brain-foot .test-result { padding: 0; font-size: 13px; }
+.brain-col .section { margin-bottom: 0; }
+@supports selector(:has(*)) {
+  .brain-current[data-for] { display: none; }
+  .brain-form:has(input[name=provider][value="anthropic"]:checked) .brain-current[data-for="anthropic"],
+  .brain-form:has(input[name=provider][value="openrouter"]:checked) .brain-current[data-for="openrouter"],
+  .brain-form:has(input[name=provider][value="openai"]:checked) .brain-current[data-for="openai"],
+  .brain-form:has(input[name=provider][value="claude-code"]:checked) .brain-current[data-for="claude-code"],
+  .brain-form:has(input[name=provider][value="codex"]:checked) .brain-current[data-for="codex"],
+  .brain-form:has(input[name=provider][value="none"]:checked) .brain-current[data-for="none"] { display: block; }
+  /* No model at all: the provider card already says what overnight work does, so the modes step aside. */
+  .bg-none-note { display: none; }
+  .brain-form:has(input[name=provider][value="none"]:checked) .bg-none-note { display: flex; }
+  .brain-form:has(input[name=provider][value="none"]:checked) .bg-when-model { display: none; }
+}
+
+/* ----- overnight and background work: one segmented control, its line, only its fields ------------------------- */
+.bgm { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--r); background: var(--glass-2); border: 1px solid var(--line); }
+.bgm-seg { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: var(--glass-3); }
+.bgm-seg > label { position: relative; flex: 1 1 0; min-width: 0; display: flex; }
+.bgm-seg > label > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.bgm-seg > label > span { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 36px; padding: 6px 8px; border-radius: 9px; font-size: 13px; font-weight: 500; line-height: 1.25; text-align: center; color: var(--tx-3); transition: background .15s, color .15s; }
+.bgm-seg > label:hover > span { color: var(--tx); }
+.bgm-seg > label > input:checked + span { background: rgba(255,255,255,.16); color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+.bgm-seg > label > input:focus-visible + span { outline: 2px solid var(--lav-2); outline-offset: 1px; }
+.bgm-desc { margin: 0; font-size: 14px; line-height: 1.55; color: var(--tx-2); }
+.bgm-fields { display: flex; flex-direction: column; gap: 14px; }
+.bgm-budget { display: flex; flex-direction: column; gap: 10px; }
+.bgm-budget-head { display: flex; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; font-size: 14px; color: var(--tx-3); }
+.bgm-budget-head output { color: var(--tx); font-weight: 600; font-variant-numeric: tabular-nums; }
+.bgm-range { -webkit-appearance: none; appearance: none; width: 100%; height: 20px; margin: 0; padding: 7px 0; border: 0; background: linear-gradient(90deg, #7255F5, #A78BFA) 0 0 / var(--p, 40%) 100% no-repeat, rgba(255,255,255,.08); background-clip: content-box; border-radius: var(--pill); cursor: pointer; }
+.bgm-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+.bgm-range::-moz-range-thumb { width: 20px; height: 20px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+.bgm-range:focus-visible { outline: 2px solid var(--lav-2); outline-offset: 4px; }
+.bgm-number { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--tx-3); }
+.bgm-number input { width: 180px; font-variant-numeric: tabular-nums; }
+.bgm-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.bgm-grid .field > input { height: 44px; }
+.bgm-switch, .bgm-row { display: flex; align-items: center; gap: 12px; padding-top: 2px; }
+.bgm-switch > span, .bgm-row > label { flex: 1; min-width: 0; font-size: 14px; color: var(--tx-2); }
+.bgm-row > select { flex: 0 1 280px; min-width: 0; }
+.bgm-note { display: flex; gap: 10px; align-items: flex-start; margin: 0; font-size: 14px; line-height: 1.5; color: var(--tx-3); }
+.bgm-note > svg { margin-top: 3px; color: var(--lav); flex: none; }
+.bg-when-model { display: flex; flex-direction: column; gap: 8px; }
+@supports selector(:has(*)) {
+  .bgm-desc, .bgm-fields { display: none; }
+  .bgm:has(input[name=mode][value="default"]:checked) .bgm-desc[data-mode="default"],
+  .bgm:has(input[name=mode][value="org_api_key"]:checked) .bgm-desc[data-mode="org_api_key"],
+  .bgm:has(input[name=mode][value="local_model"]:checked) .bgm-desc[data-mode="local_model"],
+  .bgm:has(input[name=mode][value="wait_for_engineer"]:checked) .bgm-desc[data-mode="wait_for_engineer"],
+  .bgm:has(input[name=mode][value="supervisor_only"]:checked) .bgm-desc[data-mode="supervisor_only"] { display: block; }
+  .bgm:has(input[name=mode][value="org_api_key"]:checked) .bgm-fields[data-mode="org_api_key"],
+  .bgm:has(input[name=mode][value="local_model"]:checked) .bgm-fields[data-mode="local_model"] { display: flex; }
+}
+
+/* ----- Settings → Background ---------------------------------------------------------------------------------- */
+.bg-card { display: flex; flex-direction: column; gap: 16px; margin-bottom: 20px; }
+.bg-card .card-head { margin: 0; }
+.bg-card .bgm { padding: 0; background: none; border: 0; }
+.bg-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 16px; border-top: 1px solid var(--sep); }
+.bg-month { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: stretch; margin-bottom: 24px; }
+.bg-month > .card { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.bg-month .card-head { margin: 0; }
+.usage-meter { display: flex; flex-direction: column; gap: 10px; }
+.usage-line { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; color: var(--tx-3); font-size: 14px; }
+.usage-line b { font-size: 30px; font-weight: 700; line-height: 1.1; letter-spacing: -.02em; color: var(--tx); }
+.usage-bar { height: 8px; }
+.usage-bar.warn > span { background: linear-gradient(90deg, #E0A23A, #F5B94A); box-shadow: 0 0 12px rgba(245,185,74,.6); }
+.usage-bar.bad > span { background: linear-gradient(90deg, #E05A60, #FF7A7F); box-shadow: 0 0 12px rgba(255,122,127,.6); }
+.usage-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--tx-3); }
+.usage-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: auto 0 0; }
+.usage-stats > div { display: flex; flex-direction: column; gap: 4px; padding: 12px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid var(--line); min-width: 0; }
+.usage-stats dt { font-size: 13px; color: var(--tx-3); }
+.usage-stats dd { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.chart-card .empty { flex: 1; padding: 24px 16px; }
+.day-chart { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 160px; display: flex; align-items: stretch; gap: 4px; }
+.day-chart li { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; }
+.day-chart .track { flex: 1; display: flex; align-items: flex-end; min-height: 0; }
+.day-chart .bar { display: block; width: 100%; height: max(var(--h), 2px); border-radius: 4px 4px 2px 2px; background: linear-gradient(180deg, #A78BFA, #6A4FE8); opacity: .9; }
+.day-chart li:hover .bar { opacity: 1; box-shadow: 0 0 12px rgba(139,108,255,.7); }
+.day-chart .day { height: 16px; font-size: 12px; line-height: 16px; text-align: center; color: var(--tx-4); font-variant-numeric: tabular-nums; }
+.chart-peak { margin: 0; }
+
+/* ----- narrower screens and phones ---------------------------------------------------------------------------- */
+@media (max-width: 1180px) {
+  .cfg-layout { grid-template-columns: 188px minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .cfg-layout { grid-template-columns: minmax(0, 1fr); }
+  .cfg-nav { position: static; flex-direction: row; flex-wrap: wrap; gap: 4px; }
+  .cfg-nav a { min-height: 36px; padding: 0 10px; font-size: 13px; }
+  .bg-month { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .cfg-grid, .bgm-grid { grid-template-columns: minmax(0, 1fr); }
+  .cfg-field { grid-column: 1 / -1; }
+  .cfg-switch { flex-wrap: wrap; padding: 16px; }
+  .cfg-switch-copy { flex-basis: calc(100% - 140px); }
+  .cfg-restart .callout-actions { margin-left: 0; width: 100%; }
+  .cfg-actions .meta { width: 100%; }
+  .cfg-actions button { width: 100%; }
+  .cfg-dev { grid-template-columns: minmax(0, 1fr); }
+  .bgm-number input { width: 100%; }
+  .bgm-row { flex-wrap: wrap; }
+  .bgm-row > select { flex-basis: 100%; }
+  .bg-actions button { width: 100%; }
+  .brain-rows .frow { flex-wrap: nowrap; gap: 12px; padding-top: 4px; }
+  .brain-rows .frow-label { width: 76px; font-size: 14px; color: var(--tx); }
+}
+@media (max-width: 560px) {
+  .bgm-seg { flex-direction: column; }
+  .bgm-seg > label > span { justify-content: flex-start; padding: 0 14px; min-height: 40px; }
+}

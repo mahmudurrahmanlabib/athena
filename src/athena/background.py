@@ -33,6 +33,19 @@ MODES: dict[str, str] = {
     "wait_for_engineer": "No model in the background: work waits as quests for the next engineer's Claude session",
 }
 
+# The modes as people see them (Setup → Athena's brain and Settings → Background), in this order.
+MODE_CHOICES: tuple[tuple[str, str, str], ...] = (
+    ("default", "Same model", "Overnight triage and proactive drafts use Athena's model, on the same key."),
+    ("org_api_key", "Org key + budget", "Athena's model on the organization's own key, with a monthly budget. "
+                                        "The team hears at 80% and at 100%."),
+    ("local_model", "Local model", "A local model such as Ollama or vLLM does the overnight work. Nothing leaves your "
+                                   "network."),
+    ("wait_for_engineer", "Wait for a person", "No model at night. Cases that need work wait as quests for the next "
+                                               "engineer who signs in with their own Claude."),
+    ("supervisor_only", "Supervisor only", "No model in the background. The supervisor keeps SLAs, follow-ups and "
+                                           "reminders going."),
+)
+
 
 class BackgroundSettings(BaseModel):
     mode: Mode = "default"
@@ -46,6 +59,26 @@ class BackgroundSettings(BaseModel):
 
 class BackgroundError(Exception):
     pass
+
+
+NUMBERS = ("monthly_token_budget", "usd_per_million_input", "usd_per_million_output", "monthly_usd_budget")
+
+
+def form_changes(data: dict[str, str], *, full: bool) -> dict[str, Any]:
+    """The background form (templates/_background.html) as changes for Background.update. The setup wizard's short
+    form (full=False) sends only what the chosen mode uses; Settings → Background sends prices and a dollar budget too."""
+    mode = data.get("mode") or "default"
+    changes: dict[str, Any] = {"mode": mode, "pause_when_over": data.get("pause_when_over") == "on"}
+    keys = NUMBERS if full else (("monthly_token_budget",) if mode == "org_api_key" else ())
+    for key in keys:
+        raw = (data.get(key) or "").strip().replace(",", "").replace("$", "")
+        try:
+            changes[key] = (int(float(raw)) if key == "monthly_token_budget" else float(raw)) if raw else None
+        except ValueError:
+            raise BackgroundError(f"{key.replace('_', ' ')}: {raw!r} isn't a number") from None
+    if full or mode == "local_model":
+        changes["model_id"] = data.get("model_id") or None
+    return changes
 
 
 class Background:
@@ -138,6 +171,20 @@ class Background:
             usd = round(tin / 1e6 * s_.usd_per_million_input + tout / 1e6 * s_.usd_per_million_output, 2)
         return {"month": start.strftime("%Y-%m"), "runs": runs, "input_tokens": int(tin), "output_tokens": int(tout),
                 "tokens": int(tin + tout), "usd": usd}
+
+    def daily_usage(self, at: datetime | None = None) -> list[dict[str, Any]]:
+        """This month so far, one entry per day (UTC): tokens and runs. Days without runs count zero."""
+        at = at or now()
+        start = at.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        days = [{"day": d, "tokens": 0, "runs": 0} for d in range(1, at.day + 1)]
+        with self.db.session() as s:
+            rows = s.execute(select(AgentRun.started_at, AgentRun.input_tokens, AgentRun.output_tokens)
+                             .where(AgentRun.started_at >= start)).all()
+        for started, tin, tout in rows:
+            if started is not None and 1 <= started.day <= len(days):
+                days[started.day - 1]["tokens"] += int(tin or 0) + int(tout or 0)
+                days[started.day - 1]["runs"] += 1
+        return days
 
     def budget_used(self, s: BackgroundSettings | None = None, usage: dict[str, Any] | None = None) -> float | None:
         """The share of the monthly budget used (1.0 = all of it), the larger of tokens and dollars."""

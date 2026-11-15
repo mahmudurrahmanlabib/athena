@@ -1,0 +1,130 @@
+{#- Settings → Configuration's fields (web/config_page.py builds each `f`: kind, path, id, label, help, value, source,
+    tone, var, overridden, error, …). Short fields sit two to a row in a subgrid, so labels, inputs and help lines line
+    up across the row even when one label wraps; switches stack as one grouped list; long fields take the row.
+    Secrets, keys, resets and items post through small forms outside the section's form (form="…"). -#}
+{% import "_ui.html" as ui %}
+
+{% macro source(f) -%}
+<span class="src {{ f.tone }}"{% if f.var %} title="${{ '{' }}{{ f.var }}{{ '}' }}"{% endif %}>{{ f.source }}</span>
+{%- endmacro %}
+
+{% macro help(f) -%}
+<div class="cfg-help">
+  {%- if f.error %}<span class="field-error" id="{{ f.id }}-d">{{ f.error }}</span>{% else %}<span id="{{ f.id }}-d">{{ f.help }}</span>{% endif %}
+  {%- if f.overridden %}<button type="submit" class="cfg-reset" form="reset-form" name="path" value="{{ f.path }}">Reset to athena.yaml</button>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro key_line(f) -%}
+{%- if f.key is defined and f.key %}
+<div class="cfg-key">
+  {{ ui.pill('Key set' if f.key.set else 'No key', 'ok' if f.key.set else 'muted', dot=true) }}
+  <details class="secret-edit"><summary class="btn sm">Replace key</summary><div class="secret-pop"><input type="password" name="value" form="{{ f.key_form }}" aria-label="New key for {{ f.label|lower }}" autocomplete="off" spellcheck="false"><button class="sm primary" form="{{ f.key_form }}">Save key</button></div></details>
+</div>
+{%- endif %}
+{%- endmacro %}
+
+{% macro control(f) -%}
+{%- set invalid = ' aria-invalid="true"' if f.error else '' -%}
+{%- if f.kind == 'number' -%}
+<input type="number" id="{{ f.id }}" name="{{ f.path }}" value="{{ f.value if f.value is not none else '' }}"{% if f.min is not none %} min="{{ f.min|int if f.step == 1 else f.min }}"{% endif %}{% if f.max is not none %} max="{{ f.max|int if f.step == 1 else f.max }}"{% endif %} step="{{ f.step }}"{% if f.optional %} placeholder="Off"{% endif %} aria-describedby="{{ f.id }}-d"{{ invalid|safe }}>
+{%- elif f.kind == 'select' -%}
+<select id="{{ f.id }}" name="{{ f.path }}" aria-describedby="{{ f.id }}-d"{{ invalid|safe }}>{% if f.optional %}<option value="">{{ 'Off' if f.path.endswith('weekday') or f.path.endswith('hour') else 'Not set' }}</option>{% endif %}{% for v, l in f.options %}<option value="{{ v }}"{% if f.value is not none and v == f.value|string %} selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+{%- elif f.kind == 'secret' -%}
+<div class="secret">
+  {{ ui.pill('Set' if f.set else 'Not set', 'ok' if f.set else 'muted', dot=true) }}
+  <details class="secret-edit"><summary class="btn sm">Replace</summary><div class="secret-pop"><input type="password" name="value" form="{{ f.form }}" aria-label="New {{ f.label|lower }}" autocomplete="off" spellcheck="false"><button class="sm primary" form="{{ f.form }}" name="op" value="replace">Save</button></div></details>
+  {%- if f.set %}<button class="sm ghost" form="{{ f.form }}" name="op" value="clear">Clear</button>{% endif %}
+</div>
+{%- else -%}
+<input type="text" id="{{ f.id }}" name="{{ f.path }}" value="{{ f.value if f.value is not none else '' }}"{% if f.optional %} placeholder="Not set"{% endif %} spellcheck="false" aria-describedby="{{ f.id }}-d"{{ invalid|safe }}>
+{{ key_line(f) }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro switch_row(f) -%}
+<div class="cfg-switch-row{% if f.error %} invalid{% endif %}">
+  <div class="cfg-switch-text">
+    <span class="cfg-switch-title"><label for="{{ f.id }}">{{ f.label }}</label>{{ source(f) }}</span>
+    {%- if f.error %}<small class="field-error">{{ f.error }}</small>{% elif f.help %}<small>{{ f.help }}</small>{% endif %}
+    {%- if f.overridden %}<button type="submit" class="cfg-reset" form="reset-form" name="path" value="{{ f.path }}">Reset to athena.yaml</button>{% endif %}
+  </div>
+  <label class="toggle"><input type="checkbox" role="switch" id="{{ f.id }}" name="{{ f.path }}" value="on"{% if f.value %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span></label>
+</div>
+{%- endmacro %}
+
+{% macro wide(f, s) -%}
+{%- if f.kind in ('long', 'lines', 'yaml') %}
+<div class="cfg-field wide{% if f.error %} invalid{% endif %}">
+  <div class="cfg-label"><label for="{{ f.id }}">{{ f.label }}</label>{{ source(f) }}</div>
+  <textarea id="{{ f.id }}" name="{{ f.path }}" rows="{{ 5 if f.kind == 'long' else (6 if f.kind == 'yaml' else 3) }}" spellcheck="{{ 'true' if f.kind == 'long' else 'false' }}" class="{{ 'mono' if f.kind == 'yaml' else '' }}" placeholder="{{ 'One per line' if f.kind == 'lines' else ('YAML' if f.kind == 'yaml' else '') }}" aria-describedby="{{ f.id }}-d"{% if f.error %} aria-invalid="true"{% endif %}>{{ f.text if f.text is defined else (f.value or '') }}</textarea>
+  {{ help(f) }}
+</div>
+{%- elif f.kind == 'checks' %}
+<fieldset class="cfg-field wide cfg-checks">
+  <legend class="cfg-label"><span>{{ f.label }}</span>{{ source(f) }}</legend>
+  <div class="cluster">{% for v, l in f.options %}<label class="check"><input type="checkbox" name="{{ f.path }}" value="{{ v }}"{% if v in (f.value or []) %} checked{% endif %}> {{ l }}</label>{% endfor %}</div>
+  {{ help(f) }}
+</fieldset>
+{%- elif f.kind == 'model' %}
+<details class="fold cfg-fold" open>
+  <summary><span>{{ f.label }}</span>{% if f.help %}<small>{{ f.help }}</small>{% endif %}{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+  <div class="fold-body">{{ blocks(f.blocks, s) }}</div>
+</details>
+{%- elif f.kind in ('items', 'connectors') %}
+<div class="cfg-items">
+  {%- if f.help %}<p class="cfg-items-help">{{ f.help }}</p>{% endif %}
+  {%- for it in f['items'] %}
+  <details class="fold cfg-item"{% if it.open %} open{% endif %}>
+    <summary>
+      {%- if it.type is defined %}{{ ui.brand_tile(it.type, 28) }}{% else %}<span class="tile sm">{{ ui.icon({'models': 'cpu', 'reviewers': 'user', 'mcp_servers': 'server'}.get(f.top, 'settings'), 14) }}</span>{% endif %}
+      <span class="cfg-item-text"><b>{{ it.title }}</b>{% if it.sub %}<small>{{ it.sub }}</small>{% endif %}</span>
+      {%- if it.enabled is defined %}{{ ui.pill('On' if it.enabled else 'Off', 'ok' if it.enabled else 'muted', dot=true) }}{% endif %}
+      {%- if it.overridden %}<span class="src info">dashboard</span>{% endif %}
+      {{ ui.icon('chevron-down', 16, cls='chev') }}
+    </summary>
+    <div class="fold-body">
+      {{ blocks(it.blocks, s) }}
+      <div class="cfg-item-foot"><button class="sm danger" form="item-form" name="remove" value="{{ it.ref }}">{{ ui.icon('trash', 14) }}Remove {{ it.title }}</button></div>
+    </div>
+  </details>
+  {%- else %}
+  <p class="cfg-items-empty">None in athena.yaml yet.</p>
+  {%- endfor %}
+  <details class="fold cfg-item cfg-add">
+    <summary><span class="tile sm accent">{{ ui.icon('plus', 14) }}</span><span class="cfg-item-text"><b>Add {{ {'connectors': 'a connector', 'mcp_servers': 'an MCP server', 'models': 'a model', 'reviewers': 'a reviewer'}.get(f.top, 'one') }}</b><small>As YAML, like an item in athena.yaml. Secrets move to .env.</small></span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <div class="fold-body"><textarea name="yaml" form="add-{{ f.top }}" rows="5" class="mono" spellcheck="false" placeholder="{{ f.hint }}" aria-label="The new item, as YAML"></textarea><div class="cfg-item-foot"><button class="sm" form="add-{{ f.top }}">{{ ui.icon('plus', 14) }}Add</button></div></div>
+  </details>
+</div>
+{%- elif f.kind == 'features' %}
+<div class="cfg-switches">
+  {%- for flag in f.flags %}
+  <div class="cfg-switch-row">
+    <div class="cfg-switch-text"><span class="cfg-switch-title"><label for="{{ flag.id }}">{{ flag.name|replace('_', ' ')|capitalize }}</label><span class="src {{ {'dashboard': 'info'}.get(flag.source.source, 'muted') }}">{{ flag.source.source }}</span></span><small>{{ flag.desc }}</small>{% if flag.source.overridden %}<button type="submit" class="cfg-reset" form="reset-form" name="path" value="features.{{ flag.name }}">Reset to athena.yaml</button>{% endif %}</div>
+    <label class="toggle"><input type="checkbox" role="switch" id="{{ flag.id }}" name="features.{{ flag.name }}" value="on"{% if flag.on %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span></label>
+  </div>
+  {%- endfor %}
+</div>
+{%- if f.unknown %}{{ ui.callout('athena.yaml turns on flags this version doesn’t know: ' ~ f.unknown|join(', ') ~ '. They’re kept as they are.', 'warn') }}{% endif %}
+{%- endif %}
+{%- endmacro %}
+
+{% macro blocks(bs, s) -%}
+{%- for b in bs %}
+{%- if b.type == 'switches' %}
+<div class="cfg-switches">{% for f in b.fields %}{{ switch_row(f) }}{% endfor %}</div>
+{%- elif b.type == 'grid' %}
+<div class="cfg-grid">
+  {%- for f in b.fields %}
+  <div class="cfg-field{% if f.span %} span{% endif %}{% if f.error %} invalid{% endif %}">
+    <div class="cfg-label">{% if f.kind == 'secret' %}<span>{{ f.label }}</span>{% else %}<label for="{{ f.id }}">{{ f.label }}</label>{% endif %}{{ source(f) }}</div>
+    <div class="cfg-control">{{ control(f) }}</div>
+    {{ help(f) }}
+  </div>
+  {%- endfor %}
+</div>
+{%- else %}
+{%- for f in b.fields %}{{ wide(f, s) }}{% endfor %}
+{%- endif %}
+{%- endfor %}
+{%- endmacro %}

@@ -35,6 +35,19 @@ class BrokenFeed(Connector):
         raise RuntimeError("feed host said 503")
 
 
+@pytest.fixture(autouse=True)
+def _environment_restored():
+    """The console writes secrets into os.environ (as a restart would read them from .env): undo that per test."""
+    from athena.config import FILE_ENV
+
+    saved, loaded = dict(os.environ), set(FILE_ENV)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+    FILE_ENV.clear()
+    FILE_ENV.update(loaded)
+
+
 def fresh(tmp_path, monkeypatch, **features) -> Athena:
     """A new install: accounts and setup on, no reviewers in athena.yaml, so no Admin yet."""
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
@@ -90,15 +103,17 @@ def test_model_and_organization_steps(tmp_path, monkeypatch):
         token = csrf_of(c.get("/setup?step=model").text)
         r = c.post("/setup/model", data={"token": token, "provider": "openrouter", "name": ""})
         assert "needs an API key" in r.text
-        c.post("/setup/model", data={"token": token, "provider": "openrouter", "name": "anthropic/claude-sonnet-5.5",
-                                     "api_key": "sk-or-v1-0123456789abcdef"})
-        stored = athena.db.kv_get("setup", "model")
-        assert stored["provider"] == "openrouter" and "0123456789abcdef" not in json.dumps(stored)
+        c.post("/setup/model", data={"token": token, "provider": "openrouter", "name__openrouter": "anthropic/claude-sonnet-5.5",
+                                     "api_key__openrouter": "sk-or-v1-0123456789abcdef"})
+        # The model is the console's override of athena.yaml; its key is in the .env beside it, never in YAML.
+        override, env = (tmp_path / "athena.override.yaml").read_text(), (tmp_path / ".env").read_text()
+        assert "provider: openrouter" in override and "0123456789abcdef" not in override
+        assert "ATHENA_CFG_MODEL_OPENROUTER_API_KEY=sk-or-v1-0123456789abcdef" in env
+        assert athena.db.kv_get("setup", "model") is None
         assert athena.config.model.provider == "openrouter" and "openrouter" in athena.brain.describe().lower()
-        assert os.environ["ATHENA_SETUP_MODEL_KEY"] == "sk-or-v1-0123456789abcdef"
         # Leaving the key empty keeps it.
-        c.post("/setup/model", data={"token": token, "provider": "openrouter", "name": "x/y"})
-        assert athena.db.kv_get("setup", "model")["key"] == stored["key"]
+        c.post("/setup/model", data={"token": token, "provider": "openrouter", "name__openrouter": "x/y"})
+        assert athena.config.model.name == "x/y" and athena.config.model.api_key_env == "ATHENA_CFG_MODEL_OPENROUTER_API_KEY"
         c.post("/setup/organization", data={"token": token, "organization_name": "weDevs", "team_name": "Night Owls"})
         assert athena.config.organization_name == "weDevs" and athena.config.policy.team_name == "Night Owls"
         # A restart applies them again.

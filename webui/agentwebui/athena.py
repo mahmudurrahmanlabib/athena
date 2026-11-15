@@ -5,10 +5,13 @@ Athena shows and allows only what that person may. It sits behind the server's g
 check apply before anything is forwarded. Athena-specific, and kept in this file so upstream merges stay easy."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
 import aiohttp
 from aiohttp import web
@@ -39,9 +42,19 @@ class Bridge:
     authorization: str  # the Basic header, made here: aiohttp's BasicAuth is deprecated and its successor is new
     http: aiohttp.ClientSession | None = None
     per_person: bool = False  # AUTH_MODE=athena: each request carries the signed-in person's own session
+    config_version: str = ""  # Athena's X-Athena-Config, last seen
+    agents: tuple[str, ...] = field(default_factory=tuple)  # the agents that are Athena (`athena acp`)
 
 
 BRIDGE = web.AppKey("athena", Bridge)
+CONFIG_HEADER = "X-Athena-Config"  # changes whenever athena.yaml, the console's override or their .env changes
+CONFIG_POLL_SECONDS = 60  # also asked of /healthz this often, so agents catch up when nobody opens the dashboard
+
+
+def athena_agents(settings: Settings) -> tuple[str, ...]:
+    """The configured agents that run Athena itself (`athena acp`), whose settings follow Athena's config files."""
+    return tuple(a.id for a in settings.agents
+                 if a.id == "athena" or any(Path(part).name.startswith("athena") for part in a.command[:2]))
 
 
 def setup(app: web.Application, settings: Settings) -> None:
@@ -49,7 +62,7 @@ def setup(app: web.Application, settings: Settings) -> None:
     enabled = bool(settings.athena_url)
     pair = f"{settings.athena_reviewer}:{settings.athena_reviewer_token}".encode()
     app[BRIDGE] = Bridge(settings.athena_url, settings.athena_reviewer, f"Basic {base64.b64encode(pair).decode()}",
-                         per_person=settings.auth_mode == "athena")
+                         per_person=settings.auth_mode == "athena", agents=athena_agents(settings))
     app.add_routes([web.get("/api/athena/{path:.+}", forward, allow_head=False),
                     web.post("/api/athena/{path:.+}", forward),
                     web.put("/api/athena/{path:.+}", forward)])
@@ -65,8 +78,40 @@ def client_config(settings: Settings) -> dict[str, bool]:
 async def _client(app: web.Application):
     async with aiohttp.ClientSession() as http:
         app[BRIDGE].http = http
+        watcher = asyncio.create_task(_watch_config(app)) if app[BRIDGE].agents else None
         yield
+        if watcher:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
         app[BRIDGE].http = None
+
+
+async def note_config(app: web.Application, version: str | None) -> None:
+    """Athena answered with its config version. When it changed, its `athena acp` agents restart once they're idle,
+    so they read the new settings (the first version seen is only remembered)."""
+    bridge = app[BRIDGE]
+    if not version or version == bridge.config_version:
+        return
+    changed, bridge.config_version = bool(bridge.config_version), version
+    if changed and bridge.agents:
+        from .server import AGENTS
+
+        stopped = await app[AGENTS].restart_when_idle(list(bridge.agents))
+        log.info("Athena's settings changed: restarted %s; the rest restart after their reply",
+                 ", ".join(stopped) or "no agent yet")
+
+
+async def _watch_config(app: web.Application) -> None:
+    bridge = app[BRIDGE]
+    while True:
+        if bridge.http is not None:
+            try:
+                async with bridge.http.get(f"{bridge.url}/healthz", timeout=TIMEOUT, allow_redirects=False) as answer:
+                    await note_config(app, answer.headers.get(CONFIG_HEADER))
+            except (aiohttp.ClientError, TimeoutError):
+                pass  # Athena restarting or down: ask again later
+        await asyncio.sleep(CONFIG_POLL_SECONDS)
 
 
 def _error(status: int, message: str) -> web.Response:
@@ -101,6 +146,8 @@ async def forward(request: web.Request) -> web.Response:
                                        headers={"Authorization": authorization}, timeout=TIMEOUT,
                                        allow_redirects=False) as upstream:
             status, kind, data = upstream.status, upstream.content_type, await upstream.read()
+            version = upstream.headers.get(CONFIG_HEADER)
+        await note_config(request.app, version)
     except (aiohttp.ClientError, TimeoutError) as exc:
         log.warning("Athena at %s is unreachable: %s", bridge.url, type(exc).__name__)
         return _error(502, "Athena is unreachable")

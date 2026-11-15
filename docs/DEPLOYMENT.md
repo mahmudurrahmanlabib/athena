@@ -109,10 +109,29 @@ Secrets go in `/opt/athena/athena.env`, which the unit file references.
 
 `athena serve` on a laptop works the same. Use a tunnel (Cloudflare Tunnel, Tailscale Funnel) if webhooks need to reach it. To work only from your editor, `athena acp --proactive` runs everything inside Zed.
 
+## Changing settings from the console
+
+Settings → Configuration (Admins) shows every athena.yaml setting with where its value comes from (default,
+athena.yaml, environment, the setup wizard, or the console) and changes any of them without touching athena.yaml:
+the console writes `athena.override.yaml` beside it, which `load_config` deep-merges over athena.yaml at every start.
+Mappings merge and lists replace; `connectors` and `mcp_servers` merge by name, and `{name: x, _remove: true}` drops
+one. Secrets never go into the override: each is a `${ATHENA_CFG_…}` variable in the `.env` beside it (mode 600).
+The previous override and `.env` are kept in `.athena-backups/` (the last 10). `_dashboard: {enabled: false}` in the
+file, or the switch at the top of the page, makes Athena use athena.yaml alone.
+
+Where the files go: beside athena.yaml when its folder is writable, else in `data_dir` (Docker mounts athena.yaml
+read-only, so the override lands in the `athena-data` volume), or wherever `ATHENA_OVERRIDE` points.
+
+The model, extra models, organization name, time zone and approval policy apply at once. Everything else shows
+**Restart needed**: **Restart Athena** finishes the request, shuts down gracefully and re-executes the same command
+(`athena serve`, Docker's `CMD`, systemd's `ExecStart` keep their PID). The chat app's `athena acp` agents restart
+themselves before their next message when the config files change (Athena sends their version as `X-Athena-Config`).
+
 ## Sizing
 
 Athena itself is a single Python process that idles at under 150 MB of RAM. Model calls are the cost driver. Every run is logged in `agent_runs` with token counts, and `/api/metrics` sums them. To spend less, lower `model.effort` for routine work, raise `proactive.interval_seconds`, or switch `model.name` or `model.provider` ([PROVIDERS.md](PROVIDERS.md)).
 
 ## Backups
 
-Back up the database (the `athena-data` volume or your Postgres) and `athena.yaml`. Everything else can be rebuilt.
+Back up the database (the `athena-data` volume or your Postgres), `athena.yaml`, and the console's
+`athena.override.yaml` with its `.env`. Everything else can be rebuilt.

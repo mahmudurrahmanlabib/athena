@@ -1,0 +1,990 @@
+"""The dashboard's layer over athena.yaml (Settings → Configuration, and the setup wizard's brain step).
+
+Three files, beside the athena.yaml in use (or in data_dir when there is no athena.yaml or its folder is read-only, as
+in Docker); athena.yaml itself is never written:
+- athena.override.yaml: what the dashboard changed. config.load_config deep-merges it over athena.yaml (mappings
+  merge, lists replace, connectors and mcp_servers merge by name, `{name: x, _remove: true}` drops one). Its
+  `_dashboard: {enabled: false}` switch makes Athena ignore the whole file.
+- .env: the dashboard's secrets as ATHENA_CFG_* variables, which the override names as ${VAR}. A secret is never
+  written into YAML: any literal value of a secret-named field (tokens, keys, passwords, webhook secrets, private
+  keys, cookies) moves to .env on save. The file stays mode 600 and every other line is kept.
+- .athena-backups/: the previous override and .env, the last 10 of each.
+
+Every write is validated as a whole (`Config.model_validate` of the merged result) before anything is written, and
+written atomically. A few settings apply at once (LIVE); the rest wait for a restart (restart.py), and the chat app's
+`athena acp` processes restart when `version()` changes (web/config_page.py sends it as X-Athena-Config).
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import os
+import re
+import shutil
+import tempfile
+import types
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
+
+import yaml
+from pydantic import BaseModel
+
+from . import config_help
+from .config import (
+    _ENV_LINE,
+    DASHBOARD_KEY,
+    FEATURES,
+    FILE_ENV,
+    KEYED_LISTS,
+    REMOVE_KEY,
+    Config,
+    _interpolate,
+    item_key,
+    merge_config,
+    override_enabled,
+    override_location,
+    read_env_file,
+)
+
+if TYPE_CHECKING:
+    from .runtime import Athena
+
+MISSING: Any = object()
+ENV_PREFIX = "ATHENA_CFG_"
+BACKUPS = ".athena-backups"
+KEEP_BACKUPS = 10
+REF = re.compile(r"\$\{([A-Za-z0-9_]+)(?::-[^}]*)?\}")
+# A field holding a secret, by its name (any depth: connector settings, MCP env and headers too).
+SECRET_NAME = re.compile(r"(?i)(^|_)(token|secret|password|passwd|private_key|api_key|apikey|cookie|key|authorization)$")
+SECRET_PATHS = {"web.intake_token", "reviewers.*.token"}  # named explicitly, whatever the pattern says
+# Fields naming the environment variable that holds a key: shown as "API key: set / not set" with Replace.
+KEY_REFS = {"model.api_key_env", "models.*.api_key_env", "embeddings.api_key_env", "techwatch.nvd_api_key_env"}
+PROVIDER_KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "openrouter": "OPENROUTER_API_KEY", "openai": "OPENAI_API_KEY"}
+REPLACE_LISTS = {"models": "id", "reviewers": "id"}  # edited item by item, written as a whole list
+ITEM_FIELD = {**KEYED_LISTS, **REPLACE_LISTS}
+# Applied to the running Athena when saved (the setup wizard already re-applies these); the rest need a restart.
+LIVE = ("model", "models", "organization_name", "timezone", "policy")
+LEVEL_BOUNDS = (0, 5)
+BOUNDS: dict[str, tuple[float | None, float | None]] = {
+    "policy.human_approval_from": LEVEL_BOUNDS, "policy.auto_allowed_up_to": LEVEL_BOUNDS,
+    "reviewers.*.max_level": LEVEL_BOUNDS, "mcp_servers.*.level": LEVEL_BOUNDS, "acp_client_mcp_level": LEVEL_BOUNDS,
+    "proactive.daily_briefing_hour": (0, 23), "web.port": (1, 65535), "proactive.max_concurrent_runs": (1, 50),
+    "proactive.interval_seconds": (5, 86400), "team.nudges_per_hour": (0, 60),
+}
+LONG_TEXT = re.compile(r"template$")
+SECRET_KEEP = "••••••••"  # stands for a stored secret in a YAML snippet: "keep it as it is"
+
+
+class ConfigError(ValueError):
+    def __init__(self, message: str, path: str | None = None):
+        super().__init__(message)
+        self.path = path
+
+
+# ----- paths: "policy.stall_hours", "connectors[chat].key", "reviewers[lead].token" ----------------------------------
+
+
+@dataclass(frozen=True)
+class Item:
+    key: str
+
+
+Seg = str | Item
+_PATH_PART = re.compile(r"([^.\[\]]+)|\[([^\]]+)\]")
+
+
+def parse_path(path: str) -> list[Seg]:
+    segs: list[Seg] = []
+    for name, key in _PATH_PART.findall(path):
+        segs.append(Item(key) if key else name)
+    if not segs:
+        raise ConfigError(f"no such setting: {path!r}")
+    return segs
+
+
+def path_str(segs: list[Seg]) -> str:
+    out = ""
+    for seg in segs:
+        out += f"[{seg.key}]" if isinstance(seg, Item) else (f".{seg}" if out else seg)
+    return out
+
+
+def pattern_of(segs: list[Seg]) -> str:
+    """The help-text key of a path: list items become `*` (reviewers[lead].token → reviewers.*.token)."""
+    return ".".join("*" if isinstance(s, Item) else s for s in segs)
+
+
+def raw_get(tree: Any, segs: list[Seg]) -> Any:
+    cur, top = tree, segs[0] if segs else None
+    for seg in segs:
+        if isinstance(seg, Item):
+            if not isinstance(cur, list):
+                return MISSING
+            cur = next((x for x in cur if item_key(x, ITEM_FIELD.get(str(top), "name")) == seg.key), MISSING)
+        elif isinstance(cur, dict) and seg in cur:
+            cur = cur[seg]
+        else:
+            return MISSING
+        if cur is MISSING:
+            return MISSING
+    return cur
+
+
+def has_ref(value: Any) -> bool:
+    return isinstance(value, str) and bool(REF.search(value))
+
+
+def ref_name(value: Any) -> str | None:
+    m = REF.search(value) if isinstance(value, str) else None
+    return m.group(1) if m else None
+
+
+def is_secret_name(name: str) -> bool:
+    return bool(SECRET_NAME.search(name)) and not name.endswith("_env")
+
+
+def env_var_for(segs: list[Seg]) -> str:
+    """The .env variable the dashboard keeps a secret in: ATHENA_CFG_ and the setting's path."""
+    parts = [s.key if isinstance(s, Item) else s for s in segs]
+    return ENV_PREFIX + re.sub(r"[^A-Z0-9]+", "_", "_".join(parts).upper()).strip("_")
+
+
+def quote_env(value: str) -> str:
+    """A value as a .env line keeps it: bare when plain, else single quotes, else double quotes with escapes."""
+    if re.fullmatch(r"[A-Za-z0-9_./:@+,=-]*", value):
+        return value
+    if "'" not in value and "\n" not in value and "\r" not in value:
+        return f"'{value}'"
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "\\n") + '"'
+
+
+def atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+# ----- the settings, generated from the pydantic models ---------------------------------------------------------------
+
+
+@dataclass
+class FieldSpec:
+    path: str  # pattern, with * for list items: "models.*.label"
+    name: str
+    kind: str  # toggle number select text long lines checks model items connectors features yaml secret
+    annotation: Any = None
+    optional: bool = False
+    options: list[tuple[str, str]] = field(default_factory=list)
+    minimum: float | None = None
+    maximum: float | None = None
+    integer: bool = True
+    children: list[FieldSpec] = field(default_factory=list)  # model: its fields; items: an item's fields
+    key_ref: bool = False  # names the env variable that holds a key (shown with a key control)
+
+    @property
+    def label(self) -> str:
+        return config_help.label_for(self.path, self.name)
+
+    @property
+    def help(self) -> str:
+        return config_help.help_for(self.path)
+
+    @property
+    def live(self) -> bool:
+        return self.path.split(".")[0] in LIVE
+
+
+def _unwrap(annotation: Any) -> tuple[Any, bool]:
+    origin = get_origin(annotation)
+    if origin in (Union, types.UnionType):
+        args = [a for a in get_args(annotation) if a is not type(None)]
+        if len(args) == 1:
+            return args[0], len(args) != len(get_args(annotation))
+    return annotation, False
+
+
+def _is_model(t: Any) -> bool:
+    return isinstance(t, type) and issubclass(t, BaseModel)
+
+
+def _choices(path: str, values: tuple[Any, ...]) -> list[tuple[str, str]]:
+    if path.endswith("provider"):
+        return [(str(v), config_help.PROVIDER_LABELS.get(str(v), str(v))) for v in values]
+    return [(str(v), str(v)) for v in values]
+
+
+def spec_for(path: str, name: str, info: Any) -> FieldSpec:
+    ann, optional = _unwrap(info.annotation)
+    spec = FieldSpec(path=path, name=name, kind="yaml", annotation=ann, optional=optional)
+    origin = get_origin(ann)
+    if path in SECRET_PATHS or is_secret_name(name) and ann is str:
+        spec.kind = "secret"
+    elif path == "features":
+        spec.kind = "features"
+    elif path == "connectors":
+        spec.kind = "connectors"
+    elif ann is bool:
+        spec.kind = "toggle"
+    elif ann in (int, float):
+        spec.kind, spec.integer = "number", ann is int
+        for meta in getattr(info, "metadata", []) or []:
+            for attr in ("ge", "gt"):
+                if getattr(meta, attr, None) is not None:
+                    spec.minimum = float(getattr(meta, attr))
+            for attr in ("le", "lt"):
+                if getattr(meta, attr, None) is not None:
+                    spec.maximum = float(getattr(meta, attr))
+        lo, hi = BOUNDS.get(path, (None, None))
+        spec.minimum = spec.minimum if spec.minimum is not None else lo
+        spec.maximum = spec.maximum if spec.maximum is not None else hi
+        if path.endswith("weekday"):
+            spec.kind, spec.options = "select", [(str(i), d) for i, d in enumerate(config_help.WEEKDAYS)]
+    elif origin is Literal:
+        spec.kind, spec.options = "select", _choices(path, get_args(ann))
+    elif ann is str:
+        spec.kind = "long" if LONG_TEXT.search(name) else "text"
+        spec.key_ref = path in KEY_REFS
+    elif _is_model(ann):
+        spec.kind = "model"
+        spec.children = [spec_for(f"{path}.{n}", n, f) for n, f in _ordered(ann.model_fields)]
+    elif origin is list:
+        (inner,) = get_args(ann) or (Any,)
+        if inner is str:
+            spec.kind = "lines"
+        elif get_origin(inner) is Literal:
+            spec.kind, spec.options = "checks", _choices(path, get_args(inner))
+        elif _is_model(inner):
+            spec.kind = "items"
+            spec.annotation = inner
+            spec.children = [spec_for(f"{path}.*.{n}", n, f) for n, f in _ordered(inner.model_fields)]
+    return spec
+
+
+FIRST = ("provider", "name", "effort", "base_url", "api_key_env")  # a model's fields lead with these
+
+
+def _ordered(fields: dict[str, Any]) -> list[tuple[str, Any]]:
+    return sorted(fields.items(), key=lambda kv: FIRST.index(kv[0]) if kv[0] in FIRST else len(FIRST))
+
+
+def sections() -> list[dict[str, Any]]:
+    """Every Config field, in its section. A field no section names lands in Advanced, so none is ever missed."""
+    named = {f for _, _, _, fields in config_help.SECTIONS for f in fields}
+    out = []
+    for key, title, line, fields in config_help.SECTIONS:
+        names = list(fields) + ([f for f in Config.model_fields if f not in named] if key == "advanced" else [])
+        out.append({"key": key, "title": title, "line": line,
+                    "fields": [spec_for(n, n, Config.model_fields[n]) for n in names]})
+    return out
+
+
+def section(key: str) -> dict[str, Any]:
+    found = next((s for s in sections() if s["key"] == key), None)
+    if found is None:
+        raise ConfigError(f"no such section: {key}")
+    return found
+
+
+# ----- reading form values --------------------------------------------------------------------------------------------
+
+
+class Form:
+    """A posted form: one value, or all values, of a name."""
+
+    def __init__(self, items: list[tuple[str, str]]):
+        self.items = items
+
+    def get(self, name: str, default: str | None = None) -> str | None:
+        return next((v for k, v in self.items if k == name), default)
+
+    def getlist(self, name: str) -> list[str]:
+        return [v for k, v in self.items if k == name]
+
+    def has(self, name: str) -> bool:
+        return any(k == name for k, _ in self.items)
+
+
+def parse_value(spec: FieldSpec, form: Form, name: str, current: Any = MISSING) -> Any:
+    """A field's posted value as JSON-like Python (what model_dump(mode='json') would give). Raises ConfigError."""
+    raw = form.get(name)
+    label = spec.label
+    if spec.kind == "toggle":
+        return form.get(name) in ("on", "true", "1")
+    if spec.kind == "checks":
+        allowed = {v for v, _ in spec.options}
+        return [v for v in form.getlist(name) if v in allowed]
+    if raw is None:
+        return current
+    if spec.kind == "number" or (spec.kind == "select" and spec.options and spec.path.endswith("weekday")):
+        text = raw.strip().replace(",", "")
+        if not text:
+            if spec.optional:
+                return None
+            raise ConfigError(f"{label}: enter a number", spec.path)
+        try:
+            number: float = int(text) if spec.integer else float(text)
+        except ValueError:
+            raise ConfigError(f"{label}: {text!r} isn't {'a whole number' if spec.integer else 'a number'}", spec.path) from None
+        if spec.minimum is not None and number < spec.minimum:
+            raise ConfigError(f"{label}: at least {spec.minimum:g}", spec.path)
+        if spec.maximum is not None and number > spec.maximum:
+            raise ConfigError(f"{label}: at most {spec.maximum:g}", spec.path)
+        return number
+    if spec.kind == "select":
+        if not raw and spec.optional:
+            return None
+        if raw not in {v for v, _ in spec.options}:
+            raise ConfigError(f"{label}: choose one of {', '.join(v for v, _ in spec.options)}", spec.path)
+        return raw
+    if spec.kind in ("text", "long"):
+        text = raw.replace("\r\n", "\n")
+        text = text if spec.kind == "long" else text.strip()
+        return None if (not text and spec.optional) else text
+    if spec.kind == "lines":
+        lines = [line.strip() for line in raw.replace("\r\n", "\n").split("\n") if line.strip()]
+        return None if (not lines and spec.optional) else lines
+    if spec.kind == "yaml":
+        return parse_yaml(raw, label, spec.path, empty=None if spec.optional else _empty_of(spec.annotation),
+                          current=current)
+    raise ConfigError(f"{label} can't be changed here", spec.path)
+
+
+def _empty_of(annotation: Any) -> Any:
+    origin = get_origin(annotation) or annotation
+    return {} if origin is dict else [] if origin is list else None
+
+
+def parse_yaml(text: str, label: str, path: str | None = None, *, empty: Any = None, current: Any = MISSING) -> Any:
+    if not text.strip():
+        return empty
+    try:
+        value = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark else ""
+        raise ConfigError(f"{label}: that isn't valid YAML{where}", path) from None
+    return restore_kept(value, current)
+
+
+def mask_secrets(value: Any) -> Any:
+    """A value for a YAML snippet: literal secrets (by key name) become SECRET_KEEP; ${VAR}s stay as they are."""
+    if isinstance(value, dict):
+        return {k: (SECRET_KEEP if is_secret_name(str(k)) and isinstance(v, str) and v and not has_ref(v)
+                    else mask_secrets(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_secrets(v) for v in value]
+    return value
+
+
+def restore_kept(value: Any, current: Any) -> Any:
+    """SECRET_KEEP in a posted snippet means "the stored secret": put the current value back."""
+    if value == SECRET_KEEP:
+        return current if current is not MISSING else ""
+    if isinstance(value, dict):
+        cur = current if isinstance(current, dict) else {}
+        return {k: restore_kept(v, cur.get(k, MISSING)) for k, v in value.items()}
+    if isinstance(value, list):
+        cur = current if isinstance(current, list) else []
+        return [restore_kept(v, cur[i] if i < len(cur) else MISSING) for i, v in enumerate(value)]
+    return value
+
+
+def snippet(value: Any) -> str:
+    if value in (None, [], {}):
+        return ""
+    return yaml.safe_dump(mask_secrets(value), sort_keys=False, allow_unicode=True, default_flow_style=False, width=100)
+
+
+# ----- the layer -------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Saved:
+    paths: list[str]
+    live: list[str]  # top-level settings applied to the running Athena
+    restart: list[str]  # top-level settings that wait for a restart
+    moved_secrets: int = 0
+
+
+class ConfigLayer:
+    def __init__(self, config: Config):
+        self.config = config
+        self.config_file = Path(config.source_path) if config.source_path else None
+        # athena.yaml as written; for a config made in code (tests), its explicit settings stand in for it.
+        self._base_fallback = config._base_raw if config._base_raw is not None else config.model_dump(
+            mode="json", exclude_unset=True)
+        self.override_file = Path(config.override_path) if config.override_path else override_location(
+            self.config_file, self._base_fallback)
+        self.env_file = self.override_file.parent / ".env"
+        self.boot = copy.deepcopy(config._boot_dump) if config._boot_dump is not None else config.model_dump(mode="json")
+        self.error: str | None = config._override_error
+        self._yaml_error: str | None = None
+        self._version: tuple[tuple[Any, ...], str] | None = None
+
+    # ----- reading ---------------------------------------------------------------------------------------------------
+
+    def read_base(self) -> dict[str, Any]:
+        if self.config_file is not None and self.config_file.is_file():
+            loaded = yaml.safe_load(self.config_file.read_text()) or {}
+            return loaded if isinstance(loaded, dict) else {}
+        return copy.deepcopy(self._base_fallback)
+
+    def read_override(self) -> dict[str, Any]:
+        self._yaml_error = None
+        if not self.override_file.is_file():
+            return {}
+        try:
+            loaded = yaml.safe_load(self.override_file.read_text()) or {}
+        except (yaml.YAMLError, OSError) as e:
+            self._yaml_error = f"{self.override_file.name} couldn't be read, so it was left out: {e}"
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
+
+    def read_override_text(self) -> str:
+        return self.override_file.read_text() if self.override_file.is_file() else ""
+
+    def enabled(self, over: dict[str, Any] | None = None) -> bool:
+        return override_enabled(self.read_override() if over is None else over)
+
+    def environ(self, changes: dict[str, str | None] | None = None) -> dict[str, str]:
+        """The variables ${VAR}s resolve against: the process, then the dashboard's .env, then pending changes."""
+        env = {**read_env_file(self.env_file), **os.environ}
+        for k, v in (changes or {}).items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
+        return env
+
+    def merged_raw(self, over: dict[str, Any] | None = None, base: dict[str, Any] | None = None) -> dict[str, Any]:
+        base = self.read_base() if base is None else base
+        over = self.read_override() if over is None else over
+        return merge_config(base, over) if over and self.enabled(over) else base
+
+    def build(self, raw: dict[str, Any], env: dict[str, str] | None = None) -> Config:
+        cfg = Config.model_validate(_interpolate(raw, self.environ() if env is None else env))
+        if os.environ.get("ATHENA_DATABASE_URL"):
+            cfg.database_url = os.environ["ATHENA_DATABASE_URL"]
+        return cfg
+
+    def effective(self) -> Config:
+        """What Athena would load now: athena.yaml with the override (athena.yaml alone if the override is broken)."""
+        base, over = self.read_base(), self.read_override()
+        try:
+            cfg = self.build(self.merged_raw(over=over, base=base))
+            self.error = self._yaml_error
+            return cfg
+        except ValueError as e:
+            self.error = f"The override was left out: {first_error(e)}"
+            return self.build(base)
+
+    def base_config(self) -> Config:
+        return self.build(self.read_base())
+
+    def source(self, segs: list[Seg], *, over: dict[str, Any], base: dict[str, Any], wizard: set[str]) -> dict[str, Any]:
+        """Where a setting's value comes from: dashboard · athena.yaml · environment · setup wizard · default."""
+        ov = raw_get(over, segs) if over and self.enabled(over) else MISSING
+        bv = raw_get(base, segs)
+        top = segs[0] if segs else ""
+        if ov is not MISSING and not (top in REPLACE_LISTS and ov == bv):
+            return {"source": "environment" if has_ref(ov) and not str(ov).startswith("${" + ENV_PREFIX) else "dashboard",
+                    "var": ref_name(ov), "overridden": True}
+        if bv is not MISSING:
+            return {"source": "environment" if has_ref(bv) else "athena.yaml", "var": ref_name(bv), "overridden": False}
+        if pattern_of(segs) in wizard:
+            return {"source": "setup wizard", "var": None, "overridden": False}
+        return {"source": "default", "var": None, "overridden": False}
+
+    # ----- the version the chat app watches ---------------------------------------------------------------------------
+
+    def version(self) -> str:
+        """Changes whenever athena.yaml, the override or a .env beside them changes."""
+        files = [f for f in (self.config_file, self.override_file) if f is not None]
+        envs = {f.parent / ".env" for f in files}
+        stats = []
+        for f in [*files, *sorted(envs)]:
+            try:
+                st = f.stat()
+                stats.append((str(f), st.st_mtime_ns, st.st_size))
+            except OSError:
+                stats.append((str(f), 0, 0))
+        key = tuple(stats)
+        if self._version and self._version[0] == key:
+            return self._version[1]
+        h = hashlib.sha256()
+        for f in files:
+            h.update(f.read_bytes() if f.is_file() else b"")
+            h.update(b"\0")
+        h.update(repr([s[1:] for s in stats[len(files):]]).encode())
+        digest = h.hexdigest()[:16]
+        self._version = (key, digest)
+        return digest
+
+    def pending_restart(self) -> list[str]:
+        """Top-level settings whose saved value differs from what this process started with (LIVE ones excepted)."""
+        fresh = self.effective().model_dump(mode="json")
+        return [k for k in Config.model_fields if k not in LIVE and fresh.get(k) != self.boot.get(k)]
+
+    # ----- writing -----------------------------------------------------------------------------------------------------
+
+    def write(self, over: dict[str, Any], env: dict[str, str | None] | None = None, *, by: str) -> int:
+        """Validate the merged result, then write the override (and .env) atomically, keeping backups. Returns how many
+        literal secrets moved from YAML into .env."""
+        env = dict(env or {})
+        over = copy.deepcopy(over)
+        moved = self._externalize(over, env)
+        over = _prune(over)
+        meta = over.get(DASHBOARD_KEY) if isinstance(over.get(DASHBOARD_KEY), dict) else {}
+        meta = {"enabled": meta.get("enabled", True) is not False,
+                "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "updated_by": by}
+        ordered = {DASHBOARD_KEY: meta}
+        for name in Config.model_fields:
+            if name in over:
+                ordered[name] = over[name]
+        unknown = sorted(k for k in over if k not in ordered)
+        if unknown:
+            raise ConfigError(f"unknown setting{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)}")
+        try:  # checked even while switched off, so turning it on can't break the next start
+            self.build(merge_config(self.read_base(), ordered), self.environ(env))
+        except ValueError as e:
+            raise ConfigError(first_error(e), error_path(e)) from None
+        self._backup(env_too=bool(env))
+        if env:
+            self._write_env(env)
+        header = ("# Written by Athena's console (Settings → Configuration). Merged over athena.yaml when Athena starts;\n"
+                  "# athena.yaml itself is never changed. Mappings merge, lists replace; connectors and mcp_servers merge\n"
+                  "# by name ({name: x, _remove: true} drops one). Secrets aren't kept here: each ${VAR} is in the .env\n"
+                  "# beside this file. Turn the whole file off with _dashboard: {enabled: false}.\n")
+        body = yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, default_flow_style=False, width=120)
+        atomic_write(self.override_file, header + body, 0o600)
+        for k, v in env.items():  # this process sees them now; a restart reads the files again
+            if v is None:
+                if k.startswith(ENV_PREFIX):
+                    os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+                FILE_ENV.add(k)
+        self.error = None
+        self._version = None
+        return moved
+
+    def _externalize(self, over: dict[str, Any], env: dict[str, str | None]) -> int:
+        """Literal values of secret fields move to .env; the override keeps ${VAR}."""
+        moved = 0
+
+        def walk(node: Any, segs: list[Seg], top: str | None) -> None:
+            nonlocal moved
+            if isinstance(node, dict):
+                for k, v in list(node.items()):
+                    here = [*segs, k]
+                    secret = isinstance(v, str) and v and not has_ref(v) and (
+                        is_secret_name(str(k)) or pattern_of(here) in SECRET_PATHS)
+                    if secret:
+                        var = env_var_for(here)
+                        env[var] = v
+                        node[k] = "${" + var + "}"
+                        moved += 1
+                    else:
+                        walk(v, here, top)
+            elif isinstance(node, list):
+                field_name = ITEM_FIELD.get(top or "")
+                for i, v in enumerate(node):
+                    key = item_key(v, field_name) if field_name else None
+                    walk(v, [*segs, Item(key) if key else str(i)], top)
+
+        for top, value in over.items():
+            if not top.startswith("_"):
+                walk(value, [top], top)
+        return moved
+
+    def _backup(self, *, env_too: bool) -> None:
+        folder = self.override_file.parent / BACKUPS
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        for src, wanted in ((self.override_file, True), (self.env_file, env_too)):
+            if wanted and src.is_file():
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                dest = folder / f"{src.name}.{stamp}"
+                shutil.copyfile(src, dest)
+                os.chmod(dest, 0o600)
+                for old in sorted(folder.glob(f"{src.name}.*"))[:-KEEP_BACKUPS]:
+                    old.unlink(missing_ok=True)
+
+    def backups(self) -> list[Path]:
+        folder = self.override_file.parent / BACKUPS
+        return sorted(folder.glob(f"{self.override_file.name}.*"), reverse=True) if folder.is_dir() else []
+
+    def _write_env(self, changes: dict[str, str | None]) -> None:
+        lines = self.env_file.read_text().splitlines() if self.env_file.is_file() else []
+        out, done = [], set()
+        for line in lines:
+            m = _ENV_LINE.match(line)
+            key = m.group(1) if m and not line.lstrip().startswith("#") else None
+            if key in changes:
+                if key in done:
+                    continue
+                done.add(key)
+                if changes[key] is not None:
+                    out.append(f"{key}={quote_env(str(changes[key]))}")
+                continue
+            out.append(line)
+        new = [k for k, v in changes.items() if k not in done and v is not None]
+        if new:
+            marker = "# Athena console secrets (Settings → Configuration)"
+            if marker not in out:
+                if out and out[-1].strip():
+                    out.append("")
+                out.append(marker)
+            out += [f"{k}={quote_env(str(changes[k]))}" for k in new]
+        atomic_write(self.env_file, "\n".join(out) + "\n", 0o600)
+
+    # ----- what a page does ------------------------------------------------------------------------------------------
+
+    def set_values(self, values: dict[str, Any], *, by: str, env: dict[str, str | None] | None = None,
+                   over: dict[str, Any] | None = None) -> list[str]:
+        """Set settings (path → JSON-like value), each written only where it differs from athena.yaml. Returns the
+        paths that changed."""
+        over = copy.deepcopy(self.read_override() if over is None else over)
+        if not self.enabled(over):
+            raise ConfigError("Dashboard changes are off: turn on \"Overrides athena.yaml\" first")
+        base_raw = self.read_base()
+        eff = self.effective().model_dump(mode="json")
+        base = self.base_config().model_dump(mode="json")
+        changed = []
+        for path, value in values.items():
+            segs = parse_path(path)
+            if value == raw_get(eff, segs):
+                continue
+            changed.append(path)
+            if value == raw_get(base, segs):  # athena.yaml (or the default) says the same: nothing to override
+                _delete(over, segs, base_raw)
+            else:
+                _set(over, segs, value, self.merged_raw(over=over, base=base_raw))
+        if changed or env:
+            self.write(over, env, by=by)
+        return changed
+
+    def reset(self, path: str, *, by: str) -> None:
+        """Back to athena.yaml's value (or the default): the override forgets the setting, and its secret."""
+        over = self.read_override()
+        segs = parse_path(path)
+        old = raw_get(over, segs)
+        _delete(over, segs, self.read_base())
+        env = {}
+        var = ref_name(old)
+        if var and var.startswith(ENV_PREFIX):
+            env[var] = None
+        self.write(over, env, by=by)
+
+    def reset_section(self, key: str, *, by: str) -> None:
+        over = self.read_override()
+        env: dict[str, str | None] = {}
+        for spec in section(key)["fields"]:
+            top = spec.path.split(".")[0]
+            for var in _refs(over.get(top)):
+                if var.startswith(ENV_PREFIX):
+                    env[var] = None
+            over.pop(top, None)
+        self.write(over, env, by=by)
+
+    def set_secret(self, path: str, value: str | None, *, by: str) -> None:
+        """Replace (value) or clear (None) a secret: the value goes to .env, the override names it."""
+        segs = parse_path(path)
+        if not (pattern_of(segs) in SECRET_PATHS or is_secret_name(str(segs[-1]))):
+            raise ConfigError(f"{path} isn't a secret")
+        var = env_var_for(segs)
+        over = self.read_override()
+        if value is None:
+            self.set_values({path: ""}, by=by, env={var: None}, over=over)
+            return
+        if not value.strip():
+            raise ConfigError("enter the new value, or use Clear")
+        _set(over, segs, "${" + var + "}", self.merged_raw(over=over))
+        self.write(over, {var: value.strip()}, by=by)
+
+    def set_key(self, path: str, value: str, *, by: str) -> str:
+        """A key for a field naming its env variable (model.api_key_env…): stored in .env, the field names it."""
+        segs = parse_path(path)
+        if pattern_of(segs) not in KEY_REFS:
+            raise ConfigError(f"{path} doesn't hold a key")
+        if not value.strip():
+            raise ConfigError("enter the key")
+        var = env_var_for([*segs[:-1], str(segs[-1]).removesuffix("_env")])
+        over = self.read_override()
+        _set(over, segs, var, self.merged_raw(over=over))
+        self.write(over, {var: value.strip()}, by=by)
+        return var
+
+    def save_model(self, *, provider: str, name: str = "", base_url: str = "", api_key: str = "", by: str) -> list[str]:
+        """The setup wizard's brain step: provider, model, endpoint and key, as an override of athena.yaml's `model:`.
+        A new key goes to .env (one variable per provider, so switching back keeps it). "none" = supervisor only."""
+        from .setup import PROVIDERS
+
+        if provider != "none" and provider not in PROVIDERS:
+            raise ConfigError(f"provider must be one of: {', '.join([*PROVIDERS, 'none'])}")
+        eff = self.effective().model_dump(mode="json")["model"]
+        base = self.base_config().model_dump(mode="json")["model"]
+        values: dict[str, Any] = {"model.provider": provider}
+        env: dict[str, str | None] = {}
+        if provider != "none":
+            info, switching = PROVIDERS[provider], provider != eff["provider"]
+            values["model.name"] = name.strip() or None
+            if info.get("base_url"):
+                if not base_url.strip().startswith(("http://", "https://")):
+                    raise ConfigError("enter the endpoint's URL, such as http://localhost:11434/v1", "model.base_url")
+                values["model.base_url"] = base_url.strip()
+            elif switching:  # an endpoint belongs to the provider it was written for
+                values["model.base_url"] = base["base_url"] if base["provider"] == provider else None
+            var = f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY"
+            stored = self.environ()
+            if api_key.strip():
+                env[var] = api_key.strip()
+                values["model.api_key_env"] = var
+            elif switching:
+                values["model.api_key_env"] = var if stored.get(var) else (
+                    base["api_key_env"] if base["provider"] == provider else None)
+            key_env = values.get("model.api_key_env", eff["api_key_env"]) or PROVIDER_KEY_ENV.get(provider)
+            if info["key"] and not (env.get(var) or (key_env and self.environ(env).get(key_env))):
+                raise ConfigError(f"{info['label']} needs an API key", "model.api_key_env")
+        return self.set_values(values, env=env, by=by) or (list(env) and ["model.api_key_env"])
+
+    def key_status(self, segs: list[Seg], cfg: Config | None = None) -> dict[str, Any]:
+        """Whether the key a KEY_REFS field points at is set (in the environment or the dashboard's .env)."""
+        eff = (cfg or self.effective()).model_dump(mode="json")
+        name = raw_get(eff, segs)
+        provider = raw_get(eff, segs[:-1] + ["provider"]) if segs[-1] == "api_key_env" else MISSING
+        if provider in (None, MISSING) and segs[0] == "models":
+            provider = eff["model"]["provider"]
+        default = PROVIDER_KEY_ENV.get(provider) if isinstance(provider, str) else None
+        if segs[0] == "techwatch":
+            default = None
+        var = name if isinstance(name, str) and name else default
+        env = self.environ()
+        return {"var": var, "set": bool(var and env.get(var)), "dashboard": bool(var and var.startswith(ENV_PREFIX))}
+
+    def set_enabled(self, on: bool, *, by: str) -> None:
+        over = self.read_override()
+        meta = over.get(DASHBOARD_KEY) if isinstance(over.get(DASHBOARD_KEY), dict) else {}
+        over[DASHBOARD_KEY] = {**meta, "enabled": bool(on)}
+        self.write(over, by=by)
+
+    def save_raw(self, text: str, *, by: str) -> int:
+        try:
+            loaded = yaml.safe_load(text) if text.strip() else {}
+        except yaml.YAMLError as e:
+            mark = getattr(e, "problem_mark", None)
+            raise ConfigError(f"That isn't valid YAML{f' (line {mark.line + 1})' if mark else ''}") from None
+        if not isinstance(loaded, dict):
+            raise ConfigError("The override must be a mapping of settings, like athena.yaml")
+        loaded.setdefault(DASHBOARD_KEY, {"enabled": self.enabled()})
+        return self.write(loaded, by=by)
+
+    def add_item(self, top: str, item: dict[str, Any], *, by: str) -> None:
+        if top not in ITEM_FIELD:
+            raise ConfigError(f"{top} has no items")
+        key_field = ITEM_FIELD[top]
+        key = item_key(item, key_field)
+        if not key:
+            raise ConfigError(f"give it a {key_field}")
+        eff = self.merged_raw()
+        if any(item_key(x, key_field) == key for x in eff.get(top) or []):
+            raise ConfigError(f"there is already one named {key}")
+        over = self.read_override()
+        if top in REPLACE_LISTS:
+            over[top] = [*copy.deepcopy(eff.get(top) or []), item]
+        else:
+            patches = [p for p in over.get(top) or [] if item_key(p, key_field) != key]
+            over[top] = [*patches, item]
+        self.write(over, by=by)
+
+    def remove_item(self, top: str, key: str, *, by: str) -> None:
+        if top not in ITEM_FIELD:
+            raise ConfigError(f"{top} has no items")
+        key_field = ITEM_FIELD[top]
+        over = self.read_override()
+        base = self.read_base()
+        if top in REPLACE_LISTS:
+            over[top] = [x for x in copy.deepcopy(self.merged_raw(over=over, base=base).get(top) or [])
+                         if item_key(x, key_field) != key]
+            if over[top] == (base.get(top) or []):
+                over.pop(top)
+        else:
+            patches = [p for p in over.get(top) or [] if item_key(p, key_field) != key]
+            if any(item_key(x, key_field) == key for x in base.get(top) or []):
+                patches.append({key_field: key, REMOVE_KEY: True})
+            over[top] = patches
+        self.write(over, by=by)
+
+    # ----- applying ----------------------------------------------------------------------------------------------------
+
+    def apply_live(self, athena: Athena, before: dict[str, Any]) -> list[str]:
+        """Copy LIVE settings that the last write changed into the running Athena. Returns their names."""
+        after_cfg = self.effective()
+        after = after_cfg.model_dump(mode="json")
+        raw = self.merged_raw()
+        cfg = athena.config
+        changed = [k for k in LIVE if before.get(k) != after.get(k)]
+        for key in changed:
+            setattr(cfg, key, copy.deepcopy(getattr(after_cfg, key)))
+            if key not in raw:  # not set anywhere: the wizard's own value may apply again
+                cfg.__pydantic_fields_set__.discard(key)
+        if athena.setup is not None and changed:
+            athena.setup.adopt(changed)
+            athena.setup.apply()
+        if changed:
+            from .brain import Brain
+
+            athena.brain = Brain(cfg, athena.toolbox, athena.db, None)
+        return changed
+
+
+def first_error(e: Exception) -> str:
+    errors = getattr(e, "errors", None)
+    if callable(errors):
+        try:
+            first = errors()[0]
+            loc = ".".join(str(x) for x in first.get("loc", ()) if x != "__root__")
+            msg = str(first.get("msg", "")).removeprefix("Value error, ")
+            return f"{loc}: {msg}" if loc else msg
+        except Exception:  # noqa: BLE001  (fall back to the plain message)
+            pass
+    return str(e).splitlines()[0]
+
+
+def error_path(e: Exception) -> str | None:
+    errors = getattr(e, "errors", None)
+    if callable(errors):
+        try:
+            loc = errors()[0].get("loc", ())
+            return ".".join(str(x) for x in loc if isinstance(x, str)) or None
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _refs(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [m.group(1) for m in REF.finditer(value)]
+    if isinstance(value, dict):
+        return [v for x in value.values() for v in _refs(x)]
+    if isinstance(value, list):
+        return [v for x in value for v in _refs(x)]
+    return []
+
+
+def _prune(node: Any) -> Any:
+    """Drop empty mappings the editing left behind (an empty list or "" is a real value and stays)."""
+    if isinstance(node, dict):
+        out = {}
+        for k, v in node.items():
+            v = _prune(v)
+            if isinstance(v, dict) and not v and k != DASHBOARD_KEY:
+                continue
+            out[k] = v
+        return out
+    if isinstance(node, list):
+        return [_prune(v) for v in node]
+    return node
+
+
+def _set(over: dict[str, Any], segs: list[Seg], value: Any, effective_raw: dict[str, Any]) -> None:
+    top = str(segs[0])
+    if top in REPLACE_LISTS and len(segs) > 1:
+        if top not in over:
+            over[top] = copy.deepcopy(effective_raw.get(top) or [])
+        node: Any = over
+    elif top in KEYED_LISTS and len(segs) > 1:
+        patches = over.setdefault(top, [])
+        key = segs[1].key if isinstance(segs[1], Item) else str(segs[1])
+        patch = next((p for p in patches if item_key(p, KEYED_LISTS[top]) == key), None)
+        if patch is None:
+            patch = {KEYED_LISTS[top]: key}
+            patches.append(patch)
+        _set_in(patch, segs[2:], value)
+        return
+    else:
+        node = over
+    _set_in(node, segs, value, top)
+
+
+def _set_in(node: Any, segs: list[Seg], value: Any, top: str | None = None) -> None:
+    for i, seg in enumerate(segs):
+        last = i == len(segs) - 1
+        if isinstance(seg, Item):
+            field_name = ITEM_FIELD.get(top or "", "name")
+            found = next((x for x in node if item_key(x, field_name) == seg.key), None) if isinstance(node, list) else None
+            if found is None:
+                raise ConfigError(f"no item {seg.key}")
+            node = found
+            continue
+        if last:
+            node[seg] = value
+        else:
+            if not isinstance(node.get(seg), (dict, list)):
+                node[seg] = {}
+            node = node[seg]
+
+
+def _delete(over: dict[str, Any], segs: list[Seg], base_raw: dict[str, Any]) -> None:
+    top = str(segs[0])
+    if top in REPLACE_LISTS and len(segs) > 1:
+        if top not in over:
+            return
+        item = raw_get(over, segs[:2])
+        base_item = raw_get(base_raw, segs[:2])
+        if isinstance(item, dict) and len(segs) > 2:
+            base_value = raw_get(base_item, segs[2:]) if isinstance(base_item, dict) else MISSING
+            parent = raw_get(item, segs[2:-1]) if len(segs) > 3 else item
+            if isinstance(parent, dict):
+                if base_value is MISSING:
+                    parent.pop(str(segs[-1]), None)
+                else:
+                    parent[str(segs[-1])] = copy.deepcopy(base_value)
+        if over[top] == (base_raw.get(top) or []):
+            over.pop(top)
+        return
+    if top in KEYED_LISTS and len(segs) > 1:
+        key = segs[1].key if isinstance(segs[1], Item) else str(segs[1])
+        patches = over.get(top) or []
+        for patch in patches:
+            if item_key(patch, KEYED_LISTS[top]) == key:
+                if len(segs) == 2:
+                    patches.remove(patch)
+                else:
+                    _pop_in(patch, segs[2:])
+                    if set(patch) <= {KEYED_LISTS[top], "type"}:
+                        patches.remove(patch)
+                break
+        if not patches:
+            over.pop(top, None)
+        return
+    _pop_in(over, segs)
+
+
+def _pop_in(node: dict[str, Any], segs: list[Seg]) -> None:
+    trail = []
+    for seg in segs[:-1]:
+        if not isinstance(node, dict) or seg not in node:
+            return
+        trail.append((node, seg))
+        node = node[seg]
+    if isinstance(node, dict):
+        node.pop(str(segs[-1]), None)
+    for parent, seg in reversed(trail):
+        if parent[seg] == {}:
+            parent.pop(seg)
+
+
+def features_view(cfg: Config) -> list[dict[str, Any]]:
+    return [{"name": n, "desc": d, "on": bool(cfg.features.get(n))} for n, d in FEATURES.items()]

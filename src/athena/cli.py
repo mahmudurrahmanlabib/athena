@@ -102,13 +102,19 @@ def cmd_chat(args: argparse.Namespace) -> None:
 def cmd_serve(args: argparse.Namespace) -> None:
     import uvicorn
 
+    from . import restart
     from .web.app import create_app
 
     athena = _athena(args)
     cfg = athena.config.web
     _banner()
-    uvicorn.run(create_app(athena, run_loop=not args.no_loop), host=args.host or cfg.host, port=args.port or cfg.port,
-                log_level="info", proxy_headers=True)
+    server = uvicorn.Server(uvicorn.Config(create_app(athena, run_loop=not args.no_loop), host=args.host or cfg.host,
+                                           port=args.port or cfg.port, log_level="info", proxy_headers=True,
+                                           timeout_graceful_shutdown=restart.GRACE_SECONDS))
+    restart.register_server(server)  # Settings → Configuration → Restart Athena stops it, then:
+    server.run()
+    if restart.requested():
+        restart.exec_now()
 
 
 def cmd_acp(args: argparse.Namespace) -> None:

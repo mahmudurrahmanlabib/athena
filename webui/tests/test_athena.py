@@ -202,3 +202,90 @@ def test_athena_settings_are_read_and_checked(tmp_path):
         config.load(env, environ={})
     with pytest.raises(config.ConfigError, match="full address"):
         config.load(tmp_path / "none", environ={"ATHENA_URL": "athena:8088", "ATHENA_REVIEWER_TOKEN": "t"})
+
+
+# ----- Athena's settings changed: its `athena acp` agents restart, never during a reply -------------------------------
+
+
+@pytest.fixture
+async def versioned_athena(aiohttp_server):
+    """An Athena whose answers carry X-Athena-Config, the version of its config files."""
+    state = {"version": "v1"}
+
+    async def handle(request: web.Request) -> web.Response:
+        return web.json_response({"ok": True}, headers={"X-Athena-Config": state["version"]})
+
+    app = web.Application()
+    app.router.add_route("*", "/api/{tail:.+}", handle)
+    app.router.add_get("/healthz", handle)
+    server = await aiohttp_server(app)
+    server.state = state
+    return server
+
+
+def with_athena_agent(settings_for, server, tmp_path):
+    import sys
+
+    from agentwebui.config import Agent
+    from tests.conftest import FAKE_AGENT
+
+    from dataclasses import replace
+
+    agents = (Agent("athena", "Athena", (sys.executable, FAKE_AGENT), str(tmp_path)),
+              Agent("other", "Other", (sys.executable, FAKE_AGENT), str(tmp_path)))
+    return replace(athena_settings(settings_for, server), agents=agents)
+
+
+def test_athenas_agents_are_found_by_id_or_command(tmp_path):
+    from agentwebui.config import Agent
+
+    settings = config.Settings(agents=(Agent("athena", "A", ("x",), "."), Agent("ops", "B", ("/opt/athena/bin/athena", "acp"), "."),
+                                       Agent("claude", "C", ("claude-agent-acp",), ".")))
+    assert athena.athena_agents(settings) == ("athena", "ops")
+
+
+async def test_a_new_athena_config_restarts_its_idle_agents(settings_for, client_for, versioned_athena, tmp_path):
+    from agentwebui.server import AGENTS
+
+    client = await client_for(with_athena_agent(settings_for, versioned_athena, tmp_path))
+    agents = client.app[AGENTS]
+    mine, other = agents.get("athena"), agents.get("other")
+    await mine.start()
+    await other.start()
+    assert (await client.get("/api/athena/status")).status == 200  # the first version is only remembered
+    assert mine.running and client.app[athena.BRIDGE].config_version == "v1"
+    versioned_athena.state["version"] = "v2"
+    assert (await client.get("/api/athena/status")).status == 200
+    assert not mine.running and other.running  # only Athena's agent; the next message starts it with the new settings
+    await other.stop()
+
+
+async def test_an_agent_in_the_middle_of_a_reply_restarts_after_it(settings_for, client_for, versioned_athena, tmp_path):
+    from agentwebui.acp import Session
+    from agentwebui.server import AGENTS
+
+    client = await client_for(with_athena_agent(settings_for, versioned_athena, tmp_path))
+    process = client.app[AGENTS].get("athena")
+    await process.start()
+    await client.get("/api/athena/status")
+    process.sessions["s1"] = Session(str(tmp_path))
+    process.sessions["s1"].turn = object()  # a reply in progress
+    versioned_athena.state["version"] = "v2"
+    await client.get("/api/athena/status")
+    assert process.running and process.stale
+    process.sessions["s1"].turn = None  # the reply is done: the next message restarts it first
+    session_id, _session, _lost = await process.open(str(tmp_path))
+    assert session_id and not process.stale and process.running
+    await process.stop()
+
+
+async def test_the_watcher_reads_the_version_from_healthz(settings_for, client_for, versioned_athena, tmp_path, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(athena, "CONFIG_POLL_SECONDS", 0.05)
+    client = await client_for(with_athena_agent(settings_for, versioned_athena, tmp_path))
+    for _ in range(40):
+        if client.app[athena.BRIDGE].config_version == "v1":
+            break
+        await asyncio.sleep(0.05)
+    assert client.app[athena.BRIDGE].config_version == "v1"
