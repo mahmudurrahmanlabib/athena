@@ -76,6 +76,7 @@ class Dispatcher:
         # (kind, product_id, default level) -> the level a new draft gets (automation.levels: per-product overrides)
         self.level_for: Callable[[str, str | None, int], int] | None = None
         self.on_sent: list[Callable[[Draft], Awaitable[None]]] = []
+        self.on_review: list[Callable[[Draft], Awaitable[Any]]] = []  # a draft went to reviewers (autosend.py)
 
     # ----- drafting ---------------------------------------------------------------
 
@@ -137,6 +138,11 @@ class Dispatcher:
                 log.warning("auto-dispatch of %s failed: %s", draft.id, e)
         else:
             await self.notify_team(self._headline(draft), draft=self.describe(draft), kind="approval")
+            for hook in self.on_review:  # auto-send may schedule it for the assignee (features.auto_send)
+                try:
+                    await hook(draft)
+                except Exception:
+                    log.exception("on_review hook failed for %s", draft.id)
         return self.get(draft.id) or draft
 
     async def acknowledge(self, case_id: str) -> Draft | None:
