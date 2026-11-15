@@ -265,7 +265,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         state = auto_send_state(athena, p, profile)
         return {"user": user, "profile": profile, "settings": settings, "member": member, "role_label": ROLE_LABELS.get(p.role, p.role),
                 "admins": admin_names(), "creator": (creator.name or creator.email) if creator and creator.role == "admin" else None,
-                "photo_url": avatar_url(user, profile, settings, size=224), "hours_line": hours_text(profile),
+                "photo_url": avatar_url(user, profile, settings, size=224),
+                "hours_line": hours_text(profile) + (f" in your {member.surface.capitalize()} DM" if member else ""),
                 "calendar_sources": sources, "calendar_week": len([e for e in week if e.busy]), "calendar_prefs": cal.prefs(profile),
                 "notify_level": (member.notify_level if member else (profile.notify or {}).get("level")) or "important",
                 "notify_options": NOTIFY, "notify_seg": [(k, label) for k, label, _ in NOTIFY], "send_options": SEND, "send": state, "timezones": timezone_options(),
@@ -347,9 +348,14 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     raise ProfileError("your name can't be empty")
                 if name != (user_or_404(p.id).name or ""):
                     accounts.update(p.id, by=p.id, name=name)
-                update_profile(athena.db, p.id, by=p.id, org_id=org, title=form.get("title") or "", phone=form.get("phone") or "",
-                               timezone=form.get("timezone") or "UTC")
-                sync_team_member(athena, p.id, get_profile(athena.db, p.id))
+                current = get_profile(athena.db, p.id)
+                wanted = {"title": str(form.get("title") or "").strip(), "phone": str(form.get("phone") or "").strip(),
+                          "timezone": str(form.get("timezone") or "UTC")}
+                changed = {k: v for k, v in wanted.items() if getattr(current, k) != v}
+                if changed:  # autosave posts often: only real changes reach the profile and the audit log
+                    profile = update_profile(athena.db, p.id, by=p.id, org_id=org, **changed)
+                    if "timezone" in changed:
+                        sync_team_member(athena, p.id, profile)
             elif section == "notify":
                 level = str(form.get("level") or "")
                 if level not in {k for k, _, _ in NOTIFY}:

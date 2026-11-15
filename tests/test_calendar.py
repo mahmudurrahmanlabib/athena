@@ -242,15 +242,22 @@ def test_tick_reads_due_calendars_and_does_nothing_without_any(athena, sam, feed
     assert asyncio.run(cal.tick(athena)) is None
     src = cal.add_source(athena, sam.id, GOOGLE, by=sam.id)
     feed["text"] = ics(vevent("a", soon(120)))
-    stats = asyncio.run(cal.tick(athena))
+    stats = asyncio.run(cal.tick(athena, wait=True))
     assert stats == {"calendars_read": 1, "reminders": 0} and feed["calls"] == 1
     assert asyncio.run(cal.tick(athena)) is None, "read again only after 15 minutes"
     with athena.db.session() as s:
         s.get(CalendarSource, src.id).last_fetch_at = now() - timedelta(minutes=16)
-    asyncio.run(cal.tick(athena))
-    assert feed["calls"] == 2
+
+    async def in_the_loop() -> dict[str, int] | None:
+        stats = await cal.tick(athena)  # the proactive loop: reading starts in the background
+        assert await cal.tick(athena) is None or src.id not in cal._reading, "never read twice at once"
+        await asyncio.gather(*list(cal._tasks))
+        return stats
+
+    assert asyncio.run(in_the_loop()) == {"calendars_reading": 1, "reminders": 0}
+    assert feed["calls"] == 2 and not cal._reading
     stats = asyncio.run(athena.tick())
-    assert "calendar" not in stats or stats["calendar"]["calendars_read"] == 0
+    assert "calendar" not in stats, "nothing due: the loop doesn't mention calendars"
 
 
 def test_nudges_wait_while_the_person_is_in_a_meeting(athena, sam, feed, monkeypatch):

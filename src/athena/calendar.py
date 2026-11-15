@@ -339,19 +339,32 @@ def busy(athena: Athena, user_id: str | None, at: datetime | None = None) -> boo
                                                         CalendarEvent.start_at <= at, CalendarEvent.end_at > at)).first() is not None
 
 
-async def tick(athena: Athena, at: datetime | None = None) -> dict[str, int] | None:
-    """Called from the proactive loop: read calendars that are due, then send reminders that are due."""
+_reading: set[str] = set()  # calendars being read in the background right now
+_tasks: set[asyncio.Task[Any]] = set()
+
+
+async def tick(athena: Athena, at: datetime | None = None, *, wait: bool = False) -> dict[str, int] | None:
+    """Called from the proactive loop: send the reminders that are due, and start reading the calendars that are due.
+    Reading happens in the background (a slow calendar never holds up the loop) unless `wait`."""
     at = _naive(at or now())
     with athena.db.session() as s:
-        due = list(s.scalars(select(CalendarSource.id).where(
+        due = [sid for sid in s.scalars(select(CalendarSource.id).where(
             (CalendarSource.last_fetch_at.is_(None)) | (CalendarSource.last_fetch_at <= at - timedelta(minutes=REFRESH_MINUTES)))
-            .order_by(CalendarSource.last_fetch_at).limit(REFRESH_PER_TICK)))
+            .order_by(CalendarSource.last_fetch_at).limit(REFRESH_PER_TICK)) if sid not in _reading]
         anything = due or s.scalars(select(CalendarEvent.id).where(CalendarEvent.reminded_at.is_(None), CalendarEvent.start_at > at,
                                                                      CalendarEvent.start_at <= at + timedelta(minutes=max(REMIND_CHOICES)))).first()
     if not anything:
         return None
-    read = await asyncio.gather(*(refresh(athena, sid) for sid in due)) if due else []
-    return {"calendars_read": sum(1 for r in read if r.ok), "reminders": await send_reminders(athena, at)}
+    reminders = await send_reminders(athena, at)
+    if wait:
+        read = await asyncio.gather(*(refresh(athena, sid) for sid in due))
+        return {"calendars_read": sum(1 for r in read if r.ok), "reminders": reminders}
+    for sid in due:
+        _reading.add(sid)
+        task = asyncio.ensure_future(refresh(athena, sid))
+        _tasks.add(task)
+        task.add_done_callback(lambda t, sid=sid: (_tasks.discard(t), _reading.discard(sid)))
+    return {"calendars_reading": len(due), "reminders": reminders}
 
 
 async def send_reminders(athena: Athena, at: datetime | None = None) -> int:

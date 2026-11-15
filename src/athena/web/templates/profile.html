@@ -50,7 +50,7 @@
         {% if lookup %}
         <div class="ev-note ok"><span class="tile ok">{{ ui.icon('refresh', 18) }}</span><span><b>Synced from Gravatar</b><span>Athena shows the Gravatar for {{ user.email or 'your sign-in email' }}. Change your photo on Gravatar and Athena picks it up automatically. No Gravatar? Your initials show instead.</span></span></div>
         {% else %}
-        {{ ui.callout("Your admin turned off Gravatar lookups for sign-in emails (Settings → Access). Paste a Gravatar profile link or upload a photo instead.", "info") }}
+        {{ ui.callout("Your admin turned off Gravatar lookups for sign-in emails. Paste a Gravatar profile link or upload a photo instead.", "info") }}
         {% endif %}
       </div>
 
