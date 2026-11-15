@@ -13,6 +13,7 @@ import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
+import athena as athena_pkg
 from athena import morning as mornings
 from athena.access import set_user_projects
 from athena.db import Case, Draft, Incident, Product, QuestLog, now
@@ -311,6 +312,7 @@ def test_meetings_and_quests_come_from_the_other_slices_when_present(tmp_path, m
     goals.quests_for = lambda athena, user_id: [{"id": "q1", "title": "Clear 3 approvals", "done": True, "points": 20},  # type: ignore[attr-defined]
                                                 {"id": "q2", "title": "Verify 2 entries", "done": False, "points": 10}]
     monkeypatch.setitem(sys.modules, "athena.calendar", cal)
+    monkeypatch.setattr(athena_pkg, "calendar", cal)  # `from . import calendar` reads the package attribute first
     monkeypatch.setitem(sys.modules, "athena.goals", goals)
     client = signed_in(athena)
     data = client.get("/api/me/morning").json()
@@ -352,6 +354,7 @@ def test_other_slices_signatures_without_the_runtime_and_failures(tmp_path, monk
     cal = types.ModuleType("athena.calendar")
     cal.upcoming = lambda user_id, hours=24: [{"title": f"Stand-up for {user_id}", "start": "2026-11-16T09:00:00Z"}]  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "athena.calendar", cal)
+    monkeypatch.setattr(athena_pkg, "calendar", cal)
     (row,) = mornings.meetings(athena, "sam")
     assert row["title"] == "Stand-up for sam" and row["end"] is None
     cal.upcoming = lambda *a, **k: 1 / 0  # type: ignore[attr-defined]

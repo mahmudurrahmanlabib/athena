@@ -303,7 +303,7 @@ def test_entries_athena_proposed_are_verified_rejected_or_undone(tmp_path):
     other = athena.knowledge.add("Elsewhere", "Not this product.", kind="faq", product="Other", status="proposed")
     with TestClient(create_app(athena, run_loop=False)) as c:
         csrf = token(c.get(f"/products/{p.id}", auth=("lead", "lead-token")).text)
-        agent_csrf = token(c.get("/knowledge", auth=("agent", "agent-token")).text)  # any reviewer may verify
+        agent_csrf = token(c.get("/knowledge?panel=write", auth=("agent", "agent-token")).text)  # any reviewer may verify
         for verb, status in (("verified", "verified"), ("proposed", "proposed"), ("rejected", "rejected")):
             r = c.post(f"/products/{p.id}/knowledge/{entry.id}/{verb}", auth=("agent", "agent-token"), data={"token": agent_csrf},
                        follow_redirects=False)
