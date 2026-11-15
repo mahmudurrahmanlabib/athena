@@ -1,7 +1,10 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Approvals{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
 {% block content %}
-<h1>Waiting for approval</h1>
-<p class="note">Approving binds to the exact revision you see. If Athena or a colleague changes the draft, approve again.</p>
-{% for d in drafts %}{% include "_draft.html" %}{% else %}<div class="panel note">Nothing waiting. Athena will ask when it needs you.</div>{% endfor %}
+{{ ui.page_head("Waiting for approval", "Approving binds to the exact revision you see. If Athena or a colleague changes the draft, approve again.") }}
+<div class="fx-drafts">
+{% for d in drafts %}{% include "_draft.html" %}{% else %}{{ ui.empty("Nothing waiting", "Athena will ask when it needs you.", "check-circle") }}{% endfor %}
+</div>
 {% endblock %}

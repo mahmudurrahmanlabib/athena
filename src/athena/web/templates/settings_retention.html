@@ -2,14 +2,14 @@
 {% import "_ui.html" as ui %}
 {#- Settings → Data & retention (audit: personal data had no retention rule). web/retention.py, athena/retention.py. -#}
 {% block title %}Data & retention{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/companions.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css"><link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
 {% block content %}
 {{ ui.page_head("Data & retention", "How long Athena keeps what customers sent, and how to delete one customer's data. Nothing is deleted until you choose a period.") }}
 {% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize ~ '.', 'ok', role='status') }}{% endif %}
 
 <section class="section">
   {{ ui.section_head("Keep periods") }}
-  <form method="post" action="/settings/retention/periods" class="stack" id="periods">
+  <form method="post" action="/settings/retention/periods" class="fx-stack" id="periods">
     <input type="hidden" name="token" value="{{ csrf }}">
     <div class="form-rows rt-periods">
       {% for key, src in sources.items() %}
@@ -22,7 +22,7 @@
         <span class="frow-hint">{{ src.what }}{% if n is not none %} · <b>{{ n }}</b> would go today{% endif %}</span>
       </div>
       {% endfor %}
-      <div class="frow"><span class="frow-label">Audit log</span><span class="frow-value">Kept</span><span class="frow-hint">Who approved, sent or changed what. Entries about deleted cases keep who and when, and lose their details.</span></div>
+      <div class="frow"><span class="frow-label">Audit log</span><span class="frow-value fx-kept">{{ ui.icon("lock", 14) }} Always kept</span><span class="frow-hint">Who approved, sent or changed what. Entries about deleted cases keep who and when, and lose their details.</span></div>
     </div>
     <div class="cluster">
       <button class="primary">Save keep periods</button>
@@ -41,9 +41,9 @@
   {{ ui.section_head("Delete one customer's data") }}
   <div class="card stack">
     <p class="mb-0">Find a customer by their exact email address. Deleting removes every case of theirs with its messages, drafts, replies sent, follow-ups and survey answers, knowledge kept only about them, and events that name them. It can't be undone.</p>
-    <form method="get" action="/settings/retention#customer" class="cluster" role="search">
+    <form method="get" action="/settings/retention#customer" class="fx-input-btn" role="search">
       <label class="sr-only" for="rt-q">Customer email</label>
-      <input id="rt-q" type="email" name="q" value="{{ q }}" placeholder="customer@example.com" required style="flex:1 1 260px">
+      <input id="rt-q" type="email" name="q" value="{{ q }}" placeholder="customer@example.com" required>
       <button>{{ ui.icon('search', 16) }}Find</button>
     </form>
     {% if q and not found %}{{ ui.callout("No customer with that exact email.", 'info') }}{% endif %}

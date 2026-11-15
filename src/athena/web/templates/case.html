@@ -2,13 +2,13 @@
 {% set c = snap.case %}
 {% block title %}{{ c.title }}{% endblock %}
 {% block content %}
-<h1>{{ c.title }}</h1>
-<div class="actions" style="margin-top:-8px;margin-bottom:16px">
+{% import "_ui.html" as ui %}
+{% call ui.page_head(c.title) %}<form method="post" action="/ui/cases/{{ c.id }}/work"><input type="hidden" name="token" value="{{ csrf }}"><button>{{ ui.icon('refresh', 16) }}Ask Athena to look again</button></form>{% endcall %}
+<div class="cluster fx-case-chips">
   <span class="chip">{{ c.id }}</span><span class="chip">{{ c.kind }}</span><span class="chip">{{ c.status.replace('_',' ') }}</span>
   <span class="chip {{ c.severity }}">{{ c.severity }}</span>{% if c.product %}<span class="chip">{{ c.product }}</span>{% endif %}
   {% if c.channel %}<span class="chip">via {{ c.channel }}</span>{% endif %}
   {% for f in snap.flags or [] %}<span class="chip flag {{ f.type }}" title="{{ f.reason }}">{{ f.label }}</span>{% endfor %}
-  <form method="post" action="/ui/cases/{{ c.id }}/work"><input type="hidden" name="token" value="{{ csrf }}"><button>Ask Athena to look again</button></form>
 </div>
 {% if snap.customer %}<p class="note">Customer: {{ snap.customer.name or '—' }} {% if snap.customer.email %}&lt;{{ snap.customer.email }}&gt;{% endif %}</p>{% endif %}
 {% if c.summary %}<div class="panel"><b>Athena's summary</b><pre class="body">{{ c.summary }}</pre></div>{% endif %}
@@ -25,9 +25,9 @@
 
 <h2>Conversation</h2>
 {% for m in snap.messages_newest_first %}
-<div class="msg {{ m.direction }}"><div class="meta">{{ m.direction }} · {{ m.author }} · {{ m.at }}</div><pre class="body">{{ m.body }}</pre></div>
+<div class="msg {{ m.direction }}"><div class="meta">{{ m.direction }} · {{ m.author }} · {{ (m.at|string|replace('T', ' '))[:16] }}</div><pre class="body">{{ m.body }}</pre></div>
 {% endfor %}
 
 <h2>Activity</h2>
-<table>{% for a in snap.recent_activity %}<tr><td>{{ a.at }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td></tr>{% endfor %}</table>
+<table>{% for a in snap.recent_activity %}<tr><td class="nowrap">{{ (a.at|string|replace('T', ' '))[:16] }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td></tr>{% endfor %}</table>
 {% endblock %}

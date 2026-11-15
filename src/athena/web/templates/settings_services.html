@@ -6,6 +6,8 @@
 {% block content %}
 {{ ui.page_head("Services", "Companions that run next to Athena: bundled with the compose file, or ones you already run. Each page sets one up and tests it.") }}
 {% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize ~ '.', 'ok', role='status') }}{% endif %}
+<section class="section">
+{{ ui.section_head('Companion services') }}
 <div class="list">
   {% for svc in services %}
   {%- set t = svc.test %}
@@ -20,6 +22,7 @@
   {% endif %}
 </div>
 <p class="section-foot">Secrets are encrypted with the server key and only shown as ••••last4.</p>
+</section>
 {% call ui.dev_details() %}
 <p class="note mb-0">Bundled services are compose profiles (<code>COMPOSE_PROFILES</code> in .env, or <code>install.sh --with n8n,uptime-kuma</code>; see docs/DEPLOYMENT.md). API: <code>GET /api/services</code>, <code>PUT /api/services/{name}</code>, <code>POST /api/services/{name}/test</code>.</p>
 {% endcall %}

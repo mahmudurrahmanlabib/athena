@@ -130,3 +130,105 @@ label.fx-add:focus-within { outline: 2px solid var(--lav-2); outline-offset: -2p
 .fx-state { display: inline-flex; align-items: center; gap: 6px; }
 .fx-state .dot { width: 7px; height: 7px; margin: 0; box-shadow: none; background: var(--tx-4); }
 .fx-state.ok .dot { background: var(--ok); } .fx-state.warn .dot { background: var(--warn); } .fx-state.bad .dot { background: var(--bad); } .fx-state.info .dot { background: var(--lav-2); }
+
+/* ----- Overview (home_overview.html): the area chart, the SLA line, waiting rows, the checklist -------------------- */
+.fx-area { position: relative; height: 180px; margin-top: 8px; }
+.fx-area svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.fx-area .grid { stroke: rgba(255,255,255,.05); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.fx-area .line { fill: none; stroke: #B9A6FF; stroke-width: 2.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.fx-area-now { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #fff; border: 3px solid #8B6CFF; box-shadow: 0 0 14px rgba(139,108,255,.9); }
+.fx-area-axis { position: relative; height: 20px; font-size: 13px; color: var(--tx-3); }
+.fx-area-axis span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.fx-area-axis span.first { transform: none; }
+.fx-area-axis span.last { transform: translateX(-100%); }
+.stat > .fx-kpi-line { display: block; order: 1; height: 3px; margin-top: 6px; border-radius: var(--pill); background: rgba(255,255,255,.06); overflow: hidden; }
+.fx-kpi-line > i { display: block; height: 100%; border-radius: var(--pill); background: var(--ok); box-shadow: 0 0 10px rgba(52,211,153,.6); }
+.ov-stats .stat { justify-content: flex-start; }
+.ov-wait a, .ov-check a, .ov-check summary { text-decoration: none; }
+.ov-wait a:hover .row-title { text-decoration: underline; }
+.ov-wait .row-main { flex: 1 1 0; }
+.ov-wait .row-end { flex-direction: row; }
+.ov-check { align-items: flex-start; }
+.fx-more-done > summary { font-size: 13px; color: var(--tx-4); list-style: none; }
+.fx-more-done > summary::-webkit-details-marker { display: none; }
+.fx-more-done > ul { margin-top: 10px; }
+@media (max-width: 640px) {
+  .ov-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .ov-stats .stat > span:not(.tile):not(.stat-sub) { font-size: 13px; }
+}
+.ov-wide .fx-area { flex: 1 1 180px; min-height: 180px; }
+
+/* ----- Settings → Teams: two even columns, a lone last card spans the row, the explainer is a full-width band ----- */
+.with-side > .content-col { container-type: inline-size; }
+.pp-teams { grid-template-columns: minmax(0, 1fr); margin-bottom: 0; }
+@container (min-width: 620px) {
+  .pp-teams { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pp-teams > .pp-team:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+.pp-team-levels { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--sep); }
+.pp-team-how { display: grid; grid-template-columns: minmax(160px, 220px) minmax(0, 1fr); gap: 8px 24px; align-items: start; padding: 20px 24px; margin-bottom: 28px; }
+.pp-team-how b { grid-row: span 2; }
+@container (max-width: 619px) { .pp-team-how { grid-template-columns: minmax(0, 1fr); } .pp-team-how b { grid-row: auto; } }
+.pp-new-team { flex-wrap: nowrap; align-items: stretch; }
+.pp-new-team input { flex: 0 1 220px; height: 44px; }
+@media (max-width: 640px) { .pp-new-team { width: 100%; } .pp-new-team input { flex: 1 1 auto; } }
+
+/* ----- settings forms: eyebrow over each box, pairs side by side with inputs on one baseline -------------------- */
+.fx-settings { display: flex; flex-direction: column; gap: 24px; }
+.fx-settings-group { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.fx-settings-card { display: flex; flex-direction: column; gap: 14px; }
+.fx-settings-card > .field-hint { margin-top: -6px; }
+.fx-pair { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); align-items: end; }
+.fx-toggles { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; border-top: 1px solid var(--sep); }
+.fx-toggles:first-child { padding-top: 0; border-top: 0; }
+@media (max-width: 640px) { .fx-pair > .field[aria-hidden="true"] { display: none; } }
+
+/* ----- Data & retention: every row label · bordered select · hint, the audit row the same shape -------------------- */
+.fx-stack { display: flex; flex-direction: column; gap: 14px; }
+.rt-periods .frow select { flex: 0 1 220px; max-width: 220px; min-height: 44px; padding: 0 38px 0 14px; border: 1px solid var(--line-2); border-radius: var(--r-input);
+  background-color: var(--glass-2); background-position: right 12px center; }
+.rt-periods .frow .fx-kept { flex: 0 1 220px; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; white-space: nowrap; color: var(--tx-2);
+  border-radius: var(--r-input); background: rgba(255,255,255,.03); border: 1px dashed var(--line-2); }
+@media (max-width: 640px) { .rt-periods .frow select, .rt-periods .frow .fx-kept { flex: 1 1 100%; max-width: none; } .rt-periods .frow { gap: 6px; } }
+
+/* ----- Settings → Health: groups in two even columns; boxes in a row share a height; every row has a tile ---------- */
+.hl-groups.fx-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: stretch; }
+@container (min-width: 720px) {
+  .hl-groups.fx-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hl-groups.fx-groups > .fx-span, .hl-groups.fx-groups > .empty { grid-column: 1 / -1; }
+}
+.hl-groups.fx-groups > .hl-group { margin: 0; }
+.hl-groups.fx-groups > .hl-group > .list { flex: 1; }
+.hl-group .row-end { flex: 0 1 auto; }
+
+/* ----- balanced card grids: 1, 2 or 3 columns by the content width; the last row is filled edge to edge ----------
+   (a lone last card spans the row; two cards under a row of three share it half and half) */
+.cx-grid { grid-template-columns: minmax(0, 1fr); }
+@container (min-width: 540px) {
+  .cx-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cx-grid > .cx-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+@container (min-width: 860px) {
+  .cx-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .cx-grid > .cx-card { grid-column: span 2; }
+  .cx-grid > .cx-card:last-child:nth-child(odd) { grid-column: span 2; }
+  .cx-grid > .cx-card:last-child:nth-child(3n+1) { grid-column: 1 / -1; }
+  .cx-grid > .cx-card:last-child:nth-child(3n+2), .cx-grid > .cx-card:nth-last-child(2):nth-child(3n+1) { grid-column: span 3; }
+}
+.cx-grid > .cx-wide { grid-column: 1 / -1; }
+.cx-start-card { align-items: flex-start; }
+.cx-start-card > .pill { margin-top: 10px; }
+.cx-search { min-height: 44px; border-radius: var(--r-input); border: 1px solid var(--line-2); background: var(--glass-2); }
+.cx-search:focus-within { border-color: rgba(167,139,250,.7); box-shadow: 0 0 0 4px rgba(124,92,255,.18); }
+
+/* two controls side by side with their labels on one line (Knowledge: Project + where it comes from) */
+.fx-pair-top { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px 20px; align-items: start; }
+.fx-pair-top > * { min-width: 0; margin: 0; }
+.hl-groups.fx-groups .row { flex-wrap: nowrap; }
+.hl-groups.fx-groups .row-main { flex: 1 1 auto; }
+.hl-groups.fx-groups .row-end { flex: 0 1 auto; max-width: 48%; text-align: right; }
+@media (max-width: 640px) { .hl-groups.fx-groups .row { flex-wrap: wrap; } .hl-groups.fx-groups .row-end { max-width: none; } }
+.pp-members a { text-decoration: none; }
+.pp-members a:hover { text-decoration: underline; }
+.pp-who .row { align-items: center; }
+.cx-toolbar .tabs a { padding: 0 10px; }

@@ -1,27 +1,66 @@
 {% extends "settings_layout.html" %}{% set tab = 'access' %}
+{#- Settings → Access: who may sign in and how (accounts settings). Grouped like Data & retention: an eyebrow over each
+    box, labelled fields at the standard size, pairs side by side, on/off as switches. -#}
+{% import "_ui.html" as ui %}
 {% block title %}Access{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
 {% block content %}
-<h1>Access</h1>
-{% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
-<form method="post" action="/settings/access" class="panel stack">
+{{ ui.page_head("Access", "Who may have an account, how strong passwords must be, and how long a sign-in lasts. Only Admins change these.") }}
+{% if request.query_params.get('done') %}{{ ui.callout("Saved.", 'ok', role='status') }}{% endif %}
+<form method="post" action="/settings/access" class="fx-settings">
   <input type="hidden" name="token" value="{{ csrf }}">
-  <label>Allowed email domains<input type="text" name="allowed_email_domains" value="{{ settings.allowed_email_domains|join(' ') }}" placeholder="example.com"></label>
-  <p class="note">Space-separated. Admins can't create an account outside these. Empty allows any domain.</p>
-  <h2>Passwords</h2>
-  <label>Shortest password<input type="number" name="password_min_length" min="8" max="128" value="{{ settings.password_min_length }}"></label>
-  <label class="check"><input type="checkbox" name="password_require_mixed_case" {% if settings.password_require_mixed_case %}checked{% endif %}> Upper- and lowercase letters</label>
-  <label class="check"><input type="checkbox" name="password_require_digit" {% if settings.password_require_digit %}checked{% endif %}> A digit</label>
-  <label class="check"><input type="checkbox" name="password_require_symbol" {% if settings.password_require_symbol %}checked{% endif %}> A symbol</label>
-  <h2>Sessions and sign-in</h2>
-  <label>Session length, hours<input type="number" name="session_hours" min="0.25" max="2160" step="0.25" value="{{ settings.session_hours }}"></label>
-  <p class="note">Shortening it also shortens sessions already open.</p>
-  <label>Wrong tries allowed<input type="number" name="login_max_tries" min="3" max="100" value="{{ settings.login_max_tries }}"></label>
-  <label>…per this many minutes, per address and per account<input type="number" name="login_window_minutes" min="1" max="1440" value="{{ settings.login_window_minutes }}"></label>
-  <label class="check"><input type="checkbox" name="totp_allowed" {% if settings.totp_allowed %}checked{% endif %}> People may turn on two-factor sign-in (authenticator app)</label>
-  <h2>New people</h2>
-  <label>Unused temporary passwords stop working after, hours<input type="number" name="temp_password_hours" min="1" max="720" step="1" value="{{ settings.temp_password_hours|int }}"></label>
-  <p class="note">For a new account or a reset. People shows each one’s age; make a new one there once it expires.</p>
-  <label class="check"><input type="checkbox" name="gravatar_lookup" {% if settings.gravatar_lookup %}checked{% endif %}> Show Gravatar photos for sign-in emails (the browser asks Gravatar with a hash of the address)</label>
-  <div class="actions"><button class="primary">Save</button></div>
+
+  <section class="fx-settings-group" aria-labelledby="acc-who">
+    {{ ui.section_head('Who can have an account', id='acc-who') }}
+    <div class="card">
+      {{ ui.field("Allowed email domains", "allowed_email_domains", settings.allowed_email_domains|join(' '), placeholder="example.com", hint="Space-separated. Admins can't create an account outside these. Empty allows any domain.") }}
+    </div>
+  </section>
+
+  <section class="fx-settings-group" aria-labelledby="acc-pw">
+    {{ ui.section_head('Passwords', id='acc-pw') }}
+    <div class="card fx-settings-card">
+      <div class="field-row fx-pair">
+        {{ ui.field("Shortest password, characters", "password_min_length", settings.password_min_length, type='number', attrs='min="8" max="128"') }}
+        {{ ui.field("Unused temporary passwords expire after, hours", "temp_password_hours", settings.temp_password_hours|int, type='number', attrs='min="1" max="720" step="1"') }}
+      </div>
+      <p class="field-hint">A temporary password is for a new account or a reset. People shows each one's age; make a new one there once it expires.</p>
+      <div class="fx-toggles">
+        {{ ui.toggle('password_require_mixed_case', settings.password_require_mixed_case, 'Upper- and lowercase letters') }}
+        {{ ui.toggle('password_require_digit', settings.password_require_digit, 'A digit') }}
+        {{ ui.toggle('password_require_symbol', settings.password_require_symbol, 'A symbol') }}
+      </div>
+    </div>
+  </section>
+
+  <section class="fx-settings-group" aria-labelledby="acc-sess">
+    {{ ui.section_head('Sessions and sign-in', id='acc-sess') }}
+    <div class="card fx-settings-card">
+      <div class="field-row fx-pair">
+        {{ ui.field("Session length, hours", "session_hours", settings.session_hours, type='number', attrs='min="0.25" max="2160" step="0.25"') }}
+        <div class="field" aria-hidden="true"></div>
+      </div>
+      <p class="field-hint">Shortening it also shortens sessions already open.</p>
+      <div class="field-row fx-pair">
+        {{ ui.field("Wrong tries allowed", "login_max_tries", settings.login_max_tries, type='number', attrs='min="3" max="100"') }}
+        {{ ui.field("…in this many minutes", "login_window_minutes", settings.login_window_minutes, type='number', attrs='min="1" max="1440"') }}
+      </div>
+      <p class="field-hint">Counted per address and per account.</p>
+      <div class="fx-toggles">
+        {{ ui.toggle('totp_allowed', settings.totp_allowed, 'Two-factor sign-in', hint='People may turn on a code from an authenticator app.') }}
+      </div>
+    </div>
+  </section>
+
+  <section class="fx-settings-group" aria-labelledby="acc-photo">
+    {{ ui.section_head('Photos', id='acc-photo') }}
+    <div class="card fx-settings-card">
+      <div class="fx-toggles">
+        {{ ui.toggle('gravatar_lookup', settings.gravatar_lookup, 'Show Gravatar photos for sign-in emails', hint='The browser asks Gravatar with a hash of the address. People can paste a link or upload a photo instead.') }}
+      </div>
+    </div>
+  </section>
+
+  <div class="fx-form-foot"><span class="pj-meta"></span><button class="primary">Save</button></div>
 </form>
 {% endblock %}

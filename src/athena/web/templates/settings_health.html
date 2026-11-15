@@ -3,7 +3,7 @@
 {#- Settings → Health (design: Health). `health` is health.collect(); its groups and summary come from health_report.py.
     Filter with ?show=attention|passing. Actions: POST /settings/health/run (web/overview.py), /settings/health/test/{name}. -#}
 {% block title %}Health{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/companions.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css"><link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
 {% block content %}
 {%- set sm = health.summary %}
 {%- set show = request.query_params.get('show', 'all') %}
@@ -41,9 +41,10 @@
   <a href="/settings/health?show=passing"{% if show == 'passing' %} aria-current="page"{% endif %}>Passing</a>
 </nav>
 
-<div class="hl-groups">
-{% for g in health.groups if show == 'all' or (show == 'attention' and g.status != 'ok') or (show == 'passing' and g.status == 'ok') %}
-<section class="section hl-group" id="{{ g.key }}" aria-labelledby="hl-{{ g.key }}">
+{%- macro group_section(g, extra_cls='') %}
+{%- set group_icons = {'model': 'cpu', 'supervisor': 'clock', 'people': 'user', 'webhooks': 'globe', 'connectors': 'plug', 'mcp': 'server',
+                         'companions': 'package', 'database': 'database', 'secrets': 'key', 'features': 'zap'} %}
+<section class="section hl-group{{ extra_cls }}" id="{{ g.key }}" aria-labelledby="hl-{{ g.key }}">
   <div class="section-head"><h2 class="eyebrow" id="hl-{{ g.key }}">{{ g.title }}</h2><span class="cluster">{{ ui.pill(g.word, {'ok': 'ok', 'warn': 'warn', 'bad': 'bad'}[g.status], dot=true) }}</span></div>
   {% for c in g.checks if c.level != 'ok' %}
   {% call ui.callout(tone=c.level) %}<span>{{ c.text[:1]|upper }}{{ c.text[1:] }}.{% if c.fix %} <a href="{{ c.fix }}">{{ c.fix_label or 'Fix it' }}</a>{% endif %}</span>{% endcall %}
@@ -52,7 +53,7 @@
   <div class="list">
     {% for r in g.rows %}
     <div class="row">
-      {% if r.brand %}{{ ui.brand_tile(r.brand, 32) }}{% endif %}
+      {% if r.brand %}{{ ui.brand_tile(r.brand, 32) }}{% else %}{{ ui.tile(group_icons.get(g.key, 'circle')) }}{% endif %}
       <span class="row-main"><span class="row-title">{{ r.title }}</span>{% if r.meta %}<span class="row-meta">{{ r.meta }}</span>{% endif %}
         {% if r.poll or r.test %}<span class="hl-conn"><span>{{ r.poll }}</span><span>{{ r.test }}</span>{% if r.webhook_url %}<span class="mono">{{ r.webhook_url }}</span>{% endif %}</span>{% endif %}</span>
       <span class="row-end">
@@ -77,9 +78,17 @@
   {% if g.key == 'connectors' and g.rows %}<p class="section-foot">Each test is one cheap, read-only call. Secrets show as ••••last4 and are redacted from logs.</p>{% endif %}
   {% if g.key == 'secrets' %}<p class="section-foot">To rotate: put a new key first and keep the old one after a comma, run <code>athena secret-key --rotate</code>, then drop the old key.</p>{% endif %}
 </section>
-{% else %}
+{%- endmacro %}
+{#- two even columns: the half-width groups first (a lone last one spans the row), then the full-width ones -#}
+{%- set shown = [] %}{% for g in health.groups if show == 'all' or (show == 'attention' and g.status != 'ok') or (show == 'passing' and g.status == 'ok') %}{% set _ = shown.append(g) %}{% endfor %}
+{%- set wide_keys = ('connectors', 'features') %}
+{%- set halves = shown|rejectattr('key', 'in', wide_keys)|list %}{% set wides = shown|selectattr('key', 'in', wide_keys)|list %}
+<div class="hl-groups fx-groups">
+{% for g in halves %}{{ group_section(g, ' fx-span' if loop.last and loop.length is odd else '') }}{% endfor %}
+{% for g in wides %}{{ group_section(g, ' fx-span') }}{% endfor %}
+{% if not shown %}
 {{ ui.empty("Nothing here", "No group matches this filter.", "check-circle") }}
-{% endfor %}
+{% endif %}
 </div>
 {% else %}
 {{ ui.callout("The detailed report couldn't be built; the checks below come straight from athena doctor.", 'warn') }}

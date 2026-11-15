@@ -676,3 +676,41 @@ input:not([type]) {
 }
 .frow input:not([type]) { border: 0; background-color: transparent; box-shadow: none; padding: 0; }
 .field > input:not([type]) { width: 100%; height: 48px; }
+/* choice cards in a row share a height */
+.choice { display: flex; }
+.choice-body { flex: 1; min-width: 0; }
+/* an eyebrow stays an eyebrow inside a card (.card h2 made it 17px) */
+.card .eyebrow, h2.eyebrow, h3.eyebrow { font-size: 13px; font-weight: 500; }
+/* settings content: blocks that carry no margin of their own get the same 20px apart (margins collapse, so larger
+   gaps such as the page head's stay as they are) */
+.with-side > .content-col > * + :is(section, article, ul, nav, .seg, .hl-groups, .card, .callout, .tabs, .list, .empty, details, table, form, .section, .section-foot, .grid-2, .grid-3, .grid-auto, .panel, .banner) { margin-top: 20px; }
+/* the page head keeps its actions beside the title while there's room */
+.page-head { align-items: flex-start; }
+.page-head-text { flex: 1 1 400px; }
+.page-head-actions { flex: none; padding-top: 4px; }
+/* tables never push the page sideways: long tokens wrap; the action column stays on phones */
+th, td { overflow-wrap: anywhere; }
+/* a code box and its copy button are one height */
+.copy-row > code, .copy-row > .secret { display: inline-flex; align-items: center; min-height: 44px; padding-top: 0; padding-bottom: 0; }
+.copy-row > .btn, .copy-row > button { min-height: 44px; }
+/* KPI tiles: label, number, then the small line under it */
+.stat > .stat-sub { order: 1; }
+@media (max-width: 640px) {
+  table:has(td:last-child form, td:last-child button, td:last-child .btn) tr > :last-child:nth-child(n+4) { display: table-cell; }
+  .wizard-foot-end > form { flex: 1; display: flex; }
+  .wizard-foot-end > form > button { width: 100%; }
+  .page-head-actions { padding-top: 0; }
+  .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+}
+/* drafts (approvals and the case page): approve and reject share one row and one height */
+.fx-drafts { display: flex; flex-direction: column; gap: 16px; }
+.fx-drafts > .panel { margin: 0; }
+.fx-decide { align-items: stretch; }
+.fx-reject { flex: 1 1 320px; flex-wrap: nowrap; }
+.fx-reject input[type=text] { flex: 1 1 auto; min-width: 0; }
+.fx-evidence { margin: 12px 0; }
+.fx-evidence > ul.fold-body { margin: 0; padding: 0 16px 14px 42px; display: block; }
+.fx-case-chips { margin: -8px 0 20px; }
+@media (max-width: 640px) {
+  .fx-decide > form:first-child, .fx-decide > form:first-child > button { width: 100%; }
+}
