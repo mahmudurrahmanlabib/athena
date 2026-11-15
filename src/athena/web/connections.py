@@ -52,7 +52,7 @@ BASE = "/settings/connections"
 add_settings_link(SettingsLink("connections", "Connections", BASE, icon="plug", order=45, roles=MANAGERS))
 # The raw list stays for people who want every setting and secret name: under "For developers".
 add_settings_link(SettingsLink("connectors", "Connectors (raw list)", "/settings/connectors", icon="code", order=910,
-                               group="developers", roles=MANAGERS))
+                               group="developers"))  # admins only, folded away under "Developer tools"
 
 # ----- the catalog -------------------------------------------------------------------------------------------------
 
@@ -354,7 +354,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 "desc": kind.desc, "io": kind.io, "brand": brand, "icon": kind.icon, "href": href, "badge": kind.badge,
                 "state": state, "words": words, "sub": sub, "feature_off": bool(kind.feature and not athena.config.feature(kind.feature))}
 
-    def hub_ctx(request: Request, group: str, q: str) -> dict[str, Any]:
+    def hub_ctx(request: Request, group: str, q: str, p: Principal) -> dict[str, Any]:
         rows = inventory()
         cards = [kind_card(request, k, [r for r in rows if k.key in r["kinds"]]) for k in CATALOG]
         other = [r for r in rows if not r["kinds"]]
@@ -366,7 +366,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 "team_ready": team, "customer_ready": customer, "other": other, "total": len(CATALOG),
                 "store_on": athena.connector_store is not None, "key_source": athena.secret_box.source,
                 "health_href": first_route(request.app, ("/settings/health",)),
-                "raw_href": first_route(request.app, ("/settings/connectors",))}
+                "raw_href": first_route(request.app, ("/settings/connectors",)) if p.role == "admin" else None}
 
     # ----- one kind: its connectors, the one this page edits ------------------------------------------------------
 
@@ -482,7 +482,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     @app.get(BASE, response_class=HTMLResponse, include_in_schema=False)
     async def connections_hub(request: Request, group: str = "all", q: str = "", p: Principal = Depends(manager)) -> HTMLResponse:
-        return page(request, "connections.html", p, **hub_ctx(request, group, q.strip()[:80]))
+        return page(request, "connections.html", p, **hub_ctx(request, group, q.strip()[:80], p))
 
     @app.post(f"{BASE}/test", include_in_schema=False)
     async def connections_test(request: Request, p: Principal = Depends(manager)) -> Response:

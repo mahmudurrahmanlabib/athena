@@ -56,6 +56,17 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
     };
   }, []);
   useEffect(() => { if (!chat) store.set({ draftText: text }); }, [text]);
+  // A question handed over in the address (#/?ask=..., from the Athena console's "Ask Athena"): sent once, as typed.
+  const asked = useRef(false);
+  const pendingAsk = useStore((s) => s.pendingAsk);
+  useEffect(() => {
+    const ask = pendingAsk;
+    if (chat || !ask || !target || asked.current) return;
+    asked.current = true;
+    store.set({ pendingAsk: null });
+    setText(ask);
+  }, [chat, target, pendingAsk]);
+  useEffect(() => { if (asked.current && !chat && text && target) { asked.current = false; submit(); } }, [text]);
 
   async function attachFiles(list) {
     for (const file of list) {

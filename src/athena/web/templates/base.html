@@ -26,16 +26,16 @@
 {%- set navlinks -%}
   {%- set overview_home = me and me.role in ('admin', 'lead', 'operator') %}
   {% if overview_home %}{{ navlink('/', 'Overview', 'home', path == '/') }}{% endif %}
+  {% if chat %}{{ navlink('/chat', 'Chat', 'message-circle', path == '/chat') }}{% endif %}
   {{ navlink('/inbox', 'Inbox', 'inbox', path == '/inbox' or path.startswith('/cases/') or (path == '/' and not overview_home)) }}
   {{ navlink('/approvals', 'Approvals', 'check-circle', path.startswith('/approvals') or path.startswith('/drafts/'), badge=pending_count or none) }}
   {{ navlink('/knowledge', 'Knowledge', 'book', path.startswith('/knowledge')) }}
-  {% if me and route_exists(request, '/goals') %}{{ navlink('/goals', 'Goals', 'target', path == '/goals' or (path.startswith('/routines/') and path.endswith('/goals'))) }}{% endif %}
-  {% if features and features.get('product_onboarding') %}{{ navlink('/products', 'Projects', 'package', path.startswith('/products')) }}{% endif %}
+  {% if features and features.get('product_onboarding') %}{{ navlink('/products', 'Projects', 'package', path.startswith('/products') or path.startswith('/projects/')) }}{% endif %}
   {% if features and features.get('marketplace') %}{{ navlink('/to-post', 'To post', 'send', path.startswith('/to-post')) }}{% endif %}
   {% if features and features.get('release_followups') %}{{ navlink('/releases', 'Releases', 'git-branch', path.startswith('/releases')) }}{% endif %}
-  {% if request.app.state.companions is defined and request.app.state.companions.watched and me.role in ('admin', 'lead', 'operator') %}{{ navlink('/watched-pages', 'Watched pages', 'eye-watch', path.startswith('/watched-pages')) }}{% endif %}
-  {% if chat %}{{ navlink('/chat', 'Chat', 'message-circle', path == '/chat') }}{% endif %}
   {% if accounts and is_admin %}{{ navlink('/settings/users', 'People', 'users', path.startswith('/settings/users')) }}{% endif %}
+  {% if me and route_exists(request, '/goals') %}{{ navlink('/goals', 'Goals', 'target', path == '/goals' or (path.startswith('/routines/') and path.endswith('/goals'))) }}{% endif %}
+  {% if request.app.state.companions is defined and request.app.state.companions.watched and me.role in ('admin', 'lead', 'operator') %}{{ navlink('/watched-pages', 'Watched pages', 'eye-watch', path.startswith('/watched-pages')) }}{% endif %}
   {% if settings_href %}{{ navlink(settings_href, 'Settings', 'settings', (path.startswith('/settings') and not path.startswith('/settings/users')) or path == '/setup') }}{% endif %}
 {%- endset %}
 <body class="{% block body_class %}console{% endblock %}">
@@ -48,9 +48,11 @@
       {{ navlinks }}
       {% block nav_extra %}{% endblock %}
     </nav>
+    {%- if is_admin or not accounts %}
     <div class="sidebar-foot">
       <a class="nav-link small" href="/api/docs">{{ ui.icon('code', 16) }}<span class="label">API</span></a>
     </div>
+    {%- endif %}
   </aside>
   {%- endif %}
   <div class="shell-main">
@@ -84,21 +86,25 @@
       </nav>
       {%- endif %}
       {%- endif %}
-      <form class="ask" role="search" method="get" action="/knowledge">
-        {{ ui.icon('search', 18) }}<label class="sr-only" for="shell-q">Search knowledge</label>
-        <input id="shell-q" type="search" name="q" placeholder="Search knowledge" value="{{ request.query_params.get('q', '') if path == '/knowledge' else '' }}">
+      <form class="ask" role="search" method="get" action="/chat" data-ask>
+        {{ ui.icon('sparkles', 18) }}<label class="sr-only" for="shell-ask">Ask Athena</label>
+        <input id="shell-ask" type="search" name="ask" placeholder="Ask Athena, or search knowledge" autocomplete="off"
+               role="combobox" aria-expanded="false" aria-controls="shell-ask-list" aria-autocomplete="list"
+               value="{{ request.query_params.get('q', '') if path == '/knowledge' else '' }}">
+        <kbd class="ask-kbd" aria-hidden="true">/</kbd>
+        <div class="ask-pop" id="shell-ask-list" role="listbox" aria-label="Ask Athena" hidden></div>
       </form>
       <div class="topbar-end">
-        {% if chat %}<a class="btn sm" href="/chat">{{ ui.icon('sparkles', 16) }}Ask Athena</a>{% endif %}
+        {% include "_notifications_menu.html" ignore missing %}
         <details class="mobile-menu">
           <summary class="btn icon" aria-label="Menu">{{ ui.icon('menu', 20) }}</summary>
           <div class="mobile-menu-pop"><nav class="nav" aria-label="Main">{{ navlinks }}{{ self.nav_extra() }}</nav></div>
         </details>
         {%- if accounts %}
         <details class="menu">
-          <summary class="menu-btn" aria-label="Your account: {{ me.name or me.id }}">{{ ui.avatar(me, 34) }}<span class="who"><b>{{ me.name or me.id }}</b><small>{{ role_line }}</small></span></summary>
+          <summary class="avatar-btn" aria-label="Your account: {{ me.name or me.id }}" title="{{ me.name or me.id }}">{{ ui.avatar(me, 38) }}</summary>
           <div class="menu-pop">
-            <div class="menu-head"><b>{{ me.name or me.id }}</b>{{ me.email or role_line }}</div>
+            <div class="menu-head"><b>{{ me.name or me.id }}</b>{{ me.email or '' }}<small>{{ role_line }}</small></div>
             <a href="/account">{{ ui.icon('user', 16) }}Your account</a>
             {% if route_exists(request, '/account/profile') %}<a href="/account/profile">{{ ui.icon('edit', 16) }}Your profile</a>{% endif %}
             {% if route_exists(request, '/account/connections') %}<a href="/account/connections">{{ ui.icon('link', 16) }}Connected apps</a>{% endif %}
@@ -106,7 +112,7 @@
           </div>
         </details>
         {%- else %}
-        <span class="menu-btn">{{ ui.avatar(me, 34, photo=false) }}<span class="who"><b>{{ me.name or me.id }}</b><small>up to L{{ me.max_level }}</small></span></span>
+        <span class="avatar-btn" title="{{ me.name or me.id }} · up to L{{ me.max_level }}">{{ ui.avatar(me, 38, photo=false, label=true) }}</span>
         {%- endif %}
       </div>
     </header>

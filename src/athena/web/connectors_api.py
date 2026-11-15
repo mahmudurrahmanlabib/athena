@@ -35,6 +35,12 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(403, "only Admins and Operators manage connectors")
         return p
 
+    def admin(request: Request) -> Principal:
+        p = require(request)
+        if p.role != "admin":
+            raise HTTPException(403, "the raw connector list is for Admins")
+        return p
+
     def rows() -> list[dict[str, Any]]:
         out = [row(yaml=c, live=athena.connectors.get(c.name or c.type)) for c in athena.config.connectors]
         out += [row(c, live=athena.connectors.get(c.record.name)) for c in store.all()]
@@ -51,7 +57,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(409, f"'{name}' is managed in athena.yaml; change it there")
 
     @app.get("/settings/connectors", response_class=HTMLResponse, include_in_schema=False)
-    async def connectors_page(request: Request, p: Principal = Depends(manager)) -> HTMLResponse:
+    async def connectors_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
         return page(request, "settings_connectors.html", p, connectors=rows(), key_source=athena.secret_box.source)
 
     @app.get("/api/connectors", tags=["connectors"])

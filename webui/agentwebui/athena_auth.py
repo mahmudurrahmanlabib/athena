@@ -127,9 +127,13 @@ def forget(app: web.Application, token: str | None) -> None:
 
 
 def token_of(request: web.Request) -> str:
+    """This server's session cookie; else, with ATHENA_CONSOLE_COOKIE, the console's own session (signed in there, so
+    the chat inside the console needs no second sign-in). Athena checks either token the same way."""
     from .server import COOKIE
 
-    return request.cookies.get(COOKIE, "")
+    token = request.cookies.get(COOKIE, "")
+    shared = request.app[SETTINGS].athena_console_cookie
+    return token or (request.cookies.get(shared, "") if shared else "")
 
 
 async def guard(request: web.Request, open_paths: set[str]) -> web.Response | None:

@@ -111,8 +111,9 @@ class WebConfig(BaseModel):
     port: int = 8088
     public_url: str = "http://127.0.0.1:8088"
     intake_token: str = ""  # bearer token for /api/events and /api/intake
-    # The browser chat at /chat: an HTML URL or file speaking the Vercel AI SDK protocol to /api/chat. "" turns it off.
-    chat_ui: str = "https://cdn.jsdelivr.net/npm/@pydantic/ai-chat-ui@2.1.0/dist/index.html"
+    # Athena's chat app (webui/) as people's browsers reach it, e.g. https://athena.example.com/chat/ or
+    # http://localhost:3000. The console's Chat page shows it inside the console. Default: $ATHENA_CHAT_URL.
+    chat_url: str = ""
     # Other origins allowed to call the chat API with credentials (an Agent WebUI or CopilotKit app on its own host).
     cors_origins: list[str] = Field(default_factory=list)
     # Proxies whose X-Forwarded-For / X-Forwarded-Proto are believed (IPs or CIDRs): Agent WebUI, nginx. Sign-in rate

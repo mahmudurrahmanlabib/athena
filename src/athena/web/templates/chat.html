@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{#- Chat: Athena's own chat app (webui/) inside the console, signed in with the same account. `chat_frame` is its URL
+    (web.chat_url or $ATHENA_CHAT_URL), with `#/?ask=` when the top bar's Ask Athena sent a question. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Chat{% endblock %}
+{% block body_class %}console chat-page{% endblock %}
+{% block content %}
+{%- if chat_frame %}
+<section class="chat-embed" aria-label="Chat with Athena">
+  <div class="chat-embed-bar">{{ ui.icon('message-circle', 16) }}<span>Chat with Athena. Same account, same knowledge, every approval still waits for a person.</span>
+    <a class="btn ghost sm" href="{{ chat_base }}" target="_blank" rel="noopener">{{ ui.icon('external-link', 14) }}Open in its own tab</a></div>
+  <iframe src="{{ chat_frame }}" title="Athena chat" allow="clipboard-read; clipboard-write; microphone" referrerpolicy="same-origin"></iframe>
+</section>
+{%- else %}
+{{ ui.page_head('Chat', 'Talk to Athena about cases, customers and your knowledge. Replies to customers still wait for approval.') }}
+<div class="card">
+  {%- if ask %}
+  {% call ui.callout(tone='info', title='Your question is waiting') %}<span>“{{ ask }}” goes to Athena as soon as the chat app is connected.</span>{% endcall %}
+  {%- endif %}
+  {{ ui.empty('The chat app isn’t connected yet', 'Athena’s chat runs as its own small app next to the console. Once an admin tells the console where it is, it opens right here.', icon='message-circle') }}
+  {%- if me.role == 'admin' %}
+  <ol class="steps-list">
+    <li>Start the chat app (<code>webui/</code>, see docs/WEBUI.md) on this server.</li>
+    <li>Set <code>web.chat_url</code> in Settings → Configuration, or <code>ATHENA_CHAT_URL</code> in .env, to the address people open it at, for example <code>http://localhost:3000</code>.</li>
+    <li>In the chat app’s .env, let the console show it: <code>FRAME_ANCESTORS={{ request.base_url|string|trim('/') }}</code>.</li>
+  </ol>
+  {%- else %}
+  <p class="muted">Ask an admin to connect it.</p>
+  {%- endif %}
+</div>
+{%- endif %}
+{% endblock %}

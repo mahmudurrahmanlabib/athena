@@ -190,7 +190,7 @@ for _link in (
     SettingsLink("services", "Services", "/settings/services", icon="package", order=60, roles=("admin", "operator")),
     SettingsLink("background", "Background", "/settings/background", icon="moon", order=70),
     SettingsLink("health", "Health", "/settings/health", icon="activity", order=80, roles=("admin", "operator")),
-    SettingsLink("setup", "Setup", "/setup", icon="check-circle", order=85),
+    SettingsLink("setup", "Rerun setup", "/setup", icon="refresh", order=999),  # always last
     SettingsLink("sign-ins", "Sign-ins", "/settings/sign-ins", icon="log-in", order=90),
     SettingsLink("design", "Design kit", "/settings/design", icon="layers", order=900, group="developers"),
 ):

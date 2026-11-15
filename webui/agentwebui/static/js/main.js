@@ -151,7 +151,11 @@ async function boot() {
     await Promise.all([loadChats(), loadProjects()]);
     if (config.athena?.enabled) loadAthena().catch(() => {}); // the person's projects, profile and what needs them; not waited for
     const { chats, chatPrefs } = store.get();
-    if (!location.hash.replace(/^#\/?/, '') && chatPrefs.startPage === 'last' && chats.find((c) => !c.archived)) {
+    const ask = (new URLSearchParams(location.hash.split('?')[1] || '').get('ask') || '').trim();
+    if (ask && !location.hash.replace(/^#\/?/, '').split('?')[0]) {
+      history.replaceState(null, '', '#/');
+      store.set({ pendingAsk: ask.slice(0, 4000) });
+    } else if (!location.hash.replace(/^#\/?/, '') && chatPrefs.startPage === 'last' && chats.find((c) => !c.archived)) {
       history.replaceState(null, '', `#/c/${chats.find((c) => !c.archived).id}`);
     }
     await onRoute();

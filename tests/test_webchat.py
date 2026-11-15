@@ -21,10 +21,7 @@ AGENT = ("agent", "agent-token")  # may approve up to L3
 
 @pytest.fixture
 def setup(tmp_path):
-    ui = tmp_path / "chat.html"
-    ui.write_text("<!doctype html><html><head><title>Pydantic AI</title></head><body><div id=root></div></body></html>")
     cfg = make_config(tmp_path)
-    cfg.web.chat_ui = str(ui)
     athena = Athena(cfg, client=FakeClient([]))
     with TestClient(create_app(athena, run_loop=False)) as client:
         yield athena, client
@@ -192,29 +189,19 @@ def test_ag_ui_run(setup):
     assert content["delta"] == "No incidents." and events[0] == {"type": "RUN_STARTED", "threadId": "t1", "runId": "r1"}
 
 
-def test_chat_page(setup):
+def test_chat_page_shows_the_chat_app_inside_the_console(setup, monkeypatch):
     athena, client = setup
     assert client.get("/chat").status_code == 401
-    r = client.get("/chat", auth=AGENT, follow_redirects=False)
-    assert r.status_code == 303 and len(r.headers["location"]) == 22
-    page = client.get(r.headers["location"], auth=AGENT)
-    assert page.status_code == 200 and "<title>Athena</title>" in page.text
-    assert client.get("/not-a-chat-id", auth=AGENT).status_code == 404
-    assert 'href="/chat"' in client.get("/", auth=AGENT).text
-
-
-async def test_cdn_page_is_pinned_to_its_version_and_cached(tmp_path):
-    from athena.web.chat import ChatPage
-
-    fetched: list[str] = []
-
-    async def fetch(url: str) -> str:
-        fetched.append(url)
-        return ('<title>Pydantic AI</title><script src="https://cdn.jsdelivr.net/npm/@pydantic/ai-chat-ui/dist/assets/i.js">'
-                '</script>')
-
-    cfg = make_config(tmp_path)
-    page = ChatPage(cfg, fetch=fetch)
-    html = await page.html()
-    assert "npm/@pydantic/ai-chat-ui@2.1.0/dist/assets/i.js" in html and "<title>Athena</title>" in html
-    assert await ChatPage(cfg, fetch=fetch).html() == html and len(fetched) == 1  # cached on disk
+    monkeypatch.delenv("ATHENA_CHAT_URL", raising=False)
+    page = client.get("/chat", auth=AGENT)  # not connected yet: says how, never the old Pydantic AI page
+    assert page.status_code == 200 and "isn’t connected yet" in page.text and "<iframe" not in page.text
+    assert 'href="/chat"' in client.get("/", auth=AGENT, follow_redirects=True).text
+    athena.config.web.chat_url = "http://localhost:3000"
+    page = client.get("/chat", auth=AGENT)
+    assert '<iframe src="http://localhost:3000/"' in page.text
+    asked = client.get("/chat", params={"ask": "Why did Klasio's import fail? & more"}, auth=AGENT)
+    assert 'src="http://localhost:3000/#/?ask=Why%20did%20Klasio%27s%20import%20fail%3F%20%26%20more"' in asked.text
+    athena.config.web.chat_url = ""
+    monkeypatch.setenv("ATHENA_CHAT_URL", "https://athena.example.com/chat/")
+    assert '<iframe src="https://athena.example.com/chat/"' in client.get("/chat", auth=AGENT).text
+    assert client.get("/aaaaaaaaaaaaaaaaaaaaa", auth=AGENT).status_code == 404  # no more chat ids at the root

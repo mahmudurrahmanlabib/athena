@@ -12,24 +12,20 @@ thinking) carries over between turns. An L3+ tool call becomes an approval card:
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
-import re
 import secrets
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
-import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..brain import BrainUnavailable
 from ..commands import run_command
-from ..config import Config, Reviewer
+from ..config import Reviewer
 from ..tooling import Tool
 
 log = logging.getLogger("athena.web.chat")
@@ -409,56 +405,3 @@ def _maybe_json(output: str) -> Any:
         return json.loads(output)
     except ValueError:
         return output
-
-
-# ----- the chat page ---------------------------------------------------------------------
-
-_JSDELIVR = re.compile(r"cdn\.jsdelivr\.net/npm/((?:@[^/@]+/)?[^/@]+)@([^/]+)/")
-
-
-class ChatPage:
-    """The browser chat's HTML: fetched once from `web.chat_ui` (or read from a file) and cached in the data dir."""
-
-    def __init__(self, config: Config, fetch: Callable[[str], Any] | None = None):
-        self.source = config.web.chat_ui
-        self.cache = Path(config.data_dir).expanduser().resolve() / "chat-ui"
-        self._fetch = fetch
-        self._html: str | None = None
-
-    @property
-    def enabled(self) -> bool:
-        return bool(self.source)
-
-    async def html(self) -> str:
-        if self._html is None:
-            self._html = self._dress(await self._load())
-        return self._html
-
-    async def _load(self) -> str:
-        if not self.source.startswith(("http://", "https://")):
-            return Path(self.source).expanduser().read_text()
-        cached = self.cache / f"{hashlib.sha256(self.source.encode()).hexdigest()[:16]}.html"
-        if cached.exists():
-            return cached.read_text()
-        try:
-            if self._fetch is not None:
-                text = await self._fetch(self.source)
-            else:
-                async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-                    response = await client.get(self.source)
-                    response.raise_for_status()
-                    text = response.text
-        except Exception as e:
-            raise HTTPException(502, f"couldn't load the chat UI from {self.source} ({e}); set web.chat_ui to a "
-                                     "local copy of the HTML") from e
-        self.cache.mkdir(parents=True, exist_ok=True)
-        cached.write_text(text)
-        return text
-
-    def _dress(self, html: str) -> str:
-        # Pin the page's unversioned CDN assets to the version the page itself came from.
-        m = _JSDELIVR.search(self.source)
-        if m:
-            package, version = m.groups()
-            html = html.replace(f"cdn.jsdelivr.net/npm/{package}/", f"cdn.jsdelivr.net/npm/{package}@{version}/")
-        return re.sub(r"<title>.*?</title>", "<title>Athena</title>", html, count=1, flags=re.S)

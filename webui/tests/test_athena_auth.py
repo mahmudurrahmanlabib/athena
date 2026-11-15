@@ -283,6 +283,21 @@ async def test_one_sign_in_for_athenas_console_on_the_same_host(settings_for, cl
     assert not any(c.startswith("athena_session=") for c in plain.headers.getall("Set-Cookie"))  # off unless asked
 
 
+async def test_signed_in_at_the_console_opens_the_chat_too(settings_for, client_for, fake_athena):
+    """The console shows the chat app in a frame on the same host: its own session cookie is enough."""
+    url = str(fake_athena.make_url("")).rstrip("/")
+    client = await client_for(settings_for(athena_url=url, auth_mode="athena", athena_console_cookie="athena_session"))
+    await sign_in(client)
+    token = next(iter(fake_athena.tokens))
+    client.session.cookie_jar.clear()
+    assert (await client.get("/api/chats")).status == 401
+    client.session.cookie_jar.update_cookies({"athena_session": token})
+    assert (await client.get("/api/chats")).status == 200
+    plain = await client_for(settings_for(athena_url=url, auth_mode="athena"))
+    plain.session.cookie_jar.update_cookies({"athena_session": token})
+    assert (await plain.get("/api/chats")).status == 401  # only with ATHENA_CONSOLE_COOKIE
+
+
 def test_the_console_cookie_needs_athena_mode(tmp_path):
     none = tmp_path / "none"
     with pytest.raises(config.ConfigError, match="needs AUTH_MODE=athena"):

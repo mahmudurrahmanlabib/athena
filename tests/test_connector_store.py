@@ -71,8 +71,13 @@ def test_secrets_are_encrypted_at_rest_and_masked_in_the_api(athena):
         assert rows["monitoring"]["read_only"] and rows["monitoring"]["secrets"] == {"token": "••••-123"}
         assert c.patch("/api/connectors/monitoring", json={"settings": {"token": "x"}}).status_code == 409
         assert c.post("/api/connectors", json={"type": "fake", "name": "monitoring", "settings": {}}).status_code == 422
-        page = c.get("/settings/connectors").text
-        assert "desk2" in page and TOKEN not in page and "••••1706" in page
+        assert c.get("/settings/connectors").status_code == 403  # the raw list is a developer tool, for Admins
+        admin = signed_in(athena, "ada")
+        try:
+            page = admin.get("/settings/connectors").text
+            assert "desk2" in page and TOKEN not in page and "••••1706" in page
+        finally:
+            admin.__exit__(None, None, None)
     finally:
         c.__exit__(None, None, None)
 

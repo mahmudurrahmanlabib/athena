@@ -6,11 +6,13 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import os
 import secrets
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,7 +20,6 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
-from starlette.convertors import Convertor, register_url_convertor
 
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, now
@@ -39,7 +40,7 @@ from . import releases as releases_web
 from .auth import WebAuth
 from .automation_api import automation_router
 from .autosend_api import autosend_router
-from .chat import ChatPage, WebChat
+from .chat import WebChat
 from .feedback_api import feedback_public_router, feedback_router
 from .flags_api import flags_router
 from .techwatch_api import techwatch_router
@@ -47,21 +48,6 @@ from .techwatch_api import techwatch_router
 log = logging.getLogger("athena.web")
 Reviewer = Principal  # who the console's `reviewer` dependency returns (athena.identity), however they signed in
 HERE = Path(__file__).parent
-
-
-class _ChatId(Convertor):
-    """The chat UI keeps each conversation at /<21-character nanoid>; nothing else in the console looks like that."""
-
-    regex = "[A-Za-z0-9_-]{21}"
-
-    def convert(self, value: str) -> str:
-        return value
-
-    def to_string(self, value: str) -> str:
-        return value
-
-
-register_url_convertor("chatid", _ChatId())
 
 
 def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
@@ -82,7 +68,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     if athena.config.web.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=athena.config.web.cors_origins, allow_credentials=True,
                            allow_methods=["GET", "POST"], allow_headers=["authorization", "content-type"])
-    chat, chat_page = WebChat(athena), ChatPage(athena.config)
+    chat = WebChat(athena)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
 
@@ -127,7 +113,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         return templates.TemplateResponse(request, name, {"me": r, "csrf": csrf(r), "org": athena.config.organization_name,
                                                           "pending_count": len(athena.dispatcher.pending(scope=scope_for(r))),
                                                           "features": athena.config.features,
-                                                          "chat": chat_page.enabled, "accounts": auth.on,
+                                                          "chat": True, "accounts": auth.on,
                                                           "teams_on": athena.access is not None,
                                                           "connectors_on": athena.connector_store is not None,
                                                           "setup_on": athena.setup is not None,
@@ -478,19 +464,23 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     from .routines import install as install_routines  # Routines, Tech watch, Goals and quests (redesign 07)
     install_routines(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)
 
-    @app.get("/chat")
-    async def chat_new(r: Reviewer = Depends(reviewer)) -> RedirectResponse:
-        if not chat_page.enabled:
-            raise HTTPException(404, "the browser chat is off (web.chat_ui)")
-        return RedirectResponse(f"/{secrets.token_urlsafe(16)[:21]}", status_code=303)
-
-    @app.get("/{chat_id:chatid}", response_class=HTMLResponse, include_in_schema=False)
-    async def chat_ui(chat_id: str, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        if not chat_page.enabled:
-            raise HTTPException(404)
-        return HTMLResponse(await chat_page.html())
+    @app.get("/chat", response_class=HTMLResponse)
+    async def chat_page(request: Request, ask: str = "", r: Reviewer = Depends(reviewer)) -> HTMLResponse:
+        """Athena's chat app (webui/) inside the console. `?ask=` starts a new chat with that question."""
+        base = chat_app_url(athena.config)
+        frame = ""
+        if base:
+            frame = base if base.endswith("/") or "#" in base else base + "/"
+            if ask.strip():
+                frame = frame.split("#")[0] + "#/?ask=" + quote(ask.strip()[:2000], safe="")
+        return page(request, "chat.html", r, chat_base=base, chat_frame=frame, ask=ask.strip())
 
     return app
+
+
+def chat_app_url(config: Any) -> str:
+    """Where people's browsers reach the chat app: web.chat_url, else $ATHENA_CHAT_URL. "" when it isn't set."""
+    return (config.web.chat_url or os.environ.get("ATHENA_CHAT_URL", "")).strip()
 
 
 async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]:

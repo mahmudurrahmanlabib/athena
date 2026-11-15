@@ -151,3 +151,68 @@ document.addEventListener('change', function (event) {
   var form = event.target.closest && event.target.closest('form[data-autosubmit]');
   if (form && event.target.name) form.submit();
 });
+
+// "Ask Athena" in the top bar: Enter asks Athena in Chat; as you type, matching knowledge shows underneath.
+(function () {
+  var form = document.querySelector('form[data-ask]');
+  if (!form) return;
+  var input = form.querySelector('input[name=ask]');
+  var pop = form.querySelector('.ask-pop');
+  var timer = null, seq = 0, opts = [], hot = 0;
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  var spark = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>';
+  var book = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>';
+  var search = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>';
+  function close() { pop.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); }
+  function paint() {
+    pop.innerHTML = opts.map(function (o, i) {
+      return (o.head ? '<div class="ask-eyebrow" role="presentation">' + esc(o.head) + '</div>' : '') +
+        '<a class="ask-opt" role="option" id="ask-opt-' + i + '" href="' + esc(o.href) + '" aria-selected="' + (i === hot) + '">' +
+        '<span class="ask-ic">' + o.icon + '</span><span class="ask-t"><b>' + esc(o.title) + '</b>' + (o.sub ? '<small>' + esc(o.sub) + '</small>' : '') + '</span>' +
+        (i === hot ? '<span class="ask-go">Enter</span>' : '') + '</a>';
+    }).join('');
+    pop.hidden = !opts.length;
+    input.setAttribute('aria-expanded', opts.length ? 'true' : 'false');
+    if (opts.length) input.setAttribute('aria-activedescendant', 'ask-opt-' + hot);
+  }
+  function base(q) {
+    return [{ icon: spark, title: 'Ask Athena: “' + q + '”', sub: 'Answers from your knowledge, cases and tools, in Chat', href: '/chat?ask=' + encodeURIComponent(q) }];
+  }
+  function update() {
+    var q = input.value.trim();
+    hot = 0;
+    if (!q) { opts = []; close(); return; }
+    opts = base(q); paint();
+    clearTimeout(timer);
+    if (q.length < 2) return;
+    var mine = ++seq;
+    timer = setTimeout(function () {
+      fetch('/api/knowledge?q=' + encodeURIComponent(q), { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        .then(function (r) { return r.ok ? r.json() : []; })
+        .then(function (rows) {
+          if (mine !== seq || input.value.trim() !== q) return;
+          var hits = (rows || []).slice(0, 4).map(function (k, i) {
+            return { head: i === 0 ? 'From knowledge' : '', icon: book, title: k.title || 'Untitled',
+              sub: [k.status === 'verified' ? 'Verified' : (k.status || ''), k.product || ''].filter(Boolean).join(' · '),
+              href: '/knowledge?q=' + encodeURIComponent(k.title || q) };
+          });
+          opts = base(q).concat(hits, [{ icon: search, title: 'Search all knowledge for “' + q + '”', sub: '', href: '/knowledge?q=' + encodeURIComponent(q) }]);
+          paint();
+        }).catch(function () {});
+    }, 160);
+  }
+  input.addEventListener('input', update);
+  input.addEventListener('focus', function () { if (input.value.trim()) update(); });
+  input.addEventListener('keydown', function (e) {
+    if (pop.hidden) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); hot = (hot + 1) % opts.length; paint(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); hot = (hot - 1 + opts.length) % opts.length; paint(); }
+    else if (e.key === 'Escape') { close(); }
+    else if (e.key === 'Enter' && opts[hot]) { e.preventDefault(); location.href = opts[hot].href; }
+  });
+  document.addEventListener('click', function (e) { if (!form.contains(e.target)) close(); });
+  document.addEventListener('keydown', function (e) {
+    var t = e.target, typing = t && (t.isContentEditable || /^(input|textarea|select)$/i.test(t.tagName));
+    if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); input.focus(); }
+  });
+})();
