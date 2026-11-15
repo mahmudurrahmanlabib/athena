@@ -53,7 +53,9 @@ def test_first_run_needs_the_setup_token_and_makes_an_admin(tmp_path, monkeypatc
     athena = fresh(tmp_path, monkeypatch)
     with TestClient(create_app(athena, run_loop=False)) as c:
         token = athena.setup.issue_token()  # what the log printed at startup
-        page = c.get(f"/setup?token={token}")
+        page = c.get(f"/setup?token={token}")  # the welcome page, with the link to step one
+        assert page.status_code == 200 and "Setup link verified" in page.text and f"/setup/account?token={token}" in page.text
+        page = c.get(f"/setup/account?token={token}")
         assert page.status_code == 200 and f'value="{token}"' in page.text and "Create Admin" in page.text
         r = c.post("/setup/admin", data={"setup_token": "guess", "email": "ada@example.com", "password": PW, "confirm": PW})
         assert r.status_code == 403 and athena.accounts.count() == 0
@@ -141,7 +143,7 @@ def test_people_channels_and_product_steps(tmp_path, monkeypatch):
         product = athena.products.resolve("Klasio")
         assert product.settings["sources"] == {"website": "https://klasio.example", "docs": "https://docs.klasio.example"}
         assert not athena.setup.complete() and athena.setup.next_step() == "model"
-        for step in ("model", "organization"):
+        for step in ("model", "organization", "tools"):
             c.post(f"/setup/skip/{step}", data={"token": token})
         assert athena.setup.complete()
         assert "is set up" in c.get("/setup").text and "Continue setup" not in c.get("/").text
@@ -154,9 +156,9 @@ def test_unfinished_setup_shows_a_banner_to_admins(tmp_path, monkeypatch):
     c = admin_client(athena)
     try:
         assert "Continue setup" in c.get("/").text
-        assert c.get("/api/setup").json()["next"] == "admin"
+        assert c.get("/api/setup").json()["next"] == "account"
         c.get("/setup")  # an Admin made outside the wizard counts as step one
-        assert c.get("/api/setup").json()["next"] == "model"
+        assert c.get("/api/setup").json()["next"] == "brain"
     finally:
         c.__exit__(None, None, None)
 

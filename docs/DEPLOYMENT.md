@@ -11,7 +11,7 @@ git clone https://github.com/mahmudurrahmanlabib/athena.git && cd athena
 
 1. Checks Docker and the Compose plugin.
 2. Writes `.env` with random secrets (`ATHENA_SECRET_KEY`, the intake and monitoring tokens, the PostgreSQL password, n8n's encryption key) and `chmod 600`. Keep a copy of `ATHENA_SECRET_KEY`: without it, the secrets stored in the database can't be read.
-3. Writes a minimal `athena.yaml`: accounts on, Services and Watched pages on, `web.trusted_proxies` covering the compose network, and the Uptime Kuma webhook connector.
+3. Writes a minimal `athena.yaml`: accounts and the setup wizard on, Services and Watched pages on, `web.trusted_proxies` covering the compose network, and the Uptime Kuma webhook connector.
 4. Runs `docker compose up -d --build`.
 5. Waits for Athena, and creates the first Admin when you pass `--admin-email`. It prints the temporary password; sign in and choose your own.
 

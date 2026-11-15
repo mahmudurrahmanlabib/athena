@@ -1,0 +1,90 @@
+{% extends "wizard.html" %}
+{#- 00 · Welcome (design: Main). /setup: before the first Admin, opened from the one-time setup link; afterwards, the
+    admin's way back into the six steps. -#}
+{% import "_ui.html" as ui %}
+{% import "_setup.html" as su %}
+{% block title %}Welcome to Athena{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block main_class %}setup-wide{% endblock %}
+{% block wizard_top_end %}
+{% if first_run %}
+  {% if token_ok %}{{ ui.pill('Setup link verified · works once', 'ok', dot=true, cls='lg live') }}{% else %}{{ ui.pill('Needs the setup link', 'warn', dot=true, cls='lg') }}{% endif %}
+{% else %}
+  <span class="wizard-saves">{{ ui.icon('check', 14) }}Progress saves as you go</span>
+{% endif %}
+<span class="pill lg muted">{{ ui.icon('server', 14) }}Self-hosted on your server</span>
+{% if me %}<span class="menu-btn">{{ ui.avatar(me, 32) }}<span class="who"><b>{{ me.name or me.id }}</b><small>Admin</small></span></span>{% endif %}
+{% endblock %}
+{% block content %}
+<section class="welcome-hero">
+  <div class="welcome-copy">
+    <span class="kicker-pill">{{ ui.icon('sparkles', 14) }}Your support desk, never asleep</span>
+    <h1 class="welcome-title">{% if complete %}Athena is set up.{% else %}Meet Athena.{% endif %}</h1>
+    <p class="welcome-tag">One agent. Ten hats.<br>Your approval on everything that goes out.</p>
+    <p class="welcome-lede">Athena watches your helpdesk, team chat, monitors and community. She triages, investigates, drafts the reply and chases engineering. Nothing reaches a customer until someone on your team approves it.</p>
+    <div class="cluster welcome-actions">
+      {% if first_run %}
+      <a class="btn primary lg" href="/setup/account{% if token %}?token={{ token|urlencode }}{% endif %}">Begin setup{{ ui.icon('arrow-right', 16, stroke=2.2) }}</a>
+      <a class="btn lg" href="#steps">See the six steps</a>
+      {% elif complete %}
+      <a class="btn primary lg" href="/">Go to your console{{ ui.icon('arrow-right', 16, stroke=2.2) }}</a>
+      <a class="btn lg" href="/setup/done">Review what's set up</a>
+      {% else %}
+      <a class="btn primary lg" href="{{ next_href }}">Continue setup{{ ui.icon('arrow-right', 16, stroke=2.2) }}</a>
+      <a class="btn lg" href="/">See where this ends up</a>
+      {% endif %}
+    </div>
+    <div class="welcome-notes">
+      <p class="hint-line">{{ ui.icon('clock', 16) }}<span>About 12 minutes for the admin. After your account, every step can be skipped and revisited.</span></p>
+      {% if first_run %}<p class="welcome-agent">Setting up as a support agent? <a href="/login">Sign in instead.</a></p>{% endif %}
+    </div>
+    {% if first_run and not token_ok %}
+    {% call ui.callout(tone='warn', title='Open the setup link from the server') %}
+    <span>When Athena starts without an Admin, it prints a one-time link in its log. Lost it? Run <code>athena setup-token</code> on the server (with Docker: <code>docker compose exec athena athena setup-token</code>) for a fresh one.</span>
+    {% endcall %}
+    {% endif %}
+  </div>
+  <div class="card welcome-hats">
+    <svg class="welcome-cube" width="200" height="190" viewBox="0 0 230 220" aria-hidden="true" focusable="false">
+      <defs>
+        <radialGradient id="cubeGlow" cx="50%" cy="56%" r="50%"><stop offset="0" stop-color="#9B7BFF" stop-opacity=".7"/><stop offset="1" stop-color="#9B7BFF" stop-opacity="0"/></radialGradient>
+        <linearGradient id="cubeTop" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#EDE7FF" stop-opacity=".55"/><stop offset="1" stop-color="#9B7BFF" stop-opacity=".22"/></linearGradient>
+        <linearGradient id="cubeLeft" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8B6CFF" stop-opacity=".5"/><stop offset="1" stop-color="#3B2492" stop-opacity=".22"/></linearGradient>
+        <linearGradient id="cubeRight" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5B43D6" stop-opacity=".42"/><stop offset="1" stop-color="#24165E" stop-opacity=".2"/></linearGradient>
+      </defs>
+      <circle cx="115" cy="122" r="108" fill="url(#cubeGlow)"/>
+      <polygon points="115,28 190,70 115,112 40,70" fill="url(#cubeTop)" stroke="rgba(236,230,255,.7)"/>
+      <polygon points="40,70 115,112 115,196 40,154" fill="url(#cubeLeft)" stroke="rgba(236,230,255,.45)"/>
+      <polygon points="190,70 115,112 115,196 190,154" fill="url(#cubeRight)" stroke="rgba(236,230,255,.45)"/>
+      <polygon points="115,86 142,101 115,116 88,101" fill="#F6F2FF"/>
+      <polygon points="88,101 115,116 115,148 88,133" fill="#BCA9FF"/>
+      <polygon points="142,101 115,116 115,148 142,133" fill="#8B6CFF"/>
+    </svg>
+    <div class="welcome-hats-head"><h2>The hats Athena wears</h2><span class="muted">One memory, one case record, one set of guardrails.</span></div>
+    <ul class="hats">
+      {% for name, icon in hats %}<li>{{ ui.icon(icon, 16) }}{{ name }}</li>{% endfor %}
+    </ul>
+  </div>
+</section>
+
+<section class="welcome-steps" id="steps" aria-labelledby="steps-title">
+  <div class="spread"><h2 id="steps-title">What we'll set up together</h2><span class="muted">Six admin steps. Your progress saves as you go.</span></div>
+  <ol class="step-cards">
+    {% for s in wizard_steps %}
+    {% set time, what = intro[s.key] %}
+    <li class="card step-card{% if s.state == 'done' %} done{% endif %}">
+      <div class="spread"><span class="tile accent lg">{{ ui.icon(s.icon, 20) }}</span>{% if not first_run %}{{ su.state_pill(s.state) }}{% endif %}</div>
+      <span class="step-card-when">Step {{ loop.index }} · {{ time }}</span>
+      <span class="step-card-title">{% if s.href %}<a href="{{ s.href }}">{{ s.title }}</a>{% else %}{{ s.title }}{% endif %}</span>
+      <span class="step-card-text">{{ what }}</span>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+
+<section class="promises" aria-label="Promises">
+  <div class="promise">{{ ui.icon('shield-check', 22) }}<div><b>Nothing sends on its own</b><span>Customer replies stay drafts until a reviewer approves that exact revision. Enforced in code, not in prompts.{% if config.feature('auto_send') %} Auto-send for routine replies only runs where a project and a person both turn it on, and waits 60 seconds you can cancel.{% endif %}</span></div></div>
+  <div class="promise">{{ ui.icon('activity', 22) }}<div><b>Works even without a model</b><span>The supervisor is plain code. SLAs, follow-ups and alerts keep running if the model is down.</span></div></div>
+  <div class="promise">{{ ui.icon('lock', 22) }}<div><b>Your server, your keys</b><span>Tokens and keys are encrypted with your server key, shown once, and redacted everywhere after.</span></div></div>
+</section>
+{% endblock %}

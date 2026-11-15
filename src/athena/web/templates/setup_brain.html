@@ -1,0 +1,94 @@
+{% extends "wizard.html" %}
+{#- 02 · Athena's brain (design: Brain): the model provider (or supervisor only), a test call, and what runs
+    overnight work (Settings → Background, when features.background_work is on). -#}
+{% import "_ui.html" as ui %}
+{% import "_setup.html" as su %}
+{% set back_url = '/setup/account' %}
+{% set skip_action = '/setup/skip/brain' %}
+{% set continue_label = 'Save and continue' %}
+{% block title %}Athena's brain · Setup{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block wizard_side_extra %}{{ su.supervisor_note() }}{% endblock %}
+{% block content %}
+<div class="wizard-head">
+  <h1>Give Athena a brain</h1>
+  <p class="lede">Pick the model Athena thinks with: triage, investigation, drafts. Change it any time. Without one she still keeps the desk running, she just can't write.</p>
+</div>
+{% if yaml_model %}
+{{ ui.callout('The model is set in athena.yaml (' ~ brain.describe() ~ '), so it stays managed there. Change model: in that file and restart Athena.', 'info', title='Managed in athena.yaml') }}
+{% endif %}
+<form id="wizard-form" method="post" action="/setup/model" class="form brain-form">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <fieldset class="provider-grid"{% if yaml_model %} disabled{% endif %}>
+    <legend class="sr-only">Model provider</legend>
+    {% for c in cards %}
+    <label class="provider-card">
+      <input type="radio" name="provider" value="{{ c.id }}"{% if c.id == chosen %} checked{% endif %}>
+      <span class="provider-body">
+        <span class="provider-top">
+          <span class="cluster">{% for b in c.brands %}{{ ui.brand_tile(b, 40) }}{% else %}<span class="tile lg">{{ ui.icon('activity', 20) }}</span>{% endfor %}</span>
+          <span class="provider-dot" aria-hidden="true">{{ ui.icon('check', 12, stroke=3) }}</span>
+        </span>
+        <span class="provider-name">{{ c.name }}{% if c.badge %} <span class="pill info">{{ c.badge }}</span>{% endif %}</span>
+        <span class="provider-desc">{{ c.desc }}</span>
+      </span>
+    </label>
+    {% endfor %}
+  </fieldset>
+
+  <div class="setup-split">
+    <div class="setup-col">
+      <section class="section" aria-labelledby="model-head">
+        {{ ui.section_head('Model', id='model-head') }}
+        <div class="callout none-note">{{ ui.icon('activity', 18) }}<div class="callout-body"><span>Athena runs supervisor-only. New items are still taken in, deduped and linked to cases, SLAs are tracked and people are paged. Add a model later, nothing else changes.</span></div></div>
+        {% if not yaml_model %}
+        <div class="form-rows provider-fields">
+          <div class="frow" data-for="anthropic openrouter openai claude-code codex"><label class="frow-label" for="f-name">Model</label><input type="text" id="f-name" name="name" value="{{ model.name or '' }}" placeholder="The provider's default" spellcheck="false"></div>
+          <div class="frow" data-for="openai"><label class="frow-label" for="f-base_url">Endpoint</label><input type="url" id="f-base_url" name="base_url" value="{{ model.base_url or '' }}" placeholder="http://localhost:11434/v1" class="mono" spellcheck="false"><span class="frow-hint">Local and compatible only</span></div>
+          <div class="frow" data-for="anthropic openrouter openai"><label class="frow-label" for="f-api_key">API key</label><input type="password" id="f-api_key" name="api_key" autocomplete="off" placeholder="{% if model.has_key %}Stored: leave empty to keep it{% else %}Optional for a local endpoint{% endif %}"></div>
+          {% for c in cards if c.binary is defined %}
+          <div class="frow" data-for="{{ c.id }}"><span class="frow-label">Sign-in</span>{% if c.found %}<span class="grow">Found on this server · uses its own sign-in</span>{{ ui.pill('Found', 'ok', dot=true) }}{% else %}<span class="grow">The <code>{{ c.binary }}</code> command isn't on this server. Install it and sign in (docs/PROVIDERS.md).</span>{{ ui.pill('Not found', 'warn', dot=true) }}{% endif %}</div>
+          {% endfor %}
+        </div>
+        <p class="section-foot provider-fields">Keys are encrypted with your server key and never shown again.</p>
+        {% endif %}
+        <div class="model-now" id="test">
+          <span class="cluster">{% if brain.available %}{{ ui.pill('Ready', 'ok', dot=true) }}{% else %}{{ ui.pill('Supervisor only', 'muted', dot=true) }}{% endif %}<span>Now: <b>{{ brain.describe() }}</b>{% if not brain.available %} · {{ brain.provider.unavailable_reason }}{% endif %}</span></span>
+          {% if brain.available %}<button type="submit" class="sm" form="test-form">{{ ui.icon('send', 15) }}Send a test message</button>{% endif %}
+        </div>
+        {% if test %}<p class="test-result {{ 'ok-text' if test.ok else 'bad-text' }}" role="status">{{ ui.icon('check-circle' if test.ok else 'alert-circle', 16) }}{{ test.summary }}</p>{% endif %}
+      </section>
+
+      <section class="section" aria-labelledby="bg-head">
+        {{ ui.section_head('Overnight and background work', id='bg-head') }}
+        {% if background %}
+        <div class="choices bg-modes">
+          {% for id, label, desc in modes %}{{ ui.choice('mode', id, label, desc, checked=background.mode == id) }}{% endfor %}
+        </div>
+        <div class="form-rows bg-fields">
+          <div class="frow" data-mode="org_api_key"><label class="frow-label" for="f-budget">Monthly budget</label><input type="text" id="f-budget" name="monthly_token_budget" inputmode="numeric" value="{{ '{:,}'.format(background.monthly_token_budget) if background.monthly_token_budget else '' }}" placeholder="2,000,000"><span class="frow-hint">tokens, input and output</span></div>
+          <div class="frow" data-mode="org_api_key"><span class="frow-label grow">When it runs out, pause and wait for engineers</span>{{ ui.toggle('pause_when_over', checked=background.pause_when_over, aria_label='Pause when over budget') }}</div>
+          <div class="frow" data-mode="local_model"><label class="frow-label" for="f-model_id">Local model</label>{% if local_models %}<select id="f-model_id" name="model_id">{% for m in local_models %}<option value="{{ m }}"{% if background.model_id == m %} selected{% endif %}>{{ brain.label(m) }}</option>{% endfor %}</select>{% else %}<span class="grow muted">Add one under <code>models:</code> in athena.yaml first (an Ollama or vLLM endpoint).</span>{% endif %}</div>
+        </div>
+        <p class="section-foot">A dollar budget and this month's usage are in {% if link('/settings/background') %}<a href="/settings/background">Settings → Background</a>{% else %}Settings → Background{% endif %}.</p>
+        {% else %}
+        <div class="callout">{{ ui.icon('moon', 18) }}<div class="callout-body"><span>Overnight triage and proactive drafts run on the model above. To give them a budget, a local model, or have them wait for a person instead, turn on background work.</span></div></div>
+        {% call ui.dev_details('How to turn on background work') %}<p class="mb-0">In athena.yaml, add <code>background_work: true</code> under <code>features:</code> and restart Athena. This step then shows the five modes.</p>{% endcall %}
+        {% endif %}
+      </section>
+    </div>
+    <aside class="card setup-aside" aria-label="What needs a model">
+      <h2>What needs a model</h2>
+      <ul class="dot-list">
+        <li>Triage, severity and duplicates</li><li>Investigation and diagnostics</li><li>Drafted replies and issues</li><li>Product briefs and knowledge</li>
+      </ul>
+      <hr>
+      <h2>What never does</h2>
+      <ul class="dot-list ok">
+        <li>SLA timers and escalations</li><li>{{ config.policy.first_followup_hours|round(1)|replace('.0', '') }} h and {{ config.policy.second_followup_hours|round(1)|replace('.0', '') }} h follow-ups</li><li>Approvals and delivery</li><li>Paging people when stuck</li>
+      </ul>
+    </aside>
+  </div>
+</form>
+<form id="test-form" method="post" action="/setup/brain/test" hidden><input type="hidden" name="token" value="{{ csrf }}"></form>
+{% endblock %}
