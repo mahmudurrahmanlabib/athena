@@ -3,7 +3,7 @@
     counted from records. Each draft opens on its own page with its text and sources before Approve (no bulk approve). -#}
 {% import "_ui.html" as ui %}
 {% block title %}Your morning{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/agent.css"><script src="/static/agent.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/agent.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/agent.js" defer></script>{% endblock %}
 {% block main_class %}ag-morning{% endblock %}
 {% block content %}
 {%- set pmap = {} %}{% for pr in m.projects %}{% set _ = pmap.update({pr.id: pr}) %}{% endfor %}
@@ -45,6 +45,7 @@
   {{ ui.progress(qdone, m.quests|length, label='Quests done') }}
   <span>{{ qdone }} of {{ m.quests|length }} done</span>
   <span>{{ ui.icon('star', 16) }}{{ m.quests|selectattr('done')|sum(attribute='points') }} pts · earned from verified outcomes</span>
+  {% if streak is not none %}<span>{{ ui.icon('flame', 16) }}{% if streak.days %}{{ streak.days }}-day streak{% else %}Streak starts today{% endif %}</span>{% endif %}
 </div>
 {% endif %}
 
@@ -55,11 +56,14 @@
       <span class="ag-meeting-time"><b>{{ mt.start_local or '–' }}</b>{% if mt.end_local %}<small>until {{ mt.end_local }}</small>{% endif %}</span>
       {% if mt.source %}{{ ui.brand_tile(mt.source, 32) }}{% endif %}
       <span class="row-main"><span class="row-title">{{ mt.title }}</span>{% if mt.remind_local %}<span class="row-meta">{{ ui.icon('bell', 14) }} Athena reminds you at {{ mt.remind_local }}</span>{% endif %}</span>
-      {% if mt.href %}<a class="btn sm" href="{{ mt.href }}">Open</a>{% endif %}
+      {%- set mins = none %}
+      {%- if mt.start_local and mt.end_local and mt.start_local|length == 5 and mt.end_local|length == 5 %}{% set mins = (mt.end_local[:2]|int * 60 + mt.end_local[3:]|int) - (mt.start_local[:2]|int * 60 + mt.start_local[3:]|int) %}{% endif %}
+      {% if mins and mins > 0 %}<span class="pill muted">{{ mins }} min</span>{% endif %}
+      {% if mt.href %}<a class="btn sm" href="{{ mt.href }}">{{ 'Join' if ('meet.google' in mt.href or 'zoom.us' in mt.href or 'teams.microsoft' in mt.href) else 'Open' }}</a>{% endif %}
     </section>
     {% endfor %}
     {% if not m.meetings and calendar_route %}
-    <p class="ag-note">{{ ui.icon('calendar', 16) }}<span>Connect your calendar so meetings show here and urgent approvals go to someone free. <a href="/account/calendar">Connect your calendar</a></span></p>
+    <section class="card tight fx-note-row" aria-label="Calendar">{{ ui.brand_tile('google-calendar', 32) }}<span class="row-main"><span class="row-title">No calendar yet</span><span class="row-meta">Connect it so your meetings show here and urgent approvals go to someone free.</span></span><a class="btn sm" href="/account/calendar">Connect</a></section>
     {% endif %}
 
     <div class="ag-needs-head"><h2>Needs you</h2><span class="meta">Most urgent first</span></div>

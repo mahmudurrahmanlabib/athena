@@ -104,8 +104,16 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if member is not None and member.opted_in_at:
             briefing = {"at": member.briefing_time, "sent": athena.db.kv_get("team_briefing", member.id) == today}
         left = [s for s in setup.unfinished(profile) if s != "password"] if user is not None and p.role != "admin" else []
+        streak = None
+        if data.get("quests"):  # quests are on: show the streak beside them (days they don't work don't break it)
+            from .. import goals
+
+            try:
+                streak = goals.streak(athena, p.id)
+            except Exception:  # noqa: BLE001 - a missing goals table or profile never breaks the morning
+                streak = None
         return page(request, "morning.html", p, m=data, profile=profile, pending_sends=athena.supervisor.autosend.pending_sends(p.id),
-                    setup_left=left, briefing=briefing, date_label=data["date_label"], since_label=data["since_label"],
+                    setup_left=left, briefing=briefing, streak=streak, date_label=data["date_label"], since_label=data["since_label"],
                     calendar_route=ui.route_exists(app, "/account/calendar"), can_save=user is not None,
                     est_label=mornings.fmt_minutes(data["est_minutes"]), done=request.query_params.get("done", ""))
 
@@ -269,16 +277,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     def hours_view(request: Request, p: Principal, *, profile: Profile | None = None, error: str = "") -> HTMLResponse:
         _, saved = person(p)
-        shown = profile or saved
-        from zoneinfo import available_timezones
-
-        zones = sorted(z for z in available_timezones() if "/" in z and not z.startswith(("Etc/", "SystemV/", "posix/", "right/")))
-        return wizard(request, p, "hours", "welcome_hours.html", profile=shown, error=error, zones=["UTC", *zones],
-                      week=_safe_week(shown), lead=_safe_lead(shown),
-                      weekdays=[(d, setup.DAY_LABELS[d], setup.DAY_NAMES[d]) for d in WEEKDAYS],
-                      weekend_days=[(d, setup.DAY_LABELS[d], setup.DAY_NAMES[d]) for d in DAYS[5:]],
-                      tz_detect=not saved.onboarding_done("hours") and saved.timezone == "UTC",
-                      hello_on=athena.config.feature("hello_athena"), continue_label="Save and continue")
+        return wizard(request, p, "hours", "welcome_hours.html", error=error, continue_label="Save and continue",
+                      **hours_fields(athena, saved, profile))
 
     @app.get("/welcome/hours", response_class=HTMLResponse, include_in_schema=False)
     async def hours_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
@@ -421,6 +421,20 @@ def hours_changes(form: Any) -> dict[str, Any]:
         except ProfileError:
             pass
     return changes
+
+
+def hours_fields(athena: Athena, saved: Profile, shown: Profile | None = None) -> dict[str, Any]:
+    """The context templates/_hours_fields.html needs: the same working-hours screen on /welcome/hours and
+    /account/hours. `shown` is what the person typed when a save was refused."""
+    from zoneinfo import available_timezones
+
+    shown = shown or saved
+    zones = sorted(z for z in available_timezones() if "/" in z and not z.startswith(("Etc/", "SystemV/", "posix/", "right/")))
+    return {"profile": shown, "zones": ["UTC", *zones], "week": _safe_week(shown), "lead": _safe_lead(shown),
+            "weekdays": [(d, setup.DAY_LABELS[d], setup.DAY_NAMES[d]) for d in WEEKDAYS],
+            "weekend_days": [(d, setup.DAY_LABELS[d], setup.DAY_NAMES[d]) for d in DAYS[5:]],
+            "tz_detect": not saved.onboarding_done("hours") and saved.timezone == "UTC",
+            "hello_on": athena.config.feature("hello_athena")}
 
 
 def _preview(saved: Profile, changes: dict[str, Any]) -> Profile:

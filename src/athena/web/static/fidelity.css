@@ -351,3 +351,31 @@ details.fold > .pj-edit { padding: 4px 16px 16px; }
 }
 .fx-claude-add { display: flex; flex-direction: column; gap: 16px; }
 .fx-claude-add > .section { margin: 0; }
+
+/* ----- Getting started (/welcome/*) and the morning ------------------------------------------------------------- */
+/* section titles over cards: sentence-case headings flush with the card, as the design draws them */
+.ag-split .section-head, .ag-stack .section-head { margin: 0 0 4px; }
+.ag-split .section-head .eyebrow, .ag-stack .section-head .eyebrow { font-size: 18px; font-weight: 600; text-transform: none; letter-spacing: -.01em; color: var(--tx); }
+.ag-split .section-foot, .ag-stack .section-foot { margin: 0; }
+.ag-col > .section, .ag-aside > .section { margin: 0; }
+/* a row's control sits under its words, lined up with the title, not floating right */
+.ag-rows .row.wrap > .row-end { flex: 1 1 100%; justify-content: flex-start; padding-left: 44px; }
+.fx-choices-3 { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.welcome-crisp-email input, form .field > input[name="operator_email"] { max-width: 480px; }
+/* the morning: the shift block lines up on the right; no doubled gap under the setup callout; wider aside */
+.ag-morning > .callout { margin: 0; }
+.ag-aside { flex-basis: 340px; }
+@media (min-width: 641px) { .ag-today-side { align-items: flex-end; text-align: right; } }
+@media (max-width: 640px) {
+  .ag-days { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  .ag-day > span { width: 100%; }
+  .ag-rows .row.wrap > .row-end { padding-left: 0; }
+  .ag-rows .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .ag-rows .seg > label > span { justify-content: center; text-align: center; white-space: normal; line-height: 1.2; padding: 4px 6px; }
+}
+.fx-note-row { display: flex; align-items: center; gap: 14px; margin: 0; }
+.fx-note-row > .row-main { flex: 1 1 auto; }
+/* Your account → Working hours: when "Your week" and "Why Athena asks" drop below the form, they sit side by side */
+.fx-hours .ag-aside { flex-direction: row; flex-wrap: wrap; align-items: stretch; }
+.fx-hours .ag-aside > section { flex: 1 1 300px; margin: 0; }
+.fx-hours > .fx-form-foot { margin-top: 24px; }

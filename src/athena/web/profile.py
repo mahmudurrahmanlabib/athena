@@ -36,6 +36,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from sqlalchemy import select
 
+from .. import agent_setup
 from .. import calendar as cal
 from ..accounts import ROLE_LABELS, AccountError
 from ..db import TeamMember, now
@@ -480,13 +481,35 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     @app.get("/account/hours", response_class=HTMLResponse, include_in_schema=False)
     async def hours_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
+        from .agent import hours_fields  # the same screen as /welcome/hours (templates/_hours_fields.html)
+
         profile = get_profile(athena.db, p.id)
-        return page(request, "profile_hours.html", p, account_tab="hours", profile=profile, timezones=timezone_options(),
-                    weekly=weekly_text(profile), member=linked_member(athena, p.id), admins=admin_names())
+        return page(request, "profile_hours.html", p, account_tab="hours", timezones=timezone_options(),
+                    weekly=weekly_text(profile), member=linked_member(athena, p.id), admins=admin_names(),
+                    **hours_fields(athena, profile))
+
+    def welcome_names(form: dict[str, Any]) -> dict[str, Any]:
+        """The shared hours screen posts profile.Profile's names (hours.start, weekend_hours.end, briefing_lead); turn them
+        into this form's names. A form already in this shape is returned as it is."""
+        if "hours.start" not in form:
+            return form
+        out = {k: v for k, v in form.items() if "." not in k and k != "briefing_lead"}
+        out["start"], out["end"] = form.get("hours.start") or "", form.get("hours.end") or ""
+        out["weekend_start"], out["weekend_end"] = form.get("weekend_hours.start") or "", form.get("weekend_hours.end") or ""
+        try:
+            lead = int(str(form.get("briefing_lead") or 15))
+        except ValueError:
+            lead = 15
+        if lead in (0, 15, 30) and re.fullmatch(r"\d{2}:\d{2}", str(out["start"])):
+            try:
+                out["briefing_at"] = agent_setup.briefing_at(str(out["start"]), lead)
+            except ProfileError:
+                pass
+        return out
 
     @app.post("/account/hours", include_in_schema=False)
     async def hours_form(request: Request, p: Principal = Depends(require)) -> Response:
-        form = await form_of(request, p)
+        form = welcome_names(await form_of(request, p))
         try:
             profile = update_profile(athena.db, p.id, by=p.id, org_id=org, **hours_changes(form))
         except ProfileError as e:
