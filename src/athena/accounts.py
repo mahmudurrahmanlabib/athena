@@ -58,6 +58,12 @@ class AccessSettings(BaseModel):
     # With per-team access: cases with no product yet are visible to every Lead, Support engineer and Viewer, so someone
     # triages them. Off: only Admins see them until a product is set.
     unassigned_cases_visible: bool = True
+    # A temporary password (new account or Admin reset) that hasn't been used to choose a real one stops working after
+    # this long; the Admin makes a new one. Admin screens show each one's age.
+    temp_password_hours: float = Field(72, ge=1, le=24 * 30)
+    # Photos: look up a Gravatar for each sign-in email (only a hash of the address leaves the server). Off: initials,
+    # a pasted Gravatar profile URL, or an uploaded photo.
+    gravatar_lookup: bool = True
 
     @field_validator("allowed_email_domains")
     @classmethod
@@ -77,7 +83,7 @@ class AccessSettings(BaseModel):
 @dataclass
 class LoginResult:
     ok: bool
-    reason: str  # ok | bad_credentials | rate_limited | otp_required | bad_otp
+    reason: str  # ok | bad_credentials | rate_limited | otp_required | bad_otp | temp_expired
     user: User | None = None
     token: str | None = None
     session: UserSession | None = None
@@ -114,7 +120,8 @@ def user_row(u: User) -> dict[str, Any]:
             "has_password": bool(u.password_hash), "totp_enabled": u.totp_enabled, "disabled": u.disabled,
             "slack_user_id": u.slack_user_id, "mattermost_user_id": u.mattermost_user_id, "telegram_id": u.telegram_id,
             "github_login": u.github_login, "source": u.source, "created_by": u.created_by,
-            "created_at": _iso(u.created_at), "last_login_at": _iso(u.last_login_at)}
+            "created_at": _iso(u.created_at), "last_login_at": _iso(u.last_login_at),
+            "temp_password_at": _iso(u.temp_password_at) if u.must_change_password else None}
 
 
 def _iso(value: Any) -> str | None:
@@ -240,6 +247,7 @@ class Accounts:
             user = User(id=self._new_id(s, email), email=email, name=name.strip()[:200], role=role, max_level=level,
                         password_hash=self.hasher.hash(temp), must_change_password=must_change or not password, source=source,
                         created_by=by, password_changed_at=None if must_change else now(),
+                        temp_password_at=now() if (must_change or not password) else None,
                         **self._chat_fields(s, chat))
             s.add(user)
         self.db.audit(self.org_id, by, "user.created", user_id=user.id, email=email, role=role, max_level=level)
@@ -297,10 +305,20 @@ class Accounts:
                 raise AccountError("no such account")
             if not u.email:
                 raise AccountError("give the account an email address first: people sign in with it")
-            u.password_hash, u.must_change_password = self.hasher.hash(temp), True
+            u.password_hash, u.must_change_password, u.temp_password_at = self.hasher.hash(temp), True, now()
         self.revoke_sessions(user_id)
         self.db.audit(self.org_id, by, "user.password_reset", user_id=user_id)
         return temp
+
+    def temp_password_age(self, user: User) -> timedelta | None:
+        """How long ago the account's unused temporary password was made; None when there is none."""
+        if not user.must_change_password or not user.temp_password_at:
+            return None
+        return now() - user.temp_password_at
+
+    def temp_password_expired(self, user: User, settings: AccessSettings | None = None) -> bool:
+        age = self.temp_password_age(user)
+        return age is not None and age > timedelta(hours=(settings or self.settings()).temp_password_hours)
 
     def change_password(self, user_id: str, current: str, new: str, *, keep_session: str | None = None) -> None:
         with self.db.session() as s:
@@ -315,6 +333,7 @@ class Accounts:
             if problem:
                 raise AccountError(problem)
             u.password_hash, u.must_change_password, u.password_changed_at = self.hasher.hash(new), False, now()
+            u.temp_password_at = None
         self.revoke_sessions(user_id, keep=keep_session)
         self.db.audit(self.org_id, user_id, "user.password_changed", user_id=user_id)
 
@@ -364,6 +383,9 @@ class Accounts:
         if user.disabled:
             self._record(email, user.id, ip, user_agent, False, "disabled")
             return LoginResult(False, "bad_credentials")  # same answer as a wrong password
+        if self.temp_password_expired(user, settings):
+            self._record(email, user.id, ip, user_agent, False, "temp_expired")
+            return LoginResult(False, "temp_expired", user=user)
         if user.totp_enabled and user.totp_secret:
             if not otp:
                 self._record(email, user.id, ip, user_agent, False, "otp_required")

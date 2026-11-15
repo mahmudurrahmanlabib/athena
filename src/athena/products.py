@@ -49,3 +49,13 @@ class ProductStore:
         slug = slugify(value)
         with self.db.session() as s:
             return s.scalars(select(Product).where(Product.slug == slug)).first()
+
+
+AUTO_SEND_MODES = ("off", "routine", "all")
+
+
+def auto_send_mode(settings: dict | None) -> str:
+    """The most Athena may send on her own for this project (Settings → Projects): off (default), routine (verified,
+    cited answers only, no refunds or promises) or all. A person's own choice can only narrow it (profile.py)."""
+    mode = (settings or {}).get("auto_send", "off")
+    return mode if mode in AUTO_SEND_MODES else "off"

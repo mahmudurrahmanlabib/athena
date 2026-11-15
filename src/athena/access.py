@@ -7,6 +7,11 @@
   private to its owner (and Admins) unless shared. Its cases follow it.
 - Per-product levels: `product_levels` rows give a person or a team a different approval level on one product, within
   their role's cap.
+- Projects are products. An Admin assigns each person projects directly (`project_members`); teams are a shortcut
+  for assigning many people at once, and a person sees the union. An Admin may also narrow a person to some inboxes
+  (`inbox_members`, connectors by name); with none they work every inbox of their projects.
+  The assignment functions below work without `team_scope` too, so Settings → People can record them; they only
+  narrow what people see once `team_scope` is on.
 
 `Access.scope(principal)` builds the scope.Scope every query and the approval gate apply.
 """
@@ -23,6 +28,7 @@ from sqlalchemy.exc import IntegrityError
 from .accounts import ROLE_MAX_LEVEL, AccountError, Accounts
 from .db import Case, Database, DevIssue, Product
 from .db_access import ProductLevel, Team, TeamProduct, TeamUser
+from .db_accounts import InboxMember, ProjectMember
 from .scope import Scope
 
 if TYPE_CHECKING:
@@ -183,6 +189,23 @@ class Access:
 
     # ----- the scope --------------------------------------------------------------------
 
+    # ----- projects and inboxes per person -------------------------------------------------
+
+    def set_user_projects(self, user_id: str, product_ids: list[str], *, by: str) -> None:
+        set_user_projects(self.db, user_id, product_ids, by=by, org_id=self.org_id)
+
+    def user_projects(self, user_id: str) -> list[str]:
+        return user_projects(self.db, user_id)
+
+    def set_user_inboxes(self, user_id: str, connectors: list[str], *, by: str) -> None:
+        set_user_inboxes(self.db, user_id, connectors, by=by, org_id=self.org_id)
+
+    def user_inboxes(self, user_id: str) -> list[str]:
+        return user_inboxes(self.db, user_id)
+
+    def projects_for(self, principal: Principal | None) -> list[Product]:
+        return projects_for(self.db, principal, team_scope=True)
+
     def scope(self, principal: Principal | None) -> Scope:
         if principal is None:
             return Scope(None, everything=False, cases=False)
@@ -195,6 +218,8 @@ class Access:
                 product_ids = set(s.scalars(select(Product.id)))
             else:
                 product_ids = set(s.scalars(select(TeamProduct.product_id).where(TeamProduct.team_id.in_(team_ids)))) if team_ids else set()
+                product_ids |= set(s.scalars(select(ProjectMember.product_id).where(ProjectMember.user_id == principal.id)))
+            inboxes = frozenset(s.scalars(select(InboxMember.connector).where(InboxMember.user_id == principal.id)))
             names: set[str] = set()
             for p in s.scalars(select(Product).where(Product.id.in_(product_ids))) if product_ids else []:
                 names.update(n for n in (p.slug, p.name, (p.name or "").lower()) if n)
@@ -209,7 +234,8 @@ class Access:
         settings = self.accounts.settings()
         return Scope(principal, everything=False, products=frozenset(product_ids), product_names=frozenset(names),
                      unassigned=settings.unassigned_cases_visible and principal.role in ("lead", "support_engineer", "viewer"),
-                     cases=principal.role != "operator", linked=linked, hidden_connectors=hidden, levels=levels)
+                     cases=principal.role != "operator", linked=linked, hidden_connectors=hidden, levels=levels,
+                     inboxes=inboxes or None)
 
     @staticmethod
     def _levels(s: Any, principal: Principal, product_ids: set[str], team_ids: set[str]) -> dict[str, int]:
@@ -226,3 +252,68 @@ class Access:
             else:
                 teams[r.product_id] = max(teams.get(r.product_id, 0), r.max_level)
         return {pid: min(cap, mine.get(pid, teams.get(pid, 0))) for pid in {*mine, *teams}}
+
+
+# ----- projects and inboxes per person (also used without team_scope) -------------------------
+
+
+def user_projects(db: Database, user_id: str) -> list[str]:
+    with db.session() as s:
+        return sorted(s.scalars(select(ProjectMember.product_id).where(ProjectMember.user_id == user_id)))
+
+
+def set_user_projects(db: Database, user_id: str, product_ids: list[str], *, by: str, org_id: str = "default") -> None:
+    """Replace a person's directly assigned projects. Unknown product ids are refused."""
+    wanted = sorted(set(product_ids))
+    with db.session() as s:
+        known = set(s.scalars(select(Product.id).where(Product.id.in_(wanted)))) if wanted else set()
+        missing = [p for p in wanted if p not in known]
+        if missing:
+            raise AccountError(f"no such project: {', '.join(missing)}")
+        s.execute(delete(ProjectMember).where(ProjectMember.user_id == user_id))
+        for pid in wanted:
+            s.add(ProjectMember(product_id=pid, user_id=user_id, added_by=by))
+    db.audit(org_id, by, "access.user_projects_set", user_id=user_id, product_ids=wanted)
+
+
+def user_inboxes(db: Database, user_id: str) -> list[str]:
+    with db.session() as s:
+        return sorted(s.scalars(select(InboxMember.connector).where(InboxMember.user_id == user_id)))
+
+
+def set_user_inboxes(db: Database, user_id: str, connectors: list[str], *, by: str, org_id: str = "default") -> None:
+    """Replace the inboxes (connector names) a person works. An empty list means every inbox of their projects."""
+    wanted = sorted({c.strip() for c in connectors if c and c.strip()})
+    with db.session() as s:
+        s.execute(delete(InboxMember).where(InboxMember.user_id == user_id))
+        for name in wanted:
+            s.add(InboxMember(user_id=user_id, connector=name[:100], added_by=by))
+    db.audit(org_id, by, "access.user_inboxes_set", user_id=user_id, connectors=wanted)
+
+
+def project_members(db: Database, product_id: str) -> list[str]:
+    """Everyone assigned to a project, directly or through a team that owns it."""
+    with db.session() as s:
+        direct = set(s.scalars(select(ProjectMember.user_id).where(ProjectMember.product_id == product_id)))
+        teams = select(TeamProduct.team_id).where(TeamProduct.product_id == product_id)
+        via = set(s.scalars(select(TeamUser.user_id).where(TeamUser.team_id.in_(teams))))
+    return sorted(direct | via)
+
+
+def projects_for(db: Database, principal: Principal | None, *, team_scope: bool) -> list[Product]:
+    """The projects (products) a person works, for project switchers and their morning. Admins: all. Others: their
+    direct and team projects. Without team_scope, someone with no assignment yet sees every project, as they see
+    every case."""
+    if principal is None:
+        return []
+    with db.session() as s:
+        everything = list(s.scalars(select(Product).order_by(Product.name)))
+        if principal.role == "admin":
+            return everything
+        team_ids = list(s.scalars(select(TeamUser.team_id).where(TeamUser.user_id == principal.id)))
+        mine = set(s.scalars(select(ProjectMember.product_id).where(ProjectMember.user_id == principal.id)))
+        if team_ids:
+            mine |= set(s.scalars(select(TeamProduct.product_id).where(TeamProduct.team_id.in_(team_ids))))
+    if not mine and not team_scope:
+        return everything
+    return [p for p in everything if p.id in mine]

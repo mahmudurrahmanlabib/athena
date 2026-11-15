@@ -33,6 +33,7 @@ class Scope:
     linked: frozenset[str] | None = None  # Engineers: only these case ids
     hidden_connectors: frozenset[str] = frozenset()  # other people's personal connectors
     levels: dict[str, int] = field(default_factory=dict)  # product id -> highest level they may approve there
+    inboxes: frozenset[str] | None = None  # connectors they work; None: every inbox of their products
 
     def allows(self, product_id: str | None) -> bool:
         """Whether this principal may see work on a product (None: work with no product yet)."""
@@ -52,6 +53,8 @@ class Scope:
         connector = get("connector") or get("channel")
         if connector and connector in self.hidden_connectors:
             return False
+        if connector and self.inboxes is not None and connector not in self.inboxes:
+            return False
         if not self.cases:
             return False
         if self.linked is not None:
@@ -69,6 +72,8 @@ class Scope:
             return query.where(false())
         if self.hidden_connectors:
             query = query.where(or_(Case.connector.is_(None), Case.connector.not_in(sorted(self.hidden_connectors))))
+        if self.inboxes is not None:
+            query = query.where(or_(Case.connector.is_(None), Case.connector.in_(sorted(self.inboxes))))
         if self.linked is not None:
             return query.where(Case.id.in_(sorted(self.linked))) if self.linked else query.where(false())
         allowed = [Case.product_id.in_(sorted(self.products))] if self.products else []
