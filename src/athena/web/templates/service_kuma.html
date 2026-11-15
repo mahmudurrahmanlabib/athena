@@ -174,7 +174,7 @@
       <li>{{ ui.icon('link', 16) }}<span><b>Links customer cases.</b> Tickets about the outage join the incident.</span></li>
       <li>{{ ui.icon('check-circle', 16) }}<span><b>Recovering isn't resolved.</b> When every resource is back up, the incident waits for Athena to verify it.</span></li>
     </ul>
-    <p class="note mb-0">Correlation, paging and reply clocks are plain code in the supervisor, so the team still hears about an outage if the model provider is down too.</p>
+    <p class="note mb-0">Folding alerts into incidents is plain code, so it keeps working when the model provider is down; checking from outside and the customer notice are Athena's work.</p>
   </div>
 </aside>
 </div>
