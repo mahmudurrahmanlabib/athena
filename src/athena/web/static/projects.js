@@ -37,9 +37,62 @@
       });
     });
     var file = $('[data-logo-file]', form);
-    if (file) file.addEventListener('change', function () {
-      showLogo(file.files && file.files[0] ? URL.createObjectURL(file.files[0]) : '');
+    var drop = $('[data-drop]', form);
+    var dropTitle = $('[data-drop-title]', form);
+    var dropMeta = $('[data-drop-meta]', form);
+    var dropDefault = dropTitle ? dropTitle.textContent : '';
+    var dropMetaDefault = dropMeta ? dropMeta.textContent : '';
+    var kb = function (n) { return n < 1024 * 1024 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1024 / 1024).toFixed(1) + ' MB'; };
+    var fileChanged = function () {
+      var f = file.files && file.files[0];
+      showLogo(f ? URL.createObjectURL(f) : '');
+      if (drop) drop.classList.toggle('has-file', !!f);
+      if (dropTitle) dropTitle.textContent = f ? f.name : dropDefault;
+      if (dropMeta) dropMeta.textContent = f ? kb(f.size) + ' · choose another to replace it' : dropMetaDefault;
+    };
+    if (file) file.addEventListener('change', fileChanged);
+    // drag a logo onto the drop zone
+    if (drop && file) {
+      ['dragenter', 'dragover'].forEach(function (ev) {
+        drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); });
+      });
+      ['dragleave', 'drop'].forEach(function (ev) {
+        drop.addEventListener(ev, function () { drop.classList.remove('over'); });
+      });
+      drop.addEventListener('drop', function (e) {
+        e.preventDefault();
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+          file.files = e.dataTransfer.files;
+          fileChanged();
+          summary();
+        }
+      });
+    }
+
+    // the playbooks you picked, listed above the upload row
+    var notes = $('[data-src-files]', form);
+    var noteList = $('[data-file-list]', form);
+    if (notes && noteList) notes.addEventListener('change', function () {
+      noteList.textContent = '';
+      Array.prototype.forEach.call(notes.files || [], function (f) {
+        var line = document.createElement('span');
+        line.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+        line.appendChild(document.createTextNode(f.name));
+        var size = document.createElement('small');
+        size.textContent = kb(f.size);
+        line.appendChild(size);
+        noteList.appendChild(line);
+      });
+      noteList.hidden = !(notes.files && notes.files.length);
     });
+
+    // "Start learning Klasio"
+    var startLabel = $('[data-start-label]', form);
+    if (startLabel && nameInput) {
+      var setStart = function () { var n = nameInput.value.trim(); startLabel.textContent = n ? 'Start learning ' + n : 'Start learning'; };
+      nameInput.addEventListener('input', setStart);
+      setStart();
+    }
 
     // Look for a logo on the brand page
     var findBtn = $('[data-find-logo]', form);

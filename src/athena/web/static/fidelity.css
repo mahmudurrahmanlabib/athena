@@ -1,0 +1,132 @@
+/* Round 2, design fidelity and symmetry (fidelity slice). Layout pieces shared by the console pages this slice owns:
+   a content + rail split, the matched identity pair (logo · name · one line), grouped source rows (icon · label · input),
+   people pills, a channel row and a form footer that never overlaps. Built on athena.css tokens; everything is fx-. */
+
+/* ----- content + rail: the rail sits beside the form when the content column has room, else below in one even row */
+.fx-container { container-type: inline-size; }
+.fx-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
+.fx-split-main { min-width: 0; display: flex; flex-direction: column; gap: 28px; }
+.fx-split-rail { min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; align-items: stretch; }
+.fx-split-rail > .card { display: flex; flex-direction: column; gap: 10px; padding: 20px; margin: 0; }
+.fx-split-rail > .card > .tile { margin-bottom: 4px; }
+@container (min-width: 760px) {
+  .fx-split { grid-template-columns: minmax(0, 1fr) 248px; }
+  .fx-split-rail { grid-template-columns: minmax(0, 1fr); align-items: start; position: sticky; top: 20px; }
+}
+.fx-rail-title { display: flex; align-items: center; gap: 8px; font-size: 17px; line-height: 1.3; }
+.fx-rail-title svg { color: var(--lav); }
+.fx-rail-list { margin-top: 6px; }
+.fx-rail-list .row { min-height: 48px; padding: 6px 12px; gap: 10px; }
+.fx-rail-list .row-title { font-size: 14px; }
+.fx-rail-list .pill { min-height: 24px; padding: 0 8px; font-size: 12px; }
+
+/* ----- the identity pair: the logo, then the name and the one line stacked at the same width and height */
+.fx-identity { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 20px; align-items: center; }
+.fx-identity-logo { display: flex; align-items: center; justify-content: center; }
+.fx-identity-logo .brand-tile { box-shadow: 0 14px 30px -14px rgba(0,0,0,.9), 0 0 0 1px rgba(255,255,255,.08); }
+.fx-logo-preview { width: 72px; height: 72px; border-radius: 23%; object-fit: contain; background: rgba(255,255,255,.06); box-shadow: 0 0 0 1px rgba(255,255,255,.08); }
+.fx-identity-fields { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+/* ----- logo picker: title and the two choices on one line, then a full-width drop zone */
+.fx-logo { margin: 0; padding: 20px 0 0; border: 0; border-top: 1px solid var(--sep); min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.fx-logo-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.fx-logo-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fx-logo-title b { font-size: 15px; font-weight: 600; }
+.fx-logo-title span { font-size: 13px; color: var(--tx-3); }
+.fx-drop { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 152px;
+  padding: 24px 16px; text-align: center; border-radius: var(--r); border: 1.5px dashed rgba(167,139,250,.35); background: rgba(124,92,255,.05); cursor: pointer;
+  transition: border-color .15s, background .15s; }
+.fx-drop:hover, .fx-drop.over { border-color: rgba(167,139,250,.75); background: rgba(124,92,255,.1); }
+.fx-drop:focus-within { outline: 2px solid var(--lav-2); outline-offset: 2px; }
+.fx-drop > .tile { margin-bottom: 6px; }
+.fx-drop > b { font-size: 15px; font-weight: 600; color: var(--tx); overflow-wrap: anywhere; }
+.fx-drop.has-file { border-style: solid; border-color: rgba(52,211,153,.35); background: rgba(52,211,153,.05); }
+.fx-file { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; opacity: 0; overflow: hidden; clip: rect(0 0 0 0); }
+.fx-input-btn { display: flex; gap: 8px; flex-wrap: wrap; }
+.fx-input-btn > input { flex: 1 1 240px; min-width: 0; height: 48px; }
+.fx-input-btn > .btn, .fx-input-btn > button { min-height: 48px; }
+
+/* ----- titled blocks: a heading above a grouped list (the design's Public sources, Inboxes, Who gets this project) */
+.fx-block { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.fx-block-head { display: flex; flex-direction: column; gap: 2px; padding: 0 4px; }
+.fx-block-head .pj-sub { margin: 0; }
+.fx-block-head-row { flex-direction: row; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.fx-block > .pj-trust, .fx-block > .fx-note-warn { padding: 0 4px; }
+.fx-note-warn { margin: 0; font-size: 13px; line-height: 1.5; color: var(--warn-tx); }
+
+/* grouped rows: icon · label · input, the label column one width on every row (a picker sits in it when the row has a kind) */
+.fx-rows { list-style: none; margin: 0; padding: 0; }
+.fx-rows > .frow { gap: 12px; }
+.fx-rows > .frow::before { left: 56px !important; }
+.fx-rows .frow-label { width: 140px; }
+.fx-rows select.frow-label { flex: none; width: 140px; min-height: 44px; padding: 0 22px 0 0; color: var(--tx); font-size: 15px; background-position: right 0 center; }
+.fx-rows > .fx-add-row { padding: 0; }
+button.fx-add, label.fx-add { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; min-height: 52px; padding: 4px 16px;
+  border: 0; border-radius: 0; background: transparent; color: var(--link); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; box-shadow: none; }
+button.fx-add:hover, label.fx-add:hover { background: rgba(255,255,255,.03); color: var(--link-hover); }
+label.fx-add:focus-within { outline: 2px solid var(--lav-2); outline-offset: -2px; }
+.fx-add .tile { color: var(--lav); }
+.fx-file-rows { flex-direction: column; align-items: stretch; gap: 0; padding: 4px 16px 4px 56px; }
+.fx-file-rows > span { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 14px; color: var(--tx-2); overflow-wrap: anywhere; }
+.fx-file-rows > span svg { color: var(--ok-tx); flex: none; }
+.fx-file-rows small { color: var(--tx-4); font-size: 13px; margin-left: auto; white-space: nowrap; }
+
+/* lists of checkable rows (inboxes, settings to copy) */
+.fx-checklist { list-style: none; }
+.fx-checklist label.row { cursor: pointer; }
+.fx-checklist label.row:hover { background: rgba(255,255,255,.03); }
+.fx-checklist label.row:has(input:checked) { background: rgba(124,92,255,.08); }
+.fx-checklist .row > input[type=checkbox] { flex: none; }
+
+/* a card head with a tile, text and one control at the end (Start from another project) */
+.fx-card-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: start; }
+.fx-card-head-text { min-width: 0; }
+.fx-card-head-end select { min-width: 200px; height: 44px; }
+
+/* people pills: avatar · name · level, ticked or not */
+.fx-people { display: flex; flex-wrap: wrap; gap: 8px; }
+.fx-person { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 12px 4px 4px; border-radius: var(--pill);
+  background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.12); color: var(--tx-2); font-size: 14px; cursor: pointer; max-width: 100%; }
+.fx-person > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.fx-person:hover { border-color: var(--line-3); }
+.fx-person:has(input:checked) { background: rgba(124,92,255,.18); border-color: rgba(167,139,250,.45); color: var(--tx); }
+.fx-person:has(input:focus-visible) { outline: 2px solid var(--lav-2); outline-offset: 2px; }
+.fx-person-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-person-mark { display: inline-flex; color: var(--tx-4); }
+.fx-person-mark .on, .fx-person:has(input:checked) .fx-person-mark .off { display: none; }
+.fx-person:has(input:checked) .fx-person-mark .on { display: inline-flex; color: var(--lav); }
+
+/* one setting on one row: tile · title and note · control (Team chat channel) */
+.fx-channel { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(180px, 220px); gap: 16px; align-items: center; }
+.fx-channel-text { min-width: 0; }
+.fx-channel-text .pj-h { font-size: 16px; }
+.fx-channel-text .pj-sub { margin-top: 2px; font-size: 13px; }
+.fx-channel-input input { width: 100%; height: 48px; }
+
+/* the form's footer: after the last card, never over it */
+.fx-form-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 20px; border-top: 1px solid var(--line); }
+.fx-form-foot-end { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+
+@container (max-width: 620px) {
+  .fx-channel { grid-template-columns: auto minmax(0, 1fr); }
+  .fx-channel-input { grid-column: 1 / -1; }
+  .fx-card-head { grid-template-columns: auto minmax(0, 1fr); }
+  .fx-card-head-end { grid-column: 1 / -1; }
+  .fx-card-head-end select { width: 100%; }
+}
+@media (max-width: 640px) {
+  .fx-identity { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .fx-rows > .frow { display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 12px; row-gap: 0; align-items: center; padding: 8px 16px 6px; }
+  .fx-rows > .frow > input, .fx-rows > .frow > select:not(.frow-label) { grid-column: 2; }
+  .fx-rows .frow-label, .fx-rows select.frow-label { width: auto; font-size: 13px; color: var(--tx-3); min-height: 28px; }
+  .fx-rows > .fx-add-row { display: block; padding: 0; }
+  .fx-file-rows { padding-left: 16px; }
+  .fx-form-foot, .fx-form-foot-end { flex-direction: column-reverse; align-items: stretch; margin-left: 0; width: 100%; }
+  .fx-form-foot .btn, .fx-form-foot button { width: 100%; }
+  .fx-form-foot-end .pj-meta { text-align: center; }
+}
+
+/* a status word with its dot, for rows too narrow for a pill */
+.fx-state { display: inline-flex; align-items: center; gap: 6px; }
+.fx-state .dot { width: 7px; height: 7px; margin: 0; box-shadow: none; background: var(--tx-4); }
+.fx-state.ok .dot { background: var(--ok); } .fx-state.warn .dot { background: var(--warn); } .fx-state.bad .dot { background: var(--bad); } .fx-state.info .dot { background: var(--lav-2); }
