@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
+from . import routines
 from .db import Case, Customer, Draft, Knowledge, Message, Product, now
 from .db_sources import ProductSource
 from .issues import _repo_from_url
@@ -108,6 +109,8 @@ class DocsGaps:
     def _open(self, key: str, title: str, draft: str, sample: Case | None, meta: dict[str, Any], at: datetime,
               product: tuple[str | None, str | None] | None = None) -> str | None:
         ref = "docs_gap:" + hashlib.sha256(key.encode()).hexdigest()[:24]
+        if not routines.runs(self.db, "docs_gaps", product[1] if product else (sample.product_id if sample else None)):
+            return None  # switched off for this project (Routines page)
         with self.db.session() as s:
             recent = s.scalars(select(Case).where(Case.org_id == self.org_id, Case.thread_ref == ref,
                                                   Case.created_at >= at - WINDOW)).first()

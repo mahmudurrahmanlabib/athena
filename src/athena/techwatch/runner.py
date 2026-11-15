@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from sqlalchemy import func, select
 
+from .. import routines
 from ..db import Case, Customer, Message, Product, now
 from ..db_techwatch import VulnItem
 from .advisories import SEVERITY_TO_CASE, Advisory, Affected, Verdict, classify
@@ -59,17 +60,32 @@ class TechWatch:
         return dict((product.settings or {}).get("techwatch") or {})
 
     def stack(self, product: Product) -> list[StackItem]:
-        """The declared stack plus what the last manifest read found. Declarations win."""
+        """The declared stack plus what the last manifest read found, less what a person removed. Declarations win."""
         declared = [StackItem.from_dict(d) for d in (product.settings or {}).get("stack") or []]
         found = [StackItem.from_dict(d) for d in ((product.settings or {}).get("stack_found") or {}).get("items") or []]
-        return merge(declared, found)
+        ignored = {(str(k[0]), str(k[1])) for k in self.settings(product).get("ignored") or [] if len(k) == 2}
+        return [i for i in merge(declared, found) if i.key not in ignored]
+
+    def run_hour(self) -> int:
+        """The local hour of the daily run: set from the Tech watch page (kv), else techwatch.run_hour in athena.yaml."""
+        value = self.db.kv_get("techwatch", "run_hour")
+        return int(value) if isinstance(value, int) and 0 <= value <= 23 else self.config.techwatch.run_hour
+
+    def sources_for(self, product: Product) -> list[str]:
+        """The advisory sources asked about this product: the server's (techwatch.sources), less the ones the project
+        switched off on the Tech watch page."""
+        off = set(self.settings(product).get("sources_off") or [])
+        return [name for name in self.config.techwatch.sources if name not in off]
 
     def configure(self, product_id: str, *, stack: list[dict[str, Any]] | None = None, repos: list[str] | None = None,
-                  manifests: list[str] | None = None, security_owner: str | None = None, actor: str) -> Product:
+                  manifests: list[str] | None = None, security_owner: str | None = None,
+                  sources_off: list[str] | None = None, ignored: list[list[str]] | None = None, actor: str) -> Product:
         """Set a product's declared stack and watch settings. Validates everything before saving anything."""
         items = [StackItem.from_dict({**d, "source": "declared"}) for d in stack] if stack is not None else None
         if security_owner and self.athena.identity.get(security_owner) is None:
             raise ValueError(f"'{security_owner}' is not a known person")
+        if sources_off is not None and set(sources_off) - {"osv", "ghsa", "nvd", "feeds"}:
+            raise ValueError("sources_off takes osv, ghsa, nvd and feeds")
         with self.db.session() as s:
             product = s.get(Product, product_id)
             if product is None:
@@ -84,6 +100,10 @@ class TechWatch:
                 watch["manifests"] = [m.strip() for m in manifests if m.strip()]
             if security_owner is not None:
                 watch["security_owner"] = security_owner or None
+            if sources_off is not None:
+                watch["sources_off"] = sorted(set(sources_off))
+            if ignored is not None:  # [ecosystem, normalized name] of found items a person removed from the stack
+                watch["ignored"] = sorted({(str(e), str(n)) for e, n in ignored})
             settings["techwatch"] = watch
             product.settings = settings
         self.db.audit(self.org_id, actor, "techwatch.configured", product_id=product_id,
@@ -124,17 +144,18 @@ class TechWatch:
         if not self.enabled:
             return None
         local = (at.replace(tzinfo=ZoneInfo("UTC")) if at else datetime.now(ZoneInfo("UTC"))).astimezone(ZoneInfo(self.config.timezone))
-        if local.hour < self.config.techwatch.run_hour or self.db.kv_get("techwatch", "last_run") == local.date().isoformat():
+        if local.hour < self.run_hour() or self.db.kv_get("techwatch", "last_run") == local.date().isoformat():
             return None
         self.db.kv_set("techwatch", "last_run", local.date().isoformat())
         runs = await self.run()
-        for product in self.athena.products.all():
+        watched = [p for p in self.athena.products.all() if routines.runs(self.db, "tech_watch", p.id)]
+        for product in watched:
             await self.post_digest(product)
         weekday = self.config.techwatch.weekly_report_weekday
         if weekday is not None and local.weekday() == weekday:
             from .reports import post_weekly_report
 
-            for product in self.athena.products.all():
+            for product in watched:
                 await post_weekly_report(self.athena, product)
         return {"products": [r.as_dict() for r in runs]}
 
@@ -142,6 +163,8 @@ class TechWatch:
         products = [p for p in self.athena.products.all() if product_id in (None, p.id, p.slug)]
         if product_id and not products:
             raise ValueError(f"unknown product {product_id}")
+        if product_id is None:  # the daily run skips projects that switched the watch off; "Run a check now" doesn't
+            products = [p for p in products if routines.runs(self.db, "tech_watch", p.id)]
         runs = []
         async with httpx.AsyncClient(timeout=30.0, transport=self.transport, headers={"User-Agent": "Athena-Support/0.1"}) as http:
             for product in products:
@@ -167,7 +190,7 @@ class TechWatch:
         last = self.db.kv_get("techwatch_last_ok", product.id)
         since = datetime.fromisoformat(last) - timedelta(days=1) if last else now() - timedelta(days=120)
         advisories: list[Advisory] = []
-        for name in self.config.techwatch.sources:
+        for name in self.sources_for(product):
             try:
                 if name == "osv":
                     advisories += await sources.osv(stack, known=known)
@@ -183,7 +206,7 @@ class TechWatch:
                 if verdict.affected is None and verdict.status == "not_applicable":
                     continue  # about another package entirely; not worth a row
                 await self._record(product, item, adv, verdict, run)
-        if self.config.techwatch.feeds:
+        if self.config.techwatch.feeds and "feeds" not in (self.settings(product).get("sources_off") or []):
             try:
                 for adv, item in await sources.feeds(self.config.techwatch.feeds, stack, known=known):
                     verdict = Verdict("needs_review", f"the feed entry names {item.name}; Athena can't read version ranges "
@@ -191,7 +214,7 @@ class TechWatch:
                     await self._record(product, item, adv, verdict, run)
             except (SourceError, httpx.HTTPError) as e:
                 run.errors.append(f"feeds: {e}")
-        if not any(e.split(":", 1)[0] in self.config.techwatch.sources for e in run.errors):
+        if not any(e.split(":", 1)[0] in self.sources_for(product) for e in run.errors):
             self.db.kv_set("techwatch_last_ok", product.id, now().isoformat(timespec="seconds"))
         self.db.audit(self.org_id, "techwatch", "techwatch.checked", product_id=product.id, **run.as_dict())
         return run

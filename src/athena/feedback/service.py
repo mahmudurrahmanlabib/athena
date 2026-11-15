@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from .. import routines
 from ..db import Case, Customer, Draft, Message, now
 from ..db_feedback import CsatResponse, ReviewInvite
 from ..events import InboundEvent, IngestResult
@@ -288,6 +289,8 @@ class Feedback:
         self.db.kv_set("voc", "last", local.date().isoformat())
         posted = 0
         for product in self.athena.products.all():
+            if not routines.runs(self.db, "voc", product.id):
+                continue  # switched off for this project (Routines page)
             report = voice_of_customer(self.athena, product)
             self.db.kv_set("voc_report", product.id, report)
             if report["cases"] == 0 and not report["satisfaction"][-1]["responses"]:
