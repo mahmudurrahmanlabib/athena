@@ -143,6 +143,18 @@
 
 <aside class="cx-aside" aria-label="About Slack">
   {{ cx.test_card([conn] if conn else [], '/settings/connections/slack' ~ ('?mode=webhook' if mode == 'webhook' else ''), csrf, send=(mode == 'webhook')) }}
+  {% if mode == 'bot' and channels %}
+  <div class="card"><div class="cx-section"><b>Where Athena is</b>
+    <ul class="cx-checks">
+    {%- for key, label in [(s.get('channel'), 'Team channel'), (s.get('alert_channel'), 'Alerts channel')] if key %}
+      {%- set found = (channels|selectattr('id', 'equalto', key)|first) or (channels|selectattr('name', 'equalto', key.lstrip('#'))|first) %}
+      {%- if found and found.member %}<li class="ok">{{ ui.icon('check-circle', 16) }}<span>{{ label }}: Athena is a member of # {{ found.name }}</span></li>
+      {%- elif found %}<li class="warn">{{ ui.icon('alert-triangle', 16) }}<span>{{ label }}: not in # {{ found.name }} yet · {{ ui.copy_button(text='/invite @Athena', label='Copy the invite', cls='btn sm ghost') }}</span></li>
+      {%- else %}<li class="bad">{{ ui.icon('x-circle', 16) }}<span>{{ label }}: Slack didn't list {{ key }}</span></li>{% endif %}
+    {%- endfor %}
+    </ul>
+  </div></div>
+  {% endif %}
   {% if mode == 'bot' %}
   {{ cx.does('In Slack, people can', [
     ('Approve or reject on the card', 'L3', 'A button is only a request: the same checks as the console decide, for that exact revision.'),

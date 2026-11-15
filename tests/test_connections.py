@@ -281,6 +281,7 @@ def test_slack_bot_setup_channels_people_and_projects(tmp_path, monkeypatch, rem
         page = c.get("/settings/connections/slack").text
         assert '<option value="CSUP" selected># support</option>' in page  # existing channels to pick from
         assert "# klasio-support · Athena not invited yet" in page and "xoxb-1" not in page
+        assert "Team channel: Athena is a member of # support" in page
         # People: matched by sign-in email through Slack.
         c.post("/settings/connections/slack/people", data={"token": token})
         assert athena.accounts.by_email("ada@example.com").slack_user_id == "UADA"
@@ -528,6 +529,7 @@ def test_voice_secrets_tools_and_caller_checks(tmp_path, monkeypatch):
         c.post("/settings/connections/voice/secret/webhook_secret", data={"token": token})
         page = c.get("/settings/connections/voice").text
         assert tool_secret not in page and "Tool secret set" in page and "Webhook secret set" in page
+        assert athena.connector_store.get("voice").record.settings["caller_check"] == "status_only"
         # New voice connections speak the status only; the caller check is a choice.
         tools = [t for t, *_ in connections.VOICE_TOOLS if t != "get_known_incidents"]
         c.post("/settings/connections/voice", data={"token": token, "caller_check": "status_only", "reply_connector": "desk", "tool_on": tools})

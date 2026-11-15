@@ -710,7 +710,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if current is None and kind in ("freescout", "github"):
             return back(f"{BASE}/{kind}", error="Save the connection first, then make its webhook secret.")
         value = secrets.token_urlsafe(32)
-        problem = await save(types[0], name, {key: value}, p.id)
+        first = {"caller_check": "status_only"} if kind == "voice" and current is None else {}  # new voice: status only
+        problem = await save(types[0], name, {key: value, **first}, p.id)
         if problem:
             return back(f"{BASE}/{kind}", error=problem)
         athena.db.audit(athena.config.organization_id, p.id, "connections.secret_made", name=name, setting=key)

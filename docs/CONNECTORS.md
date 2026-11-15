@@ -12,23 +12,28 @@ Every connector implements a small contract (`src/athena/connectors/base.py`):
 
 The intake dedupes every event by `source + idempotency_key`, so redelivered webhooks and overlapping polls are harmless.
 
+Admins and Operators set connectors up in the console at **Settings → Connections** (`/settings/connections`, with
+`features: {connector_store: true}`): one page per kind, a form that saves with secrets encrypted, Test connection, and
+the webhook URLs under "For developers". Connectors in athena.yaml show there read-only. `/settings/connectors` keeps the
+raw list.
+
 ## Built-in
 
 | type | In | Out | Settings |
 |---|---|---|---|
-| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`) |
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`) |
 | `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders` |
 | `crisp` | webhook `message:send`, plus a catch-up poll with `crisp_history` | operator messages | `website_id`, `identifier`, `key`, `webhook_secret`, `poll_seconds` (300), `catchup_hours` (24) |
 | `chatwoot` | webhook `message_created` (signed) | agent messages on the conversation's channel | `url`, `account_id`, `api_token`, `webhook_secret`, `inbox_ids` |
 | `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |
 | `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
 | `mattermost` | WebSocket (mentions, DMs), buttons and dialogs, `/athena` (tokens) | case threads, approval cards, answers | `url`, `bot_token`, `channel`, `alert_channel`, `action_token`, `command_token`; needs `features: {mattermost_bot: true}` |
-| `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`; needs `features: {slack_bot: true}` |
+| `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`, `shared_counts`; needs `features: {slack_bot: true}` |
 | `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues, issue comments | `token` or `app_id` + `installation_id` + `private_key`, `repo`, `release_repos`, `webhook_secret`, `labels`, `oauth_client_id` |
 | `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
 | `webwatch` | page fetch → normalized text → diff | — | `pages: [{url, label, region_regex, ignore_regex, min_changed_chars}]` |
-| `feeds` | RSS/Atom (WordPress.org, Reddit search, GitHub Discussions, advisories) | — | `feeds: [{url, platform, kind, keywords, reply_connector}]` |
-| `elevenlabs` | HMAC-verified post-call transcripts | — | `webhook_secret`, `tool_secret`, `reply_connector` |
+| `feeds` | RSS/Atom (WordPress.org, Reddit search, GitHub Discussions, advisories) | — | `feeds: [{url, platform, kind, keywords, reply_connector, enabled}]` (`enabled: false` pauses one) |
+| `elevenlabs` | HMAC-verified post-call transcripts | — | `webhook_secret`, `tool_secret`, `reply_connector`, `caller_check`, `tools_off` |
 | `chat_webhook` | — | Slack/Mattermost/Discord/Google Chat notices | `url`, `style` |
 | `manual` | community-manager submissions | a "to post" queue for a human | `token` |
 | `marketplace` | listing pages (AppSumo): questions, replies, reviews | the "to post" queue, plus a team card | `listings: [{site, url, product, pages, reviews}]`, `poll_seconds` (900), `delay_seconds` (2), `user_agent` |
@@ -153,6 +158,8 @@ The connector's name is the URL path: a connector named `slack` listens at `/web
 - **`/athena inbox | approvals | case <id> | briefing | help`** answers only the person who asked, acting as their mapped reviewer. Approving is done with the buttons.
 - **"Hello Athena" DMs** (with `features.hello_athena`). Opt-in shift briefings with quests, nudges and handoff notes. See [FEATURES.md](FEATURES.md#ways-to-work-with-athena). Proactive DMs only go to people who said "Hello Athena", and only during their hours.
 - **Privacy.** Channel posts hide emails, phone numbers, keys and card numbers, and the console shows the full draft. Customer text is escaped, so it can't mention `@channel` or inject links.
+- **Project channels.** A product's `settings.slack_channel` (a channel id or `#name`) takes that project's case threads and approval cards to its own channel. A matching `routes:` entry still wins.
+- **Shared channels get counts.** With `shared_counts: true`, a case notice that would land in the shared team channel (its project has no channel and no route matched) says only what is waiting and for which project, with a console link: no title, no customer text, no approval card. Approve those in the console or in the project's channel.
 - **Security.** Every request must carry a valid `X-Slack-Signature`, and requests more than 5 minutes old are refused. Slack's retries are ignored because the first delivery was answered at once, and repeated events are dropped. Slow work runs in the background, because Slack gives up after 3 seconds.
 
 ### Mattermost bot
@@ -234,7 +241,8 @@ receivers:
   - `get_known_incidents`
   - `request_callback`
   - `request_human_transfer`
-- Case lookups require the caller's email to match the case.
+- Case lookups require the caller's email to match the case. An email address isn't a secret, so `caller_check: status_only` (the default for voice connections made in the console) speaks only the case's status; `caller_check: email` also reads out the title, summary and last update.
+- `tools_off: [get_known_incidents, …]` stops offering those tools: a call to one answers 404.
 - The agent's first message must disclose that it is an AI assistant.
 
 ### Facebook

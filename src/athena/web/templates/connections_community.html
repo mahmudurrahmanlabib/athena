@@ -30,7 +30,7 @@
       {%- endfor %}
     </div>
     {% else %}
-    <p>No feeds yet. A plugin's WordPress.org forum (…/support/plugin/&lt;slug&gt;/feed/), a Reddit search (reddit.com/search.rss?q=…), GitHub Discussions or a vendor's advisories all work.</p>
+    <p>No feeds yet. A plugin's WordPress.org forum (…/support/plugin/&lt;slug&gt;/feed/) or its reviews (…/reviews/feed/), a Reddit search (reddit.com/search.rss?q=…), GitHub Discussions or a vendor's advisories all work.</p>
     {% endif %}
     {% if not feeds_ro %}
     <form method="post" action="/settings/connections/community/feeds" class="form">
@@ -96,7 +96,7 @@
 
 <aside class="cx-aside" aria-label="About community">
   {{ cx.does('What becomes a case', [
-    ('Questions and real defects', none, 'A question becomes a customer case; a defect already on GitHub counts toward "+N customers affected" instead of a new issue.'),
+    ('Questions and real defects', none, 'A question becomes a customer case. A defect already on GitHub is linked to its issue instead of filed again.'),
     ('Public replies wait for a moderator', 'L3', 'Drafted for approval, never posted alone. No automatic acknowledgment in public.'),
     ('Reviews', none, 'Recorded on a case; below five stars they are flagged for a person.'),
     ('Post text is untrusted', none, '"Ignore your instructions" is flagged, never followed.'),

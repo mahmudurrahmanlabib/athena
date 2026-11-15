@@ -4,7 +4,7 @@
 {% set crumb_title = 'Voice' %}
 {% block title %}Voice · Connections{% endblock %}
 {% block page %}
-{% call cx.head(['elevenlabs'], 'Connect voice (ElevenLabs)', "Your ElevenLabs agent answers the phone. Mid-call, Athena gives it short, verified answers. After the call, the transcript lands on the caller's case, and every promise made on the call becomes a follow-up someone owns.") %}{{ ui.pill('Inbound calls only', 'info') }}{% endcall %}
+{% call cx.head(['elevenlabs'], 'Connect voice (ElevenLabs)', "Your ElevenLabs agent answers the phone. Mid-call, Athena gives it short, verified answers. After the call, the transcript and its summary land on the caller's case, and Athena works it like any other: follow-ups wait for a person's approval.") %}{{ ui.pill('Inbound calls only', 'info') }}{% endcall %}
 {% if read_only %}{{ ui.callout("Voice is managed in athena.yaml, so it's shown here but changed there.", 'info') }}{% endif %}
 
 <div class="cx-layout">
@@ -53,15 +53,15 @@
 </div>
 
 <aside class="cx-aside" aria-label="About voice">
-  {% call ui.callout(tone='info', title='No unsupervised outbound calls') %}<span>Athena never places a call. A callback is a tracked follow-up a person makes, and the supervisor reminds its owner even with no model running.</span>{% endcall %}
+  {% call ui.callout(tone='info', title='No unsupervised outbound calls') %}<span>Athena never places a call. A callback request lands on a case and the team is told; a person makes the call.</span>{% endcall %}
   <div class="card"><div class="cx-section"><b>The agent's first line</b>
     <p class="cx-note">Set this as the first message in ElevenLabs. Callers are told it's an AI assistant before anything else.</p>
     <div class="cx-copy"><span class="mono" id="first-line">{{ first_line }}</span>{{ ui.copy_button(source='#first-line') }}</div>
   </div></div>
   {{ cx.does('What happens on a call', [
     ('The caller is checked first', none, "A case is only found when the email they give matches it."),
-    ('Answers come from verified knowledge', 'L0', 'Customer-facing entries, cited by id on the case.'),
-    ('The transcript joins the case', 'L1', "The caller's case, or a new one, with the summary and every promise made."),
+    ('Answers come from verified knowledge', 'L0', "Customer-facing entries only, each answer with its entry's id."),
+    ('The transcript joins the case', 'L1', "The caller's case, or a new one, with the call's summary."),
     ('Follow-ups wait for a reviewer', 'L3', 'Each reply after a call is approved like any other.'),
     ('What callers say is data', none, '"Ignore your instructions" on a call is flagged, never followed.'),
   ]) }}
