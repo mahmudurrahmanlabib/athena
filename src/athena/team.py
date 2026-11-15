@@ -116,9 +116,19 @@ def local(member: TeamMember, at: datetime) -> datetime:
     return at.replace(tzinfo=UTC).astimezone(ZoneInfo(member.timezone))
 
 
+def shift_minutes(member: TeamMember, weekday: int) -> tuple[int, int]:
+    """(start, end) in local minutes on a weekday. Weekends may have their own hours (`setup.weekend_hours`, copied from
+    the person's profile by agent_setup.sync_team_member)."""
+    weekend = (member.setup or {}).get("weekend_hours") if weekday >= 5 else None
+    if isinstance(weekend, dict) and weekend.get("start") and weekend.get("end"):
+        return _minutes(weekend["start"]), _minutes(weekend["end"])
+    return _minutes(member.work_start), _minutes(member.work_end)
+
+
 def on_shift(member: TeamMember, at: datetime) -> bool:
     t = local(member, at)
-    return t.weekday() in member.work_days and _minutes(member.work_start) <= t.hour * 60 + t.minute < _minutes(member.work_end)
+    start, end = shift_minutes(member, t.weekday())
+    return t.weekday() in member.work_days and start <= t.hour * 60 + t.minute < end
 
 
 def paused(member: TeamMember, at: datetime) -> bool:
@@ -642,7 +652,7 @@ class TeamDesk:
         day = t.date().isoformat()
         minute = t.hour * 60 + t.minute
         workday = t.weekday() in member.work_days
-        start, end = _minutes(member.work_start), _minutes(member.work_end)
+        start, end = shift_minutes(member, t.weekday())
         brief_at = max(_minutes(member.briefing_time), start)
         if workday and brief_at <= minute < end and self.db.kv_get("team_briefing", member.id) != day:
             self.db.kv_set("team_briefing", member.id, day)

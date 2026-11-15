@@ -29,6 +29,7 @@ from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
 from ..tools import case_snapshot
+from . import agent as agent_web
 from . import companions, design_kit, ui
 from . import issues as issues_web
 from . import posting as posting_web
@@ -145,6 +146,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
         install_background(app, athena, auth=auth, page=page, check_csrf=check_csrf)
     companions.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Phase 3 §4 (flags inside)
+    agent_web.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # /welcome, /morning, C1, C2
 
     # ----- machine endpoints --------------------------------------------------------
 

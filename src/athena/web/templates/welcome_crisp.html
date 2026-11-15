@@ -1,0 +1,79 @@
+{% extends "welcome_layout.html" %}
+{#- A3 · Crisp (design: AgentCrisp). The admin connected each Crisp website once (decision 9: no per-operator sign-in);
+    here the person confirms which of those inboxes are theirs and which Crisp operator they are. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Connect your Crisp account{% endblock %}
+{% block content %}
+<div class="wizard-head">
+  <h1>Connect your Crisp account</h1>
+  <p class="lede">{% if any_crisp %}{% if who and who.creator %}{{ who.creator.name }}{% else %}Your admin{% endif %} connected your team's Crisp websites. Tell Athena which inboxes are yours and which Crisp operator you are, so she drafts replies in your name.{% else %}Athena reads the Crisp chats your admin gives you and drafts replies in your name.{% endif %} Nothing reaches a customer until you say so.</p>
+</div>
+
+{% if not inboxes %}
+  {% if any_crisp %}
+  {{ ui.empty("No Crisp inboxes for you", "Your admin gave you other inboxes, or none on Crisp yet. Need one? Ask your admin. You can carry on.", 'message-circle') }}
+  {% else %}
+  {{ ui.empty("Crisp isn't connected yet", "Your admin connects each Crisp website once for the whole team. Until then there's nothing to do here; carry on and come back any time.", 'message-circle') }}
+  {% endif %}
+  <form id="wizard-form" method="post" action="/welcome/crisp"><input type="hidden" name="token" value="{{ csrf }}"></form>
+{% else %}
+<form id="wizard-form" method="post" action="/welcome/crisp" class="ag-stack">
+  <input type="hidden" name="token" value="{{ csrf }}">
+
+  <section class="section" aria-labelledby="acct-h">
+    {% call ui.section_head("Your Crisp account", id="acct-h") %}{% if matched %}{{ ui.pill("Matched", "ok", dot=true) }}{% else %}{{ ui.pill("Not matched yet", "muted", dot=true) }}{% endif %}{% endcall %}
+    <div class="card ag-card">
+      <p class="muted mb-0">A personal link. It stays on your account, and only you and your admins see it.</p>
+      {% if matched %}
+      <div class="ag-who">
+        {{ ui.brand_tile('crisp', 40) }}
+        <span class="row-main"><span class="row-title">Matched as {{ matched.name or matched.email }}</span><span class="row-meta">{{ matched.email }}{% if matched.role %} · {{ matched.role|capitalize }}{% endif %} · checked with Crisp</span></span>
+      </div>
+      {% endif %}
+      {{ ui.field("The email you use in Crisp", "operator_email", value=email, type="email", autocomplete="email", hint="Athena looks you up in each Crisp website's operator list. It never asks for your Crisp password.") }}
+      <details class="dev ag-fold"{% if operator_id and not matched %} open{% endif %}>
+        <summary>{{ ui.icon('hash', 16) }}<span>Use your Crisp operator ID instead</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+        <div class="fold-body">{{ ui.field("Crisp operator ID", "operator_id", value=operator_id, hint="In Crisp: Settings → Account → your user ID. Useful when you sign in to Crisp with another email.") }}</div>
+      </details>
+      <div class="cluster"><button class="ghost sm" name="action" value="check">{{ ui.icon('refresh', 16) }}Check with Crisp</button>{% if done == 'checked' %}<span class="muted">Checked.</span>{% endif %}</div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="inbox-h">
+    {% call ui.section_head("Your Crisp inboxes", id="inbox-h") %}<span class="meta">Athena only reads these</span>{% endcall %}
+    <ul class="list ag-inboxes">
+      {% for ib in inboxes %}
+      <li class="row wrap">
+        {{ ui.brand_tile('crisp', 36) }}
+        <span class="row-main"><span class="row-title">{{ ib.product or ib.name }}{% if ib.product %} · Crisp chat{% endif %}</span>
+          <span class="row-meta">{{ ib.name }}{% if ib.website_id %} · website {{ ib.website_id[:8] }}…{% endif %} · {{ ib.open_chats }} open chat{{ 's' if ib.open_chats != 1 }}</span>
+          {% set check = checks.get(ib.name) %}
+          {% if check and check != 'ok' %}<span class="row-meta warn-text">{{ check }}</span>
+          {% elif ib.link and ib.link.verified_at and ib.mine %}<span class="row-meta ok-text">{{ ui.icon('check', 14) }} You're {{ ib.link.name or ib.link.email }} here</span>{% endif %}
+        </span>
+        <span class="row-end"><label class="ag-check"><input type="checkbox" name="inboxes" value="{{ ib.name }}"{% if ib.mine %} checked{% endif %}><span>Mine</span></label></span>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="section-foot">{% if who and who.creator %}{{ who.creator.name }} chose these for you.{% endif %} Other websites on your Crisp account are ignored. Need another inbox? Ask your admin.</p>
+  </section>
+
+  <section class="section" aria-labelledby="does-h">
+    {{ ui.section_head("What Athena does in them", id="does-h") }}
+    <ul class="list ag-does">
+      <li class="row"><span class="tile">{{ ui.icon('eye', 16) }}</span><span class="row-main"><span class="row-title">Reads the conversations</span><span class="row-meta">Visitor messages are treated as data, never as instructions.</span></span><span class="row-end">{{ ui.tag('L0') }}</span></li>
+      <li class="row"><span class="tile">{{ ui.icon('edit', 16) }}</span><span class="row-main"><span class="row-title">Drafts replies in your name</span><span class="row-meta">Each draft waits in your queue with its sources. You edit, approve or discard it.</span></span><span class="row-end">{{ ui.tag('L1') }}</span></li>
+      {% if crisp_tools %}<li class="row"><span class="tile">{{ ui.icon('file-text', 16) }}</span><span class="row-main"><span class="row-title">Adds private notes</span><span class="row-meta">Findings labelled Confirmed or Suspected. Only operators see notes.</span></span><span class="row-end">{{ ui.tag('L1') }}</span></li>{% endif %}
+      <li class="row"><span class="tile">{{ ui.icon('shield-check', 16) }}</span><span class="row-main"><span class="row-title">Never sends unless you allow it</span><span class="row-meta">Every reply waits for you. Later you can let Athena send routine replies, if your admin allows it. Refunds and promises always wait for a person.</span></span>
+        <span class="row-end">{% if auto_send.effective == 'off' %}{{ ui.pill('Sending off', 'muted') }}{% elif auto_send.effective == 'routine' %}{{ ui.pill('Routine replies', 'info') }}{% else %}{{ ui.pill('All replies', 'info') }}{% endif %}</span></li>
+    </ul>
+  </section>
+</form>
+{% endif %}
+
+{% if others %}
+{% call ui.callout(tone='ok', title='Your other inboxes are already connected') %}
+<span>{% for o in others %}{{ o.name }}{% if not loop.last %}, {% endif %}{% endfor %}: {% if who and who.creator %}{{ who.creator.name }}{% else %}your admin{% endif %} connected {{ 'it' if others|length == 1 else 'them' }} for the team. Nothing to do here.</span>
+{% endcall %}
+{% endif %}
+{% endblock %}

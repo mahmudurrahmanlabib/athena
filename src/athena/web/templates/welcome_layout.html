@@ -1,0 +1,19 @@
+{% extends "wizard.html" %}
+{#- A person's own setup after the first password (designs AgentCrisp, AgentClaude, AgentHours, AgentSlack), web/agent.py.
+    The page context brings wizard_steps (ui.AGENT_SETUP_STEPS with links and done marks), wizard_current, back_url,
+    skip_action, continue_label, `who` (agent_setup.setup_by: who set the account up) and `user`. -#}
+{% import "_ui.html" as ui %}
+{% set wizard_title = 'Getting started' %}
+{% set wizard_steps_title = 'Your setup' %}
+{% block head %}<link rel="stylesheet" href="/static/agent.css"><script src="/static/agent.js" defer></script>{% endblock %}
+{% block wizard_top_end %}
+<span class="wizard-saves">{{ ui.icon('check', 14) }}Progress saves as you go</span>
+<a class="menu-btn" href="/account" aria-label="Your account">{{ ui.avatar(me, 32) }}<span class="who"><b>{{ me.name or me.email or me.id }}</b><small>{{ role_label }}</small></span></a>
+{% endblock %}
+{% block wizard_side_extra %}
+{% if who and who.creator %}
+<div class="callout ag-setby">{{ ui.avatar(who.creator, 32, photo=false) }}<div class="callout-body"><span class="callout-title">Set up by your admin</span><span>{{ who.creator.name }} {% if who.project_names %}gave you {{ who.project_names }}{% if who.inbox_count %} ({{ who.inbox_count }} inbox{{ 'es' if who.inbox_count != 1 }}){% endif %}{% else %}created your account. No projects yet: ask them which you'll work{% endif %}.</span></div></div>
+{% elif who and who.project_names %}
+<div class="callout ag-setby">{{ ui.icon('layers', 18) }}<div class="callout-body"><span class="callout-title">Your projects</span><span>{{ who.project_names }}{% if who.inbox_count %} ({{ who.inbox_count }} inbox{{ 'es' if who.inbox_count != 1 }}){% endif %}.</span></div></div>
+{% endif %}
+{% endblock %}

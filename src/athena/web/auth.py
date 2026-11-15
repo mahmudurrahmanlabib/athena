@@ -339,6 +339,7 @@ class WebAuth:
                                 p: Principal = Depends(require)) -> Response:
             check_csrf(p, token)
             who = session_who(request)
+            first = who.must_change
             try:
                 if new_password != confirm_password:
                     raise AccountError("the two new passwords don't match")
@@ -354,7 +355,7 @@ class WebAuth:
                     return RedirectResponse(f"/account?done=password&error={quote(str(e))}", status_code=303)
                 return page(request, "account.html", p, user=user, via=who.via, settings=accounts.settings(),
                             labels=ROLE_LABELS, totp_secret=secret, totp_uri=uri)
-            return RedirectResponse("/account?done=password", status_code=303)
+            return RedirectResponse(self._after_first_password(request, p) if first else "/account?done=password", status_code=303)
 
         @app.post("/account/totp/{verb}", include_in_schema=False)
         async def totp_form(verb: str, request: Request, token: str = Form(""), code: str = Form(""), password: str = Form(""),
@@ -542,6 +543,17 @@ class WebAuth:
     def host(self, request: Request) -> str:
         """Where this Athena lives, for the sign-in pages' "Self-hosted · <host>" line."""
         return urlparse(self.athena.config.web.public_url or "").netloc or request.headers.get("host", "") or request.url.netloc
+
+    def _after_first_password(self, request: Request, p: Principal) -> str:
+        """Where the first password leads: a person's own setup (/welcome, web/agent.py) while it's unfinished. Admins
+        have their own setup."""
+        if p.role != "admin" and any(getattr(r, "path", None) == "/welcome" for r in request.app.router.routes):
+            from ..agent_setup import unfinished
+            from ..profile import get_profile
+
+            if [s for s in unfinished(get_profile(self.athena.db, p.id)) if s != "password"]:
+                return "/welcome"
+        return "/account?done=password"
 
     def _first_password(self, user: Any, p: Principal, settings: Any) -> dict[str, Any]:
         """For the first-password page: who set the account up, which projects and inboxes they gave, and how long the

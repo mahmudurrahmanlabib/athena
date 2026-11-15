@@ -1,0 +1,125 @@
+{% extends "welcome_layout.html" %}
+{#- A6 · Slack (design: AgentSlack): link the person's Slack account (found by their sign-in email through the team's
+    Slack app, or a member ID Slack confirms has the same email), say "Hello Athena" from here, and pick how much Athena
+    tells them during their shift. Everything posts through one form; the buttons pick the route (formaction). -#}
+{% import "_ui.html" as ui %}
+{% block title %}Connect Slack{% endblock %}
+{% block footer_note %}<span class="muted">You can change any of this later in Your account.</span>{% endblock %}
+{% block content %}
+<div class="wizard-head">
+  <h1>Connect Slack</h1>
+  <p class="lede">{% if bot %}{% if who and who.creator %}{{ who.creator.name }}{% else %}Your admin{% endif %} installed the team's Athena app in Slack. Link your own account so Athena knows which Slack person is you, then say hello in a DM. That's where your briefings and approvals arrive.{% else %}Athena can brief you and ask for approvals in a Slack DM once your admin installs the team's Athena app.{% endif %}</p>
+</div>
+
+{% if not bot %}
+  {% if gated %}
+  {{ ui.callout("Slack is set up but switched off on this server. Ask your admin to turn it on, then come back: this step stays open.", 'info', title="Slack is off for now") }}
+  {% call ui.dev_details() %}<p class="mb-0">Turn on <code>features: {slack_bot: true}</code> in athena.yaml (connector {{ gated|join(', ') }}).</p>{% endcall %}
+  {% else %}
+  {{ ui.empty("Slack isn't connected yet", "Your admin installs the team's Athena app once. Until then, carry on: you can come back to this step any time.", 'hash') }}
+  {% endif %}
+  <form id="wizard-form" method="post" action="/welcome/slack"><input type="hidden" name="token" value="{{ csrf }}"></form>
+{% else %}
+<form id="wizard-form" method="post" action="/welcome/slack" class="ag-split">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <div class="ag-col">
+    <section class="card ag-card" aria-labelledby="link-h">
+      <div class="ag-numhead"><span class="ag-num{% if linked_id %} done{% endif %}">{% if linked_id %}{{ ui.icon('check', 14, stroke=3) }}{% else %}1{% endif %}</span><h2 id="link-h">Link your Slack account</h2></div>
+      <div class="ag-who">
+        {{ ui.brand_tile('slack', 40) }}
+        <span class="row-main"><span class="row-title">{% if link and link.detail and link.detail.team %}Athena for {{ link.detail.team }}{% else %}The team's Athena app{% endif %}</span>
+          <span class="row-meta">{% if link and link.detail and link.detail.url %}{{ link.detail.url|replace('https://', '')|trim('/') }} · {% endif %}installed by {% if who and who.creator %}{{ who.creator.name }}{% else %}your admin{% endif %}</span></span>
+        <span class="row-end">{{ ui.pill('Installed', 'ok', dot=true) }}</span>
+      </div>
+      {% if linked_id %}
+      <div class="ag-who ag-linked">
+        {{ ui.avatar(me, 40) }}
+        <span class="row-main"><span class="row-title">Linked{% if link and link.name %} as @{{ link.name }}{% endif %}</span><span class="row-meta">{{ me.name or me.id }}{% if me.email %} · {{ me.email }}{% endif %} · Slack member {{ linked_id }}</span></span>
+        <span class="row-end"><button class="ghost sm" formaction="/welcome/slack/unlink" formnovalidate>Unlink</button></span>
+      </div>
+      <p class="ag-note mb-0">{{ ui.icon('shield-check', 16) }}<span>This is what lets you press Approve in Slack. Every click is still checked: who you are, your approval level, and the exact draft revision.</span></p>
+      {% else %}
+      <div class="ag-linkbox">
+        <span>Athena finds you in Slack by your sign-in email{% if me.email %} ({{ me.email }}){% endif %}.</span>
+        <button class="primary" formaction="/welcome/slack/link" formnovalidate>{{ ui.brand_tile('slack', 18) }}Find me in Slack</button>
+      </div>
+      <details class="dev ag-fold">
+        <summary>{{ ui.icon('hash', 16) }}<span>Use your Slack member ID instead</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+        <div class="fold-body">
+          {{ ui.field("Slack member ID", "member_id", placeholder="U012AB3CD", hint="In Slack: your profile → ⋯ → Copy member ID. Athena checks with Slack that it has the same email as your account.") }}
+          <button class="sm" formaction="/welcome/slack/link" formnovalidate>Use this ID</button>
+        </div>
+      </details>
+      <p class="ag-note mb-0">{{ ui.icon('info', 16) }}<span>Until you link, you can ask Athena questions in Slack, but approval buttons won't work for you.</span></p>
+      {% endif %}
+    </section>
+
+    <section class="card ag-card" aria-labelledby="hello-h">
+      <div class="ag-numhead"><span class="ag-num{% if member %} done{% endif %}">{% if member %}{{ ui.icon('check', 14, stroke=3) }}{% else %}2{% endif %}</span><h2 id="hello-h">Say “Hello Athena” in a DM</h2></div>
+      {% if not hello_on %}
+      <p class="muted mb-0">Briefings and nudges in Slack are off on this server, so Athena won't message you first. Once linked, approval buttons in Slack still work for you.</p>
+      {% elif member %}
+      <p class="mb-0">You said hello{% if member.opted_in_at %} on {{ member.opted_in_at.strftime('%-d %b at %H:%M') }} (UTC){% endif %}. Athena confirmed your projects and hours{% if member.dm_channel %} in your DM{% endif %}.</p>
+      {% if member.dm_channel %}<a class="btn sm" href="https://slack.com/app_redirect?channel={{ member.dm_channel|urlencode }}" target="_blank" rel="noopener">{{ ui.icon('external-link', 16) }}Open in Slack</a>{% endif %}
+      {% elif linked_id %}
+      <div class="ag-linkbox">
+        <span>Open a DM with Athena in Slack and type <b>Hello Athena</b>, or send it from here.</span>
+        <button class="primary" formaction="/welcome/slack/hello" formnovalidate>{{ ui.icon('send', 16) }}Send Hello Athena</button>
+      </div>
+      {% else %}
+      <p class="muted mb-0">Link your account first. Athena only messages people who say hello to her.</p>
+      {% endif %}
+    </section>
+
+    <section class="section" aria-labelledby="notify-h">
+      {{ ui.section_head("Notifications", id="notify-h") }}
+      <p class="section-foot mt-0">How often should Athena message you during your shift?</p>
+      <div class="choices">
+        {{ ui.choice('notify_level', 'all', 'Everything', 'Each new approval and nudge, as it happens.', level == 'all') }}
+        {{ ui.choice('notify_level', 'important', 'Important only', 'SLA risk, promises due, approvals only you can give.', level == 'important') }}
+        {{ ui.choice('notify_level', 'briefing', 'Briefing only', 'The morning briefing and your handoff note.', level == 'briefing') }}
+      </div>
+      <div class="card ag-card tight">
+        <h3 class="mt-0">Your day in the DM</h3>
+        <ol class="ag-timeline">
+          <li><span class="ag-time-tag">{{ profile.briefing_at }}</span><span><b>Morning briefing</b>What needs you, in order, and what Athena did since your last shift</span></li>
+          <li><span class="ag-time-tag">{{ profile.hours.start }}</span><span><b>During your shift</b><span data-level-note>{% if level == 'all' %}Each new approval and nudge as it happens, a few an hour at most.{% elif level == 'briefing' %}Nothing. Athena holds it all for your briefing and handoff note.{% else %}Only SLA risk, promises coming due, and approvals only you can give.{% endif %}</span></span></li>
+          <li><span class="ag-time-tag">{{ profile.hours.end }}</span><span><b>Handoff note</b>Open cases, promises due and drafts waiting, for whoever is on next</span></li>
+        </ol>
+        <p class="ag-note mb-0">{{ ui.icon('moon', 16) }}<span>Never outside your hours. Type <code>pause</code>, <code>quiet</code> or <code>stop</code> in the DM at any time.</span></p>
+      </div>
+    </section>
+  </div>
+
+  <aside class="ag-aside">
+    <section class="ag-dm" aria-labelledby="dm-h">
+      <div class="ag-dm-head">{{ ui.owl_mark(32) }}<span><b id="dm-h">Your DM with Athena</b><small>Direct message · only you and Athena</small></span></div>
+      {% if member %}
+      <div class="ag-dm-body">
+        <span class="ag-dm-day">{{ member.opted_in_at.strftime('%-d %b') if member.opted_in_at else 'Today' }}</span>
+        <div class="ag-bubble me">Hello Athena</div>
+        <div class="ag-bubble">
+          <p>Hi {{ first_name }}, I'm Athena. You're linked{% if link and link.name %} as @{{ link.name }}{% endif %}, so the Approve buttons I send you will work for you.</p>
+          <p>Here's what {% if who and who.creator %}{{ who.creator.name }}{% else %}your admin{% endif %} set up and what you told me:</p>
+          <dl class="ag-dl">
+            <div><dt>Projects</dt><dd>{{ who.project_names or 'None yet' }}</dd></div>
+            {% if who.inbox_count %}<div><dt>Inboxes</dt><dd>{{ who.inbox_count }}</dd></div>{% endif %}
+            <div><dt>Hours</dt><dd>{{ week.workdays }}</dd></div>
+            <div><dt>Weekends</dt><dd>{{ week.weekends }}</dd></div>
+            <div><dt>Briefing</dt><dd>{{ profile.briefing_at }} on the days you work</dd></div>
+            <div><dt>Notifications</dt><dd>{{ levels[level] }}</dd></div>
+          </dl>
+        </div>
+      </div>
+      {% else %}
+      <div class="ag-dm-empty">
+        {{ ui.icon('message-circle', 22) }}
+        <b>No messages yet</b>
+        <span>Athena only messages people who say Hello Athena first, and only during their hours.</span>
+      </div>
+      {% endif %}
+    </section>
+  </aside>
+</form>
+{% endif %}
+{% endblock %}

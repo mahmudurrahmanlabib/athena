@@ -1,0 +1,109 @@
+{% extends "welcome_layout.html" %}
+{#- A5 · Working hours (design: AgentHours). Field names match profile.Profile (days, hours.start/end, timezone, weekends,
+    weekend_days, weekend_hours.start/end) so the same fields can serve Your profile. Saved with update_profile and copied
+    onto the person's "Hello Athena" DM settings (agent_setup.sync_team_member). Works without JavaScript; agent.js adds
+    the ± buttons, the live summary and the time zone detection. -#}
+{% import "_ui.html" as ui %}
+{% block title %}When do you work?{% endblock %}
+{% macro stepper(id, name, value, label) -%}
+<div class="ag-time">
+  <span class="ag-time-label">{{ label }}</span>
+  <div class="ag-time-box">
+    <button type="button" class="ag-time-btn" data-step-for="{{ id }}" data-delta="-30" aria-label="{{ label }} 30 minutes earlier" hidden>{{ ui.icon('minus', 16) }}</button>
+    <input type="time" id="{{ id }}" name="{{ name }}" value="{{ value }}" step="1800" required aria-label="{{ label }}">
+    <button type="button" class="ag-time-btn" data-step-for="{{ id }}" data-delta="30" aria-label="{{ label }} 30 minutes later" hidden>{{ ui.icon('plus', 16) }}</button>
+  </div>
+</div>
+{%- endmacro %}
+{% block content %}
+<div class="wizard-head">
+  <h1>When do you work?</h1>
+  <p class="lede">Athena works around your shift. Set your days and hours once; you can change them any time in Your account.</p>
+</div>
+<form id="wizard-form" method="post" action="/welcome/hours" class="ag-split" data-hours-form>
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <div class="ag-col">
+    <section class="section" aria-labelledby="wd-h">
+      {{ ui.section_head("Workdays", id="wd-h") }}
+      <div class="card ag-card">
+        <fieldset class="ag-fieldset">
+          <legend class="muted">Which days do you work?</legend>
+          <div class="ag-days">
+            {% for key, short, full in weekdays %}
+            <label class="ag-day"><input type="checkbox" name="days" value="{{ key }}"{% if key in profile.days %} checked{% endif %} aria-label="{{ full }}"><span aria-hidden="true">{{ short }}</span></label>
+            {% endfor %}
+          </div>
+        </fieldset>
+        <fieldset class="ag-fieldset">
+          <legend class="muted">Hours each workday</legend>
+          <div class="ag-times">{{ stepper('f-hours-start', 'hours.start', profile.hours.start, 'Starts') }}{{ stepper('f-hours-end', 'hours.end', profile.hours.end, 'Ends') }}</div>
+        </fieldset>
+        <p class="ag-line" aria-live="polite">{{ ui.icon('clock', 18) }}<span data-week="weekday_line">{{ week.weekday_line if week else '' }}</span></p>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="we-h">
+      {{ ui.section_head("Weekends", id="we-h") }}
+      <div class="card ag-card ag-weekends">
+        <label class="ag-bigcheck"><input type="checkbox" name="weekends" value="on"{% if profile.weekends %} checked{% endif %}><span class="ag-box" aria-hidden="true">{{ ui.icon('check', 16, stroke=3) }}</span><span class="ag-bigcheck-text"><b>I work weekends</b><small>Add Saturday, Sunday or both, with their own hours.</small></span></label>
+        <div class="ag-weekend-fields">
+          <fieldset class="ag-fieldset">
+            <legend class="muted">Which weekend days?</legend>
+            <div class="ag-days">
+              {% for key, short, full in weekend_days %}
+              <label class="ag-day"><input type="checkbox" name="weekend_days" value="{{ key }}"{% if key in profile.weekend_days %} checked{% endif %} aria-label="{{ full }}"><span aria-hidden="true">{{ short }}</span></label>
+              {% endfor %}
+            </div>
+          </fieldset>
+          <fieldset class="ag-fieldset">
+            <legend class="muted">Weekend hours</legend>
+            <div class="ag-times">{{ stepper('f-we-start', 'weekend_hours.start', profile.weekend_hours.start, 'Weekend starts') }}{{ stepper('f-we-end', 'weekend_hours.end', profile.weekend_hours.end, 'Weekend ends') }}</div>
+          </fieldset>
+          <p class="ag-line" aria-live="polite">{{ ui.icon('calendar', 18) }}<span data-week="weekend_line">{{ week.weekend_line if week else '' }}</span></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="tz-h">
+      {{ ui.section_head("Briefing and time zone", id="tz-h") }}
+      <div class="list ag-rows">
+        <div class="row wrap">
+          <span class="tile">{{ ui.icon('globe', 16) }}</span>
+          <span class="row-main"><label class="row-title" for="f-timezone">Time zone</label><span class="row-meta" data-tz-note>{% if tz_detect %}We'll use your browser's time zone if you don't pick one.{% else %}Your hours are in this time zone.{% endif %}</span></span>
+          <span class="row-end"><select id="f-timezone" name="timezone" class="ag-select"{% if tz_detect %} data-tz-detect{% endif %}>
+            {% for z in zones %}<option value="{{ z }}"{% if z == profile.timezone %} selected{% endif %}>{{ z|replace('_', ' ') }}</option>{% endfor %}
+          </select></span>
+        </div>
+        <div class="row wrap">
+          <span class="tile">{{ ui.icon('sun', 16) }}</span>
+          <span class="row-main"><span class="row-title">Daily briefing</span><span class="row-meta">Arrives at <b data-week="briefing">{{ profile.briefing_at }}</b>{% if hello_on %} in your Slack DM, once you say hello there{% endif %}: what needs you, in order, and what Athena did since your last shift.</span></span>
+          <span class="row-end">{{ ui.seg('briefing_lead', [('30', '30 min before'), ('15', '15 min before'), ('0', 'At shift start')], lead|string, label='When your briefing arrives') }}</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <aside class="ag-aside">
+    <section class="card ag-card ag-week" aria-labelledby="week-h">
+      <h2 id="week-h" class="mt-0">Your week</h2>
+      <p class="ag-total"><b data-week="total">{{ week.total if week else '–' }}</b> h a week</p>
+      <p class="muted mt-0" data-week="note">{{ week.note if week else '' }}</p>
+      <dl class="ag-dl">
+        <div><dt>Workdays</dt><dd data-week="workdays">{{ week.workdays if week else '' }}</dd></div>
+        <div><dt>Weekends</dt><dd data-week="weekends">{{ week.weekends if week else '' }}</dd></div>
+        <div><dt>Briefing</dt><dd data-week="briefing">{{ profile.briefing_at }}</dd></div>
+        <div><dt>Time zone</dt><dd data-week="timezone">{{ profile.timezone }}</dd></div>
+      </dl>
+    </section>
+    <section class="card ag-card" aria-labelledby="why-h">
+      <h2 id="why-h" class="mt-0">Why Athena asks</h2>
+      <ul class="ag-facts">
+        <li>{{ ui.icon('moon', 18) }}<span><b>Quiet outside your hours</b>Athena only messages you first during these hours: no DMs at night or on weekends you don't work.</span></li>
+        <li>{{ ui.icon('target', 18) }}<span><b>A day planned around you</b>Your morning lists what needs you, in order, with time estimates that fit your shift.</span></li>
+        <li>{{ ui.icon('users', 18) }}<span><b>A clean handoff</b>At the end of your shift Athena writes a handoff note: cases waiting, SLA risks, approvals pending and promised updates.</span></li>
+      </ul>
+      <p class="ag-note mb-0">{{ ui.icon('info', 16) }}<span>SLA timers and follow-ups keep running while you're off. In Slack, type <code>pause</code> or <code>quiet</code> in your DM any time.</span></p>
+    </section>
+  </aside>
+</form>
+{% endblock %}

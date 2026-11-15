@@ -66,6 +66,12 @@ class CrispRest:
         return await self._data("POST", f"/conversation/{session_id}/message", json={
             "type": "note" if note else "text", "from": "operator", "origin": "chat", "content": content}) or {}
 
+    async def operators(self) -> list[dict[str, Any]]:
+        """The website's operators (user_id, email, first_name, last_name, role), so a person can say which one they are
+        (the agent onboarding's Crisp step)."""
+        rows = await self._data("GET", "/operators/list") or []
+        return [r.get("details") or r for r in rows if isinstance(r, dict)]
+
 
 @register
 class Crisp(Connector):
