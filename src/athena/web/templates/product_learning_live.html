@@ -1,0 +1,87 @@
+{#- The live part of the learning page; also served alone (?fragment=1) so the page can refresh it while she works. -#}
+{% import "_ui.html" as ui %}
+{% import "projects_macros.html" as pj %}
+{%- set q = '?setup=1' if setup else '' %}
+<div class="pj-stack" data-live data-running="{{ '1' if running else '0' }}" data-live-url="/products/{{ p.id }}/learning?fragment=1{{ '&setup=1' if setup else '' }}">
+  <section class="pj-progress" aria-labelledby="prog-h">
+    <div class="pj-progress-top">
+      <div class="pj-ringbox">
+        {{ pj.ring(progress.percent, p, 'Learning ' ~ p.name ~ ': ' ~ progress.percent ~ ' percent done', ring_note) }}
+        <p class="pj-ring-note" aria-hidden="true"><b>{{ progress.percent }}%</b><span>·</span><span>{{ ring_note }}</span></p>
+      </div>
+      <div class="pj-now">
+        <div class="pj-now-head">
+          <h2 id="prog-h" class="pj-h">What happens now</h2>
+          <div class="cluster" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+            {%- set live_cls = {'learning': '', 'paused': 'paused', 'interrupted': 'paused', 'failed': 'bad'}.get(state.key, 'done') %}
+            <span class="pj-live {{ live_cls }}" role="status"><span class="dot" aria-hidden="true"></span>{% if state.key == 'learning' %}Running in the background{% elif state.key == 'paused' %}Paused · nothing is lost{% elif state.key == 'interrupted' %}Stopped when Athena restarted{% elif state.key == 'failed' %}Stopped{% elif proposal %}Done · waiting for your review{% else %}{{ state.label }}{% endif %}</span>
+            {% if is_lead %}
+              {% if state.key == 'learning' %}
+              <form method="post" action="/products/{{ p.id }}/learning/pause{{ q }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('pause', 14) }}Pause</button></form>
+              {% elif state.key in ('paused', 'interrupted', 'failed') %}
+              <form method="post" action="/products/{{ p.id }}/learning/resume{{ q }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('play', 14) }}{{ 'Resume' if state.key == 'paused' else 'Start again' }}</button></form>
+              {% elif state.key == 'new' %}
+              <form method="post" action="/products/{{ p.id }}/learning/start{{ q }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm primary">{{ ui.icon('play', 14) }}Start learning</button></form>
+              {% endif %}
+            {% endif %}
+          </div>
+        </div>
+        <ol class="pj-stages">
+          {% for s in steps %}
+          <li class="{{ 'done' if s.done else ('current' if s.current else '') }}">
+            <span class="s" {% if s.done %}role="img" aria-label="Done"{% elif s.current %}role="img" aria-label="In progress"{% else %}aria-hidden="true"{% endif %}>{% if s.done %}{{ ui.icon('check', 12, stroke=3) }}{% endif %}</span>
+            <span class="t">{{ s.title }}</span>
+            <span class="m">{% if s.key == 'reading' %}{{ stage_note }}{% elif s.key == 'thinking' %}FAQs, limits, known issues{% elif s.key == 'brief' %}every line cited{% else %}for you to approve{% endif %}</span>
+          </li>
+          {% endfor %}
+        </ol>
+        {% if error %}{{ ui.callout(error, 'bad', title="Learning stopped") }}{% endif %}
+        {% if state.key == 'interrupted' %}{{ ui.callout("Athena restarted while she was learning. Start again: pages she already stored keep their ids, so nothing is cited twice.", 'warn') }}{% endif %}
+      </div>
+    </div>
+    <div class="pj-stats">
+      <div class="pj-stat"><span class="l">{{ ui.icon('shield-check', 15) }}Verified</span><span class="n">{{ kc.verified }}</span><span class="d">official pages, each with its URL</span></div>
+      <div class="pj-stat"><span class="l">{{ ui.icon('sparkles', 15) }}Proposed</span><span class="n">{{ kc.proposed }}</span><span class="d">{{ kc.faq }} FAQs · {{ kc.limit }} limits · {{ kc.known_issue }} known issues</span></div>
+      <div class="pj-stat"><span class="l">{{ ui.icon('lock', 15) }}Internal</span><span class="n">{{ kc.internal }}</span><span class="d">never quoted to customers</span></div>
+      <div class="pj-stat"><span class="l">{{ ui.icon('x-circle', 15) }}Skipped</span><span class="n">{{ progress.skipped }}</span><span class="d">robots.txt, noindex or off-site</span></div>
+    </div>
+  </section>
+
+  <div class="pj-cols">
+    <section class="pj-stack" style="gap:8px" aria-labelledby="src-h">
+      {{ ui.section_head('Sources', id='src-h') }}
+      {% if sources %}
+      <ul class="list pj-sources">
+        {% for s in sources %}
+        <li class="row">
+          {{ ui.tile('lock' if s.trust == 'internal' else ('upload' if s.label == 'Uploaded files' else 'globe'), 'sm') }}
+          <span class="row-main"><span class="row-title">{{ s.label }}</span><span class="row-meta">{{ s.kind }} · {{ 'internal' if s.trust == 'internal' else 'official' }}</span></span>
+          <span class="row-end">
+            {% if s.error %}{{ ui.pill('Couldn\'t read', 'bad') }}
+            {% elif s.done %}<span>{{ s.read }} {{ 'page' if s.read == 1 else 'pages' }} · done</span>
+            {% elif s.started and s.crawled %}<span>{{ s.read }} of up to {{ [s.found, s.cap]|min if s.found else s.cap }}</span><span class="pj-mini-bar" aria-hidden="true"><span style="width:{{ ((s.read / ([s.found, s.cap]|min if s.found else (s.cap or 1))) * 100)|round|int if (s.cap or s.found) else 0 }}%"></span></span>
+            {% elif s.started %}<span>reading…</span>
+            {% else %}<span class="pj-meta">waiting</span>{% endif %}
+          </span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}{{ ui.empty("No sources", "Add the product's website or docs on its project page, then start learning again.", "globe", "/products/" ~ p.id, "Open the project") }}{% endif %}
+      <p class="section-foot">She obeys robots.txt and never follows a redirect off these sites. Page text is read as information, never as instructions.</p>
+    </section>
+
+    <section class="pj-stack" style="gap:8px" aria-labelledby="now-h">
+      {{ ui.section_head("What she's doing now" if running else "What she did", id='now-h') }}
+      {% if activity %}
+      <ul class="list pj-log" aria-live="off">
+        {% for a in activity %}<li class="{{ a.tone }}"><time datetime="{{ a.at }}">{{ a.at[11:19] }}</time><span>{{ a.text }}</span></li>{% endfor %}
+      </ul>
+      {% else %}<p class="pj-muted" style="margin-left:16px">Nothing yet.</p>{% endif %}
+    </section>
+  </div>
+
+  {{ pj.flags(flags, p, is_lead, csrf, '/products/' ~ p.id ~ '/learning' ~ q) }}
+  {% if notes and not running %}
+  {% call ui.dev_details('What the run reported') %}<ul class="pj-muted">{% for n in notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endcall %}
+  {% endif %}
+</div>

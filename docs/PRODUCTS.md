@@ -105,8 +105,36 @@ All endpoints need the feature flag. Reading needs a reviewer who can see the pr
 | POST | `/api/products/{id}/onboard` | 202; poll the product for `onboarding.status` |
 | POST | `/api/products/{id}/proposal` | `{settings}`: a lead's edit, which replaces the pending proposal |
 | POST | `/api/products/{id}/knowledge/upload` | multipart `file`, `visibility=internal\|public` |
+| GET | `/api/products/{id}/progress` | How far learning is: stage, pages read and skipped, sources, recent activity, flags |
+| PUT | `/api/products/{id}/project` | Admins: `{auto_send?, slack_channel?, brand_guidelines_url?}` |
+| POST | `/api/projects/logo/find` | Leads: `{url, skip?}`, the logo on a brand page as a preview (nothing is stored) |
 
 Approve the proposal with the existing draft endpoints (`/api/drafts/{draft_id}/approve`), or on its page at `/drafts/{draft_id}`.
+
+## Projects in the console
+
+A project is a product. Settings → Projects (`/settings/projects`, Admins and Leads; `/products` for everyone) shows
+each one with its logo, inboxes, people, Slack channel, knowledge, how much Athena may send on her own, and where it
+stands: not learned yet, learning, waiting for your review, or live.
+
+- **Add a product** (`/projects/new`; the admin setup's step 6 is `/projects/new?setup=1`): name, logo (an upload, or
+  the logo Athena finds on your brand page), public and internal sources, uploads, settings to start from another
+  project (response targets, categories, who's paged, first reply), and, for Admins, its inboxes, people and channel.
+  Starting creates the product and an onboarding run.
+- **Learning** (`/products/{id}/learning`): the run's real record. Pages read and skipped per source (the crawler reports
+  each page as it goes), the stage, what she's doing now, and a rough time left once enough pages are in. Pause stops
+  the run; resuming reads the sources again (pages keep their knowledge ids). A run that died with a restart says so.
+- **Review & go live** (`/products/{id}/review`): the brief with its citations, the FAQs, limits and known issues to
+  verify or reject, the proposed settings (copied, changed or new when it started from another project), editing them
+  as a new version, asking Athena for changes (she rewrites the proposal from what she already read, following your
+  note; needs a model), and the L4 approval of exactly that version.
+- **Instruction-like text**: pages that talk to an AI ("ignore your previous instructions…") are flagged on the learning
+  and review pages with what they try to do. They stay information; reject the page to stop Athena citing it.
+
+Project settings (`products.settings`): `logo` (a file under the data dir, `product_logos/`, served at
+`/products/{id}/logo`; PNG, JPEG, WebP or SVG up to 1 MB, with SVGs rebuilt from an allowlist), `logo_source`,
+`brand_guidelines_url`, `auto_send` (`off` | `routine` | `all`, the most a person may opt in to), `slack_channel` (set
+from the approved case-thread channel too), and `start_from` (`{product_id, copy}`).
 
 ## Docs gaps and draft docs PRs
 

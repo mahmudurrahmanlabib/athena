@@ -1,0 +1,191 @@
+{% extends layout %}
+{#- Review & go live (designs: ProductHandover in Settings, Handover as setup step 6b). The cited brief, entries to
+    verify, the proposed settings (edit them, or ask Athena for changes), who works the project, and the L4 approval
+    of exactly this version through the Dispatcher. -#}
+{% import "_ui.html" as ui %}
+{% import "projects_macros.html" as pj %}
+{% set tab = 'projects' %}
+{%- set q = '?setup=1' if setup else '' %}
+{%- set here = '/products/' ~ p.id ~ '/review' ~ q %}
+{%- set access_back = here %}
+{%- set model_name = start.product.name if start else '' %}
+{% block title %}Review {{ p.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/projects.css">{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Settings', none), ('Projects', '/settings/projects'), (p.name, '/products/' ~ p.id), ('Review', none)]) }}{% endblock %}
+{% block content %}
+<div class="pj-stack">
+  {% if setup %}<div class="wizard-head"><span class="kicker">Step 6 of 6 · Review &amp; hand over</span></div>{% endif %}
+  <div class="page-head-text" style="max-width:720px;display:flex;flex-direction:column;gap:8px">
+    <h1 style="margin:0">{% if proposal %}{{ p.name }} is ready to {{ 'go live' if state.key != 'live' else 'update' }}{% elif state.key == 'live' %}{{ p.name }} is live{% else %}Review {{ p.name }}{% endif %}</h1>
+    {% if proposal %}<p class="lede">Athena read {{ pages_read }} {{ 'page' if pages_read == 1 else 'pages' }} for {{ p.name }}. Check what she understood{% if start %} and the settings she started from {{ model_name }}{% endif %}. Change anything you like, then approve. Nothing changes until a Lead or Admin does.</p>{% endif %}
+  </div>
+  {% if not setup %}{{ pj.flow_steps('review', p, state) }}{% endif %}
+  {% if notice %}{{ ui.callout(notice, 'ok', role='status') }}{% endif %}
+
+  {% if not proposal %}
+    {% if running %}{{ ui.empty("Athena is still learning", "The review is ready when she's done.", "sparkles", "/products/" ~ p.id ~ "/learning" ~ q, "See what she's learning") }}
+    {% elif state.key == 'live' %}{{ ui.empty(p.name ~ " is live", "Its settings were approved. To change them, run learning again from the project page.", "check-circle", "/products/" ~ p.id, "Open the project") }}
+    {% else %}{{ ui.empty("Nothing to review yet", "Start learning and Athena will bring a brief and proposed settings here.", "inbox", "/products/" ~ p.id ~ "/learning" ~ q, "Go to learning") }}{% endif %}
+  {% else %}
+
+  <div class="pj-layout">
+    <div class="pj-main">
+      <section class="card pj-form-card" aria-labelledby="brief-h">
+        <div class="card-head" style="margin:0">
+          <div class="pj-head" style="align-items:center">{{ ui.project_tile(p, 40) }}<span class="pj-head-text"><h2 id="brief-h" class="pj-h">Product brief</h2><span class="pj-meta">Read before every {{ p.name }} case</span></span></div>
+          {{ ui.pill('Every line cites a source', 'ok', dot=true) }}
+        </div>
+        {% if sections %}
+        <div class="pj-brief">
+          {% for sec in sections %}
+          <section aria-label="{{ sec.title or 'Brief' }}">
+            {% if sec.title %}<h3>{{ sec.title }}</h3>{% endif %}
+            <ul>{% for line in sec.lines %}<li>{{ line.text }}{% for c in line.cites %}{% set e = cites.get(c) %}{% if e and e.url %}<a class="pj-cite" href="{{ e.url }}" rel="noopener noreferrer" target="_blank" title="{{ e.title }}">{{ ui.tag(c, mono=true) }}</a>{% else %}<span class="pj-cite" title="{{ e.title if e else '' }}">{{ ui.tag(c, mono=true) }}</span>{% endif %}{% endfor %}</li>{% endfor %}</ul>
+          </section>
+          {% endfor %}
+        </div>
+        {% if dropped %}<p class="pj-meta">Athena left out {{ dropped }} {{ 'line' if dropped == 1 else 'lines' }} she couldn't cite.</p>{% endif %}
+        {% else %}
+        <p class="pj-muted">{% if not model_available %}No brief: Athena had no model access while learning. The settings below still work, and she reads the sources when she answers.{% else %}No brief: there was nothing she could cite. Add sources and run learning again.{% endif %}</p>
+        {% endif %}
+      </section>
+
+      <section class="pj-stack" style="gap:8px" id="entries" aria-labelledby="entries-h">
+        {% call ui.section_head(pending_entries ~ ' ' ~ ('entry' if pending_entries == 1 else 'entries') ~ ' to verify', id='entries-h') %}<span class="pj-meta">{{ entries|length - pending_entries }} of {{ entries|length }} checked</span>{% endcall %}
+        <p class="section-foot">Going live doesn't wait for these. Until verified, Athena doesn't rely on them.</p>
+        {% if entries %}
+        {%- set shown = entries if show_all else entries[:5] %}
+        <ul class="list pj-entries">
+          {% for e in shown %}
+          {%- set kind = {'faq': ('FAQ', ''), 'limit': ('Limit', 'warn'), 'known_issue': ('Known issue', 'bad')}.get(e.kind, (e.kind, 'muted')) %}
+          <li class="row {{ e.status }}">
+            {{ ui.tag(kind[0], kind[1]) }}
+            <span class="row-main"><span class="row-title">{{ e.title }}</span><details><summary>Read it</summary><p class="body" style="margin-top:6px">{{ e.body }}</p>{% if e.visibility == 'internal' %}<p>{{ ui.tag('Internal: never quoted to customers', 'muted') }}</p>{% endif %}</details></span>
+            <span class="row-end">
+              {% if e.status == 'proposed' %}
+              <form method="post" action="/products/{{ p.id }}/knowledge/{{ e.id }}/verified?next={{ here|urlencode }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ok" aria-label="Verify {{ kind[0] }}: {{ e.title }}">Verify</button></form>
+              <form method="post" action="/products/{{ p.id }}/knowledge/{{ e.id }}/rejected?next={{ here|urlencode }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm" aria-label="Reject {{ kind[0] }}: {{ e.title }}">Reject</button></form>
+              {% else %}
+              {{ ui.pill('Verified', 'ok') if e.status == 'verified' else ui.pill('Rejected', 'muted') }}
+              <form method="post" action="/products/{{ p.id }}/knowledge/{{ e.id }}/proposed?next={{ here|urlencode }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ghost" aria-label="Undo: {{ e.title }}">Undo</button></form>
+              {% endif %}
+            </span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% if entries|length > 5 %}<a class="btn sm ghost" href="{{ '/products/' ~ p.id ~ '/review?' ~ ('' if show_all else 'all=1&') ~ ('setup=1' if setup else '') }}#entries">{{ 'Show fewer' if show_all else 'Show all ' ~ entries|length }}</a>{% endif %}
+        {% else %}<p class="pj-muted" style="margin-left:16px">Nothing to verify: Athena proposed no FAQs, limits or known issues this time.</p>{% endif %}
+      </section>
+
+      {{ pj.flags(flags, p, is_lead, csrf, here) }}
+
+      <section class="card pj-form-card" aria-labelledby="support-h">
+        <h2 id="support-h" class="pj-h">How Athena will support it</h2>
+        {% if start %}{% call ui.callout(tone='info', title='Started from ' ~ model_name) %}<span>Athena started from {{ model_name }}'s settings and adjusted them to what she read. Each setting says whether it was copied or changed.</span>{% endcall %}{% endif %}
+        {%- set o = {} %}{% for row in rows %}{% set _ = o.update({row.key: row}) %}{% endfor %}
+        {%- set sla = settings.sla or {} %}
+        <div>
+          <div class="pj-setting">
+            <div class="pj-setting-head"><b>Response targets</b>{{ pj.origin(o.sla.origin, model_name) }}</div>
+            <div class="pj-table-wrap"><table class="pj-targets"><thead><tr><th scope="col">Severity</th><th scope="col">First reply</th><th scope="col">Resolved</th></tr></thead>
+              <tbody>{% for sev, word in severities %}<tr><td>{{ sev }} · {{ word }}</td><td>{{ minutes_label((sla.first_response_minutes or {}).get(sev)) }}</td><td>{{ hours_label((sla.resolution_hours or {}).get(sev)) }}</td></tr>{% endfor %}</tbody></table></div>
+            <p class="pj-meta">The supervisor tracks these in plain code, even without a model.</p>
+          </div>
+          <div class="pj-setting">
+            <div class="pj-setting-head"><b>Case threads</b>{{ pj.origin(o.channel.origin, model_name) }}</div>
+            <span class="v">{% if settings.routing.channel %}{{ settings.routing.channel }}{% if o.channel.was and o.channel.origin == 'changed' %} <span class="pj-meta">was {{ o.channel.was }}</span>{% endif %}{% else %}<span class="pj-meta">Your team channel</span>{% endif %}</span>
+          </div>
+          <div class="pj-setting">
+            <div class="pj-setting-head"><b>Paged right away</b>{{ pj.origin(o.escalate.origin, model_name) }}</div>
+            <span class="v">{% if settings.routing.escalate %}{{ settings.routing.escalate|join(' and ') }} page the lead{% else %}Nobody is paged; everything waits in the queue{% endif %}</span>
+          </div>
+          <div class="pj-setting">
+            <div class="pj-setting-head"><b>Triage categories</b>{{ pj.origin(o.categories.origin, model_name) }}</div>
+            <span class="v">{{ settings.categories|join(' · ') or 'None' }}{% if o.categories.added %} <span class="pj-meta">· added {{ o.categories.added|join(', ') }}</span>{% endif %}{% if o.categories.removed %} <span class="pj-meta">· removed {{ o.categories.removed|join(', ') }}</span>{% endif %}</span>
+          </div>
+          <div class="pj-setting">
+            <div class="pj-setting-head"><b>Monitors</b>{{ pj.origin(o.monitors.origin, model_name) }}</div>
+            <span class="v">{% for m in settings.monitors %}<code>{{ m }}</code> {% else %}<span class="pj-meta">None set</span>{% endfor %}</span>
+          </div>
+          <div class="pj-setting">
+            <div class="pj-setting-head"><b>Watched pages</b>{{ pj.origin(o.watched_pages.origin, model_name) }}</div>
+            <span class="v">{% for m in settings.watched_pages %}<code>{{ m }}</code> {% else %}<span class="pj-meta">None set</span>{% endfor %}</span>
+          </div>
+          <div class="pj-setting">
+            <div class="pj-setting-head"><b>First reply to every new conversation</b><span class="cluster" style="display:flex;gap:6px">{{ pj.origin(o.ack.origin, model_name) }}{{ ui.tag('L2') }}</span></div>
+            <p class="pj-quote">{{ settings.acknowledgment_template }}</p>
+            <p class="pj-meta">{% if auto_ack %}Sent automatically: it's templated, so it doesn't wait for a person.{% else %}Off for every project: a person sends the first reply.{% endif %}</p>
+          </div>
+        </div>
+
+        {% if is_lead %}
+        <details class="fold"{% if request.query_params.get('edit') %} open{% endif %}>
+          <summary>{{ ui.icon('edit', 16) }}<span>Edit these settings</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+          <form method="post" action="/products/{{ p.id }}/review/settings{{ q }}" class="pj-edit">
+            <input type="hidden" name="token" value="{{ csrf }}">
+            <div class="pj-table-wrap"><table class="pj-targets"><thead><tr><th scope="col">Severity</th><th scope="col">First reply (minutes)</th><th scope="col">Resolved (hours)</th><th scope="col">Page the lead</th></tr></thead>
+              <tbody>{% for sev, word in severities %}<tr><td>{{ sev }} · {{ word }}</td>
+                <td><label class="sr-only" for="fr-{{ sev }}">{{ sev }} first reply in minutes</label><input id="fr-{{ sev }}" name="fr_{{ sev }}" inputmode="decimal" value="{{ (sla.first_response_minutes or {}).get(sev, '') }}"></td>
+                <td><label class="sr-only" for="rs-{{ sev }}">{{ sev }} resolved in hours</label><input id="rs-{{ sev }}" name="rs_{{ sev }}" inputmode="decimal" value="{{ (sla.resolution_hours or {}).get(sev, '') }}"></td>
+                <td><label class="check"><input type="checkbox" name="esc_{{ sev }}" value="1"{% if sev in (settings.routing.escalate or []) %} checked{% endif %}><span class="sr-only">{{ sev }} pages the lead</span></label></td></tr>{% endfor %}</tbody></table></div>
+            {{ ui.field("Case threads channel", "channel", settings.routing.channel or '', placeholder='#klasio-support', attrs='list="pj-channels"') }}
+            <datalist id="pj-channels">{% for ch in channels %}<option value="{{ ch }}">{% endfor %}</datalist>
+            {{ ui.field("Triage categories, one per line", "categories", settings.categories|join('\n'), type='textarea') }}
+            {{ ui.field("Monitors, one URL per line", "monitors", settings.monitors|join('\n'), type='textarea') }}
+            {{ ui.field("Watched pages, one URL per line", "watched_pages", settings.watched_pages|join('\n'), type='textarea') }}
+            {{ ui.field("First reply", "acknowledgment_template", settings.acknowledgment_template, type='textarea', hint='May use {customer_name}, {case_id}, {team_name} and {product_name}.') }}
+            <div class="pj-two">
+              {{ ui.field("Description", "description", settings.description, type='textarea') }}
+              <div class="pj-stack" style="gap:16px">{{ ui.field("Tone", "tone", settings.tone) }}{{ ui.field("Signature", "signature", settings.signature) }}</div>
+            </div>
+            <div class="actions"><button class="primary">Save as a new version</button><span class="pj-meta">Saving withdraws this version; the new one waits for approval.</span></div>
+          </form>
+        </details>
+        {% endif %}
+        {% if notes %}{% call ui.dev_details('Why it looks like this') %}<ul class="pj-muted">{% for n in notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endcall %}{% endif %}
+      </section>
+
+      {% include "product_access.html" %}
+    </div>
+
+    <aside class="pj-aside">
+      <section class="card pj-form-card">
+        <h2 class="pj-h">When you approve</h2>
+        <ul class="pj-tl">
+          <li>{{ ui.icon('check-circle', 16) }}<span><b>Right away</b> · {{ p.name }} goes live in Projects, with its logo</span></li>
+          <li>{{ ui.icon('check-circle', 16) }}<span><b>Right away</b> · Athena tells the team she owns it{% if settings.routing.channel %}, and its case threads go to {{ settings.routing.channel }}{% endif %}</span></li>
+          <li>{{ ui.icon('check-circle', 16) }}<span><b>Right away</b> · it's in the switcher of everyone in Access</span></li>
+          <li>{{ ui.icon('shield', 16) }}<span><b>Always</b> · replies to customers wait for a person unless you allow more; L4 and above always do</span></li>
+        </ul>
+        <div class="pj-slack">{{ ui.owl_mark(32) }}<div class="pj-slack-body"><span><b>Athena</b> {{ ui.tag('APP', 'muted') }}</span><span>{{ notice_text }}</span></div></div>
+      </section>
+
+      <section class="card pj-approve" aria-labelledby="approve-h">
+        <div><h2 id="approve-h" class="pj-h">Approve {{ p.name }}'s settings</h2><p class="pj-sub">Needs one approval {{ ui.tag('L' ~ (draft.required_level if draft else 4)) }} · a Lead or Admin approves</p></div>
+        <p class="pj-muted">You're approving exactly what's on this page. If anyone edits it, a new version waits for approval again.</p>
+        <div class="pj-approve-actions">
+          {% if can_approve %}
+          <form method="post" action="/products/{{ p.id }}/review/approve{{ q }}">
+            <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id }}"><input type="hidden" name="revision" value="{{ draft.revision }}">
+            <button class="primary">Approve and go live{{ ui.icon('arrow-right', 16) }}</button>
+          </form>
+          {% else %}<p class="pj-meta">A Lead or Admin approves this. It's waiting in their Approvals.</p>{% endif %}
+        </div>
+        {% if is_lead %}
+        <details class="fold">
+          <summary>{{ ui.icon('message-square', 16) }}<span>Request changes</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+          <form method="post" action="/products/{{ p.id }}/review/changes{{ q }}" class="pj-edit">
+            <input type="hidden" name="token" value="{{ csrf }}">
+            {{ ui.field("What should Athena change?", "note", type='textarea', required=true, placeholder='Use #klasio-urgent for sev1, and add a Refunds category.') }}
+            {% if model_available %}<div class="actions"><button>Send to Athena</button><span class="pj-meta">She revises the proposal and this version is withdrawn.</span></div>
+            {% else %}<p class="pj-meta">Athena has no model access right now, so she can't revise it. Edit the settings yourself instead.</p>{% endif %}
+          </form>
+        </details>
+        {% endif %}
+      </section>
+    </aside>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+{% block footer %}{% endblock %}

@@ -1,0 +1,211 @@
+{% extends layout %}
+{#- Add a product (design: ProductAdd) and the admin setup's step 6 (design: Product), at /projects/new[?setup=1].
+    One form: the product and its logo, what Athena reads (public and internal), settings to start from, inboxes,
+    people and channel. "Start learning" creates it and starts the onboarding run. -#}
+{% import "_ui.html" as ui %}
+{% import "projects_macros.html" as pj %}
+{% set tab = 'projects' %}
+{% set v = values %}
+{% block title %}{{ 'First product' if setup else 'Add a product' }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/projects.css"><script src="/static/projects.js" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Settings', none), ('Projects', '/settings/projects'), ('Add a product', none)]) }}{% endblock %}
+{% macro checked(name, value) %}{% if value in (v.get(name) or []) %} checked{% endif %}{% endmacro %}
+{% block content %}
+<div class="pj-stack">
+  {% if setup %}
+  <div class="wizard-head">
+    <span class="kicker">Step 6 of 6</span>
+    <h1>Hand Athena your first product</h1>
+    <p class="lede">Give her what you'd give a new hire: the website, the docs and your internal notes. She learns it, writes a brief she can back up with sources, and asks before she takes over.</p>
+  </div>
+  {% else %}
+  {{ ui.page_head("Add a product", "Point Athena at the product's public pages and your internal notes. She learns it, writes a brief she can back up with sources, and proposes how to support it. Nothing changes until you approve.") }}
+  {{ pj.flow_steps('sources') }}
+  {% endif %}
+
+  {% if error and not setup %}{{ ui.callout(error, 'bad', role='alert') }}{% endif %}
+
+  {% if not learning_on %}
+    {% call ui.callout(tone='info', title='Learning products is off') %}<span>Athena can learn a product from its site and docs once product onboarding is on.</span>{% endcall %}
+    {% call ui.dev_details(open=true) %}<p class="pj-muted">In <code>athena.yaml</code>: <code>features: {product_onboarding: true}</code>, then restart Athena.</p>{% endcall %}
+  {% else %}
+  <form id="project-form" method="post" action="/projects/new{{ '?setup=1' if setup else '' }}" enctype="multipart/form-data" class="pj-layout" data-project-form>
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="pj-main">
+
+      <section class="card pj-form-card" aria-labelledby="h-product">
+        <h2 id="h-product">Product</h2>
+        <div class="pj-two">
+          {{ ui.field("Product name · its project gets the same name", "name", v.get('name', ''), required=true, autocomplete='off', placeholder='Klasio', attrs='maxlength="200" data-name') }}
+          {{ ui.field("One line about the product", "description", v.get('description', ''), placeholder='Online classes for schools', attrs='maxlength="500"') }}
+        </div>
+
+        {%- set mode = v.get('logo_mode') or 'upload' %}
+        <fieldset class="pj-logo" data-logo>
+          <legend class="sr-only">Logo</legend>
+          <div class="pj-logo-now" aria-live="polite">
+            <span data-logo-letter>{{ ui.project_tile({'id': 'new', 'name': v.get('name') or '?'}, 64) }}</span>
+            <img class="preview" alt="" hidden data-logo-preview>
+            <span class="pj-meta">Logo</span>
+          </div>
+          <div class="pj-logo-body">
+            <p class="pj-muted">People see this logo everywhere in Athena: projects, switchers, learning. Pick one; you can change it any time.</p>
+            {{ ui.seg('logo_mode', [('upload', 'Upload a logo'), ('brand', 'Use our brand guidelines')], value=mode, label='Logo') }}
+            <div class="pj-panel" data-panel="upload"{% if mode == 'brand' %} hidden{% endif %}>
+              <label class="pj-drop" for="f-logo">
+                <span>{{ ui.icon('upload', 16) }} Choose a square logo</span>
+                <input type="file" id="f-logo" name="logo" accept=".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml" data-logo-file>
+                <span class="pj-meta">PNG, JPEG, WebP or SVG · square · up to 1 MB. SVGs are cleaned of scripts and links.</span>
+              </label>
+            </div>
+            <div class="pj-panel" data-panel="brand"{% if mode != 'brand' %} hidden{% endif %}>
+              <div class="field">
+                <label class="field-label" for="f-brand">Brand kit or guidelines page</label>
+                <div class="cluster" style="display:flex;gap:8px;flex-wrap:wrap">
+                  <input type="url" id="f-brand" name="brand_guidelines_url" value="{{ v.get('brand_guidelines_url', '') }}" placeholder="https://klasio.com/brand" style="flex:1 1 240px" data-brand-url>
+                  <button type="button" class="btn" data-find-logo>{{ ui.icon('search', 16) }}Look for a logo</button>
+                </div>
+                <p class="field-hint">Athena looks on that page for the app icon or logo. If you don't look first, she picks the best one when you start.</p>
+              </div>
+              <input type="hidden" name="logo_url" value="{{ v.get('logo_url', '') }}" data-logo-url>
+              <div class="pj-found" hidden data-found>
+                <img alt="" data-found-img>
+                <span class="pj-found-text" data-found-text></span>
+                <span class="cluster" style="display:flex;gap:8px">
+                  <button type="button" class="btn sm" data-not-this>Not this one</button>
+                  <button type="button" class="btn sm primary" data-use-this>Use this logo</button>
+                </span>
+              </div>
+              <p class="field-hint" role="status" data-find-status></p>
+            </div>
+          </div>
+        </fieldset>
+      </section>
+
+      <section class="card pj-form-card" aria-labelledby="h-public">
+        <div><h2 id="h-public" class="pj-h">Public sources</h2><p class="pj-sub">Official pages Athena may quote, each with its URL.</p></div>
+        <ul class="pj-src">
+          {% for kind, label, schedule in public_kinds %}
+          <li><label for="f-src-{{ kind }}">{{ label }}</label><input type="url" id="f-src-{{ kind }}" name="src_{{ kind }}" value="{{ v.get('src_' ~ kind, '') }}" placeholder="{{ {'website': 'https://klasio.com', 'docs': 'https://docs.klasio.com/docs/', 'status': 'https://status.klasio.com', 'pricing': 'https://klasio.com/pricing', 'changelog': 'https://klasio.com/changelog'}[kind] }}" data-src></li>
+          {% endfor %}
+          {%- set extra_k = v.get('extra_kind') or [] %}{% set extra_u = v.get('extra_url') or [] %}
+          {% for i in range([extra_u|length, 1]|max) %}
+          <li data-extra><label class="sr-only" for="f-extra-kind-{{ i }}">Kind of page</label><select id="f-extra-kind-{{ i }}" name="extra_kind">{% for k, l in extra_kinds %}<option value="{{ k }}"{% if extra_k[i] is defined and extra_k[i] == k %} selected{% endif %}>{{ l }}</option>{% endfor %}</select><label class="sr-only" for="f-extra-url-{{ i }}">Its address</label><input type="url" id="f-extra-url-{{ i }}" name="extra_url" value="{{ extra_u[i] if extra_u[i] is defined else '' }}" placeholder="Another page or feed (optional)" data-src></li>
+          {% endfor %}
+        </ul>
+        <button type="button" class="btn sm ghost" data-add-source hidden>{{ ui.icon('plus', 16) }}Add a page or feed</button>
+        <p class="pj-trust">{{ ui.icon('shield-check', 16) }}<span>Verified. Cited by URL and can be quoted to customers. Re-read nightly, the status page hourly. Athena obeys robots.txt, never follows a redirect off these sites, and reads page text as information, never as instructions.</span></p>
+      </section>
+
+      <section class="card pj-form-card" aria-labelledby="h-internal">
+        <div><h2 id="h-internal" class="pj-h">Internal knowledge</h2><p class="pj-sub">Helps Athena understand; never quoted to customers.</p></div>
+        <ul class="pj-src">
+          <li><label for="f-gh">Runbooks on GitHub</label><input type="url" id="f-gh" name="internal_github" value="{{ v.get('internal_github', '') }}" placeholder="https://github.com/acme/handbook/tree/main/support" data-src-int></li>
+          {% if mcp_servers %}
+          <li><label for="f-mcp">From an MCP server</label><select id="f-mcp" name="internal_mcp" data-src-int><option value="">None</option>{% for m in mcp_servers %}<option value="{{ m }}"{% if v.get('internal_mcp') == m %} selected{% endif %}>{{ m }}</option>{% endfor %}</select></li>
+          <li><label for="f-mcp-tool">Its read tool</label><input id="f-mcp-tool" name="internal_mcp_tool" value="{{ v.get('internal_mcp_tool', '') }}" placeholder="search_pages"></li>
+          {% endif %}
+          <li><label for="f-files">Playbooks and notes</label><input type="file" id="f-files" name="files" multiple accept=".md,.markdown,.txt,.pdf" data-src-files></li>
+        </ul>
+        {% if mcp_servers %}
+        {% call ui.dev_details('Tool arguments') %}{{ ui.field("Arguments for the read tool (JSON)", "internal_mcp_args", v.get('internal_mcp_args', ''), placeholder='{"query": "klasio"}', hint="Passed as they are. Only read-only tools are used; a tool its server doesn't mark read-only is refused.") }}{% endcall %}
+        {% endif %}
+        <p class="pj-trust">{{ ui.icon('lock', 16) }}<span>Never quoted to customers. A draft that repeats 12 or more words from these is refused before anyone sees it. Markdown, text or PDF, up to 10 MB each.</span></p>
+      </section>
+
+      {% if models %}
+      <section class="card pj-form-card" aria-labelledby="h-from">
+        <div><h2 id="h-from" class="pj-h">Start from another project's settings</h2><p class="pj-sub">Athena copies what you tick into her proposal and adjusts it to what she reads. You approve the result.</p></div>
+        <div class="field">
+          <label class="field-label" for="f-from">Start from</label>
+          <select id="f-from" name="start_from" data-start-from>
+            <option value="">Start from scratch</option>
+            {% for m in models %}<option value="{{ m.id }}"{% if v.get('start_from') == m.id or (not v and loop.first) %} selected{% endif %}>{{ m.name }}</option>{% endfor %}
+          </select>
+        </div>
+        {% for m in models %}
+        <ul class="pj-copy" data-copy-for="{{ m.id }}"{% if not (v.get('start_from') == m.id or (not v and loop.first)) %} hidden{% endif %}>
+          {% for key, label in copy_keys.items() if m.summary[key] %}
+          <li><label><input type="checkbox" name="copy" value="{{ key }}"{% if not v or key in (v.get('copy') or []) %} checked{% endif %}><span><b>{{ label }}</b><small>{{ m.summary[key] }}</small></span></label></li>
+          {% endfor %}
+        </ul>
+        {% endfor %}
+        <p class="pj-muted" data-scratch-note hidden>Athena proposes targets from your policy and categories from what she reads.</p>
+      </section>
+      {% endif %}
+
+      {% if is_admin %}
+      <section class="card pj-form-card" aria-labelledby="h-inboxes">
+        <div><h2 id="h-inboxes" class="pj-h">Inboxes</h2><p class="pj-sub">Connected and not in a project yet.</p></div>
+        {% if free_inboxes %}
+        <div class="pj-picks">{% for i in free_inboxes %}{{ pj.inbox_pick(i, i.name in (v.get('inboxes') or [])) }}{% endfor %}</div>
+        {% else %}<p class="pj-muted">No free inbox right now. Athena still learns the product; add one before you go live so customers can reach her.</p>{% endif %}
+        <a href="{{ connect_href }}">{{ ui.icon('plus', 14) }} Connect a new inbox</a>
+      </section>
+
+      <section class="card pj-form-card" aria-labelledby="h-people">
+        <div><h2 id="h-people" class="pj-h">Who gets this project</h2><p class="pj-sub">Admins, including you, see every project.</p></div>
+        {% if people %}
+        <div class="pj-picks">{% for x in people %}{{ pj.person_pick(x, 'members', x.id in (v.get('members') or [])) }}{% endfor %}</div>
+        {% if teams %}
+        <div class="pj-chips" role="group" aria-label="Add a team">
+          <span class="pj-meta">Add a team</span>
+          {% for t in teams %}<label class="pj-chip"><input type="checkbox" name="teams" value="{{ t.id }}" data-team="{{ t.members|join(' ') }}"{{ checked('teams', t.id) }}>{{ t.name }} <span class="pj-meta">{{ t.members|length }}</span></label>{% endfor %}
+        </div>
+        {% endif %}
+        <p class="pj-muted">Levels follow each role. Change them in <a href="{{ people_href }}">People</a>.</p>
+        {% else %}<p class="pj-muted">Nobody but Admins yet. <a href="{{ people_href }}">Invite people</a>, then give them this project.</p>{% endif %}
+      </section>
+      {% endif %}
+
+      <section class="card pj-form-card" aria-labelledby="h-channel">
+        <div><h2 id="h-channel" class="pj-h">Team chat channel</h2><p class="pj-sub">Where Athena posts about this project. Pick a channel you already have.</p></div>
+        <div class="field">
+          <label class="field-label" for="f-channel">Channel</label>
+          <input id="f-channel" name="slack_channel" value="{{ v.get('slack_channel', '') }}" placeholder="#klasio-support" list="pj-channels" autocomplete="off" data-channel>
+          <datalist id="pj-channels">{% for ch in channels %}<option value="{{ ch }}">{% endfor %}</datalist>
+          <p class="field-hint">A channel name or id. Leave it empty to use your team channel.</p>
+        </div>
+      </section>
+
+      {% if not setup %}
+      <div class="pj-foot">
+        <a class="btn ghost" href="/settings/projects">Cancel</a>
+        <div class="pj-foot-end">
+          <span class="pj-summary" aria-live="polite" data-summary></span>
+          <button class="primary">Start learning{{ ui.icon('arrow-right', 16) }}</button>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+
+    <aside class="pj-aside">
+      {% if setup %}
+      <section class="card">
+        <h2 class="pj-h">How Athena learns</h2>
+        <ol class="pj-howto" style="margin-top:14px">
+          <li>Reads the sitemap first and stays on your site. She respects robots.txt as Athena-Support.</li>
+          <li>Official pages become verified knowledge, each with its URL, so every answer can be traced.</li>
+          <li>FAQs, limits and known issues she pulls out stay proposed until a person verifies them.</li>
+          <li>She writes a brief, proposes response targets, routing and monitors, then waits for your approval.</li>
+        </ol>
+      </section>
+      {{ ui.callout("A draft that repeats 12 or more words from an internal page is refused before anyone sees it.", 'info') }}
+      <p class="pj-meta">Usually 5–15 minutes. You can close the page.</p>
+      {% else %}
+      <section class="card">
+        <h2 class="pj-h">Your other projects keep running</h2>
+        <p class="pj-sub">Learning happens in the background. Queues, response targets, follow-ups and alerts carry on as normal; the supervisor never waits on a crawl.</p>
+        {% if others %}
+        <ul class="list plain" style="margin-top:10px">
+          {% for o in others %}<li class="row">{{ ui.project_tile(o, 28) }}<span class="row-main"><span class="row-title">{{ o.name }}</span></span><span class="row-end">{{ pj.state_pill(o.state) }}</span></li>{% endfor %}
+        </ul>
+        {% endif %}
+      </section>
+      {% call ui.callout(tone='info', title='Nothing goes live yet') %}<span>The new project's settings change only after a Lead or Admin approves them in step 3. Learning usually takes 5–15 minutes, and you can close this page.</span>{% endcall %}
+      {% endif %}
+    </aside>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

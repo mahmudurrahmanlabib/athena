@@ -1,0 +1,65 @@
+{#- Access for one project (included by product.html and product_review.html): who works it (the people contract:
+    access.set_user_projects), its inboxes (connectors' product), its channel and the auto-send allowance (C5).
+    Admins change them; everyone else reads them. Needs: p, members, people, inboxes, attached, auto_send,
+    auto_send_labels, channels, is_admin, people_href, access_back. -#}
+{% import "_ui.html" as ui %}
+{% import "projects_macros.html" as pj %}
+{%- set mode = auto_send if auto_send is defined and auto_send else 'off' %}
+{%- set member_ids = members|map(attribute='id')|list %}
+{%- set candidates = people|rejectattr('role', 'equalto', 'admin')|list %}
+<section class="card pj-form-card" id="access" aria-labelledby="access-h">
+  <div class="card-head" style="margin:0">
+    <div><h2 id="access-h" class="pj-h">Access</h2><p class="pj-sub">Who gets the {{ p.name }} project, which inboxes it brings, and what Athena may send on her own.</p></div>
+    <a href="{{ people_href }}">Change roles in People</a>
+  </div>
+  {% if is_admin %}
+  <form method="post" action="/products/{{ p.id }}/access?next={{ access_back|urlencode }}" class="pj-stack" style="gap:18px">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="people" value="1"><input type="hidden" name="inbox_list" value="1">
+    <div class="pj-stack" style="gap:8px">
+      <h3 class="eyebrow">People</h3>
+      {% if candidates %}<div class="pj-picks">{% for x in candidates %}{{ pj.person_pick(x, 'members', x.id in member_ids) }}{% endfor %}</div>
+      {% else %}<p class="pj-muted">Nobody but Admins yet. Admins see every project.</p>{% endif %}
+      {%- set owners = [] %}{% for t in teams if p.id in t.products %}{% set _ = owners.append(t.name) %}{% endfor %}
+      {% if owners %}<p class="pj-meta">Teams that own this project add their people too: {{ owners|join(', ') }} (Settings → Teams).</p>{% endif %}
+      <p class="pj-meta">Admins see every project. Not listed? They won't see {{ p.name }}{% if teams_on is defined and teams_on %}, even in search{% endif %}.</p>
+    </div>
+    <div class="pj-stack" style="gap:8px">
+      <h3 class="eyebrow">Inboxes</h3>
+      {%- set offer = inboxes|selectattr('product_id', 'none')|list + attached %}
+      {% if offer %}<div class="pj-picks">{% for i in offer|sort(attribute='name') %}{{ pj.inbox_pick(i, i.product_id == p.id) }}{% endfor %}</div>
+      {% else %}<p class="pj-muted">No free inbox. Inboxes in other projects stay there.</p>{% endif %}
+      <p class="pj-meta">Each person connects their own Crisp operator account during their setup.</p>
+    </div>
+    <div class="pj-two">
+      <div class="field">
+        <label class="field-label" for="f-ch-{{ p.id }}">Team chat channel</label>
+        <input id="f-ch-{{ p.id }}" name="slack_channel" value="{{ (p.settings or {}).get('slack_channel', '') }}" placeholder="#{{ p.slug }}-support" list="pj-channels-access" autocomplete="off">
+        <datalist id="pj-channels-access">{% for ch in channels %}<option value="{{ ch }}">{% endfor %}</datalist>
+        <p class="field-hint">A channel you already have, for this project's threads and notices.</p>
+      </div>
+    </div>
+    <fieldset class="pj-stack" style="gap:8px;border:0;padding:0;margin:0">
+      <legend class="eyebrow" style="margin-bottom:8px">Athena may send replies on her own</legend>
+      <div class="choices cols">
+        {% for key in ('off', 'routine', 'all') %}{{ ui.choice('auto_send', key, auto_send_labels[key][0], auto_send_labels[key][1], checked=mode == key) }}{% endfor %}
+      </div>
+      <p class="pj-meta">The most this project allows. Each person still opts in for themselves and can't go past it. A send waits 60 seconds and can be cancelled; refunds, security, flagged customers and L4+ always wait for a person.{% if not features.get('auto_send') %} Auto-send is off for this whole install right now (<code>features: {auto_send: true}</code>).{% endif %}</p>
+    </fieldset>
+    <div class="actions"><button class="primary">Save access</button><span class="pj-meta">Changes save right away and are recorded in the audit log.</span></div>
+  </form>
+  {% else %}
+  <div class="pj-stack" style="gap:8px">
+    <h3 class="eyebrow">People</h3>
+    {% if members %}<ul class="list">{% for m in members %}<li class="row">{{ ui.avatar(m.user, 32) }}<span class="row-main"><span class="row-title">{{ m.name }}</span><span class="row-meta">{{ m.reach }}</span></span></li>{% endfor %}</ul>
+    {% else %}<p class="pj-muted">Only Admins so far.</p>{% endif %}
+    <h3 class="eyebrow">Inboxes</h3>
+    {% if attached %}<ul class="list">{% for i in attached %}<li class="row">{% if i.brand %}{{ ui.brand_tile(i.brand, 28) }}{% else %}{{ ui.tile('inbox', 'sm') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }}</span><span class="row-meta">{{ i.name }}</span></span></li>{% endfor %}</ul>
+    {% else %}<p class="pj-muted">No inbox attached yet.</p>{% endif %}
+    <ul class="pj-kv">
+      <li><span class="k">Team chat channel</span><span class="v">{{ (p.settings or {}).get('slack_channel') or 'Not set' }}</span></li>
+      <li><span class="k">Athena may send on her own</span><span class="v">{{ auto_send_labels[mode][0] }}</span></li>
+    </ul>
+    <p class="pj-meta">An Admin changes who works {{ p.name }}, its inboxes and what Athena may send.</p>
+  </div>
+  {% endif %}
+</section>
