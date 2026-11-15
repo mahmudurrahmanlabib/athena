@@ -292,3 +292,62 @@ details.fold > .pj-edit { padding: 4px 16px 16px; }
 .fx-channel-flat { padding: 14px 16px; border-radius: var(--r); background: var(--glass-2); border: 1px solid var(--line); }
 .fx-channel-flat label.pj-h { display: block; font-size: 15px; }
 @container (max-width: 560px) { .fx-channel-flat { grid-template-columns: auto minmax(0, 1fr); } .fx-channel-flat .fx-channel-input { grid-column: 1 / -1; } }
+
+/* ----- People, invite, person ---------------------------------------------------------------------------------- */
+.pp-search { flex: 1 1 320px; max-width: 420px; min-height: 44px; height: auto; background: var(--glass-2); border-color: var(--line-2); }
+.pp-search:focus-within { border-color: rgba(167,139,250,.7); box-shadow: 0 0 0 4px rgba(124,92,255,.18); }
+.pp-tools .seg > a, .pp-tools .seg > label > span, .pp-tools .seg > button { min-height: 38px; }
+@container (min-width: 700px) { .pp-layout { grid-template-columns: minmax(300px, .95fr) minmax(0, 1.05fr); } }
+.pp-row-chips { flex-wrap: nowrap; overflow: hidden; }
+.pp-row-chips .chip { flex: none; }
+.pp-always { flex-wrap: nowrap; align-items: flex-start; }
+.pp-always > svg { margin-top: 3px; flex: none; }
+.pp-always > span { flex: 1 1 0; min-width: 0; }
+/* invite: close at the top right, the footer's action on the right, one project per row */
+.pp-invite-top { position: relative; padding-right: 56px; }
+.pp-invite-steps > a.btn.icon { position: absolute; top: 0; right: 0; }
+.pp-foot > .cluster { margin-left: auto; flex: 1 1 auto; justify-content: flex-end; flex-wrap: nowrap; }
+.pp-foot > .cluster > .meta { flex: 0 1 auto; text-align: right; }
+.pp-grid { grid-template-columns: minmax(0, 1fr); }
+.pp-note[data-role-note] { margin: 0; }
+.pp-pwbox { align-items: stretch; }
+.pp-pwbox code.secret { display: flex; align-items: center; min-height: 44px; padding-top: 0; padding-bottom: 0; }
+.pp-pwbox .btn.icon { width: 44px; min-height: 44px; }
+@media (max-width: 640px) {
+  .pp-search { max-width: none; }
+  .pp-foot > .cluster { flex-wrap: wrap; justify-content: stretch; }
+  .pp-foot > .cluster > .meta { text-align: left; flex-basis: 100%; }
+  .pp-foot > .cluster > .btn, .pp-foot > .cluster > button { flex: 1 1 auto; }
+  .pp-foot > .btn { order: 2; flex: 1 1 100%; }
+}
+
+/* ----- Your account ------------------------------------------------------------------------------------------- */
+.fx-fields > .fx-span { grid-column: 1 / -1; }
+.fx-locked { flex-wrap: nowrap; height: 48px; background: var(--glass-2); border-color: var(--line-2); color: var(--tx-2); }
+.fx-locked > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-locked .ev-locked-tag { flex: none; white-space: nowrap; }
+@media (max-width: 420px) { .fx-locked .ev-locked-tag > span { display: none; } }
+.ev-cal-main { flex-basis: 460px; }
+.ev-cal-side { flex-basis: 280px; max-width: 340px; }
+.fx-h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em; color: var(--tx); }
+.fx-card-foot { display: flex; justify-content: flex-end; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 4px; }
+.fx-row-form { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 0; }
+.fx-row-form > p { flex: 1 1 260px; }
+.ev-photo .ev-pills { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ev-photo .ev-pills > .ev-pill > span { width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) { .ev-photo .ev-pills { grid-template-columns: minmax(0, 1fr); } }
+
+/* the Claude-app picker: every app in one even row (icon over name) when it fits, else two even columns with a lone
+   last tile across the row */
+.fx-clients { container-type: inline-size; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fx-clients > .ag-client:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.fx-clients > .ag-client { height: 100%; }
+@media (min-width: 900px) {
+  .fx-clients { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  .fx-clients > .ag-client:last-child:nth-child(odd) { grid-column: auto; }
+  .fx-clients > .ag-client { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 10px; padding: 14px; }
+  .fx-clients .ag-client-text b { font-size: 14px; }
+  .fx-clients .ag-client-text small { font-size: 12px; }
+}
+.fx-claude-add { display: flex; flex-direction: column; gap: 16px; }
+.fx-claude-add > .section { margin: 0; }

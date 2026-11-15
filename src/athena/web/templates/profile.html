@@ -3,7 +3,7 @@
 {% import "_ui.html" as ui %}
 {% set side_on = true %}
 {% block title %}Your profile{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/everyday.css"><script src="/static/everyday.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/everyday.js" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Your account', '/account'), ('Profile', none)]) }}{% endblock %}
 {% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
 {% block content %}
@@ -91,19 +91,20 @@
   <h2 id="about-title" class="ev-h2">About you</h2>
   <form class="card" method="post" action="/account/profile" data-autosave>
     <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="section" value="about">
-    <div class="grid-2 ev-fields">
+    <div class="grid-2 ev-fields fx-fields">
       {{ ui.field("Name", "name", user.name or '', required=true, autocomplete="name") }}
       {{ ui.field("Job title", "title", profile.title, autocomplete="organization-title", placeholder="Support engineer") }}
       <div class="field">
+        <span class="field-label">Email</span>
+        <div class="ev-locked fx-locked"><span>{{ user.email or '—' }}</span><span class="ev-locked-tag">{{ ui.icon('lock', 14) }}<span>Managed by your admin</span></span></div>
+        <p class="field-hint">How you sign in. Only an admin changes it.</p>
+      </div>
+      {{ ui.field("Phone", "phone", profile.phone, type="tel", autocomplete="tel", hint="Only your team sees it.") }}
+      <div class="field fx-span">
         <label class="field-label" for="f-timezone">Time zone</label>
         <select id="f-timezone" name="timezone">
           {%- for name, label in timezones %}<option value="{{ name }}"{% if name == profile.timezone %} selected{% endif %}>{{ label }}</option>{% endfor %}
         </select>
-      </div>
-      {{ ui.field("Phone", "phone", profile.phone, type="tel", autocomplete="tel", hint="Only your team sees it.") }}
-      <div class="field">
-        <span class="field-label">Email</span>
-        <div class="ev-locked"><span>{{ user.email or '—' }}</span><span class="ev-locked-tag">{{ ui.icon('lock', 14) }}Managed by your admin</span></div>
       </div>
     </div>
     <div class="ev-form-foot" data-save-button><button class="primary">Save</button></div>

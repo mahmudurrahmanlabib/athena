@@ -5,7 +5,7 @@
 {% import "_ui.html" as ui %}
 {% set wizard_title = 'Getting started' %}
 {% set wizard_steps_title = 'Your setup' %}
-{% block head %}<link rel="stylesheet" href="/static/agent.css"><script src="/static/agent.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/agent.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/agent.js" defer></script>{% endblock %}
 {% block wizard_top_end %}
 <span class="wizard-saves">{{ ui.icon('check', 14) }}Progress saves as you go</span>
 <a class="menu-btn" href="/account" aria-label="Your account">{{ ui.avatar(me, 32) }}<span class="who"><b>{{ me.name or me.email or me.id }}</b><small>{{ role_label }}</small></span></a>

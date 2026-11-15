@@ -24,29 +24,7 @@
 {% else %}
 <div class="ag-split">
   <div class="ag-col">
-    <section class="section" aria-labelledby="where-h">
-      {{ ui.section_head("Where do you use Claude?", id="where-h") }}
-      <div class="ag-clients" role="group" aria-label="Your Claude app">
-        {% for c in clients %}
-        <button type="button" class="ag-client" data-client="{{ c.id }}" aria-pressed="{{ 'true' if loop.first else 'false' }}" aria-controls="client-{{ c.id }}">
-          {{ ui.brand_tile(c.brand, 36) }}<span class="ag-client-text"><b>{{ c.name }}</b><small>{{ c.where }}</small></span>
-        </button>
-        {% endfor %}
-      </div>
-    </section>
-
-    {% for c in clients %}
-    <section class="card ag-card ag-client-panel" id="client-{{ c.id }}" data-client-panel="{{ c.id }}" aria-labelledby="client-{{ c.id }}-h">
-      <div class="spread"><h3 id="client-{{ c.id }}-h" class="mt-0 mb-0">Add Athena to {{ c.name }}</h3><span class="meta">About 2 minutes</span></div>
-      <ol class="ag-steps">
-        {% for s in c.steps %}
-        <li><span class="ag-num">{{ s.n }}</span><div class="ag-step-body"><span>{{ s.text }}</span>
-          {% if s.code %}<div class="copy-row"><code class="ag-code">{{ s.code }}</code>{{ ui.copy_button(text=s.code) }}</div>{% endif %}
-        </div></li>
-        {% endfor %}
-      </ol>
-    </section>
-    {% endfor %}
+    {% include "_claude_clients.html" %}
 
     <div class="ag-mcp-status" data-mcp-poll="/api/mcp/connections" aria-live="polite">
       {% if connections %}

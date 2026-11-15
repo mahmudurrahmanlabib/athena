@@ -98,7 +98,13 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
 
     @app.get("/account/connections", response_class=HTMLResponse, include_in_schema=False)
     async def connections_page(request: Request, p: Principal = Depends(signed_in)) -> HTMLResponse:
-        return page(request, "account_connections.html", p, connections=provider.connections(p.id), resource=resource)
+        from .agent import CLIENTS  # the same apps and steps as /welcome/claude
+
+        url = athena.config.web.public_url.rstrip("/") + "/mcp"
+        clients = [{**c, "steps": [{"n": i + 1, "text": t, "code": code.format(url=url) if code else ""}
+                                   for i, (t, code) in enumerate(c["steps"])]} for c in CLIENTS]
+        return page(request, "account_connections.html", p, connections=provider.connections(p.id), resource=resource,
+                    clients=clients)
 
     @app.post("/account/connections/{grant_id}/disconnect", include_in_schema=False)
     async def disconnect(grant_id: str, token: str = Form(""), p: Principal = Depends(signed_in)) -> Response:
