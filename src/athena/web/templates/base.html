@@ -41,7 +41,7 @@
 <body class="{% block body_class %}console{% endblock %}">
 <a class="skip" href="#main">Skip to content</a>
 <div class="{{ 'wizard-shell' if locked else 'shell' }}">
-  {%- if not locked %}
+  {%- if not locked and not (side_on is defined and side_on) %}{#- Settings pages have their own nav, with Back to console #}
   <aside class="sidebar" aria-label="Console">
     {{ ui.brand('/', 32) }}
     <nav class="nav" aria-label="Main">

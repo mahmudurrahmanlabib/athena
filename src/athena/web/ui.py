@@ -193,6 +193,7 @@ for _link in (
     SettingsLink("setup", "Rerun setup", "/setup", icon="refresh", order=999),  # always last
     SettingsLink("sign-ins", "Sign-ins", "/settings/sign-ins", icon="log-in", order=90),
     SettingsLink("design", "Design kit", "/settings/design", icon="layers", order=900, group="developers"),
+    SettingsLink("api", "API reference", "/api/docs", icon="code", order=990, group="developers"),
 ):
     add_settings_link(_link)
 

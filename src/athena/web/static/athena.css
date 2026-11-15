@@ -754,3 +754,5 @@ th, td { overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .fx-decide > form:first-child, .fx-decide > form:first-child > button { width: 100%; }
 }
+/* Settings: their own nav replaces the console sidebar on wide screens; the brand stays in the top bar. */
+@media (min-width: 901px) { body .shell:not(:has(> .sidebar)) .topbar .brand { display: flex; } }
