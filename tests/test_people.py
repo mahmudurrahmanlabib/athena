@@ -108,6 +108,15 @@ def test_inbox_catalog_maps_connectors_to_projects(athena):
     assert cat["klasio-mail"].detail == "help.example.com · klasio-mail" and "desk" not in cat  # conftest's desk isn't mapped
 
 
+def test_working_inboxes_resolve_every_inbox_of_their_projects(athena):
+    klasio = _pid(athena, "klasio")
+    assert people_mod.working_inboxes(athena, "sam") == []
+    access_mod.set_user_projects(athena.db, "sam", [klasio], by="ada")
+    assert [i.name for i in people_mod.working_inboxes(athena, "sam")] == ["klasio-chat", "klasio-mail"]
+    access_mod.set_user_inboxes(athena.db, "sam", ["klasio-mail"], by="ada")
+    assert [i.name for i in people_mod.working_inboxes(athena, "sam")] == ["klasio-mail"]
+
+
 # ----- the list ----------------------------------------------------------------------------------------------------
 
 

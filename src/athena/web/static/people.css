@@ -50,7 +50,7 @@
 .pp-line > form { margin: 0; }
 .pp-line.pp-stack { flex-direction: column; align-items: flex-start; gap: 8px; }
 .pp-line-label { flex: 1; font-size: 15px; font-weight: 500; color: var(--tx); }
-.pp-line select { min-height: 40px; font-size: 14px; max-width: 100%; }
+.pp-line select { font-size: 14px; max-width: 100%; }
 .pp-line-text { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 15px; }
 .pp-line-text .meta { line-height: 1.5; }
 .pp-fixed { color: var(--tx-2); padding-right: 6px; }
@@ -188,13 +188,14 @@ label.pp-proj-head { cursor: pointer; }
 .pp-pick-item { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px; border-radius: 14px; background: rgba(255,255,255,.035); border: 1px solid var(--line); cursor: pointer; }
 .pp-pick-item:has(input:checked) { background: rgba(124,92,255,.12); border-color: rgba(167,139,250,.4); }
 .pp-pick-item > span { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 14px; }
-.pp-pick-item select { min-height: 36px; font-size: 13px; }
+.pp-pick-item select { font-size: 14px; max-width: 100%; }
 
 /* ---------- narrow screens ---------- */
 @container (min-width: 700px) {
   .pp-layout { grid-template-columns: minmax(260px, .8fr) minmax(0, 1.2fr); }
 }
 @container (max-width: 699px) {
+  .pp-pick { display: none; }
   .pp-layout.has-person .pp-person { order: -1; }
   .pp-layout.has-person .pp-back { display: inline-flex; }
 }

@@ -39,7 +39,7 @@ from ..access import Access
 from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, effective_level, normalize_email, user_row
 from ..connector_store import is_secret
 from ..db import AuditEvent, now
-from ..db_access import ProductLevel
+from ..db_access import ProductLevel, TeamProduct, TeamUser
 from ..identity import ROLES, Principal
 from ..products import auto_send_mode
 from ..profile import AUTO_SEND, ProfileError, get_profile, update_profile
@@ -168,6 +168,20 @@ def inbox_selection(projects: set[str], checked: list[str], catalog: list[Inbox]
         if its and not its & ticked:
             ticked |= its
     return [] if ticked >= reachable else sorted(ticked)
+
+
+def working_inboxes(athena: Athena, user_id: str) -> list[Inbox]:
+    """The inboxes a person works, for other screens ("Sam: Klasio, 2 inboxes"): the ones recorded for them, or, when
+    none are (meaning every inbox), every inbox of their projects, their own and their teams'."""
+    with athena.db.session() as s:
+        teams = select(TeamUser.team_id).where(TeamUser.user_id == user_id)
+        projects = set(access_mod.user_projects(athena.db, user_id)) | set(
+            s.scalars(select(TeamProduct.product_id).where(TeamProduct.team_id.in_(teams))))
+    recorded = set(access_mod.user_inboxes(athena.db, user_id))
+    catalog = inbox_catalog(athena)
+    if recorded:
+        return [i for i in catalog if i.name in recorded]
+    return [i for i in catalog if i.product_id in projects]
 
 
 # ----- small helpers ---------------------------------------------------------------------------------------------
@@ -548,8 +562,9 @@ class People:
         else:
             auto_note = f"Off. Every reply Athena drafts for {first} waits for a person, and {first} doesn’t see the option."
         mine = profile.auto_send if profile.auto_send in AUTO_SEND else "off"
+        theirs = self.project_ids(u.id)
         allows = [{"name": products[p.id], "mode": PROJECT_AUTO_WORDS[auto_send_mode(p.settings)]}
-                  for p in self.athena.products.all() if p.id in self.project_ids(u.id)]
+                  for p in self.athena.products.all() if p.id in theirs]
         teams = None
         if self.enforced:
             mine_t = {t.id for t in self.access.teams_of(u.id)}
