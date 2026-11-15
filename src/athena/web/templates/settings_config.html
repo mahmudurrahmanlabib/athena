@@ -1,0 +1,102 @@
+{% extends "settings_layout.html" %}{% set tab = 'config' %}
+{#- Settings → Configuration (web/config_page.py): every athena.yaml setting, one section at a time, saved as the
+    console's override of athena.yaml; or the override itself as YAML (view=raw). -#}
+{% import "_ui.html" as ui %}
+{% import "_config.html" as cf %}
+{% block title %}Configuration{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/config.css"><script src="/static/config.js" defer></script>{% endblock %}
+{% block content %}
+{%- set q = request.query_params %}
+{%- set skey = section.key if section is defined else '' %}
+{{ ui.page_head('Configuration', 'Every setting in athena.yaml, changed here. Your changes are kept beside it in athena.override.yaml; athena.yaml itself is never edited.') }}
+
+<form class="card cfg-switch" method="post" action="/settings/config/switch" data-autosubmit>
+  <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="s" value="{{ skey }}">
+  <span class="tile {{ 'accent' if enabled else 'muted' }}">{{ ui.icon('layers', 18) }}</span>
+  <div class="cfg-switch-copy">
+    <span class="cfg-switch-head" id="switch-label">Overrides athena.yaml</span>
+    <span>{% if enabled %}On: what you change here wins over athena.yaml when Athena starts.{% else %}Off: Athena reads athena.yaml alone and ignores the override. Settings show read-only.{% endif %}</span>
+  </div>
+  <label class="toggle"><input type="checkbox" role="switch" name="enabled" value="on" aria-labelledby="switch-label"{% if enabled %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span></label>
+  <noscript><button class="sm">Save</button></noscript>
+</form>
+
+{%- if restart_needed %}
+<div class="callout warn cfg-restart" role="status">{{ ui.icon('refresh', 18) }}<div class="callout-body"><span class="callout-title">Restart needed</span><span>Saved changes to {{ restart_needed|join(', ') }} start working after a restart. The chat app's Athena agents pick them up on their next message.</span></div>
+  <form class="callout-actions" method="post" action="/settings/config/restart" data-restart data-boot="{{ boot }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary sm">{{ ui.icon('refresh', 15) }}Restart Athena</button></form>
+</div>
+{%- endif %}
+{%- if q.get('restarted') %}{{ ui.callout('Athena restarted and is using the saved settings.', 'ok', role='status') }}{% endif %}
+{%- set saved = q.get('saved') %}
+{%- if saved %}{{ ui.callout({'live': 'Saved. In use now.', 'restart': 'Saved. It takes effect after a restart.', 'nothing': 'Nothing changed.',
+      'reset': 'Back to athena.yaml’s value.', 'switch-on': 'Overrides are on: the dashboard’s settings win over athena.yaml.',
+      'switch-off': 'Overrides are off: athena.yaml alone applies after a restart.', 'raw': 'Saved the override.',
+      'moved': 'Saved the override. Secrets written in it moved to .env.'}.get(saved, 'Saved.'), 'ok', role='status') }}{% endif %}
+{%- if q.get('error') and not q.get('field') %}{{ ui.callout(q.get('error'), 'bad', role='alert') }}{% endif %}
+{%- if q.get('error') and q.get('field') %}{{ ui.callout(q.get('error'), 'bad', role='alert', title='Not saved') }}{% endif %}
+{%- if layer_error %}{{ ui.callout(layer_error, 'bad', title='The override isn’t in use') }}{% endif %}
+
+<nav class="tabs" aria-label="Configuration views">
+  <a href="/settings/config{% if skey %}?s={{ skey }}{% endif %}"{% if view == 'settings' %} aria-current="page"{% endif %}>Settings</a>
+  <a href="/settings/config?view=raw"{% if view == 'raw' %} aria-current="page"{% endif %}>Raw override</a>
+</nav>
+
+{%- if view == 'raw' %}
+<form class="card cfg-raw" method="post" action="/settings/config/raw">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <div class="card-head"><h2>athena.override.yaml</h2><span class="meta">{{ 'In use' if enabled else 'Switched off' }}</span></div>
+  {% if raw_error %}{{ ui.callout(raw_error, 'bad', role='alert', title='Not saved') }}{% endif %}
+  <label class="sr-only" for="f-raw">The override, as YAML</label>
+  <textarea id="f-raw" name="yaml" class="mono" rows="22" spellcheck="false"{% if raw_error %} aria-invalid="true"{% endif %} placeholder="# Nothing overridden yet. For example:&#10;policy:&#10;  stall_hours: 12">{{ raw_text }}</textarea>
+  <p class="field-hint">Checked as a whole against athena.yaml before it's saved. Write <code>${VAR}</code> for a value from the environment; a secret written in plain text moves to .env when you save.</p>
+  <div class="bg-actions"><button class="primary">Save override</button></div>
+</form>
+{%- else %}
+<div class="cfg-layout">
+  <nav class="cfg-nav" aria-label="Configuration sections">
+    {%- for s in sections %}
+    <a href="/settings/config?s={{ s.key }}"{% if s.key == section.key %} aria-current="page"{% endif %}><span>{{ s.title }}</span>{% if s.changed %}<span class="count" aria-label="{{ s.changed }} changed">{{ s.changed }}</span>{% endif %}</a>
+    {%- endfor %}
+  </nav>
+  <section class="card cfg-card" aria-labelledby="sec-head">
+    <div class="cfg-head">
+      <div class="cfg-head-text"><h2 id="sec-head">{{ section.title }}</h2><p>{{ section.line }}</p></div>
+      <div class="cluster">{{ ui.pill('Applies at once' if live else 'After a restart', 'ok' if live else 'muted', dot=true) }}
+        {%- if (sections|selectattr('key', 'equalto', section.key)|first).changed and enabled %}<button class="sm ghost" form="reset-section">Reset section</button>{% endif %}</div>
+    </div>
+    <form id="cfg-form" method="post" action="/settings/config/section/{{ section.key }}" novalidate>
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <fieldset class="cfg-body"{% if not enabled %} disabled{% endif %}>
+        <legend class="sr-only">{{ section.title }}</legend>
+        {{ cf.blocks(blocks, section.key) }}
+      </fieldset>
+      {%- if enabled %}
+      <div class="cfg-actions"><span class="meta">Only what differs from athena.yaml is saved.</span><button class="primary">Save {{ section.title|lower }}</button></div>
+      {%- endif %}
+    </form>
+  </section>
+</div>
+{#- Forms the section's buttons post through (forms can't nest). -#}
+<form id="reset-form" method="post" action="/settings/config/reset" hidden><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="s" value="{{ skey }}"></form>
+<form id="reset-section" method="post" action="/settings/config/reset" hidden><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="s" value="{{ skey }}"><input type="hidden" name="section" value="{{ skey }}"></form>
+<form id="item-form" method="post" action="/settings/config/item" hidden><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="s" value="{{ skey }}"></form>
+{%- for top in ('connectors', 'mcp_servers', 'models', 'reviewers') %}
+<form id="add-{{ top }}" method="post" action="/settings/config/item" hidden><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="s" value="{{ skey }}"><input type="hidden" name="top" value="{{ top }}"></form>
+{%- endfor %}
+{%- for sf in secret_forms %}
+<form id="{{ sf.id }}" method="post" action="/settings/config/secret" hidden><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="s" value="{{ skey }}"><input type="hidden" name="path" value="{{ sf.path }}">{% if sf.key %}<input type="hidden" name="key" value="1">{% endif %}</form>
+{%- endfor %}
+{%- endif %}
+
+{% call ui.dev_details() %}
+<dl class="cfg-dev">
+  <dt>athena.yaml</dt><dd><code>{{ layer.config_file or 'none: settings start from the defaults' }}</code></dd>
+  <dt>Override</dt><dd><code>{{ layer.override_file }}</code></dd>
+  <dt>Secrets</dt><dd><code>{{ layer.env_file }}</code> (mode 600){% if dash_vars %}: {% for v in dash_vars %}<code>{{ v }}</code>{% if not loop.last %} {% endif %}{% endfor %}{% endif %}</dd>
+  <dt>Backups</dt><dd><code>{{ layer.override_file.parent }}/.athena-backups/</code>, the last 10 of each file ({{ backups }} now)</dd>
+  <dt>Version</dt><dd><code>{{ version }}</code>, sent as <code>X-Athena-Config</code> on <code>/api/*</code> and <code>/healthz</code>. The chat app restarts its idle <code>athena acp</code> agents when it changes.</dd>
+  <dt>This process</dt><dd>Boot <code>{{ boot }}</code> (<code>X-Athena-Boot</code>). <code>GET /api/config/version</code> lists what waits for a restart.</dd>
+  <dt>Merging</dt><dd>Mappings merge and lists replace; <code>connectors</code> and <code>mcp_servers</code> merge by name, and <code>{name: x, _remove: true}</code> drops one. <code>_dashboard: {enabled: false}</code> turns the file off. Set <code>ATHENA_OVERRIDE</code> to keep it elsewhere.</dd>
+</dl>
+{% endcall %}
+{% endblock %}

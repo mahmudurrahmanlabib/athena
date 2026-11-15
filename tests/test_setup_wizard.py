@@ -28,6 +28,21 @@ PW = "correct horse battery staple"
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def _environment_restored():
+    """The console writes secrets into os.environ (as a restart would read them from .env): undo that per test."""
+    import os
+
+    from athena.config import FILE_ENV
+
+    saved, loaded = dict(os.environ), set(FILE_ENV)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+    FILE_ENV.clear()
+    FILE_ENV.update(loaded)
+
+
 def fresh(tmp_path, monkeypatch, script=None, **features) -> Athena:
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     monkeypatch.delenv("ATHENA_SETUP_MODEL_KEY", raising=False)
@@ -134,17 +149,52 @@ def test_brain_providers_supervisor_only_and_saving_twice(admin):
     page = admin.get("/setup/brain").text
     for name in ("Anthropic API", "OpenRouter", "Local or compatible", "Claude Code", "Codex", "Supervisor only"):
         assert name in page
-    assert "What never does" in page and "24 h and 72 h follow-ups" in page and "background_work: true" in page
-    admin.post("/setup/model", data={"token": admin.csrf, "provider": "openrouter", "api_key": "sk-or-v1-0123456789abcdef"})
+    assert "What never does" in page and "24 h and 72 h follow-ups" in page and "Background work" in page
+    # The design's rows: a model field with known models, an endpoint for local, a masked key, sign-in for the CLIs.
+    assert 'list="known-anthropic"' in page and '<option value="claude-sonnet-5-5">' in page
+    assert 'name="base_url"' in page and 'name="api_key__anthropic"' in page and 'type="password"' in page
+    assert "Sign-in" in page
+    admin.post("/setup/model", data={"token": admin.csrf, "provider": "openrouter", "api_key__openrouter": "sk-or-v1-0123456789abcdef"})
     assert athena.config.model.provider == "openrouter"
-    # The wizard's own settings never count as "set in athena.yaml": the step can be saved again.
+    # Saved through the console's override, so the step can always be saved again.
     r = admin.post("/setup/model", data={"token": admin.csrf, "provider": "openai", "base_url": "http://localhost:11434/v1",
-                                         "name": "llama3.3"}, follow_redirects=False)
+                                         "name__openai": "llama3.3"}, follow_redirects=False)
     assert r.headers["location"] == "/setup/workspace" and athena.config.model.provider == "openai"
+    assert athena.config.model.base_url == "http://localhost:11434/v1" and athena.config.model.name == "llama3.3"
+    # Supervisor only = no model at all.
     r = admin.post("/setup/model", data={"token": admin.csrf, "provider": "none"}, follow_redirects=False)
     assert r.headers["location"] == "/setup/workspace" and athena.db.kv_get("setup", "model") is None
-    assert athena.config.model.provider == "anthropic" and athena.setup.state()["model"] == "done"
+    assert athena.config.model.provider == "none" and not athena.brain.available and athena.setup.state()["model"] == "done"
     assert "Supervisor only" in admin.get("/setup/workspace").text  # the step list's summary
+
+
+def test_brain_step_overrides_what_athena_yaml_sets(tmp_path, monkeypatch):
+    """athena.yaml's model is no dead end: the brain step changes it as a console override (and says so)."""
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    (tmp_path / "athena.yaml").write_text(f"organization_id: t\ndata_dir: {tmp_path}\nmodel:\n  provider: anthropic\n"
+                                          "  name: claude-opus-5-5\nfeatures: {accounts: true, setup_ui: true}\n"
+                                          "proactive: {daily_briefing_hour: null}\n")
+    from athena.config import load_config
+
+    athena = Athena(load_config(tmp_path / "athena.yaml"), client=FakeClient([]))
+    athena.accounts.hasher = FAST
+    c = signed_in(athena)
+    try:
+        page = c.get("/setup/brain").text
+        assert "athena.yaml sets the model" in page and "Managed in athena.yaml" not in page
+        r = c.post("/setup/model", data={"token": csrf_of(page), "provider": "anthropic", "name__anthropic": "claude-haiku-5-5",
+                                         "api_key__anthropic": "sk-ant-test-0123456789"}, follow_redirects=False)
+        assert r.status_code == 303 and athena.config.model.name == "claude-haiku-5-5"
+        assert "claude-opus-5-5" in (tmp_path / "athena.yaml").read_text()  # athena.yaml itself is never written
+        assert "claude-haiku-5-5" in (tmp_path / "athena.override.yaml").read_text()
+        again = load_config(tmp_path / "athena.yaml")
+        assert again.model.name == "claude-haiku-5-5" and again.model.api_key_env == "ATHENA_CFG_MODEL_ANTHROPIC_API_KEY"
+        # With the console's overrides switched off, the step shows athena.yaml's model read-only.
+        athena.config_layer.set_enabled(False, by="test")
+        page = c.get("/setup/brain").text
+        assert "Console changes to athena.yaml are off" in page and '<fieldset class="provider-grid" disabled>' in page
+    finally:
+        c.__exit__(None, None, None)
 
 
 def test_brain_test_call(tmp_path, monkeypatch):

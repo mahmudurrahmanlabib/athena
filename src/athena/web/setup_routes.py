@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import shutil
+import sys
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -26,13 +26,15 @@ from pydantic import ValidationError
 
 from .. import health, mcp_store
 from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccessSettings, AccountError, effective_level
+from ..background import MODE_CHOICES as BACKGROUND_MODES
 from ..config import McpServerConfig
+from ..config_layer import PROVIDER_KEY_ENV
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, parse
 from ..db import now
 from ..identity import ROLES, Principal
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
-from ..setup import PROVIDERS, STEPS, WIZARD, WIZARD_IDS, announce_token
+from ..setup import KNOWN_MODELS, PROVIDERS, STEPS, WIZARD, WIZARD_IDS, announce_token
 from ..tooling import ToolContext
 from . import brands
 from .ui import ICONS, SettingsLink, add_settings_link, route_exists
@@ -73,17 +75,6 @@ PROVIDER_CARDS = (
      "desc": "Uses this server's own Codex sign-in. Actions at L3 and up become drafts."},
     {"id": "none", "name": "Supervisor only", "brands": (), "badge": "",
      "desc": "No model for now. SLAs, follow-ups and alerts keep running; nothing gets drafted."},
-)
-BACKGROUND_MODES = (
-    ("default", "Same model", "Overnight triage and proactive drafts use the model above, on the same key."),
-    ("org_api_key", "Org key + budget", "The model above on the organization's own key, with a monthly budget. "
-                                        "The team hears at 80% and at 100%."),
-    ("local_model", "Local model", "A local model such as Ollama or vLLM (one of `models:` in athena.yaml) does the "
-                                   "overnight work."),
-    ("wait_for_engineer", "Wait for a person", "No model at night. Cases that need work wait as quests for the next "
-                                               "engineer who signs in with their own Claude."),
-    ("supervisor_only", "Supervisor only", "No model in the background. The supervisor keeps SLAs, follow-ups and "
-                                           "reminders going."),
 )
 LEVELS = (
     (0, "Read cases, search knowledge"), (1, "Diagnostics, internal notes, drafts"),
@@ -426,46 +417,84 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     # ----- 2 · Athena's brain ------------------------------------------------------------------------
 
+    def cli_status(pid: str) -> dict[str, Any]:
+        """Claude Code or Codex on this server: found, and signed in where that can be checked (not macOS)."""
+        from ..providers import PROVIDERS as PROVIDER_CLASSES
+
+        model = athena.config.model.model_copy(update={"provider": pid, "cli_path": athena.config.model.cli_path
+                                                       if athena.config.model.provider == pid else None})
+        provider = PROVIDER_CLASSES[pid](athena.config.model_copy(update={"model": model}), athena.toolbox, "")
+        found = bool(provider.executable())  # type: ignore[attr-defined]
+        reason = provider.unavailable_reason
+        verified = sys.platform != "darwin"
+        return {"found": found, "ok": found and reason is None, "reason": reason,
+                "text": (("Found on this server · signed in" if verified else "Found on this server · uses its own sign-in")
+                         if found and reason is None else reason or "Not found on this server")}
+
+    def provider_default(pid: str) -> str:
+        """The model a provider uses when none is named (what the empty Model field means)."""
+        from ..providers import PROVIDERS as PROVIDER_CLASSES
+        from ..providers.anthropic import DEFAULT_MODEL
+
+        if pid == "anthropic":
+            return DEFAULT_MODEL
+        return str(getattr(PROVIDER_CLASSES.get(pid), "default_model", None) or "")
+
     @app.get("/setup/brain", response_class=HTMLResponse, include_in_schema=False)
     async def setup_brain(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
-        row = setup.model_row()
-        stored = row.get("provider")
-        chosen = request.query_params.get("provider") or stored or ("none" if setup.state().get("model") else "anthropic")
-        if setup.yaml_sets_model():
-            chosen = athena.config.model.provider
+        layer = athena.config_layer
+        running = athena.config.model
+        configured = "model" in layer.merged_raw() or bool(setup.model_row().get("provider"))
+        chosen = request.query_params.get("provider") or (
+            running.provider if configured else ("none" if setup.state().get("model") else "anthropic"))
+        env = layer.environ()
         cards = []
         for card in PROVIDER_CARDS:
-            found = shutil.which(athena.config.model.cli_path or card["binary"]) if card.get("binary") else None
-            cards.append({**card, "found": bool(found), "default_name": PROVIDERS.get(card["id"], {}).get("name", "")})
+            pid = card["id"]
+            default_env = PROVIDER_KEY_ENV.get(pid, "")
+            has_key = bool(env.get(f"ATHENA_CFG_MODEL_{pid.upper().replace('-', '_')}_API_KEY") or (
+                running.provider == pid and env.get(running.api_key_env or default_env)) or (default_env and env.get(default_env)))
+            known = list(KNOWN_MODELS.get(pid, ()))
+            known += [m.name for m in athena.config.model_choices() if m.provider == pid and m.name and m.name not in known]
+            cards.append({**card, "default_name": provider_default(pid), "has_key": has_key, "known": known,
+                          "model_name": running.name if running.provider == pid and running.name else "",
+                          "base_url": running.base_url if running.provider == pid and running.base_url else "",
+                          "cli": cli_status(pid) if card.get("binary") else None})
         bg = athena.background
-        return render(request, p, "setup_brain.html", "brain", cards=cards, chosen=chosen, model=row,
-                      providers=PROVIDERS, yaml_model=setup.yaml_sets_model(), test=setup.model_test(),
+        return render(request, p, "setup_brain.html", "brain", cards=cards, chosen=chosen, providers=PROVIDERS,
+                      yaml_model="model" in layer.read_base(), dashboard_on=layer.enabled(), test=setup.model_test(),
                       background=bg.settings() if bg else None, modes=BACKGROUND_MODES,
-                      local_models=[m for m in athena.brain.choices if m != athena.brain.default_id])
+                      usage=bg.month_usage() if bg else None,
+                      local_models=[(m, athena.brain.label(m)) for m in athena.brain.choices if m != athena.brain.default_id])
 
     @app.post("/setup/model", include_in_schema=False)
     async def setup_model(request: Request, p: Principal = Depends(admin)) -> Response:
+        """The provider, model, endpoint and key go into the dashboard's override of athena.yaml (config_layer.py) and
+        apply at once; the background mode into Settings → Background's setting."""
         data = await form(request, p)
         provider = data.get("provider", "")
+        layer = athena.config_layer
         try:
-            if not setup.yaml_sets_model():
-                if provider == "none":
-                    setup.forget_model(by=p.id)
-                else:
-                    setup.save_model(provider=provider, name=data.get("name", ""), base_url=data.get("base_url", ""),
-                                     api_key=data.get("api_key", ""), by=p.id)
-                athena.apply_setup()
+            if provider:  # the provider cards are read-only (and not posted) while dashboard overrides are off
+                if not layer.enabled():
+                    raise ValueError("Changes to athena.yaml from the console are off: turn on “Overrides athena.yaml” "
+                                     "in Settings → Configuration")
+                before = layer.effective().model_dump(mode="json")
+                changed = layer.save_model(provider=provider, name=data.get(f"name__{provider}", data.get("name", "")),
+                                           base_url=data.get("base_url", ""),
+                                           api_key=data.get(f"api_key__{provider}", data.get("api_key", "")), by=p.id)
+                if athena.db.kv_get("setup", "model"):
+                    athena.db.kv_set("setup", "model", None)  # an older install's wizard model: the override has it now
+                if changed:
+                    setup.record_model_test(None)  # a new model hasn't been tested yet
+                    athena.db.audit(athena.config.organization_id, p.id, "setup.model_saved", provider=provider,
+                                    paths=changed)
+                layer.apply_live(athena, before)
             if athena.background is not None and data.get("mode"):
-                from ..background import BackgroundError
+                from ..background import BackgroundError, form_changes
 
-                budget = (data.get("monthly_token_budget") or "").replace(",", "").strip()
-                changes: dict[str, Any] = {"mode": data["mode"], "pause_when_over": data.get("pause_when_over") == "on"}
-                if data["mode"] == "org_api_key":
-                    changes["monthly_token_budget"] = int(budget) if budget.isdigit() else None
-                if data["mode"] == "local_model":
-                    changes["model_id"] = data.get("model_id") or None
                 try:
-                    athena.background.update(changes, by=p.id)
+                    athena.background.update(form_changes(data, full=False), by=p.id)
                 except BackgroundError as e:
                     raise ValueError(str(e)) from None
         except (ValueError, SecretBoxError) as e:

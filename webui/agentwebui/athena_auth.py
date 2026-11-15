@@ -75,6 +75,7 @@ async def _call(request: web.Request, method: str, path: str, *, token: str | No
                 body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
     """Ask Athena. The browser's address goes along as X-Forwarded-For, so Athena's sign-in limit and login log see
     the person, not this server (Athena believes it when web.trusted_proxies lists this server)."""
+    from .athena import CONFIG_HEADER, note_config
     from .server import _client_ip
 
     settings = request.app[SETTINGS]
@@ -87,7 +88,9 @@ async def _call(request: web.Request, method: str, path: str, *, token: str | No
             data = await answer.json(content_type=None)
         except (ValueError, aiohttp.ContentTypeError):
             data = {}
-        return answer.status, data if isinstance(data, dict) else {}
+        version = answer.headers.get(CONFIG_HEADER)
+    await note_config(request.app, version)  # Athena's settings changed: its agents restart when idle
+    return answer.status, data if isinstance(data, dict) else {}
 
 
 def _error(status: int, message: str, code: str | None = None) -> web.Response:

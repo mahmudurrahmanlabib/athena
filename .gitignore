@@ -12,4 +12,6 @@ data/
 *.db-shm
 .env
 athena.yaml
+athena.override.yaml
+.athena-backups/
 .DS_Store

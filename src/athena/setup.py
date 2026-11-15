@@ -6,9 +6,10 @@ their keys. Every step but the first can be skipped and revisited.
 
 - Before any Admin exists, only someone holding the setup token (printed once to the log at startup, or by
   `athena setup-token`) can create the first Admin. The token is stored hashed and dies once used.
-- What athena.yaml sets stays managed there: the model, organization, time zone and approval steps only fill in what it
-  leaves out. Their values live in kv `setup/*`, with the model's API key encrypted by the server key, and are applied
-  at startup and again whenever the wizard saves.
+- The brain step saves the model through the dashboard's override of athena.yaml (config_layer.py), its key in the
+  .env beside it. The organization, time zone and approval steps fill in only what athena.yaml (and the override) leave
+  out; their values live in kv `setup/*` and are applied at startup and again whenever the wizard saves. An older
+  install's model in kv `setup/model` still applies until the brain step is saved again.
 - MCP servers added on the Tools & MCP step live in mcp_store.py and join config.mcp_servers here.
 """
 
@@ -61,6 +62,16 @@ PROVIDERS: dict[str, dict[str, Any]] = {
     "openai": {"label": "OpenAI-compatible or local (Ollama, vLLM, …)", "key": False, "base_url": True, "name": ""},
     "claude-code": {"label": "Claude Code (this server's Claude login)", "key": False, "name": ""},
     "codex": {"label": "Codex (this server's Codex login)", "key": False, "name": ""},
+}
+
+# What the brain step's Model field suggests per provider (any other id can be typed). From docs/PROVIDERS.md.
+KNOWN_MODELS: dict[str, tuple[str, ...]] = {
+    "anthropic": ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
+    "openrouter": ("anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5",
+                   "openai/gpt-6.1-sol"),
+    "openai": ("qwen3:32b", "llama3.3:70b"),
+    "claude-code": ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
+    "codex": ("gpt-6.1-sol",),
 }
 
 
@@ -240,6 +251,19 @@ class Setup:
         self._wizard_model = True
         return True
 
+    def adopt(self, changed: list[str]) -> None:
+        """The dashboard's override just changed these settings in the running config (config_layer.apply_live). What
+        athena.yaml or the override sets is theirs from now on; what neither sets is the wizard's to fill again."""
+        for key in ("organization_name", "timezone"):
+            if key in changed:
+                self._applied.discard(key)
+        if "policy" in changed:
+            self._applied -= {f for f in self._applied if f.startswith("policy.")}
+        if "model" in changed:
+            self._applied.discard("model")
+            self._wizard_model = False
+            self._base_model = self.config.model.model_copy()
+
     def _apply_mcp(self) -> None:
         stored = self.mcp.configs()
         if not stored and "mcp_servers" not in self._applied:
@@ -264,7 +288,7 @@ class Setup:
 
     # ----- the model's test call ------------------------------------------------------------
 
-    def record_model_test(self, result: dict[str, Any]) -> None:
+    def record_model_test(self, result: dict[str, Any] | None) -> None:
         self.db.kv_set("setup", "model_test", result)
 
     def model_test(self) -> dict[str, Any] | None:

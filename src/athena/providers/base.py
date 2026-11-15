@@ -145,3 +145,22 @@ async def race(awaitable: Awaitable[T], cancel: asyncio.Event | None) -> T | Non
         return task.result()
     task.cancel()
     return None
+
+
+class NoModelProvider(Provider):
+    """`model.provider: none`: no model at all. The supervisor keeps SLAs, follow-ups and reminders going."""
+
+    name = "none"
+
+    @property
+    def model(self) -> str | None:
+        return None
+
+    def check(self) -> None:
+        raise BrainUnavailable("no model is set (supervisor only)")
+
+    def describe(self) -> str:
+        return "Supervisor only"
+
+    async def run(self, req: RunRequest, result: RunResult) -> None:
+        self.check()

@@ -2,7 +2,8 @@
 
 One process per configured agent serves every chat with it, each chat as its own ACP session. A process with no
 reply in progress stops after AGENT_IDLE_MINUTES; the next message starts it again and reloads the session when the
-agent supports `session/load`.
+agent supports `session/load`. A process marked stale (its settings changed, see athena.py) stops as soon as no reply
+is in progress, the same way, so the next message starts it with the new settings.
 """
 from __future__ import annotations
 
@@ -268,6 +269,7 @@ class AgentProcess:
         self.last_used = time.monotonic()
         self.lock = asyncio.Lock()
         self.on_options: Callable[[str, list[dict[str, Any]]], None] | None = None  # the server caches them
+        self.stale = False  # its settings changed: restart before the next message (never during a reply)
         self.early: dict[str, list[dict[str, Any]]] = {}  # updates that came before session/new answered
 
     @property
@@ -313,6 +315,7 @@ class AgentProcess:
             log.info("started agent %s (pid %s)", self.spec.id, self.proc.pid)
 
     async def stop(self) -> None:
+        self.stale = False
         if self.rpc:
             self.rpc.close()
         proc, self.proc = self.proc, None
@@ -327,6 +330,9 @@ class AgentProcess:
 
     async def open(self, cwd: str, session_id: str = "") -> tuple[str, Session, bool]:
         """The chat's session: still open, reloaded, or new. The flag is True when earlier context was lost."""
+        if self.stale and not self.busy:
+            log.info("restarting agent %s for its new settings", self.spec.id)
+            await self.stop()
         await self.start()
         assert self.rpc
         self.last_used = time.monotonic()
@@ -565,6 +571,23 @@ class Agents:
                 if process.running and not process.busy and time.monotonic() - process.last_used > self.idle:
                     log.info("stopping idle agent %s", process.spec.id)
                     await process.stop()
+                elif process.running and not process.busy and process.stale:
+                    log.info("restarting agent %s for its new settings", process.spec.id)
+                    await process.stop()
+
+    async def restart_when_idle(self, agent_ids: list[str]) -> list[str]:
+        """Their settings changed: stop the ones with no reply in progress now (the next message starts them again and
+        reloads the chat's session); the rest stop once their reply is done. Returns the ids stopped now."""
+        stopped = []
+        for agent_id in agent_ids:
+            process = self.processes.get(agent_id)
+            if process is None or not process.running:
+                continue
+            process.stale = True
+            if not process.busy:
+                await process.stop()
+                stopped.append(agent_id)
+        return stopped
 
     async def close(self) -> None:
         if self._reaper:

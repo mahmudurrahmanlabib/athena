@@ -13,6 +13,8 @@ services:
         AGENTS: ${ATHENA_AGENTS:-}   # "claude" adds Claude Code, for `provider: claude-code` models
     restart: unless-stopped
     env_file: .env
+    environment:
+      ATHENA_OVERRIDE: /data/athena.override.yaml   # Settings → Configuration's changes (athena.yaml stays read-only)
     volumes:
       - ./athena.yaml:/config/athena.yaml:ro
       - athena-data:/data
@@ -53,6 +55,7 @@ services:
       BRAND_NAME: ${BRAND_NAME:-Athena}
       BRAND_LOGO: /app/brand/athena.svg
       AGENT_ATHENA_COMMAND: /opt/athena/bin/athena acp
+      ATHENA_OVERRIDE: /athena-data/athena.override.yaml   # the console's changes, shared with the athena service
       AGENT_ATHENA_NAME: Athena
       AGENT_ATHENA_CWD: /work
       ATHENA_CONSOLE_URL: ${ATHENA_CONSOLE_URL:-}

@@ -22,7 +22,7 @@
     <form id="wizard-form" method="post" action="/setup/organization" class="section" aria-labelledby="org-head">
       <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="approvals" value="1">
       {{ ui.section_head('Organization', id='org-head') }}
-      {% if yaml_org %}<p class="section-foot">The organization and team name are set in athena.yaml, so they're managed there.</p>{% endif %}
+      {% if yaml_org %}<p class="section-foot">The organization and team name come from athena.yaml{% if link('/settings/config') %}: change them in <a href="/settings/config?s=organization">Settings → Configuration</a>{% endif %}.</p>{% endif %}
       <div class="form-rows">
         <div class="frow"><label class="frow-label" for="f-org">Organization</label><input type="text" id="f-org" name="organization_name" value="{{ config.organization_name }}" placeholder="The company Athena works for"{% if yaml_org %} disabled{% endif %}></div>
         <div class="frow"><label class="frow-label" for="f-team">Team name</label><input type="text" id="f-team" name="team_name" value="{{ config.policy.team_name }}" placeholder="Support Team"{% if yaml_org %} disabled{% endif %}><span class="frow-hint">signs every reply</span></div>

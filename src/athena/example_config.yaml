@@ -1,5 +1,6 @@
 # Athena configuration. ${VAR} reads an environment variable; ${VAR:-default} supplies a fallback.
-# Secrets belong in the environment (.env), not in this file.
+# Secrets belong in the environment (.env), not in this file. Settings → Configuration in the console changes any
+# setting without editing this file: it saves them beside it in athena.override.yaml (docs/DEPLOYMENT.md).
 
 organization_id: default
 # organization_name: Your Company   # the setup wizard asks; customer messages sign off as "Support Team" until set

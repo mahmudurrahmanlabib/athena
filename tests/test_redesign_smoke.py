@@ -62,7 +62,10 @@ def test_every_page_opens_for_every_role(tmp_path, monkeypatch, everything):
               # round 2, console pages: the console context and the setup flow's wizard context of the same pages
               "/settings/routines", "/settings/routines?project=dokan", "/settings/routines/klasio/tech-watch",
               "/goals?project=klasio", "/routines/klasio?flow=setup", "/routines/klasio/tech-watch?flow=setup",
-              "/routines/klasio/goals?flow=setup", "/watched-pages?flow=setup", f"/watched-pages?propose={klasio.id}"]
+              "/routines/klasio/goals?flow=setup", "/watched-pages?flow=setup", f"/watched-pages?propose={klasio.id}",
+              # round 2, configuration
+              "/settings/config", "/settings/config?s=features", "/settings/config?s=connectors",
+              "/settings/config?s=reviewers", "/settings/config?s=feedback", "/settings/config?view=raw"]
     errors = []
     for role in ROLES:
         with TestClient(create_app(athena, run_loop=False)) as c:  # one app per client: remote MCP's lifespan runs once

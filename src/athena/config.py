@@ -1,4 +1,10 @@
-"""Athena configuration: one YAML file, with ${ENV_VAR} interpolation for secrets."""
+"""Athena configuration: one YAML file, with ${ENV_VAR} interpolation for secrets.
+
+The console can change any setting without touching athena.yaml: it writes `athena.override.yaml` next to it (or in
+data_dir when athena.yaml's folder isn't writable, or there is no athena.yaml), which load_config deep-merges over
+athena.yaml (config_layer.py). Secrets never go in either file's dashboard part: they're ${VAR}s whose values the
+console keeps in the .env beside the override.
+"""
 
 from __future__ import annotations
 
@@ -14,14 +20,15 @@ _ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 
 
-ProviderName = Literal["anthropic", "openrouter", "openai", "claude-code", "codex"]
+# "none": no model at all. Athena runs supervisor-only (the setup wizard's "Supervisor only" card).
+ProviderName = Literal["anthropic", "openrouter", "openai", "claude-code", "codex", "none"]
 
 
 class ModelConfig(BaseModel):
     # How chat clients (ACP model menu, dashboard) name this model. The default model's id is "default".
     id: str = "default"
     label: str | None = None
-    # anthropic | openrouter | openai | claude-code | codex
+    # anthropic | openrouter | openai | claude-code | codex | none
     provider: ProviderName = "anthropic"
     name: str | None = None  # provider-specific model id; None = the provider's default
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
@@ -301,11 +308,20 @@ class Config(BaseModel):
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
 
     _source_path: str | None = PrivateAttr(default=None)
+    _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in
+    _override_error: str | None = PrivateAttr(default=None)  # why the override was left out at load, if it was
+    _base_raw: dict[str, Any] | None = PrivateAttr(default=None)  # athena.yaml as written (before ${VAR}s)
+    _boot_dump: dict[str, Any] | None = PrivateAttr(default=None)  # the whole config as loaded, before anything changed it
 
     @property
     def source_path(self) -> str | None:
         """The athena.yaml this config came from, if any."""
         return self._source_path
+
+    @property
+    def override_path(self) -> str | None:
+        """The dashboard's override file merged into this config at load, if any."""
+        return self._override_path
 
     @model_validator(mode="after")
     def _unique_model_ids(self) -> Config:
@@ -349,15 +365,102 @@ class Config(BaseModel):
         return sorted(set(self.features) - set(FEATURES))
 
 
-def _interpolate(value: Any) -> Any:
+OVERRIDE_NAME = "athena.override.yaml"
+DASHBOARD_KEY = "_dashboard"  # the override's own settings: {enabled: true|false, updated_at, updated_by}
+REMOVE_KEY = "_remove"  # in an override's connectors or mcp_servers: {name: x, _remove: true} drops x
+KEYED_LISTS = {"connectors": "name", "mcp_servers": "name"}  # merged item by item; every other list replaces
+FILE_ENV: set[str] = set()  # variables load_env took from a .env file (a restart reads those files again)
+
+
+def _interpolate(value: Any, env: dict[str, str] | None = None) -> Any:
+    env = os.environ if env is None else env
     if isinstance(value, str):
         # like the shell's ${VAR:-default}: the default also covers a variable set to "" (as .env.example leaves them)
-        return _ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1)) or m.group(2) or "", value)
+        return _ENV_PATTERN.sub(lambda m: env.get(m.group(1)) or m.group(2) or "", value)
     if isinstance(value, list):
-        return [_interpolate(v) for v in value]
+        return [_interpolate(v, env) for v in value]
     if isinstance(value, dict):
-        return {k: _interpolate(v) for k, v in value.items()}
+        return {k: _interpolate(v, env) for k, v in value.items()}
     return value
+
+
+def item_key(item: Any, field: str) -> str | None:
+    """A connector's (or MCP server's) identity in a merge: its name, else its type (as Athena names connectors)."""
+    if not isinstance(item, dict):
+        return None
+    key = item.get(field) or (item.get("type") if field == "name" else None)
+    return str(key) if key else None
+
+
+def merge_config(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    """`over` deep-merged into `base` (neither is changed). Mappings merge; lists replace, except connectors and
+    mcp_servers, which merge item by item by name (`{name: x, _remove: true}` drops x; new names are added last).
+    Keys starting with "_" (the override's own settings) never reach the config."""
+    out = dict(base)
+    for key, value in over.items():
+        if key.startswith("_"):
+            continue
+        if key in KEYED_LISTS and isinstance(value, list) and isinstance(base.get(key), list):
+            out[key] = _merge_items(base[key], value, KEYED_LISTS[key])
+        elif isinstance(value, dict) and isinstance(base.get(key), dict):
+            out[key] = _merge_maps(base[key], value)
+        else:
+            out[key] = _strip_meta(value)
+    return out
+
+
+def _merge_maps(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for key, value in over.items():
+        out[key] = _merge_maps(base[key], value) if isinstance(value, dict) and isinstance(base.get(key), dict) else value
+    return out
+
+
+def _merge_items(base: list[Any], over: list[Any], field: str) -> list[Any]:
+    out = list(base)
+    for item in over:
+        key = item_key(item, field)
+        at = next((i for i, b in enumerate(out) if key is not None and item_key(b, field) == key), None)
+        if isinstance(item, dict) and item.get(REMOVE_KEY):
+            if at is not None:
+                out.pop(at)
+            continue
+        if at is None:
+            out.append(_strip_meta(item))
+        else:
+            out[at] = _merge_maps(out[at], _strip_meta(item)) if isinstance(out[at], dict) else _strip_meta(item)
+    return out
+
+
+def _strip_meta(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _strip_meta(v) for k, v in value.items() if k != REMOVE_KEY}
+    if isinstance(value, list):
+        return [_strip_meta(v) for v in value]
+    return value
+
+
+def override_enabled(over: dict[str, Any] | None) -> bool:
+    """Whether the dashboard's override applies (its `_dashboard: {enabled: …}` switch; on unless turned off)."""
+    meta = (over or {}).get(DASHBOARD_KEY)
+    return not isinstance(meta, dict) or meta.get("enabled", True) is not False
+
+
+def _writable_dir(path: Path) -> bool:
+    return path.is_dir() and os.access(path, os.W_OK)
+
+
+def override_location(config_file: Path | None, base_raw: dict[str, Any]) -> Path:
+    """Where the dashboard's override lives: ATHENA_OVERRIDE; else athena.override.yaml beside athena.yaml (when one is
+    there already, or that folder is writable); else in data_dir (Docker mounts athena.yaml read-only)."""
+    if os.environ.get("ATHENA_OVERRIDE"):
+        return Path(os.environ["ATHENA_OVERRIDE"]).expanduser()
+    data_dir = Path(str(_interpolate(base_raw.get("data_dir") or "./data"))).expanduser()
+    if config_file is not None and config_file.exists():
+        beside = config_file.parent / OVERRIDE_NAME
+        if beside.exists() or (not (data_dir / OVERRIDE_NAME).exists() and _writable_dir(config_file.parent)):
+            return beside
+    return data_dir / OVERRIDE_NAME
 
 
 def athena_home() -> Path:
@@ -373,27 +476,73 @@ def config_path() -> Path:
     return local if local.exists() else athena_home() / "athena.yaml"
 
 
+def parse_env_value(raw: str) -> str:
+    """A .env value: quotes stripped; inside double quotes, \\n, \\" and \\\\ are unescaped (as python-dotenv does)."""
+    value = raw
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        quote, value = value[0], value[1:-1]
+        if quote == '"' and "\\" in value:
+            value = re.sub(r'\\([n"\\])', lambda m: {"n": "\n", '"': '"', "\\": "\\"}[m.group(1)], value)
+    return value
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    try:
+        text = path.read_text() if path.is_file() else ""
+    except OSError:  # another user's .env (mode 600), as for a chat agent in its own container: nothing to read
+        return {}
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        m = _ENV_LINE.match(line)
+        if m and not line.lstrip().startswith("#"):
+            out[m.group(1)] = parse_env_value(m.group(2))
+    return out
+
+
 def load_env(path: Path) -> None:
     """KEY=value lines from a .env file. Variables already in the environment win."""
-    if not path.is_file():
-        return
-    for line in path.read_text().splitlines():
-        m = _ENV_LINE.match(line)
-        if m:
-            value = m.group(2)
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-                value = value[1:-1]
-            os.environ.setdefault(m.group(1), value)
+    for key, value in read_env_file(path).items():
+        if key not in os.environ:
+            os.environ[key] = value
+            FILE_ENV.add(key)
 
 
 def load_config(path: str | os.PathLike[str] | None = None) -> Config:
     p = Path(path) if path else config_path()
+    base: dict[str, Any] = {}
     if p.exists():
         load_env(p.parent / ".env")  # secrets live next to the config, so `athena` works from any directory
-        config = Config.model_validate(_interpolate(yaml.safe_load(p.read_text()) or {}))
-        config._source_path = str(p.resolve())
+        base = yaml.safe_load(p.read_text()) or {}
+        if not isinstance(base, dict):
+            raise ValueError(f"{p} must be a mapping of settings")
+    raw, over_path, error = base, override_location(p if p.exists() else None, base), None
+    over: dict[str, Any] = {}
+    if over_path.is_file():
+        if over_path.parent != p.parent:
+            load_env(over_path.parent / ".env")
+        try:
+            loaded = yaml.safe_load(over_path.read_text()) or {}
+            over = loaded if isinstance(loaded, dict) else {}
+        except (yaml.YAMLError, OSError) as e:
+            error = f"{over_path} was left out: {e}"
+    if over and override_enabled(over):
+        try:
+            config = Config.model_validate(_interpolate(merge_config(base, over)))
+            raw = merge_config(base, over)
+        except ValueError as e:  # a broken override never stops Athena: athena.yaml alone still starts her
+            error = f"{over_path} was left out: {e}"
+            config = Config.model_validate(_interpolate(base))
     else:
-        config = Config()
+        config = Config.model_validate(_interpolate(base))
+    if error:
+        import logging
+
+        logging.getLogger("athena.config").error("%s", error)
+    config._source_path = str(p.resolve()) if p.exists() else None
+    config._override_path = str(over_path.resolve()) if over_path.is_file() and raw is not base else None
+    config._override_error = error
+    config._base_raw = base
     if os.environ.get("ATHENA_DATABASE_URL"):  # set for `athena mcp-serve` started by a CLI provider
         config.database_url = os.environ["ATHENA_DATABASE_URL"]
+    config._boot_dump = config.model_dump(mode="json")
     return config

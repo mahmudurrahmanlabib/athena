@@ -21,6 +21,7 @@ from .background import Background
 from .brain import Brain, BrainUnavailable, Listener, RunResult
 from .companions import wire as wire_companions
 from .config import Config
+from .config_layer import ConfigLayer
 from .connector_store import ConnectorStore, split
 from .connectors.base import ConnectorContext, ConnectorSet
 from .connectors.mcp import McpHub
@@ -64,6 +65,8 @@ MAX_CONSECUTIVE_FAILURES = 3
 class Athena:
     def __init__(self, config: Config, *, client: Any | None = None, db: Database | None = None):
         self.config = config
+        # The dashboard's override of athena.yaml (Settings → Configuration); made before anything changes the config.
+        self.config_layer = ConfigLayer(config)
         self.db = db or Database(config.db_url)
         self.db.create_all()
         # Who people are (athena.identity), and the products they support. Look people up here, not in config.
