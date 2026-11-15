@@ -1,9 +1,9 @@
 # Athena configuration. ${VAR} reads an environment variable; ${VAR:-default} supplies a fallback.
 # Secrets belong in the environment (.env), not in this file.
 
-organization_id: acme
-organization_name: Acme Hosting
-products: [hosting, commerce]
+organization_id: default
+# organization_name: Your Company   # the setup wizard asks; customer messages sign off as "Support Team" until set
+# products: [your-product]         # or add them any time in the console (Projects → Add a product)
 timezone: Asia/Dhaka
 data_dir: ./data
 # database_url: postgresql+psycopg://athena:${POSTGRES_PASSWORD}@db:5432/athena   # default: SQLite in data_dir
@@ -38,7 +38,7 @@ policy:
   human_approval_from: 3          # L3+ (individual customer messages, production changes) waits for a human
   auto_allowed_up_to: 2           # L2 (templated acks, engineering tickets, team notices) runs by policy
   auto_acknowledge: true
-  team_name: Acme Support
+  # team_name: Your Company Support
   followups_require_approval: true
   first_followup_hours: 24
   second_followup_hours: 72
