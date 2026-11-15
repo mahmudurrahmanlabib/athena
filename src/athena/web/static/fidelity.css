@@ -382,3 +382,5 @@ details.fold > .pj-edit { padding: 4px 16px 16px; }
 .pp-role { white-space: nowrap; }
 .pp-person .seg.pp-readonly { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
 .pp-person .seg.pp-readonly > span { display: inline-flex; align-items: center; justify-content: center; text-align: center; white-space: normal; line-height: 1.25; padding-top: 6px; padding-bottom: 6px; }
+.fx-key > span { flex: 1 1 220px; min-width: 0; display: flex; }
+.fx-key > span > code.secret { flex: 1; display: inline-flex; align-items: center; min-height: 44px; padding-top: 0; padding-bottom: 0; overflow-wrap: anywhere; }

@@ -57,7 +57,7 @@
       <div class="fx-card-foot"><button class="danger">Turn off</button></div></form>
   {% elif totp_secret %}
     <p class="mb-0">Add this key to your authenticator app (1Password, Google Authenticator, Authy…), then enter the code it shows.</p>
-    <div class="copy-row"><code class="secret" id="totp-key">{{ totp_secret }}</code>{{ ui.copy_button(source='#totp-key', label='Copy key', copied='Key copied') }}</div>
+    <div class="copy-row fx-key"><span id="totp-key"><code class="secret">{{ totp_secret }}</code></span>{{ ui.copy_button(source='#totp-key code', label='Copy key', copied='Key copied') }}</div>
     <p class="field-hint"><a href="{{ totp_uri }}">Open in an authenticator app on this device</a></p>
     <form method="post" action="/account/totp/enable" class="fx-settings-card"><input type="hidden" name="token" value="{{ csrf }}">
       {{ ui.field('Code', 'code', autocomplete='one-time-code', required=true, attrs='inputmode="numeric" pattern="[0-9 ]{6,7}" autofocus') }}
