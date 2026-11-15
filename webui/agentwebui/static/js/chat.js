@@ -8,6 +8,8 @@ import { chatTarget, describeTarget, toggleInspector, deleteChat, switchModel, n
   exportChat, updateChat } from './actions.js';
 import { SystemState } from './states.js';
 import { speak } from './voice.js';
+import { ChatSetupPanel } from './athena-setup.js';
+import { OwlMark, ATHENA_AGENT } from './athena-kit.js';
 
 export function ChatScreen() {
   const { chat, live, inspector } = useStore((s) => ({ chat: s.chat, live: s.chat ? s.live[s.chat.id] : null, inspector: s.inspector }));
@@ -41,6 +43,7 @@ export function ChatScreen() {
     ${chat.temporary && html`<div class="banner temp"><${Icon} name="temporary" /><span>Temporary chat. It isn’t saved and disappears when you leave it.</span></div>`}
     <div class="chat-body">
       <div class="chat-main">
+        <${ChatSetupPanel} chat=${chat} />
         <div class="messages" ref=${scroller} onScroll=${onScroll} aria-busy=${!!live?.running}>
           <div class="column">
             ${chat.loading && html`<div class="skeleton"><span></span><span></span><span style="width: 40%"></span></div>`}
@@ -88,7 +91,9 @@ function ChatHeader({ chat, live }) {
   return html`<header class="chat-header">
     <button class="ib phone-only" aria-label="Open menu" onClick=${() => store.set({ drawer: true })}><${Icon} name="menu" /></button>
     <div class="crumbs">
-      ${isAgent
+      ${isAgent && chat.target === ATHENA_AGENT && config?.athena?.enabled
+        ? html`<a class="crumb-root" href="#/athena" title=${chat.cwd}><${OwlMark} size=${16} />Athena</a>`
+        : isAgent
         ? html`<a class="crumb-root" href=${config?.roots?.length ? `#/files?path=${encodeURIComponent(chat.cwd)}` : '#/'} title=${chat.cwd}
             onClick=${(e) => { if (!config?.roots?.length) { e.preventDefault(); } }}><${Icon} name="folder" size=${13} />${basename(chat.cwd)}</a>`
         : project ? html`<span class="crumb-root"><${Icon} name="layers" size=${13} />${project.name}</span>`

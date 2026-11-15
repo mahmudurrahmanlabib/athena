@@ -1,5 +1,6 @@
 // Sidebar (Main, Home, Sidebar states and Organize chats boards), the 56px rail when collapsed, and the drawer on
-// small screens.
+// small screens. With Athena (ATHENA_URL) it carries the owl, the person's project switcher, the Athena tab with
+// what needs them, and their Athena projects as the chat's projects (athena-home.js).
 import { html, useState, useRef, useEffect, store, useStore, cx, dayGroup, navigate, mod, api, toast, local } from './lib.js';
 import { Icon } from './icons.js';
 import { Logo, targetLogo } from './logos.js';
@@ -7,9 +8,13 @@ import { BrandLogo } from './brand.js';
 import { Menu, MenuItem, MenuSep, confirm, useToggle } from './ui.js';
 import { renameChat, deleteChat, openPalette, openPicker, toggleSidebar, newChat, pinChat, archiveChat, cloneChat, exportChat } from './actions.js';
 import { startInProject } from './projects.js';
+import { OwlMark, consoleHref } from './athena-kit.js';
+import { ProjectSwitcher, ProjectLogo, pickProject, chatProjectFor, linkedTo } from './athena-home.js';
 
 export function Sidebar({ drawer = false }) {
-  const { chats, route, config, live, projects } = useStore((s) => ({ chats: s.chats, route: s.route, config: s.config, live: s.live, projects: s.projects }));
+  const { chats, route, config, live, projects, athenaProjects, athenaProject, needs } = useStore((s) => ({ chats: s.chats, route: s.route,
+    config: s.config, live: s.live, projects: s.projects, athenaProjects: s.config?.athena?.enabled ? s.athenaProjects : null,
+    athenaProject: s.athenaProject, needs: s.athenaNeeds ?? s.athenaPending }));
   const [showArchived, setShowArchived] = useState(false);
   const [open, setOpen] = useState(() => local.get('openProjects', {}));
   const close = () => store.set({ drawer: false });
@@ -18,7 +23,13 @@ export function Sidebar({ drawer = false }) {
   const archived = chats.filter((c) => c.archived);
   const pinned = active.filter((c) => c.pinned);
   const projectIds = new Set(projects.map((p) => p.id));
-  const loose = active.filter((c) => !c.pinned && !projectIds.has(c.project_id));
+  // Athena's projects come first, each with the chat project linked to it; a chat project linked to a product this
+  // person can't see is left out, and so are its chats.
+  const athenaRows = (athenaProjects || []).map((product) => ({ product, chatProject: linkedTo(product, projects) }));
+  const mine = new Set(athenaRows.map((r) => r.chatProject?.id).filter(Boolean));
+  const ownProjects = projects.filter((p) => !p.config?.athena_product || (!athenaProjects && !mine.has(p.id)));
+  const hidden = new Set(projects.filter((p) => p.config?.athena_product && athenaProjects && !mine.has(p.id)).map((p) => p.id));
+  const loose = active.filter((c) => !c.pinned && !projectIds.has(c.project_id) && !hidden.has(c.project_id));
   const groups = [];
   for (const chat of loose) {
     const name = dayGroup(chat.updated_at);
@@ -29,23 +40,25 @@ export function Sidebar({ drawer = false }) {
   const current = route.name === 'chat' ? route.id : null;
   const agents = config?.agents || [];
   const brand = config?.brand || {};
-  const toggleProject = (id) => { const next = { ...open, [id]: !open[id] }; setOpen(next); local.set('openProjects', next); };
+  const toggleProject = (id, was = !!open[id]) => { const next = { ...open, [id]: !was }; setOpen(next); local.set('openProjects', next); };
   const row = (chat) => html`<${ChatRow} key=${chat.id} chat=${chat} on=${chat.id === current} live=${live[chat.id]} go=${() => go(`#/c/${chat.id}`)} />`;
   return html`<aside class=${cx('side', drawer && 'drawer')} aria-label=${drawer ? 'Menu' : 'Sidebar'}>
     <div class="side-head">
-      <${BrandLogo} size=${22} />
+      ${config?.athena?.enabled ? html`<${OwlMark} size=${26} />` : html`<${BrandLogo} size=${22} />`}
       <span class="brand">${brand.name || 'AgentWebUI'}</span>
       ${drawer
         ? html`<button class="ib" aria-label="Close menu" onClick=${close}><${Icon} name="close" /></button>`
         : html`<button class="ib" aria-label="Collapse sidebar" title=${`Collapse sidebar  ${mod}\\`} onClick=${toggleSidebar}><${Icon} name="panel" /></button>`}
     </div>
+    ${config?.athena?.enabled && html`<${ProjectSwitcher} onPicked=${(p) => setOpen((o) => ({ ...o, [`athena:${p.id}`]: true }))} />`}
     <div class="side-group" style="margin-top: 6px">
       <button class=${cx('nav', route.name === 'home' && 'on')} style="color: var(--tx)" aria-current=${route.name === 'home' ? 'page' : undefined}
         onClick=${() => { close(); newChat(undefined, { project: null }); }}><${Icon} name="new-chat" /><span class="t">New chat</span><span class="kbd">${mod}N</span></button>
       <button class="nav" onClick=${() => { close(); openPalette(); }}><${Icon} name="search" /><span class="t">Search</span><span class="kbd">${mod}K</span></button>
     </div>
     <div class="side-group" style="margin-top: 10px">
-      ${config?.athena?.enabled && html`<button class=${cx('nav', route.name === 'athena' && 'on')} aria-current=${route.name === 'athena' ? 'page' : undefined} onClick=${() => go('#/athena')}><${Icon} name="shield" /><span class="t">Athena</span></button>`}
+      ${config?.athena?.enabled && html`<button class=${cx('nav', route.name === 'athena' && 'on')} aria-current=${route.name === 'athena' ? 'page' : undefined} onClick=${() => go('#/athena')}>
+        <${OwlMark} size=${18} /><span class="t">Athena</span>${needs > 0 && html`<span class="ncount" aria-label=${`${needs} need${needs === 1 ? 's' : ''} you`}>${needs}</span>`}</button>`}
       ${config?.roots?.length > 0 && html`<button class=${cx('nav', route.name === 'files' && 'on')} onClick=${() => go('#/files')}><${Icon} name="folder" /><span class="t">Files</span></button>`}
       <button class="nav" onClick=${() => { close(); openPicker({ tab: 'agents' }); }}><${Icon} name="agent" /><span class="t">Agents</span>${agents.length > 0 && html`<span class="count">${agents.length}</span>`}</button>
       <button class="nav" onClick=${() => { close(); store.set({ overlay: { type: 'project' } }); }}><${Icon} name="layers" /><span class="t">New project</span></button>
@@ -60,8 +73,20 @@ export function Sidebar({ drawer = false }) {
           <button class="btn btn-g btn-sm" style="height: 22px; padding: 0 6px" onClick=${() => setShowArchived(false)}>Done</button></div>
         ${archived.length === 0 && html`<div class="side-empty"><${Icon} name="archive" size=${18} />Nothing archived.</div>`}
         ${archived.map(row)}` : html`
-        ${projects.length > 0 && html`<div class="lbl">Projects</div>
-          ${projects.map((p) => {
+        ${athenaRows.length + ownProjects.length > 0 && html`<div class="lbl">Projects</div>`}
+        ${athenaRows.map(({ product, chatProject }) => {
+          const key = `athena:${product.id}`;
+          const inside = chatProject ? active.filter((c) => c.project_id === chatProject.id && !c.pinned) : [];
+          const shown = open[key] ?? product.id === athenaProject;
+          return html`<div key=${key}>
+            <${AthenaProjectRow} product=${product} current=${product.id === athenaProject} open=${shown} count=${inside.length}
+              onToggle=${() => { if (product.id !== athenaProject) pickProject(product); toggleProject(key, shown); }}
+              onNew=${async () => { close(); const p = await chatProjectFor(product).catch(() => null); if (p) { pickProject(product); startInProject(p); } }} />
+            ${shown && html`<div class="side-nest">${inside.map(row)}${!inside.length && html`<div class="side-empty" style="padding: 6px 10px; align-items: flex-start">No chats yet.</div>`}</div>`}
+          </div>`;
+        })}
+        ${ownProjects.length > 0 && html`
+          ${ownProjects.map((p) => {
             const inside = active.filter((c) => c.project_id === p.id && !c.pinned);
             return html`<div key=${p.id}>
               <${ProjectRow} project=${p} open=${!!open[p.id]} count=${inside.length} onToggle=${() => toggleProject(p.id)} onNew=${() => { close(); startInProject(p); }} />
@@ -88,6 +113,23 @@ function ProjectRow({ project, open, count, onToggle, onNew }) {
       <${MenuItem} icon="new-chat" onClick=${onNew}>New chat in project<//>
       ${project.folder && store.get().config?.roots?.length > 0 && html`<${MenuItem} icon="folder-open" onClick=${() => navigate(`#/files?path=${encodeURIComponent(project.folder)}`)}>Open its folder<//>`}
       <${MenuItem} icon="edit" onClick=${() => store.set({ overlay: { type: 'project', project } })}>Edit project…<//>
+    <//>`}
+  </div>`;
+}
+
+// An Athena project in the sidebar: its logo, its chats here, and a new chat in it. The project itself is Athena's,
+// so it's changed in the console, not here.
+function AthenaProjectRow({ product, current, open, count, onToggle, onNew }) {
+  const menu = useToggle();
+  const page = consoleHref(`/products/${encodeURIComponent(product.id)}`);
+  return html`<div class=${cx('row-wrap', menu.open && 'menu-open')}>
+    <button class=${cx('nav', current && 'on')} aria-expanded=${open} aria-current=${current ? 'true' : undefined} onClick=${onToggle} title=${product.name}>
+      <${Icon} name="chevron-right" size=${14} class="chev" style=${open ? 'transform: rotate(90deg)' : ''} />
+      <${ProjectLogo} project=${product} size=${20} /><span class="t">${product.name}</span>${count > 0 && html`<span class="count">${count}</span>`}</button>
+    <button class="row-more" ref=${menu.ref} aria-label=${`Actions for ${product.name}`} aria-haspopup="menu" onClick=${menu.toggle}><${Icon} name="more" size=${14} /></button>
+    ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Project actions" width=${220}>
+      <${MenuItem} icon="new-chat" onClick=${onNew}>New chat in project<//>
+      ${page && html`<${MenuItem} icon="link" onClick=${() => window.open(page, '_blank', 'noopener')}>Open in the console<//>`}
     <//>`}
   </div>`;
 }
@@ -141,10 +183,15 @@ function ChatRow({ chat, on, live, go }) {
 }
 
 function Account() {
-  const { config, passwordRequired, athenaUser, consoleUrl } = useStore((s) => ({
-    config: s.config, passwordRequired: s.passwordRequired, athenaUser: s.athenaUser, consoleUrl: s.consoleUrl }));
+  const { config, passwordRequired, athenaUser, consoleUrl, me } = useStore((s) => ({
+    config: s.config, passwordRequired: s.passwordRequired, athenaUser: s.athenaUser, consoleUrl: s.consoleUrl, me: s.athenaMe }));
   const menu = useToggle();
+  const [noPhoto, setNoPhoto] = useState(false);
   const name = athenaUser?.name || athenaUser?.email || config?.user_name || 'You';
+  // The photo from Athena's profile (me/profile): a web address, or a path on the console; else initials.
+  const photo = !noPhoto && me?.avatar_url ? (/^https?:\/\//i.test(me.avatar_url) ? me.avatar_url : String(me.avatar_url).startsWith('/') ? consoleHref(me.avatar_url) : null) : null;
+  const initials = String(me?.initials || name.slice(0, 1)).slice(0, 2).toUpperCase();
+  const profile = athenaUser && consoleHref('/account/profile');
   const signOut = async () => {
     await api('/api/logout', { method: 'POST' }).catch(() => {});
     store.set({ signedIn: false });
@@ -153,7 +200,7 @@ function Account() {
   const to = (hash) => { store.set({ drawer: false }); navigate(hash); };
   return html`<div class="side-foot">
     <button class="account" ref=${menu.ref} aria-haspopup="menu" aria-expanded=${menu.open} onClick=${menu.toggle}>
-      <span class="avatar">${name.slice(0, 1).toUpperCase()}</span>
+      ${photo ? html`<img class="avatar" src=${photo} alt="" onError=${() => setNoPhoto(true)} />` : html`<span class="avatar">${initials}</span>`}
       <span class="who"><span class="n">${name}</span><span class="r">${athenaUser?.role_label || (passwordRequired ? 'Signed in' : 'On this computer')}</span></span>
       <${Icon} name="chevrons-v" style="color: var(--tx-3)" />
     </button>
@@ -164,6 +211,7 @@ function Account() {
       ${config?.roots?.length > 0 && html`<${MenuItem} icon="folder" onClick=${() => to('#/files')}>Files<//>`}
       <${MenuItem} icon="key" keys="?" onClick=${() => store.set({ overlay: { type: 'shortcuts' } })}>Keyboard shortcuts<//>
       ${(athenaUser || consoleUrl) && html`<${MenuSep} />`}
+      ${profile && html`<${MenuItem} icon="person" onClick=${() => window.open(profile, '_blank', 'noopener')}>Your profile<//>`}
       ${consoleUrl && html`<${MenuItem} icon="link" onClick=${() => window.open(consoleUrl, '_blank', 'noopener')}>Open console<//>`}
       ${athenaUser && html`<${MenuItem} icon="locked" onClick=${() => store.set({ changingPassword: true })}>Change password<//>`}
       ${passwordRequired && html`<${MenuSep} /><${MenuItem} icon="signout" onClick=${signOut}>Sign out<//>`}
@@ -174,11 +222,12 @@ function Account() {
 export function Rail() {
   const { route, config } = useStore((s) => ({ route: s.route, config: s.config }));
   return html`<nav class="rail" aria-label="Sidebar (collapsed)">
-    <${BrandLogo} size=${22} alt=${config?.brand?.name || 'AgentWebUI'} style="margin: 9px 0 10px" />
+    ${config?.athena?.enabled ? html`<span style="margin: 7px 0 8px; display: inline-flex"><${OwlMark} size=${26} label=${config?.brand?.name || 'Athena'} /></span>`
+      : html`<${BrandLogo} size=${22} alt=${config?.brand?.name || 'AgentWebUI'} style="margin: 9px 0 10px" />`}
     <button class="ib" aria-label="Expand sidebar" title=${`Expand sidebar  ${mod}\\`} onClick=${toggleSidebar}><${Icon} name="panel" /></button>
     <button class=${cx('ib', route.name === 'home' && 'on')} aria-label="New chat" title=${`New chat  ${mod}N`} onClick=${() => newChat()}><${Icon} name="new-chat" /></button>
     <button class="ib" aria-label="Search" title=${`Search  ${mod}K`} onClick=${openPalette}><${Icon} name="search" /></button>
-    ${config?.athena?.enabled && html`<button class=${cx('ib', route.name === 'athena' && 'on')} aria-label="Athena" title="Athena" onClick=${() => navigate('#/athena')}><${Icon} name="shield" /></button>`}
+    ${config?.athena?.enabled && html`<button class=${cx('ib', route.name === 'athena' && 'on')} aria-label="Athena" title="Athena" onClick=${() => navigate('#/athena')}><${OwlMark} size=${20} /></button>`}
     ${config?.roots?.length > 0 && html`<button class=${cx('ib', route.name === 'files' && 'on')} aria-label="Files" title="Files" onClick=${() => navigate('#/files')}><${Icon} name="folder" /></button>`}
     <button class="ib" aria-label="Agents" title="Agents" onClick=${() => openPicker({ tab: 'agents' })}><${Icon} name="agent" /></button>
     <span style="flex: 1"></span>

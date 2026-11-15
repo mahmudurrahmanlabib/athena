@@ -29,6 +29,7 @@
 }
 
 /* the form */
+.athena-signin .signin-form { max-width: 400px; }
 .athena-signin .signin-form h1 {
   font-family: var(--athena-serif); font-weight: 500; font-size: 38px; letter-spacing: -0.01em; line-height: 1.1;
   margin-top: 10px;
@@ -39,7 +40,62 @@
   font-size: 11.5px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--ac-tx);
 }
 .athena-eyebrow::before { content: ''; width: 22px; height: 1px; background: currentColor; opacity: .7; }
-.athena-forgot { margin: 0; text-align: center; font-size: 13px; color: var(--tx-3); }
+.athena-signin .athena-forgot { margin: 0; text-align: center; font-size: 13.5px; color: var(--tx-3); }
+.athena-signin .athena-forgot a, .athena-signin .nt a { color: var(--ac-tx); text-decoration: none; }
+.athena-signin .athena-forgot a:hover, .athena-signin .nt a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.athena-signin .signin-form .nt p { margin: 2px 0 0; font-size: 13.5px; color: var(--tx-2); }
+.athena-signin .signin-form .nt b { font-size: 14px; }
+.athena-signin .signin-form .nt .auth-inline { display: inline; color: var(--tx); }
+.signin-fields { display: flex; flex-direction: column; gap: 16px; margin: 0; }
+.athena-signin .signin-foot { flex-wrap: wrap; gap: 8px 16px; font-size: 13px; }
+.signin-aside { margin-left: auto; }
+
+/* a password box with Show / Hide inside it */
+.pw-wrap { position: relative; }
+.pw-wrap:has(.pw-show) .inp { padding-right: 64px; }
+.pw-show { position: absolute; right: 4px; top: 4px; height: 28px; padding: 0 10px; border-radius: 6px; border: 0; background: transparent;
+  color: var(--tx-2); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.pw-show:hover { background: var(--bg-hover); color: var(--tx); }
+
+/* Choose your password: who is signed in, how strong the new one looks, and the rules as they're met */
+.auth-who { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 4px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--bg-raised); font-size: 13px; color: var(--tx-2); margin-bottom: 6px; max-width: 100%; }
+.auth-who b { color: var(--tx); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auth-avatar { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--ac);
+  color: var(--on-ac); font-size: 10.5px; font-weight: 600; }
+.pw-meter { display: flex; flex-direction: column; gap: 8px; margin-top: -6px; }
+.pw-meter .bars { display: flex; gap: 4px; }
+.pw-meter .bars span { flex: 1; height: 4px; border-radius: 2px; background: var(--bg-active); }
+.pw-meter .bars span.ok { background: var(--ok); }
+.pw-meter .bars span.warn { background: var(--warn); }
+.pw-meter .bars span.bad { background: var(--bad); }
+.pw-meter .line { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.pw-meter .m { color: var(--tx-3); }
+.pw-meter .right { margin-left: auto; font-variant-numeric: tabular-nums; }
+.pw-meter b { font-weight: 600; }
+.pw-meter b.ok { color: var(--ok); } .pw-meter b.warn { color: var(--warn); } .pw-meter b.bad { color: var(--bad); }
+.pw-rules { list-style: none; margin: 0; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg-raised);
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 16px; font-size: 13.5px; color: var(--tx-3); }
+.pw-rules li { display: flex; align-items: center; gap: 8px; }
+.pw-rules li.ok { color: var(--tx-2); }
+.pw-rules .tick { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; flex: none; border: 1.5px solid var(--line-2); }
+.pw-rules li.ok .tick { border: 0; background: var(--ok-soft); color: var(--ok); }
+.pw-rules .tick .i { stroke-width: 2.6; }
+
+/* Forgot your password: three steps and a message to send an Admin */
+.auth-steps { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-raised); overflow: hidden; }
+.auth-steps li { display: flex; gap: 14px; align-items: flex-start; padding: 16px 18px; }
+.auth-steps li + li { border-top: 1px solid var(--line); }
+.auth-steps .n { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--ac-soft);
+  color: var(--ac-tx); font-size: 12.5px; font-weight: 600; }
+.auth-steps li > span:last-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.auth-steps b { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.auth-steps b + span { font-size: 13.5px; color: var(--tx-3); }
+.auth-message { display: flex; flex-direction: column; gap: 10px; }
+.auth-message h2 { margin: 0; font-size: 13px; font-weight: 500; color: var(--tx-2); }
+.auth-message blockquote { margin: 0; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--bg-input);
+  font-size: 14px; line-height: 1.6; color: var(--tx); overflow-wrap: anywhere; user-select: all; }
+.btn.auth-copied { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
 
 /* the art panel (wide screens; app.css hides .brandside at 900 px and under) */
 .athena-signin .athena-side { padding: 0; justify-content: flex-end; background: var(--bg-side); isolation: isolate; }
@@ -84,6 +140,9 @@
   }
   .athena-signin .signin-center { padding: 28px 0 40px; align-items: flex-start; }
   .athena-signin .signin-form h1 { font-size: 32px; }
+  .athena-signin .inp, .athena-signin .btn-lg { height: 44px; }
+  .pw-show { top: 8px; }
+  .signin-aside { margin-left: 0; }
 }
 @media (max-height: 560px) and (max-width: 900px) { .athena-band { display: none; } }
 
