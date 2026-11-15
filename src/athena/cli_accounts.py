@@ -118,7 +118,11 @@ def cmd_secret_key(args: argparse.Namespace) -> None:
         box = SecretBox.from_env(cfg.data_dir)
         connectors = ConnectorStore(db, cfg.organization_id, box).rotate_key()
         seeds = Accounts(db, cfg.organization_id, box).rotate_key()
-        print(f"Re-encrypted {connectors} connectors and {seeds} 2FA seeds with the first key. You can drop the old key now.")
+        from .setup import Setup
+
+        others = Setup(db, cfg, box).rotate_key()  # the setup wizard's model key and MCP server headers
+        print(f"Re-encrypted {connectors} connectors, {seeds} 2FA seeds and {others} setup secrets with the first key. "
+              "You can drop the old key now.")
         return
     print(new_key())
     print(f"Put it in .env as {ENV_KEY}=... and keep a copy somewhere safe: without it, stored secrets can't be read.",

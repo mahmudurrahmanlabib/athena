@@ -144,3 +144,10 @@
   }
   document.querySelectorAll('form[data-password]').forEach(wire);
 })();
+
+/* form[data-autosubmit]: send the form again when one of its choices changes (the Install page's command builder).
+   Text fields wait until they lose focus, so typing isn't interrupted. */
+document.addEventListener('change', function (event) {
+  var form = event.target.closest && event.target.closest('form[data-autosubmit]');
+  if (form && event.target.name) form.submit();
+});

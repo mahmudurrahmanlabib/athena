@@ -1,0 +1,114 @@
+{% extends "wizard.html" %}
+{#- 01 · Your account (design: Admin). First run: create the first Admin with the one-time setup token. Afterwards:
+    two-factor sign-in and the allowed email domains. -#}
+{% import "_ui.html" as ui %}
+{% import "_setup.html" as su %}
+{% set v = values or {} %}
+{% set done = request.query_params.get('done') %}
+{% block title %}{% if first_run %}Create your Admin account{% else %}Your account{% endif %} · Setup{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block wizard_side_extra %}{{ su.supervisor_note() }}{% endblock %}
+{% block content %}
+<div class="wizard-head">
+  <h1>{% if first_run %}Create your Admin account{% else %}Your Admin account{% endif %}</h1>
+  <p class="lede">{% if first_run %}You're the first person here, so you hold the keys. There's no public sign-up: from now on, people join only when an Admin adds them. Your support agents never see this setup; they sign in with the accounts you create.{% else %}You hold the keys. People join only when an Admin adds them, and only Admins reset passwords.{% endif %}</p>
+</div>
+<div class="setup-split">
+  <div class="setup-col">
+  {% if first_run %}
+    {% if token_ok %}
+    <div class="callout info token-note"><span class="tile accent">{{ ui.icon('key', 18) }}</span><div class="callout-body"><span class="callout-title">Setup token accepted</span><span>From the server log. It works once and is destroyed when you create this account.</span></div><span class="callout-actions"><code>••••••{{ token[-4:] }}</code></span></div>
+    {% else %}
+    {% call ui.callout(tone='warn', title='Paste the setup token') %}<span>It's in the link Athena printed in its log when it started. Lost it? Run <code>athena setup-token</code> on the server (with Docker: <code>docker compose exec athena athena setup-token</code>).</span>{% endcall %}
+    {% endif %}
+    <form id="wizard-form" method="post" action="/setup/admin" class="form" data-password data-min="{{ settings.password_min_length }}">
+      <section class="section" aria-labelledby="about-you">
+        {{ ui.section_head('About you', id='about-you') }}
+        <div class="form-rows">
+          {% if token_ok %}<input type="hidden" name="setup_token" value="{{ token }}">
+          {% else %}<div class="frow"><label class="frow-label" for="f-setup_token">Setup token</label><input type="text" id="f-setup_token" name="setup_token" required autocomplete="off" spellcheck="false"></div>{% endif %}
+          <div class="frow"><label class="frow-label" for="f-email">Email</label><input type="email" id="f-email" name="email" value="{{ v.email or '' }}" autocomplete="username" required></div>
+          <div class="frow"><label class="frow-label" for="f-name">Name</label><input type="text" id="f-name" name="name" value="{{ v.name or '' }}" autocomplete="name"></div>
+          <div class="frow"><label class="frow-label" for="f-password">Password</label><div class="pw grow"><input type="password" id="f-password" name="password" autocomplete="new-password" minlength="{{ settings.password_min_length }}" required data-pw-new><button type="button" class="reveal" aria-label="Show password" aria-pressed="false"><span class="when-hidden">{{ ui.icon('eye', 18) }}</span><span class="when-shown">{{ ui.icon('eye-off', 18) }}</span></button></div></div>
+          <div class="frow"><label class="frow-label" for="f-confirm">Password, again</label><div class="pw grow"><input type="password" id="f-confirm" name="confirm" autocomplete="new-password" required data-pw-confirm><button type="button" class="reveal" aria-label="Show password" aria-pressed="false"><span class="when-hidden">{{ ui.icon('eye', 18) }}</span><span class="when-shown">{{ ui.icon('eye-off', 18) }}</span></button></div></div>
+        </div>
+        <div class="pw-status">
+          <div class="meter" data-score="0" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+          <p class="field-hint" role="status" aria-live="polite" data-pw-status>Use {{ settings.password_min_length }} or more characters. A few random words work well.</p>
+          <p class="field-hint" role="status" aria-live="polite" data-pw-match>Type the same password again.</p>
+          <ul class="rules" hidden><li data-rule="length"></li><li data-rule="email"></li></ul>
+        </div>
+      </section>
+      <section class="section" aria-labelledby="security">
+        {{ ui.section_head('Sign-in security', id='security') }}
+        <div class="list">
+          {% if settings.totp_allowed %}
+          <div class="row">
+            <span class="tile ok">{{ ui.icon('shield-check', 18) }}</span>
+            <span class="row-main"><span class="row-title">Two-factor sign-in</span><span class="row-meta">Any authenticator app. A code can't be used twice. Next, Athena shows the key for your app and asks for a code.</span></span>
+            <span class="row-end">{{ ui.toggle('totp', checked=v.totp == 'on', aria_label='Turn on two-factor sign-in') }}</span>
+          </div>
+          {% endif %}
+          <div class="frow"><label class="frow-label" for="f-allowed_domains">Allowed domains</label><input type="text" id="f-allowed_domains" name="allowed_domains" value="{{ v.allowed_domains or '' }}" placeholder="example.com" aria-describedby="domains-hint"><span class="frow-hint" id="domains-hint">Optional. Admins can't add accounts outside these.</span></div>
+        </div>
+      </section>
+    </form>
+  {% else %}
+    {% if done == 'created' %}{{ ui.callout("Your Admin account is ready and you're signed in. Turn on two-factor sign-in below, or continue.", 'ok', title='Welcome, ' ~ (me.name or me.email)) }}{% endif %}
+    {% if done == 'totp' %}{{ ui.callout('Two-factor sign-in is on. Athena asks for a code from your app each time you sign in.', 'ok') }}{% endif %}
+    <section class="section" aria-labelledby="about-you">
+      {{ ui.section_head('About you', id='about-you') }}
+      <div class="list">
+        <div class="row">{{ ui.avatar(me, 40) }}<span class="row-main"><span class="row-title">{{ me.name or me.email }}</span><span class="row-meta">{{ me.email }}</span></span><span class="row-end">{{ ui.pill('Admin') }}{{ ui.tag('up to L' ~ me.max_level, 'strong') }}</span></div>
+        <a class="row" href="/account">{{ ui.tile('key') }}<span class="row-main"><span class="row-title">Your name and password</span><span class="row-meta">Change them any time in Your account.</span></span><span class="row-end">{{ ui.icon('chevron-right', 16) }}</span></a>
+      </div>
+    </section>
+    <section class="section" aria-labelledby="security">
+      {{ ui.section_head('Sign-in security', id='security') }}
+      <div class="list">
+        <div class="row wrap">
+          <span class="tile ok">{{ ui.icon('shield-check', 18) }}</span>
+          <span class="row-main"><span class="row-title">Two-factor sign-in</span><span class="row-meta">Any authenticator app. A code can't be used twice.</span></span>
+          <span class="row-end">
+          {% if user and user.totp_enabled %}{{ ui.pill('On', 'ok', dot=true) }}
+          {% elif not totp_secret and settings.totp_allowed %}<form method="post" action="/setup/account/totp/setup"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm{% if request.query_params.get('totp') == '1' %} primary{% endif %}">Set up</button></form>
+          {% elif not settings.totp_allowed %}<span class="meta">Turned off in Settings → Access</span>{% endif %}
+          </span>
+        </div>
+        {% if totp_secret %}
+        <div class="totp-setup">
+          <p>Add this key to your authenticator app (choose “enter a setup key”), then type the 6-digit code it shows.</p>
+          <div class="copy-row"><code class="secret" id="totp-key">{{ totp_secret }}</code>{{ ui.copy_button(source='#totp-key', label='Copy key') }}</div>
+          <p class="note"><a href="{{ totp_uri }}">Open in an authenticator app on this device</a></p>
+          <form method="post" action="/setup/account/totp/enable" class="cluster">
+            <input type="hidden" name="token" value="{{ csrf }}">
+            <label class="sr-only" for="f-code">6-digit code</label>
+            <input type="text" id="f-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="123 456" required class="otp">
+            <button class="primary sm">Turn on</button>
+          </form>
+        </div>
+        {% endif %}
+        <form id="wizard-form" method="post" action="/setup/account" class="frow">
+          <input type="hidden" name="token" value="{{ csrf }}">
+          <label class="frow-label" for="f-allowed_domains">Allowed domains</label><input type="text" id="f-allowed_domains" name="allowed_domains" value="{{ domains }}" placeholder="Any domain" aria-describedby="domains-hint"><span class="frow-hint" id="domains-hint">Admins can't add accounts outside these.</span>
+        </form>
+      </div>
+    </section>
+  {% endif %}
+  </div>
+  {{ su.approvers(approvers) }}
+</div>
+{% endblock %}
+{% block footer %}
+<div class="wizard-foot">
+  <a class="btn" href="/setup{% if first_run and token_ok %}?token={{ token|urlencode }}{% endif %}">{{ ui.icon('chevron-left', 16) }}Back</a>
+  <div class="wizard-foot-end">
+    {% if first_run %}
+    <span class="muted" data-pw-blocked hidden>Meet every rule and confirm to continue.</span>
+    <button class="primary" form="wizard-form" data-pw-submit>Create Admin and continue{{ ui.icon('arrow-right', 16, stroke=2.2) }}</button>
+    {% else %}
+    <button class="primary" form="wizard-form">Continue{{ ui.icon('arrow-right', 16, stroke=2.2) }}</button>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,70 @@
+{% extends "wizard.html" %}
+{#- 06 · First product (design: Product). Hands off to the projects flow (/projects/new?setup=1) when it's installed;
+    otherwise a short form: the product's name, website and docs. -#}
+{% import "_ui.html" as ui %}
+{% import "_setup.html" as su %}
+{% set back_url = '/setup/tools' %}
+{% block title %}First product · Setup{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block content %}
+<div class="wizard-head">
+  <h1>Hand Athena your first product</h1>
+  <p class="lede">Give her what you'd give a new hire: the website, the docs and your internal notes. She learns it, writes a brief she can back up with sources, and asks before she takes over. Each product becomes a project with the same name.</p>
+</div>
+<div class="setup-split">
+  <div class="setup-col">
+    {% if products %}
+    <section class="section" aria-labelledby="products-head">
+      {{ ui.section_head('Your products', id='products-head') }}
+      <ul class="list">
+        {% for pr in products %}
+        {% set sources = ((pr.settings or {}).get('sources') or {}) %}
+        <li class="row">{{ ui.project_tile(pr, 32) }}<span class="row-main"><span class="row-title">{% if onboarding_on %}<a href="/products/{{ pr.id }}">{{ pr.name or pr.slug }}</a>{% else %}{{ pr.name or pr.slug }}{% endif %}</span><span class="row-meta">{% if sources %}{{ sources.values()|join(' · ') }}{% else %}No sources yet{% endif %}</span></span></li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+    {% if add_href %}
+    <a class="card violet hub-card" href="{{ add_href }}?setup=1">
+      <span class="tile accent lg">{{ ui.icon('package', 22) }}</span>
+      <span class="row-main"><span class="row-title">{{ 'Add another product' if products else 'Add your first product' }}</span><span class="row-meta">Name, logo, website and docs. Athena learns it while you watch, then you review and hand it over.</span></span>
+      {{ ui.icon('arrow-right', 18) }}
+    </a>
+    {% else %}
+    <form id="wizard-form" method="post" action="/setup/product" class="section" aria-labelledby="product-head">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      {{ ui.section_head('Add a product' if products else 'Product', id='product-head') }}
+      <div class="form-rows">
+        <div class="frow"><label class="frow-label" for="p-name">Product name</label><input type="text" id="p-name" name="name" required placeholder="its project gets the same name"></div>
+        <div class="frow"><label class="frow-label" for="p-website">Website</label><input type="url" id="p-website" name="website" placeholder="https://example.com" class="mono"></div>
+        <div class="frow"><label class="frow-label" for="p-docs">Docs</label><input type="url" id="p-docs" name="docs" placeholder="https://docs.example.com" class="mono"></div>
+      </div>
+      <p class="section-foot">{% if onboarding_on %}Athena reads these on her next sync; the product's page shows what she learned and waits for your review.{% else %}To have Athena read them, turn on <code>product_onboarding</code> under <code>features:</code> in athena.yaml.{% endif %}</p>
+    </form>
+    {% endif %}
+  </div>
+  <aside class="card setup-aside" aria-labelledby="learn-head">
+    <h2 id="learn-head">How Athena learns</h2>
+    <ol class="learn-list">
+      <li><span class="step-n">1</span><span>Reads the sitemap first and stays on your site, respecting robots.txt.</span></li>
+      <li><span class="step-n">2</span><span>Official pages become verified knowledge, each with its URL, so every answer can be traced.</span></li>
+      <li><span class="step-n">3</span><span>FAQs, limits and known issues she pulls out stay proposed until a person verifies them.</span></li>
+      <li><span class="step-n">4</span><span>She writes a brief, proposes settings, then waits for your approval.</span></li>
+    </ol>
+  </aside>
+</div>
+<form id="next-form" method="post" action="/setup/skip/product" hidden><input type="hidden" name="token" value="{{ csrf }}"></form>
+{% endblock %}
+{% block footer %}
+<div class="wizard-foot">
+  <a class="btn" href="{{ back_url }}">{{ ui.icon('chevron-left', 16) }}Back</a>
+  <div class="wizard-foot-end">
+    {% if add_href %}
+    <button class="{{ 'primary' if products else 'ghost' }}" form="next-form">{{ 'Finish setup' if products else 'Skip for now' }}{% if products %}{{ ui.icon('arrow-right', 16, stroke=2.2) }}{% endif %}</button>
+    {% else %}
+    <button class="ghost" form="next-form">{{ 'Finish setup' if products else 'Skip for now' }}</button>
+    <button class="primary" form="wizard-form">Add product and finish{{ ui.icon('arrow-right', 16, stroke=2.2) }}</button>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

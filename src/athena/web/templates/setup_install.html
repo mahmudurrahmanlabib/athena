@@ -1,0 +1,147 @@
+{% extends "wizard.html" %}
+{#- Install (design: Install): the three ways to run Athena, with the commands for the choices made here. Every flag
+    comes from install.sh, README.md or docs/DEPLOYMENT.md. A GET form: choices live in the address, so it works
+    without JavaScript (athena.js sends it again when a choice changes). -#}
+{% import "_ui.html" as ui %}
+{% set w = plan.where %}
+{% block title %}Install Athena{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block main_class %}setup-wide{% endblock %}
+{% block wizard_top_end %}
+<span class="pill lg muted">{{ ui.icon('server', 14) }}A small server or your laptop</span>
+{% if me %}<span class="menu-btn">{{ ui.avatar(me, 32) }}<span class="who"><b>{{ me.name or me.id }}</b><small>Admin</small></span></span>{% endif %}
+{% endblock %}
+{% block content %}
+<div class="wizard-head">
+  <span class="kicker">Before the welcome screen · about 5 minutes</span>
+  <h1>Install Athena</h1>
+  <p class="lede">Athena is one Python process that idles under 150 MB of RAM. Choose where it runs and copy the commands. When it starts without an Admin, it prints a setup link that works once, and the rest happens in your browser.</p>
+</div>
+{{ ui.stepper([('where', 'Where it runs'), ('options', 'Options'), ('run', 'The commands'), ('link', 'Setup link')], 'where', label='Install steps') }}
+
+<form method="get" action="/setup/install" class="install-layout" data-autosubmit>
+  <input type="hidden" name="set" value="1">
+  <div class="setup-col">
+    <section class="section" aria-labelledby="where-head">
+      {{ ui.section_head('Where will Athena run?', id='where-head') }}
+      <div class="choices cols where-choices">
+        {{ ui.choice('where', 'laptop', 'Your laptop', 'Try it, or run a one-person desk.', checked=w == 'laptop') }}
+        {{ ui.choice('where', 'server', 'A server', 'install.sh on a fresh VPS, always on.', checked=w == 'server') }}
+        {{ ui.choice('where', 'docker', 'Docker by hand', 'Your compose, your proxy.', checked=w == 'docker') }}
+      </div>
+      <p class="section-foot">{% if w == 'laptop' %}Athena lives in ~/.athena, so <code>athena</code> works from any directory. Good for trying it and for a one-person desk.{% elif w == 'server' %}The always-on loop: webhooks, the console, and chat for the team from anywhere. install.sh writes the files and starts everything.{% else %}Same images, your choices: copy the examples, pick profiles in .env, and put Athena behind your own proxy if you have one.{% endif %}</p>
+    </section>
+
+    {% if w != 'laptop' %}
+    <section class="section" aria-labelledby="opt-head">
+      {{ ui.section_head('Options', id='opt-head') }}
+      <div class="form-rows">
+        <div class="frow"><label class="frow-label" for="i-domain">Domain for HTTPS</label><input type="text" id="i-domain" name="domain" value="{{ plan.domain }}" placeholder="athena.example.com · empty: local only" aria-describedby="i-domain-d"><span class="frow-hint" id="i-domain-d">Caddy, ports 80 and 443</span></div>
+        <div class="frow"><span class="frow-label">Database</span>{{ ui.seg('db', [('postgres', 'PostgreSQL'), ('sqlite', 'SQLite')], plan.db, label='Database') }}</div>
+        {% if w == 'server' %}<div class="frow"><label class="frow-label" for="i-admin">First Admin</label><input type="email" id="i-admin" name="admin_email" value="{{ plan.admin_email }}" placeholder="optional · you@example.com"><span class="frow-hint">prints a temporary password</span></div>{% endif %}
+        <div class="frow"><span class="frow-label grow">Bundle n8n <small class="meta">· 127.0.0.1:5678, its workflows can become Athena tools</small></span>{{ ui.toggle('n8n', checked=plan.n8n, aria_label='Bundle n8n') }}</div>
+        <div class="frow"><span class="frow-label grow">Bundle Uptime Kuma <small class="meta">· 127.0.0.1:3001, Athena's monitoring webhook is ready for it</small></span>{{ ui.toggle('kuma', checked=plan.kuma, aria_label='Bundle Uptime Kuma') }}</div>
+        {% if w == 'docker' %}<div class="frow"><span class="frow-label grow">The chat app <small class="meta">· the core profile, people sign in with their Athena accounts</small></span>{{ ui.toggle('chat', checked=plan.chat, aria_label='The chat app') }}</div>{% endif %}
+        <div class="frow"><span class="frow-label grow">Build the chat app from webui/ <small class="meta">· instead of pulling its image</small></span>{{ ui.toggle('build', checked=plan.build, aria_label='Build the chat app') }}</div>
+      </div>
+      {% if plan.bad_domain %}{{ ui.callout("That domain doesn't look right, so the commands leave it out.", 'warn') }}{% endif %}
+      {% if plan.bad_email %}{{ ui.callout("That email doesn't look right, so the commands leave it out.", 'warn') }}{% endif %}
+      <p class="section-foot">Already run n8n or Uptime Kuma? Leave these off and connect yours later in Settings → Services, by URL and API key.</p>
+    </section>
+    {% endif %}
+    <div class="actions"><button class="sm">{{ ui.icon('refresh', 15) }}Update the commands</button></div>
+
+    {% if w != 'laptop' %}
+    <section class="section" aria-labelledby="prof-head">
+      {% call ui.section_head('Compose profiles', id='prof-head') %}<span class="meta">{{ plan.profiles|length }} of 5 on</span>{% endcall %}
+      <ul class="profiles">
+        {% for id, what in [('core', 'the chat app'), ('postgres', 'PostgreSQL'), ('https', 'Caddy'), ('n8n', 'n8n'), ('uptime-kuma', 'Uptime Kuma')] %}
+        <li class="{{ 'on' if id in plan.profiles else 'off' }}"><span class="mono">{{ id }}</span> {{ what }}</li>
+        {% endfor %}
+      </ul>
+      <p class="section-foot">Athena's own console isn't published by any profile. Reach it on the server at <code>127.0.0.1:8088</code> through an SSH tunnel.</p>
+    </section>
+    <section class="section" aria-labelledby="need-head">
+      {{ ui.section_head("You'll need", id='need-head') }}
+      <div class="list">
+        {% call ui.row('A Linux server, amd64 or arm64', 'Athena idles under 150 MB; PostgreSQL and n8n want more.', icon='server') %}{% endcall %}
+        <div class="row">{{ ui.tile('package') }}<span class="row-main"><span class="row-title">Docker with the Compose plugin</span><span class="row-meta">On Ubuntu or Debian: <code>curl -fsSL https://get.docker.com | sh</code></span></span></div>
+        {% call ui.row('For HTTPS: a DNS record and ports 80 and 443', 'The domain must point at the server before Caddy can get a certificate.', icon='lock') %}{% endcall %}
+      </div>
+    </section>
+    {% else %}
+    <section class="section" aria-labelledby="init-head">
+      {{ ui.section_head('What athena init sets up', id='init-head') }}
+      <div class="list">
+        {% call ui.row('~/.athena', "Athena's home, like claude and codex. Set ATHENA_HOME to move it.", icon='folder') %}{% endcall %}
+        {% call ui.row('athena.yaml', 'Connectors, reviewers, policy, features.', icon='file-text') %}{% endcall %}
+        {% call ui.row('.env', 'Fresh tokens. Add a model key here, or pick a provider in setup.', icon='key') %}{% endcall %}
+        {% call ui.row('The database', 'SQLite, no Docker needed.', icon='database') %}{% endcall %}
+      </div>
+    </section>
+    <section class="section" aria-labelledby="laptop-head">
+      {{ ui.section_head('Good for a laptop', id='laptop-head') }}
+      <div class="list">
+        <div class="row"><span class="row-main"><span class="row-title">No API key?</span><span class="row-meta">Set <code>model.provider: claude-code</code> (or <code>codex</code>) and Athena uses the CLI you're already signed in to.</span></span></div>
+        <div class="row"><span class="row-main"><span class="row-title">Only want your editor?</span><span class="row-meta"><code>athena acp --proactive</code> runs everything inside Zed.</span></span></div>
+        <div class="row"><span class="row-main"><span class="row-title">Webhooks can't reach a laptop on their own.</span><span class="row-meta">Use a tunnel (Cloudflare Tunnel, Tailscale Funnel), or move to a server when the team joins: back up the database and athena.yaml, and the rest rebuilds.</span></span></div>
+      </div>
+    </section>
+    {% endif %}
+  </div>
+
+  <div class="setup-col">
+    <section class="section" aria-labelledby="run-head">
+      {% call ui.section_head('Run this', id='run-head') %}{{ ui.copy_button(source='#install-script', label='Copy') }}{% endcall %}
+      <p class="section-foot">{% if w == 'laptop' %}In a terminal on your Mac or Linux laptop, with Python 3.11 or newer.{% elif w == 'server' %}On the server, as root or in the docker group.{% else %}In your checkout, next to docker-compose.yml.{% endif %}</p>
+      <pre class="terminal" aria-label="Commands"><code>{% for cmd, note in plan.lines %}<span class="t-line"><span class="t-p" aria-hidden="true">$</span> {{ cmd }}</span>{% if note %}<span class="t-note"># {{ note }}</span>{% endif %}
+{% endfor %}</code></pre>
+      <pre id="install-script" hidden>{{ plan.script }}</pre>
+      {% if w == 'docker' %}<p class="section-foot">In .env: <code>COMPOSE_PROFILES={{ plan.profiles|join(',') }}</code>{% if plan.domain %} and <code>ATHENA_DOMAIN={{ plan.domain }}</code>{% endif %}{% if plan.db == 'postgres' %}, and <code>ATHENA_DATABASE_URL=postgresql+psycopg://athena:&lt;POSTGRES_PASSWORD&gt;@db:5432/athena</code>{% endif %}.</p>{% endif %}
+    </section>
+
+    <section class="section" aria-labelledby="wiz-head">
+      {{ ui.section_head('Turn on the setup wizard', id='wiz-head') }}
+      {% if w == 'server' %}
+      <p class="section-foot">install.sh turns it on in the athena.yaml it writes. On an older install, add <code>setup_ui: true</code> under <code>features:</code> (next to <code>accounts: true</code>) and run <code>docker compose up -d</code>.</p>
+      {% else %}
+      <pre class="well mono" id="flags">features:
+  accounts: true
+  setup_ui: true</pre>
+      <p class="section-foot">Add these to {% if w == 'laptop' %}~/.athena/athena.yaml{% else %}athena.yaml{% endif %} before you start Athena: sign-in with accounts, and this setup in the console.</p>
+      {% endif %}
+    </section>
+
+    <section class="section" aria-labelledby="link-head">
+      {% call ui.section_head('Then open the setup link', id='link-head') %}{{ ui.pill('Works once', 'warn') }}{% endcall %}
+      <div class="well">
+        {% if w == 'laptop' %}
+        <p>The log of <code>athena serve</code> prints <code>{{ plan.public_url }}/setup?token=…</code>. Open it in your browser.</p>
+        {% elif w == 'server' %}
+        <p>{% if plan.admin_email %}install.sh creates the first Admin for {{ plan.admin_email }} and prints a temporary password. {% endif %}The console is reached through a tunnel: <code>ssh -L 8088:127.0.0.1:8088 &lt;server&gt;</code>, then <code>http://127.0.0.1:8088</code>. {% if plan.admin_email %}Sign in, choose your own password, and open <code>/setup</code>.{% else %}<code>docker compose logs athena</code> shows a one-time <code>/setup?token=…</code> link: open that path on the tunnel.{% endif %}</p>
+        {% else %}
+        <p><code>docker compose logs -f athena</code> shows a one-time <code>/setup?token=…</code> link. Open that path on the console, at <code>127.0.0.1:8088</code> or through your proxy.</p>
+        {% endif %}
+        <p class="mb-0">It opens the welcome screen for the first Admin: your account, the model, your workspace and people, connections, tools, and the first product. Every step after the first can be skipped and revisited. Lost the link? <code>{{ plan.token_cmd }}</code> prints a fresh one.</p>
+      </div>
+    </section>
+
+    <section class="section card warn" aria-labelledby="key-head">
+      <h2 id="key-head">Keep a copy of ATHENA_SECRET_KEY</h2>
+      <p>It encrypts every secret Athena keeps in its database: connector tokens, the model key, MCP headers, two-factor seeds. Without it they can't be read, and a restored backup won't bring them back. Put it in your password manager now, outside this server.</p>
+      <div class="copy-row"><code id="key-cmd">{{ plan.key_cmd }}</code>{{ ui.copy_button(source='#key-cmd') }}</div>
+      <p class="note mb-0">To rotate it later: put the new key first in ATHENA_SECRET_KEY, keep the old one after a comma, then run <code>athena secret-key --rotate</code>.</p>
+    </section>
+
+    <section class="section" aria-labelledby="know-head">
+      {{ ui.section_head('Good to know', id='know-head') }}
+      <div class="list">
+        {% call ui.row('Safe to run again', 'install.sh never overwrites an existing .env or athena.yaml.', icon='refresh') %}{% endcall %}
+        {% call ui.row('Supervisor without a model', 'SLAs, follow-ups and alerts keep running even before you add a key.', icon='activity') %}{% endcall %}
+        {% call ui.row('Back up two things', 'The database and athena.yaml. Everything else rebuilds.', icon='database') %}{% endcall %}
+        <div class="row">{{ ui.tile('check-circle') }}<span class="row-main"><span class="row-title">Check everything any time</span><span class="row-meta"><code>athena doctor</code> should end with “Ready.” The same checks live in Settings → Health.</span></span></div>
+      </div>
+    </section>
+  </div>
+</form>
+{% endblock %}

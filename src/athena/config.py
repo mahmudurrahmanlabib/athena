@@ -270,6 +270,7 @@ class McpServerConfig(BaseModel):
     # Autonomy level assigned to this server's tools; >= human_approval_from means each call is approved.
     level: int = 3
     allow: list[str] | None = None  # tool allowlist; None = all tools
+    levels: dict[str, int] = Field(default_factory=dict)  # a level per tool name, over `level` (Setup → Tools & MCP)
 
 
 class Config(BaseModel):
