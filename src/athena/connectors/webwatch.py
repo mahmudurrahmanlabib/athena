@@ -83,7 +83,7 @@ class WebWatch(Connector):
 
     def pages(self) -> list[dict[str, Any]]:
         out = [{**p, "guard": False} for p in self.setting("pages", []) or []]
-        if self._db_pages_on():
+        if self._db_pages_on() and self._console_mode() == "builtin":  # Watched pages → "Your own detector" or "Off"
             from ..watch import WatchStore
 
             for row in WatchStore(self.ctx.db, self.ctx.config.organization_id).all(connector=self.name):
@@ -99,6 +99,11 @@ class WebWatch(Connector):
             return self.ctx.config.feature("watched_pages")
         except KeyError:
             return False
+
+    def _console_mode(self) -> str:
+        from ..companions import watch_mode
+
+        return watch_mode(self.ctx.db)
 
     def due(self, page: dict[str, Any], now_s: float) -> bool:
         every = float(page["every_minutes"]) * 60 if page.get("every_minutes") else self.default_seconds
