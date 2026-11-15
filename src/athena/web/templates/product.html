@@ -6,12 +6,12 @@
 {% set auto_send = p.auto_send %}
 {% set access_back = '/products/' ~ p.id %}
 {% block title %}{{ p.name }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/projects.css">{% endblock %}
-{% block crumbs %}{{ ui.crumbs([('Settings', none), ('Projects', '/settings/projects' if is_lead else '/products'), (p.name, none)]) }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/projects.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/projects.js" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs(([('Settings', none)] if is_lead else []) + [('Projects', '/settings/projects' if is_lead else '/products'), (p.name, none)]) }}{% endblock %}
 {% block content %}
 {%- set o = p.onboarding %}
-<div class="pj-stack">
-  <div class="page-head">
+<div class="pj-stack fx-container">
+  <div class="page-head fx-product-head">
     <div class="pj-head" style="align-items:center">
       {{ ui.project_tile(product, 56) }}
       <span class="pj-head-text"><h1 style="font-size:32px">{{ p.name }}</h1><span class="cluster" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">{{ pj.state_pill(p.state) }}{% if p.description %}<span class="pj-meta">{{ p.description[:140] }}</span>{% endif %}</span></span>
@@ -34,8 +34,19 @@
     <div class="pj-stat"><span class="l">{{ ui.icon('book', 15) }}Knowledge</span><span class="n">{{ p.knowledge_entries }}</span><span class="d">entries in all</span></div>
   </div>
 
-  <div class="pj-layout">
-    <div class="pj-main">
+  <div class="fx-split">
+    <div class="fx-split-main">
+      {% if is_lead %}
+      <form method="post" action="/products/{{ p.id }}/about" class="card tight fx-about">
+        <input type="hidden" name="token" value="{{ csrf }}">
+        <label class="field-label" for="f-about">One line about {{ p.name }}</label>
+        <div class="fx-input-btn">
+          <input type="text" id="f-about" name="description" value="{{ p.description or '' }}" maxlength="500" placeholder="What it is and who it's for">
+          <button>Save</button>
+        </div>
+        <p class="field-hint">People see it under the name on Projects and in the switcher. The name stays {{ p.name }}, so Athena keeps matching cases to it.</p>
+      </form>
+      {% endif %}
       <section class="pj-stack" style="gap:8px" aria-labelledby="sources-h">
         {% call ui.section_head('Sources', id='sources-h') %}{% if is_lead and p.sources %}<form method="post" action="/ui/products/{{ p.id }}/sync"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ghost">{{ ui.icon('refresh', 14) }}Sync sources now</button></form>{% endif %}{% endcall %}
         {% if p.sources %}
@@ -110,22 +121,27 @@
       {% include "product_access.html" %}
     </div>
 
-    <aside class="pj-aside">
+    <aside class="fx-split-rail">
       <section class="card pj-form-card" aria-labelledby="logo-h">
         <h2 id="logo-h" class="pj-h">Logo</h2>
         <div class="pj-head" style="align-items:center">{{ ui.project_tile(product, 64) }}<span class="pj-meta">{% if p.settings.logo %}{% if p.settings.logo_source and p.settings.logo_source != 'upload' %}From <a href="{{ p.settings.logo_source }}" rel="noopener noreferrer" target="_blank">{{ p.settings.logo_source.split('/')[2] if '//' in p.settings.logo_source else p.settings.logo_source }}</a>{% else %}Uploaded{% endif %}{% else %}No logo: projects show its letter{% endif %}</span></div>
         {% if is_lead %}
-        <form method="post" action="/products/{{ p.id }}/logo" enctype="multipart/form-data" class="pj-stack" style="gap:10px">
+        <form method="post" action="/products/{{ p.id }}/logo" enctype="multipart/form-data" class="fx-rail-form" data-project-form>
           <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="upload">
-          <div class="field"><label class="field-label" for="f-logo">Upload a logo</label><input type="file" id="f-logo" name="logo" accept=".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml" required><p class="field-hint">PNG, JPEG, WebP or SVG · square · up to 1 MB</p></div>
-          <button class="sm">Upload</button>
+          <label class="fx-drop fx-drop-sm" for="f-logo" data-drop>
+            <span class="tile accent">{{ ui.icon('upload', 16) }}</span>
+            <b data-drop-title>Drop a square logo, or browse</b>
+            <span class="pj-meta" data-drop-meta>PNG, JPEG, WebP or SVG · up to 1 MB</span>
+            <input type="file" id="f-logo" name="logo" class="fx-file" accept=".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml" required data-logo-file>
+          </label>
+          <button>{{ ui.icon('upload', 16) }}Upload</button>
         </form>
-        <form method="post" action="/products/{{ p.id }}/logo" class="pj-stack" style="gap:10px">
+        <form method="post" action="/products/{{ p.id }}/logo" class="fx-rail-form">
           <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="find">
           {{ ui.field("Or use the brand page", "brand_guidelines_url", p.settings.brand_guidelines_url or '', type='url', placeholder='https://' ~ p.slug ~ '.com/brand', required=true) }}
-          <button class="sm">Look for a logo</button>
+          <button>{{ ui.icon('search', 16) }}Look for a logo</button>
         </form>
-        {% if p.settings.logo %}<form method="post" action="/products/{{ p.id }}/logo"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="remove"><button class="sm ghost">Remove the logo</button></form>{% endif %}
+        {% if p.settings.logo %}<form method="post" action="/products/{{ p.id }}/logo" class="fx-rail-form"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="remove"><button class="ghost">Remove the logo</button></form>{% endif %}
         {% endif %}
       </section>
 

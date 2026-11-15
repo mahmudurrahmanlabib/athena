@@ -5,10 +5,10 @@
 {% import "projects_macros.html" as pj %}
 {% set tab = 'projects' %}
 {% block title %}Projects{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/projects.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/projects.css"><link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
 {% block crumbs %}{% if layout == 'settings_layout.html' %}{{ ui.crumbs([('Settings', none), ('Projects', none)]) }}{% endif %}{% endblock %}
 {% block content %}
-<div class="pj-stack">
+<div class="pj-stack fx-container">
   {% call ui.page_head("Projects", "One project per product, named after it. A project holds that product's inboxes, Slack channel, knowledge and the people who work on it.") %}
     {% if is_lead and learning_on %}<a class="btn primary" href="/projects/new">{{ ui.icon('plus', 16) }}Add a product</a>{% endif %}
   {% endcall %}
@@ -30,8 +30,8 @@
         <span class="pj-head-text">
           <h2 id="pj-{{ c.id }}">{% if learning_on %}<a href="/products/{{ c.id }}">{{ c.name }}</a>{% else %}{{ c.name }}{% endif %}</h2>
           <span class="pj-meta">{{ c.site or c.description[:80] or 'No sources yet' }}</span>
+          <span class="cluster fx-card-state">{{ pj.state_pill(c.state) }}</span>
         </span>
-        <span>{{ pj.state_pill(c.state) }}</span>
       </div>
 
       {% if c.progress %}
@@ -70,7 +70,8 @@
     {% endfor %}
   </section>
   {% else %}
-    {% if is_lead and learning_on %}{{ ui.empty("No projects yet", "Add your first product. Athena reads its site and docs, writes a brief with sources, and asks before she takes it over.", "layers", "/projects/new", "Add a product") }}
+    {% if all_count %}{{ ui.empty("No projects of yours yet", "An Admin gives each person their projects in People. The ones you're given show here.", "layers") }}
+    {% elif is_lead and learning_on %}{{ ui.empty("No projects yet", "Add your first product with the button above. Athena reads its site and docs, writes a brief with sources, and asks before she takes it over.", "layers") }}
     {% else %}{{ ui.empty("No projects yet", "Projects appear here once an Admin adds a product.", "layers") }}{% endif %}
   {% endif %}
 
@@ -90,9 +91,9 @@
         <form method="get" action="">
           <label class="sr-only" for="reach-as">Show what someone else sees</label>
           <select id="reach-as" name="as">{% for x in reach.people %}<option value="{{ x.id }}"{% if x.id == who.id %} selected{% endif %}>{{ x.name }} · {{ x.role_label }}</option>{% endfor %}</select>
-          <button class="sm">Show</button>
-          <a class="btn sm ghost" href="{{ '/settings/people' if route_exists(request, '/settings/people') else '/settings/users' }}">Change their projects in People</a>
+          <button>Show</button>
         </form>
+        <p class="pj-meta mb-0"><a href="{{ '/settings/people' if route_exists(request, '/settings/people') else '/settings/users' }}">Change their projects in People</a></p>
       </div>
       <div class="pj-reach-list">
         {% if reach.projects %}

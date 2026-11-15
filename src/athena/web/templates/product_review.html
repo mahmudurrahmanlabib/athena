@@ -10,10 +10,10 @@
 {%- set access_back = here %}
 {%- set model_name = start.product.name if start else '' %}
 {% block title %}Review {{ p.name }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/projects.css">{% endblock %}
-{% block crumbs %}{{ ui.crumbs([('Settings', none), ('Projects', '/settings/projects'), (p.name, '/products/' ~ p.id), ('Review', none)]) }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/projects.css"><link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
+{% block crumbs %}{{ ui.crumbs(([('Settings', none)] if layout == 'settings_layout.html' else []) + [('Projects', '/settings/projects'), (p.name, '/products/' ~ p.id), ('Review', none)]) }}{% endblock %}
 {% block content %}
-<div class="pj-stack">
+<div class="pj-stack fx-container">
   {% if setup %}<div class="wizard-head"><span class="kicker">Step 6 of 6 · Review &amp; hand over</span></div>{% endif %}
   <div class="page-head-text" style="max-width:720px;display:flex;flex-direction:column;gap:8px">
     <h1 style="margin:0">{% if proposal %}{{ p.name }} is ready to {{ 'go live' if state.key != 'live' else 'update' }}{% elif state.key == 'live' %}{{ p.name }} is live{% else %}Review {{ p.name }}{% endif %}</h1>
@@ -28,8 +28,8 @@
     {% else %}{{ ui.empty("Nothing to review yet", "Start learning and Athena will bring a brief and proposed settings here.", "inbox", "/products/" ~ p.id ~ "/learning" ~ q, "Go to learning") }}{% endif %}
   {% else %}
 
-  <div class="pj-layout">
-    <div class="pj-main">
+  <div class="fx-review">
+    <div class="fx-split-main">
       <section class="card pj-form-card" aria-labelledby="brief-h">
         <div class="card-head" style="margin:0">
           <div class="pj-head" style="align-items:center">{{ ui.project_tile(p, 40) }}<span class="pj-head-text"><h2 id="brief-h" class="pj-h">Product brief</h2><span class="pj-meta">Read before every {{ p.name }} case</span></span></div>
@@ -125,8 +125,8 @@
             <input type="hidden" name="token" value="{{ csrf }}">
             <div class="pj-table-wrap"><table class="pj-targets"><thead><tr><th scope="col">Severity</th><th scope="col">First reply (minutes)</th><th scope="col">Resolved (hours)</th><th scope="col">Page the lead</th></tr></thead>
               <tbody>{% for sev, word in severities %}<tr><td>{{ sev }} · {{ word }}</td>
-                <td><label class="sr-only" for="fr-{{ sev }}">{{ sev }} first reply in minutes</label><input id="fr-{{ sev }}" name="fr_{{ sev }}" inputmode="decimal" value="{{ (sla.first_response_minutes or {}).get(sev, '') }}"></td>
-                <td><label class="sr-only" for="rs-{{ sev }}">{{ sev }} resolved in hours</label><input id="rs-{{ sev }}" name="rs_{{ sev }}" inputmode="decimal" value="{{ (sla.resolution_hours or {}).get(sev, '') }}"></td>
+                <td><label class="sr-only" for="fr-{{ sev }}">{{ sev }} first reply in minutes</label><input type="text" id="fr-{{ sev }}" name="fr_{{ sev }}" inputmode="decimal" value="{{ (sla.first_response_minutes or {}).get(sev, '') }}"></td>
+                <td><label class="sr-only" for="rs-{{ sev }}">{{ sev }} resolved in hours</label><input type="text" id="rs-{{ sev }}" name="rs_{{ sev }}" inputmode="decimal" value="{{ (sla.resolution_hours or {}).get(sev, '') }}"></td>
                 <td><label class="check"><input type="checkbox" name="esc_{{ sev }}" value="1"{% if sev in (settings.routing.escalate or []) %} checked{% endif %}><span class="sr-only">{{ sev }} pages the lead</span></label></td></tr>{% endfor %}</tbody></table></div>
             {{ ui.field("Case threads channel", "channel", settings.routing.channel or '', placeholder='#klasio-support', attrs='list="pj-channels"') }}
             <datalist id="pj-channels">{% for ch in channels %}<option value="{{ ch }}">{% endfor %}</datalist>
@@ -148,7 +148,7 @@
       {% include "product_access.html" %}
     </div>
 
-    <aside class="pj-aside">
+    <div class="fx-even-2" aria-label="Approve">
       <section class="card pj-form-card">
         <h2 class="pj-h">When you approve</h2>
         <ul class="pj-tl">
@@ -183,7 +183,7 @@
         </details>
         {% endif %}
       </section>
-    </aside>
+    </div>
   </div>
   {% endif %}
 </div>

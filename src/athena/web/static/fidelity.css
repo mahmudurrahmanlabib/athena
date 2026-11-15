@@ -232,3 +232,63 @@ label.fx-add:focus-within { outline: 2px solid var(--lav-2); outline-offset: -2p
 .pp-members a:hover { text-decoration: underline; }
 .pp-who .row { align-items: center; }
 .cx-toolbar .tabs a { padding: 0 10px; }
+
+/* ----- projects: cards, the project page, learning, review -------------------------------------------------------- */
+.pj-stack > .page-head { margin-bottom: 0; }
+.pj-card .pj-head, .fx-product-head .pj-head { flex-wrap: nowrap; }
+.pj-card .pj-head-text, .fx-product-head .pj-head-text { flex: 1 1 0; }
+.fx-product-head > .pj-head { flex: 1 1 360px; min-width: 0; }
+/* project cards: 1, 2 or 3 even columns; a lone last card under full rows spans the row */
+.pj-grid { grid-template-columns: minmax(0, 1fr); }
+@container (min-width: 540px) {
+  .pj-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pj-grid > .pj-card:last-child:nth-child(odd):not(:only-child) { grid-column: 1 / -1; }
+}
+@container (min-width: 900px) {
+  .pj-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .pj-grid > .pj-card { grid-column: span 2; }
+  .pj-grid > .pj-card:last-child:nth-child(odd):not(:only-child) { grid-column: span 2; }
+  .pj-grid > .pj-card:last-child:nth-child(3n+1):not(:only-child) { grid-column: 1 / -1; }
+  .pj-grid > .pj-card:last-child:nth-child(3n+2), .pj-grid > .pj-card:nth-last-child(2):nth-child(3n+1) { grid-column: span 3; }
+}
+/* forms inside folds keep off the fold's border */
+details.fold > .pj-edit { padding: 4px 16px 16px; }
+/* the rail's forms: one control per line, full width, one height */
+.fx-rail-form { display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.fx-rail-form > button, .fx-rail-form > .btn { width: 100%; min-height: 44px; }
+.fx-drop-sm { min-height: 120px; padding: 16px 12px; }
+.fx-drop-sm > b { font-size: 14px; }
+.fx-about { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.fx-about .field-hint { margin: 0; }
+.fx-about .fx-input-btn > button { min-width: 96px; }
+/* learning: one wide "safe to leave" card with the other projects in it */
+.fx-safe { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 28px; align-items: start; }
+@container (min-width: 720px) { .fx-safe:has(.fx-safe-list) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.fx-safe-text, .fx-safe-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fx-safe-list .eyebrow { margin-left: 4px; }
+.fx-safe-list .row { min-height: 52px; }
+/* review: the main column full width, then the approve pair in two even cards */
+.fx-review { display: flex; flex-direction: column; gap: 24px; }
+.fx-even-2 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: stretch; }
+@container (min-width: 720px) { .fx-even-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.fx-even-2 > .card { margin: 0; }
+.fx-even-2 .pj-approve-actions { margin-top: auto; }
+.pj-targets td { vertical-align: middle; }
+.pj-targets input[type=text] { width: 90px; min-height: 44px; }
+.pj-targets input[type=checkbox] { width: 18px; height: 18px; min-height: 0; }
+@media (max-width: 640px) {
+  .pj-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .pj-stages li { flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+  .pj-stages li .m { flex-basis: 100%; padding-left: 34px; }
+}
+.pj-reach form select { flex: 1 1 220px; min-width: 0; }
+.pj-reach { align-items: stretch; }
+/* a project card: the state pill sits under the name, so every card's head has one shape at any width */
+.fx-card-state { margin-top: 6px; }
+/* Access on a project: the choices sit in one row of three when there's room, else one per line */
+.fx-access { container-type: inline-size; }
+.fx-access .choices.cols { grid-template-columns: minmax(0, 1fr); }
+@container (min-width: 600px) { .fx-access .choices.cols { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.fx-channel-flat { padding: 14px 16px; border-radius: var(--r); background: var(--glass-2); border: 1px solid var(--line); }
+.fx-channel-flat label.pj-h { display: block; font-size: 15px; }
+@container (max-width: 560px) { .fx-channel-flat { grid-template-columns: auto minmax(0, 1fr); } .fx-channel-flat .fx-channel-input { grid-column: 1 / -1; } }
