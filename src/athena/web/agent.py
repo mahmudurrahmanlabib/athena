@@ -119,7 +119,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         user, profile = mornings.profile_of(athena, p)
         if user is None:
             return _back("/morning", "Your choices are saved on your account; sign in with your email to change this.")
-        state = mornings.auto_send_state(athena, profile, mornings._projects(athena, p))
+        state = mornings.auto_send_state(athena, profile, mornings.projects_of(athena, p))
         if mode != "off" and not state["permitted"]:
             return _back("/morning", "Your admin hasn't allowed Athena to send replies for you. Every reply waits for you.")
         if AUTO_SEND.index(mode) > AUTO_SEND.index(state["ceiling"]):
@@ -196,7 +196,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         inboxes = setup.crisp_inboxes(athena, p)
         linked = [x["link"] for x in inboxes if x["link"] is not None and x["link"].email]
         first = linked[0] if linked else None
-        mode = mornings.auto_send_state(athena, Profile.from_dict(user.profile if user else None), mornings._projects(athena, p))
+        mode = mornings.auto_send_state(athena, Profile.from_dict(user.profile if user else None), mornings.projects_of(athena, p))
         return wizard(request, p, "crisp", "welcome_crisp.html", inboxes=inboxes, error=error, checks=checks or {},
                       email=email if email is not None else (first.email if first else (user.email if user else "")),
                       operator_id=operator_id if operator_id is not None else (first.external_id if first else ""),
@@ -255,7 +255,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             tools = tools_for(p)
         return wizard(request, p, "claude", "welcome_claude.html", mcp_on=provider is not None, mcp_url=url, clients=clients,
                       connections=provider.connections(p.id) if provider is not None else [], tools=tools,
-                      tool_words=TOOL_WORDS, projects=[x.name or x.slug for x in mornings._projects(athena, p)],
+                      tool_words=TOOL_WORDS, projects=[x.name or x.slug for x in mornings.projects_of(athena, p)],
                       background_on=getattr(athena, "background", None) is not None, continue_label="Continue")
 
     @app.post("/welcome/claude", include_in_schema=False)

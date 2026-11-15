@@ -315,11 +315,12 @@ def test_meetings_and_quests_come_from_the_other_slices_when_present(tmp_path, m
     client = signed_in(athena)
     data = client.get("/api/me/morning").json()
     assert data["meetings"] == [{"title": "Customer call", "start": "2026-11-16T11:00:00Z", "end": "2026-11-16T11:30:00Z",
-                                 "source": "google-calendar", "remind_at": "2026-11-16T10:50:00Z", "href": None}]
+                                 "source": "google-calendar", "remind_at": "2026-11-16T10:50:00Z", "href": None,
+                                 "start_local": "11:00", "end_local": "11:30", "remind_local": "10:50"}]
     assert data["quests"] == [{"id": "q1", "title": "Clear 3 approvals", "done": True, "points": 20},
                               {"id": "q2", "title": "Verify 2 entries", "done": False, "points": 10}]
     page = client.get("/morning").text
-    assert "Customer call" in page and "1 of 2 done" in page and "20 pts" in page
+    assert "Customer call" in page and "1 of 2 done" in page and "20 pts" in page and "Athena reminds you at 10:50" in page
     client.__exit__(None, None, None)
 
 
@@ -343,3 +344,14 @@ def test_the_morning_without_accounts(tmp_path):
         page = client.get("/morning", auth=("agent", "agent-token")).text
         assert "Athena sends my replies" in page and "Save my choice" not in page
         assert client.post("/morning/auto-send", auth=("agent", "agent-token")).status_code == 403  # no CSRF token
+
+
+def test_other_slices_signatures_without_the_runtime_and_failures(tmp_path, monkeypatch):
+    athena = build(tmp_path)
+    cal = types.ModuleType("athena.calendar")
+    cal.upcoming = lambda user_id, hours=24: [{"title": f"Stand-up for {user_id}", "start": "2026-11-16T09:00:00Z"}]  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "athena.calendar", cal)
+    (row,) = mornings.meetings(athena, "sam")
+    assert row["title"] == "Stand-up for sam" and row["end"] is None
+    cal.upcoming = lambda *a, **k: 1 / 0  # type: ignore[attr-defined]
+    assert mornings.meetings(athena, "sam") == []  # a broken calendar never takes the morning down

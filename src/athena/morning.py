@@ -195,7 +195,8 @@ def profile_of(athena: Athena, principal: Principal) -> tuple[Any, Profile]:
     return user, Profile.from_dict(getattr(user, "profile", None))
 
 
-def _projects(athena: Athena, principal: Principal) -> list[Any]:
+def projects_of(athena: Athena, principal: Principal) -> list[Any]:
+    """The products this person works (access.projects_for; Admins all)."""
     from .access import projects_for
 
     return projects_for(athena.db, principal, team_scope=athena.access is not None)
@@ -409,6 +410,14 @@ def already_done(athena: Athena, principal: Principal, since: datetime, *, proje
 # ----- optional parts from other slices ------------------------------------------------------------------------------
 
 
+def _call(fn: Any, athena: Athena, user_id: str, **kw: Any) -> Any:
+    """Another slice's function, as (athena, user_id, ...) or, if it takes no runtime, (user_id, ...)."""
+    try:
+        return fn(athena, user_id, **kw)
+    except TypeError:
+        return fn(user_id, **kw)
+
+
 def meetings(athena: Athena, user_id: str) -> list[dict[str, Any]]:
     """Meetings in the next 24 hours from the person's calendar (athena.calendar, when it exists)."""
     try:
@@ -419,7 +428,7 @@ def meetings(athena: Athena, user_id: str) -> list[dict[str, Any]]:
     if upcoming is None:
         return []
     try:
-        rows = upcoming(athena, user_id, hours=24) or []
+        rows = _call(upcoming, athena, user_id, hours=24) or []
     except Exception:
         log.warning("calendar lookup failed for %s", user_id, exc_info=True)
         return []
@@ -432,6 +441,20 @@ def meetings(athena: Athena, user_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def _local_times(meeting: dict[str, Any], profile: Profile) -> dict[str, str | None]:
+    """start_local, end_local and remind_local: HH:MM in the person's own time zone, for the page."""
+    out: dict[str, str | None] = {}
+    for key in ("start", "end", "remind_at"):
+        value, label = meeting.get(key), None
+        if isinstance(value, str) and value:
+            try:
+                label = _aware(datetime.fromisoformat(value.replace("Z", "+00:00"))).astimezone(profile.zone()).strftime("%H:%M")
+            except ValueError:
+                label = None
+        out[f"{key.removesuffix('_at')}_local"] = label
+    return out
+
+
 def quests(athena: Athena, principal: Principal, profile: Profile, at: datetime) -> list[dict[str, Any]]:
     """Today's quests: from goals.quests_for (the routines slice) when it exists, else today's quest_log rows."""
     try:
@@ -440,7 +463,7 @@ def quests(athena: Athena, principal: Principal, profile: Profile, at: datetime)
         quests_for = None
     if quests_for is not None:
         try:
-            rows = quests_for(athena, principal.id) or []
+            rows = _call(quests_for, athena, principal.id) or []
             out = []
             for r in rows:
                 get = r.get if isinstance(r, dict) else lambda k, d=None, r=r: getattr(r, k, d)
@@ -478,7 +501,7 @@ def auto_send_state(athena: Athena, profile: Profile, products: list[Any]) -> di
 def my_projects(athena: Athena, principal: Principal, items: list[Item] | None = None,
                 products: list[Any] | None = None) -> list[dict[str, Any]]:
     """C2: the projects this person works (access.projects_for; Admins all), each with how many things need them there."""
-    products = products if products is not None else _projects(athena, principal)
+    products = products if products is not None else projects_of(athena, principal)
     items = items if items is not None else needs_you(athena, principal)
     counts: dict[str | None, int] = {}
     for it in items:
@@ -492,11 +515,12 @@ def morning(athena: Athena, principal: Principal, *, at: datetime | None = None,
     at = _naive(_aware(at or now()))
     user, profile = profile_of(athena, principal)
     local = _aware(at).astimezone(profile.zone())
-    products = _projects(athena, principal)
+    products = projects_of(athena, principal)
     if project_id and project_id not in {p.id for p in products}:
         project_id = None
     items = needs_you(athena, principal, at)
     projects = my_projects(athena, principal, items, products)
+    everything = len(items)
     if project_id:
         items = [it for it in items if it.product_id == project_id]
     end = last_shift_end(profile, at)
@@ -507,10 +531,11 @@ def morning(athena: Athena, principal: Principal, *, at: datetime | None = None,
         "greeting": greeting(local), "first_name": name.split()[0] if name else "",
         "shift": shift(profile, at), "projects": projects, "project_id": project_id,
         "needs_you": [it.as_dict() for it in items[:MAX_ITEMS]], "needs_you_total": len(items),
+        "needs_you_all": everything,
         "est_minutes": sum(it.est_minutes for it in items),
         "already_done": already_done(athena, principal, since, project_id=project_id), "since": _iso(since),
         "since_label": since_label(profile, end, at),
-        "meetings": meetings(athena, principal.id),
+        "meetings": [{**mt, **_local_times(mt, profile)} for mt in meetings(athena, principal.id)],
         "auto_send": auto_send_state(athena, profile, products),
         "quests": quests(athena, principal, profile, at),
     }

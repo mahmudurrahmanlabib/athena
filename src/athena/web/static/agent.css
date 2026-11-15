@@ -41,7 +41,7 @@
 
 /* ----- Your Claude ------------------------------------------------------------------------------------------- */
 .ag-clients { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
-.ag-client { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 12px 14px; border-radius: var(--r); background: var(--glass); border: 1px solid rgba(255,255,255,.08); color: var(--tx); font: inherit; text-align: left; cursor: pointer; }
+.ag-client { display: flex; align-items: center; justify-content: flex-start; gap: 12px; min-height: 64px; white-space: normal; padding: 12px 14px; border-radius: var(--r); background: var(--glass); border: 1px solid rgba(255,255,255,.08); color: var(--tx); font: inherit; text-align: left; cursor: pointer; }
 .ag-client:hover { border-color: var(--line-3); }
 .ag-client[aria-pressed="true"] { background: rgba(124,92,255,.14); border-color: rgba(167,139,250,.55); box-shadow: 0 0 0 4px rgba(124,92,255,.10); }
 .ag-client-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

@@ -35,7 +35,7 @@
         <summary>{{ ui.icon('hash', 16) }}<span>Use your Crisp operator ID instead</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
         <div class="fold-body">{{ ui.field("Crisp operator ID", "operator_id", value=operator_id, hint="In Crisp: Settings → Account → your user ID. Useful when you sign in to Crisp with another email.") }}</div>
       </details>
-      <div class="cluster"><button class="ghost sm" name="action" value="check">{{ ui.icon('refresh', 16) }}Check with Crisp</button>{% if done == 'checked' %}<span class="muted">Checked.</span>{% endif %}</div>
+      <div class="cluster"><button class="ghost sm" name="action" value="check">{{ ui.icon('refresh', 16) }}Check with Crisp</button>{% if checks %}<span class="muted" role="status">{{ 'Checked: you match.' if 'ok' in checks.values() and checks.values()|reject('equalto', 'ok')|list|length == 0 else 'Checked. See each inbox below.' }}</span>{% endif %}</div>
     </div>
   </section>
 
@@ -46,7 +46,7 @@
       <li class="row wrap">
         {{ ui.brand_tile('crisp', 36) }}
         <span class="row-main"><span class="row-title">{{ ib.product or ib.name }}{% if ib.product %} · Crisp chat{% endif %}</span>
-          <span class="row-meta">{{ ib.name }}{% if ib.website_id %} · website {{ ib.website_id[:8] }}…{% endif %} · {{ ib.open_chats }} open chat{{ 's' if ib.open_chats != 1 }}</span>
+          <span class="row-meta">{{ ib.name }}{% if ib.website_id %} · website {{ ib.website_id if ib.website_id|length <= 12 else ib.website_id[:8] ~ '…' }}{% endif %} · {{ ib.open_chats }} open chat{{ 's' if ib.open_chats != 1 }}</span>
           {% set check = checks.get(ib.name) %}
           {% if check and check != 'ok' %}<span class="row-meta warn-text">{{ check }}</span>
           {% elif ib.link and ib.link.verified_at and ib.mine %}<span class="row-meta ok-text">{{ ui.icon('check', 14) }} You're {{ ib.link.name or ib.link.email }} here</span>{% endif %}

@@ -33,7 +33,7 @@
 
 {% if m.projects|length > 1 %}
 <nav class="seg ag-projects" aria-label="Project">
-  <a href="/project?next=/morning"{% if not m.project_id %} aria-current="page"{% endif %}>{{ ui.icon('layers', 16) }}All projects <span class="ag-count{% if not m.project_id %} on{% endif %}">{{ m.projects|sum(attribute='needs_you') }}</span></a>
+  <a href="/project?next=/morning"{% if not m.project_id %} aria-current="page"{% endif %}>{{ ui.icon('layers', 16) }}All projects <span class="ag-count{% if not m.project_id %} on{% endif %}">{{ m.needs_you_all }}</span></a>
   {% for pr in m.projects %}<a href="/project?to={{ pr.id|urlencode }}&amp;next=/morning"{% if pr.id == m.project_id %} aria-current="page"{% endif %}>{{ ui.project_tile(pr, 20) }}{{ pr.name }} <span class="ag-count{% if pr.id == m.project_id %} on{% elif not pr.needs_you %} clear{% endif %}">{{ pr.needs_you }}</span></a>{% endfor %}
 </nav>
 {% endif %}
@@ -52,9 +52,9 @@
   <div class="ag-col">
     {% for mt in m.meetings[:2] %}
     <section class="card ag-card tight ag-meeting" aria-label="Meeting">
-      <span class="ag-meeting-time"><b>{{ (mt.start or '')[11:16] }}</b>{% if mt.end %}<small>until {{ mt.end[11:16] }} UTC</small>{% endif %}</span>
+      <span class="ag-meeting-time"><b>{{ mt.start_local or '–' }}</b>{% if mt.end_local %}<small>until {{ mt.end_local }}</small>{% endif %}</span>
       {% if mt.source %}{{ ui.brand_tile(mt.source, 32) }}{% endif %}
-      <span class="row-main"><span class="row-title">{{ mt.title }}</span>{% if mt.remind_at %}<span class="row-meta">{{ ui.icon('bell', 14) }} Athena reminds you at {{ mt.remind_at[11:16] }} UTC</span>{% endif %}</span>
+      <span class="row-main"><span class="row-title">{{ mt.title }}</span>{% if mt.remind_local %}<span class="row-meta">{{ ui.icon('bell', 14) }} Athena reminds you at {{ mt.remind_local }}</span>{% endif %}</span>
       {% if mt.href %}<a class="btn sm" href="{{ mt.href }}">Open</a>{% endif %}
     </section>
     {% endfor %}
