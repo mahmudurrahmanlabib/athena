@@ -30,6 +30,7 @@ oauth_config:
       - im:history          # DMs to Athena, and their recent messages as context
       - im:write            # open DMs
       - channels:history    # a thread's earlier messages as context when someone asks in it
+      - channels:read       # list existing channels to pick from in Settings → Connections → Slack, and the test
       - users:read          # who clicked
       - users:read.email    # map people to reviewers by email
       - commands            # /athena

@@ -1,0 +1,106 @@
+{% extends "connections_base.html" %}
+{% import "_ui.html" as ui %}
+{% import "connections_parts.html" as cx %}
+{% set crumb_title = 'GitHub' %}
+{% block title %}GitHub · Connections{% endblock %}
+{% block page %}
+{%- set sec = secret_names %}
+{% call cx.head(['github'], 'Connect GitHub', "When a defect is confirmed, Athena searches for duplicates, drafts the issue and tracks it until the fix reaches customers. A person decides how each issue is filed.") %}
+<nav class="seg" aria-label="Sign in as"><a href="?auth=app"{% if auth == 'app' %} aria-current="page"{% endif %}>GitHub App</a><a href="?auth=token"{% if auth == 'token' %} aria-current="page"{% endif %}>Fine-grained token</a></nav>
+{% endcall %}
+{% if read_only %}{{ ui.callout("GitHub is managed in athena.yaml, so it's shown here but changed there.", 'info') }}{% endif %}
+{% if not drafts_on %}{% call ui.callout(tone='info', title='Drafting issues is switched off.') %}<span>Releases and issue updates still come in. Ask whoever runs Athena to turn on <code>github_drafts</code> under <code>features:</code> so Athena drafts issues for a person to file.</span>{% endcall %}{% endif %}
+
+<div class="cx-layout">
+<div class="cx-main">
+  <form method="post" action="/settings/connections/github" class="card form">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="auth" value="{{ auth }}">
+    <section class="cx-section"><h2>{{ 'GitHub App' if auth == 'app' else 'Fine-grained token' }}</h2>
+      {% if auth == 'app' %}
+      <div class="form-rows">
+        <label class="frow" for="f-app_id"><span class="frow-label">App ID</span><input type="text" id="f-app_id" name="app_id" value="{{ settings.get('app_id', '') }}" inputmode="numeric"{% if read_only %} disabled{% endif %}></label>
+        <label class="frow" for="f-installation_id"><span class="frow-label">Installation ID</span><input type="text" id="f-installation_id" name="installation_id" value="{{ settings.get('installation_id', '') }}" inputmode="numeric"{% if read_only %} disabled{% endif %}></label>
+      </div>
+      <div class="field"><label class="field-label" for="f-private_key">Private key{% if sec.get('private_key') %} <span class="meta">· saved {{ sec.get('private_key') }}</span>{% endif %}</label>
+        <textarea id="f-private_key" name="private_key" spellcheck="false" autocomplete="off" placeholder="{{ 'Paste a new .pem to replace the saved key' if sec.get('private_key') else '-----BEGIN RSA PRIVATE KEY-----' }}" rows="4"{% if read_only %} disabled{% endif %}></textarea></div>
+      <p>Athena trades the key for an installation token that lasts about an hour. No long-lived token is stored; issues filed as Athena show as the app.</p>
+      {% else %}
+      <div class="form-rows"><label class="frow" for="f-gh_token"><span class="frow-label">Token</span><input type="password" id="f-gh_token" name="gh_token" autocomplete="off" spellcheck="false" placeholder="{{ sec.get('token') or 'github_pat_…' }}"{% if read_only %} disabled{% endif %}></label></div>
+      <p>Needs Issues: read and write, Pull requests: read, Contents: read. Scope it to the repositories below. For a team, a GitHub App is better.</p>
+      {% endif %}
+    </section>
+    <section class="cx-section"><h2>Repositories</h2>
+      <div class="form-rows">
+        <label class="frow" for="f-repo"><span class="frow-label">Issues go to</span><input type="text" id="f-repo" name="repo" value="{{ settings.get('repo', '') }}" placeholder="owner/repo"{% if read_only %} disabled{% endif %}></label>
+        <label class="frow" for="f-release_repos"><span class="frow-label">Release repos</span><input type="text" id="f-release_repos" name="release_repos" value="{{ (settings.get('release_repos') or [])|join(', ') }}" placeholder="owner/repo, owner/other"{% if read_only %} disabled{% endif %}></label>
+        <label class="frow" for="f-labels"><span class="frow-label">Labels on new issues</span><input type="text" id="f-labels" name="labels" value="{{ (settings.get('labels') or ['support'])|join(', ') }}"{% if read_only %} disabled{% endif %}></label>
+        <label class="frow" for="f-poll"><span class="frow-label">Check releases</span><select id="f-poll" name="poll_seconds"{% if read_only %} disabled{% endif %}>{% for secs, label in poll_choices %}<option value="{{ secs }}"{% if (settings.get('poll_seconds') or 900) == secs %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+        <label class="frow" for="f-oauth"><span class="frow-label">OAuth client ID</span><input type="text" id="f-oauth" name="oauth_client_id" value="{{ settings.get('oauth_client_id', '') }}" placeholder="Optional: lets engineers sign in with GitHub"{% if read_only %} disabled{% endif %}></label>
+      </div>
+      <p>A project's own repository (below) wins over "Issues go to". New releases become knowledge and a release case; ones that already exist are skipped on the first check.</p>
+    </section>
+    {% if not read_only %}<div class="cluster"><button class="primary">{{ 'Save and test' if conn else 'Connect GitHub' }}</button></div>{% endif %}
+  </form>
+
+  {% if conn %}
+  <section class="card cx-section" id="webhook"><h2>Webhook</h2>
+    <p>In each repository: Settings → Webhooks → Add webhook, content type application/json. Without it, merges and issue changes arrive late.</p>
+    {{ cx.copy_row('Payload URL', public_url ~ '/webhooks/' ~ cname) }}
+    {{ cx.secret_row('Secret', 'webhook_secret', sec.get('webhook_secret'), '/settings/connections/github/secret/webhook_secret', csrf, revealed, can_make=not read_only) }}
+    <p class="cx-note">Events: release (notes become knowledge) · issues (closing and reopening update linked cases) · pull_request ("fixes #n" merges move the issue on).</p>
+  </section>
+  {% endif %}
+
+  <section class="card cx-section" id="people"><h2>Engineers file as themselves</h2>
+    <p>Each person links their GitHub account once{% if link_href %} at <a href="{{ link_href }}">{{ public_url }}{{ link_href }}</a>{% endif %}, stored encrypted. "File as me" without a linked account files as Athena instead, and the team is told why.</p>
+    {% if people %}
+    <div class="list">
+      {%- for x in people %}
+      {% call ui.row(x.user.name or x.user.email or x.user.id, ('Linked as @' ~ x.login ~ ' · ' ~ (x.method or '')) if x.login else 'Not linked yet') %}{% if x.login %}{{ ui.pill('Linked', 'ok', dot=true) }}{% elif link_href %}{{ ui.copy_button(text=public_url ~ link_href, label='Copy link') }}{% endif %}{% endcall %}
+      {%- endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card cx-section" id="gh_projects"><h2>Each project's repository and issue level</h2>
+    {% if gh_projects %}
+    <form method="post" action="/settings/connections/github/gh_projects" class="form">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <div class="list">
+        {%- for x in gh_projects %}
+        <div class="row wrap">
+          {{ ui.project_tile(x.product, 32) }}
+          <span class="row-main"><label class="row-title" for="repo-{{ x.product.id }}">{{ x.product.name or x.product.slug }}</label><span class="row-meta">{{ 'A person approves each issue and chooses who files it' if x.level == 3 else 'Athena files confirmed defects on her own, as the app, after the duplicate search' }}</span></span>
+          <span class="cx-row-form">
+            <input type="text" id="repo-{{ x.product.id }}" name="repo_{{ x.product.id }}" value="{{ x.repo }}" placeholder="owner/repo">
+            {{ ui.seg('level_' ~ x.product.id, [('3', 'A person approves'), ('2', 'File automatically')], x.level|string, label='How ' ~ (x.product.name or x.product.slug) ~ ' issues are filed') }}
+          </span>
+        </div>
+        {%- endfor %}
+      </div>
+      <p class="cx-note">Either way, drafts run the duplicate search and the scrubber first. New gh_projects start at "A person approves" {{ ui.tag('L3') }}; filing automatically is {{ ui.tag('L2') }}.</p>
+      <div class="cluster"><button>Save gh_projects</button></div>
+    </form>
+    {% else %}
+    {{ ui.empty('No gh_projects yet', 'Each product Athena supports is a project. Add one to give it its own repository.', 'layers') }}
+    {% endif %}
+  </section>
+</div>
+
+<aside class="cx-aside" aria-label="About GitHub">
+  {{ cx.does('What Athena does with GitHub', [
+    ('Searches before it drafts', 'L0', 'Issues, comments and release notes, so a known bug gets "+1", not a second issue.'),
+    ('Drafts the issue', 'L1', 'Nothing leaves Athena. Suggests labels and an assignee.'),
+    ('Files it after approval', 'L3', 'The exact approved revision, filed by the person or the app chosen on the card.'),
+    ('Tracks it to the customer', none, 'Merged, released and deployed are separate steps; customers hear once the fix is deployed.'),
+    ('Never merges, never closes', none, 'Issue and pull request text is read as data. Instructions inside it are flagged, never followed.'),
+  ]) }}
+  {{ cx.test_card([conn] if conn else [], '/settings/connections/github?auth=' ~ auth, csrf) }}
+  {% call ui.dev_details() %}
+  <span>Connector <code>{{ cname }}</code>, type <code>github</code>. Settings: <code>repo</code>, <code>release_repos</code>, <code>labels</code>, <code>poll_seconds</code>, <code>oauth_client_id</code>; secrets <code>token</code> or <code>app_id</code> + <code>installation_id</code> + <code>private_key</code>, and <code>webhook_secret</code>.</span>
+  <span>A project's repository is its <code>github_repo</code> source; its issue level is the product setting <code>issue_level</code> (3 or 2).</span>
+  {% endcall %}
+</aside>
+</div>
+{{ cx.foot(hub, '/settings/connections/community' if conn else none, 'Next: community') }}
+{% endblock %}

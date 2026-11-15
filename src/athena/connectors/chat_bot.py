@@ -8,6 +8,9 @@
 - @Athena and DMs: answered by Athena with the thread (and its case) as context, under the same autonomy gate.
   No permission prompts here, so an L3+ tool call becomes a draft that waits for approval like any other.
 - /athena inbox | approvals | case <id> | briefing | help, through commands.py, as the mapped reviewer.
+- Project channels (Slack): a product's `settings.slack_channel` takes its cases' notices to that channel. With
+  `shared_counts: true`, a case notice that would land in the shared team channel (no project channel, no route) says
+  only what kind of thing is waiting and where, never the case's title or text (audit: shared channels get counts).
 
 A subclass only moves bytes: post, update, ephemeral, history, user lookup, and the reject dialog.
 """
@@ -24,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from ..db import Case
+from ..products import ProductStore
 from ..redact import redact
 from .base import Connector
 from .routing import Routes
@@ -34,6 +38,14 @@ SLASH_COMMANDS = ("inbox", "approvals", "case", "briefing")
 HELP = ("Commands: `inbox` (what needs attention), `approvals` (drafts waiting), `case <id>`, `briefing`, `help`. "
         "Mention me or DM me to ask anything.")
 MAX_BODY = 2500  # draft text shown on a card; the console has the rest
+# The product setting that names a project's own channel, per surface (contract C5: settings.slack_channel).
+PROJECT_CHANNEL_KEYS = {"slack": "slack_channel"}
+# What a counts-only post says, by notice kind (dispatch.NOTICE_KINDS). Words only: no title, no customer text.
+COUNT_WORDS = {
+    "approval": "1 approval waiting", "sla_risk": "1 first reply running late", "stalled": "1 case gone quiet",
+    "delivery_failed": "1 send failed", "delivery_unknown": "1 send not confirmed", "dev_overdue": "1 engineering update overdue",
+    "reminder": "1 reminder due", "agent_failed": "1 case Athena couldn't finish", "handoff": "1 handoff note",
+}
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # +880 1712-345678, (555) 123-4567, 555.123.4567, 01712345678. Dates and ids don't match.
@@ -188,14 +200,39 @@ class ChatBot(Connector):
         return str(self.setting("channel", required=True))
 
     def route(self, case: dict[str, Any] | None, kind: str | None) -> str:
-        """The channel a notice goes to: the first matching route, else `channel`. Notices about no case go to
-        `alert_channel` if set. A case whose route changes (triage set its product) gets a new thread there."""
+        """The channel a notice goes to: the first matching route, else the case's project channel, else `channel`.
+        Notices about no case go to `alert_channel` if set. A case whose route changes (triage set its product) gets
+        a new thread there."""
+        return self._route(case, kind)[0]
+
+    def _route(self, case: dict[str, Any] | None, kind: str | None) -> tuple[str, bool]:
+        """(channel, shared): shared is True when nothing narrower than the team's default channel matched."""
         picked = self.routes.pick(case, kind)
         if picked:
-            return picked
+            return picked, False
         if case is None:
-            return str(self.setting("alert_channel") or self.channel)
-        return self.channel
+            return str(self.setting("alert_channel") or self.channel), True
+        own = self.project_channel(case)
+        return (own, False) if own else (self.channel, True)
+
+    def project_channel(self, case: dict[str, Any] | None) -> str | None:
+        """The channel the case's project (product) set for this surface, if any."""
+        key = PROJECT_CHANNEL_KEYS.get(self.surface)
+        if not key or not case or not case.get("product_id"):
+            return None
+        product = ProductStore(self.ctx.db).get(case["product_id"])
+        value = str(((product.settings or {}) if product is not None else {}).get(key) or "").strip()
+        return value or None
+
+    @property
+    def shared_counts(self) -> bool:
+        return bool(self.setting("shared_counts", False))
+
+    def count_line(self, case: dict[str, Any], kind: str | None) -> str:
+        """A counts-only notice for a shared channel: what is waiting, for which project, and where to look."""
+        what = COUNT_WORDS.get(kind or "", "1 case needs attention")
+        project = case.get("product") or "no project yet"
+        return f"{what} · {project}. Details stay in the console, not in this shared channel."
 
     # ----- identity ------------------------------------------------------------------------
 
@@ -232,7 +269,10 @@ class ChatBot(Connector):
 
     async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
                      kind: str | None = None) -> None:
-        channel = self.route(case, kind)
+        channel, shared = self._route(case, kind)
+        if case is not None and shared and self.shared_counts:
+            await self.post(channel, self.markup(self.escape(self.count_line(case, kind))) + self._link(case.get("console_url")))
+            return
         thread = None
         if case is not None:
             channel, thread = await self.case_thread(case, channel)

@@ -58,6 +58,8 @@ class FreeScout(Connector):
     def _customer_threads(self, conv: dict[str, Any], after: int = 0) -> list[InboundEvent]:
         out = []
         customer = conv.get("customer") or {}
+        # Which project a mailbox belongs to (Settings → Connections → FreeScout): {mailbox id: product name or slug}.
+        product = (self.setting("mailbox_products") or {}).get(str(conv.get("mailboxId") or conv.get("mailbox_id") or ""))
         for t in sorted((conv.get("_embedded") or {}).get("threads", []), key=lambda t: int(t["id"])):
             if int(t["id"]) <= after or t.get("type") != "customer":
                 continue
@@ -68,6 +70,7 @@ class FreeScout(Connector):
                     "external_message_id": str(t["id"]),
                     "customer": {"name": " ".join(filter(None, [customer.get("firstName"), customer.get("lastName")])),
                                  "email": customer.get("email"), "external_id": customer.get("id")},
+                    **({"product": product} if product else {}),
                 },
             ))
         return out

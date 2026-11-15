@@ -228,7 +228,7 @@ async def _urls(conn: Any, urls: list[str], what: str) -> TestResult:
 
 @tester("feeds")
 async def _feeds(conn: Any, send: bool) -> TestResult:
-    feeds = conn.setting("feeds", []) or []
+    feeds = [f for f in conn.setting("feeds", []) or [] if not (isinstance(f, dict) and f.get("enabled") is False)]
     return await _urls(conn, [f["url"] if isinstance(f, dict) else str(f) for f in feeds], "feeds")
 
 

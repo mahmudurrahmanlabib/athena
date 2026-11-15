@@ -1,0 +1,51 @@
+{% extends "connections_base.html" %}
+{% import "_ui.html" as ui %}
+{% import "connections_parts.html" as cx %}
+{% set crumb_title = kind.name if spec.kind != 'monitoring' else 'Monitoring alerts' %}
+{% block title %}{{ crumb_title }} · Connections{% endblock %}
+{% block page %}
+{%- set s = (conn or {}).get('settings') or {} %}
+{%- set sec = (conn or {}).get('secrets') or {} %}
+{% call cx.head(brands, spec.title, spec.lede) %}{% endcall %}
+{% if read_only %}{{ ui.callout("This connection is managed in athena.yaml, so it's shown here but changed there.", 'info') }}{% endif %}
+{% if not feature_on %}{% call ui.callout(tone='warn', title='This connection is switched off.') %}<span>You can save it now; it starts once <code>{{ feature }}</code> is turned on under <code>features:</code> in athena.yaml.</span>{% endcall %}{% endif %}
+
+<div class="cx-layout">
+<div class="cx-main">
+  {% if rows|length > 1 %}
+  <div class="section">
+    {{ ui.section_head('Connected now') }}
+    <div class="list">{% for r in rows %}{% call ui.row(r.name, r.why or (r.type ~ (' · athena.yaml' if r.read_only else '')), brand=brands[0]) %}{{ cx.state_pill(r.state, r.words) }}{% endcall %}{% endfor %}</div>
+    <p class="section-foot">This page changes {{ cname }}. The raw list under For developers shows the others in full.</p>
+  </div>
+  {% endif %}
+  <form method="post" action="/settings/connections/{{ spec.kind }}" class="card form">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <section class="cx-section"><h2>{{ 'Settings' if conn else 'Connect it' }}</h2>
+      {% if conn and spec.fields|selectattr('kind', 'equalto', 'secret')|list %}<p>Leave a secret empty to keep the saved one.</p>{% endif %}
+      <fieldset class="cx-fieldset"{% if read_only %} disabled{% endif %}><legend class="sr-only">{{ spec.title }}</legend>
+        <div class="form-rows">{% for f in spec.fields %}{{ cx.form_field(f, s, sec) }}{% endfor %}</div>
+      </fieldset>
+      {{ cx.field_help(spec.fields) }}
+    </section>
+    {% if not read_only %}<div class="cluster"><button class="primary">{{ 'Save and test' if conn else 'Connect ' ~ kind.name }}</button></div>{% endif %}
+  </form>
+  {% if conn and spec.type in ('monitoring', 'crisp', 'chatwoot', 'mattermost') %}
+  <section class="card cx-section" id="webhook"><h2>Where it sends to Athena</h2>
+    {{ cx.copy_row('Webhook URL', public_url ~ '/webhooks/' ~ cname) }}
+    {% if spec.type == 'monitoring' %}<p class="cx-note">Uptime Kuma: add a Webhook notification with this URL, "Preset – application/json", and the header <code>Authorization: Bearer &lt;token&gt;</code>. Alertmanager: a webhook receiver with the same URL and credentials.</p>
+    {% elif spec.type == 'crisp' %}<p class="cx-note">In Crisp, add a web hook for <code>message:send</code> with this URL, and put its secret in Webhook secret above.</p>
+    {% elif spec.type == 'chatwoot' %}<p class="cx-note">In Chatwoot: Settings → Integrations → Webhooks, the Message created event, and its secret above.</p>
+    {% elif spec.type == 'mattermost' %}<p class="cx-note">Use it as the slash command's request URL (trigger <code>athena</code>, method POST). Buttons call back here too, so Mattermost must reach it.</p>{% endif %}
+  </section>
+  {% endif %}
+</div>
+<aside class="cx-aside" aria-label="About {{ kind.name }}">
+  {{ cx.test_card([conn] if conn else [], '/settings/connections/' ~ spec.kind, csrf, send=(spec.type in ('chat_webhook', 'telegram'))) }}
+  {% call ui.dev_details() %}
+  <span>Connector <code>{{ cname }}</code>, type <code>{{ spec.type }}</code>{% if spec.fixed %} ({% for k, v in spec.fixed %}<code>{{ k }}: {{ v }}</code>{% endfor %}){% endif %}. Fields: {% for f in spec.fields %}<code>{{ f.key }}</code>{% if not loop.last %}, {% endif %}{% endfor %}. Secret fields are encrypted and shown as ••••last4.</span>
+  {% endcall %}
+</aside>
+</div>
+{{ cx.foot(hub) }}
+{% endblock %}

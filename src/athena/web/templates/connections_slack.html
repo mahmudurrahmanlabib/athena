@@ -1,0 +1,173 @@
+{% extends "connections_base.html" %}
+{% import "_ui.html" as ui %}
+{% import "connections_parts.html" as cx %}
+{% set crumb_title = 'Slack' %}
+{% block title %}Slack · Connections{% endblock %}
+{% block page %}
+{%- set s = (conn or {}).get('settings') or {} %}
+{%- set sec = (conn or {}).get('secrets') or {} %}
+{% call cx.head(['slack'], 'Connect your Slack bot' if mode == 'bot' else 'Slack notices by webhook',
+  "Athena posts as your team's own app, under the name and avatar you choose. About three minutes." if mode == 'bot'
+  else "One-way notices through an incoming webhook, with links back to the console. Approvals happen in the console.") %}
+<nav class="seg" aria-label="Slack mode"><a href="?mode=bot"{% if mode == 'bot' %} aria-current="page"{% endif %}>Bot · approvals and chat</a><a href="?mode=webhook"{% if mode == 'webhook' %} aria-current="page"{% endif %}>Webhook · notices only</a></nav>
+{% endcall %}
+{% if read_only %}{{ ui.callout("This connection is managed in athena.yaml, so it's shown here but changed there.", 'info') }}{% endif %}
+
+<div class="cx-layout">
+<div class="cx-main">
+{% if mode == 'bot' %}
+  {% if not feature_on %}{% call ui.callout(tone='warn', title='The Slack bot is switched off.') %}<span>You can save it now; it starts once the Slack bot switch is on. Ask whoever runs Athena to turn on <code>slack_bot</code> under <code>features:</code> in athena.yaml.</span>{% endcall %}{% endif %}
+  <ol class="cx-steps">
+    <li class="cx-step{% if conn %} done{% endif %}">
+      <span class="cx-step-num">{% if conn %}{{ ui.icon('check', 14, stroke=3) }}{% else %}1{% endif %}</span>
+      <div class="cx-step-body">
+        <b>Create the app from our manifest</b>
+        <p>At api.slack.com/apps choose Create New App, then From an app manifest, and paste this. Your address is already filled in.</p>
+        <pre class="cx-code" id="slack-manifest" tabindex="0" aria-label="Slack app manifest">{{ manifest }}</pre>
+        <div class="cluster">{{ ui.copy_button(source='#slack-manifest', label='Copy manifest') }}<a class="btn sm" href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">Open Slack apps{{ ui.icon('external-link', 14) }}</a></div>
+      </div>
+    </li>
+    <li class="cx-step{% if conn %} done{% else %} now{% endif %}">
+      <span class="cx-step-num">{% if conn %}{{ ui.icon('check', 14, stroke=3) }}{% else %}2{% endif %}</span>
+      <div class="cx-step-body">
+        <b>Install it, then paste two values</b>
+        <p>Install the app to your workspace. Copy the Bot User OAuth Token (xoxb-…) and, from Basic Information, the Signing Secret.{% if conn %} Leave a field empty to keep what's saved.{% endif %}</p>
+        <form method="post" action="/settings/connections/slack" id="slack-form">
+          <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="mode" value="bot">
+          <div class="form-rows">
+            <label class="frow" for="f-bot_token"><span class="frow-label">Bot token</span><input type="password" id="f-bot_token" name="bot_token" autocomplete="off" spellcheck="false" placeholder="{{ sec.get('bot_token') or 'xoxb-…' }}"{% if read_only %} disabled{% endif %}></label>
+            <label class="frow" for="f-signing_secret"><span class="frow-label">Signing secret</span><input type="password" id="f-signing_secret" name="signing_secret" autocomplete="off" spellcheck="false" placeholder="{{ sec.get('signing_secret') or 'Paste it here' }}"{% if read_only %} disabled{% endif %}></label>
+          </div>
+        </form>
+      </div>
+    </li>
+    <li class="cx-step{% if conn and live %} now{% endif %}">
+      <span class="cx-step-num">3</span>
+      <div class="cx-step-body">
+        <b>Choose where Athena talks to the team</b>
+        {% if channels %}
+        <p>Pick an existing channel. Athena never creates channels.</p>
+        {% elif channel_error %}
+        {{ ui.callout("Slack didn't list your channels (" ~ channel_error ~ "). Type the channel id or #name instead; the newest manifest adds the channels:read permission that lists them.", 'warn') }}
+        {% else %}
+        <p>Type an existing channel's id (Channel details → About) or its #name. Once the bot is connected you can pick from a list.</p>
+        {% endif %}
+        <div class="form-rows">
+          {% for key, label, empty in [('channel', 'Team channel', none), ('alert_channel', 'Alerts channel', 'Same as team channel')] %}
+          {%- set value = s.get(key) or '' %}
+          <label class="frow" for="f-{{ key }}"><span class="frow-label">{{ label }}</span>
+          {%- if channels %}
+            <select id="f-{{ key }}" name="{{ key }}" form="slack-form"{% if read_only %} disabled{% endif %}>
+              {% if empty %}<option value="">{{ empty }}</option>{% elif not value %}<option value="">Choose a channel</option>{% endif %}
+              {% set known = channels|map(attribute='id')|list + channels|map(attribute='name')|map('string')|list %}
+              {% if value and value not in known and value.lstrip('#') not in known %}<option value="{{ value }}" selected>{{ value }} (saved)</option>{% endif %}
+              {% for c in channels %}<option value="{{ c.id }}"{% if value in (c.id, c.name, '#' ~ c.name) %} selected{% endif %}># {{ c.name }}{% if not c.member %} · Athena not invited yet{% endif %}</option>{% endfor %}
+            </select>
+          {%- else %}
+            <input type="text" id="f-{{ key }}" name="{{ key }}" form="slack-form" value="{{ value }}" placeholder="{{ empty or 'C012AB3CD or #support' }}"{% if read_only %} disabled{% endif %}>
+          {%- endif %}</label>
+          {% endfor %}
+        </div>
+        <label class="toggle"><input type="checkbox" role="switch" name="shared_counts" value="on" form="slack-form"{% if (s.get('shared_counts') if conn else true) %} checked{% endif %}{% if read_only %} disabled{% endif %}><span class="toggle-track" aria-hidden="true"></span><span class="toggle-text"><span>Shared channels get counts, not case details</span><small>A case's title, text and approval card go only to its project's own channel (step 5). The shared team channel says what is waiting and links to the console.</small></span></label>
+        <p class="cx-note">Then type <code>/invite @Athena</code> in each channel.</p>
+        {% if not read_only %}<div class="cluster"><button class="primary" form="slack-form">{{ 'Save and test' if conn else 'Connect Slack' }}</button></div>{% endif %}
+      </div>
+    </li>
+    <li class="cx-step" id="people">
+      <span class="cx-step-num">4</span>
+      <div class="cx-step-body">
+        <b>Match people to their Slack accounts</b>
+        <p>Matched by sign-in email. Only matched people can press Approve; anyone can still ask Athena questions. Anyone not found can link their own Slack account later, from their own setup.</p>
+        {% if users %}
+        <div class="list">
+          {%- for u in users %}
+          {% call ui.row(u.name or u.email or u.id, (u.email if u.name else none) if u.email else 'No sign-in email: they can link Slack from their own setup') %}{% if u.slack_user_id %}{{ ui.pill('Matched', 'ok', dot=true) }}{{ ui.tag(u.slack_user_id, 'muted', mono=true) }}{% else %}{{ ui.pill('Not matched yet', 'muted') }}{% endif %}{% endcall %}
+          {%- endfor %}
+        </div>
+        {% endif %}
+        {% if live %}
+        <form method="post" action="/settings/connections/slack/people" class="cluster"><input type="hidden" name="token" value="{{ csrf }}"><button>{{ ui.icon('users', 16) }}Match by email</button></form>
+        {% else %}
+        <p class="cx-note">Matching asks Slack for each email, so it works once the bot is connected and running.</p>
+        {% endif %}
+      </div>
+    </li>
+    <li class="cx-step" id="projects">
+      <span class="cx-step-num">5</span>
+      <div class="cx-step-body">
+        <b>Give each project its own channel</b>
+        <p>Case threads and approval cards for a project go to its channel. Projects without one use the team channel{% if s.get('shared_counts') %}, which then only gets counts{% endif %}. Make sure everyone in a project's channel works on that project.</p>
+        {% if products %}
+        <form method="post" action="/settings/connections/slack/projects" class="form">
+          <input type="hidden" name="token" value="{{ csrf }}">
+          <div class="list">
+            {%- for p in products %}
+            {%- set chosen = (p.settings or {}).get('slack_channel') or '' %}
+            <div class="row wrap">
+              {{ ui.project_tile(p, 32) }}
+              <span class="row-main"><label class="row-title" for="pc-{{ p.id }}">{{ p.name or p.slug }}</label><span class="row-meta">{{ ('# ' ~ (channels|selectattr('id', 'equalto', chosen)|map(attribute='name')|first or chosen)) if chosen else 'Team channel' }}</span></span>
+              <span class="cx-row-form">
+              {%- if channels %}
+                <select id="pc-{{ p.id }}" name="channel_{{ p.id }}">
+                  <option value="">The team channel</option>
+                  {% if chosen and chosen not in channels|map(attribute='id')|list %}<option value="{{ chosen }}" selected>{{ chosen }} (saved)</option>{% endif %}
+                  {% for c in channels %}<option value="{{ c.id }}"{% if chosen == c.id %} selected{% endif %}># {{ c.name }}</option>{% endfor %}
+                </select>
+              {%- else %}
+                <input type="text" id="pc-{{ p.id }}" name="channel_{{ p.id }}" value="{{ chosen }}" placeholder="Channel id or #name">
+              {%- endif %}
+              </span>
+            </div>
+            {%- endfor %}
+          </div>
+          <div class="cluster"><button>Save project channels</button></div>
+        </form>
+        {% else %}
+        {{ ui.empty('No projects yet', 'Each product Athena supports is a project. Add one and give it a channel here.', 'layers') }}
+        {% endif %}
+      </div>
+    </li>
+  </ol>
+{% else %}
+  <div class="card"><form method="post" action="/settings/connections/slack" class="form">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="mode" value="webhook">
+    <div class="cx-section"><h2>Incoming webhook</h2>
+      <p>In Slack, add the Incoming Webhooks app to your workspace, choose the channel, and paste its URL. It's a credential, so Athena keeps it encrypted.</p>
+      <div class="form-rows"><label class="frow" for="f-url"><span class="frow-label">Webhook URL</span><input type="password" id="f-url" name="url" autocomplete="off" placeholder="{{ sec.get('url') or 'https://hooks.slack.com/services/…' }}"{% if read_only %} disabled{% endif %}></label></div>
+      {{ ui.callout('Webhooks carry notices only: no Approve buttons, no @Athena, no case threads. For those, use the bot.', 'info') }}
+      {% if not read_only %}<div class="cluster"><button class="primary">{{ 'Save' if conn else 'Connect the webhook' }}</button></div>{% endif %}
+    </div>
+  </form></div>
+{% endif %}
+</div>
+
+<aside class="cx-aside" aria-label="About Slack">
+  {{ cx.test_card([conn] if conn else [], '/settings/connections/slack' ~ ('?mode=webhook' if mode == 'webhook' else ''), csrf, send=(mode == 'webhook')) }}
+  {% if mode == 'bot' and channels %}
+  <div class="card"><div class="cx-section"><b>Where Athena is</b>
+    <ul class="cx-checks">
+    {%- for key, label in [(s.get('channel'), 'Team channel'), (s.get('alert_channel'), 'Alerts channel')] if key %}
+      {%- set found = (channels|selectattr('id', 'equalto', key)|first) or (channels|selectattr('name', 'equalto', key.lstrip('#'))|first) %}
+      {%- if found and found.member %}<li class="ok">{{ ui.icon('check-circle', 16) }}<span>{{ label }}: Athena is a member of # {{ found.name }}</span></li>
+      {%- elif found %}<li class="warn">{{ ui.icon('alert-triangle', 16) }}<span>{{ label }}: not in # {{ found.name }} yet · {{ ui.copy_button(text='/invite @Athena', label='Copy the invite', cls='btn sm ghost') }}</span></li>
+      {%- else %}<li class="bad">{{ ui.icon('x-circle', 16) }}<span>{{ label }}: Slack didn't list {{ key }}</span></li>{% endif %}
+    {%- endfor %}
+    </ul>
+  </div></div>
+  {% endif %}
+  {% if mode == 'bot' %}
+  {{ cx.does('In Slack, people can', [
+    ('Approve or reject on the card', 'L3', 'A button is only a request: the same checks as the console decide, for that exact revision.'),
+    ('/athena inbox · approvals · briefing', none, 'Answers only the person who asked, as their own Athena account.'),
+    ('@Athena, or a DM', none, 'Athena answers in the thread. Anything a customer would see still waits for approval.'),
+  ]) }}
+  {% endif %}
+  {% call ui.dev_details() %}
+  <span>Slack sends events, buttons and <code>/athena</code> to <code>{{ public_url }}/webhooks/{{ cname }}</code>; every request must carry a valid signature and be under 5 minutes old.</span>
+  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'slack' if mode == 'bot' else 'chat_webhook' }}</code>. Settings: <code>channel</code>, <code>alert_channel</code>, <code>shared_counts</code>; a project's channel is its product setting <code>slack_channel</code>{% if mode == 'bot' and not routing_on %}; <code>routes:</code> in athena.yaml also need <code>features.chat_routing</code>{% endif %}.</span>
+  {% endcall %}
+</aside>
+</div>
+
+{{ cx.foot(hub, '/settings/connections/freescout' if conn else none, 'Next: a customer inbox') }}
+{% endblock %}

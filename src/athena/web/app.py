@@ -29,7 +29,7 @@ from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
 from ..tools import case_snapshot
-from . import companions, design_kit, ui
+from . import companions, connections, design_kit, ui
 from . import issues as issues_web
 from . import posting as posting_web
 from . import products as products_web
@@ -145,6 +145,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
         install_background(app, athena, auth=auth, page=page, check_csrf=check_csrf)
     companions.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Phase 3 §4 (flags inside)
+    connections.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Settings → Connections
 
     # ----- machine endpoints --------------------------------------------------------
 
@@ -385,6 +386,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         secret = el.setting("tool_secret") if el else None
         if not secret or not hmac.compare_digest(request.headers.get("x-athena-voice-secret", ""), secret):
             raise HTTPException(401, "bad voice tool secret")
+        if tool in (el.setting("tools_off") or []):  # turned off in Settings → Connections → Voice
+            raise HTTPException(404, f"{tool} isn't offered to this voice agent")
         p = await request.json()
         return await _voice(athena, tool, p)
 
@@ -498,8 +501,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
 
 async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]:
-    """Short, speakable answers. Case details require the caller's email to match the case."""
+    """Short, speakable answers. Case details require the caller's email to match the case; with the voice connector's
+    `caller_check: status_only` a matching email gets the status only (an email address isn't a secret)."""
     org = athena.config.organization_id
+    voice = next((c for c in athena.connectors.all() if c.type == "elevenlabs"), None)
+    status_only = bool(voice and voice.setting("caller_check") == "status_only")
 
     def verified_case(s: Any) -> Case | None:
         case = s.get(Case, str(p.get("case_id", "")).strip())
@@ -514,6 +520,8 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
             case = verified_case(s)
             if case is None:
                 return {"result": "I couldn't verify that case with that email address."}
+            if status_only:
+                return {"result": f"Case {case.id} is {case.status.replace('_', ' ')}. A person can go through the details with you."}
             last = s.scalars(select(Message).where(Message.case_id == case.id, Message.direction == "outbound")
                              .order_by(Message.created_at.desc())).first()
             return {"result": f"Case {case.id}, \"{case.title}\", is {case.status.replace('_', ' ')}.",
