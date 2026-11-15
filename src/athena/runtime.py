@@ -36,11 +36,13 @@ from .issues import Issues
 from .knowledge import KnowledgeStore
 from .learning import Learning
 from .onboarding import Onboarding
+from .overview import note_tick
 from .policy import Policy
 from .products import ProductStore
 from .redact import forget_known, install_log_redaction, remember
 from .releases import Releases
 from .reports import daily_briefing
+from .retention import Retention
 from .riskflags import RiskFlags
 from .secretbox import SecretBox
 from .setup import Setup
@@ -279,6 +281,12 @@ class Athena:
         except Exception:
             log.exception("embedding knowledge failed")
         stats["started"] = await self._dispatch_work()
+        try:  # Settings → Data & retention: keep periods, applied once a day
+            if (kept := Retention(self).tick()) is not None:
+                stats["retention"] = kept
+        except Exception:
+            log.exception("retention failed")
+        note_tick(self, stats)  # the console's "On duty · next check in N s"
         if wait and self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
         return stats

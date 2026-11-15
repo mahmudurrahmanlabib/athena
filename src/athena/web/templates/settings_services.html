@@ -1,24 +1,26 @@
 {% extends "settings_layout.html" %}{% set tab = 'services' %}
+{% import "_ui.html" as ui %}
+{#- Settings → Services: the companion services and the page watch, each opening its own page (web/companions.py). -#}
 {% block title %}Services{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css">{% endblock %}
 {% block content %}
-<h1>Services</h1>
-{% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
-<p class="note">Companion services run next to Athena from the compose file (<code>COMPOSE_PROFILES</code>, see docs/DEPLOYMENT.md), or Athena connects to ones you already run. Secrets are encrypted and only shown masked; leave a masked value as it is to keep it.</p>
-{% for svc in services %}{% set spec = specs[svc.name] %}
-<form method="post" action="/settings/services/{{ svc.name }}" class="panel stack">
-  <input type="hidden" name="token" value="{{ csrf }}">
-  <h2 style="margin-top:0">{{ svc.label }} {% if svc.connected %}<span class="chip ok">{{ svc.mode }}</span>{% else %}<span class="chip">off</span>{% endif %}</h2>
-  <p class="note">{{ svc.help }}</p>
-  <label>How<select name="mode">
-    <option value="off" {% if svc.mode == 'off' %}selected{% endif %}>Not used</option>
-    <option value="bundled" {% if svc.mode == 'bundled' %}selected{% endif %}>Bundled: the "{{ svc.profile }}" compose profile ({{ svc.bundled_url }})</option>
-    <option value="existing" {% if svc.mode == 'existing' %}selected{% endif %}>Connect an existing instance</option>
-  </select></label>
-  <label>URL<input type="text" name="url" value="{{ svc.url if svc.mode == 'existing' else '' }}" placeholder="https://{{ svc.profile }}.example.com (existing instances)"></label>
-  {% for f in spec.fields %}
-  <label>{{ f|replace('_', ' ')|capitalize }}{% if f in spec.secrets %}<input type="password" name="set_{{ f }}" value="{{ svc.secrets.get(f, '') }}" autocomplete="off">{% else %}<input type="text" name="set_{{ f }}" value="{{ svc.settings.get(f, '') }}">{% endif %}</label>
+{{ ui.page_head("Services", "Companions that run next to Athena: bundled with the compose file, or ones you already run. Each page sets one up and tests it.") }}
+{% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize ~ '.', 'ok', role='status') }}{% endif %}
+<div class="list">
+  {% for svc in services %}
+  {%- set t = svc.test %}
+  {% call ui.row(svc.label, (('Bundled · ' if svc.mode == 'bundled' else 'Yours · ') ~ svc.url) if svc.mode != 'off' else 'Not used', href='/settings/services/' ~ svc.slug, brand='n8n' if svc.name == 'n8n' else 'uptime-kuma') %}
+    {% if svc.mode == 'off' %}{{ ui.pill('Off', 'muted') }}{% elif t and t.ok %}{{ ui.pill('Up', 'ok', dot=true) }}{% elif t %}{{ ui.pill('Not reachable', 'bad', dot=true) }}{% else %}{{ ui.pill('Not tested', 'muted') }}{% endif %}{{ ui.icon('chevron-right', 16) }}
+  {% endcall %}
   {% endfor %}
-  <div class="actions"><button class="primary">Save {{ svc.label }}</button></div>
-</form>
-{% endfor %}
+  {% if watch %}
+  {% call ui.row('Page watch', {'builtin': 'Built-in watcher', 'own': 'Your own detector', 'off': 'Off'}[watch.mode] ~ ' · ' ~ watch.count ~ ' page' ~ ('s' if watch.count != 1 else ''), href='/watched-pages', icon='eye-watch') %}
+    {% if watch.failing %}{{ ui.pill(watch.failing ~ " can't be read", 'warn', dot=true) }}{% elif watch.mode == 'builtin' and watch.count %}{{ ui.pill('Watching', 'ok', dot=true) }}{% else %}{{ ui.pill(watch.mode|replace('builtin', 'Built-in')|capitalize, 'muted') }}{% endif %}{{ ui.icon('chevron-right', 16) }}
+  {% endcall %}
+  {% endif %}
+</div>
+<p class="section-foot">Secrets are encrypted with the server key and only shown as ••••last4.</p>
+{% call ui.dev_details() %}
+<p class="note mb-0">Bundled services are compose profiles (<code>COMPOSE_PROFILES</code> in .env, or <code>install.sh --with n8n,uptime-kuma</code>; see docs/DEPLOYMENT.md). API: <code>GET /api/services</code>, <code>PUT /api/services/{name}</code>, <code>POST /api/services/{name}/test</code>.</p>
+{% endcall %}
 {% endblock %}

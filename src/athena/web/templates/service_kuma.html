@@ -1,0 +1,188 @@
+{% extends "wizard.html" %}
+{% import "_ui.html" as ui %}
+{#- Connect Uptime Kuma (design: ConnectKuma, 04g). web/companions.py: svc, test, hook (the monitoring connector), token
+    (masked), src (kuma | am | json), products/chosen/monitors (Kuma monitors Athena proposes), alerts, incidents. -#}
+{% set wizard_title = "Connections" %}
+{% set wizard_badge = "Admin setup" if in_setup else none %}
+{% set wizard_layout = "solo" %}
+{% set back_url = hub %}{% set back_label = "All connections" %}
+{% if in_setup %}{% set skip_url = "/watched-pages" %}{% endif %}
+{% set continue_label = "Save and continue to watched pages" if in_setup else "Save" %}
+{% set continue_form = "kuma-form" %}
+{% block title %}Connect Uptime Kuma{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css">{% endblock %}
+{% block main_class %}cb-wide cb-modes{% endblock %}
+{% block wizard_top_end %}
+{%- set up = test and test.ok and svc.mode != 'off' %}
+<span class="cb-status {{ 'ok' if up else 'bad' if test and not test.ok and svc.mode != 'off' else '' }}"><span class="dot" aria-hidden="true"></span>{% if svc.mode == 'off' %}Off · alerts still accepted{% elif up %}{{ 'Bundled' if svc.mode == 'bundled' else 'Your own' }} · reachable{% elif test %}Not reachable{% else %}{{ 'Bundled' if svc.mode == 'bundled' else 'Your own' }} · not tested{% endif %}</span>
+<a class="cb-close" href="{{ hub }}" aria-label="Close">{{ ui.icon('x', 16) }}</a>
+{% endblock %}
+{% block content %}
+{%- set hook_path = '/webhooks/' ~ (hook.name if hook else 'monitoring') %}
+{%- set hook_url = ('http://athena:' ~ port ~ hook_path) if svc.mode == 'bundled' else (public_url ~ hook_path) %}
+{% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize ~ '.', 'ok', role='status') }}{% endif %}
+<form method="post" action="/settings/services/kuma" id="kuma-form" hidden><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="next" value="{{ 'watch' if in_setup else 'kuma' }}"></form>
+
+<div class="cb-hero">
+  {{ ui.brand_tile('uptime-kuma', 64, alt='Uptime Kuma') }}
+  <div class="cb-hero-text">
+    <h1>Connect Uptime Kuma</h1>
+    <p>Monitors tell Athena when something is down. She checks it from outside, folds related alerts into one incident, pages the team and drafts the customer notice for a person to approve.</p>
+  </div>
+  <div class="cb-mode">
+    <div class="seg" role="radiogroup" aria-label="Where Kuma runs">
+      {% for v, l in [('bundled', 'Bundled'), ('existing', 'Your own'), ('off', 'Off')] %}<label><input type="radio" name="mode" value="{{ v }}" form="kuma-form"{% if svc.mode == v %} checked{% endif %}><span>{{ l }}</span></label>{% endfor %}
+    </div>
+    <p class="note">Bundled: the uptime-kuma compose profile · Your own: its URL and sign-in · Off: alerts still accepted</p>
+  </div>
+</div>
+
+<div class="cb-cols">
+<div class="cb-main">
+
+  <section class="section" aria-labelledby="kuma-where">
+    {{ ui.section_head("Where Kuma runs", id="kuma-where") }}
+    <div class="form-rows">
+      <div class="frow when bundled"><span class="frow-label">Compose profile</span><span class="frow-value cluster">{{ ui.tag('uptime-kuma', mono=true) }}<span class="note">install.sh --with uptime-kuma</span></span>
+        {% if svc.mode == 'bundled' and test %}<span class="{{ 'ok-text' if test.ok else 'hl-tone-bad' }}">{{ 'Running' if test.ok else 'Not answering' }}</span>{% endif %}</div>
+      <div class="frow when existing"><label class="frow-label" for="kuma-url">Kuma URL</label><input id="kuma-url" type="url" name="url" form="kuma-form" value="{{ svc.url if svc.mode == 'existing' else '' }}" placeholder="https://uptime.example.com" autocomplete="off"></div>
+      <div class="frow when bundled existing"><label class="frow-label" for="kuma-user">Kuma username</label><input id="kuma-user" type="text" name="set_username" form="kuma-form" value="{{ svc.settings.get('username', '') }}" autocomplete="off"></div>
+      <div class="frow when bundled existing"><label class="frow-label" for="kuma-pw">Password</label><input id="kuma-pw" type="password" name="set_password" form="kuma-form" value="{{ svc.secrets.get('password', '') }}" autocomplete="off">{% if svc.secrets.get('password') %}<span class="frow-hint mono">{{ svc.secrets.password }} · encrypted</span>{% endif %}</div>
+    </div>
+    <p class="section-foot when bundled existing">Kuma has no API for adding monitors, so Athena signs in the way its own page does, and only to add the monitors you approve below. The password is encrypted with the server key; leave the masked value as it is to keep it.</p>
+    <div class="when off">{{ ui.callout("She won't add monitors for you. Alerts from Kuma, Alertmanager, Grafana or any JSON webhook still reach her and still open incidents.", 'info', title="Athena won't manage Kuma") }}</div>
+  </section>
+
+  <section class="section" aria-labelledby="kuma-alerts">
+    {{ ui.section_head("Send alerts to Athena", id="kuma-alerts") }}
+    <nav class="tabs cb-tabs" aria-label="Alert source">
+      <a href="?src=kuma#kuma-alerts"{% if src == 'kuma' %} aria-current="page"{% endif %}>Uptime Kuma</a>
+      <a href="?src=am#kuma-alerts"{% if src == 'am' %} aria-current="page"{% endif %}>Prometheus Alertmanager</a>
+      <a href="?src=json#kuma-alerts"{% if src == 'json' %} aria-current="page"{% endif %}>JSON webhook · Grafana</a>
+    </nav>
+    <div class="card stack">
+      {% if not hook %}
+      {% call ui.callout(tone='warn', title="No monitoring webhook yet") %}<span>Alerts reach Athena through a monitoring connector. install.sh adds one named <code>monitoring</code>; otherwise add it in athena.yaml or Settings → Connectors.</span>{% endcall %}
+      {% elif not token %}
+      {{ ui.callout("The monitoring webhook has no token, so anyone who can reach it can post alerts. Set its token (ATHENA_MONITORING_TOKEN).", 'warn') }}
+      {% endif %}
+      {% if src == 'kuma' %}
+      <ol class="cb-steps">
+        <li>In Uptime Kuma, open <b>Settings</b>, then <b>Notifications</b>, and choose <b>Setup Notification</b>. Type: <b>Webhook</b>, name: Athena, request body: <b>Preset – application/json</b>.</li>
+        <li>Post URL · {{ 'Kuma and Athena share the compose network' if svc.mode == 'bundled' else 'your Kuma reaches Athena over HTTPS' }}
+          <div class="cb-endpoint" style="margin-top:8px"><code>{{ hook_url }}</code>{{ ui.copy_button(text=hook_url) }}</div></li>
+        <li>Turn on <b>Additional Headers</b> and paste <code>{"Authorization": "Bearer …"}</code> with the token{% if token %} (<span class="mono">{{ token }}</span>){% endif %} from {{ ui.tag('ATHENA_MONITORING_TOKEN', 'muted', mono=true) }} in the server's .env.</li>
+        <li>Tick <b>Default enabled</b> and <b>Apply on all existing monitors</b>, then Save.</li>
+      </ol>
+      <p class="note mb-0">Kuma's own Test button sends a test notification: Athena acknowledges it and opens nothing.</p>
+      {% elif src == 'am' %}
+      <p class="mb-0">Add a receiver to alertmanager.yml and route the alerts you want Athena to own to it.</p>
+<pre class="cb-code">receivers:
+  - name: athena
+    webhook_configs:
+      - url: {{ public_url }}{{ hook_path }}
+        send_resolved: true
+        http_config:
+          authorization:
+            credentials: {{ token or '[ATHENA_MONITORING_TOKEN]' }}</pre>
+      <ul class="cb-levels">
+        <li>{{ ui.tag('critical') }}<span>becomes an outage (sev1); <b>warning</b> becomes sev3; anything else sev2.</span></li>
+        <li>{{ ui.tag('resource') }}<span>The alert's instance, else its service, else its job. The alertname is its signature.</span></li>
+      </ul>
+      {% else %}
+      <p class="mb-0">Any monitor that can send a JSON webhook works. Post one object per change of state:</p>
+<pre class="cb-code">curl -X POST {{ public_url }}{{ hook_path }} \
+  -H "Authorization: Bearer $ATHENA_MONITORING_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"resource": "https://example.com", "status": "down",
+       "message": "[error text]", "severity": "sev2",
+       "title": "example.com is down", "id": "[unique id]"}'</pre>
+      <p class="note mb-0"><b>Grafana:</b> add a contact point of type Webhook with the URL above and an Authorization header with the same Bearer token. Grafana sends alerts in the Alertmanager shape, so severity and resources map the same way.</p>
+      <p class="note mb-0">The id is the dedupe key. Without one, Athena uses resource, status and time, so a resent alert never opens a second incident.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="section" id="monitors" aria-labelledby="kuma-monitors">
+    {% call ui.section_head("Monitors Athena proposes" ~ (" for " ~ (chosen.name or chosen.slug) if chosen else ""), id="kuma-monitors") %}
+      {% if products|length > 1 %}<form method="get" action="/settings/services/kuma#monitors" class="cluster"><label class="sr-only" for="kuma-product">Project</label><select id="kuma-product" name="product">{% for x in products %}<option value="{{ x.id }}"{% if chosen and x.id == chosen.id %} selected{% endif %}>{{ x.name or x.slug }}</option>{% endfor %}</select><button class="sm">Show</button></form>{% endif %}
+    {% endcall %}
+    {% if svc.mode == 'off' %}
+    {% call ui.empty("Connect a Kuma first", "With Kuma connected, Athena proposes monitors for each project's website, docs and status pages for you to approve.", "activity") %}{% endcall %}
+    {% elif not chosen %}
+    {{ ui.empty("No projects yet", "Athena proposes monitors from each project's website, docs and status page. Add a project first.", "layers", "/products" if route_exists(request, '/products') else none, "Projects") }}
+    {% elif not monitors %}
+    {{ ui.empty("Nothing to propose for " ~ (chosen.name or chosen.slug), "The project has no website, docs, app or status address yet. Add them on the project, and they show here.", "globe", ("/products/" ~ chosen.id) if route_exists(request, '/products') else none, "Open the project") }}
+    {% else %}
+    <form method="post" action="/settings/services/kuma/monitors" class="stack">
+      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="product_id" value="{{ chosen.id }}">
+      <div class="list">
+        {% for m in monitors %}
+        <label class="row">
+          {% if m.exists %}<span class="tile ok">{{ ui.icon('check', 16) }}</span>{% else %}<input type="checkbox" name="url" value="{{ m.url }}" checked aria-label="Monitor {{ m.url }}">{% endif %}
+          <span class="row-main"><span class="row-title">{{ m.name }}</span><span class="row-meta">{{ m.url }}</span></span>
+          <span class="row-end">{% if m.exists %}{{ ui.pill('In Kuma', 'ok') }}{% else %}<span class="note">HTTP(s) · every 60 s</span>{% endif %}</span>
+        </label>
+        {% endfor %}
+      </div>
+      {% if monitors|rejectattr('exists')|list %}
+      <div class="cluster"><button class="primary">Create the chosen monitors in Kuma</button>{{ ui.tag('L2') }}<span class="note">Runs by your team's policy: Athena talks to Kuma only on this path.</span></div>
+      {% endif %}
+    </form>
+    {% endif %}
+  </section>
+
+  {% if incidents %}
+  <section class="section" aria-labelledby="kuma-recent">
+    {{ ui.section_head("Recent incidents", id="kuma-recent") }}
+    <div class="list">
+      {% for i in incidents %}
+      <div class="row"><span class="tile {{ 'ok' if i.status == 'resolved' else '' }}">{{ ui.icon('check-circle' if i.status == 'resolved' else 'alert-triangle', 16) }}</span>
+        <span class="row-main"><span class="row-title">{{ i.title }}</span><span class="row-meta">{{ {'open': 'Open', 'recovering': 'Recovering: waiting to verify from outside', 'resolved': 'Resolved'}.get(i.status, i.status) }} · {{ linked.get(i.id, 0) }} case{{ 's' if linked.get(i.id, 0) != 1 }} linked · last alert {{ i.last_seen.strftime('%d %b %H:%M') }} UTC</span></span>
+        <span class="row-end">{{ ui.tag(i.severity, 'muted') }}</span></div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+</div>
+
+<aside class="cb-aside" aria-label="About this connection">
+  <div class="card" id="test">
+    <div class="spread"><h2>Connection test</h2><span class="note">{% if test %}{{ test.at[:16]|replace('T', ' ') }} UTC{% else %}read-only{% endif %}</span></div>
+    {% if test %}
+    <ul class="cb-tests">
+      {% for s in test.steps %}<li class="{{ 'ok' if s.ok else 'bad' if s.ok is false else 'wait' }}">{{ ui.icon('check-circle' if s.ok else 'x-circle' if s.ok is false else 'circle', 16) }}<span>{{ s.text }}{% if s.sub %}<small>{{ s.sub }}</small>{% endif %}</span></li>{% endfor %}
+    </ul>
+    {% else %}<p class="note mb-0">Not tested yet. The test opens Kuma's address and signs in, nothing more.</p>{% endif %}
+    <form method="post" action="/settings/services/kuma/test"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm block">{{ ui.icon('refresh', 16) }}{{ 'Run test again' if test else 'Test connection' }}</button></form>
+  </div>
+
+  <div class="card">
+    <h2>Last alerts in</h2>
+    {% if alerts %}
+    <ul class="cb-tests">
+      {% for e in alerts %}<li class="{{ 'bad' if (e.payload or {}).get('status') == 'down' else 'ok' }}">{{ ui.icon('activity', 16) }}<span>{{ (e.payload or {}).get('title') or (e.payload or {}).get('resource') or e.event_type }}<small>{{ ((e.payload or {}).get('status') or '')|capitalize }} · {{ e.created_at.strftime('%d %b %H:%M') }} UTC</small></span></li>{% endfor %}
+    </ul>
+    {% else %}<p class="note mb-0">No alerts yet. Kuma's first real down or up shows here.</p>{% endif %}
+  </div>
+
+  <div class="card">
+    <h2>What Athena does with an alert</h2>
+    <ul class="cb-levels">
+      <li>{{ ui.icon('globe', 16) }}<span><b>Checks it from outside.</b> HTTP with up to 5 redirects, DNS and TLS expiry. Read-only, and never private addresses.</span></li>
+      <li>{{ ui.icon('layers', 16) }}<span><b>One incident per root cause.</b> Hosts, URLs, ids and numbers are stripped from each message. Same signature, same window: same incident.</span></li>
+      <li>{{ ui.icon('link', 16) }}<span><b>Links customer cases.</b> Tickets about the outage join the incident.</span></li>
+      <li>{{ ui.icon('check-circle', 16) }}<span><b>Recovering isn't resolved.</b> When every resource is back up, the incident waits for Athena to verify it.</span></li>
+    </ul>
+    <p class="note mb-0">Folding alerts into incidents is plain code, so it keeps working when the model provider is down; checking from outside and the customer notice are Athena's work.</p>
+  </div>
+</aside>
+</div>
+
+{% call ui.dev_details() %}
+<div class="stack">
+  <p class="note mb-0">Bundled Kuma listens on <code>127.0.0.1:3001</code> on the server only: open it over an SSH tunnel. Inside the compose network Athena is <code>http://athena:{{ port }}</code>.</p>
+  <p class="note mb-0">Creating monitors needs python-socketio on the server (<code>pip install "athena-support[kuma]"</code>). API: <code>GET /api/products/{id}/monitors</code>, <code>POST /api/products/{id}/monitors</code> <code>{"urls": [...]}</code>, <code>POST /api/services/uptime_kuma/test</code>.</p>
+</div>
+{% endcall %}
+{% endblock %}

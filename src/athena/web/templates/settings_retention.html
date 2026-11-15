@@ -1,0 +1,74 @@
+{% extends "settings_layout.html" %}{% set tab = 'retention' %}
+{% import "_ui.html" as ui %}
+{#- Settings → Data & retention (audit: personal data had no retention rule). web/retention.py, athena/retention.py. -#}
+{% block title %}Data & retention{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css">{% endblock %}
+{% block content %}
+{{ ui.page_head("Data & retention", "How long Athena keeps what customers sent, and how to delete one customer's data. Nothing is deleted until you choose a period.") }}
+{% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize ~ '.', 'ok', role='status') }}{% endif %}
+
+<section class="section">
+  {{ ui.section_head("Keep periods") }}
+  <form method="post" action="/settings/retention/periods" class="stack" id="periods">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="form-rows rt-periods">
+      {% for key, src in sources.items() %}
+      <div class="frow">
+        <label class="frow-label" for="rt-{{ key }}">{{ src.label }}</label>
+        <select id="rt-{{ key }}" name="{{ key }}">
+          {% for days, label in choices %}<option value="{{ days if days else '' }}"{% if periods[key] == days %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        {%- set n = preview[key] %}
+        <span class="frow-hint">{{ src.what }}{% if n is not none %} · <b>{{ n }}</b> would go today{% endif %}</span>
+      </div>
+      {% endfor %}
+      <div class="frow"><span class="frow-label">Audit log</span><span class="frow-value">Kept</span><span class="frow-hint">Who approved, sent or changed what. Entries about deleted cases keep who and when, and lose their details.</span></div>
+    </div>
+    <div class="cluster">
+      <button class="primary">Save keep periods</button>
+      <span class="note">Athena applies them once a day, in plain code.{% if last %} Last run {{ last.at[:16]|replace('T', ' ') }} UTC: {{ last.cases }} cases, {{ last.events }} events, {{ last.agent_runs }} runs removed.{% endif %}</span>
+    </div>
+  </form>
+  {% if preview.values()|select('number')|sum %}
+  <form method="post" action="/settings/retention/apply" class="cluster">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <button class="danger">{{ ui.icon('trash', 16) }}Apply now</button><span class="note">Removes what the saved periods say has expired. It can't be undone.</span>
+  </form>
+  {% endif %}
+</section>
+
+<section class="section" id="customer">
+  {{ ui.section_head("Delete one customer's data") }}
+  <div class="card stack">
+    <p class="mb-0">Find a customer by their exact email address. Deleting removes every case of theirs with its messages, drafts, replies sent, follow-ups and survey answers, knowledge kept only about them, and events that name them. It can't be undone.</p>
+    <form method="get" action="/settings/retention#customer" class="cluster" role="search">
+      <label class="sr-only" for="rt-q">Customer email</label>
+      <input id="rt-q" type="email" name="q" value="{{ q }}" placeholder="customer@example.com" required style="flex:1 1 260px">
+      <button>{{ ui.icon('search', 16) }}Find</button>
+    </form>
+    {% if q and not found %}{{ ui.callout("No customer with that exact email.", 'info') }}{% endif %}
+    {% for c in found %}
+    <form method="post" action="/settings/retention/customers/{{ c.id }}/delete" class="well stack">
+      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="q" value="{{ q }}">
+      <div class="spread"><b>{{ c.name or c.email }}</b><span class="note">{{ c.email }}</span></div>
+      <p class="note mb-0">{{ c.cases }} case{{ 's' if c.cases != 1 }} · {{ c.messages }} message{{ 's' if c.messages != 1 }}{% if c.knowledge %} · {{ c.knowledge }} knowledge entr{{ 'ies' if c.knowledge != 1 else 'y' }} about them{% endif %}</p>
+      {{ ui.field("Type their email to confirm", "confirm", autocomplete="off", required=true, id="rt-confirm-" ~ c.id) }}
+      <div class="cluster"><button class="danger">{{ ui.icon('trash', 16) }}Delete this customer's data</button></div>
+    </form>
+    {% endfor %}
+    <p class="note mb-0">The audit log records who deleted data and when, with a short one-way reference instead of the email address.</p>
+  </div>
+</section>
+
+<section class="section">
+  {{ ui.section_head("Redacted before it's stored or sent") }}
+  <div class="card stack">
+    <p class="mb-0">Before text reaches the model or goes out in a draft, Athena strips secrets: API keys and tokens, private keys, passwords in config lines, and card numbers. Names, email addresses and phone numbers stay, because people need them to help the customer.</p>
+    <p class="note mb-0">Connector tokens, the model key and two-factor seeds are encrypted with the server's secret key and only shown as ••••last4.</p>
+  </div>
+</section>
+
+{% call ui.dev_details() %}
+<p class="note">JSON: <code>GET /api/retention</code>, <code>PUT /api/retention</code> <code>{"periods": {"closed_cases": 365}}</code>, <code>GET /api/retention/customers?q=email</code>, <code>POST /api/retention/customers/{id}/delete</code> <code>{"confirm": "email"}</code>. Stored in kv <code>retention/periods</code>; applied by the supervisor's tick once a day.</p>
+{% endcall %}
+{% endblock %}

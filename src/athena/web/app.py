@@ -32,6 +32,7 @@ from ..tools import case_snapshot
 from . import agent as agent_web
 from . import companions, connections, design_kit, ui
 from . import issues as issues_web
+from . import overview as overview_web
 from . import posting as posting_web
 from . import products as products_web
 from . import releases as releases_web
@@ -395,7 +396,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     # ----- console --------------------------------------------------------------------
 
-    @app.get("/", response_class=HTMLResponse)
+    @app.get("/inbox", response_class=HTMLResponse)
     async def inbox(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         cases, incidents = athena.attention_queue()
         with athena.db.session() as s:
@@ -404,6 +405,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             open_incidents = list(s.scalars(select(Incident).where(Incident.status != "resolved").limit(20)))
         return page(request, "inbox.html", r, cases=open_cases, incidents=open_incidents, attention={c.id for c in cases},
                     metrics=metrics(athena, 7, scope=scope_for(r)), model_available=athena.brain.available)
+
+    overview_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf, inbox=inbox)  # / by role, Health actions, retention
 
     @app.get("/cases/{case_id}", response_class=HTMLResponse)
     async def case_page(case_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
