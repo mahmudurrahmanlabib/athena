@@ -8,6 +8,15 @@ change settings or behavior, and its entry says how.
 
 ### Added
 
+- Athena's redesign in the chat: the sign-in page with Athena's owl (Show password, **Forgot your password?** that
+  names the Admins to ask and gives a message to send them, and an expired temporary password explained), a
+  **Choose your own password** page with a strength meter and the rules as they're met, and the owl as Athena's mark
+  in the sidebar, on the home and beside Athena's replies. With Athena's newer API the sidebar gets a project
+  switcher (the person's Athena projects, each kept as a chat project), the home shows a support engineer's morning
+  brief and their **Athena sends my replies** choice, or for an Admin the drafts waiting and **Finish setting up**,
+  and the Athena dashboard gets a **Setup** tab with the checklist, connector tests and **Ask Athena to finish**,
+  which starts a chat with a live setup checklist above it. Parts an older Athena doesn't answer are left out.
+
 - `AUTH_MODE=athena`: people sign in with their own Athena accounts (email, password, and a two-factor code when
   they turned it on) instead of the shared `PASSWORD`. A temporary password must be replaced first, on a screen like
   the sign-in page, and the account menu gets **Change password** and, with `ATHENA_CONSOLE_URL`, **Open console**.

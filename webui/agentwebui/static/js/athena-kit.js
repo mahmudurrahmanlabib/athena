@@ -6,6 +6,32 @@ import { Icon } from './icons.js';
 
 const POLL_MS = 30000;
 const REFRESH = 'awl:athena-refresh';
+export const ATHENA_AGENT = 'athena'; // AGENT_ATHENA_COMMAND in .env: Athena as the chat's agent
+
+// Athena's mini owl (static/brand/athena-owl.svg, the console's owl.svg) on its tile: Athena's mark on the sign-in
+// pages, in the sidebar, on the home and beside the Athena tab. The tile is drawn from the theme's tokens.
+const OWL = new URL('../brand/athena-owl.svg', import.meta.url).href;
+export function OwlMark({ size = 28, label }) {
+  const owl = Math.round(size * 0.64);
+  return html`<span class="owl-tile" style=${`width: ${size}px; height: ${size}px; border-radius: ${Math.round(size * 0.28)}px`}
+    role=${label ? 'img' : undefined} aria-label=${label || undefined} aria-hidden=${label ? undefined : 'true'}>
+    <img src=${OWL} alt="" width=${owl} height=${owl} /></span>`;
+}
+
+// A page in Athena's console (ATHENA_CONSOLE_URL), or null without one: then there is no link to show.
+export function consoleHref(path) {
+  const base = store.get().consoleUrl;
+  if (!base) return null;
+  if (/^https?:\/\//i.test(path || '')) return path;
+  return `${base.replace(/\/+$/, '')}/${String(path || '').replace(/^\/+/, '')}`;
+}
+
+// The signed-in person's first name: Athena's account, else USER_NAME in .env.
+export function firstName() {
+  const { athenaUser, config } = store.get();
+  const name = athenaUser?.name || config?.user_name || '';
+  return name.trim().split(/\s+/)[0] || '';
+}
 
 // Like api() in lib.js, but it keeps the body of a 202 and reads Athena's {"detail": …} errors.
 export async function ath(path, { method = 'GET', body } = {}) {

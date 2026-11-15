@@ -9,10 +9,11 @@ import { ModelPicker } from './picker.js';
 import { Palette, Shortcuts } from './palette.js';
 import { Confirm, Toasts, Dialog, closeTopLayer } from './ui.js';
 import { Icon } from './icons.js';
-import { SignIn, ChangePassword, SystemState, OfflineBanner, Loading } from './states.js';
+import { SignIn, Forgot, ChangePassword, SystemState, OfflineBanner, Loading } from './states.js';
 import { FilesScreen, FilePicker } from './files.js';
 import { AthenaScreen } from './athena.js';
 import { ProjectDialog, MoveDialog } from './projects.js';
+import { loadAthena } from './athena-home.js';
 import { VoiceMode } from './voice.js';
 import { loadConfig, loadChats, loadProjects, onRoute, newChat, openPalette, openPicker, toggleSidebar, stop, renameChat, chatTarget, switchModel } from './actions.js';
 
@@ -88,8 +89,9 @@ function Shell() {
 }
 
 function App() {
-  const { signedIn, config, bootError, mustChange, changingPassword } = useStore((s) => ({
-    signedIn: s.signedIn, config: s.config, bootError: s.bootError, mustChange: s.mustChange, changingPassword: s.changingPassword }));
+  const { signedIn, config, bootError, mustChange, changingPassword, authView } = useStore((s) => ({
+    signedIn: s.signedIn, config: s.config, bootError: s.bootError, mustChange: s.mustChange, changingPassword: s.changingPassword,
+    authView: s.authMode === 'athena' ? s.authView : null }));
   useEffect(() => {
     const onHash = () => onRoute();
     window.addEventListener('hashchange', onHash);
@@ -130,7 +132,7 @@ function App() {
     return () => { window.removeEventListener('keydown', onKey); clearInterval(poll); };
   }, []);
   if (bootError) return html`<${SystemState} kind="error" detail=${bootError} />`;
-  if (signedIn === false) return html`<${SignIn} /><${Toasts} />`;
+  if (signedIn === false) return html`${authView === 'forgot' ? html`<${Forgot} />` : html`<${SignIn} />`}<${Toasts} />`;
   if (signedIn && (mustChange || changingPassword)) return html`<${ChangePassword} forced=${mustChange} /><${Toasts} />`;
   if (!config) return html`<${Loading} />`;
   return html`<${Shell} /><${Overlay} /><${Voice} /><${Toasts} />`;
@@ -141,11 +143,13 @@ async function boot() {
     const session = await api('/api/session');
     store.set({ passwordRequired: session.password_required, emailRequired: session.email_required, signedIn: session.signed_in,
       authMode: session.mode || 'password', athenaUser: session.user || null, consoleUrl: session.console_url || null,
-      mustChange: !!session.must_change_password });
+      oneSignIn: !!session.one_sign_in, mustChange: !!session.must_change_password });
+    if (session.signed_in) store.set({ authView: null });
     if (!session.signed_in || session.must_change_password) return;
     const config = await loadConfig();
     brandDefaults(config.brand);
     await Promise.all([loadChats(), loadProjects()]);
+    if (config.athena?.enabled) loadAthena().catch(() => {}); // the person's projects, profile and what needs them; not waited for
     const { chats, chatPrefs } = store.get();
     if (!location.hash.replace(/^#\/?/, '') && chatPrefs.startPage === 'last' && chats.find((c) => !c.archived)) {
       history.replaceState(null, '', `#/c/${chats.find((c) => !c.archived).id}`);

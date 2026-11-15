@@ -33,6 +33,15 @@ async def fake_athena(aiohttp_server):
             return web.json_response({"queued": True, "reason": None}, status=202)
         if tail == "drafts/drf_1/approve":
             return web.json_response({"detail": "draft drf_1 is at r3, not r2"}, status=409)
+        if tail == "me/projects":
+            return web.json_response([{"id": "prd_1", "slug": "klasio", "name": "Klasio", "logo": None, "needs_you": 2}])
+        if tail == "me/profile" and request.method == "PUT":
+            return web.json_response({**body, "initials": "LE"})
+        if tail == "setup":
+            return web.json_response({"steps": [{"id": "admin", "label": "Admin account", "state": "done"}],
+                                      "complete": False, "next": "model"})
+        if tail == "connectors/freescout-main/test":
+            return web.json_response({"ok": True, "summary": "signed in", "checked_at": "2026-11-15T09:00:00Z", "ms": 120})
         if tail == "slow":
             await asyncio.sleep(5)
         if tail == "html":
@@ -96,15 +105,46 @@ async def test_posts_send_the_json_body_and_keep_athenas_status(settings_for, cl
     assert missing.status == 404 and await missing.json() == {"detail": "Not Found"}
 
 
+async def test_the_home_and_setup_paths_pass_through(settings_for, client_for, fake_athena):
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    projects = await client.get("/api/athena/me/projects")
+    assert projects.status == 200 and (await projects.json())[0]["name"] == "Klasio"
+    setup = await client.get("/api/athena/setup")
+    assert setup.status == 200 and (await setup.json())["next"] == "model"
+    tested = await client.post("/api/athena/connectors/freescout-main/test", json={})
+    assert tested.status == 200 and (await tested.json())["ok"] is True
+    assert fake_athena.seen[-1]["path"] == "/api/connectors/freescout-main/test"
+    # An Athena that doesn't have a route yet answers 404 as it is, so the page can leave that part out.
+    for path in ("me/morning", "me/profile", "health/details"):
+        missing = await client.get(f"/api/athena/{path}")
+        assert missing.status == 404 and await missing.json() == {"detail": "Not Found"}
+        assert fake_athena.seen[-1]["path"] == f"/api/{path}"
+
+
+async def test_the_person_saves_their_own_profile_with_put(settings_for, client_for, fake_athena):
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    saved = await client.put("/api/athena/me/profile", json={"auto_send": "routine"})
+    assert saved.status == 200 and await saved.json() == {"auto_send": "routine", "initials": "LE"}
+    sent = fake_athena.seen[-1]
+    assert sent["method"] == "PUT" and sent["path"] == "/api/me/profile" and sent["body"] == {"auto_send": "routine"}
+    assert (await client.put("/api/athena/me/profile", json=["auto_send"])).status == 400
+    elsewhere = await client.put("/api/athena/me/profile", json={}, headers={"Origin": "https://evil.example"})
+    assert elsewhere.status == 403
+    assert len(fake_athena.seen) == 1
+
+
 @pytest.mark.parametrize("method, path", [
     ("GET", "secrets"), ("GET", "configure"), ("GET", "chat"), ("GET", "cases/cas_1/messages"),
     ("GET", "drafts/drf_1/approve"), ("POST", "inbox"), ("POST", "drafts/drf_1/delete"), ("POST", "events"),
     ("GET", "cases/../configure"), ("GET", "cases/..%2Fconfigure"), ("GET", "cases/a.b"), ("GET", "knowledge/kb_1"),
     ("POST", "knowledge/kb_1/status/x"), ("GET", "inbox/"),
+    ("GET", "me/github"), ("GET", "me/scope"), ("GET", "me/auto-sends"), ("GET", "me"), ("POST", "me/profile"),
+    ("PUT", "me/morning"), ("PUT", "cases/cas_1"), ("PUT", "setup"), ("POST", "setup/skip/model"), ("GET", "health"),
+    ("GET", "connectors"), ("GET", "connectors/freescout-main/test"), ("POST", "connectors/a/b/test"), ("GET", "users"),
 ])
 async def test_paths_outside_the_allowlist_never_reach_athena(settings_for, client_for, fake_athena, method, path):
     client = await client_for(athena_settings(settings_for, fake_athena))
-    response = await client.request(method, f"/api/athena/{path}", json={} if method == "POST" else None)
+    response = await client.request(method, f"/api/athena/{path}", json={} if method in ("POST", "PUT") else None)
     assert response.status == 404
     assert fake_athena.seen == []
 
