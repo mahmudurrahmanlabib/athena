@@ -22,7 +22,8 @@
 .pp-row-top .pp-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pp-row-mid { font-size: 13px; }
 .pp-email { flex: 1; min-width: 0; color: var(--tx-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pp-last { color: var(--tx-4); white-space: nowrap; }
+.pp-last { color: var(--tx-4); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-row-mid { flex-wrap: wrap; row-gap: 2px; }  /* long sign-in notes drop under the email instead of spilling out */
 .pp-row-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .pp-role { font-size: 13px; color: var(--tx-2); margin-right: 4px; }
 .pp-none { margin: 0; padding: 32px 16px; text-align: center; font-size: 14px; color: var(--tx-4); }

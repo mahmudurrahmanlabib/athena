@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### The redesign: onboarding for everyone, in the purple glass look
+
+- **A new console look.** Dark purple glass, Apple-like type, the mini owl, checked brand tiles for every service, a left sidebar with a project switcher, and phone-width layouts. `/settings/design` shows every component.
+- **Sign-in.** The owl art on the left, "Forgot your password?" asks an Admin by name (there is still no self-service reset), and first sign-in goes straight to choosing a password. Unused temporary passwords expire after 72 hours (Settings → Access).
+- **Admin setup** is a six-step wizard: your account, Athena's brain, workspace and people, connections, tools and MCP (with "Athena in your Claude"), and the first product. `/setup/install` builds the install command.
+- **Connections hub** (`/settings/connections`): Slack (pick an existing channel, a channel per project, counts only in shared channels), FreeScout (mailboxes → projects), GitHub, community feeds, voice, n8n, Uptime Kuma, page watch, Health.
+- **Projects are products.** Add a product any time (`/projects/new`): logo, sources, learning with live progress, review and go live. Inboxes attached to a project tag their new cases.
+- **People & access.** Invite many people at once; each temporary password is shown once, with the sign-in link and the password copied separately. Per person: projects, inboxes, approval level per project, and whether Athena may send their replies. Teams are a shortcut for assigning many people.
+- **Support agent onboarding** (`/welcome`): Crisp inboxes and operator, your own Claude, working hours with weekends, Slack. Then **Your morning** (`/morning`): what needs you in order, what Athena already did, meetings, quests.
+- **Your profile, calendar and knowledge.** Gravatar, a Gravatar link or an uploaded photo; every setting editable; Google Calendar (and TidyCal through it) for meeting reminders; knowledge you can write, upload or source, with versions and a lead's verification.
+- **Routines, tech watch, goals and quests** per project, counted from records. Points only for outcomes, never for approving unedited drafts.
+- **On duty** (`/`) is the home for Admins and Leads; Support engineers land on their morning. The inbox moved to `/inbox`. **Data & retention** in Settings.
+- **Auto-send** (`features: {auto_send: true}`, off by default): an Admin allows it per project and per person, each person opts in (off, routine replies only, or all), and a safe L3 reply goes out 60 seconds later under their name unless cancelled. L4+, refunds, security, flagged customers and anything Athena isn't sure of always wait for a person.
+- **Chat app**: the same sign-in story, the agent's home with their projects and morning, the admin's home, setup by chat, and an Athena › Setup tab.
+
 ### One repository
 
 - The chat app moved into this repository as `webui/` (Athena's copy of AgentWebUI, MIT), from the separate `athena-webui` repository. `deploy/agentwebui/` builds it from `webui/` by default (`AGENTWEBUI_SRC` still overrides), `docker compose build webui` works, `install.sh --build-webui` builds it, the GHCR image workflow no longer needs `ATHENA_WEBUI_TOKEN`, and CI runs its tests in a `webui` job. `webui/UPSTREAM.md` says how to take upstream changes.
