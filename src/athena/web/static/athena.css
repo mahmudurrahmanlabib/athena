@@ -700,3 +700,11 @@ form.inline { display: inline; }
 .subnav-dev > summary::-webkit-details-marker { display: none; }
 .subnav-dev > summary > svg:last-child { transition: transform .15s; color: var(--tx-4); }
 .subnav-dev[open] > summary > svg:last-child { transform: rotate(180deg); }
+/* Chat fills the window: the page doesn't scroll, the chat app inside does. */
+@media (min-width: 901px) {
+  body.chat-page .shell { height: 100vh; padding-bottom: 20px; box-sizing: border-box; }
+  body.chat-page .shell-main { height: 100%; }
+  body.chat-page .shell-main > main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  body.chat-page .chat-embed { flex: 1; height: auto; min-height: 420px; }
+}
+@media (max-width: 640px) { .chat-embed-bar > span, .ask-kbd { display: none; } }
