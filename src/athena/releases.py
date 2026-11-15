@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from . import routines
 from .db import Case, Customer, DevIssue, Draft, Knowledge, Message, Product, now
 from .db_releases import Release, ReleaseChecklistItem
 from .db_sources import KnowledgeReview, ProductSource
@@ -186,6 +187,8 @@ class Releases:
                     issue.state, issue.updated_at = "deployed", now()
             product = s.get(Product, rel.product_id) if rel.product_id else None
             tag, url, case_ids = rel.tag, rel.url, list(rel.matched.get("case_ids") or [])
+            if not routines.runs(self.db, "release_followups", rel.product_id):
+                case_ids = []  # switched off for this project (Routines page): the deploy is recorded, nobody is drafted to
             name = product.name if product else rel.repo
             team = (product.signature if product and product.signature else None) or self.athena.config.policy.team_name
         drafts = []

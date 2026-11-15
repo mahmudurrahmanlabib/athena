@@ -481,6 +481,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     posting_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: marketplace
     issues_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: github_drafts
     releases_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: release_followups
+    from .routines import install as install_routines  # Routines, Tech watch, Goals and quests (redesign 07)
+    install_routines(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)
 
     @app.get("/chat")
     async def chat_new(r: Reviewer = Depends(reviewer)) -> RedirectResponse:

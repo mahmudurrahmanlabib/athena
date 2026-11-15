@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
+from . import routines
 from .db import Approval, Case, Customer, Draft, Knowledge, Product, now
 from .db_learning import DraftEdit
 from .policy import Level
@@ -142,6 +143,8 @@ class Learning:
             case = s.get(Case, draft.case_id) if draft.case_id else None
             customer = s.get(Customer, case.customer_id) if case and case.customer_id else None
             product_id = case.product_id if case else None
+        if not routines.runs(self.db, "edit_learning", product_id):
+            return None  # switched off for this project (Routines page)
         names = [customer.name, *customer.name.split()] if customer and customer.name else []
         before, after = redact_personal(original.body, names=names), redact_personal(draft.body, names=names)
         tags = classify(before, after, self._saved_replies(product_id))
@@ -327,6 +330,8 @@ class Learning:
         if self.db.kv_get("learning", "profiles_week") != week:
             self.db.kv_set("learning", "profiles_week", week)
             for p in self.athena.products.all():
+                if not routines.runs(self.db, "edit_learning", p.id):
+                    continue
                 profile = self.build_profile(p.id)
                 if profile:
                     await self.propose_profile(p.id, profile)

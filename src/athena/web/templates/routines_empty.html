@@ -1,0 +1,9 @@
+{% extends "wizard.html" %}
+{#- /routines (and /goals) when the person has no project yet. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Routines{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css">{% endblock %}
+{% block content %}
+{% set add = '/projects/new' if route_exists(request, '/projects/new') else ('/products' if route_exists(request, '/products') else none) %}
+{{ ui.empty('No projects yet', "Athena's routines, tech watch and goals are set per project. Add a project first, or ask an admin to give you one.", 'package', add, 'Add a project' if add else none) }}
+{% endblock %}

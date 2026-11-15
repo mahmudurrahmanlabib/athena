@@ -84,10 +84,12 @@ class WebWatch(Connector):
     def pages(self) -> list[dict[str, Any]]:
         out = [{**p, "guard": False} for p in self.setting("pages", []) or []]
         if self._db_pages_on():
+            from ..routines import all_switched_off
             from ..watch import WatchStore
 
+            off = all_switched_off(self.ctx.db)
             for row in WatchStore(self.ctx.db, self.ctx.config.organization_id).all(connector=self.name):
-                if row.enabled:
+                if row.enabled and "page_watch" not in off.get(row.product_id or "", ()):
                     out.append({"id": row.id, "url": row.url, "label": row.label, "every_minutes": row.every_minutes,
                                 "css": row.css, "region_regex": row.region_regex, "ignore_regex": row.ignore_regex,
                                 "min_changed_chars": row.min_changed_chars, "render_js": row.render_js,

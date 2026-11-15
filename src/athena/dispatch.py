@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from . import routines
 from .connectors.base import ConnectorSet, Delivery
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .identity import ConfigIdentityProvider, IdentityProvider
@@ -159,6 +160,8 @@ class Dispatcher:
             product = s.get(Product, case.product_id) if case.product_id else None
             template = (product.settings or {}).get("acknowledgment_template") if product else None
             product_name = product.name if product else (case.product or "")
+        if not routines.runs(self.db, "ack", case.product_id):
+            return None  # switched off for this project (Routines page)
         fields = {"customer_name": name, "case_id": case_id, "team_name": self.config.policy.team_name, "product_name": product_name}
         try:
             body = (template or self.config.policy.acknowledgment_template).format(**fields)

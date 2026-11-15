@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from .connectors.chat_bot import Button, ChatBot, ChatMessage, Field, Row, private
 from .db import Approval, Case, Draft, Knowledge, QuestLog, ScheduledJob, TeamMember, now
 from .events import OPEN_STATUSES
+from .goals import QUEST_POINTS
 from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
@@ -32,8 +33,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("athena.team")
 
-# Points per quest kind: a fixed table for now. Goals and gamification (R16) tune it later.
-POINTS = {"approval": 10, "sla": 15, "followup": 5, "knowledge": 5, "work": 10}
+# Points per quest kind come from goals.py: only outcomes earn points, so approving, first responses and follow-ups
+# earn nothing on their own (decision 6). The console's quests (goals.quests_for) use the same rows and keys.
+POINTS = QUEST_POINTS
 MAX_QUESTS = 10
 NOTIFY_LEVELS = ("all", "important", "briefing")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -498,7 +500,7 @@ class TeamDesk:
             done, outcome = await bot.decision(user, "approve", q.ref, d.revision if d else 0)
             if done:
                 self._finish(q)
-            await self._say(bot, channel, outcome + (f" (+{q.points} points)" if done else ""))
+            await self._say(bot, channel, outcome + (f" (+{q.points} points)" if done and q.points else ""))
         elif verb == "snooze":
             with self.db.session() as s:
                 s.get(QuestLog, q.id).status = "snoozed"
@@ -510,7 +512,7 @@ class TeamDesk:
                 await self._say(bot, channel, f"\"{q.title}\" still looks open. Use Open or Approve, then mark it done.")
             else:
                 self._finish(q)
-                await self._say(bot, channel, f"Nice. +{q.points} points.")
+                await self._say(bot, channel, "Nice." + (f" +{q.points} points." if q.points else ""))
 
     def _finish(self, q: QuestLog) -> None:
         with self.db.session() as s:
@@ -558,18 +560,21 @@ class TeamDesk:
         logged = self._log_quests(who, day, quests)
         y = self.yesterday(who, member, at)
         lines = [f"**Good {'morning' if local(member, at).hour < 12 else 'day'}, {who.display_name}.** Your briefing for {day}:",
-                 f"Yesterday: {y['quests']} quests done ({y['points']} points), {y['approved']} drafts approved, "
-                 f"{y['resolved']} of your cases resolved. Streak: {y['streak']} day{'s' if y['streak'] != 1 else ''}."]
+                 f"Yesterday: {y['quests']} quests done" + (f" ({y['points']} points)" if y["points"] else "")
+                 + f", {y['approved']} drafts approved, {y['resolved']} of your cases resolved. "
+                 f"Streak: {y['streak']} day{'s' if y['streak'] != 1 else ''}."]
         rows = []
         open_quests = [(q, logged[q.key]) for q in quests if q.key in logged and logged[q.key].status == "open"]
         if open_quests:
-            lines.append(f"Today's quests ({sum(q.points for q, _ in open_quests)} points on offer):")
+            offer = sum(q.points for q, _ in open_quests)
+            lines.append("Today's quests" + (f" ({offer} points on offer)" if offer else "") + ":")
             for q, row in open_quests:
                 buttons = [Button("Open", "athena_quest_open", row.id, url=q.url)] if q.url else []
                 if q.draft_value:
                     buttons.append(Button("Approve", "athena_quest_approve", row.id, style="primary"))
                 buttons += [Button("Snooze", "athena_quest_snooze", row.id), Button("Done", "athena_quest_done", row.id)]
-                rows.append(Row(bot.markup(f"• {bot.escape(private(q.title))} · **{q.points} pts**"), buttons))
+                pts = f" · **{q.points} pts**" if q.points else ""
+                rows.append(Row(bot.markup(f"• {bot.escape(private(q.title))}{pts}"), buttons))
         else:
             lines.append("No quests waiting for you right now. I'll nudge you if something comes up.")
         return bot.markup("\n".join(lines)), rows
