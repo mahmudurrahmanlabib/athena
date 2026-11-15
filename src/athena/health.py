@@ -77,11 +77,20 @@ def collect(athena: Athena) -> dict[str, Any]:
             mcp.append({"name": server.name, "tools": 0, "connected": False})
             checks.append(Check("bad", "mcp", f"MCP server {server.name} isn't connected"))
     order = {"bad": 0, "warn": 1, "ok": 2}
-    return {"checks": [asdict(c) for c in sorted(checks, key=lambda c: order[c.level])],
-            "model": {"describe": brain.describe(), "available": brain.available, "reason": reason},
-            "connectors": connectors, "mcp_servers": mcp,
-            "features": {k: bool(cfg.features.get(k)) for k in FEATURES},
-            "public_url": cfg.web.public_url, "webhooks": athena.db.kv_get("health", "webhooks")}
+    out = {"checks": [asdict(c) for c in sorted(checks, key=lambda c: order[c.level])],
+           "model": {"describe": brain.describe(), "available": brain.available, "reason": reason},
+           "connectors": connectors, "mcp_servers": mcp,
+           "features": {k: bool(cfg.features.get(k)) for k in FEATURES},
+           "public_url": cfg.web.public_url, "webhooks": athena.db.kv_get("health", "webhooks")}
+    from .health_report import report
+
+    try:  # the Health page's groups, words first (health_report.py); never let it take the page down
+        out.update(report(athena, out))
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger("athena.health").exception("health report failed")
+    return out
 
 
 async def test_connector(athena: Athena, name: str, *, send: bool = False) -> dict[str, Any]:

@@ -49,8 +49,11 @@ def test_console_requires_a_reviewer_and_shows_cases(setup):
     asyncio.run(athena.ingest(message_event(body="Checkout returns 500")))
     assert client.get("/").status_code == 401
     assert client.get("/", auth=("lead", "wrong")).status_code == 401
-    r = client.get("/", auth=("lead", "lead-token"))
+    r = client.get("/", auth=("lead", "lead-token"))  # a Lead's home is the overview; the case list is the inbox
+    assert r.status_code == 200 and "Cases taken in" in r.text and 'href="/inbox"' in r.text
+    r = client.get("/inbox", auth=("lead", "lead-token"))
     assert r.status_code == 200 and "Help" in r.text
+    assert "Help" in client.get("/", auth=("agent", "agent-token")).text  # a Support engineer without /morning: the inbox
     assert 'href="/static/owl.svg"' in r.text  # Athena's owl: favicon and header mark
     assert client.get("/static/owl.svg").headers["content-type"].startswith("image/svg+xml")
 

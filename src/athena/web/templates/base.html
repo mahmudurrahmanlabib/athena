@@ -24,7 +24,9 @@
 <a class="nav-link" href="{{ href }}"{% if active %} aria-current="page"{% endif %}>{{ ui.icon(icon, 18) }}<span class="label">{{ label }}</span>{% if badge %}{{ ui.badge(badge, label=badge ~ ' waiting') }}{% elif count is not none %}<span class="count">{{ count }}</span>{% endif %}</a>
 {%- endmacro %}
 {%- set navlinks -%}
-  {{ navlink('/', 'Inbox', 'inbox', path == '/' or path.startswith('/cases/')) }}
+  {%- set overview_home = me and me.role in ('admin', 'lead', 'operator') %}
+  {% if overview_home %}{{ navlink('/', 'Overview', 'home', path == '/') }}{% endif %}
+  {{ navlink('/inbox', 'Inbox', 'inbox', path == '/inbox' or path.startswith('/cases/') or (path == '/' and not overview_home)) }}
   {{ navlink('/approvals', 'Approvals', 'check-circle', path.startswith('/approvals') or path.startswith('/drafts/'), badge=pending_count or none) }}
   {{ navlink('/knowledge', 'Knowledge', 'book', path.startswith('/knowledge')) }}
   {% if features and features.get('product_onboarding') %}{{ navlink('/products', 'Projects', 'package', path.startswith('/products')) }}{% endif %}

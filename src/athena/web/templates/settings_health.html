@@ -1,32 +1,96 @@
 {% extends "settings_layout.html" %}{% set tab = 'health' %}
+{% import "_ui.html" as ui %}
+{#- Settings → Health (design: Health). `health` is health.collect(); its groups and summary come from health_report.py.
+    Filter with ?show=attention|passing. Actions: POST /settings/health/run (web/overview.py), /settings/health/test/{name}. -#}
 {% block title %}Health{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css">{% endblock %}
 {% block content %}
-<h1>Health</h1>
-<div class="actions" style="margin-bottom:12px">
-  <form method="post" action="/settings/health/check-all"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">Test everything now</button></form>
-  <span class="note">Tests are read-only calls; nothing is sent.</span>
+{%- set sm = health.summary %}
+{%- set show = request.query_params.get('show', 'all') %}
+{%- set last = health.last_run %}
+{% call ui.page_head("Health", "Everything athena doctor checks, in one place. Tests are cheap, read-only calls: nothing is sent to customers or channels.") %}
+  <span class="note">Last full check: {% if last %}{{ last.at[:16]|replace('T', ' ') }} UTC · {{ last.tests }} tests in {{ last.seconds }} s{% else %}not run yet{% endif %}</span>
+  <form method="post" action="/settings/health/run"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">{{ ui.icon('refresh', 16) }}{{ 'Run again' if last else 'Run all checks' }}</button></form>
+{% endcall %}
+
+{% if sm %}
+<section class="card hl-summary" aria-label="Summary">
+  {{ ui.ring(sm.pass, sm.total, 'of ' ~ sm.total ~ ' pass', tone='bad' if sm.bad else 'warn' if sm.warn else '') }}
+  <div class="hl-summary-text">
+    <h2>{{ sm.headline }}</h2>
+    <p>{% if health.model.available %}Athena can draft and investigate.{% else %}Athena has no model access, so she runs supervisor-only.{% endif %} {% if sm.bad %}Everything else keeps working while you fix it.{% endif %}</p>
+    <div class="cluster">
+      {% if sm.bad %}{{ ui.pill(sm.bad ~ ' failing', 'bad', dot=true) }}{% endif %}
+      {% if sm.warn %}{{ ui.pill(sm.warn ~ (' warning' if sm.warn == 1 else ' warnings'), 'warn', dot=true) }}{% endif %}
+      {{ ui.pill(sm.pass ~ ' passing', 'ok', dot=true) }}
+    </div>
+  </div>
+</section>
+
+{% if sm.needs_you %}{%- set n = sm.needs_you %}
+<section class="card {{ 'bad' if n.level == 'bad' else 'warn' }} stack" aria-labelledby="hl-needs">
+  <span class="kicker {{ n.level }}">{{ 'Needs you' if n.level == 'bad' else 'Worth a look' }} · {{ n.group_title }}</span>
+  <h2 id="hl-needs" class="mt-0" style="margin:0">{{ n.text[:1]|upper }}{{ n.text[1:] }}</h2>
+  {% if n.fix %}<div class="cluster"><a class="btn primary" href="{{ n.fix }}">{{ n.fix_label or 'Fix it' }}</a></div>{% endif %}
+</section>
+{% endif %}
+
+<nav class="seg" aria-label="Show">
+  <a href="/settings/health"{% if show == 'all' %} aria-current="page"{% endif %}>Everything</a>
+  <a href="/settings/health?show=attention"{% if show == 'attention' %} aria-current="page"{% endif %}>Needs attention · {{ sm.attention }}</a>
+  <a href="/settings/health?show=passing"{% if show == 'passing' %} aria-current="page"{% endif %}>Passing</a>
+</nav>
+
+<div class="hl-groups">
+{% for g in health.groups if show == 'all' or (show == 'attention' and g.status != 'ok') or (show == 'passing' and g.status == 'ok') %}
+<section class="section hl-group" id="{{ g.key }}" aria-labelledby="hl-{{ g.key }}">
+  <div class="section-head"><h2 class="eyebrow" id="hl-{{ g.key }}">{{ g.title }}</h2><span class="cluster">{{ ui.pill(g.word, {'ok': 'ok', 'warn': 'warn', 'bad': 'bad'}[g.status], dot=true) }}</span></div>
+  {% for c in g.checks if c.level != 'ok' %}
+  {% call ui.callout(tone=c.level) %}<span>{{ c.text[:1]|upper }}{{ c.text[1:] }}.{% if c.fix %} <a href="{{ c.fix }}">{{ c.fix_label or 'Fix it' }}</a>{% endif %}</span>{% endcall %}
+  {% endfor %}
+  {% if g.rows %}
+  <div class="list">
+    {% for r in g.rows %}
+    <div class="row">
+      {% if r.brand %}{{ ui.brand_tile(r.brand, 32) }}{% endif %}
+      <span class="row-main"><span class="row-title">{{ r.title }}</span>{% if r.meta %}<span class="row-meta">{{ r.meta }}</span>{% endif %}
+        {% if r.poll or r.test %}<span class="hl-conn"><span>{{ r.poll }}</span><span>{{ r.test }}</span>{% if r.webhook_url %}<span class="mono">{{ r.webhook_url }}</span>{% endif %}</span>{% endif %}</span>
+      <span class="row-end">
+        {% if r.value %}<span class="hl-tone-{{ r.tone or 'none' }}">{{ r.value }}</span>{% endif %}
+        {% if r.connector %}<form method="post" action="/settings/health/test/{{ r.connector }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">Test</button></form>{% endif %}
+        {% if r.action %}<form method="post" action="{{ r.action }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ r.action_label }}</button></form>{% endif %}
+        {% if r.href %}<a class="btn sm ghost" href="{{ r.href }}">{{ r.href_label or 'Open' }}</a>{% endif %}
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if g.key == 'features' %}
+  <details class="cb-fold"><summary>{{ ui.icon('list', 16) }}Show all {{ (g.flags_on|length) + (g.flags_off|length) }} flags{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <div class="fold-body">
+      <div class="hl-flags">{% for f in g.flags_on %}{{ ui.tag(f, 'ok', mono=true) }}{% endfor %}</div>
+      <div class="hl-flags">{% for f in g.flags_off %}{{ ui.tag(f ~ ' · off', 'muted', mono=true) }}{% endfor %}</div>
+    </div>
+  </details>
+  {% endif %}
+  {% if g.note %}<p class="section-foot">{{ g.note }}</p>{% endif %}
+  {% if g.key == 'connectors' and g.rows %}<p class="section-foot">Each test is one cheap, read-only call. Secrets show as ••••last4 and are redacted from logs.</p>{% endif %}
+  {% if g.key == 'secrets' %}<p class="section-foot">To rotate: put a new key first and keep the old one after a comma, run <code>athena secret-key --rotate</code>, then drop the old key.</p>{% endif %}
+</section>
+{% else %}
+{{ ui.empty("Nothing here", "No group matches this filter.", "check-circle") }}
+{% endfor %}
 </div>
-<h2>Checks</h2>
-<table>{% for c in health.checks %}<tr><td><span class="chip {{ 'ok' if c.level == 'ok' else 'bad' if c.level == 'bad' else '' }}">{{ c.level }}</span></td><td>{{ c.area }}</td><td>{{ c.text }}</td></tr>
-{% else %}<tr><td class="note">Nothing to report.</td></tr>{% endfor %}</table>
-<h2>Model</h2>
-<div class="panel">{{ health.model.describe }} · {% if health.model.available %}<span class="chip ok">configured</span>{% else %}<span class="chip bad">unavailable</span> {{ health.model.reason }}{% endif %}</div>
-<h2>Webhooks</h2>
-<div class="panel">Senders reach Athena at <code>{{ health.public_url }}</code>.
-{% if health.webhooks %} Last check: {% if health.webhooks.ok %}<span class="chip ok">reachable</span>{% else %}<span class="chip bad">not reachable</span> {{ health.webhooks.status or health.webhooks.error }}{% endif %} <span class="note">{{ health.webhooks.checked_at[:16]|replace('T', ' ') }} UTC</span>{% else %} <span class="note">Not checked yet.</span>{% endif %}</div>
-<h2 id="connectors">Connectors</h2>
-<table>
-<tr><th>Name</th><th>Type</th><th>Last poll</th><th>Last test</th><th></th></tr>
-{% for c in health.connectors %}
-<tr><td>{{ c.name }} <span class="chip">{{ c.source }}</span>{% if c.webhook_url %}<div class="note">webhook: {{ c.webhook_url }}</div>{% endif %}</td>
-<td>{{ c.type }}<div class="note">{{ c.capabilities|join(', ') }}</div></td>
-<td>{% if not c.polls %}<span class="note">doesn't poll</span>{% elif c.last_poll %}{% if c.last_poll.ok %}<span class="chip ok">ok</span> {{ c.last_poll.events }} new{% else %}<span class="chip bad">failed</span> {{ c.last_poll.error }}{% endif %}<div class="note">{{ c.last_poll.at[:16]|replace('T', ' ') }} UTC</div>{% else %}<span class="note">not yet</span>{% endif %}</td>
-<td>{% if c.last_test %}{% if c.last_test.ok %}<span class="chip ok">ok</span>{% elif c.last_test.ok is false %}<span class="chip bad">failed</span>{% else %}<span class="chip">n/a</span>{% endif %} {{ c.last_test.summary }}<div class="note">{{ c.last_test.checked_at[:16]|replace('T', ' ') }} UTC · {{ c.last_test.ms }} ms</div>{% else %}<span class="note">not tested</span>{% endif %}</td>
-<td><form method="post" action="/settings/health/test/{{ c.name }}"><input type="hidden" name="token" value="{{ csrf }}"><button>Test</button></form></td></tr>
-{% else %}<tr><td colspan="5" class="note">No connectors yet.</td></tr>{% endfor %}
-</table>
-{% if health.mcp_servers %}<h2>MCP servers</h2>
-<table>{% for m in health.mcp_servers %}<tr><td>{{ m.name }}</td><td>{% if m.connected %}<span class="chip ok">connected</span> {{ m.tools }} tools{% else %}<span class="chip bad">not connected</span>{% endif %}</td></tr>{% endfor %}</table>{% endif %}
-<h2>Features</h2>
-<p>{% for k, on in health.features.items() %}<span class="chip {{ 'ok' if on else '' }}">{{ k }}{% if not on %} off{% endif %}</span> {% endfor %}</p>
+{% else %}
+{{ ui.callout("The detailed report couldn't be built; the checks below come straight from athena doctor.", 'warn') }}
+<div class="list">{% for c in health.checks %}<div class="row"><span class="row-main"><span class="row-title">{{ c.text }}</span><span class="row-meta">{{ c.area }}</span></span><span class="row-end">{{ ui.pill(c.level, c.level) }}</span></div>{% endfor %}</div>
+{% endif %}
+
+{% call ui.dev_details() %}
+<div class="hl-shell">
+  <p class="note mb-0">The same checks from the shell:</p>
+  <pre class="cb-code">docker compose exec athena athena doctor</pre>
+  <p class="note mb-0">As JSON: <code>GET /api/health/details</code> · test one connector: <code>POST /api/connectors/{name}/test</code> · webhooks: <code>POST /api/health/webhooks</code>. Admins and Operators see this page.</p>
+</div>
+{% endcall %}
 {% endblock %}
