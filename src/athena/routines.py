@@ -302,3 +302,58 @@ def mark_reviewed(athena: Athena, product_id: str, *, by: str) -> None:
 
 def reviewed(athena: Athena, product_id: str) -> bool:
     return bool(athena.db.kv_get(REVIEWED, product_id))
+
+
+# ----- when each routine last did something (Settings → Routines) ------------------------------------------------------
+
+
+def _when(value: Any) -> Any:
+    """A kv timestamp ('2026-11-16T07:00:00Z' or '2026-11-16T07:00:00') as a naive UTC datetime, a bare day
+    ('2026-11-16') as a date, else None."""
+    from datetime import date, datetime
+
+    if isinstance(value, dict):
+        value = value.get("at")
+    if not isinstance(value, str) or not value:
+        return None
+    if len(value) == 10:
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            return None
+    try:
+        return datetime.fromisoformat(value.rstrip("Z")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def last_runs(athena: Athena, product: Product) -> dict[str, Any]:
+    """When each routine last did something for this project, read from the records it leaves (naive UTC datetimes, or
+    a date for the once-a-day ones that only keep the day).
+    A routine that leaves a record but hasn't run yet maps to None; routines that leave no record are left out, so the
+    page shows nothing for them rather than a guess. The supervisor's checks (SLA nudges, stalled cases, overdue
+    updates, unconfirmed sends) run on every tick for every project, so they show the last tick."""
+    from sqlalchemy import func
+
+    from .db import Case, Draft, ScheduledJob
+    from .db_feedback import CsatResponse
+    from .db_sources import ProductSource
+    from .db_watch import WatchedPage
+
+    out: dict[str, Any] = {}
+    with athena.db.session() as s:
+        cases = select(Case.id).where(Case.product_id == product.id)
+        for rid, kind in (("followup_24h", "followup_1"), ("followup_72h", "followup_2")):
+            out[rid] = s.scalar(select(func.max(ScheduledJob.done_at)).where(
+                ScheduledJob.kind == kind, ScheduledJob.status == "done", ScheduledJob.case_id.in_(cases)))
+        out["ack"] = s.scalar(select(func.max(Draft.created_at)).where(Draft.kind == "ack", Draft.case_id.in_(cases)))
+        out["source_sync"] = s.scalar(select(func.max(ProductSource.last_synced_at)).where(ProductSource.product_id == product.id))
+        out["csat"] = s.scalar(select(func.max(CsatResponse.sent_at)).where(CsatResponse.product_id == product.id))
+        out["page_watch"] = s.scalar(select(func.max(WatchedPage.last_checked_at)).where(WatchedPage.product_id == product.id))
+    tick = _when(athena.db.kv_get("supervisor", "last_tick"))
+    for rid in ("sla_nudges", "stalled", "dev_overdue", "stuck_deliveries"):
+        out[rid] = tick
+    out["tech_watch"] = _when(athena.db.kv_get("techwatch_last_ok", product.id))
+    out["briefing"] = _when(athena.db.kv_get("briefing", "last"))
+    out["docs_gaps"] = _when(athena.db.kv_get("docs_gaps", "last_scan"))
+    return out

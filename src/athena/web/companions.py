@@ -6,8 +6,11 @@ Installed from web/app.py. Each part exists only when its flag is on (companion_
   each one up (bundled, yours, or off), test the connection, and show how events and alerts reach Athena. Secrets are
   masked. n8n's webhook workflows become Athena tools (features.n8n_tools) with a level each; Leads and Admins change
   those, as in /api/n8n-tools.
-- Watched pages (Admins, Leads, Operators): pages the built-in webwatch checks, the watcher's mode, check all now. With
-  per-team access a Lead manages only their products' pages (and pages with no product).
+- Watched pages (Admins, Leads, Operators): pages the built-in webwatch checks, check all now, pages proposed from a
+  project's addresses. With per-team access a Lead manages only their products' pages (and pages with no product). The
+  watcher's mode (built-in, your own detector, off) is the Admins'. /watched-pages is a console page (base.html) that
+  follows the top bar's project; inside the setup flow (?flow=setup, linked from Uptime Kuma's "Save and continue") the
+  same template wears the wizard (Back to connections / Skip / Save and continue to tools). Form errors show in place.
 - Monitors (Admins, Leads, Operators): propose Uptime Kuma monitors for a product, and ask for the chosen ones, which
   becomes an L2 action draft through the dispatcher.
 """
@@ -15,6 +18,7 @@ Installed from web/app.py. Each part exists only when its flag is on (companion_
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -25,12 +29,13 @@ from sqlalchemy import select
 from ..accounts import AccountError
 from ..companions import SPECS, WATCH_MODES, check_service, last_test, proposed_monitors, service_name, set_watch_mode, watch_mode
 from ..connector_store import masked
-from ..db import Case, Event, Incident, Message, Product
+from ..db import Case, Event, Incident, Message, Product, now
 from ..identity import Principal
+from ..overview import ago_iso
 from ..scope import scope_for
 from ..secretbox import SecretBoxError
 from ..watch import EDITABLE, page_row
-from .ui import route_exists
+from .ui import current_project_id, route_exists
 
 if TYPE_CHECKING:
     from ..runtime import Athena
@@ -38,7 +43,7 @@ if TYPE_CHECKING:
 SERVICE_ROLES = ("admin", "operator")
 WATCH_ROLES = ("admin", "lead", "operator")
 # Where "Save and continue" goes: the setup flow's order (design: n8n → monitoring → watched pages → tools).
-NEXT = {"n8n": "/settings/services/n8n", "kuma": "/settings/services/kuma", "watch": "/watched-pages",
+NEXT = {"n8n": "/settings/services/n8n", "kuma": "/settings/services/kuma", "watch": "/watched-pages?flow=setup",
         "services": "/settings/services"}
 LEVELS = [(0, "Reads", "Runs on its own"), (1, "Notes and drafts", "Automatic, logged on the case"),
           (2, "Templated, internal", "By your team's policy"), (3, "Reaches a customer", "One reviewer approves the exact input"),
@@ -319,63 +324,118 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 return {"id": case.id, "title": case.title, "status": case.status, "at": case.created_at,
                         "resolution": case.resolution, "lines": lines}
 
-        @app.get("/watched-pages", response_class=HTMLResponse, include_in_schema=False)
-        async def watched_page(request: Request, p: Principal = Depends(watcher)) -> HTMLResponse:
+        def watch_home(flow_on: bool) -> str:
+            return "/watched-pages" + ("?flow=setup" if flow_on else "")
+
+        def render(request: Request, p: Principal, *, flow_on: bool, status: int = 200, **extra: Any) -> HTMLResponse:
+            """The Watched pages page. In the console it follows the top bar's project; in the setup flow it shows all."""
             rows = [page_row(x) for x in watches.all(product_ids=product_ids(p))]
             products = products_for(p)
             names = {x.id: x.name or x.slug for x in athena.products.all()}
-            groups: list[dict[str, Any]] = [{"id": x.id, "name": names[x.id], "pages": [r for r in rows if r["product_id"] == x.id]}
-                                            for x in products]
-            loose = [r for r in rows if not r["product_id"] or r["product_id"] not in {x.id for x in products}]
-            if loose:
-                groups.append({"id": "", "name": "No project", "pages": loose})
-            checked = [r for r in rows if r["enabled"] and r["last_checked_at"]]
-            return page(request, "watched_pages.html", p, pages=rows, groups=[g for g in groups if g["pages"]],
-                        products=products, js_on=athena.config.feature("webwatch_js"), names=names, mode=watch_mode(athena.db),
-                        modes=WATCH_MODES, change=latest_change(p),
-                        stats={"enabled": sum(1 for r in rows if r["enabled"]), "checked": len(checked),
-                               "failing": [r for r in rows if r["enabled"] and r["last_error"]],
-                               "js": [r for r in rows if r["enabled"] and r["render_js"]]},
-                        can_mode=p.role in ("admin", "operator"), **shared(request))
+            current = current_project_id(request)
+            focus = next((x for x in products if x.id == current), None) if not flow_on else None
+            shown = [r for r in rows if r["product_id"] == focus.id] if focus else rows
+            for r in shown:
+                r["project"] = names.get(r["product_id"] or "", "")
+                r["checked_ago"] = ago_iso(r["last_checked_at"]) if r["last_checked_at"] else ""
+                r["changed_ago"] = ago_iso(r["last_changed_at"]) if r["last_changed_at"] else ""
+                r["state"] = ("paused" if not r["enabled"] else "bad" if r["last_error"] else "ok" if r["last_checked_at"] else "new")
+            checked = [r for r in shown if r["enabled"] and r["last_checked_at"]]
+            propose_id = str(request.query_params.get("propose") or extra.pop("propose_id", "") or "")
+            proposal = None
+            if propose_id and propose_id in {x.id for x in products}:
+                proposal = {"product": next(x for x in products if x.id == propose_id), "pages": watches.proposals(propose_id)}
+            week_ago = (now() - timedelta(days=7)).isoformat()
+            mode = watch_mode(athena.db)
+            resp = page(request, "watched_pages.html", p, pages=shown, all_count=len(rows), focus=focus,
+                        products=products, js_on=athena.config.feature("webwatch_js"), names=names, mode=mode,
+                        modes=WATCH_MODES, change=latest_change(p), proposal=proposal,
+                        stats={"enabled": sum(1 for r in shown if r["enabled"]), "checked": len(checked),
+                               "failing": [r for r in shown if r["enabled"] and r["last_error"]],
+                               "changed": sum(1 for r in shown if r["last_changed_at"] and r["last_changed_at"] >= week_ago),
+                               "js": [r for r in shown if r["enabled"] and r["render_js"]]},
+                        can_mode=p.role == "admin", in_flow=flow_on, layout="wizard.html" if flow_on else "base.html",
+                        **{"add_error": None, "add_values": {}, "edit_errors": {}, "mode_error": None, **shared(request), **extra})
+            resp.status_code = status
+            return resp
 
-        @app.post("/watched-pages", include_in_schema=False)
+        def field_of(message: str) -> str:
+            """Which form field a refusal from watch.validate is about, to show it there."""
+            low = message.lower()
+            for key in ("region_regex", "ignore_regex", "min_changed_chars", "every_minutes"):
+                if key in low:
+                    return key
+            if low.startswith("css"):
+                return "css"
+            if "every 5 minutes" in low:
+                return "every_minutes"
+            if "url" in low or "already watched" in low:
+                return "url"
+            return ""
+
+        def placed(message: str) -> dict[str, Any]:
+            """A refusal, shown at its field when there is one ({"fields": {name: message}}), else above the form."""
+            message = message[:1].upper() + message[1:]
+            name = field_of(message)
+            return {"fields": {name: message}, "message": ""} if name else {"fields": {}, "message": message}
+
+        @app.get("/watched-pages", response_class=HTMLResponse, include_in_schema=False)
+        async def watched_page(request: Request, p: Principal = Depends(watcher)) -> HTMLResponse:
+            return render(request, p, flow_on=request.query_params.get("flow") == "setup" and p.role == "admin")
+
+        @app.post("/watched-pages", include_in_schema=False, response_model=None)
         async def watched_form(request: Request, p: Principal = Depends(watcher)) -> Response:
-            form = await form_of(request, p)
+            raw = await request.form()
+            check_csrf(p, str(raw.get("token", "")))
+            form = {k: v for k, v in raw.items() if isinstance(v, str)}
+            flow_on = form.get("flow") == "setup" and p.role == "admin"
+            home = watch_home(flow_on)
+            if form.get("from_product"):  # pages proposed from a project's addresses
+                own_product(p, form["from_product"])
+                picked = {str(x) for x in raw.getlist("pick")} if form.get("proposed") else None
+                if picked is not None and not picked:
+                    return render(request, p, flow_on=flow_on, status=400, propose_id=form["from_product"],
+                                  propose_error="Pick at least one page to watch.")
+                try:
+                    added = watches.add_product_defaults(form["from_product"], by=p.id, only=picked)
+                except AccountError as e:
+                    return go(home, error=str(e))
+                n = len(added)
+                return go(home, done=f"Watching {n} more page{'s' if n != 1 else ''}", anchor="#pages")
+            fields = {k: v for k, v in form.items() if k in ("url", "label", "product_id", "every_minutes", "css", "region_regex",
+                                                           "ignore_regex", "min_changed_chars") and v != ""}
+            fields["render_js"] = form.get("render_js") == "on"
+            own_product(p, fields.get("product_id"))
             try:
-                if form.get("from_product"):
-                    own_product(p, form["from_product"])
-                    added = watches.add_product_defaults(form["from_product"], by=p.id)
-                    return RedirectResponse(f"/watched-pages?done={len(added)}+added", status_code=303)
-                fields = {k: v for k, v in form.items() if k in ("url", "label", "product_id", "every_minutes", "css", "region_regex",
-                                                               "ignore_regex", "min_changed_chars") and v != ""}
-                fields["render_js"] = form.get("render_js") == "on"
-                own_product(p, fields.get("product_id"))
                 watches.add(by=p.id, **fields)
             except AccountError as e:
-                return RedirectResponse(f"/watched-pages?error={quote(str(e))}", status_code=303)
-            return RedirectResponse("/watched-pages?done=added", status_code=303)
+                return render(request, p, flow_on=flow_on, status=400, add_error=placed(str(e)), add_values=form)
+            return go(home, done=f"Watching {fields.get('label') or fields.get('url')}", anchor="#pages")
 
-        @app.post("/watched-pages/mode", include_in_schema=False)
+        @app.post("/watched-pages/mode", include_in_schema=False, response_model=None)
         async def watched_mode(request: Request, p: Principal = Depends(watcher)) -> Response:
-            """Built-in watcher, your own detector, or off. Admins and Operators: it changes what Athena fetches."""
+            """Built-in watcher, your own detector, or off. Admins only: it changes what Athena fetches."""
             form = await form_of(request, p)
-            if p.role not in ("admin", "operator"):
-                raise HTTPException(403, "only Admins and Operators change how pages are watched")
+            if p.role != "admin":
+                raise HTTPException(403, "only Admins change how pages are watched")
+            flow_on = form.get("flow") == "setup" or form.get("next") == "tools"
             try:
                 set_watch_mode(athena.db, athena.config.organization_id, form.get("mode", ""), by=p.id)
             except AccountError as e:
-                return go("/watched-pages", error=str(e))
-            nxt = form.get("next", "")
-            if nxt == "tools":
-                return go("/setup/tools" if route_exists(app, "/setup/tools") else "/watched-pages", done="saved")
-            return go("/watched-pages", done="saved")
+                return render(request, p, flow_on=flow_on, status=400, mode_error=str(e))
+            if form.get("next", "") == "tools":
+                return go("/setup/tools" if route_exists(app, "/setup/tools") else watch_home(flow_on), done="saved")
+            words = {"builtin": "Athena fetches and compares each page", "own": "Your own detector sends the changes",
+                     "off": "Athena won't fetch any pages"}
+            return go(watch_home(flow_on), done=f"Saved. {words.get(watch_mode(athena.db), '')}".strip(), anchor="#how")
 
         @app.post("/watched-pages/check", include_in_schema=False)
         async def watched_check(request: Request, p: Principal = Depends(watcher)) -> Response:
             """Check all pages now: each page this person manages is fetched at once, and a real change opens its case."""
-            await form_of(request, p)
+            form = await form_of(request, p)
+            home = watch_home(form.get("flow") == "setup")
             if watch_mode(athena.db) != "builtin":
-                return go("/watched-pages", error="the built-in watcher is off, so Athena doesn't fetch pages")
+                return go(home, error="the built-in watcher is off, so Athena doesn't fetch pages")
             mine = {x.url for x in watches.all(product_ids=product_ids(p)) if x.enabled}
             changed = 0
             for conn in athena.connectors.all():
@@ -388,34 +448,37 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     result = await athena.ingest(ev)
                     changed += 0 if result.deduped else 1
             athena.db.audit(athena.config.organization_id, p.id, "watch.checked_now", pages=len(mine), changed=changed)
-            return go("/watched-pages", done=f"checked {len(mine)} page{'s' if len(mine) != 1 else ''}, {changed} changed",
+            return go(home, done=f"checked {len(mine)} page{'s' if len(mine) != 1 else ''}, {changed} changed",
                       anchor="#pages")
 
-        @app.post("/watched-pages/{page_id}/{verb}", include_in_schema=False)
+        @app.post("/watched-pages/{page_id}/{verb}", include_in_schema=False, response_model=None)
         async def watched_action(page_id: str, verb: str, request: Request, p: Principal = Depends(watcher)) -> Response:
             form = await form_of(request, p)
-            page_or_404(p, page_id)
+            row = page_or_404(p, page_id)
+            flow_on = form.get("flow") == "setup" and p.role == "admin"
+            home = watch_home(flow_on)
+            name = row.label or row.url
             if verb == "remove":
                 watches.remove(page_id, by=p.id)
-            elif verb in ("pause", "resume"):
+                return go(home, done=f"Stopped watching {name}", anchor="#pages")
+            if verb in ("pause", "resume"):
                 watches.update(page_id, by=p.id, enabled=verb == "resume")
-            elif verb == "edit":
-                fields = {k: form.get(k, "") for k in ("label", "every_minutes", "css", "region_regex", "ignore_regex", "min_changed_chars")
-                          if k in form}
-                if "every_minutes" in fields and fields["every_minutes"] == "":
-                    fields.pop("every_minutes")
-                if "min_changed_chars" in fields and fields["min_changed_chars"] == "":
-                    fields.pop("min_changed_chars")
-                fields["render_js"] = form.get("render_js") == "on"
-                fields["enabled"] = form.get("enabled") == "on"
-                try:
-                    watches.update(page_id, by=p.id, **fields)
-                except AccountError as e:
-                    return go("/watched-pages", error=str(e), anchor=f"#wp-{page_id}")
-                return go("/watched-pages", done="saved", anchor=f"#wp-{page_id}")
-            else:
+                return go(home, done=f"{'Resumed' if verb == 'resume' else 'Paused'} {name}", anchor=f"#wp-{page_id}")
+            if verb != "edit":
                 raise HTTPException(404)
-            return RedirectResponse("/watched-pages", status_code=303)
+            fields = {k: form.get(k, "") for k in ("label", "every_minutes", "css", "region_regex", "ignore_regex", "min_changed_chars")
+                      if k in form}
+            if "every_minutes" in fields and fields["every_minutes"] == "":
+                fields.pop("every_minutes")
+            if "min_changed_chars" in fields and fields["min_changed_chars"] == "":
+                fields.pop("min_changed_chars")
+            fields["render_js"] = form.get("render_js") == "on"
+            fields["enabled"] = form.get("enabled") == "on"
+            try:
+                watches.update(page_id, by=p.id, **fields)
+            except AccountError as e:
+                return render(request, p, flow_on=flow_on, status=400, edit_errors={page_id: {**placed(str(e)), "values": form}})
+            return go(home, done=f"Saved {fields.get('label') or name}", anchor=f"#wp-{page_id}")
 
         @app.get("/api/watched-pages", tags=["watch"])
         async def api_watched(p: Principal = Depends(watcher)) -> list[dict[str, Any]]:

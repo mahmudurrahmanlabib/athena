@@ -217,7 +217,7 @@ def test_watch_mode_check_all_now_and_edit(athena, offline):
                               min_changed_chars=1)
     with TestClient(create_app(athena, run_loop=False)) as c:
         html = c.get("/watched-pages", auth=LEAD).text
-        assert "Watch pages for changes" in html and "Pricing" in html and "How Athena classifies a change" in html
+        assert "Watched pages" in html and "Pricing" in html and "How Athena classifies a change" in html
         token = token_of(html)
         r = c.post("/watched-pages/check", data={"token": token}, auth=LEAD, follow_redirects=False)
         assert "checked+1+page" in r.headers["location"] or "checked%201%20page" in r.headers["location"]
@@ -229,18 +229,19 @@ def test_watch_mode_check_all_now_and_edit(athena, offline):
         assert "The latest change" in c.get("/watched-pages", auth=LEAD).text
         r = c.post(f"/watched-pages/{page.id}/edit", auth=LEAD, follow_redirects=False,
                    data={"token": token, "label": "Pricing table", "css": "main", "every_minutes": "30", "enabled": "on"})
-        assert "done=saved" in r.headers["location"]
+        assert "done=Saved" in r.headers["location"]
         row = athena.watches.get(page.id)
         assert row.label == "Pricing table" and row.css == "main" and row.every_minutes == 30 and row.enabled
         bad = c.post(f"/watched-pages/{page.id}/edit", auth=LEAD, follow_redirects=False,
                      data={"token": token, "every_minutes": "1", "enabled": "on"})
-        assert "error=" in bad.headers["location"]
+        assert bad.status_code == 400 and "every 5 minutes to every 7 days" in bad.text  # shown at the field, in place
+        assert athena.watches.get(page.id).every_minutes == 30
         assert c.post("/watched-pages/mode", data={"token": token, "mode": "own"}, auth=LEAD).status_code == 403
         admin_token = token_of(c.get("/watched-pages", auth=ADMIN).text)
         c.post("/watched-pages/mode", data={"token": admin_token, "mode": "own"}, auth=ADMIN)
         assert watch_mode(athena.db) == "own" and conn.pages() == []  # Athena fetches none of the console's pages
         r = c.post("/watched-pages/check", data={"token": token}, auth=LEAD, follow_redirects=False)
         assert "error=" in r.headers["location"]
-        assert "Your own change detector" in c.get("/watched-pages", auth=ADMIN).text
+        assert "Your own detector sends web.changed events" in c.get("/watched-pages", auth=ADMIN).text
     set_watch_mode(athena.db, "test", "builtin", by="cto")
     assert [p["url"] for p in conn.pages()] == ["https://klasio.example.com/pricing"]

@@ -73,8 +73,10 @@
 .tw-src.mine { color: var(--ok-tx); }
 .tw-add .seg { margin-top: 6px; }
 .tw-fields { margin-top: 12px; }
-.tw-two { align-items: start; }
+.tw-two { align-items: stretch; }
 .tw-two .card form { margin: 0; display: flex; flex-direction: column; gap: 12px; }
+.tw-two .card form > h2:first-of-type { margin-top: 0; }
+.tw-two .card form.tw-settings { margin-top: 16px; }
 .tw-h2 { margin-top: 12px; }
 .tw-grade .row { min-height: 48px; }
 .tw-grade .row-end { color: var(--tx-3); }

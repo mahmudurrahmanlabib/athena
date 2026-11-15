@@ -25,6 +25,10 @@
     </div>
   </div>
   {% if notice %}{{ ui.callout(notice, 'ok', role='status') }}{% endif %}
+  {%- if notice and is_lead and p.state.key == 'live' and route_exists(request, '/routines/{slug}') %}
+  {#- Right after the hand-over: the "Athena's routines" flow (web/routines.py) is the next step. #}
+  {% call ui.callout(tone='info', title='Next: what Athena does on her own for ' ~ p.name) %}<span>Her routines, the daily tech watch, and the team's goals.</span><span class="callout-actions"><a class="btn sm primary" href="/routines/{{ product.slug|urlencode }}?flow=setup">Set up her routines{{ ui.icon('arrow-right', 16) }}</a></span>{% endcall %}
+  {%- endif %}
   {% if o.error %}{{ ui.callout(o.error, 'bad', title='The last learning run stopped') }}{% endif %}
 
   <div class="pj-stats" style="border-top:0;padding-top:0">

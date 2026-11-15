@@ -1,12 +1,15 @@
 """Athena's routines (design 07 and 07a): what she does on her own for a project, and the daily tech watch.
 
-Pages (admins, and leads for their projects):
-- /routines                         → the current (or first) project's routines
-- /routines/{slug}                  every routine in code, its level and schedule, switched per project (routines.py)
-- /routines/{slug}/tech-watch       the project's stack, advisory sources, owner, run hour and digest (techwatch/)
-API: GET/PUT /api/routines/{slug}. The goals step of the same flow lives in web/goals.py.
-
-The three pages share the flow sub-nav "Athena's routines": handed over → on her own → tech watch → goals → on duty.
+Each page has two contexts, one template each (`{% extends layout %}`):
+- In the console (the default) they are Settings pages (settings_layout.html, the Routines tab):
+  /settings/routines?project=<slug>           every routine in code for one project: switch, level, schedule, last run,
+                                              and links to that project's Tech watch and Goals (routines.py)
+  /settings/routines/{slug}/tech-watch        the project's stack, advisory sources, owner, run hour and digest
+  Forms save and stay on the page with a callout. /routines and /routines/{slug} redirect here.
+- Inside the setup or hand-over flow (`?flow=setup`, carried by every link and form of the flow) the same pages use
+  the wizard (routines_layout.html): the "Athena's routines" step list and Back / Save and continue footers.
+  /routines/{slug}?flow=setup → /routines/{slug}/tech-watch?flow=setup → /routines/{slug}/goals?flow=setup → on duty.
+API: GET/PUT /api/routines/{slug}. Goals and quests live in web/goals.py.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from .. import routines
 from ..db import Product, now
 from ..db_techwatch import VulnItem
 from ..identity import Principal
+from ..overview import ago
 from ..scope import scope_for
 from ..techwatch.advisories import SEVERITY_TO_CASE
 from ..techwatch.stack import ECOSYSTEMS, PLATFORM, StackItem, normalize_name
@@ -46,7 +50,48 @@ SEVERITY_WORDS = (("critical", "Critical", "Case, alert, top of the digest"), ("
 SHOW = {"all": "All", "auto": "Run by themselves", "person": "Wait for a person"}
 EXACT_VERSION = re.compile(r"v?\d+(\.\d+)*([-+][0-9A-Za-z.-]+)?")
 
-add_settings_link(SettingsLink("routines", "Routines", "/routines", icon="zap", order=20, roles=("admin", "lead")))
+FLOW = "setup"  # ?flow=setup: the page is a step of the setup or hand-over flow, so it wears the wizard
+
+add_settings_link(SettingsLink("routines", "Routines", "/settings/routines", icon="zap", order=20, roles=("admin", "lead")))
+
+
+def in_flow(request: Request) -> bool:
+    return request.query_params.get("flow") == FLOW
+
+
+def form_flow(form: Any) -> bool:
+    return str(form.get("flow") or "") == FLOW
+
+
+def with_query(url: str, **params: str | None) -> str:
+    """Add query parameters to a URL, before its #anchor."""
+    base, _, anchor = url.partition("#")
+    query = "&".join(f"{k}={quote(str(v))}" for k, v in params.items() if v)
+    if query:
+        base += ("&" if "?" in base else "?") + query
+    return base + (f"#{anchor}" if anchor else "")
+
+
+def page_url(product: Product, which: str, flow_on: bool = False) -> str:
+    """Where one of the project's routine pages lives: the console's Settings pages, or the flow's wizard pages."""
+    slug = quote(product.slug)
+    if flow_on:
+        return {"routines": f"/routines/{slug}", "techwatch": f"/routines/{slug}/tech-watch",
+                "goals": f"/routines/{slug}/goals"}[which] + f"?flow={FLOW}"
+    return {"routines": f"/settings/routines?project={slug}", "techwatch": f"/settings/routines/{slug}/tech-watch",
+            "goals": f"/goals?project={slug}"}[which]
+
+
+def when_text(value: Any) -> str:
+    """'3 h ago' for a time, 'today' / 'yesterday' / '4 days ago' for a day."""
+    from datetime import date, datetime
+
+    if isinstance(value, datetime):
+        return ago(value)
+    if isinstance(value, date):
+        days = (now().date() - value).days
+        return "today" if days <= 0 else "yesterday" if days == 1 else f"{days} days ago"
+    return ""
 
 
 def can_manage(p: Principal | None) -> bool:
@@ -72,6 +117,19 @@ def pick_project(athena: Athena, request: Request, p: Principal) -> Product | No
     return next((x for x in mine if x.id == current), mine[0] if mine else None)
 
 
+def choose_project(athena: Athena, request: Request, p: Principal, slug: str = "") -> tuple[Product | None, list[Product]]:
+    """The project a console page shows: the one named in ?project= (slug or id), else the switcher's, else the
+    person's first. With the projects they may see, for an inline picker."""
+    mine = projects_for_page(athena, p)
+    named = next((x for x in mine if slug and slug in (x.slug, x.id)), None)
+    return named or pick_project(athena, request, p), mine
+
+
+def switcher_on(request: Request, mine: list[Product]) -> bool:
+    """Whether the top bar's project switcher has one of these projects picked (not "All projects")."""
+    return current_project_id(request) in {x.id for x in mine}
+
+
 def handover_href(athena: Athena, product: Product) -> str | None:
     return f"/products/{product.slug}" if athena.config.feature("product_onboarding") else None
 
@@ -83,7 +141,8 @@ def watch_started(athena: Athena, product: Product) -> bool:
 
 
 def flow(athena: Athena, product: Product, current: str, *, rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """The wizard variables for the "Athena's routines" sub-nav (and the handed-over pill in the top bar)."""
+    """The wizard variables for the "Athena's routines" step list (and the handed-over pill in the top bar). Every
+    step's link stays in the flow."""
     from ..goals import goals as goals_of
 
     name = product.name or product.slug
@@ -97,19 +156,27 @@ def flow(athena: Athena, product: Product, current: str, *, rows: list[dict[str,
          "sub": "Brief and settings approved" if onboarded else "Not handed over yet", "icon": "check-circle",
          "href": handover_href(athena, product), "done": onboarded},
         {"key": "routines", "title": "On her own", "sub": f"{count['on']} of {count['total']} routines on", "icon": "zap",
-         "href": f"/routines/{product.slug}", "done": routines.reviewed(athena, product.id)},
+         "href": page_url(product, "routines", True), "done": routines.reviewed(athena, product.id)},
         {"key": "techwatch", "title": "Tech watch",
          "sub": f"Daily at {athena.techwatch.run_hour():02d}:00" if watching else "Stack, advisories, digest",
-         "icon": "shield-check", "href": f"/routines/{product.slug}/tech-watch", "done": watching},
+         "icon": "shield-check", "href": page_url(product, "techwatch", True), "done": watching},
         {"key": "goals", "title": "Goals and quests", "sub": f"{goal_n} goal{'s' if goal_n != 1 else ''} on" if goal_n else
-         "What good looks like", "icon": "target", "href": f"/routines/{product.slug}/goals", "done": goal_n > 0},
+         "What good looks like", "icon": "target", "href": page_url(product, "goals", True), "done": goal_n > 0},
         {"key": "duty", "title": "On duty", "sub": "Her first morning", "icon": "sun", "href": "/", "done": False},
     ]
     index = {"routines": 1, "techwatch": 2, "goals": 3}.get(current, 0)
-    return {"wizard_steps": steps, "wizard_current": current, "flow_title": f"Athena's routines · {index} of 3",
+    return {"layout": "routines_layout.html", "in_flow": True, "flow_q": f"?flow={FLOW}",
+            "wizard_steps": steps, "wizard_current": current, "flow_title": f"Athena's routines · {index} of 3",
             "product": product, "project_name": name, "onboarded": onboarded,
             "wizard_title": f"{name} / {({'routines': 'Routines', 'techwatch': 'Tech watch', 'goals': 'Goals'}).get(current, '')}",
             "wizard_badge": "Admin setup" if athena.setup is not None and not athena.setup.complete() else ""}
+
+
+def console(product: Product | None, layout: str) -> dict[str, Any]:
+    """The console context of the same pages: a normal page in the shell, no step list, no wizard footer."""
+    return {"layout": layout, "in_flow": False, "flow_q": "", "product": product,
+            "project_name": (product.name or product.slug) if product is not None else "",
+            "onboarded": product is not None and product.onboarded_at is not None}
 
 
 # Notices these routines post without a case (dispatcher.notify_team(..., kind=...) and no case): chat bots send them
@@ -154,11 +221,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
             raise HTTPException(403, "only an admin or a lead can change a project's routines")
 
     def back(url: str, error: str | None = None, done: str | None = None) -> RedirectResponse:
-        if error:
-            url += ("&" if "?" in url else "?") + f"error={quote(error)}"
-        elif done:
-            url += ("&" if "?" in url else "?") + f"done={quote(done)}"
-        return RedirectResponse(url, status_code=303)
+        return RedirectResponse(with_query(url, error=error) if error else with_query(url, done=done), status_code=303)
 
     async def form_of(request: Request, p: Principal) -> Any:
         form = await request.form()
@@ -167,21 +230,13 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
 
     # ----- routines -----------------------------------------------------------------------------------------------
 
-    @app.get("/routines", include_in_schema=False)
-    async def routines_index(request: Request, p: Principal = Depends(reviewer)) -> Response:
-        manager(p)
-        product = pick_project(athena, request, p)
-        if product is None:
-            return page(request, "routines_empty.html", p, wizard_title="Routines")
-        return RedirectResponse(f"/routines/{product.slug}", status_code=303)
-
-    @app.get("/routines/{slug}", response_class=HTMLResponse, include_in_schema=False)
-    async def routines_page(slug: str, request: Request, show: str = "all", p: Principal = Depends(reviewer)) -> HTMLResponse:
-        manager(p)
-        product = resolve_product(athena, slug, p)
+    def routines_view(request: Request, p: Principal, product: Product, show: str) -> dict[str, Any]:
         rows = routines.state(athena, product)
         show = show if show in SHOW else "all"
         keep = [r for r in rows if show == "all" or (r["waits"] if show == "person" else not r["waits"])]
+        last = routines.last_runs(athena, product)
+        for r in rows:
+            r["last_run"] = when_text(last.get(r["id"])) if r["id"] in last else None  # None: no record kept
         groups = []
         for gid, gname, gicon in routines.GROUPS:
             all_in = [r for r in rows if r["group"] == gid]
@@ -189,36 +244,73 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
             if shown:
                 groups.append({"id": gid, "name": gname, "icon": gicon, "rows": shown,
                                "count": f"{sum(1 for r in all_in if r['on'])} of {len(all_in)} on"})
-        gate = athena.config.policy.human_approval_from
-        return page(request, "routines.html", p, rows=rows, groups=groups, show=show, shows=SHOW, summary=routines.summary(rows),
-                    gate_from=gate, posts=where_they_post(athena, product, rows), projects=projects_for_page(athena, p),
-                    lead=athena.identity.get(athena.upkeep.product_lead(product.id)), **flow(athena, product, "routines", rows=rows))
+        return {"rows": rows, "groups": groups, "show": show, "shows": SHOW, "summary": routines.summary(rows),
+                "gate_from": athena.config.policy.human_approval_from, "posts": where_they_post(athena, product, rows),
+                "lead": athena.identity.get(athena.upkeep.product_lead(product.id)),
+                "techwatch_href": page_url(product, "techwatch", in_flow(request)),
+                "goals_href": page_url(product, "goals", in_flow(request)),
+                "save_url": f"/routines/{quote(product.slug)}"}
+
+    @app.get("/routines", include_in_schema=False)
+    async def routines_index(request: Request, p: Principal = Depends(reviewer)) -> Response:
+        manager(p)
+        product = pick_project(athena, request, p)
+        if not in_flow(request):
+            return RedirectResponse(page_url(product, "routines") if product else "/settings/routines", status_code=303)
+        if product is None:
+            return page(request, "routines_empty.html", p, wizard_title="Routines", layout="wizard.html", in_flow=True)
+        return RedirectResponse(page_url(product, "routines", True), status_code=303)
+
+    @app.get("/routines/{slug}", response_class=HTMLResponse, include_in_schema=False)
+    async def routines_page(slug: str, request: Request, show: str = "all", p: Principal = Depends(reviewer)) -> Response:
+        manager(p)
+        product = resolve_product(athena, slug, p)
+        if not in_flow(request):  # the console's Routines live in Settings
+            return RedirectResponse(with_query(page_url(product, "routines"), show=show if show != "all" else None),
+                                    status_code=303)
+        view = routines_view(request, p, product, show)
+        return page(request, "routines.html", p, choices=projects_for_page(athena, p), **view,
+                    **flow(athena, product, "routines", rows=view["rows"]))
+
+    @app.get("/settings/routines", response_class=HTMLResponse, include_in_schema=False)
+    async def settings_routines(request: Request, project: str = "", show: str = "all",
+                                p: Principal = Depends(reviewer)) -> HTMLResponse:
+        """Settings → Routines: one project at a time (the switcher's, or picked here), with links to its Tech watch
+        and Goals."""
+        manager(p)
+        product, mine = choose_project(athena, request, p, project)
+        if product is None:
+            return page(request, "routines_empty.html", p, **console(None, "settings_layout.html"))
+        return page(request, "routines.html", p, choices=mine, **routines_view(request, p, product, show),
+                    **console(product, "settings_layout.html"))
 
     @app.post("/routines/{slug}", include_in_schema=False)
     async def routines_save(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
         manager(p)
         product = resolve_product(athena, slug, p)
         form = await form_of(request, p)
+        flow_on = form_flow(form)
+        here = with_query(page_url(product, "routines", flow_on), show=str(form.get("show") or "") if form.get("show") != "all" else None)
         shown, on = set(form.getlist("shown")), set(form.getlist("on"))
         rows = {r["id"]: r for r in routines.state(athena, product)}
         changes = {rid: rid in on for rid in shown if rid in rows and rows[rid]["switchable"]}
         try:
             routines.set_switches(athena, product.id, changes, by=p.id)
         except routines.RoutineError as e:
-            return back(f"/routines/{product.slug}", error=str(e))
+            return back(here, error=str(e))
         routines.mark_reviewed(athena, product.id, by=p.id)
-        if form.get("next") == "stay":
-            return back(f"/routines/{product.slug}", done="Saved")
-        return RedirectResponse(f"/routines/{product.slug}/tech-watch", status_code=303)
+        if flow_on and form.get("next") != "stay":
+            return RedirectResponse(page_url(product, "techwatch", True), status_code=303)
+        return back(here, done=f"Saved. {product.name or product.slug}'s routines change on the next tick.")
 
     @app.post("/routines/{slug}/all-on", include_in_schema=False)
     async def routines_all_on(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
         manager(p)
         product = resolve_product(athena, slug, p)
-        await form_of(request, p)
+        form = await form_of(request, p)
         changes = {r["id"]: True for r in routines.state(athena, product) if r["switchable"] and not r["switch_on"]}
         routines.set_switches(athena, product.id, changes, by=p.id)
-        return back(f"/routines/{product.slug}", done="Every routine that can run here is on")
+        return back(page_url(product, "routines", form_flow(form)), done="Every routine that can run here is on")
 
     @app.get("/api/routines/{slug}", tags=["routines"])
     async def api_routines(slug: str, p: Principal = Depends(reviewer)) -> dict[str, Any]:
@@ -288,14 +380,24 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         }
 
     @app.get("/routines/{slug}/tech-watch", response_class=HTMLResponse, include_in_schema=False)
-    async def techwatch_page(slug: str, request: Request, p: Principal = Depends(reviewer)) -> HTMLResponse:
+    async def techwatch_page(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
         manager(p)
         product = resolve_product(athena, slug, p)
-        return page(request, "techwatch.html", p, projects=projects_for_page(athena, p), **watch_view(product),
+        if not in_flow(request):
+            return RedirectResponse(page_url(product, "techwatch"), status_code=303)
+        return page(request, "techwatch.html", p, choices=projects_for_page(athena, p), **watch_view(product),
                     **flow(athena, product, "techwatch"))
 
-    def tw_url(product: Product) -> str:
-        return f"/routines/{product.slug}/tech-watch"
+    @app.get("/settings/routines/{slug}/tech-watch", response_class=HTMLResponse, include_in_schema=False)
+    async def techwatch_settings_page(slug: str, request: Request, p: Principal = Depends(reviewer)) -> HTMLResponse:
+        """The console's Tech watch: a Settings page under Routines."""
+        manager(p)
+        product = resolve_product(athena, slug, p)
+        return page(request, "techwatch.html", p, choices=projects_for_page(athena, p), **watch_view(product),
+                    **console(product, "settings_layout.html"))
+
+    def tw_url(product: Product, form: Any) -> str:
+        return page_url(product, "techwatch", form_flow(form))
 
     @app.post("/routines/{slug}/tech-watch/stack", include_in_schema=False)
     async def techwatch_add(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
@@ -320,8 +422,8 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         try:
             athena.techwatch.configure(product.id, stack=[*declared, item], ignored=ignored, actor=p.id)
         except ValueError as e:
-            return back(tw_url(product), error=str(e))
-        return back(tw_url(product) + "#stack", done=f"Added {name}")
+            return back(tw_url(product, form), error=str(e))
+        return back(tw_url(product, form) + "#stack", done=f"Added {name}")
 
     @app.post("/routines/{slug}/tech-watch/stack/remove", include_in_schema=False)
     async def techwatch_remove(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
@@ -338,7 +440,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         if any(i.key == key for i in found) and list(key) not in ignored:
             ignored.append(list(key))
         athena.techwatch.configure(product.id, stack=declared, ignored=ignored, actor=p.id)
-        return back(tw_url(product) + "#stack", done=f"Removed {name}")
+        return back(tw_url(product, form) + "#stack", done=f"Removed {name}")
 
     @app.post("/routines/{slug}/tech-watch/settings", include_in_schema=False)
     async def techwatch_settings(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
@@ -364,49 +466,51 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
                 athena.db.kv_set("techwatch", "run_hour", hour)
                 athena.db.audit(athena.config.organization_id, p.id, "techwatch.run_hour", hour=hour)
         except ValueError as e:
-            return back(tw_url(product), error=str(e))
-        return back(tw_url(product), done="Saved")
+            return back(tw_url(product, form), error=str(e))
+        return back(tw_url(product, form), done="Saved")
 
     @app.post("/routines/{slug}/tech-watch/read-repo", include_in_schema=False)
     async def techwatch_read_repo(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
         manager(p)
         product = resolve_product(athena, slug, p)
-        await form_of(request, p)
+        form = await form_of(request, p)
         if not athena.techwatch.settings(product).get("repos"):
-            return back(tw_url(product), error="Add the project's repository first")
+            return back(tw_url(product, form), error="Add the project's repository first")
         async with httpx.AsyncClient(timeout=30.0, transport=athena.techwatch.transport,
                                      headers={"User-Agent": "Athena-Support/0.1"}) as http:
             errors = await athena.techwatch.refresh_stack(product, http)
         athena.db.audit(athena.config.organization_id, p.id, "techwatch.stack_read", product_id=product.id, errors=errors)
         if errors:
-            return back(tw_url(product), error="Couldn't read: " + "; ".join(errors)[:300])
-        return back(tw_url(product) + "#stack", done="Read the repository again")
+            return back(tw_url(product, form), error="Couldn't read: " + "; ".join(errors)[:300])
+        return back(tw_url(product, form) + "#stack", done="Read the repository again")
 
     @app.post("/routines/{slug}/tech-watch/run", include_in_schema=False)
     async def techwatch_run(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
         manager(p)
         product = resolve_product(athena, slug, p)
-        await form_of(request, p)
+        form = await form_of(request, p)
         if not athena.config.feature("vuln_watch"):
-            return back(tw_url(product), error="The tech watch is off for this Athena (features: vuln_watch)")
+            return back(tw_url(product, form), error="The tech watch is off for this Athena (features: vuln_watch)")
         [run] = await athena.techwatch.run(product.id)
         await athena.techwatch.post_digest(product)
         athena.db.audit(athena.config.organization_id, p.id, "techwatch.run", product=product.slug)
         if run.errors:
-            return back(tw_url(product), error="Checked, with problems: " + "; ".join(run.errors)[:300])
+            return back(tw_url(product, form), error="Checked, with problems: " + "; ".join(run.errors)[:300])
         found = run.new["applies"] + run.new["needs_review"]
-        return back(tw_url(product) + "#digest", done=f"checked {run.checked} components; {found} need a look")
+        return back(tw_url(product, form) + "#digest", done=f"checked {run.checked} components; {found} need a look")
 
     @app.post("/routines/{slug}/tech-watch/start", include_in_schema=False)
     async def techwatch_start(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
-        """Start the watch for this project (the routine's switch) and go on to goals."""
+        """Start the watch for this project (the routine's switch); in the flow, go on to goals."""
         manager(p)
         product = resolve_product(athena, slug, p)
-        await form_of(request, p)
+        form = await form_of(request, p)
         if athena.config.feature("vuln_watch") and not routines.runs(athena.db, "tech_watch", product.id):
             routines.set_switches(athena, product.id, {"tech_watch": True}, by=p.id)
         athena.db.kv_set("techwatch_started", product.id, {"by": p.id, "at": now().isoformat(timespec="seconds")})
-        return RedirectResponse(f"/routines/{product.slug}/goals", status_code=303)
+        if form_flow(form):
+            return RedirectResponse(page_url(product, "goals", True), status_code=303)
+        return back(tw_url(product, form), done=f"The watch is on for {product.name or product.slug}")
 
     from .goals import install as install_goals  # the flow's last step, and each person's quests
 

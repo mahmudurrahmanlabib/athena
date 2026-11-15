@@ -220,17 +220,18 @@ def _token(client: TestClient, path: str, auth) -> str:
 
 def test_goals_page_first_save_then_edits(athena, client):
     klasio = _klasio(athena)
-    html = client.get("/routines/klasio/goals", auth=LEAD).text
+    html = client.get("/routines/klasio/goals?flow=setup", auth=LEAD).text
     assert "Goals and daily quests" in html and "Save goals and go on duty" in html and "Set goals later" in html
     assert "Quality over volume" in html and "taken back" in html and "Approving a draft" in html
-    token = _token(client, "/routines/klasio/goals", LEAD)
+    token = _token(client, "/routines/klasio/goals?flow=setup", LEAD)
     r = client.post("/routines/klasio/goals/setup", data={"token": token, "metric": ["first_response", "knowledge_verified"],
-                                                          "target_first_response": "20", "target_knowledge_verified": "15"},
+                                                          "target_first_response": "20", "target_knowledge_verified": "15",
+                                                          "flow": "setup"},
                     auth=LEAD, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/"
     rows = {g.metric: g for g in goals.goals(athena, klasio)}
     assert set(rows) == {"first_response", "knowledge_verified"} and rows["first_response"].target == 20
-    html = client.get("/routines/klasio/goals?period=month", auth=LEAD).text
+    html = client.get("/routines/klasio/goals?period=month&flow=setup", auth=LEAD).text
     assert "First response time" in html and "20 min or less" in html and "Go on duty" in html
     client.post(f"/routines/klasio/goals/{rows['first_response'].id}", data={"token": token, "enabled_form": "1", "enabled": "off"},
                 auth=LEAD)
@@ -266,11 +267,11 @@ async def test_engineers_see_numbers_and_work_their_own_quests(athena, client):
     r = client.get("/api/goals/klasio?period=quarter", auth=AGENT)
     assert r.status_code == 200 and r.json()["goals"][0]["metric"] == "resolution"
     assert client.get("/api/goals/klasio?person=lead", auth=AGENT).status_code == 403
-    assert client.get("/goals", auth=AGENT, follow_redirects=False).headers["location"].startswith("/routines/")
+    assert client.get("/goals", auth=AGENT, follow_redirects=False).status_code == 200  # a console page, not a redirect
 
 
 def test_routines_flow_links_the_three_steps(athena, client):
-    html = client.get("/routines/klasio/goals", auth=LEAD).text
-    for href in ('href="/routines/klasio"', 'href="/routines/klasio/tech-watch"', 'href="/"'):
+    html = client.get("/routines/klasio/goals?flow=setup", auth=LEAD).text
+    for href in ('href="/routines/klasio?flow=setup"', 'href="/routines/klasio/tech-watch?flow=setup"', 'href="/"'):
         assert href in html
     assert "Athena&#39;s routines · 3 of 3" in html or "Athena's routines · 3 of 3" in html

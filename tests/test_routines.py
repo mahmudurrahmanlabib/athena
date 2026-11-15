@@ -240,39 +240,47 @@ def _token(client: TestClient, path: str, auth: tuple[str, str]) -> str:
 
 def test_routines_page_shows_real_state_and_saves_switches(athena, client):
     klasio, _ = _ids(athena)
-    r = client.get("/routines/klasio", auth=LEAD)
+    r = client.get("/routines/klasio?flow=setup", auth=LEAD)  # the setup flow's step
     assert r.status_code == 200
     html = r.text
     assert "What Athena does on her own" in html and "First-response SLA nudges" in html
     assert "Off for this Athena" in html  # e.g. the tech watch, whose flag is off
     assert "can&#39;t be switched off per project" in html or "can't be switched off per project" in html
     assert "Athena&#39;s routines" in html or "Athena's routines" in html
-    token = _token(client, "/routines/klasio", LEAD)
+    token = _token(client, "/routines/klasio?flow=setup", LEAD)
     shown = [r.id for r in routines.ROUTINES]
     on = [rid for rid in shown if rid not in ("sla_nudges", "stalled")]
-    r = client.post("/routines/klasio", data={"token": token, "shown": shown, "on": on, "next": "stay"}, auth=LEAD,
-                    follow_redirects=False)
-    assert r.status_code == 303
+    r = client.post("/routines/klasio", data={"token": token, "shown": shown, "on": on, "next": "stay", "flow": "setup"},
+                    auth=LEAD, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/routines/klasio?flow=setup")
     assert routines.switched_off(athena.db, klasio) == {"sla_nudges", "stalled"}
     assert routines.reviewed(athena, klasio)
-    # a filtered view only saves the routines it showed
-    r = client.post("/routines/klasio", data={"token": token, "shown": ["stalled"], "on": ["stalled"]}, auth=LEAD,
-                    follow_redirects=False)
-    assert r.headers["location"] == "/routines/klasio/tech-watch"
+    # a filtered view only saves the routines it showed; in the flow, saving goes on to the tech watch
+    r = client.post("/routines/klasio", data={"token": token, "shown": ["stalled"], "on": ["stalled"], "flow": "setup"},
+                    auth=LEAD, follow_redirects=False)
+    assert r.headers["location"] == "/routines/klasio/tech-watch?flow=setup"
     assert routines.switched_off(athena.db, klasio) == {"sla_nudges"}
+    # in the console, saving stays on Settings → Routines with a callout
+    r = client.post("/routines/klasio", data={"token": token, "shown": ["sla_nudges"], "on": ["sla_nudges"]}, auth=LEAD,
+                    follow_redirects=False)
+    assert r.headers["location"].startswith("/settings/routines?project=klasio&done=Saved")
     r = client.post("/routines/klasio/all-on", data={"token": token}, auth=LEAD, follow_redirects=False)
     assert r.status_code == 303 and routines.switched_off(athena.db, klasio) == frozenset()
+    assert r.headers["location"].startswith("/settings/routines?project=klasio")
 
 
 def test_routines_page_filters_and_access(athena, client):
     assert client.get("/routines/klasio", auth=AGENT).status_code == 403  # support engineers don't change routines
+    assert client.get("/settings/routines", auth=AGENT).status_code == 403
     assert client.get("/routines/nope", auth=LEAD).status_code == 404
-    auto = client.get("/routines/klasio?show=auto", auth=LEAD).text
+    auto = client.get("/settings/routines?project=klasio&show=auto", auth=LEAD).text
     assert "First-response SLA nudges" in auto and "Review invites" not in auto  # L3 waits for a person
-    person = client.get("/routines/klasio?show=person", auth=LEAD).text
+    person = client.get("/routines/klasio?show=person", auth=LEAD).text  # redirects to Settings → Routines
     assert "24-hour follow-up" in person and "Stalled cases" not in person
     r = client.get("/routines", auth=LEAD, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"].startswith("/routines/")
+    assert r.status_code == 303 and r.headers["location"].startswith("/settings/routines?project=")
+    r = client.get("/routines?flow=setup", auth=LEAD, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/routines/") and "flow=setup" in r.headers["location"]
 
 
 def test_routines_api(athena, client):
@@ -356,13 +364,14 @@ async def test_found_items_can_be_removed_and_a_check_runs_now(watch_client):
     await athena.techwatch.post_digest(athena.products.get(klasio))
     html = client.get("/routines/klasio/tech-watch", auth=LEAD).text
     assert "Tech digest · Klasio" in html and "GHSA-xxxx" in html and "fixed in 3.1.5" in html and 'href="/cases/case_1"' in html
-    r = client.post("/routines/klasio/tech-watch/start", data={"token": token}, auth=LEAD, follow_redirects=False)
-    assert r.headers["location"] == "/routines/klasio/goals" and routines.runs(athena.db, "tech_watch", klasio)
+    r = client.post("/routines/klasio/tech-watch/start", data={"token": token, "flow": "setup"}, auth=LEAD, follow_redirects=False)
+    assert r.headers["location"] == "/routines/klasio/goals?flow=setup" and routines.runs(athena.db, "tech_watch", klasio)
 
 
 def test_tech_watch_page_says_how_to_turn_it_on(athena, client):
-    html = client.get("/routines/klasio/tech-watch", auth=LEAD).text
+    html = client.get("/routines/klasio/tech-watch?flow=setup", auth=LEAD).text
     assert "vuln_watch" in html and "Run a check now" not in html.split("For developers")[0].split("wizard-foot")[-1]
+    assert "Run a check now" not in client.get("/routines/klasio/tech-watch", auth=LEAD).text
     token = _token(client, "/routines/klasio/tech-watch", LEAD)
     r = client.post("/routines/klasio/tech-watch/run", data={"token": token}, auth=LEAD, follow_redirects=False)
     assert r.status_code == 303 and "error=" in r.headers["location"]
