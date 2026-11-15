@@ -1,0 +1,310 @@
+"""What changed for you: the console's notifications (the bell in the top bar, /notifications, GET /api/me/notifications).
+
+Derived at the moment a person looks, only from records they may see; nothing is stored but how far they have read
+(their "seen up to" time, in the kv table: namespace `notifications.seen`, key = their id). The items:
+- approval     a draft waiting for their approval: at or under their level on its project, on a case in their scope,
+               and not one already scheduled to auto-send for them (that one is an auto_send item)
+- new_cases    new tickets, live chats and queries in their scope in the last 24 hours, one item per kind
+- assigned     a customer case assigned to them where the customer is waiting on a reply and no draft is pending
+- incident     an open or recovering incident (Admins and Operators: every one; others: those with cases in their scope)
+- auto_send    a reply queued to go out under their name in a few seconds (features.auto_send), or one of theirs that
+               was cancelled, skipped or failed in the last day
+- send_failed  an approved send that failed in the last 3 days, on a case they may see (reviewers)
+- knowledge    proposed knowledge waiting to be verified (Leads and Admins)
+- password     a temporary password that expires within a day, or already has (Admins, with accounts on)
+An item is unread when it happened after their "seen up to" time.
+
+    for_principal(athena, principal, limit=20) -> [{id, kind, title, detail, href, at, tone, unread}]
+    summary(athena, principal, limit=8) -> {"items": [...], "unread": n}   # the bell (Jinja global `notifications`)
+    seen_at(athena, principal_id) / mark_seen(athena, principal_id)
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import func, or_, select
+
+from .db import Case, Customer, Draft, Incident, Knowledge, Outbound, now
+from .events import OPEN_STATUSES
+from .inbox_stats import KINDS, NOUN, SLUG, ago_words, classify, connector_types, duration_words
+from .overview import KIND_WORDS
+from .policy import Policy
+from .scope import scope_for
+
+if TYPE_CHECKING:
+    from .identity import Principal
+    from .runtime import Athena
+
+log = logging.getLogger("athena.notifications")
+
+KV_NS = "notifications.seen"
+TONES = ("info", "ok", "warn", "bad")
+NEW_CASES_WINDOW = timedelta(hours=24)
+AUTO_SEND_WINDOW = timedelta(days=1)
+FAILED_WINDOW = timedelta(days=3)
+PASSWORD_WARNING = timedelta(hours=24)
+PER_KIND = 20  # at most this many items of one kind before sorting
+
+
+def _aware(t: datetime) -> datetime:
+    return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
+
+
+def _naive(t: datetime) -> datetime:
+    return _aware(t).replace(tzinfo=None)
+
+
+def _item(kind: str, rid: str, title: str, detail: str, href: str, at: datetime, tone: str = "info") -> dict[str, Any]:
+    return {"id": f"{kind}:{rid}", "kind": kind, "title": title, "detail": detail, "href": href, "at": _aware(at),
+            "tone": tone if tone in TONES else "info", "unread": False}
+
+
+# ----- seen up to -------------------------------------------------------------------------------------------------
+
+
+def seen_at(athena: Athena, principal_id: str) -> datetime | None:
+    row = athena.db.kv_get(KV_NS, principal_id) or {}
+    try:
+        return _aware(datetime.fromisoformat(str(row["at"]).replace("Z", "+00:00"))) if row.get("at") else None
+    except (ValueError, TypeError):
+        return None
+
+
+def mark_seen(athena: Athena, principal_id: str, at: datetime | None = None) -> datetime:
+    """Everything up to `at` (default now; never later than now) counts as read. Never moves backwards."""
+    current = now().replace(tzinfo=UTC)
+    when = min(_aware(at), current) if at is not None else current
+    before = seen_at(athena, principal_id)
+    if before is not None and before > when:
+        return before
+    athena.db.kv_set(KV_NS, principal_id, {"at": when.isoformat().replace("+00:00", "Z")})
+    return when
+
+
+# ----- the items --------------------------------------------------------------------------------------------------
+
+
+def for_principal(athena: Athena, principal: Principal, *, limit: int = 20, at: datetime | None = None) -> list[dict[str, Any]]:
+    """The person's notifications, newest first, each marked unread when it happened after they last looked."""
+    return _collect(athena, principal, at=at)[:max(0, limit)]
+
+
+def summary(athena: Athena, principal: Principal | None, *, limit: int = 8) -> dict[str, Any]:
+    """For the bell: the newest items and how many are unread. Never raises: a broken source shows nothing."""
+    if principal is None:
+        return {"items": [], "unread": 0}
+    try:
+        items = _collect(athena, principal)
+    except Exception:  # the shell must never take a page down
+        log.exception("notifications for %s failed", getattr(principal, "id", "?"))
+        return {"items": [], "unread": 0}
+    return {"items": items[:limit], "unread": sum(1 for i in items if i["unread"])}
+
+
+def _collect(athena: Athena, principal: Principal, *, at: datetime | None = None) -> list[dict[str, Any]]:
+    at = _naive(at or now())
+    principal = athena.identity.get(principal.id) or principal
+    items: list[dict[str, Any]] = []
+    for source in (_approvals, _new_cases, _assigned, _incidents, _auto_sends, _failed_sends, _knowledge, _passwords):
+        try:
+            items += source(athena, principal, at)[:PER_KIND]
+        except Exception:  # one source failing leaves the others
+            log.exception("notification source %s failed", source.__name__)
+    seen = seen_at(athena, principal.id)
+    for i in items:
+        i["unread"] = seen is None or i["at"] > seen
+    items.sort(key=lambda i: i["at"], reverse=True)
+    return items
+
+
+def _approvals(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    if not Policy.is_reviewer(p):
+        return []
+    drafts = athena.dispatcher.pending(limit=200, scope=scope_for(p))
+    scheduled = {x["draft_id"] for x in athena.supervisor.autosend.pending_sends(p.id)} if athena.supervisor else set()
+    case_ids = {d.case_id for d in drafts if d.case_id}
+    with athena.db.session() as s:
+        cases = {c.id: c for c in s.scalars(select(Case).where(Case.id.in_(case_ids)))} if case_ids else {}
+        cids = {c.customer_id for c in cases.values() if c.customer_id}
+        customers = {c.id: c for c in s.scalars(select(Customer).where(Customer.id.in_(cids)))} if cids else {}
+    out = []
+    for d in reversed(drafts):  # newest first
+        case = cases.get(d.case_id or "")
+        if d.id in scheduled or not athena.policy.can_approve(p, d.required_level, case.product_id if case else None):
+            continue
+        customer = customers.get(case.customer_id or "") if case else None
+        who = ((customer.name or customer.email or "").split() or [""])[0] if customer else ""
+        word = KIND_WORDS.get(d.kind, d.kind.replace("_", " ").capitalize())
+        title = f"{word} to {who} waits for your approval" if who and d.kind in ("reply", "followup", "info_request") else f"{word} waits for your approval"
+        detail = (f"“{case.title[:90]}”" if case and case.title else (d.subject or d.internal_summary or "")[:90]) or "A draft"
+        out.append(_item("approval", d.id, title, f"{detail} · L{d.required_level}", f"/drafts/{d.id}", d.created_at,
+                         "warn" if d.required_level >= 4 else "info"))
+    return out
+
+
+def _new_cases(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    scope = scope_for(p)
+    if not scope.cases:
+        return []
+    since = at - NEW_CASES_WINDOW
+    seen = seen_at(athena, p.id)
+    types = connector_types(athena)
+    with athena.db.session() as s:
+        rows = list(s.execute(scope.filter_cases(select(Case.created_at, Case.title, Case.kind, Case.source, Case.connector).where(
+            Case.org_id == athena.config.organization_id, Case.created_at >= since, Case.created_at <= at))
+            .order_by(Case.created_at.desc()).limit(5000)))
+    by_kind: dict[str, list[Any]] = {k: [] for k in KINDS}
+    for row in rows:  # newest first
+        by_kind[classify(row.kind, row.source, row.connector, types)].append(row)
+    out = []
+    for k, found in by_kind.items():
+        if not found:
+            continue
+        one, many = NOUN[k]
+        n = len(found)
+        fresh = sum(1 for r in found if seen is None or _aware(r.created_at) > seen)
+        detail = f"In the last 24 hours. Newest: “{(found[0].title or 'Untitled')[:80]}”"
+        if seen is not None and fresh:
+            detail += f" · {fresh} since you last looked"
+        out.append(_item("new_cases", k, f"{n} new {one if n == 1 else many}", detail, f"/inbox?kind={SLUG[k]}",
+                         found[0].created_at))
+    return out
+
+
+def _assigned(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    scope = scope_for(p)
+    sla = timedelta(minutes=athena.config.policy.first_response_minutes)
+    with athena.db.session() as s:
+        drafted = select(Draft.case_id).where(Draft.status == "pending", Draft.case_id.is_not(None))
+        cases = list(s.scalars(scope.filter_cases(select(Case).where(
+            Case.org_id == athena.config.organization_id, Case.assignee == p.id, Case.kind == "customer",
+            Case.status.in_(OPEN_STATUSES), Case.status != "awaiting_customer", Case.last_inbound_at.is_not(None),
+            or_(Case.last_outbound_at.is_(None), Case.last_inbound_at > Case.last_outbound_at),
+            Case.id.not_in(drafted))).order_by(Case.last_inbound_at.desc()).limit(PER_KIND)))
+        cids = {c.customer_id for c in cases if c.customer_id}
+        customers = {c.id: c for c in s.scalars(select(Customer).where(Customer.id.in_(cids)))} if cids else {}
+    out = []
+    for c in cases:
+        cust = customers.get(c.customer_id or "")
+        who = (cust.name or cust.email) if cust else "The customer"
+        overdue = c.first_response_at is None and at - c.created_at > sla
+        waited = at - c.last_inbound_at  # type: ignore[operator]
+        tone = "bad" if overdue else "warn" if waited > sla else "info"
+        detail = f"“{(c.title or 'Untitled')[:80]}” · assigned to you · waiting {ago_words(c.last_inbound_at, at)}"
+        out.append(_item("assigned", c.id, f"{who} is waiting on your reply", detail, f"/cases/{c.id}",
+                         c.last_inbound_at, tone))  # type: ignore[arg-type]
+    return out
+
+
+def _incidents(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    scope = scope_for(p)
+    every = scope.everything or p.role in ("admin", "operator")
+    out = []
+    with athena.db.session() as s:
+        for inc in s.scalars(select(Incident).where(Incident.org_id == athena.config.organization_id, Incident.status != "resolved")
+                             .order_by(Incident.first_seen.desc()).limit(PER_KIND)):
+            linked = list(s.scalars(scope.filter_cases(select(Case.id).where(Case.incident_id == inc.id)).limit(500)))
+            if not every and not linked:
+                continue
+            words = "Recovering" if inc.status == "recovering" else ("Outage" if inc.severity in ("sev1", "sev2") else "Incident")
+            n = len(linked)
+            detail = f"{words} · {inc.severity.upper().replace('SEV', 'Sev ')}" + (f" · {n} linked case{'s' if n != 1 else ''}" if n else "")
+            tone = "warn" if inc.status == "recovering" else ("bad" if inc.severity in ("sev1", "sev2") else "warn")
+            out.append(_item("incident", inc.id, inc.title, detail, f"/cases/{linked[0]}" if linked else "/inbox#incidents",
+                             inc.first_seen, tone))
+    return out
+
+
+def _auto_sends(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    if not athena.config.feature("auto_send"):
+        return []
+    from .db_autosend import AutoSend
+
+    with athena.db.session() as s:
+        rows = list(s.execute(select(AutoSend, Case.title).join(Case, Case.id == AutoSend.case_id).where(
+            AutoSend.org_id == athena.config.organization_id, AutoSend.user_id == p.id,
+            or_(AutoSend.status.in_(("scheduled", "sending")),
+                AutoSend.status.in_(("cancelled", "skipped", "failed")) & (AutoSend.done_at >= at - AUTO_SEND_WINDOW)))
+            .order_by(AutoSend.created_at.desc()).limit(PER_KIND)))
+    out = []
+    for row, title in rows:
+        case = f"“{(title or 'Untitled')[:80]}”"
+        href = f"/drafts/{row.draft_id}"
+        if row.status in ("scheduled", "sending"):
+            left = max(0, int((row.due_at - at).total_seconds()))
+            when = f"sends in {left} s, cancel before then" if left else "sending now"
+            out.append(_item("auto_send", row.id, "Athena is sending a reply for you", f"{case} · {when}", href, row.created_at))
+        elif row.status == "cancelled":
+            by = "you" if row.decided_by == p.id else (row.decided_by or "someone")
+            out.append(_item("auto_send", row.id, "A reply Athena was sending for you was cancelled", f"{case} · by {by}; it waits for you",
+                             href, row.done_at or row.created_at, "warn"))
+        elif row.status == "skipped":
+            out.append(_item("auto_send", row.id, "A reply waits for you after all", f"{case} · {(row.reason or 'it no longer qualified')[:100]}",
+                             href, row.done_at or row.created_at, "warn"))
+        else:
+            out.append(_item("auto_send", row.id, "A reply Athena sent for you failed", f"{case} · {(row.reason or 'delivery failed')[:100]}",
+                             href, row.done_at or row.created_at, "bad"))
+    return out
+
+
+def _failed_sends(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    if not Policy.is_reviewer(p):
+        return []
+    scope = scope_for(p)
+    with athena.db.session() as s:
+        stmt = (select(Outbound, Draft).join(Draft, Draft.id == Outbound.draft_id)
+                .where(Outbound.status == "failed", Outbound.created_at >= at - FAILED_WINDOW, Draft.status == "failed"))
+        if not scope.everything:
+            visible = scope.filter_cases(select(Case.id).where(Case.org_id == athena.config.organization_id))
+            stmt = stmt.where(or_(Draft.case_id.is_(None), Draft.case_id.in_(visible)))
+        rows = list(s.execute(stmt.order_by(Outbound.created_at.desc()).limit(PER_KIND)))
+    out = []
+    for o, d in rows:
+        word = KIND_WORDS.get(d.kind, d.kind.replace("_", " ").capitalize())
+        out.append(_item("send_failed", o.id, f"{word} didn't go out", f"{(o.error or 'The connector refused it')[:120]} · via {o.connector or 'no connector'}",
+                         f"/cases/{d.case_id}" if d.case_id else f"/drafts/{d.id}", o.created_at, "bad"))
+    return out
+
+
+def _knowledge(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    if p.role not in ("lead", "admin"):
+        return []
+    with athena.db.session() as s:
+        n, newest = s.execute(scope_for(p).filter_knowledge(select(func.count(), func.max(Knowledge.created_at)).where(
+            Knowledge.org_id == athena.config.organization_id, Knowledge.status == "proposed"))).one()
+    if not n:
+        return []
+    return [_item("knowledge", "proposed", f"{n} knowledge entr{'y' if n == 1 else 'ies'} to verify",
+                  "Athena proposed them from resolved cases and your sources. Each opens with its source.",
+                  "/knowledge?tab=proposed", newest or at)]
+
+
+def _passwords(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    accounts = getattr(athena, "accounts", None)
+    if p.role != "admin" or accounts is None:
+        return []
+    hours = accounts.settings().temp_password_hours
+    out = []
+    for u in accounts.list(include_disabled=False):
+        if not u.must_change_password or not u.temp_password_at:
+            continue
+        expires = u.temp_password_at + timedelta(hours=hours)
+        left = expires - at
+        if left > PASSWORD_WARNING:
+            continue
+        name = u.name or u.email or u.id
+        if left.total_seconds() <= 0:
+            out.append(_item("password", u.id, f"{name}'s temporary password expired",
+                             "They can't sign in until you give them a new one.", f"/settings/users/{u.id}", expires, "bad"))
+        else:
+            out.append(_item("password", u.id, f"{name}'s temporary password expires in {duration_words(left.total_seconds() / 60)}",
+                             "They haven't signed in yet. Remind them, or give them a new one.", f"/settings/users/{u.id}",
+                             expires - PASSWORD_WARNING, "warn"))
+    return out
+
+
+def as_json(item: dict[str, Any]) -> dict[str, Any]:
+    return {**item, "at": item["at"].isoformat().replace("+00:00", "Z")}
