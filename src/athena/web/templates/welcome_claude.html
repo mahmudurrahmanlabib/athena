@@ -1,0 +1,79 @@
+{% extends "welcome_layout.html" %}
+{#- A4 · Your Claude (design: AgentClaude): add Athena's remote MCP server to the Claude (or Codex, or Cursor) you already
+    use. The connection itself is the OAuth grant (remote_mcp.py); this page shows it as soon as it exists. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Connect your Claude{% endblock %}
+{% block content %}
+<div class="wizard-head">
+  <h1>Connect your Claude</h1>
+  <p class="lede">Work your queue from the Claude you already use. Your own plan does the thinking. Athena brings your cases, the knowledge and the guardrails, and every call runs as you.</p>
+</div>
+
+{% if not mcp_on %}
+{% call ui.callout(tone='info', title="Your admin hasn't turned this on yet") %}
+<span>Athena in your Claude needs the remote MCP server, which an admin switches on. Carry on with your setup and come back when it's on: this step stays open.</span>
+{% endcall %}
+{% call ui.dev_details() %}
+<p class="mb-0">In athena.yaml, with <code>web.public_url</code> set to the address people use:</p>
+<pre class="well"><code>features:
+  accounts: true
+  remote_mcp: true</code></pre>
+<p class="mb-0 note">Then the MCP URL is <code>{{ mcp_url }}</code>. See docs/BYO_CLAUDE.md.</p>
+{% endcall %}
+<form id="wizard-form" method="post" action="/welcome/claude"><input type="hidden" name="token" value="{{ csrf }}"></form>
+{% else %}
+<div class="ag-split">
+  <div class="ag-col">
+    <section class="section" aria-labelledby="where-h">
+      {{ ui.section_head("Where do you use Claude?", id="where-h") }}
+      <div class="ag-clients" role="group" aria-label="Your Claude app">
+        {% for c in clients %}
+        <button type="button" class="ag-client" data-client="{{ c.id }}" aria-pressed="{{ 'true' if loop.first else 'false' }}" aria-controls="client-{{ c.id }}">
+          {{ ui.brand_tile(c.brand, 36) }}<span class="ag-client-text"><b>{{ c.name }}</b><small>{{ c.where }}</small></span>
+        </button>
+        {% endfor %}
+      </div>
+    </section>
+
+    {% for c in clients %}
+    <section class="card ag-card ag-client-panel" id="client-{{ c.id }}" data-client-panel="{{ c.id }}" aria-labelledby="client-{{ c.id }}-h">
+      <div class="spread"><h3 id="client-{{ c.id }}-h" class="mt-0 mb-0">Add Athena to {{ c.name }}</h3><span class="meta">About 2 minutes</span></div>
+      <ol class="ag-steps">
+        {% for s in c.steps %}
+        <li><span class="ag-num">{{ s.n }}</span><div class="ag-step-body"><span>{{ s.text }}</span>
+          {% if s.code %}<div class="copy-row"><code class="ag-code">{{ s.code }}</code>{{ ui.copy_button(text=s.code) }}</div>{% endif %}
+        </div></li>
+        {% endfor %}
+      </ol>
+    </section>
+    {% endfor %}
+
+    <div class="ag-mcp-status" data-mcp-poll="/api/mcp/connections" aria-live="polite">
+      {% if connections %}
+      {% call ui.callout(tone='ok', title='Connected') %}<span>{% for c in connections %}{{ c.client_name }} since {{ c.since[:10] }}{% if not loop.last %}, {% endif %}{% endfor %}. Disconnect any time in <a href="/account/connections">Your account → Connected apps</a>.</span>{% endcall %}
+      {% else %}
+      <p class="ag-waiting" data-waiting>{{ ui.icon('refresh', 16) }}Not connected yet. This page updates as soon as your Claude signs in.</p>
+      <div data-connected hidden>{% call ui.callout(tone='ok', title='Connected') %}<span data-connected-text></span> <span>Disconnect any time in <a href="/account/connections">Your account → Connected apps</a>.</span>{% endcall %}</div>
+      {% endif %}
+    </div>
+    <form id="wizard-form" method="post" action="/welcome/claude"><input type="hidden" name="token" value="{{ csrf }}"></form>
+  </div>
+
+  <aside class="ag-aside">
+    <section class="card ag-card" aria-labelledby="gets-h">
+      <h2 id="gets-h" class="mt-0">What Claude gets</h2>
+      <ul class="ag-facts">
+        {% if 'my_queue' in tools %}<li>{{ ui.icon('list', 18) }}<span><b>{{ tool_words.my_queue[0] }}</b>{{ tool_words.my_queue[1] }}</span></li>{% endif %}
+        {% if 'get_case' in tools %}<li>{{ ui.icon('book', 18) }}<span><b>{{ tool_words.get_case[0] }}</b>{% if projects %}{{ projects|join(', ') }}. {% endif %}{{ tool_words.get_case[1] }}</span></li>{% endif %}
+        {% if 'draft_reply' in tools %}<li>{{ ui.icon('edit', 18) }}<span><b>{{ tool_words.draft_reply[0] }}</b>{{ tool_words.draft_reply[1] }}</span></li>{% endif %}
+        {% if 'approve_draft' in tools %}<li>{{ ui.icon('shield-check', 18) }}<span><b>{{ tool_words.approve_draft[0] }}</b>{{ tool_words.approve_draft[1] }}</span></li>
+        {% else %}<li>{{ ui.icon('shield-check', 18) }}<span><b>Runs as you, on the record</b>Every call passes the L0–L5 gate under your name, within your role.</span></li>{% endif %}
+      </ul>
+    </section>
+    <p class="ag-note">{{ ui.icon('lock', 16) }}<span>You sign in on Athena's own page. Athena never sees your Claude login and keeps only hashes of the tokens it issues.</span></p>
+    <p class="ag-note">{{ ui.icon('moon', 16) }}<span>Your plan only does your work. Overnight triage runs on the team's own setup{% if background_on %} (Settings → Background){% endif %}, never on a personal plan.</span></p>
+    {% call ui.dev_details() %}<p class="mb-0">MCP URL: <code>{{ mcp_url }}</code> · OAuth 2.1 with PKCE, dynamic client registration. See docs/BYO_CLAUDE.md.</p>{% endcall %}
+  </aside>
+</div>
+{% endif %}
+{% endblock %}
