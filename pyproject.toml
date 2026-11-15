@@ -44,6 +44,7 @@ packages = ["src/athena"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+pythonpath = ["src"]  # this checkout's code, even when the venv's editable install points at another worktree
 
 [tool.ruff]
 line-length = 140

@@ -91,6 +91,14 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Closed cases.** Customer messages are refused on closed cases.
 - **Approval surfaces.** The web console, the JSON API, the browser chat (approval cards), Telegram buttons, the terminal UI, and ACP clients (`/approve`, or permission prompts). All of them go through the same checks.
 
+### Auto-send
+
+Behind `features: {auto_send: true}` (and accounts). A person can let Athena send their customer replies without a click (`src/athena/autosend.py` lists every rule).
+
+- **Who allows it.** The project sets the most it allows (`settings.auto_send`: off, routine or all), an Admin can withhold it from a person, and the person opts in for themselves. The lesser applies, for the case's assignee.
+- **What qualifies.** Only an L3 reply, question or follow-up that Athena wrote, that the person could approve themselves. Never L4+, resolutions or community posts. It must not touch a flagged case or customer, a VIP, a security matter, a customer asking for a refund, cancellation or legal action, or internal knowledge, and must not mention a refund, credit or discount or promise a date. *Routine* also needs every cited knowledge entry verified and public, no uncited evidence, and at most 1,200 characters. Each person has a daily cap (default 50).
+- **How it goes.** It is scheduled 60 seconds out and can be cancelled until then (`GET /api/me/auto-sends`, `POST /api/me/auto-sends/{draft_id}/cancel`). The supervisor then checks everything again and approves that exact revision *as the person* through the normal approval (via `auto_send`), so policy, scope, the audit log and idempotent delivery apply. Anything that changed or no longer qualifies waits for a person as usual. A flag still never changes what's sent: it only keeps a reply from going out on its own.
+
 ## Knowledge and memory
 
 - **Statuses.** `verified` entries are authoritative. `proposed` entries come from Athena and wait for review. `rejected` and `deprecated` are kept for history.

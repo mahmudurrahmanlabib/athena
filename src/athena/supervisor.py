@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .policy import Level
@@ -35,6 +36,7 @@ class Supervisor:
         self.dispatcher = dispatcher
         self.org_id = config.organization_id
         dispatcher.on_sent.append(self._on_sent)
+        self.autosend = AutoSender(db, config, dispatcher)  # replies people let Athena send for them (features.auto_send)
 
     # ----- scheduling -------------------------------------------------------------
 
@@ -88,6 +90,8 @@ class Supervisor:
     async def tick(self, at: datetime | None = None) -> dict[str, int]:
         at = at or now()
         stats = {"jobs": 0, "sla_alerts": 0, "stalled": 0, "dev_nudges": 0, "stuck_deliveries": 0}
+        if (auto_sent := await self.autosend.tick(at)) is not None:  # None while features.auto_send is off
+            stats["auto_sends"] = auto_sent
         stats["jobs"] = await self._run_due_jobs(at)
         stats["sla_alerts"] = await self._first_response_sla(at)
         stats["stalled"] = await self._stalled_cases(at)
