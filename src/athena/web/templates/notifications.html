@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{#- Everything in the bell (web/inbox.py, athena/notifications.py): `items` newest first, `unread`, `seen_at`. -#}
+{% block title %}Notifications{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/inbox.css">{% endblock %}
+{%- macro note_row(i) -%}
+<li>
+  <a class="row wrap nt-row{% if i.unread %} unread{% endif %}" href="{{ i.href }}">
+    <span class="tile {{ '' if i.tone == 'info' else i.tone }}">{{ ui.icon(i.icon, 16) }}</span>
+    <span class="row-main"><span class="row-title">{% if i.unread %}<span class="sr-only">Unread: </span>{% endif %}{{ i.title }}</span><span class="row-meta">{{ i.detail }}</span></span>
+    <span class="row-end"><span class="meta">{{ i.when }}</span>{{ ui.icon('chevron-right', 16) }}</span>
+  </a>
+</li>
+{%- endmacro %}
+{% block content %}
+{%- set fresh = items|selectattr('unread')|list %}
+{%- set earlier = items|rejectattr('unread')|list %}
+<div class="ib nt-page">
+  {% call ui.page_head("Notifications", "What changed for you: drafts waiting for your approval, new cases, cases waiting on you, incidents and sends. Each comes from a record you can see.") %}
+    {% if unread %}
+    <form method="post" action="/notifications/seen"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="next" value="/notifications"><button>{{ ui.icon('check', 16) }}Mark all read</button></form>
+    {% endif %}
+  {% endcall %}
+
+  {% if not items %}
+  {{ ui.empty("Nothing needs you right now", "When a draft waits for your approval, a case comes in or waits on you, or an incident opens, it shows here and on the bell.", "bell") }}
+  {% else %}
+  <section class="section" aria-labelledby="nt-new">
+    {% call ui.section_head("New", id='nt-new') %}{{ ui.pill(fresh|length ~ ' unread', 'info' if fresh else 'muted') }}{% endcall %}
+    {% if fresh %}
+    <ul class="list">{% for i in fresh %}{{ note_row(i) }}{% endfor %}</ul>
+    {% else %}
+    <p class="section-foot">You're caught up{% if seen_at %}: you marked everything read {{ seen_at.strftime('%d %b, %H:%M') }} UTC{% endif %}.</p>
+    {% endif %}
+  </section>
+  {% if earlier %}
+  <section class="section" aria-labelledby="nt-earlier">
+    {{ ui.section_head("Earlier", id='nt-earlier') }}
+    <ul class="list">{% for i in earlier %}{{ note_row(i) }}{% endfor %}</ul>
+  </section>
+  {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

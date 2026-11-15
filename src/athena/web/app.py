@@ -396,15 +396,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     # ----- console --------------------------------------------------------------------
 
-    @app.get("/inbox", response_class=HTMLResponse)
-    async def inbox(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        cases, incidents = athena.attention_queue()
-        with athena.db.session() as s:
-            open_cases = list(s.scalars(scope_for(r).filter_cases(select(Case).where(Case.org_id == athena.config.organization_id,
-                                                           Case.status.not_in(("closed",)))).order_by(Case.last_activity_at.desc()).limit(100)))
-            open_incidents = list(s.scalars(select(Incident).where(Incident.status != "resolved").limit(20)))
-        return page(request, "inbox.html", r, cases=open_cases, incidents=open_incidents, attention={c.id for c in cases},
-                    metrics=metrics(athena, 7, scope=scope_for(r)), model_available=athena.brain.available)
+    from . import inbox as inbox_web  # /inbox by channel with charts, /notifications and the bell (redesign r2)
+    inbox = inbox_web.install(app, athena, templates=templates, page=page, require=reviewer, check_csrf=check_csrf)
 
     overview_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf, inbox=inbox)  # / by role, Health actions, retention
 
