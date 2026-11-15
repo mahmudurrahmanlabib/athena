@@ -107,7 +107,7 @@ Behind `features: {auto_send: true}` (and accounts). A person can let Athena sen
 - **Search.** SQLite FTS5 full-text search with stemming and BM25 ranking. PostgreSQL falls back to keyword search; *planned:* pgvector hybrid retrieval.
 - **Citations.** Search results carry entry ids, and Athena cites the ones it uses.
 - **Ingestion.** `athena kb add <files or folders> --product --version --kind` imports markdown as verified knowledge. Releases are stored automatically.
-- **Review.** The console's Knowledge page lists proposals to verify or reject, and searches everything.
+- **Review and editing.** The console's Knowledge page (`/knowledge`) is not chat-based: write an entry, upload files, or add a source (website or docs, a GitHub folder, an MCP read tool), each with a trust label (Official or Internal). Support engineers propose and leads verify. Every edit keeps the entry's id and its earlier text (`knowledge_versions`), so citations keep working; a support engineer's change to verified knowledge waits for a lead while the current text stays live. The page warns when a draft waiting for approval cites an internal entry, and flags text that reads like instructions to an AI.
 - **Case memory.** Past resolutions (root cause and fix) are searchable with `search_cases`.
 - **Learning from edits** (flag `edit_learning`). Reviewers' edits are kept and tagged. They feed proposed corrections, saved replies, and a weekly style profile per product that a lead approves. `/api/metrics` reports how many drafts went out unedited, per product and per reviewer. See [PRODUCTS.md](PRODUCTS.md).
 - **Docs gaps and releases** (flags `docs_drafts` and `release_followups`). Recurring problems with no docs open a gap with a draft, and `open_docs_pr` opens draft PRs only. Releases are matched to the cases and known issues they fix. Follow-ups wait until a release is deployed, and each release has a readiness checklist. See [PRODUCTS.md](PRODUCTS.md).
@@ -403,7 +403,7 @@ All of these are computed from operational records, never estimated by the model
 
 ## Not included yet
 
-- **Meetings:** live meeting attendance and calendar or transcript connectors. Coordination today is briefings and reminders.
+- **Meetings:** live meeting attendance and transcript connectors. Calendars are read-only and limited: Your account → Calendar reads a private iCal address (Google Calendar's secret address, and TidyCal bookings through it) for single events in the next 7 days, reminds people by DM before each meeting and holds nudges during meetings. Repeating and all-day events aren't read yet.
 - **Retrieval:** a documentation-site crawler. (Vector retrieval is `hybrid_search`, above.)
 - **Trackers and deploys:** Linear and Jira connectors, and deploy-event ingestion to distinguish *released* from *deployed* automatically.
 - **Facebook Pages:** direct publishing through the Graph API. Use an MCP server or a custom connector in the meantime.

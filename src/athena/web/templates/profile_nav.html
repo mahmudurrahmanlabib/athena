@@ -1,0 +1,20 @@
+{#- "Your account" side nav (design: AgentProfile). Set `account_tab` in the page context: profile | hours | calendar. -#}
+{% import "_ui.html" as ui %}
+{%- set t = account_tab if account_tab is defined else '' %}
+{%- set has_morning = route_exists(request, '/morning') %}
+<nav class="subnav" aria-label="Your account">
+  <a class="subnav-back" href="{{ '/morning' if has_morning else '/' }}">{{ ui.icon('chevron-left', 14) }}{{ 'Back to your morning' if has_morning else 'Back to console' }}</a>
+  <span class="eyebrow">Your account</span>
+  {%- for key, label, href, icon in [('profile', 'Profile', '/account/profile', 'user'), ('hours', 'Working hours', '/account/hours', 'clock'),
+                                     ('calendar', 'Calendar', '/account/calendar', 'calendar'), ('connections', 'Connections', '/account/profile#connections', 'link'),
+                                     ('notifications', 'Notifications', '/account/profile#notifications', 'bell'),
+                                     ('autosend', 'Athena sends my replies', '/account/profile#autosend', 'send'), ('security', 'Security', '/account', 'lock')] %}
+  <a class="subnav-link" href="{{ href }}"{% if t == key %} aria-current="page"{% endif %}>{{ ui.tile(icon, 'sm') }}<span class="label">{{ label }}</span></a>
+  {%- endfor %}
+</nav>
+{%- if admins is defined and admins %}
+<div class="card tight ev-managed">
+  <span class="tile sm">{{ ui.icon('shield', 16) }}</span>
+  <span><b>Managed by your admin</b><span>{{ admins|join(', ') }} {{ 'sets' if admins|length == 1 else 'set' }} your email, your projects and whether Athena may send replies for you.</span></span>
+</div>
+{%- endif %}

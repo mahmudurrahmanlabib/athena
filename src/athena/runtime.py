@@ -280,6 +280,13 @@ class Athena:
                 stats["embedded"] = embedded
         except Exception:
             log.exception("embedding knowledge failed")
+        try:  # Your account → Calendar: read calendars that are due, and DM meeting reminders
+            from .calendar import tick as calendar_tick
+
+            if (cal := await calendar_tick(self)) is not None:
+                stats["calendar"] = cal
+        except Exception:
+            log.exception("calendar failed")
         stats["started"] = await self._dispatch_work()
         try:  # Settings → Data & retention: keep periods, applied once a day
             if (kept := Retention(self).tick()) is not None:

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{#- Your account → Working hours (design: AgentHours, as revisited from AgentProfile). Fields: templates/_hours_form.html. -#}
+{% import "_ui.html" as ui %}
+{% set side_on = true %}
+{% block title %}Working hours{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css"><script src="/static/everyday.js" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Working hours', none)]) }}{% endblock %}
+{% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
+{% block content %}
+<div class="ev-page">
+{{ ui.page_head("Working hours", "When you work, so Athena briefs you at the start, stays quiet outside your hours, and hands over at the end. Change it whenever your week changes.") }}
+{% if request.query_params.get('done') == 'hours' %}{{ ui.callout("Saved. Your shift, briefing and reminders follow the new hours.", "ok", role="status") }}{% endif %}
+<form class="card ev-narrow" method="post" action="/account/hours">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  {% include "_hours_form.html" %}
+  <div class="ev-form-foot"><a class="btn ghost" href="/account/profile">Back to your profile</a><button class="primary">Save hours</button></div>
+</form>
+<p class="section-foot">
+  {% if member %}Your {{ member.surface|capitalize }} DM follows these hours too: the briefing, nudges and the handoff note.
+  {% else %}Say “Hello Athena” to the bot in team chat to get your briefing and nudges as a DM; they follow these hours.{% endif %}
+</p>
+</div>
+{% endblock %}
