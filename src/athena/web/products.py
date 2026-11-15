@@ -100,7 +100,7 @@ def minutes_label(m: float | None) -> str:
 def hours_label(h: float | None) -> str:
     if h is None:
         return "–"
-    return f"{h:g} h" if h < 48 or h % 24 else f"{h / 24:g} days"
+    return f"{h:g} h" if h <= 72 or h % 24 else f"{h / 24:g} days"
 
 
 def brief_sections(brief: str) -> list[dict[str, Any]]:

@@ -158,10 +158,10 @@ class Onboarding:
             raise ValueError(f"unknown product {product_id}")
         started = now().isoformat(timespec="seconds")
         before = self.status(product_id)
-        tracker = _Tracker(self.db, product_id, {"status": "running", "stage": "reading" if sync else "thinking",
-                                                 "started_at": started, "by": actor, "sources": {} if sync or not isinstance(before.get("sources"), dict) else before["sources"],
-                                                 "flags": [] if sync else before.get("flags", []), "revision": bool(note)},
-                           fresh_log=sync)
+        kept = before.get("sources") if not sync and isinstance(before.get("sources"), dict) else {}  # a revision keeps what it read
+        tracker = _Tracker(self.db, product_id, {"status": "running", "stage": "reading" if sync else "thinking", "started_at": started,
+                                                 "by": actor, "sources": kept, "flags": [] if sync else before.get("flags", []),
+                                                 "revision": bool(note)}, fresh_log=sync)
         tracker.save()
         tracker.note(f"Revising the proposal: {note}"[:300] if note else "Started learning " + product.name, "info")
         self.db.audit(self.org_id, actor, "product.onboarding_started", product_id=product_id, revision=bool(note))

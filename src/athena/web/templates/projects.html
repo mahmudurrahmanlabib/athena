@@ -29,7 +29,7 @@
         {{ ui.project_tile(c, 48) }}
         <span class="pj-head-text">
           <h2 id="pj-{{ c.id }}">{% if learning_on %}<a href="/products/{{ c.id }}">{{ c.name }}</a>{% else %}{{ c.name }}{% endif %}</h2>
-          <span class="pj-meta">{{ c.site or c.description[:80] or c.slug }}</span>
+          <span class="pj-meta">{{ c.site or c.description[:80] or 'No sources yet' }}</span>
         </span>
         <span>{{ pj.state_pill(c.state) }}</span>
       </div>

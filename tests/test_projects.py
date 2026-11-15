@@ -584,3 +584,41 @@ def test_projects_api_still_works_without_the_new_fields(tmp_path):
         assert rows[0]["auto_send"] == "off" and rows[0]["logo"] is None and rows[0]["slack_channel"] == ""
         with athena.db.session() as s:
             assert s.scalars(select(Product)).first().slug == "klasio"
+
+
+def test_the_project_tile_loads_the_logo_from_the_project_route(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.templating import Jinja2Templates
+
+    from athena.web import ui
+
+    athena = configured(tmp_path)
+    templates = Jinja2Templates(directory=str(__import__("pathlib").Path(ui.__file__).parent / "templates"))
+    ui.install(FastAPI(), athena, templates, require=lambda request: None)
+    render = templates.env.from_string('{% import "_ui.html" as ui %}{{ ui.project_tile(p, 20) }}').render
+    shell = render(p={"id": "prd_1", "name": "Klasio", "logo": "product_logos/prd_1-abc123.png"})
+    assert 'src="/products/prd_1/logo?v=prd_1-abc123.png"' in shell
+    row = render(p=Product(id="prd_2", slug="dokan", name="Dokan", settings={"logo": "product_logos/prd_2-def.svg"}))
+    assert 'src="/products/prd_2/logo?v=' in row
+    letter = render(p={"id": "prd_3", "name": "Acme", "logo": None})
+    assert "<img" not in letter and ">A<" in letter
+
+
+def test_the_activity_log_says_what_the_crawler_did_in_words(tmp_path):
+    from athena.onboarding import _Tracker
+
+    athena = configured(tmp_path)
+    p = athena.products.resolve("klasio")
+    src = athena.sources.add(p.id, kind="docs", url=f"{DOCS}/docs/", actor="lead")
+    tracker = _Tracker(athena.db, p.id, {"status": "running", "sources": {}})
+    hear = tracker.listener(src)
+    hear("sitemap", {"found": 318, "cap": 300})
+    hear("skip", {"url": f"{DOCS}/docs/account/", "why": "robots.txt"})
+    hear("skip", {"url": f"{DOCS}/docs/beta/", "why": "noindex"})
+    hear("skip", {"url": f"{DOCS}/docs/go", "why": "redirects off the site to https://evil.example/"})
+    hear("page", {"url": f"{DOCS}/docs/push", "read": 1, "markdown": "Push notifications need iOS 16."})
+    lines = [a["text"] for a in athena.onboarding.activity(p.id)]
+    assert lines == ["Read /docs/push · official", "Refused a redirect that left docs.klasio.com", "Skipped /docs/beta/ · marked noindex",
+                     "Skipped /docs/account/ · robots.txt disallows it", "Found 318 pages in the docs.klasio.com sitemap · reading up to 300"]
+    rec = athena.onboarding.status(p.id)["sources"][src.id]
+    assert (rec["found"], rec["cap"], rec["read"], rec["skipped"]) == (318, 300, 1, 3)

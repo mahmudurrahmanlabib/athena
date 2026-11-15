@@ -19,6 +19,13 @@
       else { preview.removeAttribute('src'); preview.hidden = true; if (letter) letter.hidden = false; }
     };
 
+    // the letter tile follows the name until there's a logo
+    var nameInput = $('[data-name]', form);
+    var tile = letter ? $('.brand-tile', letter) : null;
+    if (nameInput && tile) nameInput.addEventListener('input', function () {
+      tile.textContent = (nameInput.value.trim().charAt(0) || '?').toUpperCase();
+    });
+
     // Upload a logo | Use our brand guidelines
     $$('input[name="logo_mode"]', form).forEach(function (radio) {
       radio.addEventListener('change', function () {

@@ -105,11 +105,11 @@
           </div>
           <div class="pj-setting">
             <div class="pj-setting-head"><b>Monitors</b>{{ pj.origin(o.monitors.origin, model_name) }}</div>
-            <span class="v">{% for m in settings.monitors %}<code>{{ m }}</code> {% else %}<span class="pj-meta">None</span>{% endfor %}</span>
+            <span class="v">{% for m in settings.monitors %}<code>{{ m }}</code> {% else %}<span class="pj-meta">None set</span>{% endfor %}</span>
           </div>
           <div class="pj-setting">
             <div class="pj-setting-head"><b>Watched pages</b>{{ pj.origin(o.watched_pages.origin, model_name) }}</div>
-            <span class="v">{% for m in settings.watched_pages %}<code>{{ m }}</code> {% else %}<span class="pj-meta">None</span>{% endfor %}</span>
+            <span class="v">{% for m in settings.watched_pages %}<code>{{ m }}</code> {% else %}<span class="pj-meta">None set</span>{% endfor %}</span>
           </div>
           <div class="pj-setting">
             <div class="pj-setting-head"><b>First reply to every new conversation</b><span class="cluster" style="display:flex;gap:6px">{{ pj.origin(o.ack.origin, model_name) }}{{ ui.tag('L2') }}</span></div>
