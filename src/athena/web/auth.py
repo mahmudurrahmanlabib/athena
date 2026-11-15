@@ -22,8 +22,8 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from ..accounts import REVIEWER_ROLES, ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, normalize_email, principal_of, user_row
-from ..identity import ROLES, Principal
+from ..accounts import REVIEWER_ROLES, ROLE_LABELS, AccountError, normalize_email, principal_of, user_row
+from ..identity import Principal
 from ..secretbox import SecretBoxError
 
 if TYPE_CHECKING:
@@ -376,74 +376,11 @@ class WebAuth:
                 return RedirectResponse(f"/account?error={quote(str(e))}", status_code=303)
             return RedirectResponse(f"/account?done=totp-{verb}", status_code=303)
 
-        # --- Settings → Users (Admins) ---
+        # --- Settings → People (Admins): the list, a person's access, inviting (web/people.py) ---
 
-        def user_form(request: Request, p: Principal, **ctx: Any) -> HTMLResponse:
-            team_access = None
-            access = self.athena.access
-            if access is not None and ctx.get("user"):
-                uid = ctx["user"]["id"]
-                team_access = {"teams": access.teams(), "mine": {t.id for t in access.teams_of(uid)},
-                               "products": self.athena.products.all(),
-                               "levels": {r["product_id"]: r["max_level"] for r in access.product_levels() if r["subject"] == f"user:{uid}"}}
-            return page(request, "settings_user.html", p, roles=ROLES, labels=ROLE_LABELS, caps=ROLE_MAX_LEVEL,
-                        settings=accounts.settings(), team_access=team_access, **ctx)
+        from . import people
 
-        @app.get("/settings/users", response_class=HTMLResponse, include_in_schema=False)
-        async def users_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
-            return page(request, "settings_users.html", p, users=[user_row(u) for u in accounts.list()], settings=accounts.settings())
-
-        @app.get("/settings/users/new", response_class=HTMLResponse, include_in_schema=False)
-        async def new_user_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
-            return user_form(request, p, user=None)
-
-        @app.post("/settings/users", include_in_schema=False)
-        async def create_user_form(request: Request, p: Principal = Depends(admin)) -> Response:
-            form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
-            check_csrf(p, form.pop("token", ""))
-            try:
-                user, temp = accounts.create(by=p.id, source="console", **_user_fields(form))
-            except AccountError as e:
-                return user_form(request, p, user=None, error=str(e), values=form)
-            return page(request, "settings_secret.html", p, user=user_row(user), password=temp, created=True)
-
-        @app.get("/settings/users/{user_id}", response_class=HTMLResponse, include_in_schema=False)
-        async def edit_user_page(user_id: str, request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
-            user = accounts.get(user_id)
-            if user is None:
-                raise HTTPException(404, "no such account")
-            return user_form(request, p, user=user_row(user), events=accounts.login_events(user_id=user_id, limit=20))
-
-        @app.post("/settings/users/{user_id}", include_in_schema=False)
-        async def edit_user_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
-            form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
-            check_csrf(p, form.pop("token", ""))
-            try:
-                accounts.update(user_id, by=p.id, **_user_fields(form, editing=True))
-            except AccountError as e:
-                user = accounts.get(user_id)
-                if user is None:
-                    raise HTTPException(404, "no such account") from None
-                return user_form(request, p, user={**user_row(user), **form}, error=str(e))
-            return RedirectResponse(f"/settings/users/{user_id}?done=saved", status_code=303)
-
-        @app.post("/settings/users/{user_id}/{verb}", include_in_schema=False)
-        async def user_action_form(user_id: str, verb: str, request: Request, token: str = Form(""),
-                                   p: Principal = Depends(admin)) -> Response:
-            check_csrf(p, token)
-            try:
-                if verb == "reset-password":
-                    temp = accounts.reset_password(user_id, by=p.id)
-                    return page(request, "settings_secret.html", p, user=user_row(accounts.get(user_id)), password=temp, created=False)
-                if verb == "reset-2fa":
-                    accounts.disable_totp(user_id, by=p.id)
-                elif verb in ("disable", "enable"):
-                    accounts.update(user_id, by=p.id, disabled=verb == "disable")
-                else:
-                    raise HTTPException(404)
-            except AccountError as e:
-                return RedirectResponse(f"/settings/users/{user_id}?error={quote(str(e))}", status_code=303)
-            return RedirectResponse(f"/settings/users/{user_id}?done={verb}", status_code=303)
+        people.install(app, self.athena, self, page=page, check_csrf=check_csrf)
 
         @app.get("/settings/access", response_class=HTMLResponse, include_in_schema=False)
         async def access_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
@@ -462,6 +399,9 @@ class WebAuth:
             }
             for flag in ("password_require_mixed_case", "password_require_digit", "password_require_symbol", "totp_allowed"):
                 changes[flag] = form.get(flag) == "on"
+            if "temp_password_hours" in form:  # Settings → Access: people (temporary passwords and photos)
+                changes["temp_password_hours"] = form.get("temp_password_hours") or 72
+                changes["gravatar_lookup"] = form.get("gravatar_lookup") == "on"
             try:
                 accounts.update_settings(changes, by=p.id)
             except AccountError as e:

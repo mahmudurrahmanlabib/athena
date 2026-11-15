@@ -1,22 +1,69 @@
 {% extends "settings_layout.html" %}{% set tab = 'teams' %}
+{#- One team: its name, its people, the projects it gives and its level on each (design: Teams, per-person model).
+    Context from web/teams.py: team (team_row), users, products, levels, labels, caps, reach, done. -#}
+{% import "_ui.html" as ui %}
 {% block title %}{{ team.name or team.slug }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css"><script src="/static/people.js" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Settings', none), ('Teams', '/settings/teams'), (team.name or team.slug, none)]) }}{% endblock %}
 {% block content %}
-<h1>{{ team.name or team.slug }}</h1>
-{% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
-<form method="post" action="/settings/teams/{{ team.id }}" class="panel stack">
+{{ ui.page_head(team.name or team.slug, "Everyone in this team works the projects it gives, at the team’s level unless their own is set in People.") }}
+{% if done == 'saved' %}{{ ui.callout("Saved. It’s in the audit log.", 'ok') }}{% endif %}
+{%- set owned = team.products|map(attribute='id')|list %}
+<form method="post" action="/settings/teams/{{ team.id }}" class="stack">
   <input type="hidden" name="token" value="{{ csrf }}">
-  <label>Name<input type="text" name="name" value="{{ team.name }}"></label>
-  <h2>People</h2>
-  <div class="checks">{% for u in users %}<label class="check"><input type="checkbox" name="members" value="{{ u.id }}" {% if u.id in team.members %}checked{% endif %}> {{ u.name or u.email or u.id }} <span class="note">{{ labels.get(u.role, u.role) }}</span></label>{% endfor %}</div>
-  <h2>Products this team owns</h2>
-  {% if products %}<table><tr><th>Product</th><th>Owns</th><th>This team approves up to</th></tr>
-  {% for p in products %}{% set owned = p.id in team.products|map(attribute='id')|list %}
-  <tr><td>{{ p.name or p.slug }}</td><td><input type="checkbox" name="products" value="{{ p.id }}" {% if owned %}checked{% endif %}></td>
-  <td><select name="level:{{ p.id }}"><option value="">each person's own level</option>{% for n in range(0, 6) %}<option value="{{ n }}" {% if levels.get(p.id) == n %}selected{% endif %}>L{{ n }}</option>{% endfor %}</select></td></tr>
-  {% endfor %}</table>
-  <p class="note">A level here applies to this team's people on that product, within each person's role (a Support engineer never goes above L3). A level set on the person wins.</p>
-  {% else %}<p class="note">No products yet. Add them under <code>products:</code> in athena.yaml or through product onboarding.</p>{% endif %}
-  <div class="actions"><button class="primary">Save</button><a href="/settings/teams">Back</a></div>
+  <div class="card tight">{{ ui.field('Name', 'name', team.name, id='team-name', hint='Its slug stays ' ~ team.slug ~ ', for athena.yaml.') }}</div>
+
+  <section class="pp-group" aria-labelledby="members">
+    <h2 class="eyebrow" id="members">People in this team</h2>
+    {%- if users %}
+    <div class="pp-pick-list">
+      {%- for u in users %}
+      <label class="pp-pick-item"><input type="checkbox" name="members" value="{{ u.id }}"{% if u.id in team.members %} checked{% endif %}>{{ ui.avatar(u, 32) }}<span><b>{{ u.name or u.email or u.id }}</b><span class="meta">{{ labels.get(u.role, u.role) }}</span></span></label>
+      {%- endfor %}
+    </div>
+    {%- else %}
+    {{ ui.empty("Nobody to add yet", "Invite people first.", "users", "/settings/users/invite", "Invite people") }}
+    {%- endif %}
+  </section>
+
+  <section class="pp-group" aria-labelledby="gives-h">
+    <h2 class="eyebrow" id="gives-h">Projects it gives</h2>
+    {%- if products %}
+    <div class="pp-pick-list">
+      {%- for x in products %}
+      <div class="pp-pick-item">
+        <input type="checkbox" id="give-{{ x.id }}" name="products" value="{{ x.id }}"{% if x.id in owned %} checked{% endif %}>
+        {{ ui.project_tile(x, 30) }}
+        <span><label for="give-{{ x.id }}"><b>{{ x.name or x.slug }}</b></label>
+          <label class="sr-only" for="lv-{{ x.id }}">This team approves up to, on {{ x.name or x.slug }}</label>
+          <select id="lv-{{ x.id }}" name="level:{{ x.id }}"><option value="">Each person’s usual level</option>{% for n in range(0, 6) %}<option value="{{ n }}"{% if levels.get(x.id) == n %} selected{% endif %}>Up to L{{ n }}</option>{% endfor %}</select>
+        </span>
+      </div>
+      {%- endfor %}
+    </div>
+    <p class="pp-note">A level here applies to this team’s people on that project, never above their role (a Support engineer stops at L3). A level set on the person in People wins.</p>
+    {%- else %}
+    {{ ui.empty("No projects yet", "Add a project, then give it to this team.", "package", "/projects/new" if route_exists(request, "/projects/new") else none, "Add a project") }}
+    {%- endif %}
+  </section>
+
+  <div class="actions"><button class="primary">Save</button><a class="btn ghost" href="/settings/teams">Back to Teams</a></div>
 </form>
-<form method="post" action="/settings/teams/{{ team.id }}" class="actions"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="delete" value="1"><button class="danger">Delete team</button><span class="note">Its people lose access to its products; nothing else is deleted.</span></form>
+
+{%- if reach %}
+<section class="pp-group pp-who" aria-labelledby="reach-h" style="margin-top:28px">
+  <h2 class="eyebrow" id="reach-h">What each person approves right now</h2>
+  <div class="list">
+    {%- for r in reach %}
+    <div class="row wrap">{{ ui.avatar(r.user, 32) }}<span class="row-main"><span class="row-title">{{ r.user.name or r.user.email or r.user.id }}</span><span class="row-meta">{{ labels.get(r.user.role, r.user.role) }}{% for c in r.cells %} · {{ c.name }}: {% if c.level is not none %}L{{ c.level }}, {% endif %}{{ c.text }}{% endfor %}</span></span><a class="btn sm" href="/settings/users/{{ r.user.id }}">Open</a></div>
+    {%- endfor %}
+  </div>
+</section>
+{%- endif %}
+
+<form method="post" action="/settings/teams/{{ team.id }}" class="actions" style="margin-top:28px" data-confirm="Delete {{ team.name or team.slug }}? Its people lose the projects it gave them; nothing else is deleted.">
+  <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="delete" value="1">
+  <button class="danger">{{ ui.icon('trash', 16) }}Delete team</button>
+  <span class="note">Its people lose the projects it gave them. Projects you gave them directly stay. Nothing else is deleted.</span>
+</form>
 {% endblock %}

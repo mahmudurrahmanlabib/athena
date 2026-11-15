@@ -1,0 +1,54 @@
+{% extends "settings_layout.html" %}{% set tab = 'users' %}
+{#- Settings → People (design: AdminPeople). Everyone on the left, one person's access on the right (people_person.html).
+    Context from web/people.py: rows, total, counts, filters, show, q, qs, d (the open person or none), selected,
+    settings, enforced, done, and after a reset new_password + signin. -#}
+{% import "_ui.html" as ui %}
+{% block title %}{% if d %}{{ d.user.name or d.user.email or d.user.id }} · {% endif %}People{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css"><script src="/static/people.js" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Settings', none), ('People', '/settings/users' if d else none)] + ([(d.user.name or d.user.email or d.user.id, none)] if d else [])) }}{% endblock %}
+{% block content %}
+{% call ui.page_head("People", "Everyone who can sign in to Athena. You create each account and decide which projects, inboxes and approvals each person gets.") %}<a class="btn primary" href="/settings/users/invite">{{ ui.icon('plus', 16) }}Invite people</a>{% endcall %}
+
+{% if not enforced %}
+{% call ui.callout(tone='info', title='Access is recorded, not yet enforced') %}
+<span>Athena keeps each person’s projects, inboxes and levels, and uses them for their project switcher and morning. Everyone still sees every project’s cases until per-person access is turned on.</span>
+{% call ui.dev_details() %}<span>Turn it on in athena.yaml: <code>features: {team_scope: true}</code> (needs <code>accounts: true</code>), then restart Athena.</span>{% endcall %}
+{% endcall %}
+{% endif %}
+
+<form class="pp-tools" method="get" action="/settings/users{% if selected %}/{{ selected }}{% endif %}" role="search">
+  <label class="pp-search">{{ ui.icon('search', 16) }}<span class="sr-only">Search people</span><input type="search" name="q" value="{{ q }}" placeholder="Search by name or email" autocomplete="off" data-people-search></label>
+  {% if show != 'all' %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
+  <nav class="seg" aria-label="Show">
+    {%- for key, label in filters %}
+    <a href="/settings/users{% if selected %}/{{ selected }}{% endif %}{% if key != 'all' or q %}?{% endif %}{% if key != 'all' %}show={{ key }}{% endif %}{% if q %}{% if key != 'all' %}&amp;{% endif %}q={{ q|urlencode }}{% endif %}"{% if show == key %} aria-current="true"{% endif %}>{{ label }} <span class="n">{{ counts[key] }}</span></a>
+    {%- endfor %}
+  </nav>
+</form>
+
+<div class="pp-wrap"><div class="pp-layout{% if d %} has-person{% endif %}">
+  <section class="pp-list" aria-label="Everyone with an account" data-people-list data-redraw id="people-list">
+    {%- for r in rows %}
+    <a class="pp-row{% if r.disabled %} off{% endif %}" href="/settings/users/{{ r.id }}{{ qs }}"{% if r.id == selected %} aria-current="page"{% endif %} data-person-row data-search="{{ (r.name ~ ' ' ~ r.email ~ ' ' ~ r.id)|lower }}">
+      {{ ui.avatar(r.user, 40) }}
+      <span class="pp-row-main">
+        <span class="pp-row-top"><span class="pp-name">{{ r.name }}</span>{{ ui.pill(r.status.label, r.status.tone, dot=true) }}</span>
+        <span class="pp-row-mid"><span class="pp-email">{{ r.email or 'No email yet' }}</span><span class="pp-last">{{ r.last }}</span></span>
+        <span class="pp-row-chips"><span class="pp-role">{{ r.role_label }}</span>{% for c in r.chips %}<span class="chip">{{ c }}</span>{% endfor %}{% if r.yaml %}<span class="chip" title="Copied from athena.yaml">athena.yaml</span>{% endif %}</span>
+      </span>
+    </a>
+    {%- else %}
+    <p class="pp-none">{% if total %}Nobody matches this filter.{% else %}Nobody has an account yet.{% endif %}</p>
+    {%- endfor %}
+    <p class="pp-none" data-people-none hidden>Nobody matches this search.</p>
+  </section>
+
+  {% if d %}
+  {% include "people_person.html" %}
+  {% else %}
+  <aside class="pp-person pp-pick" aria-label="Details">
+    {{ ui.empty("Pick someone to see their access", "Role, projects and inboxes, approval levels, whether Athena may send their replies, and their password and two-factor sign-in.", "users") }}
+  </aside>
+  {% endif %}
+</div></div>
+{% endblock %}

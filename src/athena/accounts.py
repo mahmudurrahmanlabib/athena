@@ -293,7 +293,8 @@ class Accounts:
                 setattr(u, key, value)
         if changes.get("disabled"):
             self.revoke_sessions(user_id)
-        self.db.audit(self.org_id, by, "user.updated", user_id=user_id, changes=sorted(changes))
+        self.db.audit(self.org_id, by, "user.updated", user_id=user_id, changes=sorted(changes),
+                      **{k: (bool(changes[k]) if k == "disabled" else changes[k]) for k in ("role", "disabled") if k in changes})
         return self.get(user_id)  # type: ignore[return-value]
 
     def reset_password(self, user_id: str, *, by: str) -> str:

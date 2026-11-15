@@ -18,6 +18,10 @@
   <label>Wrong tries allowed<input type="number" name="login_max_tries" min="3" max="100" value="{{ settings.login_max_tries }}"></label>
   <label>…per this many minutes, per address and per account<input type="number" name="login_window_minutes" min="1" max="1440" value="{{ settings.login_window_minutes }}"></label>
   <label class="check"><input type="checkbox" name="totp_allowed" {% if settings.totp_allowed %}checked{% endif %}> People may turn on two-factor sign-in (authenticator app)</label>
+  <h2>New people</h2>
+  <label>Unused temporary passwords stop working after, hours<input type="number" name="temp_password_hours" min="1" max="720" step="1" value="{{ settings.temp_password_hours|int }}"></label>
+  <p class="note">For a new account or a reset. People shows each one’s age; make a new one there once it expires.</p>
+  <label class="check"><input type="checkbox" name="gravatar_lookup" {% if settings.gravatar_lookup %}checked{% endif %}> Show Gravatar photos for sign-in emails (the browser asks Gravatar with a hash of the address)</label>
   <div class="actions"><button class="primary">Save</button></div>
 </form>
 {% endblock %}

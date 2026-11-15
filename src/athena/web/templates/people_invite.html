@@ -1,0 +1,108 @@
+{% extends "settings_layout.html" %}{% set tab = 'users' %}
+{#- Settings → People → Invite people, step 1 (design: AdminInvite). The form carries everything: pasted emails become
+    chips and a card each (role, name, projects and inboxes); "Add" re-reads the list, "Create" makes the accounts.
+    Context from web/people.py: cards, skipped, settings, error, role_options, notes, grid_roles, hours. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Invite people{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css"><script src="/static/people.js" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Settings', none), ('People', '/settings/users'), ('Invite people', none)]) }}{% endblock %}
+{% block content %}
+{%- set domains = settings.allowed_email_domains %}
+<section class="card pp-invite" aria-labelledby="inv-h">
+  <div class="pp-invite-top">
+    <div class="pp-invite-title">
+      <h1 id="inv-h">Invite people</h1>
+      <p class="lede">Athena creates each account and shows you a temporary password once. You share it; they choose their own the first time they sign in.</p>
+    </div>
+    <div class="pp-invite-steps">
+      {{ ui.stepper([('people', 'People and access'), ('share', 'Share passwords')], 'people', label='Inviting') }}
+      <a class="btn icon sm" href="/settings/users" aria-label="Close and go back to People">{{ ui.icon('x', 16) }}</a>
+    </div>
+  </div>
+  {% if error %}{{ ui.callout(error, 'bad', role='alert') }}{% endif %}
+
+  <form method="post" action="/settings/users/invite" class="pp-invite-form" data-invite>
+    <input type="hidden" name="token" value="{{ csrf }}">
+    {#- Enter in a text field means "Add", never the first chip's remove button. -#}
+    <button type="submit" name="action" value="review" class="pp-default" tabindex="-1" aria-hidden="true">Add</button>
+
+    <section class="pp-sec" aria-labelledby="em-h">
+      <h2 id="em-h" class="eyebrow">Emails</h2>
+      <div class="pp-chips">
+        {%- for c in cards %}
+        <span class="pp-chip">{{ c.email }}<input type="hidden" name="person" value="{{ c.email }}"><button type="submit" name="remove" value="{{ c.email }}" aria-label="Remove {{ c.email }}" formnovalidate>{{ ui.icon('x', 14) }}</button></span>
+        {%- endfor %}
+        {%- for s in skipped %}
+        <span class="pp-chip bad">{{ s.email }}<input type="hidden" name="skipped" value="{{ s.email }}"><button type="submit" name="remove" value="{{ s.email }}" aria-label="Remove {{ s.email }}" formnovalidate>{{ ui.icon('x', 14) }}</button></span>
+        {%- endfor %}
+        <label class="sr-only" for="inv-emails">Add emails</label>
+        <textarea id="inv-emails" name="emails" rows="1" placeholder="{% if cards or skipped %}Paste more emails{% else %}Paste emails{% if domains %}, like name@{{ domains[0] }}{% endif %}{% endif %}" spellcheck="false" autocomplete="off" data-emails></textarea>
+        <button type="submit" name="action" value="review" class="sm">{{ ui.icon('plus', 16) }}Add</button>
+      </div>
+      {%- for s in skipped %}
+      <p class="pp-skip">{{ ui.icon('alert-circle', 16) }}<span>{{ s.why }}</span></p>
+      {%- endfor %}
+      <p class="pp-hint">Paste a list separated by commas, spaces or new lines.{% if domains %} Accounts must use {{ domains|join(' or ') }} (<a href="/settings/access">Settings → Access</a>).{% endif %}</p>
+    </section>
+
+    <section class="pp-sec" aria-labelledby="ra-h">
+      <div class="section-head"><h2 id="ra-h" class="eyebrow">Role and access for each person</h2><span class="meta">People see only the projects and inboxes you tick.</span></div>
+      {%- for c in cards %}
+      <details class="pp-card" data-card{% if c.open %} open{% endif %}>
+        <summary>
+          {{ ui.avatar({'id': c.email, 'name': c.name or c.email}, 40, photo=false) }}
+          <span class="pp-card-who"><span class="pp-name">{{ c.name or c.email }}</span><span class="meta">{{ c.email }}</span></span>
+          <span class="pp-card-role" data-role-label>{{ role_options|selectattr(0, 'equalto', c.role)|map(attribute=1)|first }}</span>
+          <span class="pp-card-sum{% if c.summary == 'No projects yet' %} warn-text{% endif %}" data-summary>{{ c.summary }}</span>
+          {{ ui.icon('chevron-down', 16, cls='chev') }}
+        </summary>
+        <div class="pp-card-body">
+          <div class="field-row">
+            {{ ui.field('Name', 'name:' ~ c.email, c.name, id='inv-name-' ~ c.i, autocomplete='off', hint='As it shows in Athena. They can change it later.') }}
+            <div class="field">
+              <label class="field-label" for="inv-role-{{ c.i }}">Role</label>
+              <select id="inv-role-{{ c.i }}" name="role:{{ c.email }}" data-role>{% for r, label, hint in role_options %}<option value="{{ r }}" data-label="{{ label }}" data-note="{{ notes[r] }}" data-grid="{{ 1 if r in grid_roles else 0 }}"{% if r == c.role %} selected{% endif %}>{{ label }} · {{ hint }}</option>{% endfor %}</select>
+            </div>
+          </div>
+          <p class="pp-note" data-role-note>{{ c.note }}</p>
+          <div class="pp-grid" data-grid{% if not c.grid %} hidden{% endif %}>
+            {%- for pj in c.projects %}
+            <div class="pp-proj on" data-proj="{{ pj.id }}">
+              <label class="pp-proj-head">
+                {{ ui.project_tile(pj.product, 30) }}
+                <span class="pp-proj-text"><span class="pp-proj-name">{{ pj.name }}</span><span class="pp-proj-sub" data-sub>{{ pj.sub }}</span></span>
+                <input type="checkbox" name="project:{{ c.email }}" value="{{ pj.id }}"{% if pj.on %} checked{% endif %} aria-label="Give {{ c.name or c.email }} {{ pj.name }}" data-proj-box="{{ pj.id }}">
+              </label>
+              {%- for ib in pj.inboxes %}
+              <label class="pp-inbox">{{ ui.brand_tile(ib.brand, 28) }}<span class="pp-inbox-text"><span>{{ ib.label }}</span><span class="meta">{{ ib.detail }}</span></span><input type="checkbox" name="inbox:{{ c.email }}" value="{{ ib.name }}"{% if ib.checked %} checked{% endif %} aria-label="{{ pj.name }} · {{ ib.label }} ({{ ib.name }}) for {{ c.name or c.email }}" data-inbox-of="{{ pj.id }}"></label>
+              {%- endfor %}
+            </div>
+            {%- else %}
+            <p class="pp-note">No projects yet. Give {{ c.name or 'them' }} projects in People once you’ve added one.</p>
+            {%- endfor %}
+            {%- if c.other %}
+            <div class="pp-proj on">
+              <div class="pp-proj-head"><span class="tile">{{ ui.icon('inbox', 16) }}</span><span class="pp-proj-text"><span class="pp-proj-name">Not tied to a project</span><span class="pp-proj-sub">Cases with no project yet</span></span></div>
+              {%- for ib in c.other %}
+              <label class="pp-inbox">{{ ui.brand_tile(ib.brand, 28) }}<span class="pp-inbox-text"><span>{{ ib.label }}</span><span class="meta">{{ ib.detail }}</span></span><input type="checkbox" name="inbox:{{ c.email }}" value="{{ ib.name }}"{% if ib.checked %} checked{% endif %} aria-label="{{ ib.label }} ({{ ib.name }}) for {{ c.name or c.email }}"></label>
+              {%- endfor %}
+            </div>
+            {%- endif %}
+          </div>
+        </div>
+      </details>
+      {%- else %}
+      <p class="pp-empty">Paste at least one email{% if domains %} on {{ domains|join(' or ') }}{% endif %} to make an account.</p>
+      {%- endfor %}
+    </section>
+
+    <div class="pp-foot">
+      <a class="btn" href="/settings/users">Cancel</a>
+      <div class="cluster">
+        <span class="meta">{% if skipped %}{{ skipped|map(attribute='email')|join(', ') }} will be skipped. {% endif %}Next, each temporary password, shown once.</span>
+        <button class="primary" name="action" value="create"{% if not cards %} disabled{% endif %}>{% if cards %}Create {{ cards|length }} account{{ 's' if cards|length != 1 }}{% else %}Create accounts{% endif %}{{ ui.icon('arrow-right', 16) }}</button>
+      </div>
+    </div>
+  </form>
+</section>
+{% endblock %}
