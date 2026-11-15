@@ -1,8 +1,7 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'services' %}
 {% block title %}Services{% endblock %}
 {% block content %}
-<h1>Settings</h1>
-{% set tab = 'services' %}{% include "settings_nav.html" %}
+<h1>Services</h1>
 {% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
 <p class="note">Companion services run next to Athena from the compose file (<code>COMPOSE_PROFILES</code>, see docs/DEPLOYMENT.md), or Athena connects to ones you already run. Secrets are encrypted and only shown masked; leave a masked value as it is to keep it.</p>
 {% for svc in services %}{% set spec = specs[svc.name] %}

@@ -1,0 +1,74 @@
+{% import "_ui.html" as ui %}
+{#- Step-by-step onboarding (design: Admin, Brain, Connectors, AgentPassword, AgentCrisp, AgentHours, Routines).
+    Set these (top-level {% set %} in your template, or in the page context):
+      wizard_title      the crumb after "Athena /", e.g. "Setup" or "Getting started"
+      wizard_badge      optional pill next to it, e.g. "Admin setup"
+      wizard_steps      list of {key, title, sub, icon, href?, done?}; shown as the step list on the left
+      wizard_current    the key of this step
+      wizard_steps_title  e.g. "Admin setup" or "Your setup" (shows "· Step 2 of 5")
+      wizard_layout     'side' (default when there are steps), 'bar' (a horizontal stepper above the content) or 'solo'
+      footer: back_url, back_label · skip_url (a link) or skip_action (a POST with the CSRF token), skip_label ·
+              continue_label with continue_form (the id of the form it submits, default "wizard-form") or continue_url
+    Blocks: title · head · wizard_top_end · wizard_side (replace the step list) · wizard_side_extra (cards under it)
+            content · footer_note (text before the footer buttons) · footer (replace the whole footer). -#}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0A0910">
+<title>{% block title %}Set up Athena{% endblock %}{% if org %} · {{ org }}{% endif %}</title>
+<link rel="icon" href="/static/owl.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/athena.css">
+<script src="/static/athena.js" defer></script>
+{% block head %}{% endblock %}
+</head>
+{%- set steps = wizard_steps if wizard_steps is defined and wizard_steps else [] %}
+{%- set layout = wizard_layout if wizard_layout is defined else ('side' if steps else 'solo') %}
+{%- set side_html = self.wizard_side()|trim %}
+<body class="wizard">
+<a class="skip" href="#main">Skip to content</a>
+<div class="wizard-shell">
+  <header class="wizard-top">
+    <div class="wizard-top-start">
+      {{ ui.brand('/' if me is defined and me else none) }}
+      {% if wizard_title is defined and wizard_title %}<span class="sep" aria-hidden="true">/</span><span class="crumb">{{ wizard_title }}</span>{% endif %}
+      {% if wizard_badge is defined and wizard_badge %}<span class="wizard-badge">{{ ui.icon('shield', 14) }}{{ wizard_badge }}</span>{% endif %}
+    </div>
+    <div class="wizard-top-end">
+      {% block wizard_top_end %}
+      <span class="wizard-saves">{{ ui.icon('check', 14) }}Progress saves as you go</span>
+      {% if me is defined and me %}<span class="menu-btn">{{ ui.avatar(me, 32) }}<span class="who"><b>{{ me.name or me.id }}</b><small>{{ me.role|replace('_', ' ')|capitalize }}</small></span></span>{% endif %}
+      {% endblock %}
+    </div>
+  </header>
+  <div class="wizard-body">
+    {%- if layout == 'side' and side_html %}
+    <aside class="wizard-side">{{ side_html }}{% block wizard_side_extra %}{% endblock %}</aside>
+    {%- endif %}
+    {%- if false %}{% block wizard_side %}{% if steps %}{{ ui.steplist(steps, wizard_current if wizard_current is defined else none, wizard_steps_title if wizard_steps_title is defined else 'Steps') }}{% endif %}{% endblock %}{% endif %}
+    <main id="main" class="wizard-main{% if layout != 'side' or not side_html %} solo{% endif %} {% block main_class %}{% endblock %}">
+      {% if layout == 'bar' and steps %}{{ ui.stepper(steps, wizard_current if wizard_current is defined else none) }}{% endif %}
+      {% if error is defined and error %}{{ ui.callout(error, 'bad', role='alert') }}{% elif request.query_params.get('error') %}{{ ui.callout(request.query_params.get('error'), 'bad', role='alert') }}{% endif %}
+      {% block content %}{% endblock %}
+      {% block footer %}
+      {%- set has_foot = (back_url is defined and back_url) or (skip_url is defined and skip_url) or (skip_action is defined and skip_action) or (continue_label is defined and continue_label) %}
+      {%- if has_foot %}
+      <div class="wizard-foot">
+        {% if back_url is defined and back_url %}<a class="btn" href="{{ back_url }}">{{ ui.icon('chevron-left', 16) }}{{ back_label if back_label is defined and back_label else 'Back' }}</a>{% endif %}
+        <div class="wizard-foot-end">
+          {% block footer_note %}{% endblock %}
+          {% if skip_action is defined and skip_action %}<form method="post" action="{{ skip_action }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="ghost">{{ skip_label if skip_label is defined and skip_label else 'Skip for now' }}</button></form>
+          {% elif skip_url is defined and skip_url %}<a class="btn ghost" href="{{ skip_url }}">{{ skip_label if skip_label is defined and skip_label else 'Skip for now' }}</a>{% endif %}
+          {% if continue_label is defined and continue_label %}
+          {% if continue_url is defined and continue_url %}<a class="btn primary" href="{{ continue_url }}">{{ continue_label }}{{ ui.icon('arrow-right', 16) }}</a>
+          {% else %}<button class="primary" form="{{ continue_form if continue_form is defined and continue_form else 'wizard-form' }}">{{ continue_label }}{{ ui.icon('arrow-right', 16) }}</button>{% endif %}
+          {% endif %}
+        </div>
+      </div>
+      {%- endif %}
+      {% endblock %}
+    </main>
+  </div>
+</div>
+</body>
+</html>

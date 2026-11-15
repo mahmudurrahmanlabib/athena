@@ -1,8 +1,7 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'teams' %}
 {% block title %}{{ team.name or team.slug }}{% endblock %}
 {% block content %}
 <h1>{{ team.name or team.slug }}</h1>
-{% set tab = 'teams' %}{% include "settings_nav.html" %}
 {% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
 <form method="post" action="/settings/teams/{{ team.id }}" class="panel stack">
   <input type="hidden" name="token" value="{{ csrf }}">

@@ -1,8 +1,7 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'users' %}
 {% block title %}{% if user %}{{ user.name or user.id }}{% else %}New user{% endif %}{% endblock %}
 {% block content %}
 <h1>{% if user %}{{ user.name or user.id }}{% else %}New user{% endif %}</h1>
-{% set tab = 'users' %}{% include "settings_nav.html" %}
 {% if error %}<div class="error">{{ error }}</div>{% endif %}
 {% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
 {% set v = values or user or {} %}

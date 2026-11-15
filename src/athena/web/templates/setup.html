@@ -1,8 +1,7 @@
-{% extends "base.html" if me else "bare.html" %}
+{% extends "settings_layout.html" if me else "bare.html" %}{% set tab = 'setup' %}
 {% block title %}Set up Athena{% endblock %}
 {% block content %}
 <h1>Set up Athena</h1>
-{% if me %}{% set tab = 'setup' %}{% include "settings_nav.html" %}{% endif %}
 <ol class="steps">
 {% for id, label in steps %}<li class="{{ state.get(id, '') }}{% if id == step %} on{% endif %}">{% if me %}<a href="/setup?step={{ id }}">{{ label }}</a>{% else %}{{ label }}{% endif %}{% if state.get(id) == 'skipped' %} <span class="note">skipped</span>{% endif %}</li>{% endfor %}
 </ol>

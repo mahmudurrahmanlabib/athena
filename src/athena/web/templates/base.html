@@ -1,35 +1,122 @@
+{% import "_ui.html" as ui %}
+{#- The console shell (design: OnDuty, AgentMorning, AdminPeople). Blocks for pages:
+    title · head (per-page CSS/JS) · body_class · main_class · crumbs (breadcrumb above the page) · content
+    nav_extra (more sidebar links) · sidebar (a secondary nav inside the content area: settings_layout.html fills it). -#}
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0A0910">
 <title>{% block title %}Athena{% endblock %}{% if org %} · {{ org }}{% endif %}</title>
 <link rel="icon" href="/static/owl.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/athena.css">
+<script src="/static/athena.js" defer></script>
+{% block head %}{% endblock %}
 </head>
-<body>
-<header>
-  <span class="brand"><img src="/static/owl.svg" alt="" width="26" height="26">Athena</span>
-  {% set locked = accounts and request.state.who is defined and request.state.who.must_change %}
-  <nav{% if locked %} hidden{% endif %}>
-    <a href="/">Inbox</a>
-    <a href="/approvals">Approvals{% if pending_count %} ({{ pending_count }}){% endif %}</a>
-    <a href="/knowledge">Knowledge</a>
-    {% if features and features.get('product_onboarding') %}<a href="/products">Products</a>{% endif %}
-    {% if features and features.get('marketplace') %}<a href="/to-post">To post</a>{% endif %}
-    {% if features and features.get('release_followups') %}<a href="/releases">Releases</a>{% endif %}
-    {% if request.app.state.companions is defined and request.app.state.companions.watched and me.role in ('admin', 'lead', 'operator') %}<a href="/watched-pages">Watched pages</a>{% endif %}
-    {% if chat %}<a href="/chat">Chat</a>{% endif %}
-    <a href="/api/docs">API</a>
-    {% if accounts and me.role == 'admin' %}<a href="/settings/users">Settings</a>{% elif accounts and me.role == 'operator' and setup_on %}<a href="/settings/health">Health</a>{% elif accounts and me.role == 'operator' and connectors_on %}<a href="/settings/connectors">Connectors</a>{% endif %}
-  </nav>
-  {% if accounts %}<span class="me"><a href="/account">{{ me.name or me.id }}</a> · {% if me.max_level %}up to L{{ me.max_level }}{% else %}{{ me.role|replace('_', ' ') }}{% endif %}
-    <form method="post" action="/logout" class="inline"><button class="link">Sign out</button></form></span>
-  {% else %}<span class="me">{{ me.name or me.id }} · up to L{{ me.max_level }}</span>{% endif %}
-</header>
-<main>
-{% if setup_pending and request.url.path != '/setup' %}<div class="banner">Athena isn't fully set up yet. <a href="/setup">Continue setup</a></div>{% endif %}
-{% if request.query_params.get('error') %}<div class="error">{{ request.query_params.get('error') }}</div>{% endif %}
-{% block content %}{% endblock %}
-</main>
+{%- set locked = accounts and request.state.who is defined and request.state.who.must_change %}
+{%- set path = request.url.path %}
+{%- set here = path ~ ('?' ~ request.url.query if request.url.query else '') %}
+{%- set is_admin = me and me.role == 'admin' %}
+{%- set slinks = settings_links(request, me, false) if me and accounts else [] %}
+{%- set settings_href = (slinks|selectattr('key', 'equalto', 'health')|map(attribute='href')|first) or (slinks|rejectattr('key', 'equalto', 'users')|map(attribute='href')|first) or (slinks|map(attribute='href')|first) %}
+{%- set role_line = (me.role|replace('_', ' ')|capitalize ~ (' · up to L' ~ me.max_level if me.max_level else '')) if me else '' %}
+{%- macro navlink(href, label, icon, active=false, count=none, badge=none) -%}
+<a class="nav-link" href="{{ href }}"{% if active %} aria-current="page"{% endif %}>{{ ui.icon(icon, 18) }}<span class="label">{{ label }}</span>{% if badge %}{{ ui.badge(badge, label=badge ~ ' waiting') }}{% elif count is not none %}<span class="count">{{ count }}</span>{% endif %}</a>
+{%- endmacro %}
+{%- set navlinks -%}
+  {{ navlink('/', 'Inbox', 'inbox', path == '/' or path.startswith('/cases/')) }}
+  {{ navlink('/approvals', 'Approvals', 'check-circle', path.startswith('/approvals') or path.startswith('/drafts/'), badge=pending_count or none) }}
+  {{ navlink('/knowledge', 'Knowledge', 'book', path.startswith('/knowledge')) }}
+  {% if features and features.get('product_onboarding') %}{{ navlink('/products', 'Projects', 'package', path.startswith('/products')) }}{% endif %}
+  {% if features and features.get('marketplace') %}{{ navlink('/to-post', 'To post', 'send', path.startswith('/to-post')) }}{% endif %}
+  {% if features and features.get('release_followups') %}{{ navlink('/releases', 'Releases', 'git-branch', path.startswith('/releases')) }}{% endif %}
+  {% if request.app.state.companions is defined and request.app.state.companions.watched and me.role in ('admin', 'lead', 'operator') %}{{ navlink('/watched-pages', 'Watched pages', 'eye-watch', path.startswith('/watched-pages')) }}{% endif %}
+  {% if chat %}{{ navlink('/chat', 'Chat', 'message-circle', path == '/chat') }}{% endif %}
+  {% if accounts and is_admin %}{{ navlink('/settings/users', 'People', 'users', path.startswith('/settings/users')) }}{% endif %}
+  {% if settings_href %}{{ navlink(settings_href, 'Settings', 'settings', (path.startswith('/settings') and not path.startswith('/settings/users')) or path == '/setup') }}{% endif %}
+{%- endset %}
+<body class="{% block body_class %}console{% endblock %}">
+<a class="skip" href="#main">Skip to content</a>
+<div class="{{ 'wizard-shell' if locked else 'shell' }}">
+  {%- if not locked %}
+  <aside class="sidebar" aria-label="Console">
+    {{ ui.brand('/', 32) }}
+    <nav class="nav" aria-label="Main">
+      {{ navlinks }}
+      {% block nav_extra %}{% endblock %}
+    </nav>
+    <div class="sidebar-foot">
+      <a class="nav-link small" href="/api/docs">{{ ui.icon('code', 16) }}<span class="label">API</span></a>
+    </div>
+  </aside>
+  {%- endif %}
+  <div class="shell-main">
+    {%- if locked %}
+    <header class="wizard-top">
+      <div class="wizard-top-start">{{ ui.brand(none) }}<span class="sep" aria-hidden="true">/</span><span class="crumb">Getting started</span></div>
+      <div class="wizard-top-end">
+        <span class="menu-btn">{{ ui.avatar(me, 32) }}<span class="who"><b>{{ me.name or me.email or me.id }}</b><small>{{ role_line }}</small></span></span>
+        <form method="post" action="/logout"><button class="ghost sm">{{ ui.icon('log-out', 16) }}Sign out</button></form>
+      </div>
+    </header>
+    <nav hidden></nav>
+    {%- else %}
+    <header class="topbar">
+      {{ ui.brand('/', 32) }}
+      {%- set projects = shell_projects(request, me) %}
+      {%- if projects %}
+      {%- set current = projects|selectattr('current')|first %}
+      {%- if projects|length > 5 %}
+      <details class="menu">
+        <summary class="btn">{% if current %}{{ ui.project_tile(current, 20) }}{{ current.name }}{% else %}{{ ui.icon('layers', 16) }}All projects{% endif %}{{ ui.icon('chevron-down', 16) }}</summary>
+        <div class="menu-pop" style="left:0;right:auto">
+          <a href="/project?next={{ here|urlencode }}"{% if not current %} aria-current="true"{% endif %}>{{ ui.icon('layers', 16) }}All projects</a>
+          {% for p in projects %}<a href="/project?to={{ p.id|urlencode }}&amp;next={{ here|urlencode }}"{% if p.current %} aria-current="true"{% endif %}>{{ ui.project_tile(p, 20) }}{{ p.name }}</a>{% endfor %}
+        </div>
+      </details>
+      {%- else %}
+      <nav class="projects" aria-label="Project">
+        <a href="/project?next={{ here|urlencode }}"{% if not current %} aria-current="true"{% endif %}>{{ ui.icon('layers', 16) }}All projects</a>
+        {% for p in projects %}<a href="/project?to={{ p.id|urlencode }}&amp;next={{ here|urlencode }}"{% if p.current %} aria-current="true"{% endif %}>{{ ui.project_tile(p, 20) }}{{ p.name }}</a>{% endfor %}
+      </nav>
+      {%- endif %}
+      {%- endif %}
+      <form class="ask" role="search" method="get" action="/knowledge">
+        {{ ui.icon('search', 18) }}<label class="sr-only" for="shell-q">Search knowledge</label>
+        <input id="shell-q" type="search" name="q" placeholder="Search knowledge" value="{{ request.query_params.get('q', '') if path == '/knowledge' else '' }}">
+      </form>
+      <div class="topbar-end">
+        {% if chat %}<a class="btn sm" href="/chat">{{ ui.icon('sparkles', 16) }}Ask Athena</a>{% endif %}
+        <details class="mobile-menu">
+          <summary class="btn icon" aria-label="Menu">{{ ui.icon('menu', 20) }}</summary>
+          <div class="mobile-menu-pop"><nav class="nav" aria-label="Main">{{ navlinks }}{{ self.nav_extra() }}</nav></div>
+        </details>
+        {%- if accounts %}
+        <details class="menu">
+          <summary class="menu-btn" aria-label="Your account: {{ me.name or me.id }}">{{ ui.avatar(me, 34) }}<span class="who"><b>{{ me.name or me.id }}</b><small>{{ role_line }}</small></span></summary>
+          <div class="menu-pop">
+            <div class="menu-head"><b>{{ me.name or me.id }}</b>{{ me.email or role_line }}</div>
+            <a href="/account">{{ ui.icon('user', 16) }}Your account</a>
+            {% if route_exists(request, '/account/profile') %}<a href="/account/profile">{{ ui.icon('edit', 16) }}Your profile</a>{% endif %}
+            {% if route_exists(request, '/account/connections') %}<a href="/account/connections">{{ ui.icon('link', 16) }}Connected apps</a>{% endif %}
+            <form method="post" action="/logout"><button>{{ ui.icon('log-out', 16) }}Sign out</button></form>
+          </div>
+        </details>
+        {%- else %}
+        <span class="menu-btn">{{ ui.avatar(me, 34, photo=false) }}<span class="who"><b>{{ me.name or me.id }}</b><small>up to L{{ me.max_level }}</small></span></span>
+        {%- endif %}
+      </div>
+    </header>
+    {%- endif %}
+    {% block crumbs %}{% endblock %}
+    <main id="main" class="{% block main_class %}{% endblock %}">
+      {% if setup_pending and path != '/setup' %}{% call ui.callout(tone='warn', title="Athena isn't fully set up yet.") %}<span><a href="/setup">Continue setup</a></span>{% endcall %}{% endif %}
+      {% if request.query_params.get('error') %}{{ ui.callout(request.query_params.get('error'), 'bad', role='alert') }}{% endif %}
+      {%- if side_on is defined and side_on %}<div class="with-side"><div class="side-col">{% block sidebar %}{% endblock %}</div><div class="content-col">{% endif %}
+      {% block content %}{% endblock %}
+      {%- if side_on is defined and side_on %}</div></div>{% endif %}
+    </main>
+  </div>
+</div>
 </body>
 </html>

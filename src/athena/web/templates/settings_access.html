@@ -1,8 +1,7 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'access' %}
 {% block title %}Access{% endblock %}
 {% block content %}
-<h1>Settings</h1>
-{% set tab = 'access' %}{% include "settings_nav.html" %}
+<h1>Access</h1>
 {% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
 <form method="post" action="/settings/access" class="panel stack">
   <input type="hidden" name="token" value="{{ csrf }}">

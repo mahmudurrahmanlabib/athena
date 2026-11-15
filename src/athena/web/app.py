@@ -29,7 +29,7 @@ from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
 from ..tools import case_snapshot
-from . import companions
+from . import companions, design_kit, ui
 from . import issues as issues_web
 from . import posting as posting_web
 from . import products as products_web
@@ -132,7 +132,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
                                                           and not athena.setup.complete(),
                                                           "background_on": athena.background is not None, **ctx})
 
+    ui.install(app, athena, templates, require=auth.require)  # the shell's icons, brands, avatars, projects; GET /project
     auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
+    design_kit.install(app, page=page, admin=auth.require_admin)  # Settings → Design kit (/settings/design)
     if athena.accounts is not None and athena.config.feature("remote_mcp"):  # /mcp and its OAuth routes (PRD R17)
         from .remote_mcp import install as install_remote_mcp
 

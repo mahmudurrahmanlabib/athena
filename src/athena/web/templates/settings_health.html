@@ -1,8 +1,7 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'health' %}
 {% block title %}Health{% endblock %}
 {% block content %}
-<h1>Settings</h1>
-{% set tab = 'health' %}{% include "settings_nav.html" %}
+<h1>Health</h1>
 <div class="actions" style="margin-bottom:12px">
   <form method="post" action="/settings/health/check-all"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">Test everything now</button></form>
   <span class="note">Tests are read-only calls; nothing is sent.</span>

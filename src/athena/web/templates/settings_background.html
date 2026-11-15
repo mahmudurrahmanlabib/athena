@@ -1,8 +1,7 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'background' %}
 {% block title %}Background work{% endblock %}
 {% block content %}
-<h1>Settings</h1>
-{% set tab = 'background' %}{% include "settings_nav.html" %}
+<h1>Background</h1>
 {% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
 <p class="note">Who does Athena's proactive work (overnight triage, drafts for unassigned cases). Personal Claude plans can't; pick one of these.</p>
 <form method="post" action="/settings/background" class="panel stack">

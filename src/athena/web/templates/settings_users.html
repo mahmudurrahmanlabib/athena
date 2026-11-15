@@ -1,8 +1,7 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'users' %}
 {% block title %}Users{% endblock %}
 {% block content %}
-<h1>Settings</h1>
-{% set tab = 'users' %}{% include "settings_nav.html" %}
+<h1>People</h1>
 <div class="actions" style="margin-bottom:12px"><a href="/settings/users/new"><button class="primary">New user</button></a>
 {% if settings.allowed_email_domains %}<span class="note">Accounts must use {{ settings.allowed_email_domains|join(', ') }}.</span>{% else %}<span class="note">Any email domain is allowed. Restrict it under <a href="/settings/access">Access</a>.</span>{% endif %}</div>
 <table>

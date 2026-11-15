@@ -1,8 +1,7 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'teams' %}
 {% block title %}Teams{% endblock %}
 {% block content %}
-<h1>Settings</h1>
-{% set tab = 'teams' %}{% include "settings_nav.html" %}
+<h1>Teams</h1>
 {% if request.query_params.get('done') == 'deleted' %}<div class="banner ok">Team deleted.</div>{% endif %}
 <p class="note">Teams own products. People see the cases, customers, knowledge, metrics and approvals of the products their teams own; Admins see everything.</p>
 <form method="post" action="/settings/teams" class="actions" style="margin-bottom:14px">

@@ -13,6 +13,7 @@ import base64
 import binascii
 import hmac
 import ipaddress
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse
@@ -21,7 +22,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from ..accounts import REVIEWER_ROLES, ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, principal_of, user_row
+from ..accounts import REVIEWER_ROLES, ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, normalize_email, principal_of, user_row
 from ..identity import ROLES, Principal
 from ..secretbox import SecretBoxError
 
@@ -39,7 +40,9 @@ LOGIN_ERRORS = {
     "otp_required": (401, "Enter the 6-digit code from your authenticator app."),
     "bad_otp": (401, "That code didn't match. Try the next one."),
     "rate_limited": (429, "Too many tries. Wait a few minutes, then try again."),
+    "temp_expired": (401, "Your temporary password has expired. Ask your admin for a new one."),
 }
+_EMAILISH = re.compile(r"^[^@\s<>\"']{1,64}@[^@\s<>\"']{1,190}$")
 
 
 class LoginRequired(Exception):
@@ -231,6 +234,17 @@ class WebAuth:
             self.set_cookie(response, request, result.token or "")
             return response
 
+        @app.get("/login/forgot", response_class=HTMLResponse, include_in_schema=False)
+        async def forgot_page(request: Request, email: str = "") -> HTMLResponse:
+            """No self-service reset: tell the person to ask an Admin, by name (never their emails), with a message to copy."""
+            email = normalize_email(email)
+            admins = sorted(({"name": (u.name or "").strip()} for u in accounts.admins()),
+                            key=lambda a: (not a["name"], a["name"].lower()))
+            return self.templates.TemplateResponse(
+                request, "login_forgot.html", {"org": self.athena.config.organization_name, "host": self.host(request),
+                                               "admins": admins, "email": email if _EMAILISH.match(email) else "",
+                                               "totp_allowed": accounts.settings().totp_allowed})
+
         @app.post("/logout", include_in_schema=False)
         async def logout_form(request: Request) -> Response:
             self.check_origin(request)
@@ -312,12 +326,16 @@ class WebAuth:
 
         @app.get("/account/password", response_class=HTMLResponse, include_in_schema=False)
         async def password_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
-            return page(request, "account.html", p, user=accounts.get(p.id), via=request.state.who.via,
-                        settings=accounts.settings(), labels=ROLE_LABELS, focus="password")
+            user, settings = accounts.get(p.id), accounts.settings()
+            if user is not None and user.must_change_password and request.state.who.via != "basic":
+                return page(request, "account_password.html", p, user=user, settings=settings,
+                            role_label=ROLE_LABELS.get(p.role, p.role), **self._first_password(user, p, settings))
+            return page(request, "account.html", p, user=user, via=request.state.who.via,
+                        settings=settings, labels=ROLE_LABELS, focus="password")
 
         @app.post("/account/password", include_in_schema=False)
         async def password_form(request: Request, token: str = Form(""), current_password: str = Form(""),
-                                new_password: str = Form(""), confirm_password: str = Form(""),
+                                new_password: str = Form(""), confirm_password: str = Form(""), totp: str = Form(""),
                                 p: Principal = Depends(require)) -> Response:
             check_csrf(p, token)
             who = session_who(request)
@@ -327,6 +345,15 @@ class WebAuth:
                 accounts.change_password(p.id, current_password, new_password, keep_session=who.token)
             except AccountError as e:
                 return RedirectResponse(f"/account/password?error={quote(str(e))}", status_code=303)
+            who.must_change = False
+            user = accounts.get(p.id)
+            if totp == "on" and accounts.settings().totp_allowed and user is not None and not user.totp_enabled:
+                try:  # "Turn on two-factor sign-in" on the first-password page: straight to the key and its code
+                    secret, uri = accounts.begin_totp(p.id)
+                except (AccountError, SecretBoxError) as e:
+                    return RedirectResponse(f"/account?done=password&error={quote(str(e))}", status_code=303)
+                return page(request, "account.html", p, user=user, via=who.via, settings=accounts.settings(),
+                            labels=ROLE_LABELS, totp_secret=secret, totp_uri=uri)
             return RedirectResponse("/account?done=password", status_code=303)
 
         @app.post("/account/totp/{verb}", include_in_schema=False)
@@ -509,7 +536,36 @@ class WebAuth:
                     ask_otp: bool = False) -> HTMLResponse:
         return self.templates.TemplateResponse(
             request, "login.html", {"org": self.athena.config.organization_name, "next": _safe_next(next_url), "email": email,
-                                    "error": error, "ask_otp": ask_otp, "on": self.on}, status_code=status)
+                                    "error": error, "ask_otp": ask_otp, "on": self.on, "host": self.host(request)},
+            status_code=status)
+
+    def host(self, request: Request) -> str:
+        """Where this Athena lives, for the sign-in pages' "Self-hosted · <host>" line."""
+        return urlparse(self.athena.config.web.public_url or "").netloc or request.headers.get("host", "") or request.url.netloc
+
+    def _first_password(self, user: Any, p: Principal, settings: Any) -> dict[str, Any]:
+        """For the first-password page: who set the account up, which projects and inboxes they gave, and how long the
+        temporary password still works. All of it optional: the page never fails over a missing detail."""
+        out: dict[str, Any] = {"creator": None, "project_names": "", "inbox_count": 0, "expires_in": ""}
+        creator = self.accounts.get(user.created_by) if self.accounts is not None and user.created_by else None
+        if creator is not None and (creator.name or "").strip():
+            out["creator"] = {"id": creator.id, "name": creator.name.strip()}
+        try:
+            from ..access import user_inboxes, user_projects
+
+            ids = set(user_projects(self.athena.db, user.id))
+            names = [x.name or x.slug for x in self.athena.products.all() if x.id in ids]
+            out["project_names"] = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1] if names else ""
+            out["inbox_count"] = len(user_inboxes(self.athena.db, user.id))
+        except Exception:  # the people contract (access.py) is optional here
+            pass
+        age = getattr(self.accounts, "temp_password_age", lambda _u: None)(user)
+        hours = getattr(settings, "temp_password_hours", None)
+        if age is not None and hours:
+            left = hours - age.total_seconds() / 3600
+            out["expires_in"] = (f"{round(left / 24)} days" if left >= 48 else f"{int(left)} hours" if left >= 2
+                                 else "under 2 hours" if left > 0 else "")
+        return out
 
 
 def _safe_next(url: str | None) -> str:

@@ -1,0 +1,30 @@
+{% import "_ui.html" as ui %}
+{#- Signed-out pages (design: AgentSignin, AgentForgot): the owl art on the left, the form on the right. -#}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0A0910">
+<title>{% block title %}Sign in{% endblock %} · Athena{% if org %} · {{ org }}{% endif %}</title>
+<link rel="icon" href="/static/owl.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/athena.css">
+<script src="/static/athena.js" defer></script>
+</head>
+<body class="signin">
+<div class="signin-page">
+  <aside class="signin-art" aria-label="About Athena">
+    <div class="signin-glow" aria-hidden="true"></div>
+    <div class="signin-stage" aria-hidden="true"><div class="athena-art"></div></div>
+    <div class="signin-caption">
+      <p class="signin-motto">Wishdom on Watch</p>
+      <p class="signin-line">One agent that does the work of an entire support crew. Humans approve what goes out.</p>
+    </div>
+  </aside>
+  <main class="signin-main" id="main">
+    {{ ui.brand(none) }}
+    <div class="signin-center">{% block content %}{% endblock %}</div>
+    <div class="signin-foot">{{ ui.icon('server', 14) }}<span>Self-hosted{% if host %} · {{ host }}{% endif %}</span></div>
+  </main>
+</div>
+</body>
+</html>
