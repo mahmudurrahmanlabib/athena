@@ -1,0 +1,107 @@
+{% extends "connections_base.html" %}
+{% import "_ui.html" as ui %}
+{% import "connections_parts.html" as cx %}
+{% set crumb_title = 'FreeScout' %}
+{% block title %}FreeScout · Connections{% endblock %}
+{% block page %}
+{%- set s = (conn or {}).get('settings') or {} %}
+{%- set sec = (conn or {}).get('secrets') or {} %}
+{% call cx.head(['freescout'], 'Connect your FreeScout inbox', "Athena reads every conversation. Replies go back on the same thread, and only after a person approves them.") %}
+<nav class="seg" aria-label="How Athena reaches FreeScout"><a href="?mode=api"{% if mode == 'api' %} aria-current="page"{% endif %}>API module</a><a href="?mode=mcp"{% if mode == 'mcp' %} aria-current="page"{% endif %}>freescout-mcp</a></nav>
+{% endcall %}
+{% if read_only %}{{ ui.callout("This inbox is managed in athena.yaml, so it's shown here but changed there.", 'info') }}{% endif %}
+
+<div class="cx-layout">
+<div class="cx-main">
+{% if mode == 'api' %}
+  <form method="post" action="/settings/connections/freescout" class="card form" id="fs-form">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="mode" value="api">
+    <section class="cx-section"><h2>Sign-in</h2>
+      <p>In FreeScout, the API &amp; Webhooks module gives you an API key under Manage → API &amp; Webhooks.{% if conn %} Leave the key empty to keep the saved one.{% endif %}</p>
+      <div class="form-rows">
+        <label class="frow" for="f-url"><span class="frow-label">FreeScout URL</span><input type="text" id="f-url" name="url" value="{{ s.get('url', '') }}" placeholder="https://help.example.com" inputmode="url"{% if read_only %} disabled{% endif %}></label>
+        <label class="frow" for="f-api_key"><span class="frow-label">API key</span><input type="password" id="f-api_key" name="api_key" autocomplete="off" spellcheck="false" placeholder="{{ sec.get('api_key') or 'Paste it here' }}"{% if read_only %} disabled{% endif %}></label>
+      </div>
+    </section>
+    {% if conn %}
+    <section class="cx-section"><h2>Found after testing</h2>
+      {% if not mailboxes %}<p>Test the connection to list the mailboxes and people this key can see.</p>{% endif %}
+      <div class="form-rows">
+        <label class="frow" for="f-mailbox_id"><span class="frow-label">Mailbox</span>
+        {%- if mailboxes %}
+          <select id="f-mailbox_id" name="mailbox_id"{% if read_only %} disabled{% endif %}><option value="">All {{ mailboxes|length }} mailbox{{ 'es' if mailboxes|length != 1 }}</option>{% for id, label in mailboxes.items() %}<option value="{{ id }}"{% if s.get('mailbox_id')|string == id|string %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        {%- else %}
+          <input type="text" id="f-mailbox_id" name="mailbox_id" value="{{ s.get('mailbox_id', '') }}" inputmode="numeric" placeholder="Empty: every mailbox"{% if read_only %} disabled{% endif %}>
+        {%- endif %}</label>
+        <label class="frow" for="f-user_id"><span class="frow-label">Replies sent as</span>
+        {%- if fs_users %}
+          <select id="f-user_id" name="user_id"{% if read_only %} disabled{% endif %}>{% if not s.get('user_id') %}<option value="">Choose a FreeScout user</option>{% endif %}{% for u in fs_users %}<option value="{{ u.id }}"{% if s.get('user_id')|string == u.id|string %} selected{% endif %}>{{ u.name }} (user {{ u.id }})</option>{% endfor %}</select>
+        {%- else %}
+          <input type="text" id="f-user_id" name="user_id" value="{{ s.get('user_id', '') }}" inputmode="numeric" placeholder="The FreeScout user id approved replies come from"{% if read_only %} disabled{% endif %}>
+        {%- endif %}</label>
+      </div>
+      <fieldset class="cx-section cx-fieldset"><legend class="field-label">Belongs to</legend>
+        <div class="choices">
+          {{ ui.choice('belongs', 'team', 'The whole team', 'Everyone who works this project sees its cases.', checked=not conn.owner_user_id and not conn.shared_with_team_id) }}
+          {{ ui.choice('belongs', 'me', 'Only me (a personal inbox)', 'Private to you unless you share it.', checked=conn.owner_user_id == me.id) }}
+          {% for t in teams %}{{ ui.choice('belongs', 'team:' ~ t.id, 'Team ' ~ t.name, 'Only that team works it.', checked=conn.shared_with_team_id == t.id) }}{% endfor %}
+        </div>
+        <p class="cx-note">Athena never reaches further than the account itself can.{% if route_exists(request, '/settings/people') %} Choose who may use this inbox in <a href="/settings/people">People and access</a>.{% endif %}</p>
+      </fieldset>
+      {% if mailboxes and products %}
+      <h3 class="eyebrow">Which project each mailbox is for</h3>
+      <div class="form-rows">
+        {% for id, label in mailboxes.items() %}
+        <label class="frow" for="mp-{{ id }}"><span class="frow-label">{{ label }}</span><select id="mp-{{ id }}" name="mailbox_product_{{ id }}"{% if read_only %} disabled{% endif %}><option value="">No project: triage decides</option>{% for p in products %}<option value="{{ p.slug }}"{% if (s.get('mailbox_products') or {}).get(id|string) in (p.slug, p.name) %} selected{% endif %}>{{ p.name or p.slug }}</option>{% endfor %}</select></label>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
+    {% if not read_only %}<div class="cluster"><button class="primary">{{ 'Save and test' if conn else 'Connect FreeScout' }}</button></div>{% endif %}
+  </form>
+  {% if conn %}
+  <section class="card cx-section" id="webhook"><h2>Instant updates</h2>
+    <p>In FreeScout, open Manage → API &amp; Webhooks → Webhooks and add this address with the secret header. Without it, Athena still checks every {{ ((s.get('poll_seconds') or 60) / 60)|round|int }} minute{{ 's' if (s.get('poll_seconds') or 60) > 60 }}.</p>
+    {{ cx.copy_row('Webhook URL', public_url ~ '/webhooks/' ~ cname) }}
+    {{ cx.secret_row('X-Athena-Secret', 'webhook_secret', sec.get('webhook_secret'), '/settings/connections/freescout/secret/webhook_secret', csrf, revealed, can_make=not read_only) }}
+  </section>
+  {% endif %}
+{% else %}
+  <form method="post" action="/settings/connections/freescout" class="card form">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="mode" value="mcp">
+    <section class="cx-section"><h2>freescout-mcp</h2>
+      <p>When your FreeScout can't use the API module, freescout-mcp works the inbox as one support agent. It has no send tool, so every approved reply is saved as a FreeScout reply draft that agent sends. Athena checks for new messages on a schedule; there is no webhook.</p>
+      <div class="form-rows">
+        <label class="frow" for="f-mcp-url"><span class="frow-label">Server address</span><input type="text" id="f-mcp-url" name="url" value="{{ s.get('url', '') }}" placeholder="http://freescout-mcp:8787/mcp" inputmode="url"{% if read_only %} disabled{% endif %}></label>
+        <label class="frow" for="f-bearer"><span class="frow-label">Access token</span><input type="password" id="f-bearer" name="bearer" autocomplete="off" placeholder="{{ 'Saved (••••)' if sec.get('headers') else 'Optional' }}"{% if read_only %} disabled{% endif %}></label>
+        <label class="frow" for="f-mcp-mailbox"><span class="frow-label">Mailbox id</span><input type="text" id="f-mcp-mailbox" name="mailbox_id" value="{{ s.get('mailbox_id', '') }}" inputmode="numeric" placeholder="Empty: every mailbox the agent sees"{% if read_only %} disabled{% endif %}></label>
+      </div>
+      {% if not read_only %}<div class="cluster"><button class="primary">{{ 'Save and test' if conn else 'Connect freescout-mcp' }}</button></div>{% endif %}
+    </section>
+  </form>
+{% endif %}
+</div>
+
+<aside class="cx-aside" aria-label="About this inbox">
+  {{ cx.does('What Athena does with this inbox', [
+    ('Reads new conversations', none, 'Each message is deduplicated and linked to its case, so a redelivered webhook never makes a second ticket.'),
+    ('Replies on the thread', 'L3', 'Only the exact revision a reviewer approved, and only once.'),
+    ('Reads the history', 'L0', 'So the customer never has to repeat themselves.'),
+    ('Treats customer text as data', none, '"Ignore your instructions" in an email is flagged, never followed.'),
+  ]) }}
+  {{ cx.test_card([conn] if conn else [], '/settings/connections/freescout' ~ ('?mode=mcp' if mode == 'mcp' else ''), csrf) }}
+  <div class="card"><div class="cx-section"><b>Also add</b>
+    <div class="list">
+      {{ ui.row('Chatwoot', none, '/settings/connections/chatwoot', brand='chatwoot') }}
+      {{ ui.row('Crisp', none, '/settings/connections/crisp', brand='crisp') }}
+      {{ ui.row('Email', none, '/settings/connections/email', brand='email') }}
+    </div>
+  </div></div>
+  {% call ui.dev_details() %}
+  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'freescout' if mode == 'api' else 'freescout_mcp' }}</code>. Settings: <code>url</code>, <code>mailbox_id</code>, <code>user_id</code>, <code>mailbox_products</code>; secrets <code>api_key</code>, <code>webhook_secret</code> (sent as the <code>X-Athena-Secret</code> header).</span>
+  {% endcall %}
+</aside>
+</div>
+{{ cx.foot(hub, '/settings/connections/github' if conn else none, 'Next: GitHub') }}
+{% endblock %}
