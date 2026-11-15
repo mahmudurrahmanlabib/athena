@@ -259,10 +259,9 @@ def test_connections_show_what_is_set_up_and_hand_off_to_the_hub(admin):
 
     athena = admin.athena
     page = admin.get("/setup/connections").text
-    assert "Not yet" in page and "Open Connections" not in page and "Add a team channel" in page
+    assert "Not yet" in page and "Open Connections" in page  # the Connections hub is part of the console
     athena.connector_store.create(type="chat_webhook", name="team-hook", settings={"url": "https://hooks.example/T/B/xyz123456"}, by="ada")
     asyncio.run(athena.reload_connector("team-hook"))
-    admin.app.router.add_api_route("/settings/connections", lambda: {"hub": True})  # the connect-a slice's page
     page = admin.get("/setup/connections").text
     assert "Connected" in page and 'href="/settings/connections"' in page and "Open Connections" in page
     assert athena.setup.state()["team_channel"] == "done" and "customer_channel" not in athena.setup.state()
@@ -274,12 +273,11 @@ def test_connections_show_what_is_set_up_and_hand_off_to_the_hub(admin):
 def test_product_step_inline_or_hand_off(admin):
     athena = admin.athena
     page = admin.get("/setup/product").text
-    assert 'action="/setup/product"' in page and "/projects/new" not in page
+    assert 'href="/projects/new?setup=1"' in page  # the full add-a-product flow is part of the console
     r = admin.post("/setup/product", data={"token": admin.csrf, "name": "Klasio", "website": "https://klasio.example"},
                    follow_redirects=False)
     assert r.headers["location"] == "/setup/done" and athena.setup.state()["product"] == "done"
     assert athena.products.resolve("Klasio").settings["sources"] == {"website": "https://klasio.example"}
-    admin.app.router.add_api_route("/projects/new", lambda: {"projects": True})  # the projects slice's flow
     page = admin.get("/setup/product").text
     assert 'href="/projects/new?setup=1"' in page and "Add another product" in page and "Klasio" in page
 
