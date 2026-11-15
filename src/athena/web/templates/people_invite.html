@@ -4,7 +4,7 @@
     Context from web/people.py: cards, skipped, settings, error, role_options, notes, grid_roles, hours. -#}
 {% import "_ui.html" as ui %}
 {% block title %}Invite people{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/people.css"><script src="/static/people.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/people.js" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Settings', none), ('People', '/settings/users'), ('Invite people', none)]) }}{% endblock %}
 {% block content %}
 {%- set domains = settings.allowed_email_domains %}

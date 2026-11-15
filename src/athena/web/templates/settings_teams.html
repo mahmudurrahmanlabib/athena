@@ -3,7 +3,7 @@
     web/teams.py: cards, labels, settings, who, personal, teams, unworked, done. -#}
 {% import "_ui.html" as ui %}
 {% block title %}Teams{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/people.css"><script src="/static/people.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/people.js" defer></script>{% endblock %}
 {% block content %}
 {% call ui.page_head("Teams", "A team is a shortcut for giving many people the same projects. Everyone in a team works the projects it gives, on top of the ones you give each person in People. Admins see everything.") %}
 <form class="pp-new-team" method="post" action="/settings/teams">
@@ -35,16 +35,14 @@
       {%- endfor %}
       <li><a href="/settings/teams/{{ t.id }}#members">{{ ui.icon('plus', 14) }} Add someone</a></li>
     </ul>
-    {%- if c.levels %}
-    <div class="pp-team-levels"><span>This team approves up to</span><span class="cluster">{% for name, lv in c.levels %}{{ ui.tag('L' ~ lv ~ ' on ' ~ name, 'strong') }}{% endfor %}</span></div>
-    {%- endif %}
+    <div class="pp-team-levels"><span>This team approves up to</span><span class="cluster">{% for name, lv in c.levels %}{{ ui.tag('L' ~ lv ~ ' on ' ~ name, 'strong') }}{% else %}<span>each person’s own level</span>{% endfor %}</span></div>
   </article>
   {%- endfor %}
-  <article class="pp-team-how">
+</section>
+<section class="pp-team-how" aria-label="How teams work">
     <b>{{ ui.icon('users', 16) }}{% if cards %}Teams are a shortcut{% else %}No teams yet{% endif %}</b>
     <p>Each person’s projects, inboxes and approval levels live in <a href="/settings/users">People</a>. A team adds the projects it gives to everyone in it, and a level set on the person beats the team’s.</p>
     <p>Deleting a team takes away only the projects it gave. Nothing else is deleted.</p>
-  </article>
 </section>
 
 <section class="pp-group pp-who" aria-labelledby="who-h" data-redraw id="pp-who">

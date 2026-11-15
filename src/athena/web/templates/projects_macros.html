@@ -44,12 +44,14 @@
 {%- endmacro %}
 
 {#- A person in a picker: avatar, name, what they may approve. -#}
+{#- A person as a pill (avatar · name · level · tick); wrap several in <div class="fx-people"> (static/fidelity.css). -#}
 {% macro person_pick(x, name, checked, team_ids='') -%}
-<label class="pj-pick"><input type="checkbox" name="{{ name }}" value="{{ x.id }}"{% if checked %} checked{% endif %} data-person="{{ x.id }}">{{ ui.avatar(x.user, 32) }}<span class="pj-pick-text"><b>{{ x.name }}</b><small>{{ x.reach }}</small></span></label>
+<label class="fx-person" title="{{ x.reach }}"><input type="checkbox" name="{{ name }}" value="{{ x.id }}"{% if checked %} checked{% endif %} data-person="{{ x.id }}">{{ ui.avatar(x.user, 28) }}<span class="fx-person-name">{{ x.name }}</span>{{ ui.tag('L' ~ x.max_level if x.max_level else 'No approvals', '' if x.max_level else 'muted') }}<span class="fx-person-mark" aria-hidden="true"><span class="on">{{ ui.icon('check', 14, stroke=2.5) }}</span><span class="off">{{ ui.icon('plus', 14) }}</span></span></label>
 {%- endmacro %}
 
+{#- An inbox as a checkable row; wrap several in <ul class="list fx-checklist">. -#}
 {% macro inbox_pick(i, checked) -%}
-<label class="pj-pick"><input type="checkbox" name="inboxes" value="{{ i.name }}"{% if checked %} checked{% endif %}>{% if i.brand %}{{ ui.brand_tile(i.brand, 28) }}{% else %}{{ ui.tile('inbox', 'sm') }}{% endif %}<span class="pj-pick-text"><b>{{ i.label }} · {{ i.name }}</b><small>{{ i.where or ('turned off' if not i.enabled else 'connected') }}</small></span></label>
+<li><label class="row"><input type="checkbox" name="inboxes" value="{{ i.name }}"{% if checked %} checked{% endif %}>{% if i.brand %}{{ ui.brand_tile(i.brand, 32) }}{% else %}{{ ui.tile('inbox') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }} · {{ i.name }}</span><span class="row-meta">{{ i.where or ('turned off' if not i.enabled else 'connected') }}</span></span></label></li>
 {%- endmacro %}
 
 {#- Copied / Changed / New next to a setting that started from another project. -#}

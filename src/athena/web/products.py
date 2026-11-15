@@ -324,7 +324,14 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
     def reach(r: Reviewer, who: str) -> dict[str, Any] | None:
         """What one person sees: their projects (with their approval level on each) and their inboxes."""
         candidates = [x for x in people() if x["role"] != "admin"]
+
+        def works_on_something(x: dict[str, Any]) -> bool:
+            return bool(access_mod.projects_for(athena.db, x["user"], team_scope=athena.access is not None))
+
+        # by default, someone whose view shows something: a support engineer with projects, then anyone with projects
         pick = next((x for x in candidates if x["id"] == who), None) or next(
+            (x for x in candidates if x["role"] == "support_engineer" and works_on_something(x)), None) or next(
+            (x for x in candidates if works_on_something(x)), None) or next(
             (x for x in candidates if x["role"] == "support_engineer"), None) or (candidates[0] if candidates else None)
         if pick is None:
             return None
@@ -617,6 +624,20 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             set_settings(p, by, **changes)
         return changes
 
+    @app.post("/products/{product_id}/about", include_in_schema=False)
+    async def save_about(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> RedirectResponse:
+        """The one line about a project (Product.description), edited on its page. The name is left alone: triage
+        matches cases to a project by it."""
+        form = await request.form()
+        check_csrf(r, str(form.get("token") or ""))
+        p = visible(product_id, r)
+        lead(r)
+        line = " ".join(str(form.get("description") or "").split())[:500]
+        with athena.db.session() as s:
+            s.get(Product, p.id).description = line
+        athena.db.audit(athena.config.organization_id, r.id, "product.description_changed", product_id=p.id)
+        return go(back_to(request, f"/products/{p.id}"), notice="Saved the line about " + (p.name or p.slug) + ".")
+
     # ----- logos ------------------------------------------------------------------------------------------------------
 
     @app.get("/products/{product_id}/logo", include_in_schema=False)
@@ -667,7 +688,8 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
     def list_page(request: Request, r: Reviewer, layout: str) -> HTMLResponse:
         return page(request, "projects.html", r, layout=layout, cards=cards(r), learning_on=on(), is_lead=is_lead(r),
                     is_admin=is_admin(r), reach=reach(r, str(request.query_params.get("as") or "")) if is_admin(r) else None,
-                    notice=request.query_params.get("notice") or "", team_scope=athena.access is not None)
+                    notice=request.query_params.get("notice") or "", team_scope=athena.access is not None,
+                    all_count=len(athena.products.all()))
 
     @app.get("/settings/projects", response_class=HTMLResponse)
     async def settings_projects(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:

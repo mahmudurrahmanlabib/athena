@@ -4,8 +4,8 @@
 {% import "_ui.html" as ui %}
 {% set side_on = true %}
 {% block title %}Connect your calendar{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/everyday.css"><script src="/static/everyday.js" defer></script>{% endblock %}
-{% block crumbs %}{{ ui.crumbs([('Your profile', '/account/profile'), ('Connections', '/account/profile#connections'), ('Calendar', none)]) }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/everyday.js" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Calendar', none)]) }}{% endblock %}
 {% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
 {% block content %}
 {%- set done = request.query_params.get('done') %}
@@ -127,7 +127,7 @@
 </div>
 
 <aside class="ev-cal-side" aria-label="Previews">
-  <section class="card ev-day" aria-labelledby="day-title">
+  <section class="card ev-daycard" aria-labelledby="day-title">
     <span class="eyebrow">Preview</span>
     <h2 id="day-title">Your {{ today }}</h2>
     <p class="meta">Shift {{ shift }}</p>

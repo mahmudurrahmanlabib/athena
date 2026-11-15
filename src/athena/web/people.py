@@ -459,7 +459,8 @@ class People:
                         "expired": True}
             return {"text": f"Temporary, {made}. Works for {span(left)} more if unused.", "label": "Reset again", "expired": False}
         changed = u.password_changed_at
-        return {"text": f"Chosen by {first}" + (f" on {day(changed, zone)}" if changed else ""), "label": "Reset password",
+        when = day(changed, zone) if changed else ""
+        return {"text": f"Chosen by {first}" + ((" " if when.startswith("today") else " on ") + when if when else ""), "label": "Reset password",
                 "expired": False}
 
     def last_actor(self, user_id: str, action: str) -> str | None:

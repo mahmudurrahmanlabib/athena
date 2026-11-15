@@ -3,7 +3,7 @@
     public; sources with trust labels; how search works. Context: web/knowledge.py knowledge_page(). -#}
 {% import "_ui.html" as ui %}
 {% block title %}Knowledge{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/everyday.css"><script src="/static/everyday.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/everyday.js" defer></script>{% endblock %}
 {% block content %}
 {%- set done = request.query_params.get('done') %}
 {%- set scope_name = kb_project.name if kb_project else ('all your projects' if products else 'your team') %}
@@ -46,8 +46,10 @@
     <fieldset class="ev-fieldset"><legend class="field-label">Type</legend>
       <div class="seg" role="radiogroup" aria-label="Type">{% for k in write_kinds %}<label><input type="radio" name="kind" value="{{ k }}"{% if k == 'procedure' %} checked{% endif %}><span>{{ kinds[k] }}</span></label>{% endfor %}</div>
     </fieldset>
+    <div class="fx-pair-top">
     {% if products %}{{ project_pick('product_id', include_all=true) }}{% endif %}
     {{ ui.field("Where it comes from (optional)", "source", placeholder="A doc link, a case id, or who told you") }}
+    </div>
     <fieldset class="ev-fieldset ev-vis"><legend class="field-label">Who can see it</legend>
       <div class="choices cols">
         <span class="ev-public">{{ ui.choice("visibility", "public", "Can be quoted to customers", "Athena may cite it in replies a person approves.", checked=true) }}</span>
@@ -71,11 +73,13 @@
       <span class="btn sm">Choose files</span>
     </label>
     <input type="file" id="kb-files" name="files" multiple accept=".md,.markdown,.txt,.pdf,text/markdown,text/plain,application/pdf" class="sr-only" data-file-input>
+    <div class="fx-pair-top">
     {{ project_pick('product_id') }}
     <fieldset class="ev-fieldset"><legend class="field-label">Who can see them</legend>
       {{ ui.seg("visibility", [("internal", "Internal only"), ("public", "Can be quoted to customers")], value="internal", label="Who can see them") }}
       <p class="field-hint">Uploads start internal. Pick “Can be quoted” only for text you would publish.</p>
     </fieldset>
+    </div>
     <div class="ev-form-foot"><span class="meta">{{ 'Files you upload are verified right away.' if is_lead else 'Each file becomes a proposed entry that a lead verifies.' }}</span>
       <a class="btn ghost" href="{{ link() }}">Cancel</a><button class="primary">{{ 'Upload' if is_lead else 'Upload and propose' }}</button></div>
   </form>
@@ -116,9 +120,11 @@
       <p class="field-hint">Always internal: never quoted to customers. Need another MCP server? An admin adds it.</p>
     </div>
     {% endif %}
+    <div class="fx-pair-top">
     {{ project_pick('product_id') }}
     <div class="field"><label class="field-label" for="src-schedule">Read it again</label>
       <select id="src-schedule" name="schedule">{% for k, label in schedules %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
+    </div>
     <div class="ev-form-foot"><span class="meta">{{ 'It syncs as soon as you add it.' if is_lead else 'A lead approves a new source before its first sync.' }}</span>
       <a class="btn ghost" href="{{ link() }}">Cancel</a><button class="primary">{{ 'Add and sync' if is_lead else 'Propose source' }}</button></div>
   </form>

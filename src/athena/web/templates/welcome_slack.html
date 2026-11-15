@@ -74,7 +74,7 @@
     <section class="section" aria-labelledby="notify-h">
       {{ ui.section_head("Notifications", id="notify-h") }}
       <p class="section-foot mt-0">How often should Athena message you during your shift?</p>
-      <div class="choices">
+      <div class="choices cols fx-choices-3">
         {{ ui.choice('notify_level', 'all', 'Everything', 'Each new approval and nudge, as it happens.', level == 'all') }}
         {{ ui.choice('notify_level', 'important', 'Important only', 'SLA risk, promises due, approvals only you can give.', level == 'important') }}
         {{ ui.choice('notify_level', 'briefing', 'Briefing only', 'The morning briefing and your handoff note.', level == 'briefing') }}

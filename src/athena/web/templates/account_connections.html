@@ -1,11 +1,43 @@
 {% extends "base.html" %}
+{#- Your account → Connected apps (design: McpClaude): the Claude apps that use Athena as you, and how to add one.
+    Rendered by web/remote_mcp.py; the picker is the same partial as /welcome/claude. -#}
+{% import "_ui.html" as ui %}
+{% set side_on = true %}
+{% set account_tab = 'connections' %}
 {% block title %}Connected apps{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css"><link rel="stylesheet" href="/static/agent.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/agent.js" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Connected apps', none)]) }}{% endblock %}
+{% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
 {% block content %}
-<h1>Connected apps</h1>
-<p class="note">Claude apps that use Athena as you, through <code>{{ resource }}</code>. Disconnecting ends their access at once.</p>
-<table><tr><th>App</th><th>Since</th><th>Until</th><th></th></tr>
-{% for c in connections %}<tr><td>{{ c.client_name }}</td><td class="note">{{ c.since[:16]|replace('T', ' ') }}</td><td class="note">{{ c.expires_at[:10] }}</td>
-<td><form method="post" action="/account/connections/{{ c.grant_id }}/disconnect"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Disconnect</button></form></td></tr>
-{% else %}<tr><td colspan="4" class="note">Nothing connected. See docs/BYO_CLAUDE.md to add Athena to your Claude.</td></tr>{% endfor %}
-</table>
+<div class="ev-page">
+{{ ui.page_head("Athena in your Claude", "Claude apps that use Athena as you: they see only what you can see, and anything they send still waits for approval like your own work. Disconnecting ends their access at once.") }}
+{% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize ~ '.', 'ok', role='status') }}{% endif %}
+
+<section class="ev-section" aria-labelledby="apps-h">
+  <h2 id="apps-h" class="ev-h2">Connected</h2>
+  {% if connections %}
+  <ul class="list">
+    {% for c in connections %}
+    {%- set n = (c.client_name or '')|lower %}
+    {%- set brand = 'claude-code' if 'code' in n and 'claude' in n else 'codex' if 'codex' in n else 'cursor' if 'cursor' in n else 'claude' if 'claude' in n else none %}
+    <li class="row">
+      {% if brand %}{{ ui.brand_tile(brand, 32) }}{% else %}{{ ui.tile('plug') }}{% endif %}
+      <span class="row-main"><span class="row-title">{{ c.client_name }}</span><span class="row-meta">Since {{ c.since[:16]|replace('T', ' ') }} UTC · until {{ c.expires_at[:10] }} unless you disconnect it</span></span>
+      <span class="row-end"><form method="post" action="/account/connections/{{ c.grant_id }}/disconnect"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger sm">Disconnect</button></form></span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  {{ ui.empty("Nothing connected yet", "Add Athena to claude.ai, Claude Desktop, Claude Code, Codex or Cursor below. You sign in on Athena's own page; your password never goes to the app.", "plug") }}
+  {% endif %}
+</section>
+
+{% if clients %}
+<section class="ev-section fx-claude-add" aria-label="Add Athena to an app">
+  {% include "_claude_clients.html" %}
+</section>
+{% endif %}
+
+{% call ui.dev_details() %}<p class="mb-0">MCP resource: <code>{{ resource }}</code> · OAuth 2.1 with PKCE and dynamic client registration. See docs/BYO_CLAUDE.md.</p>{% endcall %}
+</div>
 {% endblock %}

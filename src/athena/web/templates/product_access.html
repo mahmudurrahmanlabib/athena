@@ -7,7 +7,7 @@
 {%- set mode = auto_send if auto_send is defined and auto_send else 'off' %}
 {%- set member_ids = members|map(attribute='id')|list %}
 {%- set candidates = people|rejectattr('role', 'equalto', 'admin')|list %}
-<section class="card pj-form-card" id="access" aria-labelledby="access-h">
+<section class="card pj-form-card fx-access" id="access" aria-labelledby="access-h">
   <div class="card-head" style="margin:0">
     <div><h2 id="access-h" class="pj-h">Access</h2><p class="pj-sub">Who gets the {{ p.name }} project, which inboxes it brings, and what Athena may send on her own.</p></div>
     <a href="{{ people_href }}">Change roles in People</a>
@@ -17,7 +17,7 @@
     <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="people" value="1"><input type="hidden" name="inbox_list" value="1">
     <div class="pj-stack" style="gap:8px">
       <h3 class="eyebrow">People</h3>
-      {% if candidates %}<div class="pj-picks">{% for x in candidates %}{{ pj.person_pick(x, 'members', x.id in member_ids) }}{% endfor %}</div>
+      {% if candidates %}<div class="fx-people" role="group" aria-label="People">{% for x in candidates %}{{ pj.person_pick(x, 'members', x.id in member_ids) }}{% endfor %}</div>
       {% else %}<p class="pj-muted">Nobody but Admins yet. Admins see every project.</p>{% endif %}
       {%- set owners = [] %}{% for t in teams if p.id in t.products %}{% set _ = owners.append(t.name) %}{% endfor %}
       {% if owners %}<p class="pj-meta">Teams that own this project add their people too: {{ owners|join(', ') }} (Settings → Teams).</p>{% endif %}
@@ -26,16 +26,16 @@
     <div class="pj-stack" style="gap:8px">
       <h3 class="eyebrow">Inboxes</h3>
       {%- set offer = inboxes|selectattr('product_id', 'none')|list + attached %}
-      {% if offer %}<div class="pj-picks">{% for i in offer|sort(attribute='name') %}{{ pj.inbox_pick(i, i.product_id == p.id) }}{% endfor %}</div>
+      {% if offer %}<ul class="list fx-checklist">{% for i in offer|sort(attribute='name') %}{{ pj.inbox_pick(i, i.product_id == p.id) }}{% endfor %}</ul>
       {% else %}<p class="pj-muted">No free inbox. Inboxes in other projects stay there.</p>{% endif %}
       <p class="pj-meta">Each person connects their own Crisp operator account during their setup.</p>
     </div>
-    <div class="pj-two">
-      <div class="field">
-        <label class="field-label" for="f-ch-{{ p.id }}">Team chat channel</label>
-        <input id="f-ch-{{ p.id }}" name="slack_channel" value="{{ (p.settings or {}).get('slack_channel', '') }}" placeholder="#{{ p.slug }}-support" list="pj-channels-access" autocomplete="off">
+    <div class="fx-channel fx-channel-flat">
+      {{ ui.brand_tile('slack', 32) }}
+      <div class="fx-channel-text"><label class="pj-h" for="f-ch-{{ p.id }}">Team chat channel</label><p class="pj-sub">A channel you already have, for this project's threads and notices.</p></div>
+      <div class="fx-channel-input">
+        <input type="text" id="f-ch-{{ p.id }}" name="slack_channel" value="{{ (p.settings or {}).get('slack_channel', '') }}" placeholder="#{{ p.slug }}-support" list="pj-channels-access" autocomplete="off">
         <datalist id="pj-channels-access">{% for ch in channels %}<option value="{{ ch }}">{% endfor %}</datalist>
-        <p class="field-hint">A channel you already have, for this project's threads and notices.</p>
       </div>
     </div>
     <fieldset class="pj-stack" style="gap:8px;border:0;padding:0;margin:0">
