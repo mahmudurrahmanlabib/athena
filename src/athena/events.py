@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, ScheduledJob, new_id, now
+from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .products import ProductStore
 
 if TYPE_CHECKING:
@@ -142,6 +142,13 @@ class Intake:
                 if case.product:
                     product = ProductStore(self.db).resolve(case.product)
                     case.product_id = product.id if product else None
+                if not case.product_id:  # an inbox attached to one project (Settings → Projects) tags its new cases
+                    from .db_connectors import ConnectorRecord
+
+                    attached = s.scalars(select(ConnectorRecord.product_id).where(
+                        ConnectorRecord.name.in_({case.connector, ev.source}), ConnectorRecord.product_id.is_not(None))).first()
+                    if attached and (owner := s.get(Product, attached)) is not None:
+                        case.product_id, case.product = owner.id, case.product or owner.name
                 s.add(case)
                 s.flush()
             else:

@@ -245,6 +245,13 @@ class WebAuth:
                                                "admins": admins, "email": email if _EMAILISH.match(email) else "",
                                                "totp_allowed": accounts.settings().totp_allowed})
 
+        @app.get("/api/auth/admins", tags=["auth"])
+        async def admin_names() -> JSONResponse:
+            """Who can reset a password, for sign-in pages elsewhere (the chat app's "Forgot your password?"). Works
+            signed out, so it gives names only: never emails or ids. Admins without a name aren't listed."""
+            names = sorted({" ".join((u.name or "").split()) for u in accounts.admins()} - {""}, key=str.lower)
+            return JSONResponse({"admins": [{"name": n} for n in names]}, headers={"Cache-Control": "no-store"})
+
         @app.post("/logout", include_in_schema=False)
         async def logout_form(request: Request) -> Response:
             self.check_origin(request)
