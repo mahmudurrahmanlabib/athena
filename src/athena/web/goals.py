@@ -94,7 +94,8 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         on_project = p.id in {x.id for x in people}
         board = goals.leaderboard(athena, product.id, tz=tz) if board_on and (lead or on_project) else []
         ctx = flow(athena, product, "goals") if lead else {"product": product, "project_name": product.name or product.slug,
-                                                            "onboarded": product.onboarded_at is not None, "wizard_title": product.name or product.slug}
+                                                            "onboarded": product.onboarded_at is not None,
+                                                            "wizard_title": f"{product.name or product.slug} / Goals"}
         return page(request, "goals.html", p, lead=lead, period=period, periods=goals.PERIODS, period_label=period_label,
                     who=who, person=person, people=options, team_count=len(people), rows=rows, addable=addable,
                     metrics=goals.METRICS, suggested=[m for m in goals.available_metrics(athena.config)],

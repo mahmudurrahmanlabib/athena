@@ -310,6 +310,10 @@ def test_tech_watch_page_edits_the_stack_sources_owner_and_hour(watch_client):
     client.post(f"{base}/stack", data={"token": token, "ecosystem": "platform", "name": "PHP", "version": ">=8.1"}, auth=LEAD)
     stack = athena.techwatch.stack(athena.products.get(klasio))
     assert {(i.ecosystem, i.name) for i in stack} == {("Packagist", "dompdf/dompdf"), ("platform", "PHP")}
+    client.post(f"{base}/stack", data={"token": token, "ecosystem": "platform", "name": "Node", "version": "20.x"}, auth=LEAD)
+    node = next(i for i in athena.techwatch.stack(athena.products.get(klasio)) if i.name == "Node")
+    assert node.constraint == "20.x" and node.version and node.version.startswith("20")
+    client.post(f"{base}/stack/remove", data={"token": token, "ecosystem": "platform", "name": "Node"}, auth=LEAD)
     php = next(i for i in stack if i.name == "PHP")
     assert php.constraint == ">=8.1" and php.version == "8.1" and php.cpe  # a constraint: its lowest allowed version
     bad = client.post(f"{base}/stack", data={"token": token, "ecosystem": "cobol", "name": "x"}, auth=LEAD, follow_redirects=False)
@@ -326,7 +330,7 @@ def test_tech_watch_page_edits_the_stack_sources_owner_and_hour(watch_client):
     assert "dompdf/dompdf" in html and "acme/klasio" in html and "06:00" in html
 
 
-def test_found_items_can_be_removed_and_a_check_runs_now(watch_client):
+async def test_found_items_can_be_removed_and_a_check_runs_now(watch_client):
     athena, client = watch_client
     klasio, _ = _ids(athena)
     with athena.db.session() as s:
@@ -345,6 +349,13 @@ def test_found_items_can_be_removed_and_a_check_runs_now(watch_client):
     r = client.post("/routines/klasio/tech-watch/run", data={"token": token}, auth=LEAD, follow_redirects=False)
     assert r.status_code == 303 and "checked" in r.headers["location"]
     assert athena.db.kv_get("techwatch_digest", klasio) is not None
+    with athena.db.session() as s:
+        s.add(VulnItem(org_id="test", product_id=klasio, advisory_id="GHSA-xxxx", source="ghsa", ecosystem="Packagist",
+                       package="dompdf/dompdf", version="3.1.2", fixed_version="3.1.5", status="applies", severity="high",
+                       reason="3.1.2 is inside the affected range <3.1.5", case_id="case_1"))
+    await athena.techwatch.post_digest(athena.products.get(klasio))
+    html = client.get("/routines/klasio/tech-watch", auth=LEAD).text
+    assert "Tech digest · Klasio" in html and "GHSA-xxxx" in html and "fixed in 3.1.5" in html and 'href="/cases/case_1"' in html
     r = client.post("/routines/klasio/tech-watch/start", data={"token": token}, auth=LEAD, follow_redirects=False)
     assert r.headers["location"] == "/routines/klasio/goals" and routines.runs(athena.db, "tech_watch", klasio)
 
@@ -355,3 +366,33 @@ def test_tech_watch_page_says_how_to_turn_it_on(athena, client):
     token = _token(client, "/routines/klasio/tech-watch", LEAD)
     r = client.post("/routines/klasio/tech-watch/run", data={"token": token}, auth=LEAD, follow_redirects=False)
     assert r.status_code == 303 and "error=" in r.headers["location"]
+
+
+def test_where_they_post_follows_each_chat_routes(tmp_path):
+    from athena.web.routines import where_they_post
+    from test_slack import build
+
+    athena, bot, fake = build(tmp_path, routes=[{"product": "klasio", "channel": "#klasio-support"},
+                                                 {"notice": "briefing", "channel": "#leads"}])
+    athena.config.products = ["Klasio"]
+    athena.products.sync(athena.config.products)
+    athena.config.features = {"slack_bot": True, "chat_routing": True}
+    athena.config.proactive.daily_briefing_hour = 9
+    product = athena.products.resolve("klasio")
+    posts = {p["channel"]: p["what"] for p in where_they_post(athena, product, routines.state(athena, product))}
+    assert "First-response SLA nudges" in posts["#klasio-support"] and "Stalled cases" in posts["#klasio-support"]
+    assert posts["#leads"] == "Daily briefing"
+    routines.set_switches(athena, product.id, {"sla_nudges": False}, by="lead")
+    posts = {p["channel"]: p["what"] for p in where_they_post(athena, product, routines.state(athena, product))}
+    assert "First-response SLA nudges" not in posts["#klasio-support"]  # switched off: it posts nowhere
+
+
+async def test_edit_learning_skips_a_switched_off_project(tmp_path):
+    from athena.db_learning import DraftEdit
+    from test_edit_learning import ORIGINAL, case, send
+
+    athena = Athena(make_config(tmp_path, products=["Klasio"], features={"edit_learning": True}), client=FakeClient([]))
+    routines.set_switches(athena, athena.products.resolve("klasio").id, {"edit_learning": False}, by="lead")
+    await send(athena, await case(athena), ORIGINAL, edit="Hi Priya,\n\nStarter includes 5 classrooms.\n\nCheers")
+    with athena.db.session() as s:
+        assert s.scalars(select(DraftEdit)).first() is None  # nothing learned from this project's edits

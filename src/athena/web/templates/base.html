@@ -27,6 +27,7 @@
   {{ navlink('/', 'Inbox', 'inbox', path == '/' or path.startswith('/cases/')) }}
   {{ navlink('/approvals', 'Approvals', 'check-circle', path.startswith('/approvals') or path.startswith('/drafts/'), badge=pending_count or none) }}
   {{ navlink('/knowledge', 'Knowledge', 'book', path.startswith('/knowledge')) }}
+  {% if me and route_exists(request, '/goals') %}{{ navlink('/goals', 'Goals', 'target', path == '/goals' or (path.startswith('/routines/') and path.endswith('/goals'))) }}{% endif %}
   {% if features and features.get('product_onboarding') %}{{ navlink('/products', 'Projects', 'package', path.startswith('/products')) }}{% endif %}
   {% if features and features.get('marketplace') %}{{ navlink('/to-post', 'To post', 'send', path.startswith('/to-post')) }}{% endif %}
   {% if features and features.get('release_followups') %}{{ navlink('/releases', 'Releases', 'git-branch', path.startswith('/releases')) }}{% endif %}

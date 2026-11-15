@@ -11,6 +11,7 @@ The three pages share the flow sub-nav "Athena's routines": handed over → on h
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -43,6 +44,7 @@ SEVERITY_WORDS = (("critical", "Critical", "Case, alert, top of the digest"), ("
                   ("medium", "Medium", "Case and alert"), ("low", "Low", "Case and alert"),
                   ("unknown", "Severity not given", "Case and alert"))
 SHOW = {"all": "All", "auto": "Run by themselves", "person": "Wait for a person"}
+EXACT_VERSION = re.compile(r"v?\d+(\.\d+)*([-+][0-9A-Za-z.-]+)?")
 
 add_settings_link(SettingsLink("routines", "Routines", "/routines", icon="zap", order=20, roles=("admin", "lead")))
 
@@ -106,15 +108,22 @@ def flow(athena: Athena, product: Product, current: str, *, rows: list[dict[str,
     index = {"routines": 1, "techwatch": 2, "goals": 3}.get(current, 0)
     return {"wizard_steps": steps, "wizard_current": current, "flow_title": f"Athena's routines · {index} of 3",
             "product": product, "project_name": name, "onboarded": onboarded,
-            "wizard_title": name, "wizard_badge": "Admin setup" if athena.setup is not None and not athena.setup.complete() else ""}
+            "wizard_title": f"{name} / {({'routines': 'Routines', 'techwatch': 'Tech watch', 'goals': 'Goals'}).get(current, '')}",
+            "wizard_badge": "Admin setup" if athena.setup is not None and not athena.setup.complete() else ""}
+
+
+# Notices these routines post without a case (dispatcher.notify_team(..., kind=...) and no case): chat bots send them
+# to their alert channel unless a route names the kind.
+NO_CASE_NOTICES = frozenset({"briefing", "voc", "tech_digest", "product_report", "notice"})
 
 
 def where_they_post(athena: Athena, product: Product, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Which channel each routine's notices reach, from each team chat's own routing (connectors/routing.py)."""
+    """Which channel each running routine's notices reach, asked of each team chat's own routing (connectors/routing.py),
+    so the page shows what the code will do."""
     from ..connectors.chat_bot import ChatBot
 
     out: list[dict[str, Any]] = []
-    case = {"product": product.slug, "product_id": product.id}
+    case = {"product": product.slug, "product_id": product.id, "kind": "customer"}
     for conn in athena.connectors.all():
         if "notify" not in conn.capabilities or not isinstance(conn, ChatBot):
             continue
@@ -123,17 +132,17 @@ def where_they_post(athena: Athena, product: Product, rows: list[dict[str, Any]]
             if not r["notice"] or not r["on"]:
                 continue
             try:
-                ch = conn.route(case, r["notice"])
+                ch = conn.route(None if r["notice"] in NO_CASE_NOTICES else case, r["notice"])
             except Exception:  # a route that can't be read shows nothing rather than a wrong channel
                 continue
-            channels.setdefault(str(ch), []).append(r["name"])
+            if ch:
+                channels.setdefault(str(ch), []).append(r["name"])
         for ch, names in channels.items():
-            out.append({"brand": conn.type, "channel": ch if ch.startswith(("#", "C", "D", "-")) or not ch else f"#{ch}",
-                        "what": ", ".join(names), "connector": conn.name})
+            out.append({"brand": conn.type, "channel": ch, "what": ", ".join(names), "connector": conn.name})
     slack_channel = (product.settings or {}).get("slack_channel")
     if slack_channel:
-        out.insert(0, {"brand": "slack", "channel": slack_channel if str(slack_channel).startswith("#") else f"#{slack_channel}",
-                       "what": f"{product.name or product.slug}'s own channel (set on the project)", "connector": ""})
+        out.insert(0, {"brand": "slack", "channel": str(slack_channel),
+                       "what": f"{product.name or product.slug}'s own channel, set on the project", "connector": ""})
     return out
 
 
@@ -298,8 +307,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         raw, cpe = str(form.get("version", "")).strip(), str(form.get("cpe", "")).strip()
         item: dict[str, Any] = {"ecosystem": eco, "name": name}
         if raw:
-            exact = raw[0].isdigit() and all(ch.isalnum() or ch in ".-+_" for ch in raw)
-            if exact:
+            if EXACT_VERSION.fullmatch(raw):  # 3.1.2, v20.11.0, 1.0.0-beta.2; anything else (^5.2, 20.x, >=8.1) is a constraint
                 item["version"] = raw
             else:
                 lowest, pinned = minimum_version(raw)
