@@ -17,7 +17,10 @@ async def fake_athena(aiohttp_server):
         "sam@example.com": {"password": "sam-password-1", "must_change": False, "otp": None, "name": "Sam"},
         "new@example.com": {"password": "temp-pass", "must_change": True, "otp": None, "name": "New"},
         "otp@example.com": {"password": "otp-password-1", "must_change": False, "otp": "123456", "name": "Otto"},
+        "late@example.com": {"password": "temp-pass-old", "must_change": True, "otp": None, "name": "Late", "expired": True},
     }
+    admins: dict = {"list": [{"name": "Alex Morgan", "email": "alex@example.com"}, {"name": "  Priya   Shah "}, "Tom",
+                             {"name": ""}, {"email": "x@example.com"}, 42]}
     tokens: dict[str, str] = {}
     seen: list[dict] = []
 
@@ -44,6 +47,8 @@ async def fake_athena(aiohttp_server):
             u = users.get(email)
             if u is None or body["password"] != u["password"]:
                 return web.json_response({"error": "Wrong email or password.", "code": "bad_credentials"}, status=401)
+            if u.get("expired"):
+                return web.json_response({"error": "temporary password expired", "code": "temp_expired"}, status=403)
             if u["otp"] and not body.get("otp"):
                 return web.json_response({"error": "Enter the code.", "code": "otp_required"}, status=401)
             if u["otp"] and body["otp"] != u["otp"]:
@@ -51,6 +56,10 @@ async def fake_athena(aiohttp_server):
             token = secrets.token_urlsafe(16)
             tokens[token] = email
             return web.json_response({**body_for(email), "token": token})
+        if path == "/api/auth/admins":
+            if admins["list"] is None:  # an Athena without the route
+                return web.json_response({"detail": "Not Found"}, status=404)
+            return web.json_response({"admins": admins["list"]})
         email = who(request)
         if email is None:
             return web.json_response({"error": "sign in first", "signed_in": False}, status=401)
@@ -76,7 +85,7 @@ async def fake_athena(aiohttp_server):
     app = web.Application()
     app.router.add_route("*", "/api/{tail:.+}", handle)
     srv = await aiohttp_server(app)
-    srv.seen, srv.users, srv.tokens = seen, users, tokens
+    srv.seen, srv.users, srv.tokens, srv.admins = seen, users, tokens, admins
     return srv
 
 
@@ -123,7 +132,8 @@ def test_athena_mode_is_configured_and_checked(tmp_path):
 async def test_session_before_and_after_sign_in(athena_client, fake_athena):
     before = await (await athena_client.get("/api/session")).json()
     assert before == {"mode": "athena", "password_required": True, "email_required": True, "signed_in": False,
-                      "must_change_password": False, "user": None, "console_url": "https://athena.example.com/console"}
+                      "must_change_password": False, "user": None, "console_url": "https://athena.example.com/console",
+                      "one_sign_in": False}
     assert (await athena_client.get("/api/chats")).status == 401
     response = await sign_in(athena_client)
     assert response.status == 200
@@ -157,6 +167,53 @@ async def test_two_factor_asks_for_the_code_then_signs_in(athena_client, fake_at
     ok = await sign_in(athena_client, email="otp@example.com", password="otp-password-1", otp=" 123456 ")
     assert ok.status == 200
     assert calls(fake_athena, "/api/auth/login")[-1]["body"]["otp"] == "123456"
+
+
+async def test_an_expired_temporary_password_says_ask_an_admin(athena_client, fake_athena, monkeypatch):
+    monkeypatch.setattr(server, "LOGIN_TRIES", 2)
+    for _ in range(3):  # the right password, too late: not a wrong guess, so it never locks the address
+        expired = await sign_in(athena_client, email="late@example.com", password="temp-pass-old")
+        assert expired.status == 403 and "Set-Cookie" not in expired.headers
+        assert await expired.json() == {"error": "Your temporary password has expired. Ask an Admin for a new one.",
+                                        "code": "temp_expired"}
+    assert (await sign_in(athena_client)).status == 200
+
+
+async def test_a_403_without_a_code_is_not_passed_off_as_a_sign_in_answer(athena_client, fake_athena, monkeypatch):
+    async def refused(request, method, path, **kw):
+        return 403, {"detail": "cross-site request refused"}
+    monkeypatch.setattr(athena_auth, "_call", refused)
+    response = await sign_in(athena_client)
+    assert response.status == 502 and await response.json() == {"error": "Athena answered 403"}
+
+
+async def test_the_admins_are_listed_before_sign_in_by_name_only(athena_client, fake_athena):
+    response = await athena_client.get("/api/account/admins")
+    assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+    assert await response.json() == {"admins": ["Alex Morgan", "Priya Shah", "Tom"]}
+    asked = calls(fake_athena, "/api/auth/admins")
+    assert len(asked) == 1 and asked[0]["auth"] == ""  # no session: it's for people who can't sign in
+    fake_athena.admins["list"] = [{"name": "Someone else"}]
+    assert (await (await athena_client.get("/api/account/admins")).json())["admins"][0] == "Alex Morgan"  # kept a while
+    assert len(calls(fake_athena, "/api/auth/admins")) == 1
+
+
+async def test_without_athenas_list_the_page_says_an_admin(athena_client, fake_athena, monkeypatch):
+    monkeypatch.setattr(athena_auth, "ADMINS_SECONDS", 0)
+    fake_athena.admins["list"] = None
+    assert await (await athena_client.get("/api/account/admins")).json() == {"admins": []}
+    fake_athena.admins["list"] = [{"name": f"Admin {i}"} for i in range(30)] + [{"name": "x" * 200}]
+    names = (await (await athena_client.get("/api/account/admins")).json())["admins"]
+    assert len(names) == athena_auth.MAX_ADMINS and names[0] == "Admin 0"
+
+
+async def test_admins_when_athena_is_unreachable(settings_for, client_for):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    client = await client_for(settings_for(athena_url=f"http://127.0.0.1:{port}", auth_mode="athena"))
+    response = await client.get("/api/account/admins")
+    assert response.status == 200 and await response.json() == {"admins": []}
 
 
 async def test_this_server_limits_wrong_tries_before_asking_athena(athena_client, fake_athena, monkeypatch):
@@ -220,6 +277,7 @@ async def test_one_sign_in_for_athenas_console_on_the_same_host(settings_for, cl
     assert f"athena_session={token};" in console and "HttpOnly" in console and "SameSite=Strict" in console and "Path=/" in console
     out = await client.post("/api/logout", json={})
     assert any(c.startswith('athena_session="";') for c in out.headers.getall("Set-Cookie"))
+    assert (await (await client.get("/api/session")).json())["one_sign_in"] is True  # the sign-in page says so
     plain = await (await client_for(settings_for(athena_url=url, auth_mode="athena"))).post(
         "/api/login", json={"email": "sam@example.com", "password": "sam-password-1"})
     assert not any(c.startswith("athena_session=") for c in plain.headers.getall("Set-Cookie"))  # off unless asked
@@ -263,6 +321,13 @@ async def test_athena_unreachable_is_a_502(settings_for, client_for):
 
 
 # ----- password mode is unchanged ---------------------------------------------------------
+
+
+async def test_password_mode_has_no_admins_list(settings_for, client_for):
+    client = await client_for(settings_for(password="secret"))
+    assert (await client.get("/api/account/admins")).status == 401  # behind the PASSWORD like everything else
+    assert (await client.post("/api/login", json={"password": "secret"})).status == 200
+    assert (await client.get("/api/account/admins")).status == 404
 
 
 async def test_password_mode_has_no_account_password_route(settings_for, client_for):

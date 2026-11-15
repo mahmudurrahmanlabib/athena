@@ -20,9 +20,15 @@ TIMEOUT = aiohttp.ClientTimeout(total=30)
 NO_STORE = {"Cache-Control": "no-store"}  # cases, drafts and customers: never kept in a cache
 _ID = r"[A-Za-z0-9_-]+"
 # Everything the dashboard reads or does; any other path or method is a 404 and never reaches Athena.
+# The home and the Setup tab also read the person's own morning, projects and profile (`me/…`), the setup checklist
+# and Health; they save the person's own profile (PUT) and test a connector. Athena decides who may: an older Athena
+# without a route answers 404 and the page leaves that part out.
 ALLOWED = {
-    "GET": re.compile(rf"inbox|status|usage|metrics|cases|cases/{_ID}|drafts|incidents|incidents/{_ID}|knowledge"),
-    "POST": re.compile(rf"cases/{_ID}/work|drafts/{_ID}/(?:approve|reject|edit)|knowledge|knowledge/{_ID}/status"),
+    "GET": re.compile(rf"inbox|status|usage|metrics|cases|cases/{_ID}|drafts|incidents|incidents/{_ID}|knowledge"
+                      r"|me/morning|me/projects|me/profile|setup|health/details"),
+    "POST": re.compile(rf"cases/{_ID}/work|drafts/{_ID}/(?:approve|reject|edit)|knowledge|knowledge/{_ID}/status"
+                       rf"|connectors/{_ID}/test"),
+    "PUT": re.compile(r"me/profile"),
 }
 
 
@@ -45,7 +51,8 @@ def setup(app: web.Application, settings: Settings) -> None:
     app[BRIDGE] = Bridge(settings.athena_url, settings.athena_reviewer, f"Basic {base64.b64encode(pair).decode()}",
                          per_person=settings.auth_mode == "athena")
     app.add_routes([web.get("/api/athena/{path:.+}", forward, allow_head=False),
-                    web.post("/api/athena/{path:.+}", forward)])
+                    web.post("/api/athena/{path:.+}", forward),
+                    web.put("/api/athena/{path:.+}", forward)])
     if enabled:
         app.cleanup_ctx.append(_client)
 
@@ -77,7 +84,7 @@ async def forward(request: web.Request) -> web.Response:
     if not ALLOWED[request.method].fullmatch(path):
         return _error(404, "no such Athena route")
     body = None
-    if request.method == "POST":
+    if request.method in ("POST", "PUT"):
         try:
             body = await request.json() if request.can_read_body else {}
         except ValueError:
