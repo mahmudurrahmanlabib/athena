@@ -445,25 +445,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             return RedirectResponse(f"{back}?error={e}", status_code=303)
         return RedirectResponse(back, status_code=303)
 
-    @app.get("/knowledge", response_class=HTMLResponse)
-    async def knowledge_page(request: Request, q: str = "", r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        with athena.db.session() as s:
-            proposed = list(s.scalars(scope_for(r).filter_knowledge(select(Knowledge).where(Knowledge.status == "proposed"))
-                                      .order_by(Knowledge.created_at.desc()).limit(50)))
-            stale = list(s.scalars(scope_for(r).filter_knowledge(select(Knowledge).where(Knowledge.status == "needs_review"))
-                                   .order_by(Knowledge.updated_at.desc()).limit(50)))
-        hits = [h for h in athena.knowledge.search(q, include_proposed=True, limit=20) if scope_for(r).allows_knowledge(h.get("product"))] if q else []
-        return page(request, "knowledge.html", r, proposed=proposed, stale=stale, hits=hits, q=q)
+    from . import knowledge as knowledge_web  # everyday slice: /knowledge; /account/profile, hours, calendar
+    from . import profile as profile_web
 
-    @app.post("/ui/knowledge/{entry_id}/{verb}")
-    async def ui_knowledge(entry_id: str, verb: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
-        check_csrf(r, token)
-        if verb not in ("verified", "rejected", "deprecated"):
-            raise HTTPException(404)
-        acting(r)
-        visible_knowledge(r, entry_id)
-        athena.knowledge.set_status(entry_id, verb, r.id)
-        return RedirectResponse("/knowledge", status_code=303)
+    knowledge_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf)
+    profile_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf)  # with accounts on: C3 /api/me/profile
 
     @app.post("/ui/cases/{case_id}/work")
     async def ui_work(case_id: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:

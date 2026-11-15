@@ -649,7 +649,7 @@ class TeamDesk:
             text, rows = self.briefing(bot, member, who, at)
             await bot.post(member.dm_channel, text, rows=rows)
             out["briefings"] += 1
-        if workday and start <= minute < end and member.notify_level != "briefing":
+        if workday and start <= minute < end and member.notify_level != "briefing" and not self._in_meeting(member, at):
             out["nudges"] += await self._nudge(bot, member, who, at)
         if workday and end <= minute < end + HANDOFF_GRACE.total_seconds() / 60 and self.db.kv_get("team_handoff", member.id) != day:
             self.db.kv_set("team_handoff", member.id, day)
@@ -659,6 +659,16 @@ class TeamDesk:
                 await bot.post(bot.route(None, "handoff"), note)
             out["handoffs"] += 1
         return out
+
+    def _in_meeting(self, member: TeamMember, at: datetime) -> bool:
+        """In a meeting on their calendar, with meetings treated as blocked (calendar.py): nudges wait until it ends."""
+        from .calendar import busy
+
+        try:
+            return busy(self.athena, member.principal_id, at)
+        except Exception:  # a calendar problem must never stop the briefing and nudges
+            log.exception("calendar check for %s failed", member.id)
+            return False
 
     async def _nudge(self, bot: ChatBot, member: TeamMember, who: Principal, at: datetime) -> int:
         cutoff = (at - timedelta(hours=1)).isoformat()

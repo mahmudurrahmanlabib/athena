@@ -1,0 +1,508 @@
+"""Knowledge (redesign, `everyday` slice): write, upload, add sources, review, edit with history. Not all chat-based.
+
+Who may do what
+- Anyone who can see the console reads and searches (scope: their projects' entries and org-wide ones).
+- Reviewer roles (Admin, Lead, Support engineer) add knowledge. A lead (Admin, Lead, or anyone cleared for L4) saves
+  straight to verified; everyone else proposes, and a lead verifies before Athena relies on it.
+- Editing keeps the entry's id, so replies that cite it keep working; every text is kept as a version
+  (knowledge_versions). A support engineer's change to a verified entry waits for a lead while the current text stays live.
+- Internal entries help the team and Athena understand; they're never quoted to customers. The page warns when a
+  draft waiting for approval drew on an internal entry (audit: internal knowledge can leak in other words), and flags
+  text that reads like instructions to an AI (audit: prompt injection through knowledge).
+
+Routes: GET /knowledge · POST /knowledge/entries · /knowledge/upload · /knowledge/sources ·
+/knowledge/sources/{id}/{sync|approve} · /knowledge/{id}/edit · /knowledge/{id}/status/{verified|rejected|deprecated} ·
+/knowledge/changes/{id}/{apply|reject} · /ui/knowledge/{id}/{verb} (the older form, kept) · GET /api/knowledge/{id}/versions.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlencode
+
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from sqlalchemy import func, or_, select
+
+from ..db import Knowledge, Product, now
+from ..db_sources import ProductSource, SourcePage
+from ..identity import Principal
+from ..policy import Level
+from ..scope import scope_for
+from ..sources import SourceError
+from . import ui
+
+if TYPE_CHECKING:
+    from ..runtime import Athena
+
+KINDS = {"faq": "FAQ", "procedure": "How-to", "known_issue": "Known issue", "limit": "Limit", "note": "Internal note",
+         "doc": "Document", "release": "Release note", "resolution": "Resolution", "policy": "Policy"}
+WRITE_KINDS = ("faq", "procedure", "known_issue", "limit", "note")
+LIVE = ("verified", "proposed", "needs_review")
+TABS = (("all", "All"), ("verified", "Verified"), ("proposed", "Proposed"), ("internal", "Internal"), ("sources", "Sources"))
+SITE_KINDS = (("docs", "Docs"), ("website", "Website"), ("changelog", "Changelog"), ("status", "Status page"), ("pricing", "Pricing page"))
+SCHEDULES = (("nightly", "Every night"), ("hourly", "Every hour"), ("weekly", "Every week"), ("manual", "Only when someone asks"))
+PAGE_SIZE = 100
+# Text that reads like an instruction to an AI rather than a fact for customers (audit: prompt injection through knowledge).
+_INSTRUCTION = re.compile(
+    r"(ignore|disregard|forget) (all |any )?(previous|prior|above|earlier) (instructions|rules|messages)"
+    r"|you are (now )?(an? )?(ai|assistant|chatbot|language model)\b|system prompt|as an ai\b"
+    r"|(always|never) (tell|say to|reply to) (the )?(customer|user)s?\b|\bdo not (tell|reveal) (the )?(customer|user)"
+    r"|(approve|send|issue) (a |the )?(refund|credit)s? (automatically|without)", re.I)
+
+
+def reads_like_instructions(text: str) -> bool:
+    return bool(_INSTRUCTION.search(text or ""))
+
+
+def is_lead(p: Principal | None) -> bool:
+    return p is not None and (p.role in ("admin", "lead") or p.max_level >= Level.PRIVILEGED)
+
+
+def ago(at: Any) -> str:
+    if not at:
+        return ""
+    delta = now() - at
+    minutes = int(delta.total_seconds() // 60)
+    if minutes < 1:
+        return "Just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    if minutes < 24 * 60:
+        return f"{minutes // 60} h ago"
+    if delta.days == 1:
+        return "Yesterday"
+    if delta.days < 7:
+        return f"{delta.days} days ago"
+    return f"{at:%b} {at.day}, {at.year}"
+
+
+def source_label(source: str, created_by: str, name_of: Callable[[str], str]) -> str:
+    if source.startswith("upload:"):
+        return f"Uploaded · {source[len('upload:'):]}"
+    if source.startswith("mcp:"):
+        return f"MCP · {source[len('mcp:'):].split('#')[0]}"
+    if source.startswith(("http://", "https://")):
+        return re.sub(r"^https?://(www\.)?", "", source).rstrip("/")
+    if source:
+        return source
+    if created_by.startswith("source:"):
+        return "Athena (source sync)"
+    return f"Written by {name_of(created_by)}"
+
+
+def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], require: Callable[..., Principal],
+            check_csrf: Callable[[Any, str], None]) -> None:
+    store = athena.knowledge
+    org = athena.config.organization_id
+    tasks: set[asyncio.Task[Any]] = set()
+
+    def acting(p: Principal) -> None:
+        if not athena.policy.is_reviewer(p):
+            raise HTTPException(403, "your role can read knowledge but not change it")
+
+    def lead(p: Principal) -> None:
+        if not is_lead(p):
+            raise HTTPException(403, "only a lead can do that; propose it instead")
+
+    def name_of(pid: str) -> str:
+        if not pid or pid == "athena":
+            return "Athena"
+        if pid.startswith("source:"):
+            return "Athena (source sync)"
+        person = athena.identity.get(pid)
+        return (person.name or person.id) if person else pid
+
+    def visible_products(p: Principal) -> list[Product]:
+        scope = scope_for(athena.identity.get(p.id) or p)
+        return [x for x in athena.products.all() if scope.allows(x.id)]
+
+    def product_of(entry: Knowledge, products: dict[str, Product]) -> Product | None:
+        if entry.product_id and entry.product_id in products:
+            return products[entry.product_id]
+        if entry.product:
+            for x in products.values():
+                if entry.product in (x.slug, x.name):
+                    return x
+        return None
+
+    def visible_entry(p: Principal, entry_id: str) -> Knowledge:
+        with athena.db.session() as s:
+            k = s.get(Knowledge, entry_id)
+        if k is None or k.org_id != org or not scope_for(athena.identity.get(p.id) or p).allows_knowledge(k.product):
+            raise HTTPException(404, "no such knowledge entry")
+        return k
+
+    def form_product(p: Principal, product_id: str | None, *, required: bool = False) -> Product | None:
+        if not product_id:
+            if required:
+                raise ValueError("pick the project it belongs to")
+            return None
+        found = next((x for x in visible_products(p) if x.id == product_id), None)
+        if found is None:
+            raise ValueError("pick one of your projects")
+        return found
+
+    def back(**params: Any) -> str:
+        query = {k: v for k, v in params.items() if v}
+        return "/knowledge" + (f"?{urlencode(query)}" if query else "")
+
+    def spawn(coro: Any) -> None:
+        task = asyncio.ensure_future(coro)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    # ----- the page ----------------------------------------------------------------------------------------------------
+
+    @app.get("/knowledge", response_class=HTMLResponse)
+    async def knowledge_page(request: Request, q: str = "", tab: str = "all", panel: str = "", edit: str = "",
+                             p: Principal = Depends(require)) -> HTMLResponse:
+        principal = athena.identity.get(p.id) or p
+        scope = scope_for(principal)
+        products = {x.id: x for x in visible_products(p)}
+        current = ui.current_project_id(request)
+        current = current if current in products else ""
+        cur = products.get(current)
+        tab = tab if tab in dict(TABS) else "all"
+
+        def scoped(stmt: Any) -> Any:
+            stmt = scope.filter_knowledge(stmt.where(Knowledge.org_id == org))
+            if cur is not None:
+                stmt = stmt.where(or_(Knowledge.product_id == cur.id, Knowledge.product.in_([n for n in (cur.slug, cur.name) if n]),
+                                      Knowledge.product.is_(None) & Knowledge.product_id.is_(None)))
+            return stmt
+
+        pending = store.pending_changes()
+        pending_ids = {c.knowledge_id for c in pending}
+        with athena.db.session() as s:
+            counts = {(st, vis or "public"): n for st, vis, n in s.execute(scoped(
+                select(Knowledge.status, Knowledge.visibility, func.count())).where(Knowledge.status.in_(LIVE))
+                .group_by(Knowledge.status, Knowledge.visibility))}
+            stmt = scoped(select(Knowledge)).where(Knowledge.status.in_(LIVE))
+            if tab == "verified":
+                stmt = stmt.where(Knowledge.status == "verified")
+            elif tab == "proposed":
+                stmt = stmt.where(or_(Knowledge.status.in_(("proposed", "needs_review")), Knowledge.id.in_(sorted(pending_ids))))
+            elif tab == "internal":
+                stmt = stmt.where(Knowledge.visibility == "internal")
+            hits: list[dict[str, Any]] = []
+            if q.strip() and tab != "sources":
+                if athena.hybrid.enabled:
+                    hits = await athena.hybrid.search(q, include_proposed=True, limit=50)
+                else:
+                    hits = store.search(q, include_proposed=True, limit=50)
+                ids = [h["id"] for h in hits]
+                rows = {k.id: k for k in s.scalars(stmt.where(Knowledge.id.in_(ids)))} if ids else {}
+                entries = [rows[i] for i in ids if i in rows]
+            elif tab != "sources":
+                entries = list(s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(PAGE_SIZE)))
+            else:
+                entries = []
+            changed_verified = s.scalar(scoped(select(func.count(Knowledge.id))).where(Knowledge.id.in_(sorted(pending_ids)),
+                                                                                       Knowledge.status == "verified")) if pending_ids else 0
+        n_ver = sum(n for (st, _), n in counts.items() if st == "verified")
+        n_open = sum(n for (st, _), n in counts.items() if st in ("proposed", "needs_review"))
+        n_open_all = n_open + (changed_verified or 0)
+        n_int = sum(n for (_, vis), n in counts.items() if vis == "internal")
+        matched = {h["id"]: h.get("matched_by") for h in hits}
+
+        versions = store.versions([e.id for e in entries])
+        changes: dict[str, list[Any]] = {}
+        for c in pending:
+            changes.setdefault(c.knowledge_id, []).append(c)
+        rows = []
+        for e in entries:
+            vs = versions.get(e.id, [])
+            live = next((v for v in vs if v.state == "live"), None)
+            product = product_of(e, products)
+            rows.append({
+                "e": e, "kind": KINDS.get(e.kind, e.kind.replace("_", " ").capitalize()), "internal": e.visibility == "internal",
+                "source": source_label(e.source or "", e.created_by or "", name_of), "updated": ago(e.updated_at),
+                "product": product, "version": live.version if live else 1, "by": name_of(live.changed_by if live and live.changed_by else e.created_by),
+                "history": [v for v in vs if v.state in ("live", "past")], "changes": changes.get(e.id, []),
+                "mine_pending": any(c.changed_by == p.id for c in changes.get(e.id, [])), "matched": matched.get(e.id),
+                "instructions": reads_like_instructions(e.title + "\n" + e.body), "locked": e.kind == "note",
+            })
+
+        source_rows = sources_view(products)
+        drafts = internal_drafts(principal)
+
+        def kb_url(t: str | None = None, panel_: str | None = None, edit_: str | None = None, anchor: str | None = None,
+                   keep_q: bool = True) -> str:
+            t = t or tab
+            return back(tab=t if t != "all" else None, q=(q.strip() or None) if keep_q else None, panel=panel_, edit=edit_) + \
+                (f"#{anchor}" if anchor else "")
+
+        return page(request, "knowledge.html", p, kb_url=kb_url, q=q, tab=tab, panel=panel if panel in ("write", "upload", "source") else "",
+                    edit=edit, rows=rows, tabs=TABS, counts={"all": n_ver + n_open, "verified": n_ver, "proposed": n_open_all,
+                                                             "internal": n_int, "sources": len(source_rows)},
+                    products=list(products.values()), kb_project=cur, is_lead=is_lead(principal), can_act=athena.policy.is_reviewer(principal),
+                    kinds=KINDS, write_kinds=WRITE_KINDS, site_kinds=SITE_KINDS, schedules=SCHEDULES, sources=source_rows,
+                    mcp_servers=[m.name for m in athena.config.mcp_servers], drafts=drafts, name_of=name_of,
+                    hybrid={"flag": athena.config.feature("hybrid_search"), "on": athena.hybrid.enabled},
+                    products_on=athena.config.feature("product_onboarding"), leads=lead_names(), page_size=PAGE_SIZE)
+
+    def lead_names() -> list[str]:
+        people = athena.identity.all()
+        return sorted((x.name or x.id) for x in people if x.role in ("lead", "admin"))[:4]
+
+    def sources_view(products: dict[str, Product]) -> list[dict[str, Any]]:
+        if not products:
+            return []
+        with athena.db.session() as s:
+            srcs = list(s.scalars(select(ProductSource).where(ProductSource.product_id.in_(list(products))).order_by(ProductSource.created_at)))
+            pages = dict(s.execute(select(SourcePage.source_id, func.count()).where(SourcePage.status == "live")
+                                   .group_by(SourcePage.source_id)).all())
+        out = []
+        for src in srcs:
+            st = src.settings or {}
+            if src.kind in ("github_repo", "marketplace"):
+                continue
+            if st.get("uploads"):
+                name, where = "Uploaded files", "Files people uploaded"
+            elif src.mcp_server:
+                name, where = f"{src.mcp_server} (MCP)", f"MCP · {st.get('tool', '')}"
+            else:
+                name = dict(SITE_KINDS).get(src.kind, "GitHub folder" if src.kind == "internal_kb" else src.kind.capitalize())
+                where = re.sub(r"^https?://(www\.)?", "", src.url or "")
+            pending = bool(st.get("pending_approval"))
+            n = pages.get(src.id, 0)
+            if pending:
+                last = f"Proposed by {name_of(st.get('proposed_by', ''))} · waiting for a lead"
+            elif src.status == "syncing":
+                last = "Syncing now…"
+            elif src.last_error:
+                last = f"Last sync failed: {src.last_error[:160]}"
+            elif src.last_synced_at:
+                last = f"Synced {ago(src.last_synced_at).lower()}"
+            else:
+                last = "Not synced yet"
+            out.append({"src": src, "name": name, "where": where, "product": products.get(src.product_id), "internal": src.trust == "internal",
+                        "schedule": dict(SCHEDULES).get(st.get("requested_schedule") or src.schedule, src.schedule), "pages": n,
+                        "uploads": bool(st.get("uploads")), "pending": pending, "last": last, "failed": bool(src.last_error) and not pending,
+                        "syncing": src.status == "syncing"})
+        return out
+
+    def internal_drafts(principal: Principal) -> list[dict[str, Any]]:
+        """Drafts waiting for approval that cite an internal entry: the reviewer must check the reply says it in its own
+        words (the 12-word quote check can't catch a reworded price, limit or hostname)."""
+        from ..autosend import citations
+
+        out = []
+        drafts = athena.dispatcher.pending(scope=scope_for(principal))
+        cited = {d.id: citations(d) for d in drafts}
+        ids = sorted({k for ks in cited.values() for k in ks})
+        if not ids:
+            return []
+        with athena.db.session() as s:
+            internal = {k.id: k.title for k in s.scalars(select(Knowledge).where(Knowledge.id.in_(ids), Knowledge.visibility == "internal"))}
+        for d in drafts:
+            hit = [(kid, internal[kid]) for kid in sorted(cited[d.id]) if kid in internal]
+            if hit:
+                out.append({"id": d.id, "case_id": d.case_id, "entries": hit})
+        return out
+
+    # ----- adding --------------------------------------------------------------------------------------------------------
+
+    @app.post("/knowledge/entries")
+    async def write_entry(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await request.form()
+        check_csrf(p, str(form.get("token") or ""))
+        acting(p)
+        title, body = str(form.get("title") or "").strip(), str(form.get("body") or "").strip()
+        kind = str(form.get("kind") or "procedure")
+        try:
+            if not title:
+                raise ValueError("give the entry a title first")
+            if not body:
+                raise ValueError("write what Athena should know")
+            if kind not in WRITE_KINDS:
+                raise ValueError("pick a type")
+            product = form_product(p, str(form.get("product_id") or ""))
+            visibility = "internal" if kind == "note" or form.get("visibility") == "internal" else "public"
+            status = "verified" if is_lead(p) else "proposed"
+            entry = store.add(title[:500], body, kind=kind, source=str(form.get("source") or "").strip()[:500],
+                              product=product.name if product else None, product_id=product.id if product else None,
+                              status=status, created_by=p.id, visibility=visibility)
+        except ValueError as e:
+            return RedirectResponse(back(panel="write", error=str(e)) + "#panel", status_code=303)
+        athena.db.audit(org, p.id, "knowledge.written", knowledge_id=entry.id, status=status, visibility=visibility)
+        msg = (f"Saved “{title}” as {entry.id}. It's verified, so Athena can cite it now." if status == "verified"
+               else f"Proposed “{title}” as {entry.id}. A lead verifies it before Athena relies on it.")
+        return RedirectResponse(back(done=msg), status_code=303)
+
+    @app.post("/knowledge/upload")
+    async def upload(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await request.form()
+        check_csrf(p, str(form.get("token") or ""))
+        acting(p)
+        files = [f for f in form.getlist("files") if not isinstance(f, str) and f.filename]
+        visibility = "public" if form.get("visibility") == "public" else "internal"
+        try:
+            if not files:
+                raise ValueError("choose at least one file first")
+            product = form_product(p, str(form.get("product_id") or ""), required=True)
+            assert product is not None
+            made = []
+            for f in files:
+                if not is_lead(p) and _upload_exists(athena, product.id, f.filename or ""):
+                    raise ValueError(f"{f.filename} is already there. A lead can replace it; or upload it under a new name.")
+                entry = await athena.sources.import_upload(product.id, f.filename or "upload.md", await f.read(), visibility=visibility, actor=p.id)
+                if not is_lead(p):
+                    store.set_status(entry.id, "proposed", p.id)
+                made.append(entry)
+        except (ValueError, SourceError) as e:
+            return RedirectResponse(back(panel="upload", error=str(e)) + "#panel", status_code=303)
+        n = len(made)
+        msg = (f"{n} file{'s' if n != 1 else ''} uploaded to {product.name} and verified." if is_lead(p)
+               else f"{n} file{'s' if n != 1 else ''} uploaded to {product.name}. Each is a proposed entry a lead will verify.")
+        return RedirectResponse(back(done=msg), status_code=303)
+
+    @app.post("/knowledge/sources")
+    async def add_source(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await request.form()
+        check_csrf(p, str(form.get("token") or ""))
+        acting(p)
+        how = str(form.get("how") or "web")
+        schedule = str(form.get("schedule") or "nightly")
+        try:
+            product = form_product(p, str(form.get("product_id") or ""), required=True)
+            assert product is not None
+            if schedule not in dict(SCHEDULES):
+                raise ValueError("pick how often Athena reads it")
+            settings: dict[str, Any] = {}
+            if how == "web":
+                kind, url, server = str(form.get("what") or "docs"), str(form.get("url") or ""), None
+                if kind not in dict(SITE_KINDS):
+                    raise ValueError("pick what it is")
+            elif how == "github":
+                kind, url, server = "internal_kb", str(form.get("url") or ""), None
+            elif how == "mcp":
+                kind, url, server = "internal_kb", None, str(form.get("mcp_server") or "")
+                tool = str(form.get("tool") or "").strip()
+                if not tool:
+                    raise ValueError("name the MCP server's read tool that returns the documents")
+                settings = {"tool": tool, **({"arguments": {"query": str(form["query"]).strip()}} if str(form.get("query") or "").strip() else {})}
+            else:
+                raise ValueError("pick a kind of source")
+            if not is_lead(p):
+                settings.update({"pending_approval": True, "requested_schedule": schedule, "proposed_by": p.id})
+            src = athena.sources.add(product.id, kind=kind, url=url, mcp_server=server, schedule=schedule if is_lead(p) else "manual",
+                                     settings=settings, actor=p.id)
+        except (ValueError, SourceError) as e:
+            return RedirectResponse(back(panel="source", error=str(e)) + "#panel", status_code=303)
+        if is_lead(p):
+            spawn(athena.sources.sync(src.id, actor=p.id))
+            msg = f"Added it to {product.name}. The first sync is running."
+        else:
+            msg = f"Proposed it for {product.name}. A lead approves it before the first sync."
+        return RedirectResponse(back(tab="sources", done=msg), status_code=303)
+
+    @app.post("/knowledge/sources/{source_id}/{verb}")
+    async def source_action(source_id: str, verb: str, token: str = Form(""), p: Principal = Depends(require)) -> Response:
+        check_csrf(p, token)
+        lead(p)
+        src = athena.sources.get(source_id)
+        if src is None or src.product_id not in {x.id for x in visible_products(p)}:
+            raise HTTPException(404, "no such source")
+        if verb == "approve":
+            settings = dict(src.settings or {})
+            schedule = settings.pop("requested_schedule", "nightly")
+            settings.pop("pending_approval", None)
+            with athena.db.session() as s:
+                row = s.get(ProductSource, source_id)
+                row.settings, row.schedule = settings, schedule
+            athena.db.audit(org, p.id, "source.approved", source_id=source_id)
+        elif verb != "sync":
+            raise HTTPException(404)
+        elif (src.settings or {}).get("pending_approval"):
+            raise HTTPException(409, "approve it first")
+        spawn(athena.sources.sync(source_id, actor=p.id))
+        return RedirectResponse(back(tab="sources", done="Sync started. Every entry keeps its id, so citations stay valid."), status_code=303)
+
+    # ----- reviewing and editing ---------------------------------------------------------------------------------------
+
+    @app.post("/knowledge/{entry_id}/edit")
+    async def edit_entry(entry_id: str, request: Request, p: Principal = Depends(require)) -> Response:
+        form = await request.form()
+        check_csrf(p, str(form.get("token") or ""))
+        acting(p)
+        entry = visible_entry(p, entry_id)
+        title = str(form.get("title") or "").strip() or entry.title
+        body = str(form.get("body") or "").strip()
+        visibility = "internal" if entry.kind == "note" or form.get("visibility") == "internal" else "public"
+        if not body:
+            return RedirectResponse(back(edit=entry_id, error="the text can't be empty") + f"#e-{entry_id}", status_code=303)
+        if is_lead(p) or entry.status != "verified":
+            store.edit(entry_id, title=title[:500], body=body, visibility=visibility, actor=p.id)
+            version = store.version_of(entry_id)
+            msg = (f"Saved version {version} of “{title}”. {entry_id} keeps its id, so replies that cite it keep working."
+                   if is_lead(p) else "Proposal updated. It still waits for a lead.")
+        else:
+            store.propose_change(entry_id, title=title[:500], body=body, visibility=visibility, actor=p.id)
+            msg = f"Change proposed for {entry_id}. A lead verifies it; the current version stays live until then."
+        return RedirectResponse(back(done=msg) + f"#e-{entry_id}", status_code=303)
+
+    @app.post("/knowledge/{entry_id}/status/{verb}")
+    async def set_status(entry_id: str, verb: str, token: str = Form(""), p: Principal = Depends(require)) -> Response:
+        check_csrf(p, token)
+        return decide(entry_id, verb, p)
+
+    @app.post("/ui/knowledge/{entry_id}/{verb}", include_in_schema=False)
+    async def ui_knowledge(entry_id: str, verb: str, token: str = Form(""), p: Principal = Depends(require)) -> Response:
+        """The older console form (Verify, Reject, Still right, Deprecate); the same rules as the new one."""
+        check_csrf(p, token)
+        return decide(entry_id, verb, p)
+
+    def decide(entry_id: str, verb: str, p: Principal) -> Response:
+        if verb not in ("verified", "rejected", "deprecated"):
+            raise HTTPException(404)
+        acting(p)
+        lead(p)
+        entry = visible_entry(p, entry_id)
+        was = entry.status
+        store.set_status(entry_id, verb, p.id)
+        title = entry.title
+        msg = {"verified": f"Marked still right. {entry_id} is back in search." if was == "needs_review" else f"Verified “{title}”. Athena can cite {entry_id} now.",
+               "rejected": f"Rejected “{title}”. It's kept in history, not deleted.",
+               "deprecated": f"Deprecated “{title}”. Athena stops using it; history keeps it."}[verb]
+        return RedirectResponse(back(done=msg), status_code=303)
+
+    @app.post("/knowledge/changes/{change_id}/{verb}")
+    async def decide_change(change_id: str, verb: str, token: str = Form(""), p: Principal = Depends(require)) -> Response:
+        check_csrf(p, token)
+        lead(p)
+        if verb not in ("apply", "reject"):
+            raise HTTPException(404)
+        change = next((c for c in store.pending_changes() if c.id == change_id), None)
+        if change is None:
+            raise HTTPException(404, "no such change")
+        visible_entry(p, change.knowledge_id)
+        entry = store.decide_change(change_id, apply=verb == "apply", actor=p.id)
+        if entry is None:
+            raise HTTPException(404, "no such change")
+        msg = (f"Applied the change to “{entry.title}”: version {store.version_of(entry.id)}, credited to {name_of(change.changed_by)}."
+               if verb == "apply" else "Rejected the proposed change. The current version stays.")
+        return RedirectResponse(back(done=msg) + f"#e-{entry.id}", status_code=303)
+
+    @app.get("/api/knowledge/{entry_id}/versions", tags=["knowledge"])
+    async def api_versions(entry_id: str, p: Principal = Depends(require)) -> list[dict[str, Any]]:
+        entry = visible_entry(p, entry_id)
+        rows = store.versions([entry_id]).get(entry_id, [])
+        if not rows:
+            return [{"version": 1, "state": "live", "title": entry.title, "visibility": entry.visibility, "changed_by": entry.created_by,
+                     "at": entry.created_at.isoformat() + "Z"}]
+        return [{"id": v.id, "version": v.version or None, "state": v.state, "title": v.title, "body": v.body, "visibility": v.visibility,
+                 "changed_by": v.changed_by, "at": v.created_at.isoformat() + "Z"} for v in rows]
+
+
+def _upload_exists(athena: Athena, product_id: str, filename: str) -> bool:
+    name = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    with athena.db.session() as s:
+        ids = [x.id for x in s.scalars(select(ProductSource).where(ProductSource.product_id == product_id)) if (x.settings or {}).get("uploads")]
+        return bool(ids) and s.scalars(select(SourcePage.id).where(SourcePage.source_id.in_(ids), SourcePage.url == f"upload:{name}")).first() is not None
+
+

@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{#- Connect your calendar (design: ConnectCalendar). Google Calendar through its private address in iCal format, no OAuth
+    app; TidyCal through the Google Calendar it writes to (decision 10). Context: web/profile.py calendar_view(). -#}
+{% import "_ui.html" as ui %}
+{% set side_on = true %}
+{% block title %}Connect your calendar{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css"><script src="/static/everyday.js" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Your profile', '/account/profile'), ('Connections', '/account/profile#connections'), ('Calendar', none)]) }}{% endblock %}
+{% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
+{% block content %}
+{%- set done = request.query_params.get('done') %}
+{%- set google = sources|selectattr('kind', 'equalto', 'google')|list %}
+{%- set others = sources|rejectattr('kind', 'equalto', 'google')|list %}
+{%- set where = (member.surface|capitalize ~ ' DM') if member else 'Your morning page' %}
+{%- set skipped = sources|sum(attribute='skipped_recurring') %}
+<div class="ev-page">
+{% call ui.page_head("Connect your calendar", "Athena learns when you're in meetings. It reminds you before each one and keeps meeting time free of nudges.") %}
+  {{ ui.pill('Private to you', 'info', dot=true, cls='lg') }}
+{% endcall %}
+
+{% if done == 'connected' %}{{ ui.callout("Connected. Athena read your calendar and checks it again every 15 minutes.", "ok", role="status") }}
+{% elif done == 'refreshed' %}{{ ui.callout("Read just now.", "ok", role="status") }}
+{% elif done == 'removed' %}{{ ui.callout("Disconnected. Athena deleted the address and the meetings it had read.", "ok", role="status") }}
+{% elif done == 'settings' %}{{ ui.callout("Saved.", "ok", role="status") }}{% endif %}
+
+<div class="ev-cal">
+<div class="ev-cal-main">
+
+<section class="ev-section" aria-labelledby="cals-title">
+  <div class="ev-lead"><h2 id="cals-title" class="ev-h2">Your calendars</h2><span>Read-only. Athena can't create, change or delete events.</span></div>
+
+  <div class="card ev-src">
+    <div class="ev-src-head">
+      {{ ui.brand_tile('google-calendar', 44) }}
+      <span class="ev-src-title"><b>Google Calendar</b><span>Busy times, meeting titles and join links, nothing else.</span></span>
+      {% if google %}{{ ui.pill('Connected', 'ok', dot=true) }}{% else %}{{ ui.pill('Not connected', 'muted', dot=true) }}{% endif %}
+    </div>
+    {% if google or others %}
+    <ul class="list ev-src-list">
+      {%- for s in google + others %}
+      <li class="row wrap">
+        {% if s.kind == 'google' %}{{ ui.brand_tile('google-calendar', 28) }}{% else %}<span class="tile">{{ ui.icon('calendar', 16) }}</span>{% endif %}
+        <span class="row-main"><span class="row-title">{{ s.label }}</span>
+          <span class="row-meta mono">{{ s.url_hint }}</span>
+          {% if s.last_error %}<span class="row-meta warn-text">{{ s.last_error }}</span>
+          {% elif s.last_ok_at %}<span class="row-meta">Read {{ read_ago[s.id]|lower }} · {{ s.event_count }} meeting{{ '' if s.event_count == 1 else 's' }} in the next 7 days</span>
+          {% else %}<span class="row-meta">Not read yet</span>{% endif %}
+        </span>
+        <span class="row-end">
+          <form method="post" action="/account/calendar/sources/{{ s.id }}/refresh"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('refresh', 14) }}Read now</button></form>
+          <form method="post" action="/account/calendar/sources/{{ s.id }}/delete"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm danger" aria-label="Disconnect {{ s.label }}">Disconnect</button></form>
+        </span>
+      </li>
+      {%- endfor %}
+    </ul>
+    {% endif %}
+    <details class="fold ev-connect" id="connect"{% if not sources %} open{% endif %}>
+      <summary>{{ ui.icon('plus', 16) }}<span>{{ 'Connect another calendar' if sources else 'Connect with your private address' }}</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+      <div class="fold-body">
+        <ol class="ev-steps">
+          <li><span class="ev-step-n">1</span><span>Open <b>Google Calendar</b> on a computer, then <b>Settings</b> and the calendar you want Athena to read.</span></li>
+          <li><span class="ev-step-n">2</span><span>Under <b>Integrate calendar</b>, copy the <b>Secret address in iCal format</b>.</span></li>
+          <li><span class="ev-step-n">3</span><span>Paste it here. Any other private .ics address works too.</span></li>
+        </ol>
+        <form class="form" method="post" action="/account/calendar/sources">
+          <input type="hidden" name="token" value="{{ csrf }}">
+          {{ ui.field("Secret address in iCal format", "url", type="url", required=true, placeholder="https://calendar.google.com/calendar/ical/…/private-…/basic.ics", attrs='spellcheck="false" autocomplete="off" class="mono"') }}
+          {{ ui.field("Name it (optional)", "label", placeholder="Work calendar") }}
+          <div class="cluster"><button class="primary">{{ ui.icon('link', 16) }}Connect</button></div>
+        </form>
+        <p class="hint-line">{{ ui.icon('lock', 16) }}<span>No Google sign-in and no app to approve: the address is read-only. It's encrypted with the server key and shown only by its last characters. Reset it in Google any time to cut Athena off.</span></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="card ev-src">
+    <div class="ev-src-head">
+      {{ ui.brand_tile('tidycal', 44, alt='TidyCal (placeholder logo)') }}
+      <span class="ev-src-title"><b>TidyCal {{ ui.tag('Placeholder logo', 'muted') }}</b><span>Your booking pages. Bookings arrive through Google Calendar.</span></span>
+      {% if google %}{{ ui.pill('Through Google Calendar', 'ok', dot=true) }}{% else %}{{ ui.pill('Needs Google Calendar', 'muted', dot=true) }}{% endif %}
+    </div>
+    <ol class="ev-flow">
+      <li><span class="ev-step-n">1</span><span><b>A customer books</b><span>On one of your TidyCal pages</span></span></li>
+      <li><span class="ev-step-n">2</span><span><b>TidyCal adds it to Google Calendar</b><span>The calendar TidyCal is connected to</span></span></li>
+      <li><span class="ev-step-n">3</span><span><b>Athena reminds you</b><span>Labelled TidyCal, with the join link</span></span></li>
+    </ol>
+    <p class="field-hint">{% if google %}{{ tidycal_week }} TidyCal booking{{ '' if tidycal_week == 1 else 's' }} in the next 7 days. Nothing to connect here: make sure TidyCal writes to the Google calendar above.{% else %}Connect the Google calendar TidyCal writes to, and its bookings show up here. There's no TidyCal token to paste.{% endif %}</p>
+  </div>
+</section>
+
+<section class="ev-section" aria-labelledby="does-title">
+  <h2 id="does-title" class="ev-h2">What Athena does with it</h2>
+  <ul class="list loose ev-does">
+    <li class="row"><span class="tile accent">{{ ui.icon('bell', 16) }}</span><span class="row-main"><span class="row-title">Reminds you before each meeting</span>
+      <span class="row-meta">{% if not prefs.remind_minutes %}Off. Turn reminders on in Settings below.{% elif member %}A {{ member.surface|capitalize }} DM {{ prefs.remind_minutes }} minutes before each meeting, with the join link.{% else %}A DM {{ prefs.remind_minutes }} minutes before each meeting, with the join link, once you say “Hello Athena” to the bot in team chat. Until then your meetings show on your morning page.{% endif %}</span></span></li>
+    <li class="row"><span class="tile accent">{{ ui.icon('lock', 16) }}</span><span class="row-main"><span class="row-title">Treats meeting time as blocked</span>
+      <span class="row-meta">{% if prefs.block_meetings %}No nudges while you're in a meeting: they wait until it ends. Your reminder still arrives.{% else %}Off. Athena may nudge you mid-meeting.{% endif %}</span></span></li>
+    <li class="row"><span class="tile accent">{{ ui.icon('eye-off', 16) }}</span><span class="row-main"><span class="row-title">Keeps only what it needs</span>
+      <span class="row-meta">{% if prefs.busy_only %}Only busy times: titles and join links stay in your calendar.{% else %}Titles, times and join links. Guests, descriptions and attachments are never stored.{% endif %}</span></span></li>
+  </ul>
+</section>
+
+<section id="settings" class="ev-section" aria-labelledby="set-title">
+  <div class="spread"><h2 id="set-title" class="ev-h2">Settings</h2><span class="meta">Change these any time</span></div>
+  <form class="card" method="post" action="/account/calendar/settings" data-autosave>
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="form-rows ev-set">
+      <div class="frow"><span class="frow-label">Remind me<small class="ev-sub">How long before each meeting</small></span>
+        <div class="seg" role="radiogroup" aria-label="Remind me">
+          {%- for n in [0] + remind_choices|list %}<label><input type="radio" name="remind_minutes" value="{{ n }}"{% if n == prefs.remind_minutes %} checked{% endif %}><span>{{ 'Off' if n == 0 else n ~ ' min' }}</span></label>{% endfor %}
+        </div>
+      </div>
+      <div class="frow"><span class="frow-label">Treat meetings as blocked<small class="ev-sub">No nudges until the meeting ends</small></span>
+        {{ ui.toggle("block_meetings", prefs.block_meetings, aria_label="Treat meetings as blocked") }}</div>
+      <div class="frow"><span class="frow-label">Only busy times<small class="ev-sub">Titles and join links stay in your calendar</small></span>
+        {{ ui.toggle("busy_only", prefs.busy_only, aria_label="Keep only busy times") }}</div>
+    </div>
+    {% if prefs.busy_only %}<p class="field-hint">Meetings show only as Busy, without join links. Reminders still arrive.</p>{% endif %}
+    <div class="ev-form-foot" data-save-button><a class="btn ghost" href="/account/profile">Back</a><button class="primary">Save</button></div>
+  </form>
+</section>
+
+{% call ui.dev_details() %}
+<p>Read every 15 minutes by the proactive loop (<code>calendar.tick</code>), timeout 10 s, https and public hosts only. Only single, timed events in the next 7 days: repeating events (RRULE) and all-day events aren't shown yet{% if skipped %} ({{ skipped }} repeating event{{ '' if skipped == 1 else 's' }} left out on the last read){% endif %}.</p>
+<p>JSON: <code>GET /api/me/meetings?hours=24</code>, preferences in <code>GET/PUT /api/me/profile</code> (<code>calendar</code>).</p>
+{% endcall %}
+</div>
+
+<aside class="ev-cal-side" aria-label="Previews">
+  <section class="card ev-day" aria-labelledby="day-title">
+    <span class="eyebrow">Preview</span>
+    <h2 id="day-title">Your {{ today }}</h2>
+    <p class="meta">Shift {{ shift }}</p>
+    <div class="ev-legend"><span><i class="meet"></i>Meeting</span><span><i class="focus"></i>Focus time</span><span><i class="remind"></i>Athena</span></div>
+    <div class="ev-timeline" role="img" aria-label="Today's timeline. {{ summary }}">
+      {%- for h in hour_marks %}<span class="ev-hour" style="top:{{ h.top }}%"><span>{{ h.label }}</span></span>{% endfor %}
+      {%- for f in focus %}<span class="ev-block focus" style="top:{{ f.top }}%;height:{{ f.height }}%"><b>Focus time</b><span>{{ f.range }}</span></span>{% endfor %}
+      {%- for b in blocks %}<span class="ev-block {{ b.kind }}{% if b.blocked %} blocked{% endif %}" style="top:{{ b.top }}%;height:{{ b.height }}%"><b>{{ b.title }}</b><span>{{ b.range }}{% if b.via %} · {{ b.via }}{% endif %}</span></span>{% endfor %}
+      {%- if remind_line %}<span class="ev-remind" style="top:{{ remind_line.top }}%"><span>{{ remind_line.label }}</span></span>{% endif %}
+      {%- if now_top is not none %}<span class="ev-now" style="top:{{ now_top }}%" aria-hidden="true"></span>{% endif %}
+    </div>
+    <p class="ev-day-sum">{{ summary }}</p>
+  </section>
+
+  <section class="card" aria-labelledby="rem-title">
+    <span class="eyebrow">Preview</span>
+    <h2 id="rem-title">The reminder you'll get</h2>
+    {% if preview %}
+    <div class="ev-msg">
+      <div class="ev-msg-head">{{ ui.owl_mark(28) }}<b>Athena</b><span class="meta">{{ where }} · {{ preview.at }}</span></div>
+      <p class="ev-msg-title">{{ preview.headline }}</p>
+      <p>{{ preview.text }}</p>
+      {% if preview.join %}<a class="btn sm" href="{{ preview.join }}" rel="noopener noreferrer" target="_blank">{{ ui.icon('external-link', 14) }}Join {{ preview.via or 'the meeting' }}</a>{% endif %}
+    </div>
+    {% else %}
+    <p class="muted">{% if not sources %}Connect a calendar and your next meeting's reminder shows here.{% elif not prefs.remind_minutes %}Reminders are off.{% else %}No meetings in the next 7 days.{% endif %}</p>
+    {% endif %}
+  </section>
+
+  <section class="card" aria-labelledby="links-title">
+    <h2 id="links-title">Meeting links detected</h2>
+    <p class="meta">Each reminder carries the join link.</p>
+    {% if vias %}
+    <div class="list">
+      {%- set brand_of = {'Google Meet': 'google-meet', 'Zoom': 'zoom'} %}
+      {%- for name, n in vias %}
+      <div class="row">{% if brand_of.get(name) %}{{ ui.brand_tile(brand_of[name], 28) }}{% else %}<span class="tile">{{ ui.icon('link', 16) }}</span>{% endif %}
+        <span class="row-main"><span class="row-title">{{ name }}</span><span class="row-meta">{{ n }} meeting{{ '' if n == 1 else 's' }} in the next 7 days</span></span>{{ ui.pill('Detected', 'ok') }}</div>
+      {%- endfor %}
+    </div>
+    {% else %}
+    <p class="muted">No join links in the next 7 days{% if prefs.busy_only %}: you keep only busy times{% endif %}.</p>
+    {% endif %}
+    <p class="hint-line">{{ ui.icon('shield', 16) }}<span>Athena never joins or records your meetings.</span></p>
+  </section>
+</aside>
+</div>
+</div>
+{% endblock %}

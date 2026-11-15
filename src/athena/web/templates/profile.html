@@ -1,0 +1,214 @@
+{% extends "base.html" %}
+{#- Your profile (design: AgentProfile). Context from web/profile.py profile_context(). -#}
+{% import "_ui.html" as ui %}
+{% set side_on = true %}
+{% block title %}Your profile{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css"><script src="/static/everyday.js" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Your account', '/account'), ('Profile', none)]) }}{% endblock %}
+{% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
+{% block content %}
+{%- set done = request.query_params.get('done') %}
+{%- set src = profile.avatar_source %}
+{%- set lookup = settings.gravatar_lookup %}
+{%- if src == 'upload' and profile.avatar_path %}{% set caption = 'Uploaded photo' %}
+{%- elif src == 'gravatar_url' %}{% set caption = 'From your Gravatar profile' if profile.gravatar_hash else 'Your initials until Gravatar answers' %}
+{%- elif src == 'gravatar' and lookup %}{% set caption = 'From Gravatar, or your initials if there is none' %}
+{%- elif src == 'gravatar' %}{% set caption = 'Your initials: Gravatar lookups are off' %}
+{%- else %}{% set caption = 'Your initials' %}{% endif %}
+<div class="ev-page">
+{% call ui.page_head("Your profile", "How your team sees you, and every choice you made while getting started. Nothing here is set once: change any of it whenever you like.") %}
+  <div class="ev-saved" role="status" aria-live="polite" data-autosave-status hidden>
+    <span class="ev-saved-mark">{{ ui.icon('check', 14, stroke=3) }}</span><b data-autosave-label>All changes saved</b><span class="ev-saved-sub">Changes save automatically</span>
+  </div>
+{% endcall %}
+
+{% if done == 'photo' %}{{ ui.callout("Photo saved. Your team sees it next to your approvals, notes and replies.", "ok", role="status") }}
+{% elif done == 'photo-unresolved' %}{{ ui.callout("Link saved, but Gravatar didn't answer, so your initials show for now. Save it again later to retry.", "warn", role="status") }}
+{% elif done in ('about', 'notify', 'autosend') %}{{ ui.callout("Saved.", "ok", role="status") }}{% endif %}
+
+<section id="photo" class="ev-section" aria-labelledby="photo-title">
+  <h2 id="photo-title" class="ev-h2">Photo</h2>
+  <form class="card ev-photo" method="post" action="/account/profile/photo" enctype="multipart/form-data">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="ev-photo-preview">
+      <span class="ev-photo-ring">{{ ui.avatar(user, 112, label=true) }}
+        {%- if src in ('gravatar', 'gravatar_url') and (lookup or src == 'gravatar_url') %}<span class="ev-photo-badge">{{ ui.brand_tile('gravatar', 32) }}</span>
+        {%- elif src == 'upload' and profile.avatar_path %}<span class="ev-photo-badge round">{{ ui.icon('upload', 16) }}</span>{% endif %}
+      </span>
+      <span class="ev-photo-name"><b>{{ user.name or user.email }}</b><span>{{ caption }}</span></span>
+    </div>
+    <div class="ev-photo-main">
+      <div class="ev-lead"><b>Where your photo comes from</b><span>Your team sees it next to your approvals, notes and replies, and in the audit log.</span></div>
+      <div class="ev-pills" role="radiogroup" aria-label="Photo source">
+        <label class="ev-pill"><input type="radio" name="avatar_source" value="gravatar"{% if src == 'gravatar' %} checked{% endif %}{% if not lookup %} disabled{% endif %}><span>{{ ui.brand_tile('gravatar', 28) }}From Gravatar{% if user.email %} ({{ user.email }}){% endif %}</span></label>
+        <label class="ev-pill"><input type="radio" name="avatar_source" value="gravatar_url"{% if src == 'gravatar_url' %} checked{% endif %}><span><span class="ev-pill-icon">{{ ui.icon('link', 16) }}</span>Gravatar profile URL</span></label>
+        <label class="ev-pill"><input type="radio" name="avatar_source" value="upload"{% if src == 'upload' %} checked{% endif %}><span><span class="ev-pill-icon">{{ ui.icon('upload', 16) }}</span>Upload a photo</span></label>
+        <label class="ev-pill"><input type="radio" name="avatar_source" value="initials"{% if src == 'initials' %} checked{% endif %}><span><span class="ev-pill-icon ev-initials">{{ user.name[:1]|upper if user.name else '?' }}</span>Initials</span></label>
+      </div>
+
+      <div class="ev-when" data-when="gravatar">
+        {% if lookup %}
+        <div class="ev-note ok"><span class="tile ok">{{ ui.icon('refresh', 18) }}</span><span><b>Synced from Gravatar</b><span>Athena shows the Gravatar for {{ user.email or 'your sign-in email' }}. Change your photo on Gravatar and Athena picks it up automatically. No Gravatar? Your initials show instead.</span></span></div>
+        {% else %}
+        {{ ui.callout("Your admin turned off Gravatar lookups for sign-in emails (Settings → Access). Paste a Gravatar profile link or upload a photo instead.", "info") }}
+        {% endif %}
+      </div>
+
+      <div class="ev-when" data-when="gravatar_url">
+        <div class="field">
+          <label class="field-label" for="f-gravatar_url">Your Gravatar profile URL</label>
+          <input type="url" id="f-gravatar_url" name="gravatar_url" value="{{ profile.gravatar_url }}" placeholder="https://gravatar.com/yourname" spellcheck="false" autocomplete="url" class="mono" aria-describedby="f-gravatar_url-d">
+          {% if profile.gravatar_url and profile.gravatar_hash %}
+          <p class="field-hint ok-text" id="f-gravatar_url-d">Linked to {{ profile.gravatar_url.replace('https://', '').rstrip('/') }}. Athena keeps your photo in sync with it.</p>
+          {% elif profile.gravatar_url %}
+          <p class="field-hint warn-text" id="f-gravatar_url-d">Gravatar didn't answer when this was saved, so your initials show. Save again to retry.</p>
+          {% else %}
+          <p class="field-hint" id="f-gravatar_url-d">Use this when your Gravatar is under a different email. Athena looks the profile up once when you save, then keeps showing its photo.</p>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="ev-when" data-when="upload">
+        <label class="ev-drop" for="f-photo">
+          <span class="tile lg accent">{{ ui.icon('upload', 22) }}</span>
+          <span class="ev-drop-text"><b data-file-name>{{ 'Replace your uploaded photo' if profile.avatar_path else 'Choose a photo' }}</b><span>PNG, JPG or WebP, up to 1 MB. Square works best.</span></span>
+          <span class="btn sm">Choose a file</span>
+        </label>
+        <input type="file" id="f-photo" name="photo" accept="image/png,image/jpeg,image/webp" class="sr-only" data-file-input>
+        <p class="field-hint">An uploaded photo replaces your Gravatar everywhere in Athena. Switch back to Gravatar any time.</p>
+      </div>
+
+      <div class="ev-when" data-when="initials">
+        <p class="field-hint">Your initials on a colour picked for you. No photo leaves or enters Athena.</p>
+      </div>
+
+      <div class="ev-form-foot"><button class="primary">Save photo</button></div>
+    </div>
+  </form>
+</section>
+
+<section id="about" class="ev-section" aria-labelledby="about-title">
+  <h2 id="about-title" class="ev-h2">About you</h2>
+  <form class="card" method="post" action="/account/profile" data-autosave>
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="section" value="about">
+    <div class="grid-2 ev-fields">
+      {{ ui.field("Name", "name", user.name or '', required=true, autocomplete="name") }}
+      {{ ui.field("Job title", "title", profile.title, autocomplete="organization-title", placeholder="Support engineer") }}
+      <div class="field">
+        <label class="field-label" for="f-timezone">Time zone</label>
+        <select id="f-timezone" name="timezone">
+          {%- for name, label in timezones %}<option value="{{ name }}"{% if name == profile.timezone %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </div>
+      {{ ui.field("Phone", "phone", profile.phone, type="tel", autocomplete="tel", hint="Only your team sees it.") }}
+      <div class="field">
+        <span class="field-label">Email</span>
+        <div class="ev-locked"><span>{{ user.email or '—' }}</span><span class="ev-locked-tag">{{ ui.icon('lock', 14) }}Managed by your admin</span></div>
+      </div>
+    </div>
+    <div class="ev-form-foot" data-save-button><button class="primary">Save</button></div>
+  </form>
+  <p class="section-foot">Your email is how you sign in and where Athena looks for your Gravatar. Only an admin{% if admins %} ({{ admins|join(', ') }}){% endif %} can change it.</p>
+</section>
+
+<section class="ev-section" aria-labelledby="changes-title">
+  <div class="ev-lead"><h2 id="changes-title" class="ev-h2">Everything you set up can be changed</h2>
+    <span>Each of these came from your first-day setup. Change opens the same screen you used, or edits it right here.</span></div>
+
+  <div id="security" class="ev-group">
+    <h3 class="eyebrow">Sign-in and security</h3>
+    <div class="list">
+      {%- set pw_meta = 'Temporary: choose your own' if user.must_change_password else ('Chosen by you on ' ~ user.password_changed_at.strftime('%b') ~ ' ' ~ user.password_changed_at.day ~ ', ' ~ user.password_changed_at.year if user.password_changed_at else 'Set') %}
+      {% call ui.row("Password", pw_meta, icon="key") %}<a class="btn sm" href="/account#password" aria-label="Change your password">Change</a>{% endcall %}
+      {%- set totp_meta = 'On · code from an authenticator app' if user.totp_enabled else ('Off' if settings.totp_allowed else 'Off · not offered here') %}
+      {% call ui.row("Two-factor sign-in", totp_meta, icon="shield-check") %}{% if settings.totp_allowed or user.totp_enabled %}<a class="btn sm" href="/account" aria-label="Change two-factor sign-in">Change</a>{% endif %}{% endcall %}
+    </div>
+  </div>
+
+  <div class="ev-group">
+    <h3 class="eyebrow">Your day</h3>
+    <div class="list">
+      {% call ui.row("Working hours & weekends", hours_line, icon="clock") %}<a class="btn sm" href="/account/hours" aria-label="Change your working hours">Change</a>{% endcall %}
+      {%- if calendar_sources %}
+      {%- set cal_meta = (calendar_sources|map(attribute='label')|join(', ')) ~ ' · ' ~ calendar_week ~ ' meeting' ~ ('' if calendar_week == 1 else 's') ~ ' this week' ~ (' · meetings count as busy' if calendar_prefs.block_meetings else '') %}
+      {%- else %}{% set cal_meta = 'Not connected. Athena can remind you before meetings and keep them free of nudges.' %}{% endif %}
+      {% call ui.row("Calendar", cal_meta, brand="google-calendar") %}<a class="btn sm" href="/account/calendar" aria-label="{{ 'Change' if calendar_sources else 'Connect' }} your calendar">{{ 'Change' if calendar_sources else 'Connect' }}</a>{% endcall %}
+      <div id="notifications" class="ev-expand-wrap">
+        {%- set nlabel = (notify_options|selectattr(0, 'equalto', notify_level)|first) %}
+        {% if member %}
+        <details class="ev-expand">
+          <summary class="row"><span class="tile">{{ ui.icon('bell', 16) }}</span><span class="row-main"><span class="row-title">Notifications</span><span class="row-meta">{{ nlabel[1] }} · in your {{ member.surface|capitalize }} DM</span></span><span class="row-end"><span class="btn sm ev-change"><span class="when-closed">Change</span><span class="when-open">Done</span></span></span></summary>
+          <form class="ev-expand-body" method="post" action="/account/profile" data-autosave>
+            <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="section" value="notify">
+            {{ ui.seg("level", notify_seg, value=notify_level, label="How much Athena tells you") }}
+            <ul class="ev-desc-list">{% for key, label, desc in notify_options %}<li><b>{{ label }}:</b> {{ desc }}</li>{% endfor %}</ul>
+            <p class="field-hint">Athena stays quiet outside your working hours{% if calendar_sources and calendar_prefs.block_meetings %} and during meetings on your calendar{% endif %}.</p>
+            <div class="ev-form-foot" data-save-button><button class="primary sm">Save</button></div>
+          </form>
+        </details>
+        {% else %}
+        {% call ui.row("Notifications", "Athena sends nudges in a chat DM once you say “Hello Athena” to the bot. You choose how much there, and can change it here after.", icon="bell") %}{% endcall %}
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div id="connections" class="ev-group">
+    <h3 class="eyebrow">Connections</h3>
+    <div class="list">
+      {%- for c in connections %}
+      {% call ui.row(c.title, c.meta, brand=c.brand) %}{% if c.href %}<a class="btn sm" href="{{ c.href }}" aria-label="Change {{ c.title }}">Change</a>{% endif %}{% endcall %}
+      {%- endfor %}
+    </div>
+  </div>
+
+  <div id="autosend" class="ev-group">
+    <h3 class="eyebrow">Replies</h3>
+    {%- set cur = (send_options|selectattr(0, 'equalto', send.mine)|first) or send_options[0] %}
+    {%- set allowed = send.permitted and send.ceiling != 'off' %}
+    <div class="list">
+      <details class="ev-expand">
+        <summary class="row"><span class="tile">{{ ui.icon('send', 16) }}</span>
+          <span class="row-main"><span class="row-title">Athena sends my replies: {{ cur[2] }}</span>
+            <span class="row-meta ev-send-meta">{% if allowed %}{{ ui.pill('Allowed by your admin', 'ok', dot=true) }}{% else %}{{ ui.pill('Not allowed yet', 'muted', dot=true) }}{% endif %}<span>{{ cur[3] }}</span></span></span>
+          <span class="row-end"><span class="btn sm ev-change"><span class="when-closed">Change</span><span class="when-open">Done</span></span></span></summary>
+        <form class="ev-expand-body" method="post" action="/account/profile" data-autosave>
+          <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="section" value="autosend">
+          {% if send.why %}{{ ui.callout(send.why, "info") }}{% endif %}
+          <div class="choices" role="radiogroup" aria-label="Athena sends my replies">
+            {%- for value, label, short, desc in send_options %}
+            {{ ui.choice("auto_send", value, label, desc, checked=(value == send.mine), disabled=(value != 'off' and (not send.permitted or ['off', 'routine', 'all'].index(value) > ['off', 'routine', 'all'].index(send.ceiling)))) }}
+            {%- endfor %}
+          </div>
+          {% if send.names|length > 1 %}
+          <p class="field-hint">What that means per project: {% for pid, mode in send.effective.items() %}{{ send.names[pid] }} {{ (send_options|selectattr(0, 'equalto', mode)|first)[2]|lower }}{% if not loop.last %} · {% endif %}{% endfor %}.</p>
+          {% endif %}
+          <div class="ev-form-foot" data-save-button><button class="primary sm">Save</button></div>
+        </form>
+      </details>
+    </div>
+    <p class="hint-line">{{ ui.icon('shield', 16) }}<span>Refunds, restarts and deletes (L4 and up) always wait for a person. Every reply Athena sends for you is logged under your name, and sends after 60 seconds: cancel before then. At most {{ send.cap }} a day.</span></p>
+  </div>
+
+  <div id="projects" class="ev-group">
+    <div class="spread"><h3 class="eyebrow">Projects you can see</h3><span class="meta cluster">{{ ui.icon('lock', 14) }}Ask your admin to change</span></div>
+    {% if my_projects %}
+    <div class="list">
+      {%- for row in my_projects %}
+      {%- set names = row.inboxes|map(attribute='name')|list %}
+      <div class="row">
+        {{ ui.project_tile(row.product, 32) }}
+        <span class="row-main"><span class="row-title">{{ row.product.name or row.product.slug }}</span>
+          <span class="row-meta">{% if row.all_inboxes %}Every inbox of this project{% elif names %}Inboxes: {{ names|join(', ') }}{% else %}None of your inboxes{% endif %}</span></span>
+        <span class="row-end ev-tiles">{% for ib in row.inboxes %}{{ ui.brand_tile(ib.type, 24, alt=ib.name) }}{% endfor %}</span>
+      </div>
+      {%- endfor %}
+    </div>
+    <p class="section-foot">{{ creator or 'Your admin' }} chose these projects, their inboxes and your approval levels. Switch between projects from the project menu; to add or remove one, ask an admin.</p>
+    {% else %}
+    {{ ui.empty("No projects yet", "An admin assigns you projects and their inboxes.", "layers") }}
+    {% endif %}
+  </div>
+</section>
+</div>
+{% endblock %}

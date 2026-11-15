@@ -1,0 +1,53 @@
+{#- Working hours, weekends and the morning briefing: the same fields wherever a person sets them (Your account →
+    Working hours, and the agent onboarding hours step). Fields only, no <form>: include it inside yours.
+    Needs: `profile` (profile.Profile), `timezones` (web/profile.timezone_options()). Optional: `weekly` (summary text).
+    Posts: timezone, days[] (mon–fri), start, end, weekends=on, weekend_days[] (sat, sun), weekend_start, weekend_end,
+    briefing_at. web/profile.py hours_changes() reads exactly these. static/everyday.js keeps the summary live. -#}
+{% import "_ui.html" as ui %}
+{%- set day_names = {'mon': 'Mon', 'tue': 'Tue', 'wed': 'Wed', 'thu': 'Thu', 'fri': 'Fri', 'sat': 'Sat', 'sun': 'Sun'} %}
+<div class="ev-hours" data-hours>
+  <div class="field">
+    <label class="field-label" for="h-timezone">Time zone</label>
+    <select id="h-timezone" name="timezone" autocomplete="off">
+      {%- for name, label in timezones %}<option value="{{ name }}"{% if name == profile.timezone %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <p class="field-hint">Athena uses it for your shift, your briefing and your meeting reminders.</p>
+  </div>
+
+  <fieldset class="ev-fieldset">
+    <legend class="field-label">Working days</legend>
+    <div class="ev-days">
+      {%- for d in ['mon', 'tue', 'wed', 'thu', 'fri'] %}
+      <label class="ev-day"><input type="checkbox" name="days" value="{{ d }}"{% if d in profile.days %} checked{% endif %}><span>{{ day_names[d] }}</span></label>
+      {%- endfor %}
+    </div>
+  </fieldset>
+
+  <div class="grid-2">
+    {{ ui.field("Start", "start", profile.hours.start, type="time", id="h-start", required=true) }}
+    {{ ui.field("End", "end", profile.hours.end, type="time", id="h-end", required=true, hint="An end before the start means an overnight shift.") }}
+  </div>
+
+  <div class="ev-weekend">
+    {{ ui.toggle("weekends", profile.weekends, "I also work weekends", "Off by default: Athena doesn't brief or nudge you on weekends.", id="h-weekends") }}
+    <div class="ev-weekend-detail">
+      <fieldset class="ev-fieldset">
+        <legend class="field-label">Weekend days</legend>
+        <div class="ev-days">
+          {%- for d in ['sat', 'sun'] %}
+          <label class="ev-day"><input type="checkbox" name="weekend_days" value="{{ d }}"{% if d in profile.weekend_days %} checked{% endif %}><span>{{ day_names[d] }}</span></label>
+          {%- endfor %}
+        </div>
+      </fieldset>
+      <div class="grid-2">
+        {{ ui.field("Weekend start", "weekend_start", profile.weekend_hours.start, type="time", id="h-wstart") }}
+        {{ ui.field("Weekend end", "weekend_end", profile.weekend_hours.end, type="time", id="h-wend") }}
+      </div>
+    </div>
+  </div>
+
+  {{ ui.field("Morning briefing at", "briefing_at", profile.briefing_at, type="time", id="h-briefing",
+              hint="In your time zone. What needs you today, and what Athena already did.") }}
+
+  <p class="ev-summary" data-hours-summary aria-live="polite">{{ ui.icon('clock', 16) }}<span>{{ weekly if weekly is defined and weekly else '' }}</span></p>
+</div>

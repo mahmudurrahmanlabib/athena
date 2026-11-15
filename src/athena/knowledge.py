@@ -1,4 +1,10 @@
-"""Shared memory: sourced, versioned, tenant-scoped knowledge with a review gate."""
+"""Shared memory: sourced, versioned, tenant-scoped knowledge with a review gate.
+
+Versions (knowledge_versions, db_everyday.py): every edit and every re-synced page keeps the entry's id and records the
+text it replaced, so replies that cite an entry keep resolving and anyone can see what changed and who changed it.
+Someone who can't verify knowledge proposes a change instead (propose_change); it waits for a lead (decide_change) while
+the current text stays live.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +14,7 @@ from typing import Any
 from sqlalchemy import or_, select, text
 
 from .db import Database, Knowledge, now
+from .db_everyday import KnowledgeVersion
 
 VISIBILITIES = ("public", "internal")
 
@@ -53,15 +60,119 @@ class KnowledgeStore:
         return entry
 
     def revise(self, entry_id: str, *, title: str, body: str, actor: str) -> Knowledge | None:
-        """Replace an entry's text in place (a re-synced page), keeping its id so citations still resolve."""
+        """Replace an entry's text in place (a re-synced page), keeping its id so citations still resolve. The text it
+        replaces is kept as an earlier version."""
         with self.db.session() as s:
             entry = s.get(Knowledge, entry_id)
             if not entry or entry.org_id != self.org_id:
                 return None
-            entry.title, entry.body, entry.updated_at = title, body, now()
-            self._index(s, entry)
+            self._apply(s, entry, title=title, body=body, visibility=entry.visibility or "public", kind=entry.kind, actor=actor)
         self.db.audit(self.org_id, actor, "knowledge.revised", knowledge_id=entry_id)
         return entry
+
+    # ----- versions ---------------------------------------------------------------------
+
+    def edit(self, entry_id: str, *, title: str, body: str, actor: str, visibility: str | None = None,
+             kind: str | None = None, note: str = "") -> Knowledge | None:
+        """A person's edit: a new version under the same id (the old text is kept). Status doesn't change."""
+        if visibility is not None and visibility not in VISIBILITIES:
+            raise ValueError(f"visibility must be one of {', '.join(VISIBILITIES)}")
+        with self.db.session() as s:
+            entry = s.get(Knowledge, entry_id)
+            if not entry or entry.org_id != self.org_id:
+                return None
+            version = self._apply(s, entry, title=title, body=body, visibility=visibility or entry.visibility or "public",
+                                  kind=kind or entry.kind, actor=actor, note=note)
+        self.db.audit(self.org_id, actor, "knowledge.edited", knowledge_id=entry_id, version=version)
+        return entry
+
+    def propose_change(self, entry_id: str, *, title: str, body: str, actor: str, visibility: str | None = None,
+                       note: str = "") -> KnowledgeVersion | None:
+        """A change from someone who can't verify: it waits for a lead, and the current text stays live until then.
+        Their earlier pending change to the same entry is replaced by this one."""
+        if visibility is not None and visibility not in VISIBILITIES:
+            raise ValueError(f"visibility must be one of {', '.join(VISIBILITIES)}")
+        with self.db.session() as s:
+            entry = s.get(Knowledge, entry_id)
+            if not entry or entry.org_id != self.org_id:
+                return None
+            for old in s.scalars(select(KnowledgeVersion).where(KnowledgeVersion.knowledge_id == entry_id, KnowledgeVersion.state == "pending",
+                                                                KnowledgeVersion.changed_by == actor)):
+                s.delete(old)
+            change = KnowledgeVersion(org_id=self.org_id, knowledge_id=entry_id, version=0, state="pending", title=title, body=body,
+                                      visibility=visibility or entry.visibility or "public", kind=entry.kind, changed_by=actor, note=note)
+            s.add(change)
+        self.db.audit(self.org_id, actor, "knowledge.change_proposed", knowledge_id=entry_id, change_id=change.id)
+        return change
+
+    def decide_change(self, change_id: str, *, apply: bool, actor: str) -> Knowledge | None:
+        """A lead applies a proposed change (it becomes the next version, credited to its author) or rejects it."""
+        with self.db.session() as s:
+            change = s.get(KnowledgeVersion, change_id)
+            entry = s.get(Knowledge, change.knowledge_id) if change and change.state == "pending" else None
+            if change is None or entry is None or entry.org_id != self.org_id:
+                return None
+            change.decided_by, change.decided_at = actor, now()
+            if apply:
+                live = self._ensure_live(s, entry)
+                live.state = "past"
+                change.state, change.version, change.created_at = "live", live.version + 1, now()
+                entry.title, entry.body, entry.visibility, entry.updated_at = change.title, change.body, change.visibility, now()
+                self._index(s, entry)
+            else:
+                change.state = "rejected"
+        self.db.audit(self.org_id, actor, "knowledge.change_applied" if apply else "knowledge.change_rejected",
+                      knowledge_id=entry.id, change_id=change_id)
+        return entry
+
+    def version_of(self, entry_id: str) -> int:
+        with self.db.session() as s:
+            live = s.scalars(select(KnowledgeVersion.version).where(KnowledgeVersion.knowledge_id == entry_id,
+                                                                    KnowledgeVersion.state == "live")).first()
+        return live or 1
+
+    def versions(self, entry_ids: list[str]) -> dict[str, list[KnowledgeVersion]]:
+        """Every live, past and pending text of these entries, newest first (entries never edited have none)."""
+        if not entry_ids:
+            return {}
+        out: dict[str, list[KnowledgeVersion]] = {}
+        with self.db.session() as s:
+            rows = s.scalars(select(KnowledgeVersion).where(KnowledgeVersion.knowledge_id.in_(entry_ids))
+                             .order_by(KnowledgeVersion.version.desc(), KnowledgeVersion.created_at.desc()))
+            for row in rows:
+                out.setdefault(row.knowledge_id, []).append(row)
+        return out
+
+    def pending_changes(self) -> list[KnowledgeVersion]:
+        with self.db.session() as s:
+            return list(s.scalars(select(KnowledgeVersion).where(KnowledgeVersion.org_id == self.org_id, KnowledgeVersion.state == "pending")
+                                  .order_by(KnowledgeVersion.created_at)))
+
+    def _ensure_live(self, s: Any, entry: Knowledge) -> KnowledgeVersion:
+        """The row for the entry's current text, made on first need (entries start without one)."""
+        live = s.scalars(select(KnowledgeVersion).where(KnowledgeVersion.knowledge_id == entry.id, KnowledgeVersion.state == "live")).first()
+        if live is not None and (live.title, live.body) == (entry.title, entry.body):
+            return live
+        version = 1
+        if live is not None:  # the text changed without a version (older code): keep both
+            live.state, version = "past", live.version + 1
+        live = KnowledgeVersion(org_id=entry.org_id, knowledge_id=entry.id, version=version, state="live", title=entry.title,
+                                body=entry.body, visibility=entry.visibility or "public", kind=entry.kind,
+                                changed_by=entry.created_by if version == 1 else "", created_at=entry.created_at if version == 1 else now())
+        s.add(live)
+        s.flush()
+        return live
+
+    def _apply(self, s: Any, entry: Knowledge, *, title: str, body: str, visibility: str, kind: str, actor: str, note: str = "") -> int:
+        live = self._ensure_live(s, entry)
+        if (live.title, live.body, live.visibility, live.kind) == (title, body, visibility, kind):
+            return live.version
+        live.state = "past"
+        s.add(KnowledgeVersion(org_id=entry.org_id, knowledge_id=entry.id, version=live.version + 1, state="live", title=title,
+                               body=body, visibility=visibility, kind=kind, changed_by=actor, note=note))
+        entry.title, entry.body, entry.visibility, entry.kind, entry.updated_at = title, body, visibility, kind, now()
+        self._index(s, entry)
+        return live.version + 1
 
     def internal_quote(self, text_: str) -> Knowledge | None:
         """The internal entry a customer-facing text repeats word for word, if any (INTERNAL_QUOTE_WORDS in a row)."""
