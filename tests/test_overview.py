@@ -37,13 +37,15 @@ def ingest(athena: Athena, body: str, thread: str, key: str, **payload) -> str:
 # ----- the home page by role ------------------------------------------------------------------------------------------
 
 
-def test_leads_get_the_overview_and_support_engineers_the_inbox(athena):
+def test_leads_get_the_overview_and_support_engineers_their_morning(athena):
     ingest(athena, "Checkout returns 500", "t1", "m1")
     with TestClient(create_app(athena, run_loop=False)) as c:
         home = c.get("/", auth=LEAD)
         assert home.status_code == 200 and "Cases taken in" in home.text and "Waiting for you" in home.text
         assert 'href="/" aria-current="page"' in home.text and 'href="/inbox"' in home.text  # Overview, then Inbox
-        inbox = c.get("/", auth=AGENT)
+        r = c.get("/", auth=AGENT, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/morning"  # a Support engineer's home is their morning
+        inbox = c.get("/inbox", auth=AGENT)
         assert inbox.status_code == 200 and "Help" in inbox.text and "Cases taken in" not in inbox.text
         assert 'href="/inbox" aria-current="page"' in inbox.text
         assert c.get("/inbox", auth=LEAD).status_code == 200  # the old inbox stays reachable for everyone

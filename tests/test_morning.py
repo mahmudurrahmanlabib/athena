@@ -324,8 +324,9 @@ def test_meetings_and_quests_come_from_the_other_slices_when_present(tmp_path, m
     client.__exit__(None, None, None)
 
 
-def test_without_the_goals_module_quests_come_from_todays_quest_log(tmp_path):
+def test_without_the_goals_module_quests_come_from_todays_quest_log(tmp_path, monkeypatch):
     athena = build(tmp_path)
+    monkeypatch.setitem(sys.modules, "athena.goals", None)  # as if the goals module weren't installed
     p = p_of(athena, "sam")
     day = now().date().isoformat()  # Sam's time zone is UTC
     with athena.db.session() as s:

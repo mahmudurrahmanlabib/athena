@@ -53,7 +53,9 @@ def test_console_requires_a_reviewer_and_shows_cases(setup):
     assert r.status_code == 200 and "Cases taken in" in r.text and 'href="/inbox"' in r.text
     r = client.get("/inbox", auth=("lead", "lead-token"))
     assert r.status_code == 200 and "Help" in r.text
-    assert "Help" in client.get("/", auth=("agent", "agent-token")).text  # a Support engineer without /morning: the inbox
+    home = client.get("/", auth=("agent", "agent-token"), follow_redirects=False)
+    assert home.status_code == 303 and home.headers["location"] == "/morning"  # a Support engineer's home is their morning
+    assert "Help" in client.get("/inbox", auth=("agent", "agent-token")).text
     assert 'href="/static/owl.svg"' in r.text  # Athena's owl: favicon and header mark
     assert client.get("/static/owl.svg").headers["content-type"].startswith("image/svg+xml")
 

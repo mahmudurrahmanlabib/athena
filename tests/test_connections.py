@@ -168,7 +168,7 @@ def test_hub_links_companion_pages_when_they_exist(tmp_path, monkeypatch):
     with signed_in(athena) as c:
         page = c.get("/settings/connections").text
         n8n = page.split('data-kind="n8n"')[1].split('data-kind=')[0]
-        assert 'href="/settings/services"' in n8n
+        assert 'href="/settings/services/n8n"' in n8n  # the n8n page itself, now that it exists
 
 
 def test_who_may_open_connections(tmp_path, monkeypatch):
