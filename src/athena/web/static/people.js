@@ -78,9 +78,10 @@
   }
 
   function autosave(form) {
+    var data = new FormData(form), action = form.action;  /* what was on screen when you clicked */
     queue = queue.then(function () {
       savedNote('Saving…');
-      return fetch(form.action, { method: 'POST', body: new FormData(form), credentials: 'same-origin',
+      return fetch(action, { method: 'POST', body: data, credentials: 'same-origin',
                                   headers: { 'X-Requested-With': 'fetch' } })
         .then(function (r) { return r.json().catch(function () { return { ok: r.ok, error: 'Something went wrong. Reload and try again.' }; }); })
         .then(function (res) {
@@ -96,7 +97,11 @@
   document.addEventListener('change', function (event) {
     var t = event.target;
     if (t.matches('[data-proj-switch]')) syncProject(t.closest('form'), t.getAttribute('data-proj-switch'), t.checked);
-    if (t.matches('[data-proj-box]')) syncProject(t.closest('[data-card]') || t.closest('form'), t.getAttribute('data-proj-box'), t.checked);
+    if (t.matches('[data-proj-box]')) {
+      var card = t.closest('[data-card]') || t.closest('form'), pid = t.getAttribute('data-proj-box');
+      syncProject(card, pid, t.checked);
+      projectFromInboxes(card, pid);
+    }
     if (t.matches('[data-inbox-of]')) projectFromInboxes(t.closest('[data-card]') || t.closest('form'), t.getAttribute('data-inbox-of'));
     if (t.matches('[data-role]')) roleChanged(t);
     if (t.closest('[data-card]')) summarize(t.closest('[data-card]'));

@@ -27,13 +27,21 @@ A copied reviewer has no email or password yet. Create a real Admin from the ser
 athena users add you@example.com --role admin --name "Your Name"
 ```
 
-It prints a temporary password once. Sign in at `/login` with it and choose your own. Then add everyone else in **Settings → Users**.
+It prints a temporary password once. Sign in at `/login` with it and choose your own. Then add everyone else in **Settings → People → Invite people**.
+
+## Inviting people and changing their access
+
+**Settings → People** lists everyone who can sign in (filters: all, Admins, needs a password, disabled). Open someone to change their role, the projects and inboxes they work, their approval level on each project, and whether Athena may send their replies (each person then opts in for themselves; the project's allowance still caps it). Every change saves at once and is recorded in the audit log; the person's History fold shows it in words. Nothing is set once.
+
+**Invite people** takes a pasted list of emails. Addresses outside the allowed domains, ones that already have an account and anything that isn't an email are skipped and say why. Pick each person's role, projects and inboxes, then **Create**. The next screen shows each temporary password once (never stored, never emailed), with its expiry. Copy the sign-in link and the password separately and send them in different messages; tick "I've shared it" as you go.
+
+There is no self-service password reset anywhere: no reset link, no email. The sign-in page tells people to ask an Admin and lists them by name. An Admin makes a new temporary password from the person's page; it is shown once and signs them out everywhere.
 
 ## Roles
 
 | Role | Approves | Notes |
 | --- | --- | --- |
-| Admin | up to L5 | Settings → Users and Access, everything else |
+| Admin | up to L5 | Settings → People and Access, everything else |
 | Operator | never | the install, connectors, Health, backups |
 | Lead | up to L4 | |
 | Support engineer | up to L3 | |
@@ -44,9 +52,11 @@ An account's own level can be lower than its role allows, never higher.
 
 ## Teams and per-product access
 
-With `features: {accounts: true, team_scope: true}`, **teams own products** (PRD R18). Set them up in **Settings → Teams**.
+With `features: {accounts: true, team_scope: true}`, **access is per person** (PRD R18). Projects are products.
 
-- People see the cases, customers, knowledge, metrics and approvals of the products their teams own. Admins see everything.
+- An Admin gives each person projects in **Settings → People**, and may narrow them to some inboxes of those projects (none picked means every inbox). **Teams** (Settings → Teams) are a shortcut for giving many people the same projects; a person works the union of their own and their teams' projects.
+- People see the cases, customers, knowledge, metrics and approvals of their projects. Admins see everything.
+- Without `team_scope` these assignments are still recorded (and used for project switchers and people's mornings), but everyone sees every project's cases.
 - Cases with no product yet are visible to every Lead, Support engineer and Viewer, so someone triages them. To keep them for Admins only, turn off `unassigned_cases_visible` in Settings → Access.
 - **Engineers** see only the cases assigned to them or whose engineering issue they own (their account id or GitHub login). **Operators** see no cases. **Viewers** see their teams' work but can't change it.
 - **Scope is enforced in the queries and in the gate**, not only hidden in the UI:
@@ -54,7 +64,7 @@ With `features: {accounts: true, team_scope: true}`, **teams own products** (PRD
   - the dispatcher: approve, reject and edit, and again when a send executes
   - Athena's tools when a person drives them: web chat, ACP, and MCP through a CLI provider
 - Another team's case or draft reads as "not found". If someone loses access after approving a draft, their approval no longer counts.
-- **Per-product levels:** on one product a person or a team can approve up to a different level, for example L3 on Klasio but L1 on Dokan. A person's own level beats their team's, and no level goes above the role's cap. Set them on the team's page or the person's page.
+- **Per-project levels:** on one project a person or a team can approve up to a different level, for example L3 on Klasio but L1 on Dokan. A person's own level beats their team's, and no level goes above the role's cap. Set them on the person's page in People or on the team's page.
 - **Personal connectors:** give a connector an `owner` (an account id) and its cases are visible only to that person and Admins. Add `shared_with_team` (a team slug or id) to share them with a team:
 
   ```yaml
@@ -70,7 +80,7 @@ With `features: {accounts: true, team_scope: true}`, **teams own products** (PRD
 
 ## Passwords and sessions
 
-- A new account, or one an Admin reset, has a temporary password. Until the person chooses their own, the only things they can do are change it and sign out.
+- A new account, or one an Admin reset, has a temporary password. Until the person chooses their own, the only things they can do are change it and sign out. Unused, it stops working after 72 hours (`temp_password_hours` in Settings → Access); People shows each one's age, and the Admin makes a new one.
 - Changing a password signs out the person's other sessions. An Admin reset or disabling an account signs out all of them.
 - Accounts are disabled, never deleted, so the audit trail keeps their name. A disabled account can't sign in, use its yaml token, or approve, and its earlier approvals no longer count for a send that hasn't happened yet.
 - **Settings → Access**: the allowed email domains (an Admin can't create an account outside them), password rules, session length (shortening it also ends long-running sessions), and the sign-in limit.
@@ -99,6 +109,10 @@ web:
 | `POST /api/auth/totp/setup`, `enable` `{code}`, `disable` `{password}` | two-factor sign-in |
 | `GET/POST /api/users`, `GET/PATCH /api/users/{id}` | Admins. Creating returns `temporary_password` once. |
 | `POST /api/users/{id}/reset-password`, `/reset-2fa` | Admins |
+| `GET /api/users/{id}/access` | Admins: projects (own and through teams), inboxes, per-project levels, auto-send permission |
+| `POST /api/users/{id}/projects` | Admins: `{product_ids: [...]}` replaces the projects given to them directly |
+| `POST /api/users/{id}/inboxes` | Admins: `{connectors: [...]}`, connector names; `[]` means every inbox of their projects |
+| `PUT /api/users/{id}/auto-send-permission` | Admins: `{permitted: true\|false}` |
 | `GET/PUT /api/access` | Admins: Settings → Access |
 | `GET /api/auth/events` | Admins: the login audit log |
 

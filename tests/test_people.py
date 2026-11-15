@@ -116,7 +116,7 @@ def test_people_list_filters_and_search(athena, ada):
     athena.accounts.update("tom", by="ada", disabled=True)
     page = ada.get("/settings/users").text
     assert "Invite people" in page and "Priya Das" in page and "Invited" in page and "Disabled" in page
-    assert "Never signed in" in page and "No projects" in page and "All projects" in page
+    assert "Never signed in · password under an hour old" in page and "No projects" in page and "All projects" in page
     assert 'class="seg" aria-label="Show"' in page and "Needs a password" in page
     needs = ada.get("/settings/users?show=needs").text
     assert "Priya Das" in needs and "Sam Rivera" not in needs and "No password yet" in needs  # yaml reviewers have none
@@ -148,6 +148,7 @@ def test_status_words_and_temporary_password_age(athena, ada):
         s.get(User, "priya").temp_password_at -= timedelta(hours=73)
     page = ada.get("/settings/users/priya").text
     assert "Password expired" in page and "It expired" in page and "Make a new one" in page
+    assert "Never signed in · password expired 1 hour ago" in ada.get("/settings/users").text
     athena.accounts.reset_password("sam", by="ada")
     with athena.db.session() as s:
         s.get(User, "sam").last_login_at = s.get(User, "sam").created_at

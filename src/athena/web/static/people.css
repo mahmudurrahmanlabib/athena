@@ -191,10 +191,10 @@ label.pp-proj-head { cursor: pointer; }
 .pp-pick-item select { min-height: 36px; font-size: 13px; }
 
 /* ---------- narrow screens ---------- */
-@container (min-width: 760px) {
-  .pp-layout { grid-template-columns: minmax(280px, .85fr) minmax(0, 1.2fr); }
+@container (min-width: 700px) {
+  .pp-layout { grid-template-columns: minmax(260px, .8fr) minmax(0, 1.2fr); }
 }
-@container (max-width: 759px) {
+@container (max-width: 699px) {
   .pp-layout.has-person .pp-person { order: -1; }
   .pp-layout.has-person .pp-back { display: inline-flex; }
 }

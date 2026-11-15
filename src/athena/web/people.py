@@ -579,6 +579,10 @@ class People:
         for u in self.accounts.list():
             status = self.status(u, settings)
             last = f"Signed in {when(u.last_login_at, zone)}" if u.last_login_at else "Never signed in"
+            age = self.accounts.temp_password_age(u) if u.password_hash else None
+            if age is not None:  # every Admin screen shows how old a temporary password is
+                left = timedelta(hours=settings.temp_password_hours) - age
+                last += f" · password expired {span(-left)} ago" if left <= timedelta(0) else f" · password {span(age)} old"
             out.append({"id": u.id, "name": u.name or u.email or u.id, "email": u.email or "", "user": user_row(u),
                         "role": u.role, "role_label": ROLE_LABELS.get(u.role, u.role), "status": status, "last": last,
                         "chips": self.chips(u, products), "disabled": u.disabled, "yaml": u.source == "athena.yaml"})
