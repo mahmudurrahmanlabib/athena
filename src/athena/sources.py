@@ -20,7 +20,7 @@ from urllib.parse import quote, urlparse
 import httpx
 from sqlalchemy import select
 
-from .crawl import Crawler, CrawlError, CrawlLimits, normalize
+from .crawl import Crawler, CrawlError, CrawlLimits, Progress, normalize
 from .db import Knowledge, Product, now
 from .db_sources import CRAWLED_KINDS, SCHEDULES, SOURCE_KINDS, TRUST_LEVELS, ProductSource, SourcePage
 
@@ -149,10 +149,11 @@ class Sources:
 
     # ----- syncing -------------------------------------------------------------------
 
-    async def sync_product(self, product_id: str, *, actor: str = "athena") -> list[SyncReport]:
-        return [await self.sync(src.id, actor=actor) for src in self.list(product_id)]
+    async def sync_product(self, product_id: str, *, actor: str = "athena", progress: Progress | None = None) -> list[SyncReport]:
+        return [await self.sync(src.id, actor=actor, progress=progress) for src in self.list(product_id)]
 
-    async def sync(self, source_id: str, *, actor: str = "athena") -> SyncReport:
+    async def sync(self, source_id: str, *, actor: str = "athena", progress: Progress | None = None) -> SyncReport:
+        """`progress(kind, data)` hears a crawl's pages and skips as they happen (crawl.Crawler.crawl's on_event)."""
         src = self.get(source_id)
         if src is None:
             raise SourceError(f"unknown source {source_id}")
@@ -171,7 +172,7 @@ class Sources:
                 docs, complete, skipped = None, False, 0
                 report.note = "uploads"
             elif src.kind in CRAWLED_KINDS:
-                docs, complete, skipped = await self._crawl(src)
+                docs, complete, skipped = await self._crawl(src, progress)
             elif src.kind == "internal_kb" and src.mcp_server:
                 docs, complete, skipped = await self._from_mcp(src), True, 0
             elif src.kind == "internal_kb":
@@ -259,10 +260,10 @@ class Sources:
         )
         return Crawler(limits=limits, allow_private=self.athena.config.diagnostics_allow_private_targets)
 
-    async def _crawl(self, src: ProductSource) -> tuple[list[_Doc], bool, int]:
+    async def _crawl(self, src: ProductSource, progress: Progress | None = None) -> tuple[list[_Doc], bool, int]:
         crawler = self.crawler_factory(src)
         try:
-            result = await crawler.crawl(src.url or "", path_prefix=(src.settings or {}).get("path_prefix"))
+            result = await crawler.crawl(src.url or "", path_prefix=(src.settings or {}).get("path_prefix"), on_event=progress)
         finally:
             await crawler.aclose()
         if not result.pages and result.skipped:

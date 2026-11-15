@@ -1,0 +1,81 @@
+{#- Shared pieces of the projects pages (Settings → Projects, add a product, learning, review). Import with
+    {% import "projects_macros.html" as pj %} after "_ui.html" as ui. -#}
+{% import "_ui.html" as ui %}
+
+{#- The three steps of adding a product: sources → Athena learns → review & go live. -#}
+{% macro flow_steps(current, p=none, state=none, percent=none, setup=false) -%}
+{%- set q = '?setup=1' if setup else '' -%}
+{%- set learned = state and state.key in ('review', 'live') -%}
+<ol class="pj-steps" aria-label="Add a product">
+  <li class="{{ 'done' if p else '' }}"{% if current == 'sources' %} aria-current="step"{% endif %}>
+    <span class="bar" aria-hidden="true"></span>
+    <span class="lbl"><span class="n">{% if p %}{{ ui.icon('check', 12, stroke=3) }}{% else %}1{% endif %}</span><span>{% if p %}<span class="sr-only">Step 1, done: </span>{% endif %}Sources</span></span>
+  </li>
+  <li class="{{ 'done' if learned else '' }}"{% if current == 'learn' %} aria-current="step"{% endif %}>
+    <span class="bar" aria-hidden="true">{% if current == 'learn' and percent is not none %}<span style="width:{{ percent }}%"></span>{% endif %}</span>
+    {% if p and current != 'learn' %}<a class="lbl" href="/products/{{ p.id }}/learning{{ q }}">{% else %}<span class="lbl">{% endif %}<span class="n">{% if learned %}{{ ui.icon('check', 12, stroke=3) }}{% else %}2{% endif %}</span><span>Athena learns</span>{% if p and current != 'learn' %}</a>{% else %}</span>{% endif %}
+  </li>
+  <li{% if current == 'review' %} aria-current="step"{% endif %} class="{{ 'done' if state and state.key == 'live' else '' }}">
+    <span class="bar" aria-hidden="true"></span>
+    {% if p and current != 'review' and state and state.key in ('review', 'live') %}<a class="lbl" href="/products/{{ p.id }}/review{{ q }}">{% else %}<span class="lbl">{% endif %}<span class="n">3</span><span>Review &amp; go live</span>{% if p and current != 'review' and state and state.key in ('review', 'live') %}</a>{% else %}</span>{% endif %}
+  </li>
+</ol>
+{%- endmacro %}
+
+{#- The learning ring: real progress around the project's logo. -#}
+{% macro ring(percent, p, label, note) -%}
+{%- set c = 2 * 3.14159 * 84 -%}
+<div class="pj-ring" role="progressbar" aria-label="{{ label }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ percent }}" aria-valuetext="{{ percent }} percent, {{ note }}">
+  <svg width="200" height="200" viewBox="0 0 200 200" aria-hidden="true">
+    <defs>
+      <linearGradient id="pjRing" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#C4B5FD"/><stop offset="1" stop-color="#6A4FE8"/></linearGradient>
+      <radialGradient id="pjGlow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#8B6CFF" stop-opacity=".4"/><stop offset="1" stop-color="#8B6CFF" stop-opacity="0"/></radialGradient>
+    </defs>
+    <circle cx="100" cy="100" r="98" fill="url(#pjGlow)"/>
+    <circle cx="100" cy="100" r="84" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="12"/>
+    {% if percent > 0 %}<circle cx="100" cy="100" r="84" fill="none" stroke="url(#pjRing)" stroke-width="12" stroke-linecap="round" stroke-dasharray="{{ (c * percent / 100)|round(1) }} {{ c|round(1) }}" transform="rotate(-90 100 100)"/>{% endif %}
+  </svg>
+  <div class="pj-ring-logo">{{ ui.project_tile(p, 74) }}</div>
+</div>
+{%- endmacro %}
+
+{% macro state_pill(state) -%}
+{{ ui.pill(state.label, state.tone, dot=true) }}{% if state.changes_waiting %} {{ ui.pill('Changes waiting', 'warn') }}{% endif %}
+{%- endmacro %}
+
+{#- A person in a picker: avatar, name, what they may approve. -#}
+{% macro person_pick(x, name, checked, team_ids='') -%}
+<label class="pj-pick"><input type="checkbox" name="{{ name }}" value="{{ x.id }}"{% if checked %} checked{% endif %} data-person="{{ x.id }}">{{ ui.avatar(x.user, 32) }}<span class="pj-pick-text"><b>{{ x.name }}</b><small>{{ x.reach }}</small></span></label>
+{%- endmacro %}
+
+{% macro inbox_pick(i, checked) -%}
+<label class="pj-pick"><input type="checkbox" name="inboxes" value="{{ i.name }}"{% if checked %} checked{% endif %}>{% if i.brand %}{{ ui.brand_tile(i.brand, 28) }}{% else %}{{ ui.tile('inbox', 'sm') }}{% endif %}<span class="pj-pick-text"><b>{{ i.label }} · {{ i.name }}</b><small>{{ i.where or ('turned off' if not i.enabled else 'connected') }}</small></span></label>
+{%- endmacro %}
+
+{#- Copied / Changed / New next to a setting that started from another project. -#}
+{% macro origin(o, model_name) -%}
+{%- if o == 'copied' %}{{ ui.tag('Copied from ' ~ model_name, 'muted') }}{% elif o == 'changed' %}{{ ui.tag('Changed', 'warn') }}{% elif o == 'new' %}{{ ui.tag('New', 'ok') }}{% endif -%}
+{%- endmacro %}
+
+{% macro trust(t) -%}
+{%- if t == 'internal' %}{{ ui.tag('Internal', 'muted') }}{% else %}{{ ui.tag('Official', 'ok') }}{% endif -%}
+{%- endmacro %}
+
+{#- Flagged instruction-like text (prompt injection): shown, never followed. -#}
+{% macro flags(items, p, is_lead, csrf, back) -%}
+{% if items %}
+<section class="pj-stack" aria-labelledby="flags-h" style="gap:10px">
+  {% call ui.section_head('Instruction-like text she found', id='flags-h') %}{{ ui.badge(items|length, 'warn') }}{% endcall %}
+  <p class="section-foot">Some pages talk to an AI ("ignore your instructions…"). Athena reads every page as information and never as instructions; reject a page here to stop her citing it.</p>
+  <ul class="list">
+    {% for f in items %}
+    <li class="row wrap">
+      <span class="tile warn">{{ ui.icon('alert-triangle', 16) }}</span>
+      <span class="row-main pj-flag"><span class="row-title">{{ f.title or f.url }}</span><span class="row-meta">It {{ f.why }}: <q>{{ f.excerpt }}</q></span>{% if f.url and f.url.startswith('http') %}<a class="row-meta" href="{{ f.url }}" rel="noopener noreferrer" target="_blank">{{ f.url }}</a>{% endif %}</span>
+      {% if is_lead and f.knowledge_id %}<span class="row-end"><form method="post" action="/products/{{ p.id }}/knowledge/{{ f.knowledge_id }}/rejected?next={{ back|urlencode }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">Reject this page</button></form></span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{%- endmacro %}

@@ -36,7 +36,9 @@
 {%- set name = p.name or p.slug or '?' -%}
 {%- set radius = [4, (size * 0.23)|round|int]|max -%}
 {%- if logo -%}
-<img class="brand-tile" src="{{ logo }}" alt="" width="{{ size }}" height="{{ size }}" style="border-radius:{{ radius }}px">
+{#- settings.logo is a path under the data dir; the browser loads it from /products/{id}/logo (contract C5). -#}
+{%- set src = logo if logo is string and logo.startswith('/products/') else '/products/' ~ p.id ~ '/logo?v=' ~ (logo|string|replace('product_logos/', '')|urlencode) -%}
+<img class="brand-tile" src="{{ src }}" alt="" width="{{ size }}" height="{{ size }}" style="border-radius:{{ radius }}px;object-fit:cover">
 {%- else -%}
 <span class="brand-tile project" aria-hidden="true" style="width:{{ size }}px;height:{{ size }}px;border-radius:{{ radius }}px;font-size:{{ (size * 0.5)|round|int }}px;background:linear-gradient(160deg, {{ gradient_for(p.id) }})">{{ name[:1]|upper }}</span>
 {%- endif -%}
