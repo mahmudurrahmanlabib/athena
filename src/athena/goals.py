@@ -597,7 +597,9 @@ def streak(athena: Athena, user_id: str, *, at: datetime | None = None) -> dict[
 
     tz = person_timezone(athena, user_id)
     today = local_now(tz, at).date()
-    work_days = {DAYS.index(d) for d in get_profile(athena.db, user_id).days if d in DAYS} or {0, 1, 2, 3, 4}
+    profile = get_profile(athena.db, user_id)
+    worked = [*profile.days, *(profile.weekend_days if profile.weekends else [])]
+    work_days = {DAYS.index(d) for d in worked if d in DAYS} or {0, 1, 2, 3, 4}
     with athena.db.session() as s:
         days = set(s.scalars(select(QuestLog.day).where(QuestLog.principal_id == user_id, QuestLog.status == "done")))
     n = 1 if today.isoformat() in days else 0
@@ -612,7 +614,9 @@ def streak(athena: Athena, user_id: str, *, at: datetime | None = None) -> dict[
     week = [{"label": "Today" if (monday + timedelta(days=i)) == today else (monday + timedelta(days=i)).strftime("%a"),
              "done": (monday + timedelta(days=i)).isoformat() in days, "future": monday + timedelta(days=i) > today,
              "workday": i in work_days} for i in range(7)]
-    return {"days": n, "week": [w for w in week if w["workday"] or w["done"]]}
+    # Five days (Mon-Fri) or the whole week, so the row is always symmetric: a weekend day worked or done shows both.
+    weekend = any(w["workday"] or w["done"] for w in week[5:])
+    return {"days": n, "week": week if weekend else week[:5]}
 
 
 # ----- the leaderboard (off by default, per project team) ---------------------------------------------------------------
@@ -628,24 +632,24 @@ def set_leaderboard(athena: Athena, product_id: str, on: bool, *, by: str) -> No
 
 
 def project_people(athena: Athena, product_id: str) -> list[Principal]:
-    """Everyone who works this project (direct or team membership; admins aren't listed unless assigned)."""
+    """Everyone who works this project: the people assigned to it directly (project_members) or through a team that
+    owns it (team_products), Admins included when assigned. When nobody is assigned yet and access isn't per project,
+    everyone with a working role sees every project, so they all count (Admins aren't listed unless assigned)."""
+    from .db_access import TeamProduct, TeamUser
+    from .db_accounts import ProjectMember
+
+    with athena.db.session() as s:
+        assigned = set(s.scalars(select(ProjectMember.user_id).where(ProjectMember.product_id == product_id)))
+        teams = select(TeamProduct.team_id).where(TeamProduct.product_id == product_id)
+        assigned |= set(s.scalars(select(TeamUser.user_id).where(TeamUser.team_id.in_(teams))))
     people = []
     for p in athena.identity.all():
         if p.role in ("operator", "viewer"):
             continue
-        if p.role == "admin":
-            if athena.access is None:
-                continue
-            from .db_accounts import ProjectMember
-
-            with athena.db.session() as s:
-                assigned = s.scalars(select(ProjectMember).where(ProjectMember.user_id == p.id,
-                                                                 ProjectMember.product_id == product_id)).first()
-            if assigned is None:
-                continue
-        elif not scope_for(p).allows(product_id):
-            continue
-        people.append(p)
+        if p.id in assigned:
+            people.append(p)
+        elif not assigned and p.role != "admin" and scope_for(p).allows(product_id):
+            people.append(p)
     return people
 
 

@@ -1,9 +1,13 @@
-"""Goals and daily quests (design 07b) for one project, the last step of "Athena's routines".
+"""Goals and daily quests (design 07b) for one project.
 
-Pages:
-- /goals                              → the current (or first) project's goals
-- /routines/{slug}/goals              goals measured from records (project or one person), today's quests, points,
-                                      the streak, and the leaderboard switch (off by default, per project team)
+Pages, in two contexts like the routines (web/routines.py):
+- /goals                              the console page (base.html): the project named in ?project=, else the top bar's
+                                      project, else the person's first, with an inline project picker when the top bar
+                                      says "All projects". Goals measured from records (project or one person), today's
+                                      quests, points, the streak, and the leaderboard switch (off by default, per
+                                      project team). Forms save and come back here with a callout.
+- /routines/{slug}/goals?flow=setup   the same template as the last step of the "Athena's routines" flow (wizard);
+                                      without the flow it redirects to /goals?project={slug}.
 Everyone on the project can look and work their own quests; admins and leads set goals and the leaderboard.
 API: GET /api/goals/{slug}, GET /api/me/quests, POST /api/me/quests/{id}/snooze and /done.
 """
@@ -21,7 +25,19 @@ from sqlalchemy import select
 from .. import goals
 from ..db import TeamMember
 from ..identity import Principal
-from .routines import can_manage, flow, pick_project, projects_for_page, resolve_product
+from .routines import (
+    can_manage,
+    choose_project,
+    console,
+    flow,
+    form_flow,
+    in_flow,
+    page_url,
+    projects_for_page,
+    resolve_product,
+    switcher_on,
+    with_query,
+)
 from .ui import route_exists
 
 if TYPE_CHECKING:
@@ -36,41 +52,30 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         if not can_manage(p):
             raise HTTPException(403, "only an admin or a lead can change a project's goals")
 
-    def url(product: Product, **params: str) -> str:
-        query = "&".join(f"{k}={quote(v)}" for k, v in params.items() if v)
-        return f"/routines/{product.slug}/goals" + (f"?{query}" if query else "")
+    def url(product: Product, flow_on: bool = False, **params: str) -> str:
+        return with_query(page_url(product, "goals", flow_on), **{k: v for k, v in params.items() if v})
 
     def back(target: str, *, error: str | None = None, done: str | None = None) -> RedirectResponse:
-        if error or done:
-            target += ("&" if "?" in target else "?") + ("error=" + quote(error) if error else "done=" + quote(done or ""))
-        return RedirectResponse(target, status_code=303)
+        return RedirectResponse(with_query(target, error=error) if error else with_query(target, done=done), status_code=303)
 
     async def form_of(request: Request, p: Principal) -> Any:
         form = await request.form()
         check_csrf(p, str(form.get("token", "")))
         return form
 
-    def where_quests_go(person: Principal, request: Request) -> str:
+    def where_quests_go(person: Principal, request: Request, mine: bool) -> tuple[str, str | None]:
+        """Where else this person sees today's quests: their Slack DM (Hello Athena) or their morning page."""
+        whose = "your" if mine else f"{person.display_name}'s"
         with athena.db.session() as s:
             member = s.scalars(select(TeamMember).where(TeamMember.principal_id == person.id,
                                                         TeamMember.opted_in_at.is_not(None))).first()
         if member is not None and athena.config.feature("hello_athena"):
-            return f"Posted at {member.briefing_time} in {person.display_name}'s {member.surface.capitalize()} DM"
+            return f"Also posted at {member.briefing_time} in {whose} {member.surface.capitalize()} DM", None
         if route_exists(request.app, "/morning"):
-            return f"On {person.display_name}'s morning page"
-        return "Here, from today's records"
+            return f"Also on {whose} morning page", "/morning" if mine else None
+        return "From today's records", None
 
-    @app.get("/goals", include_in_schema=False)
-    async def goals_index(request: Request, p: Principal = Depends(reviewer)) -> Response:
-        product = pick_project(athena, request, p)
-        if product is None:
-            return page(request, "routines_empty.html", p, wizard_title="Goals")
-        return RedirectResponse(f"/routines/{product.slug}/goals", status_code=303)
-
-    @app.get("/routines/{slug}/goals", response_class=HTMLResponse, include_in_schema=False)
-    async def goals_page(slug: str, request: Request, who: str = "", period: str = "week",
-                         p: Principal = Depends(reviewer)) -> HTMLResponse:
-        product = resolve_product(athena, slug, p)
+    def goals_view(request: Request, p: Principal, product: Product, who: str, period: str) -> dict[str, Any]:
         lead = can_manage(p)
         period = period if period in goals.PERIODS else "week"
         people = goals.project_people(athena, product.id)
@@ -84,6 +89,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         have = {r["metric"] for r in rows}
         addable = [m for m in goals.available_metrics(athena.config) if m.key not in have]
         quester = person or p
+        mine = quester.id == p.id
         quests = goals.quests_for(athena, quester.id)
         qtz = goals.person_timezone(athena, quester.id)
         today_start, today_end, _, _ = goals.window("week", qtz)
@@ -93,52 +99,78 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         board_on = goals.leaderboard_on(athena, product.id)
         on_project = p.id in {x.id for x in people}
         board = goals.leaderboard(athena, product.id, tz=tz) if board_on and (lead or on_project) else []
-        ctx = flow(athena, product, "goals") if lead else {"product": product, "project_name": product.name or product.slug,
-                                                            "onboarded": product.onboarded_at is not None,
-                                                            "wizard_title": f"{product.name or product.slug} / Goals"}
-        return page(request, "goals.html", p, lead=lead, period=period, periods=goals.PERIODS, period_label=period_label,
+        where, where_href = where_quests_go(quester, request, mine)
+        return dict(lead=lead, period=period, periods=goals.PERIODS, period_label=period_label,
                     who=who, person=person, people=options, team_count=len(people), rows=rows, addable=addable,
                     metrics=goals.METRICS, suggested=[m for m in goals.available_metrics(athena.config)],
                     default_targets={m.key: (athena.config.policy.first_response_minutes if m.key == "first_response" else m.default)
                                      for m in goals.METRICS.values()},
-                    points=goals.POINTS, no_points=goals.NO_POINTS, quests=quests, quester=quester, mine=quester.id == p.id,
-                    quests_where=where_quests_go(quester, request), earned=earned, week_points=week_points,
+                    points=goals.POINTS, no_points=goals.NO_POINTS, quests=quests, quester=quester, mine=mine,
+                    quests_where=where, quests_where_href=where_href, earned=earned, week_points=week_points,
                     offer=sum(q["points"] for q in quests if not q["done"]), left=sum(1 for q in quests if not q["done"]),
                     streak=goals.streak(athena, quester.id), badges=goals.badges(athena, quester.id),
-                    board_on=board_on, board=board, projects=projects_for_page(athena, p),
-                    csat_on=athena.config.feature("csat_survey"), **ctx)
+                    board_on=board_on, board=board, on_project=on_project, csat_on=athena.config.feature("csat_survey"),
+                    goals_base=f"/routines/{quote(product.slug)}/goals")
+
+    @app.get("/goals", response_class=HTMLResponse, include_in_schema=False)
+    async def goals_index(request: Request, project: str = "", who: str = "", period: str = "week",
+                          p: Principal = Depends(reviewer)) -> Response:
+        product, mine = choose_project(athena, request, p, project)
+        if product is None:
+            return page(request, "routines_empty.html", p, **console(None, "base.html"), empty_of="goals")
+        if in_flow(request) and can_manage(p):
+            return RedirectResponse(url(product, True), status_code=303)
+        return page(request, "goals.html", p, choices=mine, picker=len(mine) > 1 and not switcher_on(request, mine),
+                    **goals_view(request, p, product, who, period), **console(product, "base.html"))
+
+    @app.get("/routines/{slug}/goals", response_class=HTMLResponse, include_in_schema=False)
+    async def goals_page(slug: str, request: Request, who: str = "", period: str = "week",
+                         p: Principal = Depends(reviewer)) -> Response:
+        product = resolve_product(athena, slug, p)
+        if not (in_flow(request) and can_manage(p)):  # outside the setup flow, Goals is a console page
+            return RedirectResponse(url(product, who=who, period=period if period != "week" else ""), status_code=303)
+        return page(request, "goals.html", p, choices=projects_for_page(athena, p), picker=False,
+                    **goals_view(request, p, product, who, period), **flow(athena, product, "goals"))
 
     @app.post("/routines/{slug}/goals/add", include_in_schema=False)
     async def goals_add(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
         manager(p)
         product = resolve_product(athena, slug, p)
         form = await form_of(request, p)
+        here = url(product, form_flow(form), who=str(form.get("who", "")), period=str(form.get("period", "")))
         try:
-            goals.add_goal(athena, product.id, str(form.get("metric", "")), form.get("target"), by=p.id)
+            goal = goals.add_goal(athena, product.id, str(form.get("metric", "")), form.get("target"), by=p.id)
         except goals.GoalError as e:
-            return back(url(product), error=str(e))
-        return back(url(product), done="Goal added")
+            return back(here + "#goals", error=str(e))
+        return back(here + "#goals", done=f"Added the goal: {goals.METRICS[goal.metric].name}")
 
     @app.post("/routines/{slug}/goals/setup", include_in_schema=False)
     async def goals_setup(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
-        """The first save: add each suggested goal that's switched on, with its target, then go on duty."""
+        """The first save: add each suggested goal that's switched on, with its target. In the flow, then go on duty."""
         manager(p)
         product = resolve_product(athena, slug, p)
         form = await form_of(request, p)
+        flow_on = form_flow(form)
+        picked = form.getlist("metric")
         try:
-            for metric in form.getlist("metric"):
+            for metric in picked:
                 goals.add_goal(athena, product.id, str(metric), form.get(f"target_{metric}"), by=p.id)
         except goals.GoalError as e:
-            return back(url(product), error=str(e))
-        return RedirectResponse("/", status_code=303)
+            return back(url(product, flow_on), error=str(e))
+        if flow_on:
+            return RedirectResponse("/", status_code=303)
+        n = len(picked)
+        return back(url(product) + "#goals", done=f"Saved {n} goal{'s' if n != 1 else ''}. Athena measures them from today's records.")
 
     @app.post("/routines/{slug}/goals/leaderboard", include_in_schema=False)
     async def goals_leaderboard(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
         manager(p)
         product = resolve_product(athena, slug, p)
         form = await form_of(request, p)
-        goals.set_leaderboard(athena, product.id, form.get("on") == "on", by=p.id)
-        return back(url(product) + "#leaderboard")
+        on = form.get("on") == "on"
+        goals.set_leaderboard(athena, product.id, on, by=p.id)
+        here = url(product, form_flow(form), who=str(form.get("who", "")), period=str(form.get("period", "")))
+        return back(here + "#leaderboard", done=f"The team leaderboard is {'on' if on else 'off'} for {product.name or product.slug}")
 
     @app.post("/routines/{slug}/goals/{goal_id}", include_in_schema=False)
     async def goals_update(slug: str, goal_id: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
@@ -147,15 +179,16 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         form = await form_of(request, p)
         if goal_id not in {g.id for g in goals.goals(athena, product.id)}:
             raise HTTPException(404, "no such goal")
+        here = url(product, form_flow(form), who=str(form.get("who", "")), period=str(form.get("period", ""))) + "#goals"
         try:
             if form.get("remove"):
                 goals.remove_goal(athena, goal_id, by=p.id)
-            else:
-                enabled = (form.get("enabled") == "on") if form.get("enabled_form") else None
-                goals.update_goal(athena, goal_id, by=p.id, target=form.get("target"), enabled=enabled)
+                return back(here, done="Goal removed")
+            enabled = (form.get("enabled") == "on") if form.get("enabled_form") else None
+            goals.update_goal(athena, goal_id, by=p.id, target=form.get("target"), enabled=enabled)
         except goals.GoalError as e:
-            return back(url(product), error=str(e))
-        return back(url(product, who=str(form.get("who", "")), period=str(form.get("period", ""))))
+            return back(here, error=str(e))
+        return back(here, done="Saved")
 
     # ----- quests (each person's own) -----------------------------------------------------------------------------
 

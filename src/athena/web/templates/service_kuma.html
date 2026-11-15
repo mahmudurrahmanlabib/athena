@@ -6,7 +6,7 @@
 {% set wizard_badge = "Admin setup" if in_setup else none %}
 {% set wizard_layout = "solo" %}
 {% set back_url = hub %}{% set back_label = "All connections" %}
-{% if in_setup %}{% set skip_url = "/watched-pages" %}{% endif %}
+{% if in_setup %}{% set skip_url = "/watched-pages?flow=setup" %}{% endif %}
 {% set continue_label = "Save and continue to watched pages" if in_setup else "Save" %}
 {% set continue_form = "kuma-form" %}
 {% block title %}Connect Uptime Kuma{% endblock %}

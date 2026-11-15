@@ -1,18 +1,26 @@
-{% extends "routines_layout.html" %}
+{% extends layout %}
 {#- Design 07a, "Daily tech and vulnerability watch" for one project: its stack, advisory sources, grading, owner, run
-    hour and the latest digest. Context from web/routines.py watch_view() plus the flow variables. -#}
+    hour and the latest digest. Context from web/routines.py watch_view(). Two contexts: a Settings page under Routines
+    (/settings/routines/{slug}/tech-watch, settings_layout.html) and the second step of the "Athena's routines" flow
+    (?flow=setup, routines_layout.html with the step list and the wizard footer). -#}
 {% import "_ui.html" as ui %}
+{% set tab = 'routines' %}
 {% block title %}Tech watch · {{ project_name }}{% endblock %}
-{% set back_url = '/routines/' ~ product.slug %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css"><link rel="stylesheet" href="/static/console-pages.css">{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Settings', none), ('Routines', '/settings/routines?project=' ~ product.slug|urlencode), (project_name, none), ('Tech watch', none)]) }}{% endblock %}
+{% if in_flow %}
+{% set back_url = '/routines/' ~ product.slug ~ '?flow=setup' %}
 {% set continue_label = 'Start the watch and continue' %}
 {% set continue_form = 'start-form' %}
+{% endif %}
+{% macro fl() -%}<input type="hidden" name="token" value="{{ csrf }}">{% if in_flow %}<input type="hidden" name="flow" value="setup">{% endif %}{%- endmacro %}
 {% macro chip(i) -%}
 <li class="tw-chip">
   {% if i.ecosystem != 'platform' %}<span class="tw-eco">{{ i.ecosystem }}</span>{% endif %}
   <span class="tw-name">{{ i.name }}</span>
   <span class="tw-ver">{{ i.constraint or i.version or 'no version' }}</span>
   <span class="tw-src{% if not i.version %} warn{% elif i.source == 'declared' %} mine{% endif %}">{% if i.source == 'declared' %}added by a person{% else %}{{ i.source.split(':', 1)[-1] }}{% endif %}{% if i.constraint and i.version and not i.pinned %}, lowest allowed{% endif %}{% if not i.version %} · not checked{% endif %}</span>
-  <form method="post" action="/routines/{{ product.slug }}/tech-watch/stack/remove"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="ecosystem" value="{{ i.ecosystem }}"><input type="hidden" name="name" value="{{ i.name }}"><button class="btn icon sm ghost" aria-label="Remove {{ i.name }}">{{ ui.icon('x', 14) }}</button></form>
+  <form method="post" action="/routines/{{ product.slug }}/tech-watch/stack/remove">{{ fl() }}<input type="hidden" name="ecosystem" value="{{ i.ecosystem }}"><input type="hidden" name="name" value="{{ i.name }}"><button class="btn icon sm ghost" aria-label="Remove {{ i.name }}">{{ ui.icon('x', 14) }}</button></form>
 </li>
 {%- endmacro %}
 {% block flow_card %}
@@ -22,22 +30,28 @@
 </div>
 {% endblock %}
 {% block content %}
-<div class="wizard-head">
-  <span class="kicker">Tech and vulnerability watch · {{ project_name }}</span>
-  <h1>Daily tech and vulnerability watch</h1>
-  <p class="lede">Every morning Athena checks what {{ project_name }} is built on against advisory databases, opens a case for anything that applies, tells the security owner and posts a short digest.</p>
-</div>
+<div class="cp-page">
+{% call ui.page_head("Daily tech and vulnerability watch", "Every morning Athena checks what " ~ project_name ~ " is built on against advisory databases, opens a case for anything that applies, tells the security owner and posts a short digest.", kicker="Tech watch · " ~ project_name) %}
+  {% if not in_flow %}
+  {% if watch_on %}<form method="post" action="/routines/{{ product.slug }}/tech-watch/run">{{ fl() }}<button>{{ ui.icon('play', 16) }}Run a check now</button></form>{% endif %}
+  <a class="btn" href="/settings/routines?project={{ product.slug|urlencode }}">{{ ui.icon('zap', 16) }}All routines</a>
+  {% endif %}
+{% endcall %}
 {% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize, 'ok', role='status') }}{% endif %}
 {% if not watch_on %}
 {% call ui.callout(tone='warn', title='The tech watch is off for this Athena.') %}<span>You can set up {{ project_name }}'s stack now; nothing is checked until an operator adds <code>vuln_watch: true</code> under <code>features:</code> in athena.yaml and restarts Athena.</span>{% endcall %}
 {% elif not routine_on %}
+{% if in_flow %}
 {{ ui.callout('The daily run skips ' ~ project_name ~ ': the watch is switched off on its Routines page. "Start the watch" below switches it back on.', 'info') }}
+{% else %}
+<div class="callout info">{{ ui.icon('info', 18) }}<div class="callout-body"><span>The daily run skips {{ project_name }}: its tech watch routine is switched off.</span></div><div class="callout-actions"><form method="post" action="/routines/{{ product.slug }}/tech-watch/start">{{ fl() }}<button class="sm primary">Start the watch</button></form></div></div>
+{% endif %}
 {% endif %}
 
 <section class="card" id="stack" aria-labelledby="stack-h">
   <div class="card-head">
     <h2 id="stack-h">{{ project_name }}'s stack {% if found_any %}{{ ui.pill('Read from the repo · check it', 'info') }}{% endif %}</h2>
-    {% if repos %}<form method="post" action="/routines/{{ product.slug }}/tech-watch/read-repo"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('refresh', 16) }}Read the repo again</button></form>{% endif %}
+    {% if repos %}<form method="post" action="/routines/{{ product.slug }}/tech-watch/read-repo">{{ fl() }}<button class="sm">{{ ui.icon('refresh', 16) }}Read the repo again</button></form>{% endif %}
   </div>
   <p class="muted">{% if repos %}Read from {{ repos|join(', ') }}{% if found_at %} ({{ found_at|replace('T', ' ') }} UTC){% endif %}: lockfiles, manifests and plugin headers. Remove or add anything.{% else %}Add what {{ project_name }} is built on, or name its repository below so Athena reads composer.lock, package.json and the like.{% endif %}</p>
   {% if found_errors %}{{ ui.callout("Couldn't read: " ~ found_errors|join('; '), 'warn') }}{% endif %}
@@ -57,7 +71,7 @@
   <details class="fold"{% if not stack_count %} open{% endif %}>
     <summary>{{ ui.icon('plus', 16) }}<span>Add a component</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
     <form class="fold-body tw-add" method="post" action="/routines/{{ product.slug }}/tech-watch/stack">
-      <input type="hidden" name="token" value="{{ csrf }}">
+      {{ fl() }}
       <div class="field"><span class="field-label" id="eco-l">Ecosystem</span>
         {{ ui.seg('ecosystem', [('platform', 'Platform'), ('Packagist', 'Packagist'), ('npm', 'npm'), ('PyPI', 'PyPI'), ('WordPress plugin', 'WordPress plugin'), ('Go', 'Go')], 'Packagist', label='Ecosystem') }}
       </div>
@@ -72,7 +86,7 @@
   <details class="fold">
     <summary>{{ ui.icon('git-branch', 16) }}<span>Repository</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
     <form class="fold-body" method="post" action="/routines/{{ product.slug }}/tech-watch/settings">
-      <input type="hidden" name="token" value="{{ csrf }}">
+      {{ fl() }}
       {{ ui.field('GitHub repositories (owner/repo, comma separated)', 'repos', value=repos|join(', '), id='tw-repos', hint=('Read with the GitHub connector\'s token.' if github_ok else 'Public repositories work without a GitHub connector; private ones need one.')) }}
       <div class="actions"><button class="sm">Save repositories</button></div>
     </form>
@@ -83,7 +97,7 @@
 <div class="grid-2 tw-two">
   <section class="card" aria-labelledby="src-h">
     <form method="post" action="/routines/{{ product.slug }}/tech-watch/settings">
-      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="sources_form" value="1">
+      {{ fl() }}<input type="hidden" name="sources_form" value="1">
       <h2 id="src-h">Security advisories</h2>
       <ul class="list tw-sources">
         {% for s in adv_sources %}
@@ -114,7 +128,7 @@
       <li class="row"><span class="row-main"><span class="row-title">Doesn't apply</span></span>{{ ui.tag('none', 'muted') }}<span class="row-end">Logged with the reason</span></li>
     </ul>
     <form method="post" action="/routines/{{ product.slug }}/tech-watch/settings" class="tw-settings">
-      <input type="hidden" name="token" value="{{ csrf }}">
+      {{ fl() }}
       <div class="field"><label class="field-label" for="tw-owner">Security owner</label>
         <select id="tw-owner" name="security_owner"><option value="">Nobody yet</option>{% for x in people %}<option value="{{ x.id }}"{% if owner and owner.id == x.id %} selected{% endif %}>{{ x.display_name }}</option>{% endfor %}</select>
       </div>
@@ -166,9 +180,10 @@
   {% endif %}
   <p class="card-foot">Counted from records. {{ stack_count }} component{{ 's' if stack_count != 1 }} checked against {{ source_count }} source{{ 's' if source_count != 1 }}{% if last_ok %}; last full check {{ last_ok|replace('T', ' ') }} UTC{% endif %}.</p>
 </section>
-<form id="start-form" method="post" action="/routines/{{ product.slug }}/tech-watch/start" hidden><input type="hidden" name="token" value="{{ csrf }}"></form>
+{% if in_flow %}<form id="start-form" method="post" action="/routines/{{ product.slug }}/tech-watch/start" hidden>{{ fl() }}</form>{% endif %}
 {% call ui.dev_details() %}
 <p>The install-wide settings are under <code>techwatch:</code> in athena.yaml (<code>sources</code>, <code>feeds</code>, <code>github_connector</code>, <code>nvd_api_key_env</code>, <code>weekly_report_weekday</code>). This page saves the project's stack and watch settings on the product, and the run hour in kv <code>techwatch/run_hour</code>. API: <code>GET/PUT /api/techwatch/products/{{ product.slug }}</code>, <code>POST /api/techwatch/run</code>.</p>
 {% endcall %}
+</div>
 {% endblock %}
-{% block footer_note %}{% if watch_on %}<form method="post" action="/routines/{{ product.slug }}/tech-watch/run"><input type="hidden" name="token" value="{{ csrf }}"><button>{{ ui.icon('play', 16) }}Run a check now</button></form>{% endif %}{% endblock %}
+{% block footer_note %}{% if watch_on %}<form method="post" action="/routines/{{ product.slug }}/tech-watch/run">{{ fl() }}<button>{{ ui.icon('play', 16) }}Run a check now</button></form>{% endif %}{% endblock %}

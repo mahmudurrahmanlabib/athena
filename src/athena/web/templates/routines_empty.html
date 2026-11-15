@@ -1,9 +1,17 @@
-{% extends "wizard.html" %}
-{#- /routines (and /goals) when the person has no project yet. -#}
+{% extends layout %}
+{#- Settings → Routines, Goals (and the flow's /routines) when the person has no project yet. `layout` is
+    settings_layout.html, base.html or wizard.html (web/routines.py). -#}
 {% import "_ui.html" as ui %}
-{% block title %}Routines{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/routines.css">{% endblock %}
+{% set tab = 'routines' %}
+{% block title %}{{ 'Goals' if empty_of is defined and empty_of == 'goals' else 'Routines' }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css"><link rel="stylesheet" href="/static/console-pages.css">{% endblock %}
 {% block content %}
+{% set goals_page = empty_of is defined and empty_of == 'goals' %}
+{% if not in_flow %}{{ ui.page_head('Goals and daily quests' if goals_page else 'Routines', "What good looks like for each project, and each person's quests for today." if goals_page else "What Athena does on her own for each project, and its tech watch.") }}{% endif %}
 {% set add = '/projects/new' if route_exists(request, '/projects/new') else ('/products' if route_exists(request, '/products') else none) %}
+{% if me.role in ('admin', 'lead') %}
 {{ ui.empty('No projects yet', "Athena's routines, tech watch and goals are set per project. Add a project first, or ask an admin to give you one.", 'package', add, 'Add a project' if add else none) }}
+{% else %}
+{{ ui.empty('No projects yet', "Goals and quests are counted per project. Ask an admin to give you the projects you work on.", 'package') }}
+{% endif %}
 {% endblock %}
