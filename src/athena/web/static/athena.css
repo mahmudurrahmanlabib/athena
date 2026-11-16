@@ -549,17 +549,6 @@ code.secret, .secret { display: inline-block; padding: 8px 12px; border-radius: 
   display: flex; flex-direction: column; justify-content: flex-end; border-radius: var(--r-card);
   background: var(--well); border: 1px solid var(--line); box-shadow: 0 40px 80px -48px rgba(124,92,255,.55);
 }
-.signin-glow { position: absolute; inset: 0; z-index: -1; pointer-events: none;
-  background: radial-gradient(36% 28% at 30% 14%, rgba(240,194,122,.18), rgba(240,194,122,0) 72%),
-              radial-gradient(60% 46% at 54% 46%, rgba(124,92,255,.24), rgba(124,92,255,0) 74%),
-              radial-gradient(70% 36% at 50% 104%, rgba(124,92,255,.18), rgba(124,92,255,0) 70%); }
-.signin-stage { position: absolute; inset: 32px 32px 0;
-  -webkit-mask: linear-gradient(0deg, transparent 0, transparent 150px, #000 340px); mask: linear-gradient(0deg, transparent 0, transparent 150px, #000 340px); }
-.athena-art { width: 100%; height: 100%; opacity: .9;
-  background: linear-gradient(172deg, #F0C27A 0%, #F4F2FA 36%, #CBBEFF 72%, #A78BFA 100%);
-  -webkit-mask: url(athena-art.webp) center top / contain no-repeat; mask: url(athena-art.webp) center top / contain no-repeat;
-  animation: art-reveal 1.4s cubic-bezier(.2, .7, .2, 1) both; }
-@keyframes art-reveal { from { opacity: 0; transform: translateY(10px) scale(1.012); filter: blur(3px); } to { opacity: .9; transform: none; filter: none; } }
 .signin-caption { position: relative; display: flex; flex-direction: column; gap: 12px; max-width: 540px; padding: 0 48px 48px; }
 .signin-motto { margin: 0; font-family: var(--serif); font-size: 34px; font-weight: 500; line-height: 1.12; letter-spacing: -.01em; color: var(--tx); }
 .signin-line { margin: 0; max-width: 420px; font-size: 15px; line-height: 1.6; color: var(--tx-2); }
@@ -779,4 +768,37 @@ th, td { overflow-wrap: anywhere; }
 .nt-foot > a.nt-link { margin-left: auto; }
 @media (max-width: 640px) {
   .menu-pop.nt-pop { position: fixed; top: auto; left: 12px; right: 12px; width: auto; max-width: none; margin-top: 8px; }
+}
+
+/* ===== sign-in pages are white: the splash is shown whole and as is (no mask, tint, crop, blur or motion) ====== */
+html:has(> body.signin) { background: #FFFFFF; }
+body.signin {
+  color-scheme: light;
+  --bg: #FFFFFF; --well: #F7F6FA; --deep: #F1EFF6; --pop: #FFFFFF;
+  --glass: rgba(22,20,31,.025); --glass-2: #FFFFFF; --glass-3: rgba(22,20,31,.05); --glass-4: rgba(22,20,31,.08);
+  --line: rgba(22,20,31,.10); --line-2: rgba(22,20,31,.16); --line-3: rgba(22,20,31,.22); --sep: rgba(22,20,31,.08);
+  --tx: #16141F; --tx-2: #3D3949; --tx-3: #5C5769; --tx-4: #6E6980; --tx-deco: #A19CB0;
+  --link: #5B45C9; --link-hover: #3F2DA6; --lav: #5B45C9; --lav-2: #6E56CF; --lav-3: #3F2DA6; --lav-4: #3F2DA6;
+  --ok-tx: #18794E; --warn-tx: #8A5A00; --bad: #CE2C31; --bad-tx: #B4232A;
+  --accent-tile: linear-gradient(180deg, rgba(110,86,207,.14), rgba(110,86,207,.06));
+  --glow: 0 10px 24px -12px rgba(91,67,214,.6), inset 0 1px 0 rgba(255,255,255,.25);
+  background: #FFFFFF; background-image: none;
+}
+body.signin .card { background: #FFFFFF; border-color: var(--line); }
+body.signin .callout.bad { color: #8F1D22; }
+body.signin .callout.info { background: rgba(110,86,207,.06); border-color: rgba(110,86,207,.22); }
+body.signin .tile.accent { border-color: rgba(110,86,207,.28); color: #5B45C9; box-shadow: none; }
+body.signin input:focus, body.signin select:focus, body.signin textarea:focus { border-color: rgba(110,86,207,.7); box-shadow: 0 0 0 4px rgba(110,86,207,.14); }
+body.signin ::selection { background: rgba(110,86,207,.25); color: inherit; }
+body.signin .signin-art {
+  justify-content: flex-start; gap: 20px; padding: 28px 28px 32px; background: #FFFFFF;
+  border: 1px solid var(--line); box-shadow: none;
+}
+body.signin .signin-stage { position: relative; inset: auto; flex: 1 1 auto; min-height: 360px; -webkit-mask: none; mask: none; }
+.signin-splash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center; display: block; }
+body.signin .signin-caption { max-width: none; padding: 0 12px; align-items: center; text-align: center; }
+body.signin .signin-line { max-width: 440px; }
+@media (max-width: 720px) {
+  body.signin .signin-art { min-height: 0; padding: 16px 16px 20px; gap: 14px; }
+  body.signin .signin-stage { flex: none; height: min(56vh, 460px); min-height: 0; -webkit-mask: none; mask: none; }
 }

@@ -39,16 +39,16 @@ export function Loading() {
   </div></div>`;
 }
 
-// The sign-in layout: the Athena artwork on the left, the form on the right (on phones the art is a band above the
-// form). The art is a mask (athena-login.css), so its ink comes from the theme this browser uses, dark by default.
+// The sign-in layout: white whatever the theme, the whole Athena splash (brand/athena-splash.webp, shown as is: no
+// crop, tint or motion) on the left, the form on the right (on phones the splash sits above the form).
+const SPLASH = new URL('../brand/athena-splash.webp', import.meta.url).href;
 // With AUTH_MODE=athena the pages are Athena's (Sign in, Forgot password, Choose your password): the owl, and the
 // words of someone whose Admin gave them an account. Password mode keeps its own words.
 function AuthFrame({ title, sub, children, aside, lead }) {
   const athena = useStore((s) => s.authMode === 'athena');
   return html`<div class="signin athena-signin">
     <aside class="brandside athena-side" aria-hidden="true">
-      <div class="athena-glow"></div>
-      <div class="athena-stage"><div class="athena-art"></div></div>
+      <div class="athena-stage"><img class="athena-splash" src=${SPLASH} alt="" width="1024" height="1536" decoding="async" /></div>
       <div class="athena-caption">
         <div class="athena-motto">Wishdom on Watch</div>
         <div class="athena-line">One agent that does the work of an entire support crew. Humans approve what goes out.</div>
@@ -56,7 +56,7 @@ function AuthFrame({ title, sub, children, aside, lead }) {
     </aside>
     <main class="signin-main">
       <div class="signin-brand">${athena ? html`<${OwlMark} size=${28} />` : html`<${BrandLogo} size=${26} />`}<span>${brandName()}</span></div>
-      <div class="athena-band" aria-hidden="true"><div class="athena-art"></div></div>
+      <div class="athena-band" aria-hidden="true"><img class="athena-splash" src=${SPLASH} alt="" width="1024" height="1536" decoding="async" /></div>
       <div class="signin-center">
         <div class="signin-form">
           <div>

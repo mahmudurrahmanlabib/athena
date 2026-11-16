@@ -126,7 +126,7 @@ def test_every_brand_png_is_registered_and_every_entry_has_its_file():
     assert brands.BRANDS["tidycal"]["placeholder"] and not brands.BRANDS["slack"]["placeholder"]
     tile = brands.brand_tile("nope", 64)
     assert tile["src"] is None and tile["letter"] == "N" and tile["radius"] == 15
-    assert (WEB / "static" / "athena-art.webp").is_file() and "viewBox=\"0 0 64 64\"" in (WEB / "static" / "owl.svg").read_text()
+    assert (WEB / "static" / "athena-splash.webp").is_file() and "viewBox=\"0 0 64 64\"" in (WEB / "static" / "owl.svg").read_text()
 
 
 # ----- the shell --------------------------------------------------------------------------
@@ -193,7 +193,7 @@ def test_sign_in_page_looks_like_the_design(athena, client):
     athena.config.organization_name = ""
     r = client.get("/login?next=/approvals")
     assert r.status_code == 200 and 'action="/login"' in r.text and 'name="next" value="/approvals"' in r.text
-    assert "Wishdom on Watch" in r.text and "Humans approve what goes out." in r.text and "athena-art" in r.text
+    assert "Wishdom on Watch" in r.text and "Humans approve what goes out." in r.text and "/static/athena-splash.webp" in r.text
     assert "Self-hosted" in r.text and "Acme" not in r.text and 'href="/login/forgot"' in r.text
     assert "First time here?" in r.text
 

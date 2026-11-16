@@ -1,31 +1,22 @@
-/* Athena's sign-in screen. Loaded after app.css; only touches the .athena-signin markup from login.patch.
-   The artwork (athena-art.webp) is line art stored as an alpha mask, so the lines take the theme's ink: cream with a
-   warm top and an accent foot on dark themes, sepia on light ones. */
+/* Athena's sign-in screen. Loaded after app.css; only touches the .athena-signin markup (states.js AuthFrame).
+   Always white, whatever theme the browser chose for the app: the light tokens are set on the screen itself. The
+   splash (brand/athena-splash.webp, black and white line art) is shown whole and as is: no mask, tint, crop or motion. */
 
 .athena-signin {
-  --athena-warm: #f0c27a;
-  --athena-ink: linear-gradient(172deg,
-    color-mix(in srgb, var(--athena-warm) 60%, var(--tx)) 0%,
-    var(--tx) 36%,
-    color-mix(in srgb, var(--tx) 72%, var(--ac-tx)) 72%,
-    var(--ac-tx) 100%);
-  --athena-art-opacity: .86;
+  --bg: #ffffff; --bg-side: #ffffff; --bg-raised: #ffffff; --bg-elev: #ffffff; --bg-input: #ffffff;
+  --bg-hover: rgba(0,0,0,.04); --bg-active: rgba(0,0,0,.065); --bg-press: rgba(0,0,0,.1);
+  --line: rgba(0,0,0,.08); --line-2: rgba(0,0,0,.14);
+  --tx: #18181b; --tx-2: #3f3f46; --tx-3: #6b6b74; --tx-off: #a1a1aa;
+  --ac: #6e56cf; --ac-hover: #5f48c2; --ac-press: #523ab0; --ac-tx: #5b45c9; --ac-soft: rgba(110,86,207,.1); --ac-line: rgba(110,86,207,.4); --on-ac: #fff;
+  --ok: #18794e; --ok-soft: rgba(24,121,78,.1);
+  --warn: #8a5a00; --warn-soft: rgba(245,185,74,.16);
+  --bad: #ce2c31; --bad-fill: #ce2c31; --bad-soft: rgba(206,44,49,.08);
+  --info: #0b62b8; --info-soft: rgba(11,98,184,.08);
+  --scrim: rgba(24,24,27,.3);
+  --lift: 0 12px 32px -18px rgba(0,0,0,.25);
+  --shadow: 0 18px 50px rgba(0,0,0,.12), 0 0 0 1px rgba(0,0,0,.06);
   --athena-serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', 'URW Palladio L', Georgia, serif;
-}
-.app.light .athena-signin { --athena-warm: #9a5b17; --athena-art-opacity: .9; }
-.app.hc .athena-signin { --athena-ink: var(--tx); --athena-art-opacity: 1; }
-
-.athena-art {
-  width: 100%; height: 100%;
-  background: var(--athena-ink);
-  -webkit-mask: url(../brand/athena-art.webp) center top / contain no-repeat;
-  mask: url(../brand/athena-art.webp) center top / contain no-repeat;
-  opacity: var(--athena-art-opacity);
-  animation: athena-reveal 1.4s cubic-bezier(.2, .7, .2, 1) both;
-}
-@keyframes athena-reveal {
-  from { opacity: 0; transform: translateY(10px) scale(1.012); filter: blur(3px); }
-  to { opacity: var(--athena-art-opacity); transform: none; filter: none; }
+  color-scheme: light; background: var(--bg); color: var(--tx);
 }
 
 /* the form */
@@ -97,47 +88,18 @@
   font-size: 14px; line-height: 1.6; color: var(--tx); overflow-wrap: anywhere; user-select: all; }
 .btn.auth-copied { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
 
-/* the art panel (wide screens; app.css hides .brandside at 900 px and under) */
-.athena-signin .athena-side { padding: 0; justify-content: flex-end; background: var(--bg-side); isolation: isolate; }
-.athena-glow {
-  position: absolute; inset: 0; z-index: -1; pointer-events: none;
-  background:
-    radial-gradient(34% 26% at 68% 15%, color-mix(in srgb, var(--athena-warm) 16%, transparent), transparent 72%),
-    radial-gradient(55% 42% at 46% 44%, var(--ac-soft), transparent 74%);
-}
-.athena-stage {
-  position: absolute; inset: 28px 28px 0;
-  /* fades out above the caption, whatever the window height */
-  -webkit-mask: linear-gradient(0deg, transparent 0, transparent 120px, #000 310px);
-  mask: linear-gradient(0deg, transparent 0, transparent 120px, #000 310px);
-}
-.athena-caption { position: relative; padding: 0 48px 44px; max-width: 520px; }
-.athena-motto { font-family: var(--athena-serif); font-size: 30px; font-weight: 500; line-height: 1.15; letter-spacing: -0.01em; }
-.athena-line { margin-top: 10px; font-size: 14.5px; line-height: 1.55; color: var(--tx-2); max-width: 400px; }
+/* the splash panel (wide screens; app.css hides .brandside at 900 px and under): the whole image, as is */
+.athena-signin .athena-side { padding: 28px 28px 36px; justify-content: flex-start; gap: 20px; background: var(--bg); isolation: isolate; }
+.athena-stage { position: relative; flex: 1 1 auto; min-height: 360px; }
+.athena-splash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center; display: block; }
+.athena-caption { position: relative; padding: 0 12px; text-align: center; align-self: center; max-width: 520px; }
+.athena-motto { font-family: var(--athena-serif); font-size: 30px; font-weight: 500; line-height: 1.15; letter-spacing: -0.01em; color: var(--tx); }
+.athena-line { margin: 10px auto 0; font-size: 14.5px; line-height: 1.55; color: var(--tx-2); max-width: 420px; }
 
-/* phones and narrow windows: the art as a band above the form */
+/* phones and narrow windows: the whole splash above the form */
 .athena-band { display: none; }
 @media (max-width: 900px) {
-  .athena-band {
-    display: block; position: relative; height: clamp(200px, 32vh, 300px); margin: 20px auto 0;
-    width: 100%; max-width: 380px;
-    border-radius: 18px; overflow: hidden; background: var(--bg-side); border: 1px solid var(--line);
-  }
-  .athena-band::before {
-    content: ''; position: absolute; inset: 0; pointer-events: none;
-    background:
-      radial-gradient(40% 50% at 70% 10%, color-mix(in srgb, var(--athena-warm) 14%, transparent), transparent 72%),
-      radial-gradient(70% 70% at 50% 60%, var(--ac-soft), transparent 74%);
-  }
-  .athena-band .athena-art {
-    position: relative;
-    -webkit-mask: url(../brand/athena-art.webp) 50% 40% / cover no-repeat;
-    mask: url(../brand/athena-art.webp) 50% 40% / cover no-repeat;
-  }
-  .athena-band::after {
-    content: ''; position: absolute; inset: auto 0 0; height: 45%; pointer-events: none;
-    background: linear-gradient(180deg, transparent, var(--bg-side));
-  }
+  .athena-band { display: block; flex: none; position: relative; height: clamp(260px, 46vh, 440px); margin: 16px auto 0; width: 100%; max-width: 380px; }
   .athena-signin .signin-center { padding: 28px 0 40px; align-items: flex-start; }
   .athena-signin .signin-form h1 { font-size: 32px; }
   .athena-signin .inp, .athena-signin .btn-lg { height: 44px; }
@@ -146,6 +108,4 @@
 }
 @media (max-height: 560px) and (max-width: 900px) { .athena-band { display: none; } }
 
-@media (prefers-reduced-motion: reduce) {
-  .athena-art { animation: none; }
-}
+
