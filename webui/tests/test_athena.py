@@ -37,6 +37,12 @@ async def fake_athena(aiohttp_server):
             return web.json_response([{"id": "prd_1", "slug": "klasio", "name": "Klasio", "logo": None, "needs_you": 2}])
         if tail == "me/profile" and request.method == "PUT":
             return web.json_response({**body, "initials": "LE"})
+        if tail == "me/notifications":
+            return web.json_response({"items": [{"id": "approval:drf_1", "kind": "approval", "title": "Reply waits for your approval",
+                                                 "detail": "“Site down” · L3", "href": "/drafts/drf_1", "at": "2026-11-16T09:00:00Z",
+                                                 "tone": "info", "unread": True}], "unread": 1, "seen_at": None})
+        if tail == "me/notifications/seen":
+            return web.json_response({"seen_at": (body or {}).get("at") or "2026-11-16T09:05:00Z", "unread": 0})
         if tail == "setup":
             return web.json_response({"steps": [{"id": "admin", "label": "Admin account", "state": "done"}],
                                       "complete": False, "next": "model"})
@@ -133,6 +139,23 @@ async def test_the_person_saves_their_own_profile_with_put(settings_for, client_
     assert len(fake_athena.seen) == 1
 
 
+async def test_the_bell_reads_and_marks_the_persons_notifications(settings_for, client_for, fake_athena):
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    listed = await client.get("/api/athena/me/notifications?limit=20")
+    assert listed.status == 200 and listed.headers["Cache-Control"] == "no-store"
+    body = await listed.json()
+    assert body["unread"] == 1 and body["items"][0]["href"] == "/drafts/drf_1"
+    assert fake_athena.seen[-1]["path"] == "/api/me/notifications" and fake_athena.seen[-1]["query"] == {"limit": "20"}
+    seen = await client.post("/api/athena/me/notifications/seen", json={"at": "2026-11-16T09:00:00Z"})
+    assert seen.status == 200 and (await seen.json())["seen_at"] == "2026-11-16T09:00:00Z"
+    sent = fake_athena.seen[-1]
+    assert sent["method"] == "POST" and sent["path"] == "/api/me/notifications/seen" and sent["body"] == {"at": "2026-11-16T09:00:00Z"}
+    # Marking read is a write: the cross-site rule applies before anything reaches Athena.
+    before = len(fake_athena.seen)
+    elsewhere = await client.post("/api/athena/me/notifications/seen", json={}, headers={"Origin": "https://evil.example"})
+    assert elsewhere.status == 403 and len(fake_athena.seen) == before
+
+
 @pytest.mark.parametrize("method, path", [
     ("GET", "secrets"), ("GET", "configure"), ("GET", "chat"), ("GET", "cases/cas_1/messages"),
     ("GET", "drafts/drf_1/approve"), ("POST", "inbox"), ("POST", "drafts/drf_1/delete"), ("POST", "events"),
@@ -141,6 +164,8 @@ async def test_the_person_saves_their_own_profile_with_put(settings_for, client_
     ("GET", "me/github"), ("GET", "me/scope"), ("GET", "me/auto-sends"), ("GET", "me"), ("POST", "me/profile"),
     ("PUT", "me/morning"), ("PUT", "cases/cas_1"), ("PUT", "setup"), ("POST", "setup/skip/model"), ("GET", "health"),
     ("GET", "connectors"), ("GET", "connectors/freescout-main/test"), ("POST", "connectors/a/b/test"), ("GET", "users"),
+    ("POST", "me/notifications"), ("GET", "me/notifications/seen"), ("PUT", "me/notifications/seen"),
+    ("GET", "me/notifications/x"), ("POST", "me/notifications/seen/x"),
 ])
 async def test_paths_outside_the_allowlist_never_reach_athena(settings_for, client_for, fake_athena, method, path):
     client = await client_for(athena_settings(settings_for, fake_athena))

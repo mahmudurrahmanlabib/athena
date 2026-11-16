@@ -12,7 +12,7 @@ Pages (signed in; /welcome needs `features: {accounts: true}`, because the choic
   POST /morning/auto-send           save profile.auto_send (capped by the projects and the admin)
   POST /morning/auto-sends/{draft_id}/cancel   stop one scheduled send (C6, the same engine call as the API)
 JSON (contracts C1 and C2):
-  GET  /api/me/morning?project=<id>   morning.morning()
+  GET  /api/me/morning?project=<id>   morning.morning(), plus my_setup: the steps above with their state (not for Admins)
   GET  /api/me/projects               morning.my_projects()
 """
 
@@ -80,11 +80,23 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     # ----- JSON: C1 and C2 ------------------------------------------------------------------------------------------
 
+    def my_setup(p: Principal) -> dict[str, Any] | None:
+        """A person's own setup steps after the password (/welcome), for the chat app's "Finish your setup" card: None
+        for Admins (they have the install's setup), without accounts, or for someone not in the accounts list."""
+        user = accounts.get(p.id) if accounts is not None and p.role != "admin" else None
+        if user is None:
+            return None
+        profile = Profile.from_dict(user.profile)
+        steps = [{"key": s["key"], "title": s["title"], "sub": s["sub"], "state": setup.step_state(profile, s["key"]),
+                  "href": f"/welcome/{s['key']}"} for s in ui.AGENT_SETUP_STEPS if s["key"] in setup.STEPS]
+        return {"steps": steps, "left": sum(1 for s in steps if not s["state"]), "next": setup.next_step(profile)}
+
     @app.get("/api/me/morning", tags=["me"])
     async def api_morning(project: str = "", p: Principal = Depends(require)) -> dict[str, Any]:
         """Your day (C1): greeting, shift, projects, what needs you (most urgent first, with time estimates), what Athena
-        already did since your last shift, meetings, your auto-send choice and today's quests."""
-        return mornings.morning(athena, p, project_id=project or None)
+        already did since your last shift, meetings, your auto-send choice, today's quests, the home's glance (counts
+        for the chat app's tiles) and, for everyone but Admins, your own setup steps (my_setup, null when none)."""
+        return {**mornings.morning(athena, p, project_id=project or None), "my_setup": my_setup(p)}
 
     @app.get("/api/me/projects", tags=["me"])
     async def api_projects(p: Principal = Depends(require)) -> list[dict[str, Any]]:

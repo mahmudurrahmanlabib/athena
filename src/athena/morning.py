@@ -21,6 +21,10 @@ Athena already did: counted since the end of the person's last shift (their prof
 have no shift in the past week): drafts Athena wrote, cases taken in, cases linked to an incident, follow-ups and
 reminders scheduled, knowledge proposed, and replies sent for them by auto-send.
 
+The glance (`glance`, the chat app's home tiles): the same needs-you items counted by kind (drafts to approve, cases,
+incidents), new tickets, live chats and queries since local midnight, follow-ups due in the next 24 hours and today's
+quests left, in the person's scope and, with a project, that project only.
+
 Optional parts from other slices, used only when they exist: meetings from `athena.calendar.upcoming(athena, user_id,
 hours=24)`, quests from `athena.goals.quests_for(athena, user_id)` (otherwise today's quest_log rows from the "Hello
 Athena" briefing).
@@ -495,6 +499,57 @@ def auto_send_state(athena: Athena, profile: Profile, products: list[Any]) -> di
             "daily_cap": profile.daily_send_cap}
 
 
+# ----- the glance: the chat app's tiny overviews under its composer ------------------------------------------------
+
+FOLLOWUP_KINDS = ("followup_1", "followup_2")
+
+
+def glance(athena: Athena, principal: Principal, items: list[Item], profile: Profile, at: datetime, *,
+           project_id: str | None = None, quest_list: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Counts for the home's tiles. Drafts, cases and incidents are the needs-you `items` (already narrowed to the
+    project); new tickets, live chats and queries are counted since midnight in the person's time zone; follow-ups are
+    the pending ones due within 24 hours (overdue ones too). Everything in the person's scope."""
+    from .inbox_stats import KINDS, SLUG, ago_words, classify, connector_types
+    from .scope import scope_for
+
+    at = _naive(_aware(at))
+    zone = profile.zone()
+    local = _aware(at).astimezone(zone)
+    midnight = _naive(datetime(local.year, local.month, local.day, tzinfo=zone))
+    scope = scope_for(principal)
+    org = athena.config.organization_id
+
+    def scoped(stmt: Any) -> Any:
+        stmt = scope.filter_cases(stmt.where(Case.org_id == org))
+        return stmt.where(Case.product_id == project_id) if project_id else stmt
+
+    new = dict.fromkeys(KINDS, 0)
+    due: list[datetime] = []
+    if scope.cases:
+        types = connector_types(athena)
+        with athena.db.session() as s:
+            for kind, source, connector in s.execute(scoped(select(Case.kind, Case.source, Case.connector))
+                                                     .where(Case.created_at >= midnight, Case.created_at <= at).limit(50_000)):
+                new[classify(kind, source, connector, types)] += 1
+            due = list(s.scalars(select(ScheduledJob.due_at).where(
+                ScheduledJob.status == "pending", ScheduledJob.kind.in_(FOLLOWUP_KINDS),
+                ScheduledJob.due_at <= at + timedelta(days=1), ScheduledJob.case_id.in_(scoped(select(Case.id))))))
+    drafts = [it for it in items if it.kind == "draft"]
+    cases = [it for it in items if it.kind == "case"]
+    incidents = [it for it in items if it.kind == "incident"]
+    oldest = min((it.created_at for it in drafts if it.created_at is not None), default=None)
+    quest_list = quest_list or []
+    return {
+        "since": _iso(midnight), "project_id": project_id,
+        "approvals": {"count": len(drafts), "oldest": _iso(oldest), "oldest_words": ago_words(oldest, at) if oldest else ""},
+        "cases": {"count": len(cases), "overdue": sum(1 for it in cases if it.tone == "bad")},
+        "incidents": {"count": len(incidents), "outages": sum(1 for it in incidents if it.timer == "Outage")},
+        "followups": {"count": len(due), "overdue": sum(1 for d in due if d < at)},
+        "new_today": [{"kind": k, "slug": SLUG[k], "count": new[k]} for k in KINDS],
+        "quests": {"left": sum(1 for q in quest_list if not q.get("done")), "total": len(quest_list)},
+    }
+
+
 # ----- the whole morning (C1) and the projects (C2) -----------------------------------------------------------------
 
 
@@ -526,6 +581,7 @@ def morning(athena: Athena, principal: Principal, *, at: datetime | None = None,
     end = last_shift_end(profile, at)
     since = end or at - AWAY_FALLBACK
     name = (principal.name or getattr(user, "name", "") or principal.id or "").strip()
+    todays = quests(athena, principal, profile, at)
     return {
         "date": local.date().isoformat(), "date_label": f"{local:%A}, {local.day} {local:%B}",
         "greeting": greeting(local), "first_name": name.split()[0] if name else "",
@@ -537,5 +593,6 @@ def morning(athena: Athena, principal: Principal, *, at: datetime | None = None,
         "since_label": since_label(profile, end, at),
         "meetings": [{**mt, **_local_times(mt, profile)} for mt in meetings(athena, principal.id)],
         "auto_send": auto_send_state(athena, profile, products),
-        "quests": quests(athena, principal, profile, at),
+        "quests": todays,
+        "glance": glance(athena, principal, items, profile, at, project_id=project_id, quest_list=todays),
     }

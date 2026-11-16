@@ -1,14 +1,15 @@
 // Athena on the chat's home and in its sidebar (ATHENA_URL, usually with AUTH_MODE=athena): the person's projects
-// (Athena's products, from me/projects) as chat projects, their morning (me/morning) or, for Admins, the drafts
-// waiting for them and what's left of setup. Every number comes from Athena. A part Athena doesn't answer (an older
-// Athena says 404) is left out rather than guessed. Athena-specific (this fork).
-import { html, useState, useEffect, store, useStore, cx, api, local, ago, toast } from './lib.js';
+// (Athena's products, from me/projects) as chat projects, the hero and Athena's commands as starters, and the parts of
+// the person's day that athena-today.js puts around the composer (meetings, "Athena sends my replies"). Every number
+// comes from Athena. A part Athena doesn't answer (an older Athena says 404) is left out rather than guessed.
+// Athena-specific (this fork).
+import { pageHref } from './athena-embed.js';
+import { html, useState, store, useStore, cx, api, local, toast } from './lib.js';
 import { Icon } from './icons.js';
 import { Menu, useToggle } from './ui.js';
 import { send, loadProjects } from './actions.js';
 import { startingConfig } from './composer.js';
-import { ath, useAthena, label, webUrl, consoleHref, epoch, When, firstName, ATHENA_AGENT, OwlMark } from './athena-kit.js';
-import { SetupCard } from './athena-setup.js';
+import { ath, label, webUrl, consoleHref, epoch, firstName, ATHENA_AGENT, OwlMark } from './athena-kit.js';
 
 export const isAdmin = (user) => user?.role === 'admin';
 export const athenaAgent = (config = store.get().config) => config?.agents?.find((a) => a.id === ATHENA_AGENT) || null;
@@ -25,9 +26,9 @@ export async function loadAthena() {
   store.set({ athenaProjects: list, athenaMe: me && typeof me === 'object' && !Array.isArray(me) ? me : null,
     athenaProject: current?.id ?? null });
   if (current) chatProjectFor(current).then((p) => p && store.set({ draftProject: store.get().draftProject ?? p.id })).catch(() => {});
-  const admin = isAdmin(store.get().athenaUser);
-  const morning = admin ? null : await get('me/morning');
-  if (Array.isArray(morning?.needs_you)) store.set({ athenaNeeds: morning.needs_you.length });
+  const morning = await get('me/morning');
+  if (Number.isFinite(morning?.needs_you_all)) store.set({ athenaNeeds: morning.needs_you_all });
+  else if (Array.isArray(morning?.needs_you)) store.set({ athenaNeeds: morning.needs_you.length });
   else {
     const drafts = await get('drafts');
     if (Array.isArray(drafts)) store.set({ athenaNeeds: drafts.length });
@@ -83,7 +84,7 @@ export function ProjectSwitcher({ onPicked }) {
   const menu = useToggle();
   if (!projects?.length) return null;
   const cur = projects.find((p) => p.id === current) || projects[0];
-  const add = admin && consoleHref('/projects/new');
+  const add = admin && pageHref('/projects/new');
   return html`<div class="proj-switch">
     <button class="proj-btn" ref=${menu.ref} aria-haspopup="menu" aria-expanded=${menu.open} onClick=${menu.toggle}>
       <${ProjectLogo} project=${cur} size=${24} />
@@ -99,7 +100,7 @@ export function ProjectSwitcher({ onPicked }) {
         ${p.id === cur.id && html`<${Icon} name="check" style="color: var(--ac-tx)" />`}
       </button>`)}
       <div class="proj-note">${admin
-        ? html`Projects are Athena’s products.${add && html` <a href=${add} target="_blank" rel="noopener">Add one in the console</a>`}`
+        ? html`Projects are Athena’s products.${add && html` <a href=${add}>Add one</a>`}`
         : 'Your admin chooses your projects and inboxes.'}</div>
     <//>`}
   </div>`;
@@ -113,8 +114,8 @@ export function AthenaHero() {
   const hello = morning?.greeting || greetingNow();
   return html`<${OwlMark} size=${44} />
     <h1>${name ? `${hello}, ${name}` : hello}</h1>
-    <p>${isAdmin(user) ? 'Ask Athena anything, hand it a case, or approve what it drafted overnight.'
-      : morning ? 'Here’s your day. Athena started before you did.' : 'Ask Athena anything, or hand it a case.'}</p>`;
+    <p>${morning ? 'Here’s your day. Athena started before you did.'
+      : isAdmin(user) ? 'Ask Athena anything, hand it a case, or approve what it drafted overnight.' : 'Ask Athena anything, or hand it a case.'}</p>`;
 }
 
 function greetingNow(date = new Date()) {
@@ -149,30 +150,24 @@ export function AthenaStarters({ project }) {
   </div>`;
 }
 
-export function AthenaHomeSections({ project }) {
-  const admin = useStore((s) => isAdmin(s.athenaUser));
-  return admin ? html`<${Waiting} /><${SetupCard} project=${project} />` : html`<${Morning} project=${project} />`;
-}
+// --- where a morning item opens ---
 
-// --- a support engineer's morning (me/morning) ---
-
-const KIND_WORDS = { case: 'Case', draft: 'Draft', incident: 'Incident', approval: 'Approval', knowledge: 'Knowledge', release: 'Release', vuln: 'Vulnerability' };
-
-// Where an item opens: drafts on Approvals (each with its text and sources before Approve), cases and incidents on
-// their page here; anything else on the console when Athena gives a console path.
+// Where an item opens, in the Athena tab: drafts on Approvals (each with its text and sources before Approve), cases
+// in the Inbox, incidents on their page; any other console path framed in the tab; a web address in a new tab.
 export function itemLink(item) {
   const id = item?.id != null ? encodeURIComponent(item.id) : '';
   if (item?.kind === 'draft' || item?.kind === 'approval') return { href: '#/athena/approvals' };
-  if (item?.kind === 'case' && id) return { href: `#/athena/cases/${id}` };
+  if (item?.kind === 'case' && id) return { href: `#/athena/inbox/${id}` };
   if (item?.kind === 'incident' && id) return { href: `#/athena/incidents/${id}` };
   if (item?.kind === 'knowledge') return { href: '#/athena/knowledge' };
   const href = String(item?.href || '');
   if (href.startsWith('#/')) return { href };
-  const out = webUrl(href) || (href.startsWith('/') ? consoleHref(href) : null);
+  if (href.startsWith('/')) return { href: pageHref(href) };
+  const out = webUrl(href);
   return out ? { href: out, external: true } : null;
 }
 
-const minutes = (m) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${Math.round(m % 60)} min` : ''}` : `${Math.round(m)} min`);
+// --- meetings today and "Athena sends my replies" (shown on the home by athena-today.js) ---
 
 function clock(value) {
   if (!value) return '';
@@ -181,70 +176,7 @@ function clock(value) {
   return t == null ? '' : new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-const listWords = (names) => (names.length <= 1 ? names[0] || '' : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
-
-function Morning({ project }) {
-  const morning = useAthena('me/morning', { poll: true });
-  const m = morning.data && typeof morning.data === 'object' && !Array.isArray(morning.data) ? morning.data : null;
-  useEffect(() => {
-    store.set({ athenaMorning: m });
-    if (Array.isArray(m?.needs_you)) store.set({ athenaNeeds: m.needs_you.length });
-  }, [m]);
-  useEffect(() => () => store.set({ athenaMorning: null }), []);
-  if (!m) return morning.error ? html`<${Waiting} />` : html`<div class="card ath-skel" aria-busy="true" aria-label="Loading your morning"><div class="skeleton"><span style="width: 45%"></span><span style="width: 70%"></span><span style="width: 60%"></span></div></div>`;
-  return html`<${Brief} m=${m} project=${project} />
-    ${m.meetings?.length > 0 && html`<${Meetings} meetings=${m.meetings} />`}
-    ${m.auto_send && html`<${AutoSend} auto=${m.auto_send} projects=${m.projects || []} onSaved=${morning.reload} />`}`;
-}
-
-function Brief({ m, project }) {
-  const needs = Array.isArray(m.needs_you) ? m.needs_you : [];
-  const done = Array.isArray(m.already_done) ? m.already_done : [];
-  const projects = Array.isArray(m.projects) ? m.projects : [];
-  const byId = Object.fromEntries(projects.map((p) => [String(p.id), p]));
-  const total = needs.reduce((n, item) => n + (Number(item.est_minutes) || 0), 0);
-  const drafts = needs.some((item) => item.kind === 'draft' || item.kind === 'approval');
-  const shift = m.shift && (m.shift.start || m.shift.end) ? `${m.shift.on_shift ? 'On shift' : 'Your shift'} ${clock(m.shift.start)}–${clock(m.shift.end)}` : '';
-  const across = projects.length ? `across ${listWords(projects.map((p) => p.name))}` : '';
-  return html`<section class="card brief" aria-labelledby="brief-h">
-    <div class="brief-head">
-      <div class="brief-title"><h2 id="brief-h">Your morning brief</h2>
-        <p>${['Today', shift, across].filter(Boolean).join(' · ')}</p></div>
-      ${needs.length > 0 && html`<div class="brief-total"><b>${needs.length} ${needs.length === 1 ? 'thing needs' : 'things need'} you</b>
-        ${total > 0 && html`<span>· ~${minutes(total)}</span>`}</div>`}
-    </div>
-    ${needs.length === 0 ? html`<div class="brief-empty"><${Icon} name="success" size=${18} /><span>Nothing needs you right now. Athena tells you when something does.</span></div>`
-      : html`<ol class="brief-list">${needs.map((item, i) => {
-        const link = itemLink(item);
-        const p = byId[String(item.product_id)];
-        const inner = html`<span class=${cx('num', i === 0 && 'first')}>${i + 1}</span>
-          <span class="body"><span class="t">${item.title || KIND_WORDS[item.kind] || 'Something needs you'}</span>
-            <span class="s">${p && html`<span class="proj"><${ProjectLogo} project=${p} size=${20} />${p.name}</span>`}
-              ${p && item.why && html`<span aria-hidden="true">·</span>`}${item.why && html`<span>${item.why}</span>`}
-              ${item.due_at && html`<span>Due <${When} at=${item.due_at} /></span>`}</span></span>
-          ${Number(item.est_minutes) > 0 && html`<span class="est" title="Estimated time">~${minutes(Number(item.est_minutes))}</span>`}`;
-        return html`<li key=${`${item.kind}:${item.id}:${i}`}>${link
-          ? html`<a class="brief-item" href=${link.href} target=${link.external ? '_blank' : undefined} rel=${link.external ? 'noopener' : undefined}>${inner}</a>`
-          : html`<div class="brief-item">${inner}</div>`}</li>`;
-      })}</ol>`}
-    ${done.length > 0 && html`<div class="brief-done">
-      <div class="brief-done-t"><${Icon} name="success" size=${16} />Athena already did</div>
-      <ul>${done.slice(0, 6).map((item, i) => {
-        const link = itemLink(item);
-        const text = html`<span class="t">${item.title}</span><span class="s">${item.sub || ''}${item.at && html`${item.sub ? ' · ' : ''}<${When} at=${item.at} />`}</span>`;
-        return html`<li key=${i}>${link ? html`<a href=${link.href} target=${link.external ? '_blank' : undefined} rel=${link.external ? 'noopener' : undefined}>${text}</a>` : text}</li>`;
-      })}</ul>
-      ${done.length > 6 && html`<p class="more">and ${done.length - 6} more since your last shift.</p>`}
-    </div>`}
-    <div class="brief-foot">
-      ${drafts && html`<a class="btn btn-p" href="#/athena/approvals">Start with the drafts<${Icon} name="arrow-right" size=${15} /></a>`}
-      ${athenaAgent() && html`<button class="btn btn-g" onClick=${() => startAthenaChat('/briefing', { project, title: 'Morning brief' })}>Open the brief in chat</button>`}
-      <span class="note">SLAs and follow-ups keep running while you work.</span>
-    </div>
-  </section>`;
-}
-
-function Meetings({ meetings }) {
+export function Meetings({ meetings }) {
   return html`<section class="card brief" aria-labelledby="meet-h">
     <div class="brief-head"><div class="brief-title"><h2 id="meet-h">Meetings today</h2><p>From your calendar. Urgent approvals go to someone free meanwhile.</p></div></div>
     <ul class="meet-list">${meetings.map((mt, i) => html`<li key=${i}>
@@ -263,7 +195,7 @@ const MODES = [
 ];
 const RANK = { off: 0, routine: 1, all: 2 };
 
-function AutoSend({ auto, projects, onSaved }) {
+export function AutoSend({ auto, projects, onSaved }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState('');
   const allows = Object.entries(auto.project_allows || {});
@@ -310,24 +242,4 @@ function AutoSend({ auto, projects, onSaved }) {
       </div>
     </div>`}
   </div>`;
-}
-
-// --- drafts waiting for a reviewer: an Admin's home, and anyone's when Athena has no morning page yet ---
-
-function Waiting() {
-  const drafts = useAthena('drafts', { poll: true });
-  const list = Array.isArray(drafts.data) ? drafts.data : null;
-  useEffect(() => { if (list) store.set({ athenaNeeds: list.length, athenaPending: list.length }); }, [list?.length]);
-  if (!list) return null;
-  return html`<section class="wait" aria-labelledby="wait-h">
-    <div class="recent-head"><span class="ath-line"><span id="wait-h">Waiting for you</span>${list.length > 0 && html`<span class="ncount">${list.length}</span>`}</span>
-      <a href="#/athena/approvals">All approvals</a></div>
-    ${list.length === 0 ? html`<div class="card ath-empty"><${Icon} name="success" size=${18} /><span>No drafts are waiting for approval.</span></div>`
-      : html`<div class="tiles">${list.slice(0, 3).map((d) => html`<a class="tile" key=${d.id} href="#/athena/approvals">
-        <span class="tile-kind">${label(d.kind) || 'Draft'}${d.level != null && html`<span class="tn" title=${`Needs a reviewer cleared for L${d.level}`}>L${d.level}</span>`}</span>
-        <span class="tile-title">${d.case_title || d.case_id || 'Untitled case'}</span>
-        <span class="tile-sub">${[d.destination && `To ${d.destination}`, d.connector, d.created_at && ago(epoch(d.created_at))].filter(Boolean).join(' · ')}</span>
-        <span class="tile-go">Review<${Icon} name="arrow-right" size=${13} /></span>
-      </a>`)}</div>`}
-  </section>`;
 }

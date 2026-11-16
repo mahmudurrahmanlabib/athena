@@ -24,13 +24,16 @@ NO_STORE = {"Cache-Control": "no-store"}  # cases, drafts and customers: never k
 _ID = r"[A-Za-z0-9_-]+"
 # Everything the dashboard reads or does; any other path or method is a 404 and never reaches Athena.
 # The home and the Setup tab also read the person's own morning, projects and profile (`me/…`), the setup checklist
-# and Health; they save the person's own profile (PUT) and test a connector. Athena decides who may: an older Athena
-# without a route answers 404 and the page leaves that part out.
+# and Health; they save the person's own profile (PUT) and test a connector. The bell in the chat's header reads the
+# person's notifications and marks them read. Athena decides who may: an older Athena without a route answers 404 and
+# the page leaves that part out.
 ALLOWED = {
     "GET": re.compile(rf"inbox|status|usage|metrics|cases|cases/{_ID}|drafts|incidents|incidents/{_ID}|knowledge"
-                      r"|me/morning|me/projects|me/profile|setup|health/details"),
+                      r"|me/morning|me/projects|me/profile|setup|health/details"
+                      r"|me/notifications"),
     "POST": re.compile(rf"cases/{_ID}/work|drafts/{_ID}/(?:approve|reject|edit)|knowledge|knowledge/{_ID}/status"
-                       rf"|connectors/{_ID}/test"),
+                       rf"|connectors/{_ID}/test"
+                       r"|me/notifications/seen"),
     "PUT": re.compile(r"me/profile"),
 }
 
