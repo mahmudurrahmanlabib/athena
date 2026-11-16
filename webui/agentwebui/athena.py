@@ -70,6 +70,20 @@ def setup(app: web.Application, settings: Settings) -> None:
         app.cleanup_ctx.append(_client)
 
 
+async def prompt_meta(request: web.Request, chat: dict) -> dict | None:
+    """For a message to Athena herself (`athena acp`) with AUTH_MODE=athena: who sent it, as ACP `_meta`, so Athena
+    acts with that person's access and asks them, not her operator, to confirm a change. Athena already said who the
+    session belongs to (athena_auth.session_of, cached); None for any other agent or sign-in mode."""
+    bridge = request.app[BRIDGE]
+    if not bridge.per_person or chat.get("kind") != "agent" or chat.get("target") not in bridge.agents:
+        return None
+    from .athena_auth import session_of, token_of
+
+    session = await session_of(request, token_of(request))
+    person = ((session or {}).get("user") or {}).get("id")
+    return {"athena": {"person": str(person)}} if person else None
+
+
 def client_config(settings: Settings) -> dict[str, bool]:
     """What the page needs to know: whether to show the dashboard."""
     return {"enabled": bool(settings.athena_url)}

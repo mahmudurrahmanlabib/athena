@@ -380,13 +380,14 @@ class AgentProcess:
         return caps if isinstance(caps, dict) else {}
 
     async def prompt(self, session_id: str, session: Session, turn: Turn,
-                     blocks: list[dict[str, Any]]) -> dict[str, Any]:
+                     blocks: list[dict[str, Any]], meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        """`meta` goes along as the request's ACP `_meta` (who sent the message, for Athena; see athena.prompt_meta)."""
         assert self.rpc
         session.turn = turn
         session.fresh = False
         try:
-            result = await self.rpc.request("session/prompt", {"sessionId": session_id, "prompt": blocks},
-                                            timeout=None)
+            result = await self.rpc.request("session/prompt", {"sessionId": session_id, "prompt": blocks,
+                                                               **({"_meta": meta} if meta else {})}, timeout=None)
             return result or {}
         except RpcError as exc:
             raise AgentError(self._why(exc)) from None

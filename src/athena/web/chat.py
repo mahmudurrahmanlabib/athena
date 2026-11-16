@@ -272,8 +272,8 @@ class WebChat:
         session.turn, session.cancel = turn, asyncio.Event()
         listener: Any = protocol(turn)
 
-        async def permission(tool: Tool, tool_input: dict[str, Any]) -> str:
-            return await self._permission(session, turn, listener, tool)
+        async def permission(tool: Tool, tool_input: dict[str, Any], summary: str | None = None) -> str:
+            return await self._permission(session, turn, listener, tool, summary)
 
         async def run() -> None:
             try:
@@ -299,9 +299,12 @@ class WebChat:
         turn.task = asyncio.create_task(run())
         return turn
 
-    async def _permission(self, session: ChatSession, turn: Turn, listener: VercelListener, tool: Tool) -> str:
+    async def _permission(self, session: ChatSession, turn: Turn, listener: VercelListener, tool: Tool,
+                          summary: str | None = None) -> str:
         if session.cancel.is_set():
             return "cancelled"
+        if summary:  # the card shows the tool and its input; this says the change in plain words above it
+            await listener.text(f"Waiting for your OK: {summary}.")
         approval_id = listener.current_call or _id("call")
         decided: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         turn.approval = (approval_id, decided)

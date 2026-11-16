@@ -19,6 +19,7 @@ from .automation.levels import ActionLevels
 from .automation.n8n import N8nTools
 from .background import Background
 from .brain import Brain, BrainUnavailable, Listener, RunResult
+from .chatsetup import ChatSetup
 from .companions import wire as wire_companions
 from .config import Config
 from .config_layer import ConfigLayer
@@ -121,6 +122,9 @@ class Athena:
         self.sources = Sources(self)
         self.onboarding = Onboarding(self)
         for tool in self.onboarding.tools():
+            self.toolbox.register(tool)
+        self.chatsetup = ChatSetup(self)  # set Athena up by chatting: goals, routines, pages, projects, hours, settings
+        for tool in self.chatsetup.tools():
             self.toolbox.register(tool)
         self.upkeep = Upkeep(self)  # re-syncs sources on schedule and flags knowledge whose pages changed
         # Engineering issues drafted by Athena and filed by a person (feature: github_drafts)
@@ -262,6 +266,7 @@ class Athena:
         stats["docs_gaps"] = len(self.docs_gaps.tick())
         stats["release_quests"] = self.releases.tick()
         stats["learning"] = await self.learning.tick()
+        stats["learn_requested"] = self.chatsetup.tick()  # projects added from a chat start learning here
         await self._maybe_daily_briefing()
         try:
             if (watch := await self.techwatch.tick()) is not None:

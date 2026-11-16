@@ -34,6 +34,12 @@ class Tool:
     source: str = "athena"
     # Never offered to a model: it only runs as an approved action draft (Toolbox.execute_approved via the Dispatcher).
     approved_only: bool = False
+    # A change a person asks for in chat (chatsetup.py): it always waits for that person's own confirmation in the chat
+    # (an approval card), whatever the policy says, and never turns into a draft for someone else to approve.
+    confirm: bool = False
+    # Runs before any approval card: raises ValueError with a message the person can act on (who may, what's allowed),
+    # or returns the change in plain words for the card ("Set Klasio's First response time goal to 30 min").
+    preview: Callable[[dict[str, Any], ToolContext], str] | None = None
 
     def to_api(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "input_schema": self.input_schema}

@@ -278,17 +278,24 @@ class AcpServer:
         if session.busy:
             raise RpcError(-32000, "a prompt is already running in this session")
         text = _prompt_text(params.get("prompt") or [])
+        person = _person(params)
         session.busy = True
         session.cancel = asyncio.Event()
         listener = _AcpListener(self, session.id)
         try:
+            principal = self.athena.identity.get(person) if person else None
+            if person and principal is None:  # named, but no such account (or disabled): act for nobody
+                await listener.text("I don't recognize the account this message came from, so I can't act on it. "
+                                    "Sign out and in again; if it keeps happening, ask an Admin.")
+                return {"stopReason": "end_turn"}
             if text.startswith("/"):
-                return {"stopReason": await self._command(session, text, listener)}
+                return {"stopReason": await self._command(session, text, listener, principal)}
             try:
                 result = await self.athena.ask(
                     _with_carry(text, session.carry), history=session.history, listener=listener, cancel=session.cancel,
-                    permission=lambda tool, tool_input: self._permission(session, listener, tool, tool_input),
-                    extra_tools=session.tools, origin="acp", model_id=session.model_id,
+                    permission=lambda tool, tool_input, summary=None: self._permission(session, listener, tool, tool_input,
+                                                                                        summary),
+                    extra_tools=session.tools, origin="acp", model_id=session.model_id, operator=person,
                 )
             except BrainUnavailable as e:
                 label = self.athena.brain.label(session.model_id)
@@ -302,13 +309,16 @@ class AcpServer:
         finally:
             session.busy = False
 
-    async def _permission(self, session: AcpSession, listener: _AcpListener, tool: Tool, tool_input: dict[str, Any]) -> str:
+    async def _permission(self, session: AcpSession, listener: _AcpListener, tool: Tool, tool_input: dict[str, Any],
+                          summary: str | None = None) -> str:
         if session.cancel.is_set():
             return "cancelled"
+        # The card asks "Allow Athena to <title>?": a change Athena can put in words says exactly what it will do.
+        title = summary or f"L{tool.level} · {listener.current_tool.get('title', tool.name)}"
+        extra = {"content": [{"type": "content", "content": {"type": "text", "text": summary}}]} if summary else {}
         result = await self.request("session/request_permission", {
             "sessionId": session.id,
-            "toolCall": {"toolCallId": listener.current_call or "call", **listener.current_tool,
-                         "title": f"L{tool.level} · {listener.current_tool.get('title', tool.name)}"},
+            "toolCall": {"toolCallId": listener.current_call or "call", **listener.current_tool, "title": title, **extra},
             "options": [
                 {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
                 {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
@@ -319,8 +329,18 @@ class AcpServer:
             return "allow"
         return "cancelled" if outcome.get("outcome") == "cancelled" else "reject"
 
-    async def _command(self, session: AcpSession, text: str, listener: _AcpListener) -> str:
-        return await run_command(self.athena, text, listener, via="acp")
+    async def _command(self, session: AcpSession, text: str, listener: _AcpListener, principal: Any = None) -> str:
+        return await run_command(self.athena, text, listener, via="acp", operator=principal)
+
+
+def _person(params: dict[str, Any]) -> str | None:
+    """Who sent this prompt, when the client says (`_meta: {"athena": {"person": "<account id>"}}`): Athena's chat app
+    names the signed-in person, so Athena acts with their access and asks them to confirm. Without it, the reviewer
+    marked `acp: true` is the operator, as for an editor on the operator's own machine."""
+    meta = params.get("_meta")
+    athena = meta.get("athena") if isinstance(meta, dict) else None
+    person = athena.get("person") if isinstance(athena, dict) else None
+    return str(person)[:200] if isinstance(person, str) and person.strip() else None
 
 
 def _prompt_text(blocks: list[dict[str, Any]]) -> str:

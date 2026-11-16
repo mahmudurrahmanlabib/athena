@@ -319,6 +319,26 @@ async def test_the_dashboard_bridge_acts_as_the_person(athena_client, fake_athen
     assert ended.status == 401  # the browser's own session: sign in again, not a 502
 
 
+async def test_a_message_to_athena_says_who_sent_it(settings_for, client_for, fake_athena, monkeypatch, tmp_path):
+    """Athena's own agent (`athena acp`) hears who wrote each message, so she acts with that person's access and asks
+    them, not her operator, to confirm a change. Any other agent hears nothing about the person."""
+    from .conftest import events
+
+    monkeypatch.setenv("FAKE_MODE", "echo")
+    log = tmp_path / "methods.log"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    url = str(fake_athena.make_url("")).rstrip("/")
+    base = settings_for(athena_url=url, auth_mode="athena")
+    agents = (*base.agents, config.Agent("athena", "Athena", base.agents[0].command, base.agents[0].cwd))
+    client = await client_for(base.__class__(**{**base.__dict__, "agents": agents}))
+    await sign_in(client)
+    for target in ("agent:athena", "agent:fake"):
+        chat = await (await client.post("/api/chats", json={"target": target})).json()
+        await events(await client.post(f"/api/chats/{chat['id']}/messages", json={"text": "hi"}))
+    metas = [line for line in log.read_text().split() if line.startswith("meta:")]
+    assert metas == ['meta:{"athena":{"person":"sam"}}']
+
+
 async def test_a_public_host_is_protected_by_athena_sign_in(settings_for, client_for, fake_athena):
     url = str(fake_athena.make_url("")).rstrip("/")
     client = await client_for(settings_for(athena_url=url, auth_mode="athena"))
