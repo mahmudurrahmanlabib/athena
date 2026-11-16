@@ -10,6 +10,7 @@ import { SystemState } from './states.js';
 import { speak } from './voice.js';
 import { ChatSetupPanel } from './athena-setup.js';
 import { OwlMark, ATHENA_AGENT } from './athena-kit.js';
+import { AthenaBell } from './athena-bell.js';
 
 export function ChatScreen() {
   const { chat, live, inspector } = useStore((s) => ({ chat: s.chat, live: s.chat ? s.live[s.chat.id] : null, inspector: s.inspector }));
@@ -116,7 +117,8 @@ function ChatHeader({ chat, live }) {
       ${!isAgent && html`<button class=${cx('ib hide-sm', inspector === 'controls' && 'on')} aria-label="Chat controls" title="Chat controls" onClick=${() => toggleInspector('controls')}><${Icon} name="settings" /></button>`}
       <button class=${cx('ib hide-sm', inspector === 'context' && 'on')} aria-label=${isAgent ? 'Context panel' : 'Context'} title="Context for this chat" onClick=${() => toggleInspector('context')}><${Icon} name="gauge" /></button>
       <button class=${cx('ib hide-sm', inspector === 'files' && 'on')} aria-label="Files in this chat" title="Files in this chat" onClick=${() => toggleInspector('files')}><${Icon} name="attach" /></button>
-      <button class="ib hide-sm" ref=${bell.ref} aria-label="Notifications" title="Notifications" onClick=${bell.toggle}><${Icon} name="notification" /></button>
+      ${config?.athena?.enabled ? html`<${AthenaBell} />`
+        : html`<button class="ib hide-sm" ref=${bell.ref} aria-label="Notifications" title="Notifications" onClick=${bell.toggle}><${Icon} name="notification" /></button>`}
       <span class="hsep hide-sm"></span>
       <button class="btn hide-sm" ref=${exportMenu.ref} aria-haspopup="menu" onClick=${exportMenu.toggle}><${Icon} name="export" size=${15} />Export</button>
       <button class="ib" aria-label="More actions" ref=${more.ref} aria-haspopup="menu" onClick=${more.toggle}><${Icon} name="more" /></button>

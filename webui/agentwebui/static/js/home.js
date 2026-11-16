@@ -1,13 +1,15 @@
 // New chat home (Home board): greeting, the big composer, starters and recent chats. A temporary chat starts here too.
-// With Athena (ATHENA_URL), the home is Athena's: the owl, Athena's commands as starters, and below the composer the
-// person's morning or, for Admins, the drafts waiting and what's left of setup (athena-home.js).
+// With Athena (ATHENA_URL), the home is Athena's: the owl, Athena's commands as starters, and around the composer the
+// person's day: tiny overviews, what needs them, and what's left of setup (athena-today.js); the bell is Athena's.
 import { html, useState, useEffect, store, useStore, greeting, ago, navigate, basename, cx, local } from './lib.js';
 import { Icon } from './icons.js';
 import { Logo, targetLogo } from './logos.js';
 import { BrandLogo } from './brand.js';
 import { Composer, startingConfig } from './composer.js';
 import { defaultTarget, describeTarget, openPalette } from './actions.js';
-import { AthenaHero, AthenaStarters, AthenaHomeSections, athenaAgent } from './athena-home.js';
+import { AthenaHero, AthenaStarters, athenaAgent } from './athena-home.js';
+import { AthenaHomeSections } from './athena-today.js';
+import { AthenaBell } from './athena-bell.js';
 
 const STARTERS = [
   ['pencil', 'Write', 'Help me write '],
@@ -54,13 +56,17 @@ export function Home() {
   const starter = ([, , text]) => (text
     ? () => window.dispatchEvent(new CustomEvent('awl:prefill', { detail: text }))
     : () => window.dispatchEvent(new Event('awl:upload')));
+  // With Athena, the person's day sits around the composer: tiles right under it, then these (athena-today.js).
+  const starters = nothing ? null : athena && athenaAgent(config) ? html`<${AthenaStarters} project=${project} />`
+    : html`<div class="starters">${STARTERS.map((s) => html`<button class="chip big" key=${s[1]} onClick=${starter(s)}><${Icon} name=${s[0]} size=${15} />${s[1]}</button>`)}</div>`;
   return html`<div class=${cx('home', temporary && 'temporary')}>
     <header class="home-header">
       <button class="ib phone-only" aria-label="Open menu" onClick=${() => store.set({ drawer: true })}><${Icon} name="menu" /></button>
       <span style="flex: 1"></span>
       <button class=${cx('btn', temporary ? 'btn-p' : 'btn-g')} aria-pressed=${temporary} onClick=${() => store.set({ draftTemporary: !temporary })}
         title=${temporary ? 'Turn off temporary chat' : 'Start a chat that isn’t saved'}><${Icon} name="temporary" size=${15} />Temporary chat</button>
-      <button class="ib" aria-label="Notifications" onClick=${() => navigate('#/settings/notifications')}><${Icon} name="notification" /></button>
+      ${athena ? html`<${AthenaBell} />`
+        : html`<button class="ib" aria-label="Notifications" onClick=${() => navigate('#/settings/notifications')}><${Icon} name="notification" /></button>`}
     </header>
     <div class="home-scroll">
       <div class="home-inner">
@@ -75,10 +81,8 @@ export function Home() {
         </div>
         ${nothing ? html`<${NoModels} />` : html`
           <${Composer} big target=${target} onTarget=${(t) => { setTarget(t); store.set({ draftTarget: t }); }} cwd=${cwd} onCwd=${setCwd}
-            agentConfig=${agentConfig} onAgentConfig=${setDraft} project=${project} onProject=${pickProject} temporary=${temporary} />
-          ${athena && athenaAgent(config) ? html`<${AthenaStarters} project=${project} />`
-            : html`<div class="starters">${STARTERS.map((s) => html`<button class="chip big" key=${s[1]} onClick=${starter(s)}><${Icon} name=${s[0]} size=${15} />${s[1]}</button>`)}</div>`}`}
-        ${athena && !temporary && html`<${AthenaHomeSections} project=${project} />`}
+            agentConfig=${agentConfig} onAgentConfig=${setDraft} project=${project} onProject=${pickProject} temporary=${temporary} />`}
+        ${athena ? html`<${AthenaHomeSections} project=${project} temporary=${temporary} starters=${starters} />` : starters}
         ${recent.length > 0 && !temporary && html`<div class="recent">
           <div class="recent-head"><span class="ath-line"><span>Jump back in</span>${athena && chosen?.config?.athena_product && html`<span class="proj-chip">${chosen.name}</span>`}</span>
             <a href="#" onClick=${(e) => { e.preventDefault(); openPalette(); }}>All chats</a></div>

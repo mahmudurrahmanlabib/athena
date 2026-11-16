@@ -14,12 +14,15 @@ import { FilesScreen, FilePicker } from './files.js';
 import { AthenaScreen } from './athena.js';
 import { ProjectDialog, MoveDialog } from './projects.js';
 import { loadAthena } from './athena-home.js';
+import { createLanding } from './athena-landing.js';
 import { VoiceMode } from './voice.js';
 import { loadConfig, loadChats, loadProjects, onRoute, newChat, openPalette, openPicker, toggleSidebar, stop, renameChat, chatTarget, switchModel } from './actions.js';
 
 const prefs = loadPrefs();
 store.set({ prefs, chatPrefs: loadChatPrefs(), sidebar: local.get('sidebar', 'open') });
 applyPrefs(prefs);
+// With Athena, signing in lands on the chat's home unless the page was opened with a deep link (athena-landing.js).
+const landing = createLanding(location.hash);
 
 function Overlay() {
   const overlay = useStore((s) => s.overlay);
@@ -92,6 +95,7 @@ function App() {
   const { signedIn, config, bootError, mustChange, changingPassword, authView } = useStore((s) => ({
     signedIn: s.signedIn, config: s.config, bootError: s.bootError, mustChange: s.mustChange, changingPassword: s.changingPassword,
     authView: s.authMode === 'athena' ? s.authView : null }));
+  useEffect(() => { if (signedIn === false || (signedIn && mustChange)) landing.signingIn(); }, [signedIn, mustChange]);
   useEffect(() => {
     const onHash = () => onRoute();
     window.addEventListener('hashchange', onHash);
@@ -151,11 +155,13 @@ async function boot() {
     await Promise.all([loadChats(), loadProjects()]);
     if (config.athena?.enabled) loadAthena().catch(() => {}); // the person's projects, profile and what needs them; not waited for
     const { chats, chatPrefs } = store.get();
+    const landed = landing.arrive({ athena: !!config.athena?.enabled });
+    if (landed && location.hash !== landed) history.replaceState(null, '', landed);
     const ask = (new URLSearchParams(location.hash.split('?')[1] || '').get('ask') || '').trim();
     if (ask && !location.hash.replace(/^#\/?/, '').split('?')[0]) {
       history.replaceState(null, '', '#/');
       store.set({ pendingAsk: ask.slice(0, 4000) });
-    } else if (!location.hash.replace(/^#\/?/, '') && chatPrefs.startPage === 'last' && chats.find((c) => !c.archived)) {
+    } else if (!landed && !location.hash.replace(/^#\/?/, '') && chatPrefs.startPage === 'last' && chats.find((c) => !c.archived)) {
       history.replaceState(null, '', `#/c/${chats.find((c) => !c.archived).id}`);
     }
     await onRoute();
