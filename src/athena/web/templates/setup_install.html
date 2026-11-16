@@ -5,7 +5,7 @@
 {% import "_ui.html" as ui %}
 {% set w = plan.where %}
 {% block title %}Install Athena{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
 {% block main_class %}setup-wide{% endblock %}
 {% block wizard_top_end %}
 <span class="pill lg muted">{{ ui.icon('server', 14) }}A small server or your laptop</span>

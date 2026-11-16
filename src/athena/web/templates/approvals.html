@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}Approvals{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 {{ ui.page_head("Waiting for approval", "Approving binds to the exact revision you see. If Athena or a colleague changes the draft, approve again.") }}
 <div class="fx-drafts">

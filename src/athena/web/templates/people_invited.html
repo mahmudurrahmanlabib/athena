@@ -4,7 +4,7 @@
     copied separately, never in one message. Context: made, failed, signin, hours, expires, names, roles, me_name. -#}
 {% import "_ui.html" as ui %}
 {% block title %}Share passwords{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/people.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/people.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/people.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Settings', none), ('People', '/settings/users'), ('Invite people', none)]) }}{% endblock %}
 {% block content %}
 {%- set me_first = (me_name or '').split(' ')[0] %}

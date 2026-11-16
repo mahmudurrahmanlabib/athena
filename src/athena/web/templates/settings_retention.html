@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {#- Settings → Data & retention (audit: personal data had no retention rule). web/retention.py, athena/retention.py. -#}
 {% block title %}Data & retention{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/companions.css"><link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 {{ ui.page_head("Data & retention", "How long Athena keeps what customers sent, and how to delete one customer's data. Nothing is deleted until you choose a period.") }}
 {% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize ~ '.', 'ok', role='status') }}{% endif %}

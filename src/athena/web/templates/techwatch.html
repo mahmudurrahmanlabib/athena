@@ -6,7 +6,7 @@
 {% import "_ui.html" as ui %}
 {% set tab = 'routines' %}
 {% block title %}Tech watch · {{ project_name }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/routines.css"><link rel="stylesheet" href="/static/console-pages.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Settings', none), ('Routines', '/settings/routines?project=' ~ product.slug|urlencode), (project_name, none), ('Tech watch', none)]) }}{% endblock %}
 {% if in_flow %}
 {% set back_url = '/routines/' ~ product.slug ~ '?flow=setup' %}

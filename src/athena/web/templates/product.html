@@ -6,7 +6,7 @@
 {% set auto_send = p.auto_send %}
 {% set access_back = '/products/' ~ p.id %}
 {% block title %}{{ p.name }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/projects.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/projects.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/projects.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs(([('Settings', none)] if is_lead else []) + [('Projects', '/settings/projects' if is_lead else '/products'), (p.name, none)]) }}{% endblock %}
 {% block content %}
 {%- set o = p.onboarding %}

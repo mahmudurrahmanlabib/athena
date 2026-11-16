@@ -3,7 +3,7 @@
 {% import "_ui.html" as ui %}
 {% import "_setup.html" as su %}
 {% block title %}{% if complete %}Athena is set up{% else %}Almost there{% endif %} · Setup{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 <div class="wizard-head done-head">
   <span class="tile accent xl">{{ ui.icon('check' if complete else 'clock', 28, stroke=2.4) }}</span>

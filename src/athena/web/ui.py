@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, FastAPI, Request
@@ -288,10 +289,24 @@ def shell_projects(request: Request, me: Any) -> list[dict[str, Any]]:
 # ----- install -------------------------------------------------------------------------------------------------------
 
 
+_STATIC_SEEN: list[Any] = [0.0, ""]
+
+
+def _static_version() -> str:
+    """A short token that changes whenever a file in web/static changes (checked at most every 2 seconds)."""
+    import time
+
+    now = time.monotonic()
+    if now - _STATIC_SEEN[0] > 2:
+        stamp = max((f.stat().st_mtime_ns for f in (Path(__file__).parent / "static").rglob("*") if f.is_file()), default=0)
+        _STATIC_SEEN[:] = [now, hashlib.sha256(str(stamp).encode()).hexdigest()[:10]]
+    return str(_STATIC_SEEN[1])
+
+
 def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require: Callable[..., Principal]) -> None:
     app.state.athena = athena
     templates.env.globals.update(
-        icon_paths=ICONS, brand_tile_info=brands.brand_tile, brand_registry=brands.BRANDS,
+        static_v=_static_version, icon_paths=ICONS, brand_tile_info=brands.brand_tile, brand_registry=brands.BRANDS,
         brand_categories=brands.CATEGORIES, gradient_for=gradient_for,
         avatar_info=lambda user, size=36, photo=True: avatar_info(athena, user, size, photo),
         shell_projects=shell_projects, settings_links=settings_links, settings_label=settings_label,

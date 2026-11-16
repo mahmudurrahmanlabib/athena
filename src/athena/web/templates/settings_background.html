@@ -4,7 +4,7 @@
 {% import "_ui.html" as ui %}
 {% import "_background.html" as bgm with context %}
 {% block title %}Background work{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/config.css"><script src="/static/config.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/config.css?v={{ static_v() }}"><script src="/static/config.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block content %}
 {{ ui.page_head('Background work', "Who does Athena's work when nobody is watching: overnight triage and drafts for unassigned cases. Personal Claude plans can't, so pick one of these.") }}
 {% if request.query_params.get('done') %}{{ ui.callout('Saved. The proactive loop uses it from its next round.', 'ok', role='status') }}{% endif %}

@@ -8,7 +8,7 @@
 {% import "_ui.html" as ui %}
 {% set tab = 'routines' %}
 {% block title %}Routines · {{ project_name }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/routines.css"><link rel="stylesheet" href="/static/console-pages.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
 {% if in_flow %}
 {% set back_url = (wizard_steps[0].href or '') %}
 {% set back_label = 'Back' %}

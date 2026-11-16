@@ -8,7 +8,7 @@
 {% set continue_label = 'Continue' %}
 {% set iv = values or {} %}
 {% block title %}Workspace & people · Setup{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
 {% block wizard_side_extra %}
 {% if brain.available %}{{ ui.callout('Athena can now triage and draft. Everything she drafts still waits for a person.', 'ok', title='Model connected.') }}{% else %}{{ su.supervisor_note() }}{% endif %}
 {% endblock %}

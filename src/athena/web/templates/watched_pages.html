@@ -14,7 +14,7 @@
 {% set continue_label = "Save and continue to tools" %}{% set continue_form = "watch-form" %}
 {% endif %}
 {% block title %}Watched pages{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/companions.css"><link rel="stylesheet" href="/static/routines.css"><link rel="stylesheet" href="/static/console-pages.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
 {% block main_class %}cb-modes{% if in_flow %} cb-wide{% endif %}{% endblock %}
 {% block wizard_top_end %}
 <span class="cb-status {{ 'ok' if mode == 'builtin' and not stats.failing else 'bad' if stats.failing and mode == 'builtin' else '' }}"><span class="dot" aria-hidden="true"></span>{% if mode == 'builtin' %}Watching {{ stats.enabled }} page{{ 's' if stats.enabled != 1 }}{% if stats.failing %} · {{ stats.failing|length }} can't be read{% endif %}{% elif mode == 'own' %}Your own detector{% else %}Off{% endif %}</span>

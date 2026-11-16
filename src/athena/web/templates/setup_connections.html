@@ -9,7 +9,7 @@
 {% set customer_rows = rows|selectattr('group', 'equalto', 'customer')|list %}
 {% set other_rows = rows|selectattr('group', 'equalto', 'other')|list %}
 {% block title %}Connections · Setup{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
 {% block wizard_side_extra %}
 <div class="callout">{{ ui.icon('lock', 18) }}<div class="callout-body"><span>No YAML needed. Every token is encrypted with your server key and never shown again.</span></div></div>
 {% endblock %}

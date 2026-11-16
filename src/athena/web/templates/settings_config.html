@@ -4,7 +4,7 @@
 {% import "_ui.html" as ui %}
 {% import "_config.html" as cf %}
 {% block title %}Configuration{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/config.css"><script src="/static/config.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/config.css?v={{ static_v() }}"><script src="/static/config.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block content %}
 {%- set q = request.query_params %}
 {%- set skey = section.key if section is defined else '' %}

@@ -3,7 +3,7 @@
     Context from web/teams.py: team (team_row), users, products, levels, labels, caps, reach, done. -#}
 {% import "_ui.html" as ui %}
 {% block title %}{{ team.name or team.slug }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/people.css"><script src="/static/people.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css?v={{ static_v() }}"><script src="/static/people.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Settings', none), ('Teams', '/settings/teams'), (team.name or team.slug, none)]) }}{% endblock %}
 {% block content %}
 {{ ui.page_head(team.name or team.slug, "Everyone in this team works the projects it gives, at the team’s level unless their own is set in People.") }}

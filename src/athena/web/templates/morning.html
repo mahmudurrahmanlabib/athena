@@ -3,7 +3,7 @@
     counted from records. Each draft opens on its own page with its text and sources before Approve (no bulk approve). -#}
 {% import "_ui.html" as ui %}
 {% block title %}Your morning{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/agent.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/agent.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/agent.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/agent.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block main_class %}ag-morning{% endblock %}
 {% block content %}
 {%- set pmap = {} %}{% for pr in m.projects %}{% set _ = pmap.update({pr.id: pr}) %}{% endfor %}

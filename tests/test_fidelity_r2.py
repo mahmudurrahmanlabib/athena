@@ -67,7 +67,7 @@ def test_add_a_product_keeps_name_and_line_together_and_the_footer_after_the_for
     # every text input has a type, so it gets the one input style (the channel was the browser's grey box)
     assert not re.findall(r"<input(?![^>]*\btype=)[^>]*>", html)
     assert 'type="text" id="f-channel" name="slack_channel"' in html
-    assert '<link rel="stylesheet" href="/static/fidelity.css">' in html
+    assert '<link rel="stylesheet" href="/static/fidelity.css?v=' in html
     c.__exit__(None, None, None)
 
 

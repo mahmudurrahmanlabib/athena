@@ -72,6 +72,13 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
 
+    @app.middleware("http")
+    async def _revalidate_static(request: Request, call_next: Any) -> Response:
+        response = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"  # browsers ask again (a 304 when unchanged)
+        return response
+
     # ----- auth -------------------------------------------------------------------
 
     auth = WebAuth(athena, templates)

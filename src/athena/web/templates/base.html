@@ -9,8 +9,8 @@
 <meta name="color-scheme" content="dark"><meta name="theme-color" content="#0A0910">
 <title>{% block title %}Athena{% endblock %}{% if org %} · {{ org }}{% endif %}</title>
 <link rel="icon" href="/static/owl.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/athena.css">
-<script src="/static/athena.js" defer></script>
+<link rel="stylesheet" href="/static/athena.css?v={{ static_v() }}">
+<script src="/static/athena.js?v={{ static_v() }}" defer></script>
 {% block head %}{% endblock %}
 </head>
 {%- set locked = accounts and request.state.who is defined and request.state.who.must_change %}

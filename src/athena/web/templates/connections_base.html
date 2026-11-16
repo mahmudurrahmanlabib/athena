@@ -2,7 +2,7 @@
 {#- A connection kind's page (web/connections.py): set `crumb_title`, fill {% block page %}. No Settings side nav, so the
     form and its "what Athena does" column have room; the breadcrumb leads back to Connections. -#}
 {% import "_ui.html" as ui %}
-{% block head %}<link rel="stylesheet" href="/static/connections.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/connections.css?v={{ static_v() }}">{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Settings', none), ('Connections', hub), (crumb_title, none)]) }}{% endblock %}
 {% block content %}
 <div class="cx-page">

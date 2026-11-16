@@ -3,7 +3,7 @@
     public; sources with trust labels; how search works. Context: web/knowledge.py knowledge_page(). -#}
 {% import "_ui.html" as ui %}
 {% block title %}Knowledge{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/everyday.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/everyday.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/everyday.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block content %}
 {%- set done = request.query_params.get('done') %}
 {%- set scope_name = kb_project.name if kb_project else ('all your projects' if products else 'your team') %}

@@ -6,7 +6,7 @@
     their own quests. -#}
 {% import "_ui.html" as ui %}
 {% block title %}Goals · {{ project_name }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/routines.css"><link rel="stylesheet" href="/static/console-pages.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
 {% if in_flow and lead %}
 {% set back_url = '/routines/' ~ product.slug ~ '/tech-watch?flow=setup' %}
 {% if rows %}{% set continue_label = 'Go on duty' %}{% set continue_url = '/' %}

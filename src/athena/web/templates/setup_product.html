@@ -5,7 +5,7 @@
 {% import "_setup.html" as su %}
 {% set back_url = '/setup/tools' %}
 {% block title %}First product · Setup{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 <div class="wizard-head">
   <h1>Hand Athena your first product</h1>

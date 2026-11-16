@@ -5,7 +5,7 @@
 {% set side_on = true %}
 {% set account_tab = 'security' %}
 {% block title %}Security{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/everyday.css"><link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Security', none)]) }}{% endblock %}
 {% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
 {% block content %}

@@ -5,7 +5,7 @@
 {% import "projects_macros.html" as pj %}
 {% set tab = 'projects' %}
 {% block title %}Projects{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/projects.css"><link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
 {% block crumbs %}{% if layout == 'settings_layout.html' %}{{ ui.crumbs([('Settings', none), ('Projects', none)]) }}{% endif %}{% endblock %}
 {% block content %}
 <div class="pj-stack fx-container">

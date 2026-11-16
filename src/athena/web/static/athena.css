@@ -802,3 +802,27 @@ body.signin .signin-line { max-width: 440px; }
   body.signin .signin-art { min-height: 0; padding: 16px 16px 20px; gap: 14px; }
   body.signin .signin-stage { flex: none; height: min(56vh, 460px); min-height: 0; -webkit-mask: none; mask: none; }
 }
+/* Sign-in pages are black and white: no accent colour anywhere on them (buttons, links, focus, logo, notes). */
+body.signin {
+  --link: #111111; --link-hover: #000000; --lav: #111111; --lav-2: #333333; --lav-3: #000000; --lav-4: #000000;
+  --ac: #111111; --ac-2: #000000; --ac-solid: #111111; --ac-soft: rgba(0,0,0,.06); --ac-line: rgba(0,0,0,.3);
+  --ok: #111111; --ok-tx: #111111; --warn: #111111; --warn-tx: #111111; --bad: #111111; --bad-tx: #111111;
+  --primary: #111111; --glow: 0 8px 20px -10px rgba(0,0,0,.45);
+  --accent-tile: #F2F2F2;
+}
+body.signin a { text-decoration: underline; }
+body.signin a.btn, body.signin .signin-alt { text-decoration: none; }
+body.signin .signin-alt b { color: #111111; text-decoration: underline; }
+body.signin button.primary, body.signin .btn.primary { background: #111111; border-color: #111111; color: #FFFFFF; }
+body.signin button.primary:hover, body.signin .btn.primary:hover { background: #000000; color: #FFFFFF; }
+body.signin input:focus, body.signin select:focus, body.signin textarea:focus { border-color: #111111; box-shadow: 0 0 0 3px rgba(0,0,0,.10); }
+body.signin :focus-visible { outline-color: #111111; }
+body.signin ::selection { background: rgba(0,0,0,.18); color: inherit; }
+body.signin .callout, body.signin .callout.bad, body.signin .callout.info, body.signin .signin-note { background: #F5F5F5; border-color: rgba(0,0,0,.18); color: #111111; }
+body.signin .callout > svg, body.signin .signin-note > svg, body.signin .hint-line > svg { color: #111111; }
+body.signin .tile.accent { background: #F2F2F2; border-color: rgba(0,0,0,.14); color: #111111; box-shadow: none; }
+body.signin .signin-main .brand svg, body.signin .signin-main .brand img { filter: grayscale(1); }
+body.signin .signin-main { filter: grayscale(1); }  /* anything left with a colour reads in greys */
+@media (min-width: 721px) {  /* the splash panel stays in view, whole, however long the form is */
+  body.signin .signin-art { position: sticky; top: 0; align-self: flex-start; height: calc(100vh - 24px); min-height: 440px; }
+}

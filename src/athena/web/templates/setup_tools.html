@@ -7,7 +7,7 @@
 {% set v = values or {} %}
 {% set done = request.query_params.get('done', '') %}
 {% block title %}Tools & MCP · Setup{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
 {% block wizard_side_extra %}
 <a class="card tight side-link" href="/setup/tools/claude">{{ ui.brand_tile('claude', 32) }}<span><b>It works the other way too.</b> Each engineer can add Athena to their own Claude. <span class="lav-text">See how ›</span></span></a>
 {% endblock %}

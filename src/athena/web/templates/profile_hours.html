@@ -4,7 +4,7 @@
 {% import "_ui.html" as ui %}
 {% set side_on = true %}
 {% block title %}Working hours{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/everyday.css"><link rel="stylesheet" href="/static/agent.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/agent.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/agent.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/agent.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Working hours', none)]) }}{% endblock %}
 {% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
 {% block content %}

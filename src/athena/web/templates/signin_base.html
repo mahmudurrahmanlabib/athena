@@ -8,8 +8,8 @@
 <meta name="robots" content="noindex"><meta name="color-scheme" content="light"><meta name="theme-color" content="#FFFFFF">
 <title>{% block title %}Sign in{% endblock %} · Athena{% if org %} · {{ org }}{% endif %}</title>
 <link rel="icon" href="/static/owl.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/athena.css">
-<script src="/static/athena.js" defer></script>
+<link rel="stylesheet" href="/static/athena.css?v={{ static_v() }}">
+<script src="/static/athena.js?v={{ static_v() }}" defer></script>
 </head>
 <body class="signin">
 <div class="signin-page">

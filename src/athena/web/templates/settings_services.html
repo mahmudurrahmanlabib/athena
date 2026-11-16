@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {#- Settings → Services: the companion services and the page watch, each opening its own page (web/companions.py). -#}
 {% block title %}Services{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/companions.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 {{ ui.page_head("Services", "Companions that run next to Athena: bundled with the compose file, or ones you already run. Each page sets one up and tests it.") }}
 {% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize ~ '.', 'ok', role='status') }}{% endif %}

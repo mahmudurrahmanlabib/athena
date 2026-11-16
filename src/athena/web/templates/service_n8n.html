@@ -10,7 +10,7 @@
 {% set continue_label = "Save and continue to monitoring" if in_setup else "Save" %}
 {% set continue_form = "n8n-form" %}
 {% block title %}Connect n8n{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/companions.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}">{% endblock %}
 {% block main_class %}cb-wide cb-modes{% endblock %}
 {% block wizard_top_end %}
 {%- set up = test and test.ok and svc.mode != 'off' %}

@@ -9,7 +9,7 @@
 {% set tab = 'projects' %}
 {% set v = values %}
 {% block title %}{{ 'First product' if setup else 'Add a product' }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/projects.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/projects.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/projects.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Settings', none), ('Projects', '/settings/projects'), ('Add a product', none)]) }}{% endblock %}
 {% macro checked(name, value) %}{% if value in (v.get(name) or []) %} checked{% endif %}{% endmacro %}
 {% set src_icons = {'website': 'globe', 'docs': 'book', 'status': 'activity', 'pricing': 'tag', 'changelog': 'history'} %}

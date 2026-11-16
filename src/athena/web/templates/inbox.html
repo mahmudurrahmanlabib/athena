@@ -3,7 +3,7 @@
 {#- The inbox by channel (web/inbox.py). `st` is inbox_stats.inbox_stats(), `figures` its charts (web/charts.py), `rows` the
     open cases (inbox_stats.open_cases), `counts` open cases per kind, `kind` the chip picked (None: all). -#}
 {% block title %}Inbox{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/inbox.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/inbox.css?v={{ static_v() }}">{% endblock %}
 {%- macro delta(d) -%}
 <span class="ib-delta">{% if d.dir == 'up' %}{{ ui.icon('arrow-right', 14, cls='up') }}{% elif d.dir == 'down' %}{{ ui.icon('arrow-right', 14, cls='down') }}{% else %}{{ ui.icon('minus', 14) }}{% endif %}{{ d.words }}</span>
 {%- endmacro %}

@@ -4,7 +4,7 @@
 {% import "_ui.html" as ui %}
 {% set tab = 'routines' %}
 {% block title %}{{ 'Goals' if empty_of is defined and empty_of == 'goals' else 'Routines' }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/routines.css"><link rel="stylesheet" href="/static/console-pages.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 {% set goals_page = empty_of is defined and empty_of == 'goals' %}
 {% if not in_flow %}{{ ui.page_head('Goals and daily quests' if goals_page else 'Routines', "What good looks like for each project, and each person's quests for today." if goals_page else "What Athena does on her own for each project, and its tech watch.") }}{% endif %}

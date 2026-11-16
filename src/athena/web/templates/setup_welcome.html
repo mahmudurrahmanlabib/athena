@@ -4,7 +4,7 @@
 {% import "_ui.html" as ui %}
 {% import "_setup.html" as su %}
 {% block title %}Welcome to Athena{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
 {% block main_class %}setup-wide{% endblock %}
 {% block wizard_top_end %}
 {% if first_run %}

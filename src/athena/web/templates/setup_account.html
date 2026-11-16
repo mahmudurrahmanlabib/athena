@@ -6,7 +6,7 @@
 {% set v = values or {} %}
 {% set done = request.query_params.get('done') %}
 {% block title %}{% if first_run %}Create your Admin account{% else %}Your account{% endif %} · Setup{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
 {% block wizard_side_extra %}{{ su.supervisor_note() }}{% endblock %}
 {% block content %}
 <div class="wizard-head">

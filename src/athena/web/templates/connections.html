@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {% import "connections_parts.html" as cx %}
 {% block title %}Connections{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/connections.css"><link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/connections.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 {{ ui.page_head("Where Athena listens, and where she asks", "Bring your own bot and your own inboxes, so Athena works inside the tools your team already uses, under your name and avatar. You need one team channel and one customer channel to start.") }}
 {% if not store_on %}{% call ui.callout(tone='warn', title='Connections are read-only here.') %}<span>Saving connections in the console needs the connector store. Until it's on, this page shows what athena.yaml configures.</span>{% endcall %}{% endif %}

@@ -5,7 +5,7 @@
     Pages set: wizard_steps, wizard_current, flow_title, product, project_name, onboarded, choices (from web/routines.flow).
     Blocks: content · flow_card (the card under the step list) · footer_note. -#}
 {% import "_ui.html" as ui %}
-{% block head %}<link rel="stylesheet" href="/static/routines.css"><link rel="stylesheet" href="/static/console-pages.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
 {% block wizard_top_end %}
   {% if onboarded %}<span class="pill ok"><span class="dot" aria-hidden="true"></span>{{ project_name }} handed over</span>{% endif %}
   {% if choices is defined and choices|length > 1 %}

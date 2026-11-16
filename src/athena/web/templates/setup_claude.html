@@ -8,7 +8,7 @@
 {% set continue_label = 'Continue to first product' %}
 {% set continue_url = '/setup/product' %}
 {% block title %}Bring your own Claude · Setup{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/setup.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 {{ ui.crumbs([('Tools & MCP', '/setup/tools'), ('Bring your own Claude', none)]) }}
 <div class="wizard-head">

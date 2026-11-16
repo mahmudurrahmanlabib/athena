@@ -18,6 +18,17 @@
   --athena-serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', 'URW Palladio L', Georgia, serif;
   color-scheme: light; background: var(--bg); color: var(--tx);
 }
+/* Black and white: no accent colour on the sign-in screens (buttons, links, focus, notes, logo). */
+.athena-signin {
+  --ac: #111111; --ac-hover: #000000; --ac-press: #000000; --ac-tx: #111111; --ac-soft: rgba(0,0,0,.06); --ac-line: rgba(0,0,0,.3);
+  --on-ac: #ffffff;
+  --ok: #111111; --ok-soft: rgba(0,0,0,.05); --warn: #111111; --warn-soft: rgba(0,0,0,.05);
+  --bad: #111111; --bad-fill: #111111; --bad-press: #000000; --bad-soft: rgba(0,0,0,.05);
+  --info: #111111; --info-soft: #f5f5f5;
+}
+.athena-signin .signin-main { filter: grayscale(1); }  /* the owl logo and anything else with a colour read in greys */
+.athena-signin a { color: #111111; text-decoration: underline; }
+.athena-signin ::selection { background: rgba(0,0,0,.18); }
 
 /* the form */
 .athena-signin .signin-form { max-width: 400px; }

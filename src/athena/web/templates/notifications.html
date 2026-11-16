@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {#- Everything in the bell (web/inbox.py, athena/notifications.py): `items` newest first, `unread`, `seen_at`. -#}
 {% block title %}Notifications{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/inbox.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/inbox.css?v={{ static_v() }}">{% endblock %}
 {%- macro note_row(i) -%}
 <li>
   <a class="row wrap nt-row{% if i.unread %} unread{% endif %}" href="{{ i.href }}">

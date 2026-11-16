@@ -4,7 +4,7 @@
     settings, enforced, done, and after a reset new_password + signin. -#}
 {% import "_ui.html" as ui %}
 {% block title %}{% if d %}{{ d.user.name or d.user.email or d.user.id }} · {% endif %}People{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/people.css"><link rel="stylesheet" href="/static/fidelity.css"><script src="/static/people.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/people.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Settings', none), ('People', '/settings/users' if d else none)] + ([(d.user.name or d.user.email or d.user.id, none)] if d else [])) }}{% endblock %}
 {% block content %}
 {% call ui.page_head("People", "Everyone who can sign in to Athena. You create each account and decide which projects, inboxes and approvals each person gets.") %}<a class="btn primary" href="/settings/users/invite">{{ ui.icon('plus', 16) }}Invite people</a>{% endcall %}

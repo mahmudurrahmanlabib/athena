@@ -9,7 +9,7 @@
 {% set skip_action = '/setup/skip/brain' %}
 {% set continue_label = 'Save and continue' %}
 {% block title %}Athena's brain · Setup{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/setup.css"><link rel="stylesheet" href="/static/config.css"><script src="/static/config.js" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/config.css?v={{ static_v() }}"><script src="/static/config.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block wizard_side_extra %}{{ su.supervisor_note() }}{% endblock %}
 {% block content %}
 <div class="wizard-head">

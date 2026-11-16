@@ -3,7 +3,7 @@
 {#- Settings → Health (design: Health). `health` is health.collect(); its groups and summary come from health_report.py.
     Filter with ?show=attention|passing. Actions: POST /settings/health/run (web/overview.py), /settings/health/test/{name}. -#}
 {% block title %}Health{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/companions.css"><link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 {%- set sm = health.summary %}
 {%- set show = request.query_params.get('show', 'all') %}

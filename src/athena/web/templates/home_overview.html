@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {#- Athena is on duty (design: OnDuty): the console home for Admins, Leads and Operators. `o` is overview.overview(). -#}
 {% block title %}Overview{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/companions.css"><link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 {%- set st = o.stats %}
 <div class="ov">

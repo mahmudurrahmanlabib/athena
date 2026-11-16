@@ -3,7 +3,7 @@
     box, labelled fields at the standard size, pairs side by side, on/off as switches. -#}
 {% import "_ui.html" as ui %}
 {% block title %}Access{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/fidelity.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 {{ ui.page_head("Access", "Who may have an account, how strong passwords must be, and how long a sign-in lasts. Only Admins change these.") }}
 {% if request.query_params.get('done') %}{{ ui.callout("Saved.", 'ok', role='status') }}{% endif %}
