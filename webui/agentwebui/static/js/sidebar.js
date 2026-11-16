@@ -1,6 +1,7 @@
 // Sidebar (Main, Home, Sidebar states and Organize chats boards), the 56px rail when collapsed, and the drawer on
 // small screens. With Athena (ATHENA_URL) it carries the owl, the person's project switcher, the Athena tab with
 // what needs them, and their Athena projects as the chat's projects (athena-home.js).
+import { pageHref } from './athena-embed.js';
 import { html, useState, useRef, useEffect, store, useStore, cx, dayGroup, navigate, mod, api, toast, local } from './lib.js';
 import { Icon } from './icons.js';
 import { Logo, targetLogo } from './logos.js';
@@ -121,7 +122,7 @@ function ProjectRow({ project, open, count, onToggle, onNew }) {
 // so it's changed in the console, not here.
 function AthenaProjectRow({ product, current, open, count, onToggle, onNew }) {
   const menu = useToggle();
-  const page = consoleHref(`/products/${encodeURIComponent(product.id)}`);
+  const page = pageHref(`/products/${encodeURIComponent(product.id)}`);
   return html`<div class=${cx('row-wrap', menu.open && 'menu-open')}>
     <button class=${cx('nav', current && 'on')} aria-expanded=${open} aria-current=${current ? 'true' : undefined} onClick=${onToggle} title=${product.name}>
       <${Icon} name="chevron-right" size=${14} class="chev" style=${open ? 'transform: rotate(90deg)' : ''} />
@@ -129,7 +130,7 @@ function AthenaProjectRow({ product, current, open, count, onToggle, onNew }) {
     <button class="row-more" ref=${menu.ref} aria-label=${`Actions for ${product.name}`} aria-haspopup="menu" onClick=${menu.toggle}><${Icon} name="more" size=${14} /></button>
     ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Project actions" width=${220}>
       <${MenuItem} icon="new-chat" onClick=${onNew}>New chat in project<//>
-      ${page && html`<${MenuItem} icon="link" onClick=${() => window.open(page, '_blank', 'noopener')}>Open in the console<//>`}
+      ${page && html`<${MenuItem} icon="layers" onClick=${() => { store.set({ drawer: false }); navigate(page); }}>Project settings<//>`}
     <//>`}
   </div>`;
 }
@@ -191,7 +192,7 @@ function Account() {
   // The photo from Athena's profile (me/profile): a web address, or a path on the console; else initials.
   const photo = !noPhoto && me?.avatar_url ? (/^https?:\/\//i.test(me.avatar_url) ? me.avatar_url : String(me.avatar_url).startsWith('/') ? consoleHref(me.avatar_url) : null) : null;
   const initials = String(me?.initials || name.slice(0, 1)).slice(0, 2).toUpperCase();
-  const profile = athenaUser && consoleHref('/account/profile');
+  const profile = athenaUser && pageHref('/account/profile');
   const signOut = async () => {
     await api('/api/logout', { method: 'POST' }).catch(() => {});
     store.set({ signedIn: false });
@@ -211,7 +212,7 @@ function Account() {
       ${config?.roots?.length > 0 && html`<${MenuItem} icon="folder" onClick=${() => to('#/files')}>Files<//>`}
       <${MenuItem} icon="key" keys="?" onClick=${() => store.set({ overlay: { type: 'shortcuts' } })}>Keyboard shortcuts<//>
       ${(athenaUser || consoleUrl) && html`<${MenuSep} />`}
-      ${profile && html`<${MenuItem} icon="person" onClick=${() => window.open(profile, '_blank', 'noopener')}>Your profile<//>`}
+      ${profile && html`<${MenuItem} icon="person" onClick=${() => { store.set({ drawer: false }); navigate(profile); }}>Your profile<//>`}
       ${consoleUrl && html`<${MenuItem} icon="link" onClick=${() => window.open(consoleUrl, '_blank', 'noopener')}>Open console<//>`}
       ${athenaUser && html`<${MenuItem} icon="locked" onClick=${() => store.set({ changingPassword: true })}>Change password<//>`}
       ${passwordRequired && html`<${MenuSep} /><${MenuItem} icon="signout" onClick=${signOut}>Sign out<//>`}

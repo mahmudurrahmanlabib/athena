@@ -826,3 +826,16 @@ body.signin .signin-main { filter: grayscale(1); }  /* anything left with a colo
 @media (min-width: 721px) {  /* the splash panel stays in view, whole, however long the form is */
   body.signin .signin-art { position: sticky; top: 0; align-self: flex-start; height: calc(100vh - 24px); min-height: 440px; }
 }
+
+/* ===== embedded in the chat app (web/embed.py): no console shell; the chat app's colours and type ============== */
+@font-face { font-family: 'Geist'; src: url('fonts/Geist-Variable.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+body.embed {
+  --bg: #111114; --well: #16161a; --deep: #18181c; --pop: #1d1d22; --font: 'Geist', system-ui, sans-serif;
+  background: #111114; background-image: none; font-size: 14.5px;
+}
+html:has(> body.embed) { background: #111114; }
+body.embed .shell { display: block; max-width: 1180px; padding: 24px clamp(16px, 3vw, 40px) 48px; }
+body.embed .shell-main { gap: 20px; }
+body.embed .with-side { gap: 24px; }
+body.embed .wizard-shell { padding-top: 24px; }
+body.embed .skip { display: none; }

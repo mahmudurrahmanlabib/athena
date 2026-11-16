@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 
@@ -265,7 +265,8 @@ def avatar_info(athena: Any, user: Any, size: int = 36, photo: bool = True) -> d
 
 def current_project_id(request: Request) -> str:
     """The project picked in the switcher ('' for all projects). Check it against shell_projects before trusting it."""
-    return request.cookies.get(PROJECT_COOKIE, "")
+    picked = getattr(request.state, "project", None)  # the chat app's own switcher, handed to a framed page (embed.py)
+    return picked if picked is not None else request.cookies.get(PROJECT_COOKIE, "")
 
 
 def shell_projects(request: Request, me: Any) -> list[dict[str, Any]]:
@@ -312,6 +313,16 @@ def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require
         shell_projects=shell_projects, settings_links=settings_links, settings_label=settings_label,
         route_exists=lambda request, path: route_exists(request.app, path), agent_setup_steps=AGENT_SETUP_STEPS,
     )
+
+    @app.get("/settings", include_in_schema=False)
+    async def settings_home(request: Request, p: Principal = Depends(require)) -> RedirectResponse:
+        """Settings without a page: the first one this person may open (Health for Admins, else whatever comes first)."""
+        links = settings_links(request, p, counts=False)
+        first = next((x["href"] for x in links if x["key"] == "health"), None) or next(
+            (x["href"] for x in links if x["group"] == "settings"), None)
+        if first is None:
+            raise HTTPException(403, "your role has no settings to change")
+        return RedirectResponse(first, status_code=303)
 
     @app.get("/project", include_in_schema=False)
     async def switch_project(request: Request, to: str = "", next: str = "/", p: Principal = Depends(require)) -> RedirectResponse:

@@ -4,7 +4,9 @@
 {%- set links = settings_links(request, me) %}
 {%- set dev = links|selectattr('group', 'equalto', 'developers')|list %}
 <nav class="subnav" aria-label="Settings">
+  {%- if not (request.state is defined and request.state.embed is defined and request.state.embed) %}
   <a class="subnav-back" href="/">{{ ui.icon('chevron-left', 14) }}Back to console</a>
+  {%- endif %}
   <span class="eyebrow">Settings</span>
   {%- for l in links if l.group == 'settings' %}
   <a class="subnav-link" href="{{ l.href }}"{% if tab is defined and tab == l.key %} aria-current="page"{% endif %}>{{ ui.tile(l.icon, 'sm') }}<span class="label">{{ l.label }}</span>{% if l.count is not none %}<span class="count">{{ l.count }}</span>{% endif %}</a>

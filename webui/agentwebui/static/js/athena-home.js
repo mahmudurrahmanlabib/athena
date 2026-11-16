@@ -2,6 +2,7 @@
 // (Athena's products, from me/projects) as chat projects, their morning (me/morning) or, for Admins, the drafts
 // waiting for them and what's left of setup. Every number comes from Athena. A part Athena doesn't answer (an older
 // Athena says 404) is left out rather than guessed. Athena-specific (this fork).
+import { pageHref } from './athena-embed.js';
 import { html, useState, useEffect, store, useStore, cx, api, local, ago, toast } from './lib.js';
 import { Icon } from './icons.js';
 import { Menu, useToggle } from './ui.js';
@@ -83,7 +84,7 @@ export function ProjectSwitcher({ onPicked }) {
   const menu = useToggle();
   if (!projects?.length) return null;
   const cur = projects.find((p) => p.id === current) || projects[0];
-  const add = admin && consoleHref('/projects/new');
+  const add = admin && pageHref('/projects/new');
   return html`<div class="proj-switch">
     <button class="proj-btn" ref=${menu.ref} aria-haspopup="menu" aria-expanded=${menu.open} onClick=${menu.toggle}>
       <${ProjectLogo} project=${cur} size=${24} />
@@ -99,7 +100,7 @@ export function ProjectSwitcher({ onPicked }) {
         ${p.id === cur.id && html`<${Icon} name="check" style="color: var(--ac-tx)" />`}
       </button>`)}
       <div class="proj-note">${admin
-        ? html`Projects are Athena’s products.${add && html` <a href=${add} target="_blank" rel="noopener">Add one in the console</a>`}`
+        ? html`Projects are Athena’s products.${add && html` <a href=${add}>Add one</a>`}`
         : 'Your admin chooses your projects and inboxes.'}</div>
     <//>`}
   </div>`;
@@ -168,7 +169,8 @@ export function itemLink(item) {
   if (item?.kind === 'knowledge') return { href: '#/athena/knowledge' };
   const href = String(item?.href || '');
   if (href.startsWith('#/')) return { href };
-  const out = webUrl(href) || (href.startsWith('/') ? consoleHref(href) : null);
+  if (href.startsWith('/')) return { href: pageHref(href) };
+  const out = webUrl(href);
   return out ? { href: out, external: true } : null;
 }
 

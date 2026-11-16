@@ -25,9 +25,11 @@
 {%- set steps = wizard_steps if wizard_steps is defined and wizard_steps else [] %}
 {%- set layout = wizard_layout if wizard_layout is defined else ('side' if steps else 'solo') %}
 {%- set side_html = self.wizard_side()|trim %}
-<body class="wizard">
+{%- set embed = request is defined and request.state is defined and request.state.embed is defined and request.state.embed %}
+<body class="wizard{{ ' embed' if embed }}"{% if embed %} data-chat-origin="{{ request.state.chat_origin }}"{% endif %}>
 <a class="skip" href="#main">Skip to content</a>
 <div class="wizard-shell">
+  {%- if not embed %}
   <header class="wizard-top">
     <div class="wizard-top-start">
       {{ ui.brand('/' if me is defined and me else none) }}
@@ -41,6 +43,7 @@
       {% endblock %}
     </div>
   </header>
+  {%- endif %}
   <div class="wizard-body">
     {%- if layout == 'side' and side_html %}
     <aside class="wizard-side">{{ side_html }}{% block wizard_side_extra %}{% endblock %}</aside>

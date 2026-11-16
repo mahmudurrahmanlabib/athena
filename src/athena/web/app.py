@@ -31,7 +31,7 @@ from ..runtime import Athena
 from ..scope import scope_for
 from ..tools import case_snapshot
 from . import agent as agent_web
-from . import companions, config_page, connections, design_kit, ui
+from . import companions, config_page, connections, design_kit, embed, ui
 from . import issues as issues_web
 from . import overview as overview_web
 from . import posting as posting_web
@@ -128,6 +128,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
                                                           and not athena.setup.complete(),
                                                           "background_on": athena.background is not None, **ctx})
 
+    embed.install(app, athena)  # the chat app is the front door: framed pages lose the console shell (web/embed.py)
     ui.install(app, athena, templates, require=auth.require)  # the shell's icons, brands, avatars, projects; GET /project
     auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
     design_kit.install(app, page=page, admin=auth.require_admin)  # Settings → Design kit (/settings/design)

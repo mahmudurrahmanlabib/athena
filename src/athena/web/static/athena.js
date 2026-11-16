@@ -216,3 +216,40 @@ document.addEventListener('change', function (event) {
     if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); input.focus(); }
   });
 })();
+
+// Inside the chat app (web/embed.py): links to Chat, Inbox, Approvals and Knowledge open the chat app's own views; this
+// page tells the chat app where it is, so the address bar and back button follow it.
+(function () {
+  var body = document.body;
+  var parentOrigin = body && body.classList.contains('embed') ? body.getAttribute('data-chat-origin') : '';
+  if (!parentOrigin || window.parent === window) return;
+  function send(msg) { try { window.parent.postMessage(msg, parentOrigin); } catch (e) {} }
+  function native(url) {
+    var p = url.pathname, q = url.searchParams;
+    if (p === '/' || p === '/morning' || p === '/notifications') return '#/';
+    if (p === '/chat') return q.get('ask') ? '#/?ask=' + encodeURIComponent(q.get('ask')) : '#/';
+    if (p === '/inbox') return '#/athena/inbox' + (q.get('kind') ? '?kind=' + encodeURIComponent(q.get('kind')) : '');
+    if (p.indexOf('/cases/') === 0) return '#/athena/inbox/' + encodeURIComponent(p.split('/')[2]);
+    if (p === '/approvals' || p.indexOf('/drafts/') === 0) return '#/athena/approvals';
+    if (p === '/knowledge' && !q.toString()) return '#/athena/knowledge';
+    if (p === '/incidents') return '#/athena/incidents';
+    return '';
+  }
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href]');
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || a.target === '_blank') return;
+    var url = new URL(a.getAttribute('href'), location.href);
+    if (url.origin !== location.origin) { a.target = '_blank'; a.rel = 'noopener'; return; }
+    var hash = native(url);
+    if (hash) { e.preventDefault(); send({ type: 'athena:open', hash: hash }); }
+  });
+  document.addEventListener('submit', function (e) {  // the top bar's old ask form, wherever a page still has one
+    var f = e.target;
+    if (f.getAttribute && f.getAttribute('action') === '/chat') {
+      e.preventDefault();
+      var ask = (new FormData(f).get('ask') || '').toString().trim();
+      send({ type: 'athena:open', hash: ask ? '#/?ask=' + encodeURIComponent(ask) : '#/' });
+    }
+  });
+  send({ type: 'athena:page', path: location.pathname + location.search, title: document.title.split(' · ')[0] });
+})();

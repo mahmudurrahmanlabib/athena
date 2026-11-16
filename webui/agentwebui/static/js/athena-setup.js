@@ -5,7 +5,8 @@
 // Athena-specific (this fork).
 import { html, useState, useRef, store, useStore, cx, toast } from './lib.js';
 import { Icon } from './icons.js';
-import { ath, useAthena, label, consoleHref, When, Section, Skeleton, Failure, Stale, OwlMark, ATHENA_AGENT } from './athena-kit.js';
+import { ath, useAthena, label, When, Section, Skeleton, Failure, Stale, OwlMark, ATHENA_AGENT } from './athena-kit.js';
+import { pageHref } from './athena-embed.js';
 import { send } from './actions.js';
 import { startingConfig } from './composer.js';
 
@@ -18,7 +19,7 @@ const PAGES = {
   team_channel: '/setup/connections', customer_channel: '/setup/connections', connections: '/setup/connections',
   tools: '/setup/tools', mcp: '/setup/tools', product: '/setup/product',
 };
-export const stepHref = (step) => consoleHref(typeof step?.href === 'string' && step.href ? step.href : PAGES[step?.id] || '/setup');
+export const stepHref = (step) => pageHref(typeof step?.href === 'string' && step.href ? step.href : PAGES[step?.id] || '/setup');
 
 const STATE = {
   done: { word: 'Done', tone: 'ok' },
@@ -68,8 +69,8 @@ const Bar = ({ steps }) => html`<div class="setup-bar" aria-hidden="true">${step
 
 const OpenLink = ({ step, primary }) => {
   const href = stepHref(step);
-  return href && html`<a class=${cx('btn btn-sm', !primary && 'btn-g')} href=${href} target="_blank" rel="noopener"
-    aria-label=${`Open ${step.label || label(step.id)} in the console`}>Open</a>`;
+  return href && html`<a class=${cx('btn btn-sm', !primary && 'btn-g')} href=${href}
+    aria-label=${`Open ${step.label || label(step.id)}`}>Open</a>`;
 };
 
 // --- the home's card (Admins, until every step is done or skipped) ---
@@ -100,7 +101,7 @@ export function SetupCard() {
             ${agent && html`<button class="btn btn-g btn-sm" onClick=${() => startSetupChat(remainingText(s.steps))}>Do it in chat</button>`}</span>
         </div>`
         : html`<div class="setup-row" key=${step.id}><${StepMark} step=${step} /><span class="n">${name}</span>
-          ${stepHref(step) ? html`<a class="go" href=${stepHref(step)} target="_blank" rel="noopener" aria-label=${`Open ${name} in the console`}>Open</a>`
+          ${stepHref(step) ? html`<a class="go" href=${stepHref(step)} aria-label=${`Open ${name}`}>Open</a>`
             : html`<span class="go">${stateOf(step).word}</span>`}</div>`;
     })}</div>
   </section>`;
@@ -155,13 +156,13 @@ export function SetupTab() {
   const healthy = conns.filter((x) => health(x).tone === 'ok').length;
   const mcp = Array.isArray(h?.mcp_servers) ? h.mcp_servers : [];
   const nextStep = s.steps.find((st) => st.id === s.next);
-  const healthPage = consoleHref('/settings/health');
+  const healthPage = pageHref('/settings/health');
   const toAsk = () => { ask.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); ask.current?.querySelector('textarea')?.focus({ preventScroll: true }); };
   return html`
     <div class="ath-title"><div class="ath-grow"><h1>Setup</h1>
       <p class="lead">What’s done, what’s left, and what Athena is connected to. Every step after the first can be skipped and revisited.</p></div>
       <div class="ath-actions">
-        ${healthPage && html`<a class="btn" href=${healthPage} target="_blank" rel="noopener"><${Icon} name="gauge" size=${15} />Health checks</a>`}
+        ${healthPage && html`<a class="btn" href=${healthPage}><${Icon} name="gauge" size=${15} />Health checks</a>`}
         ${agent && !s.complete && html`<button class="btn btn-p" onClick=${toAsk}><${Icon} name="sparkle" size=${15} />Ask Athena to finish</button>`}
       </div></div>
     <${Stale} error=${setup.error} />
@@ -238,7 +239,7 @@ function Connectors({ details, onTested }) {
     onTested?.();
     toast('Tested every connector.');
   };
-  const fix = consoleHref('/settings/health');
+  const fix = pageHref('/settings/health');
   return html`<${Section} id="su-conn" title="Connectors and companion services"
       sub="Each test is one cheap, read-only call. Secrets stay encrypted on Athena’s server."
       action=${conns.length > 0 && html`<button class="btn btn-sm" disabled=${!!all} onClick=${testAll}><${Icon} name="refresh" size=${14} />${all ? `Testing ${all.at} of ${all.of}…` : 'Test all'}</button>`}>
@@ -252,7 +253,7 @@ function Connectors({ details, onTested }) {
             <span class="ath-row-sub">${st.why && html`<span class="ath-clip">${st.why}</span>`}${st.at && html`<span><${When} at=${st.at} /></span>`}</span></div>
           <span class="ath-row-side"><span class=${cx('pill', st.tone)}>${st.word}</span>
             <button class="btn btn-sm" disabled=${!!busy[conn.name] || !!all} onClick=${async () => { await test(conn.name); onTested?.(); }}>${busy[conn.name] ? 'Testing…' : 'Test'}</button>
-            ${st.tone === 'bad' && fix && html`<a class="btn btn-g btn-sm" href=${fix} target="_blank" rel="noopener">Fix</a>`}</span>
+            ${st.tone === 'bad' && fix && html`<a class="btn btn-g btn-sm" href=${fix}>Fix</a>`}</span>
         </div>`;
       })}
       <div class="ath-row"><div class="ath-row-main"><div class="ath-line"><span class="ath-row-title">Model</span></div>

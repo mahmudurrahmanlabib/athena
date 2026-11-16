@@ -14,6 +14,7 @@
 {% block head %}{% endblock %}
 </head>
 {%- set locked = accounts and request.state.who is defined and request.state.who.must_change %}
+{%- set embed = request.state is defined and request.state.embed is defined and request.state.embed %}{#- shown inside the chat app: no console shell (web/embed.py) #}
 {%- set path = request.url.path %}
 {%- set here = path ~ ('?' ~ request.url.query if request.url.query else '') %}
 {%- set is_admin = me and me.role == 'admin' %}
@@ -38,10 +39,10 @@
   {% if request.app.state.companions is defined and request.app.state.companions.watched and me.role in ('admin', 'lead', 'operator') %}{{ navlink('/watched-pages', 'Watched pages', 'eye-watch', path.startswith('/watched-pages')) }}{% endif %}
   {% if settings_href %}{{ navlink(settings_href, 'Settings', 'settings', (path.startswith('/settings') and not path.startswith('/settings/users')) or path == '/setup') }}{% endif %}
 {%- endset %}
-<body class="{% block body_class %}console{% endblock %}">
+<body class="{% block body_class %}console{% endblock %}{{ ' embed' if embed }}"{% if embed %} data-chat-origin="{{ request.state.chat_origin }}"{% endif %}>
 <a class="skip" href="#main">Skip to content</a>
-<div class="{{ 'wizard-shell' if locked else 'shell' }}">
-  {%- if not locked and not (side_on is defined and side_on) %}{#- Settings pages have their own nav, with Back to console #}
+<div class="{{ 'wizard-shell' if locked and not embed else 'shell' }}">
+  {%- if not locked and not embed and not (side_on is defined and side_on) %}{#- Settings pages have their own nav, with Back to console #}
   <aside class="sidebar" aria-label="Console">
     {{ ui.brand('/', 32) }}
     <nav class="nav" aria-label="Main">
@@ -56,7 +57,8 @@
   </aside>
   {%- endif %}
   <div class="shell-main">
-    {%- if locked %}
+    {%- if embed %}
+    {%- elif locked %}
     <header class="wizard-top">
       <div class="wizard-top-start">{{ ui.brand(none) }}<span class="sep" aria-hidden="true">/</span><span class="crumb">Getting started</span></div>
       <div class="wizard-top-end">
@@ -119,7 +121,7 @@
     {%- endif %}
     {% block crumbs %}{% endblock %}
     <main id="main" class="{% block main_class %}{% endblock %}">
-      {% if setup_pending and path != '/setup' %}{% call ui.callout(tone='warn', title="Athena isn't fully set up yet.") %}<span><a href="/setup">Continue setup</a></span>{% endcall %}{% endif %}
+      {% if setup_pending and path != '/setup' and not embed %}{% call ui.callout(tone='warn', title="Athena isn't fully set up yet.") %}<span><a href="/setup">Continue setup</a></span>{% endcall %}{% endif %}
       {% if request.query_params.get('error') %}{{ ui.callout(request.query_params.get('error'), 'bad', role='alert') }}{% endif %}
       {%- if side_on is defined and side_on %}<div class="with-side"><div class="side-col">{% block sidebar %}{% endblock %}</div><div class="content-col">{% endif %}
       {% block content %}{% endblock %}

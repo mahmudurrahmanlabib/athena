@@ -5,26 +5,42 @@
 import { html, useEffect, useRef, store, useStore, cx, navigate } from './lib.js';
 import { Icon } from './icons.js';
 import { useAthena, refresh, label, num, short, show, Section, Empty, Skeleton, Failure, Stale, DraftCard, Pill, OwlMark } from './athena-kit.js';
-import { Cases, CaseDetail, CaseRow, Incidents, IncidentDetail, IncidentRow, Knowledge } from './athena-records.js';
+import * as records from './athena-records.js';
+import { AthenaFrame } from './athena-embed.js';
 import { SetupTab, useSetup, counts } from './athena-setup.js';
 
+const { CaseDetail, CaseRow, Incidents, IncidentDetail, IncidentRow, Knowledge } = records;
+const InboxView = records.Inbox || records.Cases;
+
+// The Athena tab: [id, icon, name, console page (embedded views), roles that see it (all when absent)].
+// Native views read Athena's API; embedded ones show the console's own page without its shell (athena-embed.js).
 const VIEWS = [
   ['overview', 'gauge', 'Overview'],
+  ['inbox', 'chat', 'Inbox'],
   ['approvals', 'verified', 'Approvals'],
-  ['cases', 'chat', 'Cases'],
   ['incidents', 'unverified', 'Incidents'],
   ['knowledge', 'knowledge', 'Knowledge'],
-  ['usage', 'usage', 'Usage & status'],
+  ['projects', 'layers', 'Projects', '/products', ['admin', 'lead', 'operator']],
+  ['people', 'users', 'People', '/settings/users', ['admin']],
+  ['goals', 'star', 'Goals', '/goals'],
+  ['watched', 'eye', 'Watched pages', '/watched-pages', ['admin', 'lead', 'operator']],
+  ['usage', 'usage', 'Usage'],
+  ['settings', 'settings', 'Settings', '/settings', ['admin', 'lead', 'operator']],
 ];
 const SETUP_VIEW = ['setup', 'list', 'Setup']; // only for those Athena shows setup to (Admins)
+const ALIASES = { cases: 'inbox' };
 
 export function AthenaScreen() {
-  const { route, enabled, pending } = useStore((s) => ({ route: s.route, enabled: !!s.config?.athena?.enabled, pending: s.athenaPending }));
+  const { route, enabled, pending, role, frameTitle } = useStore((s) => ({ route: s.route, enabled: !!s.config?.athena?.enabled,
+    pending: s.athenaPending, role: s.athenaUser?.role || '', frameTitle: s.athenaFrameTitle }));
   const scroller = useRef(null);
   const setup = useSetup({ off: !enabled });
-  const views = setup.data || route.view === 'setup' ? [...VIEWS, SETUP_VIEW] : VIEWS;
-  const view = views.find(([id]) => id === route.view) || VIEWS[0];
-  const detail = (view[0] === 'cases' || view[0] === 'incidents') && route.id;
+  const mine = VIEWS.filter((v) => !v[4] || !role || v[4].includes(role));
+  const views = setup.data || route.view === 'setup' ? [...mine, SETUP_VIEW] : mine;
+  const asked = ALIASES[route.view] || route.view;
+  const view = views.find(([id]) => id === asked) || VIEWS.find(([id]) => id === asked) || VIEWS[0];
+  const framed = route.query?.p || view[3];
+  const detail = (view[0] === 'inbox' || view[0] === 'incidents') && route.id;
   useEffect(() => { scroller.current?.scrollTo(0, 0); }, [view[0], route.id]);
   if (!enabled) {
     return html`<div class="ath"><${Header} />
@@ -32,21 +48,22 @@ export function AthenaScreen() {
         <div class="big">The Athena dashboard is off</div>
         <div class="sub">Set ATHENA_URL and ATHENA_REVIEWER_TOKEN in the server’s .env, then restart it.</div></div></div>`;
   }
-  const page = view[0] === 'approvals' ? html`<${Approvals} />`
-    : view[0] === 'cases' ? (detail ? html`<${CaseDetail} id=${route.id} key=${route.id} />` : html`<${Cases} />`)
+  const page = framed ? html`<${AthenaFrame} path=${framed} />`
+    : view[0] === 'approvals' ? html`<${Approvals} />`
+    : view[0] === 'inbox' ? (detail ? html`<${CaseDetail} id=${route.id} key=${route.id} />` : html`<${InboxView} />`)
     : view[0] === 'incidents' ? (detail ? html`<${IncidentDetail} id=${route.id} key=${route.id} />` : html`<${Incidents} />`)
     : view[0] === 'knowledge' ? html`<${Knowledge} />`
     : view[0] === 'usage' ? html`<${UsageStatus} />`
     : view[0] === 'setup' ? html`<${SetupTab} />`
     : html`<${Overview} />`;
-  return html`<div class="ath">
-    <${Header} view=${view} id=${detail ? route.id : ''} />
+  return html`<div class=${cx('ath', framed && 'ath-framed')}>
+    <${Header} view=${view} id=${detail ? route.id : ''} sub=${framed && route.query?.p ? frameTitle : ''} />
     <nav class="ath-nav" aria-label="Athena">
       ${views.map(([id, icon, name]) => html`<a key=${id} href=${`#/athena/${id}`} class=${cx(id === view[0] && 'on')} aria-current=${id === view[0] ? 'page' : undefined}>
         <${Icon} name=${icon} size=${15} />${name}${id === 'approvals' && pending > 0 && html`<span class="count" aria-label=${`${pending} waiting`}>${pending}</span>`}
         ${id === 'setup' && setup.data && html`<${SetupCount} steps=${setup.data.steps} />`}</a>`)}
     </nav>
-    <div class="ath-scroll" ref=${scroller}><div class="ath-page">${page}</div></div>
+    ${framed ? page : html`<div class="ath-scroll" ref=${scroller}><div class="ath-page">${page}</div></div>`}
   </div>`;
 }
 
@@ -56,14 +73,16 @@ function SetupCount({ steps }) {
   return html`<span class=${cx('setup-count', handled < c.total && 'warn')} aria-label=${`${c.done} of ${c.total} done`}>${c.done}/${c.total}</span>`;
 }
 
-function Header({ view, id }) {
+function Header({ view, id, sub }) {
   return html`<header class="chat-header">
     <button class="ib phone-only" aria-label="Open menu" onClick=${() => store.set({ drawer: true })}><${Icon} name="menu" /></button>
     <nav class="crumbs" aria-label="Breadcrumb">
       <a class="crumb-root" href="#/athena"><${OwlMark} size=${16} />Athena</a>
       ${view && html`<span class="crumb-sep">/</span>${id
         ? html`<a class="crumb-root" href=${`#/athena/${view[0]}`}>${view[2]}</a><span class="crumb-sep">/</span><span class="crumb-title" style="cursor: default"><span class="mono">${id}</span></span>`
-        : html`<span class="crumb-title" style="cursor: default" aria-current="page"><span>${view[2]}</span></span>`}`}
+        : sub && sub !== view[2]
+          ? html`<a class="crumb-root" href=${`#/athena/${view[0]}`}>${view[2]}</a><span class="crumb-sep">/</span><span class="crumb-title" style="cursor: default" aria-current="page"><span>${sub}</span></span>`
+          : html`<span class="crumb-title" style="cursor: default" aria-current="page"><span>${view[2]}</span></span>`}`}
     </nav>
     <div class="phone-title phone-only"><span class="pt">Athena</span>${view && html`<span class="ps">${id || view[2]}</span>`}</div>
     ${view && html`<div class="header-actions"><button class="ib" aria-label="Refresh" title="Refresh" onClick=${refresh}><${Icon} name="refresh" /></button></div>`}

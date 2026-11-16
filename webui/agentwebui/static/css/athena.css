@@ -334,3 +334,6 @@ a.brief-item:hover { background: var(--bg-hover); }
 }
 .setup-next .acts { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .brief-title { flex: 1 1 260px; min-width: 0; }
+
+/* Athena's console pages in the Athena tab (athena-embed.js): the page fills the tab and scrolls inside itself */
+.ath-framed .ath-frame { flex: 1; min-height: 0; width: 100%; border: 0; display: block; background: var(--bg); }
