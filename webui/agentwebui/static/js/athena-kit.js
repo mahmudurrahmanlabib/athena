@@ -1,8 +1,9 @@
 // The Athena dashboard's plumbing and shared parts: the bridge to Athena's reviewer API (/api/athena/…), loading and
 // polling, times, pills, and the draft card that Approvals and a case both show. Athena-specific (this fork).
 // Everything Athena sends can hold customer data, so it is always rendered as text, never as HTML.
-import { html, useState, useEffect, useRef, store, toast, cx, ago, ApiError } from './lib.js';
+import { html, useState, useEffect, useRef, store, useStore, toast, cx, ago, local, navigate, ApiError } from './lib.js';
 import { Icon } from './icons.js';
+import { pageHref } from './athena-embed.js';
 
 const POLL_MS = 30000;
 const REFRESH = 'awl:athena-refresh';
@@ -154,7 +155,7 @@ export const Text = ({ children, class: klass }) => html`<div class=${cx('ath-te
 // --- pills ---
 const TONE = {
   sev1: 'bad', sev2: 'warn', new: 'ac', investigating: 'ac', escalated: 'bad', resolved: 'ok', open: 'bad', recovering: 'warn',
-  up: 'ok', ok: 'ok', down: 'bad', proposed: 'warn', verified: 'ok', rejected: 'bad', pending: 'warn', approved: 'ok', sent: 'ok',
+  up: 'ok', ok: 'ok', down: 'bad', proposed: 'warn', needs_review: 'warn', verified: 'ok', rejected: 'bad', pending: 'warn', approved: 'ok', sent: 'ok',
   failed: 'bad', merged: 'ac', released: 'ac', deployed: 'ac',
 };
 export const Pill = ({ value, tone, icon, title }) => (value == null || value === '' ? null
@@ -198,8 +199,128 @@ export function Failure({ error, what = 'this', onRetry }) {
 export const Stale = ({ error }) => (error ? html`<div class="nt warn" role="status"><${Icon} name="offline" />
   <div><b>Showing what loaded last</b><p>${error.message}</p></div></div>` : null);
 
+// --- words before codes ---
+// A case's severity and status in words, the code second (inbox_stats.SEVERITY_WORDS and STATUS_WORDS).
+export const SEVERITY = { sev1: ['Urgent', 'bad'], sev2: ['High', 'warn'], sev3: ['Normal', ''], sev4: ['Low', ''] };
+export const STATUS = { new: ['New', 'ac'], triaged: ['Triaged', ''], investigating: ['Investigating', ''],
+  awaiting_customer: ['Waiting on customer', ''], escalated: ['With engineering', 'warn'], resolved: ['Resolved', 'ok'], closed: ['Closed', ''] };
+export const sevCode = (sev) => String(sev || '').toUpperCase().replace('SEV', 'Sev ');
+export function Severity({ value, words, tone }) {
+  if (!value) return null;
+  const [w, t] = SEVERITY[value] || [label(value), ''];
+  return html`<span class=${cx('pill', tone ?? t)} title=${sevCode(value)}>${words || w}</span>`;
+}
+export function Status({ value, words }) {
+  if (!value) return null;
+  const [w, t] = STATUS[value] || [label(value), ''];
+  return html`<span class=${cx('pill', t)}>${words || w}</span>`;
+}
+
+// Where a case came from: a ticket, a live chat or a query (inbox_stats.channel_kind), as a glyph in the Icons
+// board's stroke family.
+const GLYPHS = {
+  ticket: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z', 'm22 7-10 6L2 7'],
+  live_chat: ['M7.9 20A9 9 0 1 0 4 16.1L2 22Z'],
+  query: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z', 'M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3', 'M12 17h.01'],
+};
+export const KindGlyph = ({ kind, size = 16 }) => html`<svg class="i" viewBox="0 0 24 24" aria-hidden="true" style=${`width: ${size}px; height: ${size}px`}>
+  ${(GLYPHS[kind] || GLYPHS.query).map((d) => html`<path d=${d} />`)}</svg>`;
+
+// A console path (/drafts/…, /cases/…, /knowledge) as a place in this app: Athena's own views where there is one,
+// else the console page inside the Athena tab.
+export function chatHref(path) {
+  const p = String(path || '');
+  if (p.startsWith('#/')) return p;
+  const m = p.match(/^\/(drafts|cases|incidents)\/([A-Za-z0-9_-]+)/);
+  if (m?.[1] === 'drafts') return `#/athena/approvals?open=${encodeURIComponent(m[2])}`;
+  if (m?.[1] === 'cases') return `#/athena/inbox/${encodeURIComponent(m[2])}`;
+  if (m?.[1] === 'incidents') return `#/athena/incidents/${encodeURIComponent(m[2])}`;
+  if (p.startsWith('/approvals')) return '#/athena/approvals';
+  if (p.startsWith('/inbox')) return `#/athena/inbox${p.slice(6).split('#')[0]}`;
+  if (p.startsWith('/knowledge')) return '#/athena/knowledge';
+  return p.startsWith('/') ? pageHref(p) : null;
+}
+
+// --- the person's project: the sidebar's Project switcher sets it for every view that lists cases or knowledge ---
+// `?project=all` widens one view to every project the person works. `ready` is false until the projects are loaded,
+// so a view never shows every project's numbers for a moment before narrowing.
+export function useProjectScope() {
+  const { projects, current, query } = useStore((s) => ({ projects: s.athenaProjects, current: s.athenaProject, query: s.route?.query }));
+  const list = Array.isArray(projects) ? projects : [];
+  const all = query?.project === 'all' && list.length > 1;
+  const project = all ? null : list.find((p) => p.id === current) || list[0] || null;
+  return { ready: projects !== undefined, projects: list, project, all, param: project ? `project=${encodeURIComponent(project.id)}` : '' };
+}
+
+// The project a view shows, and a picker when there's more than one: picking a project moves the sidebar's switcher too.
+export function ProjectScope({ scope, base, id = 'ath-project' }) {
+  if (!scope.projects.length) return null;
+  if (scope.projects.length === 1) return html`<span class="ath-scope" title="Your project"><span class="k">Project</span>${scope.projects[0].name}</span>`;
+  const pick = (value) => {
+    const query = { ...(store.get().route?.query || {}) };
+    delete query.project;
+    if (value === 'all') query.project = 'all';
+    else {
+      const p = scope.projects.find((x) => x.id === value);
+      if (p) {
+        local.set('athenaProject', p.id);
+        store.set({ athenaProject: p.id });
+        import('./athena-home.js').then((m) => m.pickProject(p)).catch(() => {}); // the sidebar's chat project follows
+      }
+    }
+    const q = new URLSearchParams(Object.entries(query).filter(([, v]) => v)).toString();
+    navigate(`${base}${q ? `?${q}` : ''}`);
+  };
+  return html`<label class="sr" for=${id}>Project</label>
+    <select id=${id} class="sel ath-select ath-scope-sel" value=${scope.all ? 'all' : scope.project?.id || ''} onChange=${(e) => pick(e.target.value)}>
+      ${scope.projects.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
+      <option value="all">All your projects</option>
+    </select>`;
+}
+
+// A heading with its lead and, on the right, what the page acts on.
+export const Title = ({ title, lead, action }) => html`<div class="ath-title">
+  <div class="ath-grow"><h1>${title}</h1>${lead && html`<p class="lead">${lead}</p>`}</div>${action && html`<div class="ath-title-side">${action}</div>`}</div>`;
+
 // --- a draft waiting for approval: approve the exact revision on screen, edit it into a new one, or reject it ---
-export function DraftCard({ draft, onChanged, withCase = true }) {
+// It shows its text and its sources (the knowledge it cites, its evidence) above Approve; there is no bulk approve.
+// `head` false leaves out the heading when the draft opens inside a row that already says what it is (Approvals).
+// A draft's kind in words (overview.KIND_WORDS).
+export const DRAFT_KINDS = { reply: 'Reply', followup: 'Follow-up', ack: 'Acknowledgment', community_reply: 'Community reply',
+  dev_issue: 'File an issue', dev_issue_comment: 'Issue comment', action: 'Action', notice: 'Customer notice', resolution: 'Resolution',
+  info_request: 'Request for details' };
+export const draftKind = (kind) => DRAFT_KINDS[kind] || label(kind) || 'Draft';
+const LEVEL_WORDS = { 0: 'Runs on its own', 1: 'Runs on its own', 2: 'Runs by policy', 3: 'Needs one approval', 4: 'Needs an L4 reviewer', 5: 'Needs two people' };
+export const levelWords = (level) => LEVEL_WORDS[level] || `Level ${level}`;
+export const LevelWords = ({ level, words }) => html`<span class="ath-level"><span class=${cx('pill', level >= 5 ? 'bad' : level >= 4 ? 'warn' : 'ac')}>${words || levelWords(level)}</span>
+  <span class="tn" title=${`Needs a reviewer cleared for L${level}`}>L${level}</span></span>`;
+
+function Sources({ draft, id }) {
+  const cited = draft.sources?.knowledge || [];
+  const evidence = draft.sources ? draft.sources.evidence || [] : (Array.isArray(draft.evidence) ? draft.evidence : draft.evidence ? [draft.evidence] : [])
+    .map((e) => ({ text: show(e), url: webUrl(e) }));
+  const citedIds = new Set(cited.map((k) => k.id));
+  const rest = evidence.filter((e) => !cited.length || !citedIds.has(String(e.text).split(':')[0].trim()));
+  if (!cited.length && !rest.length) {
+    return html`<div class="ath-sources none"><span class="cap">Sources</span><span>No sources. Check the text against the case before you approve.</span></div>`;
+  }
+  return html`<section class="ath-sources" aria-labelledby=${`${id}-src`}>
+    <h4 id=${`${id}-src`} class="cap">Sources<span class="meta">${cited.length + rest.length}</span></h4>
+    <ul>
+      ${cited.map((k) => html`<li key=${k.id} class="ath-source">
+        <${Icon} name="knowledge" size=${14} />
+        <a href=${`#/athena/knowledge?q=${encodeURIComponent(k.id)}`} class="ath-grow ath-ellipsis">${k.title || k.id}</a>
+        ${k.internal && html`<span class="pill warn" title="Internal knowledge is never quoted to customers">Internal</span>`}
+        <${Pill} value=${k.status} title=${k.status_words} /><span class="tn">${k.id}</span></li>`)}
+      ${rest.map((e, i) => html`<li key=${`e${i}`} class="ath-source">
+        <${Icon} name=${e.url ? 'link' : 'file-text'} size=${14} />
+        ${e.url ? html`<a href=${e.url} target="_blank" rel="noopener noreferrer" class="ath-grow ath-wrapline">${e.text}</a>`
+          : html`<span class="ath-grow ath-wrapline">${e.text}</span>`}</li>`)}
+    </ul>
+  </section>`;
+}
+
+export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
   const [shown, setShown] = useState(draft); // approving binds to the revision and hash on screen
   const [changed, setChanged] = useState(false);
   const [mode, setMode] = useState(null); // 'edit' | 'reject'
@@ -209,17 +330,17 @@ export function DraftCard({ draft, onChanged, withCase = true }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState(null);
   const [done, setDone] = useState(null);
-  const [evidenceOpen, setEvidenceOpen] = useState(true);
   const root = useRef(null);
   useEffect(() => { if (mode) root.current?.querySelector(mode === 'edit' ? 'textarea' : 'input')?.focus(); }, [mode]);
   useEffect(() => {
-    if (draft.revision === shown.revision && draft.content_hash === shown.content_hash) return;
+    if (draft.revision === shown.revision && draft.content_hash === shown.content_hash) { setShown((x) => ({ ...x, ...draft })); return; }
     setShown(draft);
     setChanged(true); // someone else changed it: say so, so an approval never lands on text nobody read
     if (mode !== 'edit') { setBody(draft.body || ''); setSubject(draft.subject || ''); }
   }, [draft.revision, draft.content_hash]);
   const hasSubject = shown.subject != null && shown.subject !== '';
   const title = shown.case_title || shown.case_id || 'this draft';
+  const canApprove = shown.can_approve !== false;
 
   const act = async (verb, payload, after) => {
     setBusy(verb);
@@ -234,12 +355,12 @@ export function DraftCard({ draft, onChanged, withCase = true }) {
     onChanged?.();
   });
   const reject = () => act('reject', note.trim() ? { note: note.trim() } : {}, (r) => {
-    setDone({ text: 'Rejected. Athena will rework it.', status: r?.status });
+    setDone({ text: 'Sent back. Athena will rework it.', status: r?.status });
     toast(`Rejected the draft for “${title}”.`);
     onChanged?.();
   });
   const save = () => act('edit', hasSubject ? { body, subject } : { body }, (next) => {
-    setShown(next);
+    setShown({ ...shown, ...next });
     setChanged(false);
     setMode(null);
     setBody(next.body || '');
@@ -250,36 +371,30 @@ export function DraftCard({ draft, onChanged, withCase = true }) {
   const cancel = () => { setMode(null); setBody(shown.body || ''); setSubject(shown.subject || ''); setNote(''); setError(null); };
   const escape = (e) => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } };
   const unchanged = body === (shown.body || '') && subject === (shown.subject || '');
-  const evidence = Array.isArray(shown.evidence) ? shown.evidence : shown.evidence ? [shown.evidence] : [];
   const id = `drf-${shown.id}`;
 
   if (done) {
     return html`<div class="nt ok" role="status"><${Icon} name="success" /><div><b>${done.text}</b>
       <p>${title}${done.status ? ` · now ${label(done.status).toLowerCase()}` : ''}</p></div></div>`;
   }
-  return html`<article class="card ath-draft" ref=${root} aria-labelledby=${`${id}-h`}>
-    <div class="ath-draft-head">
-      <div class="ath-line">
-        <h3 id=${`${id}-h`} class="ath-draft-kind">${label(shown.kind) || 'Draft'}</h3>
-        <${Level} level=${shown.level} />
-        <span class="tn" title="Revision">r${shown.revision}</span>
+  return html`<article class=${cx('card ath-draft', !head && 'bare')} ref=${root} aria-labelledby=${head ? `${id}-h` : undefined} aria-label=${head ? undefined : shown.title || draftKind(shown.kind)}>
+    ${head && html`<div class="ath-draft-head">
+      <div class="ath-line ath-wrap">
+        <h3 id=${`${id}-h`} class="ath-draft-kind">${shown.title || draftKind(shown.kind)}</h3>
+        <${LevelWords} level=${shown.level} words=${shown.level_words} />
         <${Confidence} value=${shown.confidence} />
         ${changed && html`<span class="pill warn" title="Athena or another reviewer changed this draft since it was first shown">Changed</span>`}
         <span class="ath-grow"></span>
-        <span class="meta"><${When} at=${shown.created_at} /></span>
+        <span class="meta">r${shown.revision} · <${When} at=${shown.created_at} /></span>
       </div>
-      ${withCase && shown.case_id && html`<a class="ath-case-link" href=${`#/athena/cases/${encodeURIComponent(shown.case_id)}`}>
+      ${withCase && shown.case_id && html`<a class="ath-case-link" href=${`#/athena/inbox/${encodeURIComponent(shown.case_id)}`}>
         <span class="ath-ellipsis">${shown.case_title || 'Untitled case'}</span><span class="tn">${shown.case_id}</span></a>`}
-      ${(shown.connector || shown.destination) && html`<div class="ath-dest"><${Icon} name="arrow-right" size=${13} />
-        <span>${shown.connector ? `Through ${shown.connector}` : 'Goes'}${shown.destination ? ` to ${shown.destination}` : ''}</span></div>`}
-    </div>
-    ${shown.internal_summary && html`<div class="ath-summary"><div class="cap">For the reviewer</div><${Text}>${shown.internal_summary}<//></div>`}
-    ${evidence.length > 0 && html`<div class="ath-evidence">
-      <button class="ath-toggle" aria-expanded=${evidenceOpen} aria-controls=${`${id}-ev`} onClick=${() => setEvidenceOpen(!evidenceOpen)}>
-        <${Icon} name="chevron-right" size=${14} class="chev" />Evidence<span class="meta">${evidence.length}</span></button>
-      ${evidenceOpen && html`<ul id=${`${id}-ev`}>${evidence.map((e, i) => html`<li key=${i}><${Text}>${show(e)}<//></li>`)}</ul>`}
     </div>`}
-    ${shown.action && html`<div class="ath-action"><div class="cap">Action it runs</div><pre class="cmd">${JSON.stringify(shown.action, null, 2)}</pre></div>`}
+    ${!head && changed && html`<div class="nt warn ath-inline" role="status"><${Icon} name="unverified" /><div><b>Changed since you opened it</b>
+      <p>Athena or another reviewer saved r${shown.revision}. Read it again before you approve.</p></div></div>`}
+    ${(shown.connector || shown.destination) && html`<div class="ath-dest"><${Icon} name="arrow-right" size=${13} />
+      <span>${shown.connector ? `Through ${shown.connector}` : 'Goes'}${shown.destination ? ` to ${shown.destination}` : ''}</span></div>`}
+    ${shown.internal_summary && html`<div class="ath-summary"><div class="cap">For the reviewer</div><${Text}>${shown.internal_summary}<//></div>`}
     ${mode === 'edit' ? html`<div class="ath-draft-body ath-form" onKeyDown=${escape}>
         ${hasSubject && html`<div class="f"><label for=${`${id}-subj`}>Subject</label>
           <input id=${`${id}-subj`} class="inp" value=${subject} onInput=${(e) => setSubject(e.target.value)} /></div>`}
@@ -291,6 +406,10 @@ export function DraftCard({ draft, onChanged, withCase = true }) {
         ${hasSubject && html`<div class="ath-subject"><span class="cap">Subject</span><span>${shown.subject}</span></div>`}
         <${Text} class="ath-message">${shown.body}<//>
       </div>`}
+    ${shown.action && html`<div class="ath-action"><div class="cap">Action it runs</div><pre class="cmd">${JSON.stringify(shown.action, null, 2)}</pre></div>`}
+    <${Sources} draft=${shown} id=${id} />
+    ${(shown.warnings || []).map((w) => html`<div class="nt warn ath-inline" role="note" key=${w}><${Icon} name="unverified" /><div><p>${w}</p></div></div>`)}
+    ${shown.scheduled && html`<div class="nt info ath-inline" role="note"><${Icon} name="waiting" /><div><p>Athena is about to send this for you (auto-send). Approve, edit or reject it to decide yourself.</p></div></div>`}
     ${error && html`<div class="nt err ath-inline" role="alert"><${Icon} name="error" />
       <div class="ath-grow"><b>${error.status === 409 ? `Couldn’t ${error.verb} this revision` : `Couldn’t ${error.verb} the draft`}</b><p>${error.message}</p></div>
       ${error.status === 409 && html`<button class="btn btn-sm" onClick=${() => { setError(null); onChanged?.(); }}>Reload</button>`}</div>`}
@@ -305,7 +424,8 @@ export function DraftCard({ draft, onChanged, withCase = true }) {
         <button class="btn btn-dq" disabled=${!!busy} onClick=${reject}>${busy === 'reject' ? 'Rejecting…' : 'Reject draft'}</button>
         <button class="btn btn-g" onClick=${cancel}>Cancel</button>`
       : html`
-        <button class="btn btn-p" disabled=${!!busy} onClick=${approve}><${Icon} name="check" />${busy === 'approve' ? 'Approving…' : `Approve r${shown.revision}`}</button>
+        ${canApprove ? html`<button class="btn btn-p" disabled=${!!busy} onClick=${approve}><${Icon} name="check" />${busy === 'approve' ? 'Approving…' : `Approve r${shown.revision}`}</button>`
+          : html`<span class="ath-cannot"><${Icon} name="locked" size=${14} />Needs a reviewer cleared for L${shown.level}</span>`}
         <button class="btn" disabled=${!!busy} onClick=${() => { setError(null); setMode('edit'); }}><${Icon} name="pencil" />Edit</button>
         <button class="btn btn-g" disabled=${!!busy} onClick=${() => { setError(null); setMode('reject'); }}><${Icon} name="close" />Reject…</button>`}
     </div>
