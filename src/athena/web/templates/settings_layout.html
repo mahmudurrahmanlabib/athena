@@ -2,6 +2,8 @@
 {#- Settings pages: {% extends "settings_layout.html" %}{% set tab = 'users' %} at the top, then {% block content %}.
     The Settings nav (settings_nav.html, entries from web/ui.py SETTINGS_LINKS) sits beside the content. -#}
 {% import "_ui.html" as ui %}
-{% set side_on = true %}
+{%- set in_tab = request.state is defined and request.state.embed is defined and request.state.embed %}
+{#- In the chat app, People and Projects are Athena-tab sections of their own: no Settings menu beside them. #}
+{% set side_on = not (in_tab and tab is defined and tab in ('users', 'projects')) %}
 {% block crumbs %}{{ ui.crumbs([('Settings', none), (settings_label(tab) or 'Settings', none)]) }}{% endblock %}
 {% block sidebar %}{% include "settings_nav.html" %}{% endblock %}

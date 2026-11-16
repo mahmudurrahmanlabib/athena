@@ -8,7 +8,8 @@
   <a class="subnav-back" href="/">{{ ui.icon('chevron-left', 14) }}Back to console</a>
   {%- endif %}
   <span class="eyebrow">Settings</span>
-  {%- for l in links if l.group == 'settings' %}
+  {%- set in_tab = request.state is defined and request.state.embed is defined and request.state.embed %}
+  {%- for l in links if l.group == 'settings' and not (in_tab and l.key in ('users', 'projects')) %}
   <a class="subnav-link" href="{{ l.href }}"{% if tab is defined and tab == l.key %} aria-current="page"{% endif %}>{{ ui.tile(l.icon, 'sm') }}<span class="label">{{ l.label }}</span>{% if l.count is not none %}<span class="count">{{ l.count }}</span>{% endif %}</a>
   {%- endfor %}
   {%- if dev and me and me.role == 'admin' %}
