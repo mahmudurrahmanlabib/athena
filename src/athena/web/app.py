@@ -43,7 +43,9 @@ from .autosend_api import autosend_router
 from .chat import WebChat
 from .feedback_api import feedback_public_router, feedback_router
 from .flags_api import flags_router
+from .knowledge import is_lead
 from .techwatch_api import techwatch_router
+from .views_api import views_router
 
 log = logging.getLogger("athena.web")
 Reviewer = Principal  # who the console's `reviewer` dependency returns (athena.identity), however they signed in
@@ -187,6 +189,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     app.include_router(flags_router(athena, reviewer))  # /api/flags: features.risk_flags
     app.include_router(automation_router(athena, reviewer))  # /api/n8n-tools, /api/levels: n8n_tools, product_levels
     app.include_router(autosend_router(athena, reviewer))  # /api/me/auto-sends: features.auto_send
+    app.include_router(views_router(athena, reviewer))  # the chat app's Athena views: /api/inbox/stats, /api/me/now, ...
 
     @app.get("/api/inbox")
     async def api_inbox(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
@@ -306,6 +309,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         if status not in ("verified", "rejected", "deprecated"):
             raise HTTPException(422, "status must be verified, rejected or deprecated")
         acting(r)
+        if not is_lead(athena.identity.get(r.id) or r):  # the console's rule (web/knowledge.py): a lead decides
+            raise HTTPException(403, "only a lead can verify, reject or deprecate knowledge; propose it instead")
         visible_knowledge(r, entry_id)
         entry = athena.knowledge.set_status(entry_id, status, r.id)
         if entry is None:
@@ -353,9 +358,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         acting(r)
         if not scope_for(r).allows_knowledge(payload.get("product")):
             raise HTTPException(403, "that product belongs to another team")
+        lead = is_lead(athena.identity.get(r.id) or r)  # a lead's entry is verified; anyone else's waits for a lead
         k = athena.knowledge.add(payload["title"], payload["body"], kind=payload.get("kind", "doc"), source=payload.get("source", ""),
-                                 product=payload.get("product"), version=payload.get("version"), status="verified", created_by=r.id)
-        return {"id": k.id}
+                                 product=payload.get("product"), version=payload.get("version"),
+                                 status="verified" if lead else "proposed", created_by=r.id)
+        return {"id": k.id, "status": k.status}
 
     # ----- chat: Agent WebUI / Pydantic AI chat UI (Vercel AI SDK) and AG-UI ----------
 

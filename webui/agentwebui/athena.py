@@ -36,6 +36,13 @@ ALLOWED = {
                        r"|me/notifications/seen"),
     "PUT": re.compile(r"me/profile"),
 }
+# The Athena tab's views read these too (redesign round 3). Added here, one per line, so the list above stays as it is.
+ALLOWED["GET"] = re.compile(ALLOWED["GET"].pattern
+                            + r"|inbox/stats"  # Inbox: its numbers, 14-day series and open cases
+                            + r"|me/now"  # Overview: what needs the person now, the week, quests, recent activity
+                            + r"|approvals"  # Approvals: drafts with words, project, waiting time and sources
+                            + r"|knowledge/list"  # Knowledge: entries, counts per status and what the person may do
+                            + r"|usage/month")  # Usage: this month's model usage and the background budget
 
 
 @dataclass

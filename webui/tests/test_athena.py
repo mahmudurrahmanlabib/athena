@@ -127,6 +127,24 @@ async def test_the_home_and_setup_paths_pass_through(settings_for, client_for, f
         assert fake_athena.seen[-1]["path"] == f"/api/{path}"
 
 
+async def test_the_views_paths_pass_through_with_their_query(settings_for, client_for, fake_athena):
+    """Inbox, Overview, Approvals, Knowledge and Usage read these (redesign round 3); Athena decides who sees what."""
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    for path, query in (("inbox/stats", "project=prd_1&kind=tickets"), ("me/now", "project=prd_1"),
+                        ("approvals", "project=prd_1&kind=reply"), ("knowledge/list", "status=proposed&q=import"),
+                        ("usage/month", "")):
+        answer = await client.get(f"/api/athena/{path}" + (f"?{query}" if query else ""))
+        assert answer.status == 404 and await answer.json() == {"detail": "Not Found"}  # this fake Athena has none of them
+        sent = fake_athena.seen[-1]
+        assert sent["method"] == "GET" and sent["path"] == f"/api/{path}"
+        assert sent["query"] == dict(pair.split("=") for pair in query.split("&") if pair)
+    for method, path in (("POST", "approvals"), ("POST", "inbox/stats"), ("GET", "inbox/stats/x"), ("GET", "me/now/x"),
+                         ("GET", "knowledge/list/x"), ("PUT", "usage/month"), ("GET", "usage/months")):
+        before = len(fake_athena.seen)
+        refused = await client.request(method, f"/api/athena/{path}", json={} if method in ("POST", "PUT") else None)
+        assert refused.status == 404 and len(fake_athena.seen) == before
+
+
 async def test_the_person_saves_their_own_profile_with_put(settings_for, client_for, fake_athena):
     client = await client_for(athena_settings(settings_for, fake_athena))
     saved = await client.put("/api/athena/me/profile", json={"auto_send": "routine"})
