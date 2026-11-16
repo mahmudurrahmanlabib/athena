@@ -7,6 +7,7 @@ import { Icon } from './icons.js';
 import { useAthena, refresh, label, num, short, show, Section, Empty, Skeleton, Failure, Stale, DraftCard, Pill, OwlMark } from './athena-kit.js';
 import * as records from './athena-records.js';
 import { AthenaFrame } from './athena-embed.js';
+import { AthenaBell } from './athena-bell.js';
 import { SetupTab, useSetup, counts } from './athena-setup.js';
 
 const { CaseDetail, CaseRow, Incidents, IncidentDetail, IncidentRow, Knowledge } = records;
@@ -85,7 +86,7 @@ function Header({ view, id, sub }) {
           : html`<span class="crumb-title" style="cursor: default" aria-current="page"><span>${view[2]}</span></span>`}`}
     </nav>
     <div class="phone-title phone-only"><span class="pt">Athena</span>${view && html`<span class="ps">${id || view[2]}</span>`}</div>
-    ${view && html`<div class="header-actions"><button class="ib" aria-label="Refresh" title="Refresh" onClick=${refresh}><${Icon} name="refresh" /></button></div>`}
+    ${view && html`<div class="header-actions"><${AthenaBell} /><button class="ib" aria-label="Refresh" title="Refresh" onClick=${refresh}><${Icon} name="refresh" /></button></div>`}
   </header>`;
 }
 
