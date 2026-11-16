@@ -18,7 +18,7 @@ import httpx
 from sqlalchemy import or_, select
 
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
-from .policy import Level
+from .policy import NOT_REVIEWERS, Level
 from .redact import redact
 from .scope import Scope, scope_for
 from .tooling import Tool, ToolContext, schema
@@ -26,8 +26,9 @@ from .tooling import Tool, ToolContext, schema
 if TYPE_CHECKING:
     from .runtime import Athena
 
-# (tool, input) -> "allow" | "reject" | "cancelled"; supplied by interactive surfaces such as ACP.
-PermissionFn = Callable[[Tool, dict[str, Any]], Awaitable[str]]
+# (tool, input) -> "allow" | "reject" | "cancelled"; supplied by interactive surfaces such as ACP. A tool that can say
+# its change in plain words (Tool.preview) is asked about as (tool, input, summary), so the card shows the summary.
+PermissionFn = Callable[..., Awaitable[str]]
 
 CASE_STATUSES = ("new", "triaged", "investigating", "awaiting_customer", "escalated")
 DEV_STATES = ("open", "fix_proposed", "merged", "released", "deployed", "verified", "closed")
@@ -78,21 +79,29 @@ class Toolbox:
             return ToolOutcome(f"unknown case {tool_input['case_id']}", is_error=True)
         if ctx.origin in READ_ONLY_ORIGINS and tool.level > Level.READ:
             return ToolOutcome(f"{name} isn't available in a {ctx.origin} run, which only reads. Answer from what you have.", is_error=True)
+        summary = None
+        if tool.preview is not None:  # who may and what's allowed, before any approval card
+            try:
+                summary = tool.preview(tool_input, ctx)
+            except ValueError as e:
+                return ToolOutcome(str(e), is_error=True)
 
         athena = self.athena
         level = athena.levels.for_tool(tool, ctx.case_id)  # the product's override, never below the floor
-        if athena.policy.needs_human(level):
+        if tool.confirm or athena.policy.needs_human(level):
             operator = athena.identity.get(ctx.operator or next((r.id for r in athena.config.reviewers if r.acp), None))
             if permission is not None and operator is not None and athena.policy.can_approve(operator, level) \
                     and athena.policy.approvals_required(level) == 1:
-                decision = await permission(tool, tool_input)
+                decision = await (permission(tool, tool_input, summary) if summary else permission(tool, tool_input))
                 athena.db.audit(athena.config.organization_id, operator.id, f"permission.{decision}", ctx.case_id,
                                 tool=name, level=level, via=ctx.origin)
                 if decision != "allow":
                     return ToolOutcome(f"The operator declined {name}. Do not retry it without new information.")
+            elif tool.confirm:  # a person's own change: only they confirm it, here; nobody approves it for them later
+                return ToolOutcome(_no_card(operator, level, interactive=permission is not None), is_error=True)
             else:
                 draft = athena.dispatcher.create_draft(
-                    kind="action", body=_describe_action(tool, tool_input, level), case_id=ctx.case_id,
+                    kind="action", body=_describe_action(tool, tool_input, level, summary), case_id=ctx.case_id,
                     incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
                     internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
                     thread_key=f"{ctx.case_id or ctx.incident_id or 'org'}:action:{name}",
@@ -156,9 +165,26 @@ def _validate(sch: dict[str, Any], data: Any) -> str | None:
     return None
 
 
-def _describe_action(tool: Tool, tool_input: dict[str, Any], level: int | None = None) -> str:
+def _describe_action(tool: Tool, tool_input: dict[str, Any], level: int | None = None, summary: str | None = None) -> str:
     level = tool.level if level is None else level
-    return f"Run `{tool.name}` (L{level}, from {tool.source}) with:\n{json.dumps(tool_input, indent=2, default=str)}"
+    raw = f"Run `{tool.name}` (L{level}, from {tool.source}) with:\n{json.dumps(tool_input, indent=2, default=str)}"
+    return f"{summary}\n\n{raw}" if summary else raw
+
+
+def _no_card(operator: Any, level: int, *, interactive: bool) -> str:
+    """Why a change that waits for the person's own confirmation can't be confirmed in this conversation."""
+    if operator is None:
+        return ("I can't tell who you are in this conversation, so I haven't changed anything. Sign in to Athena's chat "
+                "app and ask there, or make the change in the Athena tab.")
+    if not interactive:
+        return ("I can't show a confirmation card in this conversation, so I haven't changed anything. Make the change in "
+                "the Athena tab, or ask in Athena's chat app with a model that shows approval cards (Claude Code and "
+                "Codex run their own tools, so they can't).")
+    if getattr(operator, "role", None) in NOT_REVIEWERS:
+        return ("Your role doesn't confirm changes in chat, so I haven't changed anything. Make the change in the Athena "
+                "tab, or ask an Admin.")
+    return (f"Changes from chat need someone who may approve L{level}; you may approve up to L{operator.max_level}. "
+            "Nothing changed. Make it in the Athena tab, or ask an Admin.")
 
 
 def _iso(dt: datetime | None) -> str | None:

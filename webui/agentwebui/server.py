@@ -638,7 +638,8 @@ async def send_message(request: web.Request) -> web.StreamResponse:
     user = next((m for m in store.messages(chat["id"]) if m["id"] == user["id"]), user)  # with its versions
     if not chat["title"]:
         store.update_chat(chat["id"], title=(text.splitlines()[0] if text else files[0]["name"])[:60])
-    return await _stream(request, _start(request.app, chat, user, user))
+    meta = await athena.prompt_meta(request, chat)  # Athena hears who wrote it (AUTH_MODE=athena)
+    return await _stream(request, _start(request.app, chat, user, user, acp_meta=meta))
 
 
 async def retry_reply(request: web.Request) -> web.StreamResponse:
@@ -652,7 +653,8 @@ async def retry_reply(request: web.Request) -> web.StreamResponse:
     if last is None:
         return _error(422, "there is no message to answer")
     store.update_chat(chat["id"], touch=False, leaf=last["id"])
-    return await _stream(request, _start(request.app, chat, last, None))
+    meta = await athena.prompt_meta(request, chat)
+    return await _stream(request, _start(request.app, chat, last, None, acp_meta=meta))
 
 
 async def show_version(request: web.Request) -> web.Response:
@@ -666,14 +668,15 @@ async def show_version(request: web.Request) -> web.Response:
     return web.json_response({"messages": store.messages(chat["id"])})
 
 
-def _start(app: web.Application, chat: dict[str, Any], message: dict[str, Any], user: dict[str, Any] | None) -> Turn:
+def _start(app: web.Application, chat: dict[str, Any], message: dict[str, Any], user: dict[str, Any] | None,
+           acp_meta: dict[str, Any] | None = None) -> Turn:
     turn = Turn(chat["id"], save=lambda name, mime, data: _save_blob(app, chat["id"], name, mime, data, "agent"))
     if user:
         turn.emit("user", message=user)
     if not chat["id"].startswith("t"):
         turn.on_ask = lambda: _notify(app, chat, "waiting")
     app[TURNS][chat["id"]] = turn
-    turn.task = asyncio.create_task(_run(app, chat, message, turn))
+    turn.task = asyncio.create_task(_run(app, chat, message, turn, acp_meta))
     return turn
 
 
@@ -1128,7 +1131,8 @@ def _model_label(session: Session) -> str:
     return " · ".join(n for n in names if n)
 
 
-async def _run(app: web.Application, chat: dict[str, Any], message: dict[str, Any], turn: Turn) -> None:
+async def _run(app: web.Application, chat: dict[str, Any], message: dict[str, Any], turn: Turn,
+               acp_meta: dict[str, Any] | None = None) -> None:
     store, meta = _store(app, chat["id"]), {}
     chat = store.get_chat(chat["id"]) or chat  # the model may have changed since the request was read
     try:
@@ -1166,7 +1170,8 @@ async def _run(app: web.Application, chat: dict[str, Any], message: dict[str, An
             meta["agent"] = process.spec.name
             if label := _model_label(session):
                 meta["agent_model"] = label
-            result = await process.prompt(session_id, session, turn, _agent_blocks(app, process, session, chat, message))
+            blocks = _agent_blocks(app, process, session, chat, message)
+            result = await process.prompt(session_id, session, turn, blocks, meta=acp_meta)
             meta["stop_reason"] = result.get("stopReason")
             if isinstance(result.get("usage"), dict):
                 meta["usage"] = result["usage"]
