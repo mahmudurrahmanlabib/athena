@@ -387,7 +387,8 @@ def test_an_admin_reads_each_persons_hours_on_their_people_page(athena):
     c.__enter__()
     assert c.post("/api/auth/login", json={"email": "ada@example.com", "password": PW}).status_code == 200
     html = c.get(f"/settings/users/{sam}").text
-    part = html[html.index('id="pp-hours-h"'):html.index('id="pp-ai-h"')]
+    start = html.index('id="pp-hours-h"')
+    part = html[start:html.index("</section>", start)]  # the hours card only (the role editor's cards follow it)
     assert "Working hours" in html and "17 h a week · Tue, Sat" in part
     assert "Tuesday" in part and "11:00–20:00" in part and "Office" in part and "09:00–13:00 and 14:00–18:00" in part and "Home" in part
     assert "Off: Monday, Wednesday, Thursday, Friday, Sunday" in part and "Time zone Asia/Dhaka" in part
