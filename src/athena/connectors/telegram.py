@@ -31,6 +31,7 @@ class Telegram(Connector):
         return [int(c) for c in self.setting("team_chat_ids", [])]
 
     async def _call(self, method: str, **payload: Any) -> Any:
+        payload = {k: v for k, v in payload.items() if v is not None}  # Telegram refuses a null reply_markup
         r = await self.http.post(f"{self.api}/{method}", json=payload)
         try:
             data = r.json()

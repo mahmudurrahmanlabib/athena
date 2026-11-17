@@ -161,3 +161,22 @@ async def test_telegram_errors_say_why_and_never_carry_the_bot_token(tmp_path):
     with pytest.raises(RuntimeError) as e:
         await conn._call("sendMessage", chat_id=-100, text="hi")
     assert "chat not found" in str(e.value) and "SECRET-TOKEN" not in str(e.value) and "-100" in str(e.value)
+
+
+async def test_telegram_plain_messages_send_no_null_fields():
+    import json
+
+    import httpx
+
+    from athena.connectors.telegram import Telegram
+
+    sent = []
+    conn = Telegram("tg", {"bot_token": "123456:TOKEN", "team_chat_ids": [-100]}, None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    conn._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    await conn.notify("Hello team")
+    assert sent and "reply_markup" not in sent[0] and sent[0]["chat_id"] == -100
