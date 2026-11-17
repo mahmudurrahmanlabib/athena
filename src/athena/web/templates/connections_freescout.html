@@ -6,7 +6,7 @@
 {% block page %}
 {%- set s = (conn or {}).get('settings') or {} %}
 {%- set sec = (conn or {}).get('secrets') or {} %}
-{% call cx.head(['freescout'], 'Connect your FreeScout inbox', "Athena reads every conversation. Replies go back on the same thread, and only after a person approves them.") %}
+{% call cx.head(['freescout'], 'Connect your FreeScout inbox', "Athena reads the conversations of the mailboxes you bring in. Replies go back on the same thread, and only after a person approves them.") %}
 <nav class="seg" aria-label="How Athena reaches FreeScout"><a href="?mode=api"{% if mode == 'api' %} aria-current="page"{% endif %}>API module</a><a href="?mode=mcp"{% if mode == 'mcp' %} aria-current="page"{% endif %}>freescout-mcp</a></nav>
 {% endcall %}
 {% if read_only %}{% call ui.callout(tone='info', title="This inbox is set in athena.yaml") %}<span>Change it in <a href="/settings/config?s=connectors">Settings → Configuration → Connectors</a>, which saves over athena.yaml.</span>{% endcall %}{% endif %}
@@ -27,12 +27,10 @@
     <section class="cx-section"><h2>Found after testing</h2>
       {% if not mailboxes %}<p>Test the connection to list the mailboxes and people this key can see.</p>{% endif %}
       <div class="form-rows">
+        {%- if not mailboxes %}
         <label class="frow" for="f-mailbox_id"><span class="frow-label">Mailbox</span>
-        {%- if mailboxes %}
-          <select id="f-mailbox_id" name="mailbox_id"{% if read_only %} disabled{% endif %}><option value="">All {{ mailboxes|length }} mailbox{{ 'es' if mailboxes|length != 1 }}</option>{% for id, label in mailboxes.items() %}<option value="{{ id }}"{% if s.get('mailbox_id')|string == id|string %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
-        {%- else %}
-          <input type="text" id="f-mailbox_id" name="mailbox_id" value="{{ s.get('mailbox_id', '') }}" inputmode="numeric" placeholder="Empty: every mailbox"{% if read_only %} disabled{% endif %}>
-        {%- endif %}</label>
+          <input type="text" id="f-mailbox_id" name="mailbox_id" value="{{ s.get('mailbox_id', '') }}" inputmode="numeric" placeholder="Empty: every mailbox"{% if read_only %} disabled{% endif %}></label>
+        {%- endif %}
         <label class="frow" for="f-user_id"><span class="frow-label">Replies sent as</span>
         {%- if fs_users %}
           <select id="f-user_id" name="user_id"{% if read_only %} disabled{% endif %}>{% if not s.get('user_id') %}<option value="">Choose a FreeScout user</option>{% endif %}{% for u in fs_users %}<option value="{{ u.id }}"{% if s.get('user_id')|string == u.id|string %} selected{% endif %}>{{ u.name }} (user {{ u.id }})</option>{% endfor %}</select>
@@ -48,11 +46,28 @@
         </div>
         <p class="cx-note">Athena never reaches further than the account itself can.{% if route_exists(request, '/settings/people') %} Choose who may use this inbox in <a href="/settings/people">People and access</a>.{% endif %}</p>
       </fieldset>
-      {% if mailboxes and products %}
+      {% if boxes and boxes.rows %}
+      <div class="fs-boxes" id="mailboxes">
+        <h3 class="eyebrow">Mailboxes</h3>
+        <p class="cx-note">Athena brings in only the mailboxes ticked here{% if boxes.how == 'all' %}. While no mailbox has a project, that is every mailbox; once one has, only the mailboxes with a project come in unless you tick others{% endif %}. Picking a project brings a mailbox in, and moves its cases that have no project to it.</p>
+        <p class="cx-note">Who sees a mailbox’s cases: Admins, and people whose own FreeScout can open that mailbox; someone who hasn’t connected their FreeScout sees the mailboxes of their projects. A mailbox with no project stays with Admins and the people FreeScout lets in.</p>
+        <input type="hidden" name="mailbox_table" value="1">
+        <div class="form-rows">
+          {% for b in boxes.rows %}
+          <div class="frow fs-box">
+            <label class="frow-label fs-box-name" for="mp-{{ b.id }}"><span>{{ b.name }}</span><small>{% if b.cases %}{{ b.cases }} case{{ 's' if b.cases != 1 }} brought in{% else %}No cases yet{% endif %}</small></label>
+            <select id="mp-{{ b.id }}" name="mailbox_product_{{ b.id }}" aria-label="Project for {{ b.name }}"{% if read_only %} disabled{% endif %}><option value="">No project</option>{% for p in products %}<option value="{{ p.slug }}"{% if b.project == p.slug %} selected{% endif %}>{{ p.name or p.slug }}</option>{% endfor %}</select>
+            <label class="fs-in"><input type="checkbox" name="bring_in" value="{{ b.id }}"{% if b.in %} checked{% endif %}{% if read_only %} disabled{% endif %}>Bring in</label>
+          </div>
+          {% endfor %}
+        </div>
+        <p class="cx-note">{{ boxes.pulled }} of {{ boxes.total }} mailbox{{ 'es' if boxes.total != 1 }} brought in.{% if boxes.waiting %} {{ boxes.waiting }} older case{{ 's are' if boxes.waiting != 1 else ' is' }} still being matched to {{ 'their mailboxes' if boxes.waiting != 1 else 'its mailbox' }}, a few each time Athena checks FreeScout. Until then, only Admins and the people of {{ 'each case’s' if boxes.waiting != 1 else 'its' }} project (if it has one) see {{ 'them' if boxes.waiting != 1 else 'it' }}.{% endif %}{% if boxes.others %} {{ boxes.others }} case{{ 's' if boxes.others != 1 }} came from mailboxes this key no longer lists.{% endif %}</p>
+      </div>
+      {% elif mailboxes and products %}
       <h3 class="eyebrow">Which project each mailbox is for</h3>
       <div class="form-rows">
         {% for id, label in mailboxes.items() %}
-        <label class="frow" for="mp-{{ id }}"><span class="frow-label">{{ label }}</span><select id="mp-{{ id }}" name="mailbox_product_{{ id }}"{% if read_only %} disabled{% endif %}><option value="">No project: triage decides</option>{% for p in products %}<option value="{{ p.slug }}"{% if (s.get('mailbox_products') or {}).get(id|string) in (p.slug, p.name) %} selected{% endif %}>{{ p.name or p.slug }}</option>{% endfor %}</select></label>
+        <label class="frow" for="mp-{{ id }}"><span class="frow-label">{{ label }}</span><select id="mp-{{ id }}" name="mailbox_product_{{ id }}"{% if read_only %} disabled{% endif %}><option value="">No project</option>{% for p in products %}<option value="{{ p.slug }}"{% if (s.get('mailbox_products') or {}).get(id|string) in (p.slug, p.name) %} selected{% endif %}>{{ p.name or p.slug }}</option>{% endfor %}</select></label>
         {% endfor %}
       </div>
       {% endif %}
@@ -100,7 +115,7 @@
     </div>
   </div></div>
   {% call ui.dev_details() %}
-  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'freescout' if mode == 'api' else 'freescout_mcp' }}</code>. Settings: <code>url</code>, <code>mailbox_id</code>, <code>user_id</code>, <code>mailbox_products</code>; secrets <code>api_key</code>, <code>webhook_secret</code> (sent as the <code>X-Athena-Secret</code> header).</span>
+  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'freescout' if mode == 'api' else 'freescout_mcp' }}</code>. Settings: <code>url</code>, <code>user_id</code>, <code>mailbox_products</code> (mailbox id → project), <code>bring_in</code> (the mailbox ids pulled; without it the mapped ones, or every mailbox while none is mapped), <code>mailbox_id</code> (one mailbox only); secrets <code>api_key</code>, <code>webhook_secret</code> (sent as the <code>X-Athena-Secret</code> header).</span>
   {% endcall %}
 </aside>
 </div>

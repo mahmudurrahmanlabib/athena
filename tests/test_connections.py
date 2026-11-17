@@ -363,7 +363,7 @@ def test_freescout_connects_finds_mailboxes_and_maps_them_to_projects(tmp_path, 
                                                             "api_key": "fs-key-123456"}, follow_redirects=False)
         assert r.headers["location"] == "/settings/connections/freescout?done=saved"
         page = c.get("/settings/connections/freescout").text
-        assert "All 2 mailboxes" in page and "Klasio desk" in page and "Support Team (user 4)" in page
+        assert "2 of 2 mailboxes brought in" in page and "Klasio desk" in page and "Support Team (user 4)" in page
         assert "fs-key-123456" not in page and "/webhooks/freescout" in page
         klasio = product(athena, "klasio")
         c.post("/settings/connections/freescout", data={"token": token, "mode": "api", "url": "https://help.example.com", "api_key": "",

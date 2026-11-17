@@ -112,6 +112,10 @@ class Intake:
         p = ev.payload
         body = str(p.get("body", "")).strip()
         thread_ref = p.get("thread_ref")
+        # A helpdesk's mailbox (FreeScout: {"id", "name"}) decides who sees the case (freescout_mailboxes.py).
+        box = p.get("mailbox") if isinstance(p.get("mailbox"), dict) and p["mailbox"].get("id") not in (None, "") else None
+        mailbox_id = str(box["id"])[:40] if box else None
+        mailbox_name = (str(box.get("name") or "").strip() or f"Mailbox {mailbox_id}")[:200] if box else None
         reopened = False
         with self.db.session() as s:
             customer = self._customer(s, p.get("customer") or {}, ev.source)
@@ -133,6 +137,7 @@ class Intake:
                     status="new", customer_id=customer.id if customer else None, source=ev.source,
                     connector=p.get("reply_connector") or ev.source,
                     thread_ref=thread_ref, product=p.get("product"), meta={"destination": p.get("reply_to"), "related_case": related},
+                    mailbox_id=mailbox_id, mailbox=mailbox_name,
                 )
                 # A connector may know more than the message says (a marketplace review's rating, PRD R4).
                 if p.get("severity") in ("sev1", "sev2", "sev3", "sev4"):
@@ -159,6 +164,12 @@ class Intake:
                     case.status = "investigating"
                 if p.get("reply_to"):
                     case.meta = {**(case.meta or {}), "destination": p["reply_to"]}
+                if mailbox_id and (case.mailbox_id, case.mailbox) != (mailbox_id, mailbox_name):
+                    case.mailbox_id, case.mailbox = mailbox_id, mailbox_name  # moved, renamed, or from before round 6
+                if not case.product_id and p.get("product"):  # its mailbox was mapped to a project since
+                    product = ProductStore(self.db).resolve(p["product"])
+                    if product is not None:
+                        case.product_id, case.product = product.id, case.product or product.name
             s.add(Message(case_id=case.id, direction="inbound", author=(customer.name or customer.email) if customer else "customer",
                           body=body, connector=ev.source, external_id=p.get("external_message_id")))
             case.last_inbound_at = case.last_activity_at = now()

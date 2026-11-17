@@ -28,7 +28,7 @@ def flags_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIRouter
     def visible_case(case_id: str, r: Reviewer) -> Case:
         with athena.db.session() as s:
             case = s.get(Case, case_id)
-        if case is None or case.org_id != athena.config.organization_id or not scope_for(athena.identity.get(r.id)).allows(case.product_id):
+        if case is None or case.org_id != athena.config.organization_id or not scope_for(athena.identity.get(r.id)).allows_case(case):
             raise HTTPException(404, f"unknown case {case_id}")
         return case
 
@@ -36,13 +36,13 @@ def flags_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIRouter
     async def list_flags(type: str | None = None, include_cleared: bool = False, r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
         scope = scope_for(athena.identity.get(r.id))
         with athena.db.session() as s:
-            stmt = select(CaseFlag, Case.product_id).join(Case, Case.id == CaseFlag.case_id).where(CaseFlag.org_id == athena.config.organization_id)
+            stmt = select(CaseFlag).join(Case, Case.id == CaseFlag.case_id).where(CaseFlag.org_id == athena.config.organization_id)
             if type:
                 stmt = stmt.where(CaseFlag.type == type)
             if not include_cleared:
                 stmt = stmt.where(CaseFlag.cleared_at.is_(None))
-            rows = s.execute(stmt.order_by(CaseFlag.created_at.desc()).limit(500)).all()
-        return [as_dict(f) for f, product_id in rows if scope.allows(product_id)]
+            rows = s.scalars(scope.filter_cases(stmt).order_by(CaseFlag.created_at.desc()).limit(500)).all()
+        return [as_dict(f) for f in rows]
 
     @router.post("/cases/{case_id}", dependencies=[Depends(flags_on)])
     async def raise_flag(case_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
@@ -75,8 +75,8 @@ def flags_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIRouter
             raise HTTPException(404, str(e)) from e
         scope = scope_for(athena.identity.get(r.id))
         with athena.db.session() as s:
-            products = dict(s.execute(select(Case.id, Case.product_id).where(Case.id.in_([f["case_id"] for f in badges["flags"]]))).all())
-        badges["flags"] = [f for f in badges["flags"] if scope.allows(products.get(f["case_id"]))]
+            visible = set(s.scalars(scope.filter_cases(select(Case.id).where(Case.id.in_([f["case_id"] for f in badges["flags"]])))))
+        badges["flags"] = [f for f in badges["flags"] if f["case_id"] in visible]
         return badges
 
     @router.post("/customers/{customer_id}/vip", dependencies=[Depends(flags_on)])

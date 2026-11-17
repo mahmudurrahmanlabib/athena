@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -617,18 +618,40 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         return kind_page(request, p, "connections_freescout.html", "freescout", mode=mode, conn=current, cname=name,
                          read_only=read_only, mailboxes=mailboxes, fs_users=found.get("users") or [], teams=teams,
                          products=products(), revealed=revealed, people_access=team_view(athena),
-                         people_done=request.query_params.get("done", ""))
+                         people_done=request.query_params.get("done", ""),
+                         boxes=mailbox_rows(name, (current or {}).get("settings") or {}, mailboxes) if mode == "api" else None)
+
+    def mailbox_rows(name: str, settings: dict[str, Any], mailboxes: dict[str, Any]) -> dict[str, Any]:
+        """Round 6: each mailbox FreeScout lists, with its project, whether it's brought in, and the cases it brought."""
+        from ..connectors.freescout import included_mailboxes
+        from ..freescout_mailboxes import counts, product_for, product_refs
+
+        wanted = included_mailboxes(settings)
+        per, waiting = counts(athena, name)
+        refs = product_refs(products())
+        mapping = settings.get("mailbox_products") or {}
+        rows = []
+        for mid, label in sorted(mailboxes.items(), key=lambda kv: (str(kv[1] or "").lower(), str(kv[0]))):
+            project = product_for(mapping.get(str(mid)), refs)
+            rows.append({"id": str(mid), "name": label or f"Mailbox {mid}", "project": project.slug if project else "",
+                         "project_name": (project.name or project.slug) if project else "",
+                         "in": wanted is None or str(mid) in wanted, "cases": per.get(str(mid), 0)})
+        others = sum(n for mid, n in per.items() if str(mid) not in {str(k) for k in mailboxes})
+        how = ("one mailbox (mailbox_id)" if str(settings.get("mailbox_id") or "").strip() else
+               "ticked" if isinstance(settings.get("bring_in"), list | tuple) else
+               "mapped" if wanted is not None else "all")
+        return {"rows": rows, "waiting": waiting, "others": others, "how": how,
+                "pulled": sum(1 for r in rows if r["in"]), "total": len(rows)}
 
     async def freescout_discover(name: str) -> None:
         """After a test: the mailboxes and users this API key sees, for the pickers (kept in kv, no secrets)."""
         conn = athena.connectors.get(name)
         if conn is None or conn.type != "freescout":
             return
-        out: dict[str, Any] = {}
+        out: dict[str, Any] = dict(athena.db.kv_get("connections", f"freescout:{name}") or {})
         try:
-            r = await conn.http.get(f"{conn.base}/api/mailboxes", headers=conn.headers, timeout=10)
-            r.raise_for_status()
-            out["mailboxes"] = {str(m["id"]): m.get("name") for m in (r.json().get("_embedded") or {}).get("mailboxes", [])}
+            out["mailboxes"] = await conn.mailbox_names(fresh=True)  # every page of /api/mailboxes (round 6)
+            out["mailboxes_at"] = time.time()
             r = await conn.http.get(f"{conn.base}/api/users", headers=conn.headers, timeout=10)
             r.raise_for_status()
             out["users"] = [{"id": u["id"], "name": " ".join(filter(None, [u.get("firstName"), u.get("lastName")])) or u.get("email")}
@@ -654,16 +677,29 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 settings = parse(schema, data, creating=current is None)
             except ValueError as e:
                 return back(here, error=str(e))
+            before = dict(((current or {}).get("settings") or {}).get("mailbox_products") or {})
+            remove = ["mailbox_id"] if current is not None and "mailbox_id" in data and not settings.get("mailbox_id") else None
             if current is not None:
                 boxes = {k[len("mailbox_product_"):]: str(v).strip() for k, v in data.items() if k.startswith("mailbox_product_")}
                 if boxes:
                     settings["mailbox_products"] = {k: v for k, v in boxes.items() if v}
+                if data.get("mailbox_table") == "1":  # round 6: which mailboxes to bring in, ticked per mailbox
+                    ticked = data.get("bring_in") or []
+                    ticked = {str(x) for x in ([ticked] if isinstance(ticked, str) else ticked) if str(x).strip()}
+                    # Picking a project for a mailbox that had none brings it in too.
+                    ticked |= {k for k, v in boxes.items() if v and not before.get(k)}
+                    settings["bring_in"] = sorted(ticked, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else 0, x))
+                    remove = ["mailbox_id"]  # the one-mailbox setting gives way to the list
+                    settings.pop("mailbox_id", None)
             owner = str(data.get("belongs") or "")
             if owner in ("me", "team") or owner.startswith("team:"):
                 fields = {"owner_user_id": p.id if owner == "me" else None,
                           "shared_with_team_id": owner[5:] if owner.startswith("team:") else None}
-            remove = ["mailbox_id"] if current is not None and "mailbox_id" in data and not settings.get("mailbox_id") else None
             problem = await save("freescout", name, settings, p.id, remove=remove, **fields)
+            if not problem and "mailbox_products" in settings:
+                from ..freescout_mailboxes import retag  # cases of a newly mapped mailbox join its project
+
+                retag(athena, name, before, settings["mailbox_products"], by=p.id)
         else:
             current, name, _ = editable(of_types(("freescout_mcp",), rows), "freescout-mcp")
             url = str(data.get("url") or "").strip()

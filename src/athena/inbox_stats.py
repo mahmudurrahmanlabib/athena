@@ -403,7 +403,7 @@ def _row(c: Case, customer: Customer | None, product: Product | None, types: dic
         wait, wait_tone = ("Updated just now" if since == "under a minute" else f"Updated {since} ago"), "muted"
     who = (customer.name or customer.email) if customer is not None else None
     return {"id": c.id, "title": c.title or "Untitled case", "kind": k, "kind_label": LABEL[k], "icon": ICON[k],
-            "via": via_name(c, types), "customer": who, "project": (product.name or product.slug) if product else None,
+            "via": via_name(c, types), "mailbox": c.mailbox, "customer": who, "project": (product.name or product.slug) if product else None,
             "status": c.status, "status_words": STATUS_WORDS.get(c.status, c.status.replace("_", " ").capitalize()),
             "status_tone": "warn" if c.status == "escalated" else "ok" if c.status == "resolved" else "info" if c.status == "new" else "muted",
             "severity": c.severity, "severity_words": sev_words, "severity_tone": sev_tone, "severity_code": c.severity.upper().replace("SEV", "Sev "),

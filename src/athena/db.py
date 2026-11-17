@@ -66,6 +66,10 @@ class Case(Base):
     source: Mapped[str] = mapped_column(String(64), default="manual")
     connector: Mapped[str | None] = mapped_column(String(64))
     thread_ref: Mapped[str | None] = mapped_column(String(300), index=True)
+    # The helpdesk mailbox a conversation is in (FreeScout's mailbox id and name), which decides who sees the case
+    # (freescout_mailboxes.py). Added to older databases by migrations/1001_case_mailbox.py.
+    mailbox_id: Mapped[str | None] = mapped_column(String(40), index=True)
+    mailbox: Mapped[str | None] = mapped_column(String(200))
     incident_id: Mapped[str | None] = mapped_column(String(40), index=True)
     summary: Mapped[str] = mapped_column(Text, default="")
     root_cause: Mapped[str] = mapped_column(Text, default="")

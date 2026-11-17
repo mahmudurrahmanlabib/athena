@@ -5,7 +5,10 @@ allows all. With it, access.py installs a resolver here and a Scope narrows to:
 - the products the person's teams own (Admins: everything), plus cases with no product yet when Settings → Access
   says everyone triages those;
 - never a personal connector's cases unless it is theirs or shared with one of their teams;
-- for Engineers, only cases assigned to them or with an engineering issue they own; Operators see no cases.
+- for Engineers, only cases assigned to them or with an engineering issue they own; Operators see no cases;
+- a case from a helpdesk mailbox (FreeScout, freescout_mailboxes.py) follows its mailbox instead of its product: only the
+  mailboxes the person may open (`mailboxes`); one whose mailbox isn't known yet, only its project's people. Never
+  "everyone who triages cases with no project".
 Scope is enforced in the queries and checks (filter_cases, filter_knowledge, allows_case) and in the approval gate
 (level_for), not only hidden in a UI. An id outside scope reads as "not found".
 """
@@ -16,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import false, or_
+from sqlalchemy import and_, false, not_, or_
 
 if TYPE_CHECKING:
     from .identity import Principal
@@ -34,6 +37,9 @@ class Scope:
     hidden_connectors: frozenset[str] = frozenset()  # other people's personal connectors
     levels: dict[str, int] = field(default_factory=dict)  # product id -> highest level they may approve there
     inboxes: frozenset[str] | None = None  # connectors they work; None: every inbox of their products
+    # Helpdesk mailboxes (freescout_mailboxes.scope_part): the mailbox ids whose cases they see. None: no mailbox rule.
+    mailboxes: frozenset[str] | None = None
+    mailbox_connectors: frozenset[str] = frozenset()  # connectors whose cases come from mailboxes (FreeScout)
 
     def allows(self, product_id: str | None) -> bool:
         """Whether this principal may see work on a product (None: work with no product yet)."""
@@ -60,6 +66,12 @@ class Scope:
         if self.linked is not None:
             return get("id") in self.linked
         product_id = get("product_id")
+        if self.mailboxes is not None and (get("mailbox_id") or connector in self.mailbox_connectors
+                                           or get("source") in self.mailbox_connectors):
+            mailbox = get("mailbox_id")
+            if mailbox:
+                return str(mailbox) in self.mailboxes
+            return bool(product_id) and product_id in self.products  # mailbox not known yet: its project's people
         return product_id in self.products if product_id else self.unassigned
 
     def filter_cases(self, query: Any) -> Any:
@@ -79,7 +91,16 @@ class Scope:
         allowed = [Case.product_id.in_(sorted(self.products))] if self.products else []
         if self.unassigned:
             allowed.append(Case.product_id.is_(None))
-        return query.where(or_(*allowed)) if allowed else query.where(false())
+        by_product = or_(*allowed) if allowed else false()
+        if self.mailboxes is None:
+            return query.where(by_product)
+        # The same rule as allows_case: a mailbox case by its mailbox (or, not known yet, its project); others as before.
+        names = sorted(self.mailbox_connectors)
+        from_mailbox = or_(Case.mailbox_id.is_not(None),
+                           *([and_(Case.connector.is_not(None), Case.connector.in_(names)), Case.source.in_(names)] if names else []))
+        by_mailbox = or_(Case.mailbox_id.in_(sorted(self.mailboxes)) if self.mailboxes else false(),
+                         and_(Case.mailbox_id.is_(None), Case.product_id.in_(sorted(self.products))) if self.products else false())
+        return query.where(or_(and_(not_(from_mailbox), by_product), and_(from_mailbox, by_mailbox)))
 
     def filter_knowledge(self, query: Any) -> Any:
         """Narrow a SELECT over `knowledge`: org-wide entries (no product) and their products' entries."""

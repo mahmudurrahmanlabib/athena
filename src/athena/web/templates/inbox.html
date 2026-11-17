@@ -127,7 +127,7 @@
           <span class="tile" title="{{ c.kind_label }}">{{ ui.icon(c.icon, 16) }}</span>
           <span class="row-main">
             <span class="row-title">{% if c.id in attention %}<span class="dot" aria-hidden="true"></span><span class="sr-only">Athena is working this. </span>{% endif %}{{ c.title }}{% if c.draft_waiting %} {{ ui.tag('Draft waiting') }}{% endif %}</span>
-            <span class="row-meta">{{ c.kind_label }} via {{ c.via }}{% if c.customer %} · {{ c.customer }}{% endif %}{% if c.project %} · {{ c.project }}{% endif %}{% if c.assignee_name %} · {{ 'Assigned to ' ~ c.assignee_name }}{% endif %} · <span class="mono">{{ c.id }}</span></span>
+            <span class="row-meta">{{ c.kind_label }} via {{ c.via }}{% if c.mailbox %} · {{ c.mailbox }}{% endif %}{% if c.customer %} · {{ c.customer }}{% endif %}{% if c.project %} · {{ c.project }}{% endif %}{% if c.assignee_name %} · {{ 'Assigned to ' ~ c.assignee_name }}{% endif %} · <span class="mono">{{ c.id }}</span></span>
           </span>
           <span class="row-end ib-case-end">
             {{ ui.pill(c.severity_words, c.severity_tone) }}
