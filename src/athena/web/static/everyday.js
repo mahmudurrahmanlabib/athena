@@ -2,7 +2,7 @@
    - form[data-autosave]: saves on change (fetch, the same POST with Accept: application/json), shows the status pill
      ([data-autosave-status]) and hides the form's Save button. A failed save says why and keeps the button.
    - [data-file-input]: shows the chosen file names in the matching [data-file-name].
-   - [data-hours]: keeps "37.5 h a week, weekends off" up to date while you change the hours. */
+   Working hours have their own editor script (hours.js, round 6). */
 (function () {
   'use strict';
 
@@ -53,24 +53,5 @@
       var upload = scope.querySelector('input[name=avatar_source][value=upload]');
       if (upload && names.length) upload.checked = true;
     });
-  });
-
-  function minutes(v) { var m = /^(\d{2}):(\d{2})/.exec(v || ''); return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null; }
-  function span(a, b) { var s = minutes(a), e = minutes(b); if (s === null || e === null || s === e) return 0; return (e > s ? e - s : e - s + 1440) / 60; }
-  document.querySelectorAll('[data-hours]').forEach(function (box) {
-    var out = box.querySelector('[data-hours-summary] span');
-    if (!out) return;
-    function val(name) { var el = box.querySelector('[name=' + name + ']'); return el ? el.value : ''; }
-    function update() {
-      var days = box.querySelectorAll('input[name=days]:checked').length;
-      var total = days * span(val('start'), val('end'));
-      var weekends = box.querySelector('input[name=weekends]');
-      var on = weekends && weekends.checked && box.querySelectorAll('input[name=weekend_days]:checked').length;
-      if (on) total += box.querySelectorAll('input[name=weekend_days]:checked').length * span(val('weekend_start'), val('weekend_end'));
-      out.textContent = (Math.round(total * 100) / 100) + ' h a week, ' + (on ? 'weekends on' : 'weekends off');
-    }
-    box.addEventListener('change', update);
-    box.addEventListener('input', update);
-    update();
   });
 })();

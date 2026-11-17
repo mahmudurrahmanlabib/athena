@@ -44,6 +44,7 @@ from ..freescout_people import available as fs_available
 from ..identity import ROLES, Principal
 from ..products import auto_send_mode
 from ..profile import AUTO_SEND, ProfileError, get_profile, update_profile
+from .hours import person_hours
 
 if TYPE_CHECKING:
     from ..db_accounts import User
@@ -583,6 +584,7 @@ class People:
             "password": self.password_view(u, settings, zone, names),
             "ai": self.ai_view(u.id),
             "fs": self.fs_view(u.id, role),
+            "hours": person_hours(profile),  # their working hours, to read: only they change them (round 6)
             "teams": teams,
             "history": self.history(u, names, products, zone),
             "signins": [{**e, "when": when(datetime.fromisoformat(e["created_at"].rstrip("Z")), zone)}

@@ -127,10 +127,35 @@ def shift_minutes(member: TeamMember, weekday: int) -> tuple[int, int]:
     return _minutes(member.work_start), _minutes(member.work_end)
 
 
+def day_ranges(member: TeamMember, weekday: int) -> list[tuple[int, int]]:
+    """The ranges that start on a weekday, in local minutes from that midnight (an overnight one ends past 1440), earliest
+    first. From the person's own schedule when their profile was copied here (`setup.schedule`, by
+    agent_setup.sync_team_member: any days, split and overnight shifts), else the DM's own days with one start and end."""
+    schedule = (member.setup or {}).get("schedule")
+    if isinstance(schedule, dict):
+        out = []
+        for pair in schedule.get(str(weekday)) or []:
+            try:
+                s, e = _minutes(pair[0]), _minutes(pair[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            out.append((s, e if e > s else e + 1440))
+        return sorted(out)
+    if weekday not in member.work_days:
+        return []
+    start, end = shift_minutes(member, weekday)
+    return [(start, end)] if end > start else []
+
+
+def overnight_tail(member: TeamMember, weekday: int) -> list[tuple[int, int]]:
+    """Yesterday's overnight ranges as they run into this weekday: (0, end)."""
+    return [(0, e - 1440) for _, e in day_ranges(member, (weekday - 1) % 7) if e > 1440]
+
+
 def on_shift(member: TeamMember, at: datetime) -> bool:
     t = local(member, at)
-    start, end = shift_minutes(member, t.weekday())
-    return t.weekday() in member.work_days and start <= t.hour * 60 + t.minute < end
+    minute = t.hour * 60 + t.minute
+    return any(s <= minute < e for s, e in overnight_tail(member, t.weekday()) + day_ranges(member, t.weekday()))
 
 
 def paused(member: TeamMember, at: datetime) -> bool:
@@ -162,6 +187,9 @@ class TeamDesk:
     def _save(self, member_id: str, **fields: Any) -> TeamMember:
         with self.db.session() as s:
             m = s.get(TeamMember, member_id)
+            if {"work_days", "work_start", "work_end"} & set(fields) and "setup" not in fields:
+                # hours typed in the DM take over from the copy of their profile's schedule
+                m.setup = {k: v for k, v in (m.setup or {}).items() if k != "schedule"}
             for k, v in fields.items():
                 setattr(m, k, v)
             return m
@@ -286,6 +314,12 @@ class TeamDesk:
                                   Button("Change…", "athena_setup_change", member.id)])])
 
     def _hours_text(self, m: TeamMember) -> str:
+        schedule = (m.setup or {}).get("schedule")
+        if isinstance(schedule, dict):  # their profile's week (any days, a range or more each)
+            from .profile import describe_schedule, normalize_schedule
+
+            week = describe_schedule(normalize_schedule({int(k): v for k, v in schedule.items() if str(k).isdigit()}))
+            return f"- Time zone: *{m.timezone}*\n- Hours: *{week}*\n- Briefing at: *{m.briefing_time}*"
         return (f"- Time zone: *{m.timezone}*\n- Working days: *{days_text(m.work_days)}*\n"
                 f"- Hours: *{m.work_start}–{m.work_end}*\n- Briefing at: *{m.briefing_time}*")
 
@@ -656,18 +690,26 @@ class TeamDesk:
         t = local(member, at)
         day = t.date().isoformat()
         minute = t.hour * 60 + t.minute
-        workday = t.weekday() in member.work_days
-        start, end = shift_minutes(member, t.weekday())
+        ranges = day_ranges(member, t.weekday())  # today's ranges (a split shift has several; one may run past midnight)
+        workday = bool(ranges)
+        start, end = (ranges[0][0], max(e for _, e in ranges)) if ranges else (0, 0)
         brief_at = max(_minutes(member.briefing_time), start)
         if workday and brief_at <= minute < end and self.db.kv_get("team_briefing", member.id) != day:
             self.db.kv_set("team_briefing", member.id, day)
             text, rows = self.briefing(bot, member, who, at)
             await bot.post(member.dm_channel, text, rows=rows)
             out["briefings"] += 1
-        if workday and start <= minute < end and member.notify_level != "briefing" and not self._in_meeting(member, at):
+        working = any(s <= minute < e for s, e in overnight_tail(member, t.weekday()) + ranges)
+        if working and member.notify_level != "briefing" and not self._in_meeting(member, at):
             out["nudges"] += await self._nudge(bot, member, who, at)
-        if workday and end <= minute < end + HANDOFF_GRACE.total_seconds() / 60 and self.db.kv_get("team_handoff", member.id) != day:
-            self.db.kv_set("team_handoff", member.id, day)
+        # the handoff note comes after the day's last range; a night shift's comes the next morning
+        tail = overnight_tail(member, t.weekday())
+        ends = [(end, day)] if workday and end <= 1440 else []
+        if tail:
+            ends.append((max(e for _, e in tail), (t.date() - timedelta(days=1)).isoformat()))
+        due = next((d for e, d in ends if e <= minute < e + HANDOFF_GRACE.total_seconds() / 60), None)
+        if due is not None and self.db.kv_get("team_handoff", member.id) != due:
+            self.db.kv_set("team_handoff", member.id, due)
             note = bot.markup(bot.escape(self.handoff(member, who, at)))
             await bot.post(member.dm_channel, note)
             if self.config.team.handoff_to_channel:

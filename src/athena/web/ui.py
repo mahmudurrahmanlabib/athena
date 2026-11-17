@@ -147,7 +147,7 @@ AGENT_SETUP_STEPS = [
     {"key": "crisp", "title": "Crisp", "sub": "Your operator account", "icon": "message-circle"},
     {"key": "freescout", "title": "FreeScout", "sub": "Your own FreeScout account", "icon": "inbox"},  # when set up (round 5)
     {"key": "claude", "title": "Connect your AI", "sub": "Claude Code or Codex, your own plan", "icon": "sparkles"},
-    {"key": "hours", "title": "Working hours", "sub": "Days, hours, weekends", "icon": "clock"},
+    {"key": "hours", "title": "Working hours", "sub": "Days, hours, places", "icon": "clock"},
     {"key": "slack", "title": "Slack", "sub": "Athena in your DMs", "icon": "hash"},
 ]
 

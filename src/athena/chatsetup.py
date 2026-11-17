@@ -39,7 +39,7 @@ from .config_layer import LIVE, ConfigError, Form, parse_path, parse_value, raw_
 from .db import Product, now
 from .policy import Level
 from .products import auto_send_mode, slugify
-from .profile import AUTO_SEND, DAYS, ProfileError, get_profile, mark_onboarding, update_profile
+from .profile import AUTO_SEND, DAY_NAMES, DAYS, Profile, ProfileError, get_profile, mark_onboarding, update_profile
 from .scope import scope_for
 from .tooling import Tool, ToolContext, schema
 
@@ -61,7 +61,6 @@ ROUTINE_DRAFTS = {"followup_24h": "followup", "followup_72h": "followup", "relea
                   "ack": "ack", "csat": "survey", "reviews": "review_invite"}
 SEND_WORDS = {"off": "every reply waits for you", "routine": "routine replies only (verified, cited answers; no refunds, "
               "no promises)", "all": "all your customer replies"}
-DAY_WORDS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
 CHANGE_KINDS = ("toggle", "number", "select", "text", "long", "lines")  # settings a chat may change (no lists, no secrets)
 RESTART = "Settings → Configuration → Restart Athena"
 
@@ -87,20 +86,40 @@ def _every(minutes: int) -> str:
     return f"every {minutes} minutes"
 
 
-def _days(days: list[str]) -> str:
-    if not days:
-        return "no days"
-    idx = sorted(DAYS.index(d) for d in days)
-    if len(idx) > 2 and idx == list(range(idx[0], idx[-1] + 1)):
-        return f"{DAY_WORDS[DAYS[idx[0]]]}–{DAY_WORDS[DAYS[idx[-1]]]}"
-    return ", ".join(DAY_WORDS[DAYS[i]] for i in idx)
-
-
 def _hours_text(p: Any) -> str:
-    text = f"{_days(p.days)} {p.hours.start}–{p.hours.end} ({p.timezone})"
-    if p.weekends and p.weekend_days:
-        return f"{text}, {_days(p.weekend_days)} {p.weekend_hours.start}–{p.weekend_hours.end}"
-    return f"{text}, weekends off"
+    """Their week in words with the time zone: "Tue–Fri 11:00–20:00 · Sat 11:00–20:00 from home (Asia/Dhaka)"."""
+    return f"{p.schedule_text()} ({p.timezone})"
+
+
+def _day_words(p: Any, day: str) -> str:
+    """"09:00–13:00 and 14:00–18:00 from home"."""
+    from .profile import location_words, ranges_text
+
+    where = location_words(p.location_on(day))
+    return ranges_text(p.ranges_on(day)) + (f" {where}" if where else "")
+
+
+def _day_names(days: list[str]) -> str:
+    words = [DAY_NAMES[d] for d in days]
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _hours_change(before: Any, after: Any) -> str:
+    """What changes, in words, after the new week: days that turn off or on, working hours switched, the time zone."""
+    notes = []
+    if before.hours_enabled != after.hours_enabled:
+        notes.append("Working hours turn on" if after.hours_enabled else "Working hours turn off: Athena keeps no shift for you")
+    if after.hours_enabled:
+        was, now_on = set(before.working_days()), set(after.working_days())
+        off = [d for d in DAYS if d in was - now_on]
+        on = [d for d in DAYS if d in now_on - was]
+        if off:
+            notes.append(f"{_day_names(off)} {'becomes a day' if len(off) == 1 else 'become days'} off")
+        if on:
+            notes.append(f"{_day_names(on)} {'becomes a working day' if len(on) == 1 else 'become working days'}")
+    if before.timezone != after.timezone:
+        notes.append(f"Time zone {before.timezone} → {after.timezone}")
+    return ". ".join(notes)
 
 
 def _bool(value: str) -> bool:
@@ -289,6 +308,7 @@ class ChatSetup:
             state = auto_send_state(self.athena, p, prof)
             out.update({
                 "working_hours": _hours_text(prof), "hours_a_week": prof.weekly_hours(), "on_shift_now": prof.on_shift(),
+                "hours_by_day": {DAY_NAMES[d]: _day_words(prof, d) for d in prof.working_days()},
                 "auto_send": {"your_choice": SEND_WORDS.get(prof.auto_send, prof.auto_send),
                               "most_you_may_choose": state["ceiling"], "permitted_by_admin": state["permitted"],
                               "per_project": {state["names"].get(k, k): v for k, v in state["effective"].items()},
@@ -684,42 +704,84 @@ class ChatSetup:
     # ----- your own profile ------------------------------------------------------------------------------------------
 
     def plan_hours(self, i: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
-        from .profile import _clean
+        """Any days of the week, each with its own ranges (a split shift, a night shift) and place. `days` + start/end +
+        location say the common case ("Tuesday to Saturday 11 to 8"); `per_day` the exceptions ("Saturday from home")."""
+        from .profile import _clean, _day_key, _time, clean_location, clean_schedule
 
         p = self.person(ctx)
         self.account("Working hours")
-        if not any(i.get(k) is not None for k in i):
-            raise Refusal("Say what to change: your time zone, start and end, working days, or weekends.")
+        if not any(v is not None and v != "" for v in i.values()):
+            raise Refusal("Say what to change: the days you work, their hours, where you work, or your time zone.")
         cur = get_profile(self.athena.db, p.id)
+        sched = copy.deepcopy(cur.schedule or {})
         changes: dict[str, Any] = {}
         try:
             if i.get("timezone"):
                 changes["timezone"] = _clean("timezone", str(i["timezone"]).strip())
-            if i.get("start") or i.get("end"):
-                changes["hours"] = _clean("hours", {"start": i.get("start") or cur.hours.start,
-                                                    "end": i.get("end") or cur.hours.end})
+            start = _time(str(i["start"]).strip()) if i.get("start") else None
+            end = _time(str(i["end"]).strip()) if i.get("end") else None
+            usual = next((copy.deepcopy(sched[d]["ranges"]) for d in DAYS if d in sched), [{"start": "09:00", "end": "17:30"}])
+
+            def ranges_for(current: list[dict[str, str]] | None) -> list[dict[str, str]]:
+                if start and end:
+                    return [{"start": start, "end": end}]
+                ranges = copy.deepcopy(current or usual)
+                if start:
+                    ranges[0]["start"] = start
+                if end:
+                    ranges[-1]["end"] = end
+                return ranges
+
+            def day(name: Any) -> str:
+                d = _day_key(name)
+                if d is None:
+                    raise Refusal(f"'{name}' isn't a day of the week.")
+                return d
+
             if i.get("days") is not None:
-                changes["days"] = _clean("days", i["days"])
-                if not changes["days"]:
-                    raise Refusal("Pick at least one working day from Monday to Friday.")
-            weekends = i.get("weekends")
-            if weekends is not None:
-                changes["weekends"] = bool(weekends)
-            if i.get("weekend_days") is not None:
-                changes["weekend_days"] = _clean("weekend_days", i["weekend_days"])
-            if i.get("weekend_start") or i.get("weekend_end"):
-                changes["weekend_hours"] = _clean("weekend_hours", {"start": i.get("weekend_start") or cur.weekend_hours.start,
-                                                                    "end": i.get("weekend_end") or cur.weekend_hours.end})
+                on = {day(x) for x in i["days"]}
+                for d in DAYS:
+                    if d not in on:
+                        sched.pop(d, None)
+                    elif start or end or d not in sched:
+                        sched[d] = {"ranges": ranges_for((sched.get(d) or {}).get("ranges")),
+                                    "location": (sched.get(d) or {}).get("location", "")}
+                targets = sorted(on, key=DAYS.index)
+            else:
+                targets = [d for d in DAYS if d in sched]
+                if start or end:
+                    for d in targets:
+                        sched[d]["ranges"] = ranges_for(sched[d]["ranges"])
+            if i.get("location") is not None:
+                for d in targets:
+                    sched[d]["location"] = clean_location(i["location"])
+            for entry in i.get("per_day") or []:
+                d = day(entry.get("day"))
+                if entry.get("off"):
+                    sched.pop(d, None)
+                    continue
+                today = sched.get(d) or {"ranges": ranges_for(None), "location": ""}
+                if entry.get("ranges"):
+                    today["ranges"] = list(entry["ranges"])
+                if entry.get("location") is not None:
+                    today["location"] = entry["location"]
+                sched[d] = today
+            if any(i.get(k) is not None for k in ("days", "start", "end", "location", "per_day")):
+                changes["schedule"] = clean_schedule(sched)
+            if i.get("enabled") is not None:
+                changes["hours_enabled"] = bool(i["enabled"])
         except ProfileError as e:
             raise Refusal(str(e)[0].upper() + str(e)[1:] + ".") from None
-        after = copy.deepcopy(cur)
-        for k, v in changes.items():
-            setattr(after, k, type(cur.hours)(**v) if k in ("hours", "weekend_hours") else v)
-        if after.weekends and not after.weekend_days:
-            raise Refusal("Say which weekend days you work: Saturday, Sunday or both. Or keep weekends off.")
-        if _hours_text(after) == _hours_text(cur):
+        after = Profile.from_dict({**cur.to_dict(), **changes})
+        if after.hours_enabled and not after.schedule:
+            raise Refusal("Keep at least one working day, or turn working hours off.")
+        if (_hours_text(after), after.hours_enabled) == (_hours_text(cur), cur.hours_enabled):
             raise Refusal(f"Your hours are already {_hours_text(cur)}. Nothing to change.")
-        return f"Set your working hours to {_hours_text(after)} (now {_hours_text(cur)})", {"p": p, "changes": changes}
+        week = f"{after.weekly_hours():g} h a week" if after.hours_enabled else "no set hours"
+        was = f"{cur.weekly_hours():g} h a week" if cur.hours_enabled else "no set hours"
+        summary = f"Set your working hours to {_hours_text(after)}, {week} (now {_hours_text(cur)}, {was})"
+        change = _hours_change(cur, after)
+        return summary + (f". {change}" if change else ""), {"p": p, "changes": changes}
 
     async def set_my_hours(self, i: dict[str, Any], ctx: ToolContext) -> Any:
         from .web.profile import sync_team_member
@@ -728,7 +790,10 @@ class ChatSetup:
         p = plan["p"]
         prof = update_profile(self.athena.db, p.id, by=p.id, org_id=self.org, **plan["changes"])
         sync_team_member(self.athena, p.id, prof)
-        return f"Done: your working hours are {_hours_text(prof)}. Briefings and urgent approvals follow them."
+        if not prof.hours_enabled:
+            return "Done: working hours are off. Athena keeps no shift for you, so she won't brief or nudge you on a schedule."
+        return (f"Done: your working hours are {_hours_text(prof)}, {prof.weekly_hours():g} h a week. Briefings, nudges and "
+                "urgent approvals follow them.")
 
     def plan_send(self, i: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
         from .web.profile import auto_send_state
@@ -974,13 +1039,32 @@ class ChatSetup:
                     "projects": {"type": "array", "items": S},
                     "mode": {"type": "string", "enum": ["add", "remove", "set"], "description": "Default add"}},
                    ["person", "projects"], self.plan_give, self.give_projects, level=Level.PRIVILEGED),
-            change("set_my_hours", "Set your own working hours, working days, weekends and time zone. Only for "
-                   "yourself.",
+            change("set_my_hours", "Set your own working hours: any days of the week (weekends too), each with its own "
+                   "hours, up to 3 time ranges a day (a split shift; an end before the start runs past midnight), where you "
+                   "work each day, and your time zone. Only for yourself. \"Tuesday to Saturday 11 to 8, Saturday from "
+                   "home\" is days [tue..sat], start 11:00, end 20:00, per_day [{day: sat, location: home}].",
                    {"timezone": {"type": "string", "description": "IANA name, like Asia/Dhaka"},
-                    "start": {"type": "string", "description": "HH:MM"}, "end": {"type": "string", "description": "HH:MM"},
-                    "days": {**days, "description": "Working weekdays, like [\"mon\", \"tue\"]"},
-                    "weekends": {"type": "boolean"}, "weekend_days": {**days, "description": "[\"sat\"], [\"sun\"] or both"},
-                    "weekend_start": S, "weekend_end": S}, [], self.plan_hours, self.set_my_hours),
+                    "days": {**days, "description": "The days you work, any of mon, tue, wed, thu, fri, sat, sun. Days left "
+                             "out become days off. Omit to keep your days."},
+                    "start": {"type": "string", "description": "HH:MM, for `days` (or every day you work when days is "
+                              "omitted)"},
+                    "end": {"type": "string", "description": "HH:MM; before the start means the shift runs past midnight"},
+                    "location": {"type": "string", "description": "Where you work on `days` (or every day): office, home, "
+                                 "or a place's name"},
+                    "per_day": {"type": "array", "description": "Exceptions for single days, applied last: their own "
+                                "hours or a second range, where you work, or a day off",
+                                "items": {"type": "object", "additionalProperties": False, "required": ["day"],
+                                          "properties": {
+                                              "day": S, "off": {"type": "boolean"},
+                                              "ranges": {"type": "array", "maxItems": 3, "description": "1-3 ranges",
+                                                         "items": {"type": "object", "additionalProperties": False,
+                                                                   "required": ["start", "end"],
+                                                                   "properties": {"start": S, "end": S}}},
+                                              "location": {"type": "string", "description": "office, home, or a "
+                                                           "place's name; empty to clear"}}}},
+                    "enabled": {"type": "boolean", "description": "false turns working hours off (Athena keeps no shift "
+                                "for you); true turns them back on"}},
+                   [], self.plan_hours, self.set_my_hours),
             change("set_my_auto_send", "Choose whether Athena sends your customer replies for you: off, routine (verified, "
                    "cited answers only) or all. Never more than your projects and your Admin allow. Only for yourself.",
                    {"mode": {"type": "string", "enum": list(AUTO_SEND)}}, ["mode"], self.plan_send, self.set_my_auto_send),

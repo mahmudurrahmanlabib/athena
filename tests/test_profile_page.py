@@ -85,7 +85,7 @@ def test_profile_page_shows_every_choice_and_the_shell_links_to_it(client, athen
     html = client.get("/account/profile").text
     for words in ("Your profile", "Nothing here is set once", "Where your photo comes from", "From Gravatar (sam@example.com)",
                   "Gravatar profile URL", "Upload a photo", "About you", "Managed by your admin", "Everything you set up can be changed",
-                  "Mon–Fri, 09:00–17:30 · weekends off · briefing at 08:45", "Athena sends my replies: Off", "Projects you can see",
+                  "Mon–Fri 09:00–17:30 · briefing at 08:45", "Athena sends my replies: Off", "Projects you can see",
                   'href="/account/hours"', 'href="/account/calendar"', 'href="/account#password"'):
         assert words in html, words
     assert 'href="/account/profile"' in client.get("/").text, "the avatar menu links to Your profile"
@@ -247,13 +247,14 @@ def test_upload_a_photo_served_only_to_signed_in_people(client, athena, sam, tmp
 
 def test_hours_page_saves_days_weekends_and_briefing(client, athena, sam):
     html = client.get("/account/hours").text
-    assert "Working hours" in html and "I also work weekends" in html and "42.5 h a week, weekends off" in html
+    assert "Working hours" in html and "Enable working hours" in html and "42.5 h a week · Mon–Fri" in html
     with athena.db.session() as s:
         s.add(TeamMember(principal_id=sam.id, surface="slack", connector="slack", chat_user_id="U1", dm_channel="D1", opted_in_at=now()))
     t = token(client, "/account/hours")
-    r = client.post("/account/hours", data={"token": t, "timezone": "Asia/Dhaka", "days": ["sun", "mon", "tue", "wed", "thu"],
-                                            "start": "10:00", "end": "18:00", "weekends": "on", "weekend_days": ["sat"],
-                                            "weekend_start": "10:00", "weekend_end": "14:00", "briefing_at": "09:30"}, follow_redirects=False)
+    days = ["mon", "tue", "wed", "thu", "sat"]
+    r = client.post("/account/hours", data={"token": t, "schedule_form": "1", "hours_enabled": "on", "timezone": "Asia/Dhaka", "day": days,
+                                            **{f"{d}.start": "10:00" for d in days}, **{f"{d}.end": "18:00" for d in days[:4]},
+                                            "sat.end": "14:00", "briefing_lead": "30"}, follow_redirects=False)
     assert r.headers["location"] == "/account/hours?done=hours"
     p = get_profile(athena.db, sam.id)
     assert p.days == ["mon", "tue", "wed", "thu"] and p.weekends and p.weekend_days == ["sat"] and p.briefing_at == "09:30"
@@ -261,12 +262,17 @@ def test_hours_page_saves_days_weekends_and_briefing(client, athena, sam):
     with athena.db.session() as s:
         m = s.scalars(select(TeamMember)).first()
     assert (m.timezone, m.work_days, m.work_start, m.work_end, m.briefing_time) == ("Asia/Dhaka", [0, 1, 2, 3, 5], "10:00", "18:00", "09:30")
-    assert "Mon–Thu, 10:00–18:00 · Sat 10:00–14:00 · briefing at 09:30" in client.get("/account/profile").text
-    r = client.post("/account/hours", data={"token": t, "timezone": "UTC", "start": "09:00", "end": "17:00"}, headers={"Accept": "application/json"})
-    assert r.status_code == 422 and "working day" in r.json()["error"]
-    r = client.post("/account/hours", data={"token": t, "timezone": "UTC", "days": ["mon"], "start": "09:00", "end": "09:00"},
+    assert "Mon–Thu 10:00–18:00 · Sat 10:00–14:00 · briefing at 09:30" in client.get("/account/profile").text
+    r = client.post("/account/hours", data={"token": t, "schedule_form": "1", "hours_enabled": "on", "timezone": "UTC"},
                     headers={"Accept": "application/json"})
+    assert r.status_code == 422 and "day you work" in r.json()["error"]
+    r = client.post("/account/hours", data={"token": t, "schedule_form": "1", "hours_enabled": "on", "timezone": "UTC", "day": ["mon"],
+                                            "mon.start": "09:00", "mon.end": "09:00"}, headers={"Accept": "application/json"})
     assert r.status_code == 422
+    # the form from before round 6 (a tab left open) still saves
+    r = client.post("/account/hours", data={"token": t, "timezone": "UTC", "days": ["mon"], "start": "09:00", "end": "17:00"},
+                    follow_redirects=False)
+    assert r.status_code == 303 and get_profile(athena.db, sam.id).working_days() == ["mon"]
 
 
 def test_hours_partial_is_shared(athena):
@@ -275,13 +281,13 @@ def test_hours_partial_is_shared(athena):
 
     from athena.profile import Profile
     from athena.web import ui
+    from athena.web.hours import hours_fields
 
     templates = Jinja2Templates(directory=str(ui.__file__).rsplit("/", 1)[0] + "/templates")
     ui.install(FastAPI(), athena, templates, require=lambda request: None)
-    html = templates.env.get_template("_hours_form.html").render(profile=Profile(weekends=True, weekend_days=["sun"]),
-                                                                  timezones=web_profile.timezone_options(), weekly="40 h a week")
-    for name in ('name="timezone"', 'name="days" value="mon" checked', 'name="weekends"', 'name="weekend_days" value="sun" checked',
-                 'name="briefing_at"', "40 h a week"):
+    html = templates.env.get_template("_hours_fields.html").render(**hours_fields(athena, Profile(weekends=True, weekend_days=["sun"])))
+    for name in ('name="timezone"', 'name="day" value="mon" checked', 'name="hours_enabled"', 'name="day" value="sun" checked',
+                 'name="sun.start" value="10:00"', 'name="briefing_lead"', "46.5 h a week · Sun–Fri"):
         assert name in html, name
 
 
@@ -292,7 +298,8 @@ def test_summaries():
     assert web_profile.days_text(["mon", "wed", "fri"]) == "Mon, Wed, Fri"
     assert web_profile.days_text(["sat", "sun"]) == "Sat, Sun"
     assert web_profile.days_text([]) == "no days"
-    assert web_profile.weekly_text(Profile()) == "42.5 h a week, weekends off"
+    assert web_profile.weekly_text(Profile()) == "42.5 h a week · Mon–Fri"
+    assert web_profile.weekly_text(Profile(hours_enabled=False)) == "Working hours off"
     assert web_profile.photo_type(PNG) == "png" and web_profile.photo_type(b"\xff\xd8\xff\xe0") == "jpg" and web_profile.photo_type(b"GIF8") is None
     assert ("Asia/Dhaka", "Asia/Dhaka · UTC+06:00") in web_profile.timezone_options()
 

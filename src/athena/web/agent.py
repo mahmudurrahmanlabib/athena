@@ -30,8 +30,9 @@ from .. import agent_setup as setup
 from .. import morning as mornings
 from ..accounts import ROLE_LABELS, AccountError
 from ..db import now
-from ..profile import AUTO_SEND, DAYS, WEEKDAYS, Profile, ProfileError, mark_onboarding, update_profile
+from ..profile import AUTO_SEND, Profile, ProfileError, mark_onboarding, update_profile
 from . import ui
+from .hours import hours_changes, hours_fields, sentence
 
 if TYPE_CHECKING:
     from ..identity import Principal
@@ -343,10 +344,13 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     # --- A5 Working hours ---
 
-    def hours_view(request: Request, p: Principal, *, profile: Profile | None = None, error: str = "") -> HTMLResponse:
+    def hours_view(request: Request, p: Principal, *, form: Any = None, error: str = "") -> HTMLResponse:
         _, saved = person(p)
-        return wizard(request, p, "hours", "welcome_hours.html", error=error, continue_label="Save and continue",
-                      **hours_fields(athena, saved, profile))
+        view = wizard(request, p, "hours", "welcome_hours.html", continue_label="Save and continue",  # the editor shows the error
+                      **hours_fields(athena, saved, form, error=error))
+        if error:
+            view.status_code = 422
+        return view
 
     @app.get("/welcome/hours", response_class=HTMLResponse, include_in_schema=False)
     async def hours_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
@@ -356,14 +360,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     async def hours_save(request: Request, p: Principal = Depends(require)) -> Response:
         form = await request.form()
         check_csrf(p, str(form.get("token", "")))
-        _, saved = person(p)
-        changes = hours_changes(form)
-        if not changes["days"] and not (changes["weekends"] and changes.get("weekend_days")):
-            return hours_view(request, p, profile=_preview(saved, changes), error="Pick the days you work.")
+        person(p)
         try:
-            profile = update_profile(athena.db, p.id, by=p.id, org_id=org, **changes)
+            profile = update_profile(athena.db, p.id, by=p.id, org_id=org, **hours_changes(form))
         except ProfileError as e:
-            return hours_view(request, p, profile=_preview(saved, changes), error=_sentence(str(e)))
+            return hours_view(request, p, form=form, error=sentence(str(e)))
         setup.sync_team_member(athena.db, p.id, profile)
         return advance(p, "hours")
 
@@ -463,65 +464,6 @@ def _back(path: str, error: str) -> RedirectResponse:
 def _sentence(text: str) -> str:
     text = text.strip()
     return (text[:1].upper() + text[1:]) if text else text
-
-
-def hours_changes(form: Any) -> dict[str, Any]:
-    """The hours form's fields (named as in profile.Profile) as update_profile changes."""
-    def val(key: str) -> str:
-        return str(form.get(key, "") or "").strip()
-
-    changes: dict[str, Any] = {
-        "days": [d for d in form.getlist("days") if d in WEEKDAYS],
-        "hours": {"start": val("hours.start"), "end": val("hours.end")},
-        "timezone": val("timezone") or "UTC",
-        "weekends": form.get("weekends") == "on",
-    }
-    if changes["weekends"]:
-        changes["weekend_days"] = [d for d in form.getlist("weekend_days") if d in DAYS[5:]]
-        changes["weekend_hours"] = {"start": val("weekend_hours.start"), "end": val("weekend_hours.end")}
-    try:
-        lead = int(val("briefing_lead") or 15)
-    except ValueError:
-        lead = 15
-    if lead in (0, 15, 30) and re.fullmatch(r"\d{2}:\d{2}", changes["hours"]["start"]):
-        try:
-            changes["briefing_at"] = setup.briefing_at(changes["hours"]["start"], lead)
-        except ProfileError:
-            pass
-    return changes
-
-
-def hours_fields(athena: Athena, saved: Profile, shown: Profile | None = None) -> dict[str, Any]:
-    """The context templates/_hours_fields.html needs: the same working-hours screen on /welcome/hours and
-    /account/hours. `shown` is what the person typed when a save was refused."""
-    from zoneinfo import available_timezones
-
-    shown = shown or saved
-    zones = sorted(z for z in available_timezones() if "/" in z and not z.startswith(("Etc/", "SystemV/", "posix/", "right/")))
-    return {"profile": shown, "zones": ["UTC", *zones], "week": _safe_week(shown), "lead": _safe_lead(shown),
-            "weekdays": [(d, setup.DAY_LABELS[d], setup.DAY_NAMES[d]) for d in WEEKDAYS],
-            "weekend_days": [(d, setup.DAY_LABELS[d], setup.DAY_NAMES[d]) for d in DAYS[5:]],
-            "tz_detect": not saved.onboarding_done("hours") and saved.timezone == "UTC",
-            "hello_on": athena.config.feature("hello_athena")}
-
-
-def _preview(saved: Profile, changes: dict[str, Any]) -> Profile:
-    """What the person typed, shown back after a refusal (not saved)."""
-    return Profile.from_dict({**saved.to_dict(), **changes})
-
-
-def _safe_week(profile: Profile) -> dict[str, Any] | None:
-    try:
-        return setup.week_summary(profile)
-    except ProfileError:
-        return None
-
-
-def _safe_lead(profile: Profile) -> int:
-    try:
-        return setup.briefing_lead(profile)
-    except ProfileError:
-        return 15
 
 
 async def _verify_member(bot: Any, member_id: str, email: str) -> dict[str, Any]:

@@ -256,14 +256,14 @@ async def test_who_sees_people_and_projects(athena):
 
 async def test_a_person_sets_their_own_hours(athena):
     out, asked = await call(athena, "sam", "set_my_hours", {"timezone": "Asia/Dhaka", "start": "10:00", "end": "18:30",
-                                                            "weekends": True, "weekend_days": ["saturday"]})
-    assert asked == ["Set your working hours to Mon–Fri 10:00–18:30 (Asia/Dhaka), Sat 10:00–14:00 "
-                     "(now Mon–Fri 09:00–17:30 (UTC), weekends off)"]
+                                                            "per_day": [{"day": "saturday", "ranges": [{"start": "10:00", "end": "14:00"}]}]})
+    assert asked == ["Set your working hours to Mon–Fri 10:00–18:30 · Sat 10:00–14:00 (Asia/Dhaka), 46.5 h a week "
+                     "(now Mon–Fri 09:00–17:30 (UTC), 42.5 h a week). Saturday becomes a working day. Time zone UTC → Asia/Dhaka"]
     p = get_profile(athena.db, "sam")
     assert (p.timezone, p.hours.start, p.hours.end, p.weekend_days) == ("Asia/Dhaka", "10:00", "18:30", ["sat"])
     assert get_profile(athena.db, "priya").timezone == "UTC"  # nobody else's
     for args, words in (({"timezone": "Mars/Base"}, "Unknown time zone"), ({"start": "9am"}, "'9am' is not a time like 09:00"),
-                        ({"days": ["sat"]}, "at least one working day"), ({}, "Say what to change")):
+                        ({"days": []}, "Keep at least one working day"), ({}, "Say what to change")):
         out, asked = await call(athena, "sam", "set_my_hours", args)
         assert out.is_error and words in out.content and asked == [], args
 
@@ -290,7 +290,8 @@ async def test_auto_send_stays_within_what_projects_and_the_admin_allow(athena):
 async def test_my_profile_shows_hours_auto_send_and_quests(athena):
     out, _ = await call(athena, "sam", "show_my_profile", {})
     me = json.loads(out.content)
-    assert me["working_hours"] == "Mon–Fri 09:00–17:30 (UTC), weekends off" and me["role"] == "Support engineer"
+    assert me["working_hours"] == "Mon–Fri 09:00–17:30 (UTC)" and me["role"] == "Support engineer"
+    assert me["hours_by_day"]["Monday"] == "09:00–17:30" and "Saturday" not in me["hours_by_day"]
     assert me["auto_send"]["most_you_may_choose"] == "off" and me["quests_today"] == "Nothing for you today yet."
 
 

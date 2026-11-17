@@ -144,18 +144,18 @@ def test_a_lead_without_projects_is_told_why_the_list_is_empty(athena):
 def test_account_hours_is_the_welcome_screen_and_saves_its_fields(athena):
     sam = signed_in(athena, "sam")
     html = sam.get("/account/hours").text
-    for piece in ('name="hours.start"', 'name="weekend_hours.end"', 'name="briefing_lead"', "Your week", "Why Athena asks",
-                  "I also work weekends", 'aria-current="page"'):
+    for piece in ('name="mon.start"', 'name="sun.end"', 'name="briefing_lead"', "Your week", "Why Athena asks",
+                  "Enable working hours", 'aria-current="page"'):
         assert piece in html, piece
-    r = sam.post("/account/hours", data={"token": token(html), "timezone": "Asia/Dhaka", "days": ["mon", "tue", "wed"],
-                                         "hours.start": "10:00", "hours.end": "18:00", "weekends": "on", "weekend_days": ["sat"],
-                                         "weekend_hours.start": "10:00", "weekend_hours.end": "14:00", "briefing_lead": "30"},
+    r = sam.post("/account/hours", data={"token": token(html), "schedule_form": "1", "hours_enabled": "on", "timezone": "Asia/Dhaka",
+                                         "day": ["mon", "tue", "wed", "sat"], **{f"{d}.start": "10:00" for d in ("mon", "tue", "wed", "sat")},
+                                         **{f"{d}.end": "18:00" for d in ("mon", "tue", "wed")}, "sat.end": "14:00", "briefing_lead": "30"},
                  follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/account/hours?done=hours"
     p = get_profile(athena.db, user_id(athena, "sam@example.com"))
-    assert p.days == ["mon", "tue", "wed"] and p.hours.start == "10:00" and p.weekend_days == ["sat"]
+    assert p.working_days() == ["mon", "tue", "wed", "sat"] and p.ranges_on("sat")[0].end == "14:00" and p.days == ["mon", "tue", "wed"]
     assert p.timezone == "Asia/Dhaka" and p.briefing_at == "09:30"
-    assert 'name="hours.start"' in sam.get("/welcome/hours").text  # the setup step renders the same partial
+    assert 'name="mon.start"' in sam.get("/welcome/hours").text  # the setup step renders the same partial
     sam.__exit__(None, None, None)
 
 

@@ -284,7 +284,7 @@ function AdminSetup({ agent }) {
 // through a chat.
 const MY_STEP_ASK = {
   crisp: 'Help me finish my Crisp setup: which of my Crisp inboxes are mine and which Crisp operator I am. Check it against Crisp, and save it only when I confirm.',
-  hours: 'Set my working hours: ask me my days, hours, time zone, weekends and briefing time, then save them to my profile when I confirm.',
+  hours: 'Set my working hours: ask me which days I work (any of the seven), the hours on each (a split shift is fine), where I work each day, and my time zone, then save them to my profile when I confirm.',
   slack: 'Help me link my Slack account to Athena, so my briefings and nudges come as Slack DMs.',
 };
 const STATE_WORDS = { done: 'Done', skipped: 'Skipped' };

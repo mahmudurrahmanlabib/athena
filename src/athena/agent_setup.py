@@ -27,7 +27,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base, Case, TeamMember, now
 from .events import OPEN_STATUSES
-from .profile import DAYS, WEEKDAYS, Profile, get_profile
+from .profile import DAY_NAMES, DAY_SHORT, DAYS, LOCATIONS, Profile, days_label, fmt_hours, get_profile, ranges_text
 
 if TYPE_CHECKING:
     from .connectors.base import Connector
@@ -42,9 +42,7 @@ STEPS = ("crisp", "claude", "hours", "slack")  # the steps after the password, i
 WITH_FREESCOUT = ("crisp", "freescout", "claude", "hours", "slack")
 NOTIFY_LEVELS = ("all", "important", "briefing")  # team.NOTIFY_LEVELS
 NOTIFY_LABELS = {"all": "Everything", "important": "Important only", "briefing": "Briefing only"}
-DAY_LABELS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
-DAY_NAMES = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday", "fri": "Friday", "sat": "Saturday",
-             "sun": "Sunday"}
+DAY_LABELS = DAY_SHORT  # profile.py has the day names; kept here for older imports
 
 
 class SetupError(ValueError):
@@ -259,40 +257,31 @@ def _hhmm(minutes: float) -> str:
     return f"{int(minutes) // 60:02d}:{int(minutes) % 60:02d}"
 
 
-def fmt_hours(value: float) -> str:
-    """37.5 -> "37.5", 40.0 -> "40"."""
-    text = f"{round(value, 1):.1f}"
-    return text[:-2] if text.endswith(".0") else text
-
-
-def days_label(days: list[str]) -> str:
-    picked = [d for d in DAYS if d in days]
-    if picked == list(WEEKDAYS):
-        return "Mon–Fri"
-    if len(picked) >= 3 and DAYS.index(picked[-1]) - DAYS.index(picked[0]) == len(picked) - 1:
-        return f"{DAY_LABELS[picked[0]]}–{DAY_LABELS[picked[-1]]}"
-    return ", ".join(DAY_LABELS[d] for d in picked) or "None"
-
-
 def week_summary(profile: Profile) -> dict[str, Any]:
-    """The "Your week" numbers: committed hours, a line for workdays and one for weekends."""
-    from .profile import _span
-
-    day_h = _span(profile.hours)
-    weekdays = [d for d in profile.days if d in WEEKDAYS]
-    weekend = [d for d in profile.weekend_days if d in DAYS[5:]] if profile.weekends else []
-    we_day_h = _span(profile.weekend_hours)
+    """The "Your week" numbers: committed hours, a note, and one line per day they work (with its place)."""
+    days = profile.working_days()
     total = profile.weekly_hours()
-    week_h, we_h = day_h * len(weekdays), we_day_h * len(weekend)
-    note = (f"{fmt_hours(week_h)} h on weekdays + {fmt_hours(we_h)} h on weekends" if weekend
-            else f"{fmt_hours(day_h)} h a day, {len(weekdays)} day{'s' if len(weekdays) != 1 else ''} a week")
+    split = sum(1 for d in days if len(profile.ranges_on(d)) > 1)
+    if not profile.hours_enabled:
+        note = "Working hours are off: Athena keeps no shift for you."
+    elif not days:
+        note = "Pick the days you work."
+    else:
+        per_day = {round(profile.day_hours(d), 2) for d in days}
+        note = f"{len(days)} day{'s' if len(days) != 1 else ''} a week"
+        if split:
+            note += f", {split} with a split shift"
+        elif len(per_day) == 1:
+            note += f" · {fmt_hours(per_day.pop())} h a day"
+    rows = [{"day": d, "label": DAY_LABELS[d], "name": DAY_NAMES[d], "ranges": ranges_text(profile.ranges_on(d)),
+             "where": LOCATIONS.get(profile.location_on(d), profile.location_on(d))} for d in days]
+    weekend = [d for d in days if d in DAYS[5:]]
     return {
-        "total": fmt_hours(total), "note": note,
-        "workdays": f"{days_label(weekdays)} · {profile.hours.start}–{profile.hours.end}" if weekdays else "None picked",
-        "weekends": f"{days_label(weekend)} · {profile.weekend_hours.start}–{profile.weekend_hours.end}" if weekend else "Off",
-        "weekday_line": f"{fmt_hours(day_h)} h a day · {fmt_hours(week_h)} h a week",
-        "weekend_line": (f"{fmt_hours(we_day_h)} h a day · {fmt_hours(we_h)} h a weekend" if weekend
-                         else "Pick Saturday, Sunday or both"),
+        "total": fmt_hours(total), "note": note, "rows": rows, "line": profile.summary(), "text": profile.schedule_text(),
+        "days": days_label(days) if days else "None picked",
+        # before round 6 (welcome_slack.html and older screens): the hours in words, and the weekend days
+        "workdays": profile.schedule_text() if days else "None picked",
+        "weekends": days_label(weekend) if weekend else "Off",
         "short": f"{fmt_hours(total)} h a week, " + ("weekends " + days_label(weekend) if weekend else "weekends off"),
     }
 
@@ -301,7 +290,7 @@ def briefing_lead(profile: Profile) -> int:
     """How many minutes before the shift the briefing comes (30, 15 or 0), from briefing_at; 15 when it's elsewhere."""
     from .profile import _t
 
-    start, brief = _t(profile.hours.start), _t(profile.briefing_at)
+    start, brief = _t(profile.usual_start() or profile.hours.start), _t(profile.briefing_at)
     lead = (start.hour * 60 + start.minute) - (brief.hour * 60 + brief.minute)
     return lead if lead in (0, 15, 30) else 15
 
@@ -315,20 +304,24 @@ def briefing_at(start: str, lead: int) -> str:
 
 def sync_team_member(db: Database, user_id: str, profile: Profile | None = None) -> int:
     """Copy a person's hours onto their "Hello Athena" DM settings, so briefings, nudges and the handoff note follow the
-    shift they set here. Weekend days join the working days with their own hours (team.py reads setup.weekend_hours)."""
+    shift they set here: every day they work with its own ranges (`setup.schedule`, read by team.day_ranges), and the
+    usual first range as the DM's one start and end for its settings text. Working hours off: no days, so Athena
+    doesn't message them first."""
     profile = profile or get_profile(db, user_id)
-    days = [DAYS.index(d) for d in profile.days if d in WEEKDAYS]
-    weekend = [DAYS.index(d) for d in profile.weekend_days if d in DAYS[5:]] if profile.weekends else []
+    days = profile.working_days()
+    schedule = {str(DAYS.index(d)): [[h.start, h.end] for h in profile.ranges_on(d)] for d in days}
+    usual = profile.usual_start()
+    first = next((profile.ranges_on(d)[0] for d in days if profile.ranges_on(d)[0].start == usual), None)
     with db.session() as s:
         members = list(s.scalars(select(TeamMember).where(TeamMember.principal_id == user_id)))
         for m in members:
             m.timezone = profile.timezone
-            m.work_days = sorted(set(days + weekend))
-            m.work_start, m.work_end = profile.hours.start, profile.hours.end
+            m.work_days = [DAYS.index(d) for d in days]
+            if first is not None:
+                m.work_start, m.work_end = first.start, first.end
             m.briefing_time = profile.briefing_at
-            setup = {k: v for k, v in (m.setup or {}).items() if k != "weekend_hours"}
-            if weekend:
-                setup["weekend_hours"] = {"start": profile.weekend_hours.start, "end": profile.weekend_hours.end}
+            setup = {k: v for k, v in (m.setup or {}).items() if k not in ("weekend_hours", "schedule")}
+            setup["schedule"] = schedule
             m.setup = setup
             level = (profile.notify or {}).get("level")
             if level in NOTIFY_LEVELS:

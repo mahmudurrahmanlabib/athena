@@ -225,7 +225,7 @@ def test_shift_and_last_shift_end():
     assert mornings.last_shift_end(p, monday_10) == datetime(2026, 11, 13, 16, 30)  # Friday's end
     sunday = mornings.shift(p, datetime(2026, 11, 15, 12, 0))
     assert sunday["works_today"] is False and sunday["on_shift"] is False and sunday["next_change"] == "2026-11-16T08:00:00Z"
-    p.weekends, p.weekend_days, p.weekend_hours = True, ["sun"], Hours("10:00", "14:00")
+    p = Profile(timezone="Europe/Berlin", weekends=True, weekend_days=["sun"], weekend_hours=Hours("10:00", "14:00"))
     assert mornings.shift(p, datetime(2026, 11, 15, 12, 0))["on_shift"] is True
     night = Profile(hours=Hours("22:00", "06:00"))
     assert mornings.shift(night, datetime(2026, 11, 17, 2, 0))["on_shift"] is True  # Monday's night shift, on Tuesday morning

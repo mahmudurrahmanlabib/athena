@@ -215,3 +215,6 @@ label.pp-proj-head { cursor: pointer; }
 .pp-fs-all .btn .brand-tile { margin-right: 6px; }
 .chip.pp-fs.ok { color: var(--ok-2, #86EFC0); border-color: rgba(52,211,153,.35); }
 .chip.pp-fs.bad { color: var(--warn, #FCD38A); border-color: rgba(252,211,138,.35); }
+/* Working hours, to read (round 6, people_person.html) */
+.pp-hours-day { min-height: 48px; }
+.pp-hours-ranges { margin-left: auto; font-size: 15px; font-weight: 500; color: var(--tx); font-variant-numeric: tabular-nums; text-align: right; }

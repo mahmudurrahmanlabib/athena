@@ -1,15 +1,16 @@
 {% extends "welcome_layout.html" %}
-{#- A5 · Working hours (design: AgentHours). Field names match profile.Profile (days, hours.start/end, timezone, weekends,
-    weekend_days, weekend_hours.start/end) so the same fields can serve Your profile. Saved with update_profile and copied
-    onto the person's "Hello Athena" DM settings (agent_setup.sync_team_member). Works without JavaScript; agent.js adds
-    the ± buttons, the live summary and the time zone detection. -#}
+{#- A5 · Working hours (design: AgentHours; round 6: any days, each with its own ranges and place). The same editor as
+    Your account → Working hours (templates/_hours_fields.html, web/hours.py). Saved with update_profile and copied onto
+    the person's "Hello Athena" DM settings (agent_setup.sync_team_member). Works without JavaScript; hours.js adds the
+    range buttons, the live summary and checks, and the time zone detection. -#}
 {% import "_ui.html" as ui %}
 {% block title %}When do you work?{% endblock %}
+{% block head %}{{ super() }}<link rel="stylesheet" href="/static/hours.css?v={{ static_v() }}"><script src="/static/hours.js?v={{ static_v() }}" defer></script>{% endblock %}
 
 {% block content %}
 <div class="wizard-head">
   <h1>When do you work?</h1>
-  <p class="lede">Athena works around your shift. Set your days and hours once; you can change them any time in Your account.</p>
+  <p class="lede">Athena works around your shift. Pick any days, each with its own hours and place. You can change them any time in Your account.</p>
 </div>
 <form id="wizard-form" method="post" action="/welcome/hours" class="ag-split" data-hours-form>
   <input type="hidden" name="token" value="{{ csrf }}">
