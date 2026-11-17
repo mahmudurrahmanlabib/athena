@@ -51,7 +51,7 @@ export function CaseRow({ c, compact = false }) {
       ${c.kind_label && html`<span class="ib-kind" title=${c.kind_label}><${KindGlyph} kind=${c.kind} size=${16} /></span>`}
       <div class="ath-row-main">
         <span class="ath-row-title">${c.title || 'Untitled case'}</span>
-        <span class="ath-row-sub">${c.kind_label && html`<span>${c.kind_label} via ${c.via}</span>`}${who && html`<span class="ath-ellipsis">${who}</span>`}
+        <span class="ath-row-sub">${c.kind_label && html`<span>${c.kind_label} via ${c.via}${c.mailbox ? ` · ${c.mailbox}` : ''}</span>`}${who && html`<span class="ath-ellipsis">${who}</span>`}
           ${c.wait && html`<span class=${cx('ib-wait', c.wait_tone)}><${Icon} name="waiting" size=${13} />${c.wait}</span>`}</span>
       </div>
       ${(c.severity === 'sev1' || c.severity === 'sev2') && html`<span class="ath-row-side"><${Severity} value=${c.severity} words=${c.severity_words} /></span>`}
@@ -61,7 +61,7 @@ export function CaseRow({ c, compact = false }) {
     ${c.kind_label && html`<span class="ib-kind" title=${c.kind_label}><${KindGlyph} kind=${c.kind} size=${16} /></span>`}
     <div class="ath-row-main">
       <span class="ath-row-title">${c.needs_attention && html`<span class="ib-dot" title="Needs attention"></span><span class="sr">Needs attention. </span>`}${c.title || 'Untitled case'}${c.draft_waiting && html`<span class="pill ac ib-tag">Draft waiting</span>`}</span>
-      <span class="ath-row-sub">${c.kind_label && html`<span>${c.kind_label} via ${c.via}</span>`}${who && html`<span>${who}</span>`}
+      <span class="ath-row-sub">${c.kind_label && html`<span>${c.kind_label} via ${c.via}</span>`}${c.mailbox && html`<span title="FreeScout mailbox">${c.mailbox} mailbox</span>`}${who && html`<span>${who}</span>`}
         ${project && html`<span>${project}</span>`}${c.assignee_name && html`<span>Assigned to ${c.assignee_name}</span>`}
         ${!c.wait && activity && html`<span>Active <${When} at=${activity} /></span>`}<span class="tn">${c.id}</span></span>
     </div>
@@ -201,7 +201,7 @@ export function CaseDetail({ id }) {
         <h1>${c.title || 'Untitled case'}</h1>
         <div class="ath-line ath-wrap ath-pills">
           <${Status} value=${c.status} /><${Severity} value=${c.severity} /><${Pill} value=${c.kind} tone="" />
-          ${c.product && html`<span class="badge">${c.product}</span>`}${c.channel && html`<span class="badge">via ${c.channel}</span>`}
+          ${c.product && html`<span class="badge">${c.product}</span>`}${c.channel && html`<span class="badge">via ${c.channel}</span>`}${c.mailbox && html`<span class="badge" title="FreeScout mailbox">${c.mailbox} mailbox</span>`}
           ${c.incident_id && html`<a class="pill bad" href=${incidentHref(c.incident_id)}><${Icon} name="unverified" />Part of an incident</a>`}
           <span class="tn">${c.id}</span>
         </div>
@@ -255,7 +255,7 @@ export function CaseDetail({ id }) {
           </div>` : html`<p class="sub">No customer on this case.</p>`}
         </div>
         <div class="card ath-pad"><h2 class="h3">Case</h2><div class="kv-list ath-kv">
-          ${[['Category', c.category], ['Assignee', c.assignee], ['Source', c.source], ['Channel', c.channel]].map(([k, v]) => html`<div key=${k}><span>${k}</span><span title=${show(v)}>${show(v)}</span></div>`)}
+          ${[['Category', c.category], ['Assignee', c.assignee], ['Source', c.source], ['Channel', c.channel], ...(c.mailbox ? [['Mailbox', c.mailbox]] : [])].map(([k, v]) => html`<div key=${k}><span>${k}</span><span title=${show(v)}>${show(v)}</span></div>`)}
           ${[['Created', c.created_at], ['First response', c.first_response_at], ['Last from customer', c.last_inbound_at], ['Last sent', c.last_outbound_at], ['Resolved', c.resolved_at]]
             .map(([k, v]) => html`<div key=${k}><span>${k}</span><span title=${fullTime(v)}><${When} at=${v} /></span></div>`)}
           ${Object.entries(c.meta || {}).map(([k, v]) => html`<div key=${`m-${k}`}><span>${label(k)}</span><span title=${show(v)}>${show(v)}</span></div>`)}

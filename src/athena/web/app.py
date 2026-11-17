@@ -580,7 +580,7 @@ def _case_rows(s: Any, cases: list[Case]) -> list[dict[str, Any]]:
     for c in cases:
         cust = customers.get(c.customer_id or "")
         rows.append({"id": c.id, "title": c.title, "kind": c.kind, "status": c.status, "severity": c.severity,
-                     "assignee": c.assignee, "needs_attention": c.needs_attention, "product": c.product,
+                     "assignee": c.assignee, "needs_attention": c.needs_attention, "product": c.product, "mailbox": c.mailbox,
                      "customer_name": cust.name if cust else None, "customer_email": cust.email if cust else None,
                      "incident_id": c.incident_id, "created_at": _iso(c.created_at), "last_activity_at": _iso(c.last_activity_at),
                      "last_inbound_at": _iso(c.last_inbound_at), "first_response_at": _iso(c.first_response_at)})

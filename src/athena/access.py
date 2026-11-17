@@ -7,6 +7,8 @@
   private to its owner (and Admins) unless shared. Its cases follow it.
 - Per-product levels: `product_levels` rows give a person or a team a different approval level on one product, within
   their role's cap.
+- Helpdesk mailboxes: a FreeScout case follows its mailbox, not its product (freescout_mailboxes.py, installed as
+  `mailbox_rule`): the mailboxes the person's own FreeScout lists, else the ones mapped to their projects.
 - Projects are products. An Admin assigns each person projects directly (`project_members`); teams are a shortcut
   for assigning many people at once, and a person sees the union. An Admin may also narrow a person to some inboxes
   (`inbox_members`, connectors by name); with none they work every inbox of their projects.
@@ -47,6 +49,9 @@ class Access:
         self.org_id = org_id
         self.accounts = accounts
         self.connectors = connectors  # () -> the live connectors, for personal ownership
+        # (principal, their product ids) -> (mailbox ids they see, connectors whose cases come from mailboxes); the
+        # runtime installs freescout_mailboxes.scope_part. None: no mailbox rule.
+        self.mailbox_rule: Callable[[Principal, set[str]], tuple[frozenset[str], frozenset[str]]] | None = None
 
     # ----- teams ------------------------------------------------------------------------
 
@@ -232,10 +237,11 @@ class Access:
         if principal.role == "admin":  # everything, personal connectors included
             return Scope(principal, everything=True, levels=levels)
         settings = self.accounts.settings()
+        mailboxes, mailbox_connectors = self.mailbox_rule(principal, product_ids) if self.mailbox_rule else (None, frozenset())
         return Scope(principal, everything=False, products=frozenset(product_ids), product_names=frozenset(names),
                      unassigned=settings.unassigned_cases_visible and principal.role in ("lead", "support_engineer", "viewer"),
                      cases=principal.role != "operator", linked=linked, hidden_connectors=hidden, levels=levels,
-                     inboxes=inboxes or None)
+                     inboxes=inboxes or None, mailboxes=mailboxes, mailbox_connectors=mailbox_connectors)
 
     @staticmethod
     def _levels(s: Any, principal: Principal, product_ids: set[str], team_ids: set[str]) -> dict[str, int]:

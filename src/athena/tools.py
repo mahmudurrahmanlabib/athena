@@ -222,7 +222,8 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
         "case": {
             "id": case.id, "kind": case.kind, "title": case.title, "status": case.status, "severity": case.severity,
             "product": case.product, "product_id": case.product_id, "category": case.category, "assignee": case.assignee,
-            "source": case.source, "channel": case.connector, "incident_id": case.incident_id, "summary": case.summary,
+            "source": case.source, "channel": case.connector, "mailbox_id": case.mailbox_id, "mailbox": case.mailbox,
+            "incident_id": case.incident_id, "summary": case.summary,
             "root_cause": case.root_cause, "resolution": case.resolution, "created_at": _iso(case.created_at),
             "first_response_at": _iso(case.first_response_at), "resolved_at": _iso(case.resolved_at),
             "last_inbound_at": _iso(case.last_inbound_at), "last_outbound_at": _iso(case.last_outbound_at),

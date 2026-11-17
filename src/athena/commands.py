@@ -44,7 +44,7 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
             lines += [f"- `{i.id}` incident: {i.title} — {i.status}" for i in incidents]
             await say("Needs attention:\n" + ("\n".join(lines) if lines else "nothing right now."))
         elif name == "approvals":
-            drafts = athena.dispatcher.pending()
+            drafts = athena.dispatcher.pending(scope=scope)
             if not drafts:
                 await say("No drafts waiting.")
             for d in drafts:

@@ -8,6 +8,7 @@
   <span class="chip">{{ c.id }}</span><span class="chip">{{ c.kind }}</span><span class="chip">{{ c.status.replace('_',' ') }}</span>
   <span class="chip {{ c.severity }}">{{ c.severity }}</span>{% if c.product %}<span class="chip">{{ c.product }}</span>{% endif %}
   {% if c.channel %}<span class="chip">via {{ c.channel }}</span>{% endif %}
+  {% if c.mailbox %}<span class="chip" title="FreeScout mailbox">{{ c.mailbox }} mailbox</span>{% endif %}
   {% for f in snap.flags or [] %}<span class="chip flag {{ f.type }}" title="{{ f.reason }}">{{ f.label }}</span>{% endfor %}
 </div>
 {% if snap.customer %}<p class="note">Customer: {{ snap.customer.name or '—' }} {% if snap.customer.email %}&lt;{{ snap.customer.email }}&gt;{% endif %}</p>{% endif %}

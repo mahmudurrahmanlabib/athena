@@ -33,7 +33,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         with athena.db.session() as s:
             for item in queue.queued():
                 case = s.get(Case, item.case_id) if item.case_id else None
-                if case is not None and not scope.allows(case.product_id):
+                if case is not None and not scope.allows_case(case):
                     continue
                 out.append({"id": item.id, "draft_id": item.draft_id, "case_id": item.case_id, "case_title": case.title if case else "",
                             "site": item.site, "where": item.where, "body": item.body,

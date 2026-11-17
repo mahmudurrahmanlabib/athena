@@ -106,3 +106,11 @@
 .fs-team-foot { display: flex; flex-direction: column; gap: 10px; }
 .fs-team-foot form { margin: 0; }
 .fs-team .cx-note { display: flex; gap: 6px; align-items: flex-start; }
+
+/* Round 6 · FreeScout mailboxes: project and "Bring in" per mailbox (templates/connections_freescout.html) */
+.fs-boxes { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.fs-boxes > .eyebrow { margin: 0; }
+.fs-box .fs-box-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.fs-box .fs-box-name small { font-size: 13px; color: var(--tx-4); }
+.fs-box .fs-in { display: inline-flex; align-items: center; gap: 8px; flex: none; min-height: 44px; font-size: 14px; color: var(--tx-2); white-space: nowrap; cursor: pointer; }
+.fs-box .fs-in input { flex: none; width: 18px; height: 18px; min-height: 0; margin: 0; }

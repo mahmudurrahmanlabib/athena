@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import json
 import re
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -17,6 +18,30 @@ from .mcp import McpConnection
 
 _TAGS = re.compile(r"<[^>]+>")
 _MCP_KEYS = ("command", "args", "env", "url", "headers")
+PAGE_SIZE = 50  # FreeScout's own default page
+FIRST_POLL = 30  # a mailbox's first poll: its 30 most recently updated active conversations (as before round 6)
+MAX_PAGES = 4  # pages per mailbox per poll; the rest comes on the next poll
+MAX_READS = 60  # conversations read (one request each) per poll, across mailboxes
+BACKFILL = 20  # older cases whose mailbox is looked up per poll
+PACE = 0.25  # seconds between two requests to FreeScout (setting pace_seconds)
+NAMES_EVERY = 600  # seconds between two reads of the mailbox list
+
+
+def _num(value: Any) -> tuple[int, str]:
+    text = str(value)
+    return (int(text), text) if text.isdigit() else (1 << 62, text)
+
+
+def included_mailboxes(settings: Mapping[str, Any]) -> list[str] | None:
+    """The mailbox ids a FreeScout connector brings in, or None for every mailbox:
+    `mailbox_id` (one mailbox, the older setting) > `bring_in` (ticked on Settings → Connections → FreeScout) > the
+    mailboxes mapped to a project in `mailbox_products`, once any is > every mailbox."""
+    if str(settings.get("mailbox_id") or "").strip():
+        return [str(settings["mailbox_id"]).strip()]
+    if isinstance(settings.get("bring_in"), list | tuple):
+        return sorted({str(m).strip() for m in settings["bring_in"] if str(m).strip()}, key=_num)
+    mapped = [str(m) for m, ref in (settings.get("mailbox_products") or {}).items() if ref]
+    return sorted(mapped, key=_num) if mapped else None
 
 
 def _text(html: str | None) -> str:
@@ -36,30 +61,164 @@ class FreeScout(Connector):
     def headers(self) -> dict[str, str]:
         return {"X-FreeScout-API-Key": self.setting("api_key", required=True), "Accept": "application/json"}
 
+    # ----- intake: per mailbox, paged, paced (round 6) ---------------------------------------------------------------
+
     async def poll(self) -> list[InboundEvent]:
-        params: dict[str, Any] = {"status": "active", "sortField": "updatedAt", "sortOrder": "desc", "pageSize": 30}
-        if self.setting("mailbox_id"):
-            params["mailboxId"] = self.setting("mailbox_id")
-        r = await self.http.get(f"{self.base}/api/conversations", params=params, headers=self.headers)
-        r.raise_for_status()
-        events: list[InboundEvent] = []
+        """New customer messages from the mailboxes this connector brings in (included_mailboxes), one mailbox at a
+        time with its own cursor; then the mailbox of a few older cases that don't have one yet (backfill)."""
+        names = await self.mailbox_names()
+        wanted = included_mailboxes(self.settings)
+        boxes: list[str | None] = list(wanted) if wanted is not None else (sorted(names, key=_num) or [None])
+        state: dict[str, Any] = self.cursor("mailboxes", {}) or {}
         seen: dict[str, int] = self.cursor("last_thread", {}) or {}
-        for conv in (r.json().get("_embedded") or {}).get("conversations", []):
-            cid = str(conv["id"])
-            detail = await self.http.get(f"{self.base}/api/conversations/{cid}", params={"embed": "threads"}, headers=self.headers)
-            detail.raise_for_status()
-            events += self._customer_threads(detail.json(), after=seen.get(cid, 0))
-            threads = (detail.json().get("_embedded") or {}).get("threads", [])
-            if threads:
-                seen[cid] = max(int(t["id"]) for t in threads)
+        found: dict[str, tuple[str, str]] = {}  # conversation id -> (mailbox id, name), for record()
+        budget = [int(self.setting("max_reads", MAX_READS))]
+        events: list[InboundEvent] = []
+        for mailbox in boxes:
+            events += await self._poll_mailbox(mailbox, names, state, seen, found, budget)
+            if budget[0] <= 0:
+                break
+        self.save_cursor("mailboxes", state)
         self.save_cursor("last_thread", seen)
+        from ..freescout_mailboxes import record
+
+        record(self.ctx.db, self.name, found, self.setting("mailbox_products") or {})
+        await self.backfill(names)
         return events
 
-    def _customer_threads(self, conv: dict[str, Any], after: int = 0) -> list[InboundEvent]:
+    async def _poll_mailbox(self, mailbox: str | None, names: dict[str, str], state: dict[str, Any], seen: dict[str, int],
+                            found: dict[str, tuple[str, str]], budget: list[int]) -> list[InboundEvent]:
+        """One mailbox (None: all of them, when FreeScout won't list mailboxes). Its first poll reads its most recently
+        updated active conversations, as before; later polls page through what changed since, oldest first, so a poll
+        that stops early (MAX_PAGES, MAX_READS) carries on from there next time."""
+        key = mailbox or "*"
+        mark: dict[str, Any] = state.get(key) or {}
+        since, at_since = mark.get("since"), set(mark.get("ids") or [])
+        params: dict[str, Any] = {"status": "active", "sortField": "updatedAt"}
+        if mailbox:
+            params["mailboxId"] = mailbox
+        if since:
+            params.update(sortOrder="asc", updatedSince=since, pageSize=PAGE_SIZE)
+            pages = int(self.setting("max_pages", MAX_PAGES))
+        else:
+            params.update(sortOrder="desc", pageSize=FIRST_POLL)
+            pages = 1
+        events: list[InboundEvent] = []
+        newest, newest_ids = since, set(at_since)
+        for page in range(1, pages + 1):
+            r = await self.http.get(f"{self.base}/api/conversations", params={**params, "page": page}, headers=self.headers)
+            r.raise_for_status()
+            data = r.json() or {}
+            convs = (data.get("_embedded") or {}).get("conversations", [])
+            for conv in convs:
+                cid, updated = str(conv["id"]), str(conv.get("updatedAt") or "")
+                box = str(conv.get("mailboxId") or mailbox or "")
+                if box:
+                    found[cid] = (box, names.get(box) or f"Mailbox {box}")
+                if since and updated and (updated < since or (updated == since and cid in at_since)):
+                    continue  # read at an earlier poll (updatedSince includes its own second)
+                if budget[0] <= 0:
+                    break
+                budget[0] -= 1
+                await self.pace()
+                detail = await self.http.get(f"{self.base}/api/conversations/{cid}", params={"embed": "threads"}, headers=self.headers)
+                detail.raise_for_status()
+                conv_full = detail.json()
+                events += self._customer_threads(conv_full, after=seen.get(cid, 0), names=names)
+                threads = (conv_full.get("_embedded") or {}).get("threads", [])
+                if threads:
+                    seen[cid] = max(int(t["id"]) for t in threads)
+                if updated and (newest is None or updated > newest):
+                    newest, newest_ids = updated, {cid}
+                elif updated and updated == newest:
+                    newest_ids.add(cid)
+            else:
+                total = int((data.get("page") or {}).get("totalPages") or 0)
+                if len(convs) < int(params["pageSize"]) or (total and page >= total):
+                    break
+                await self.pace()
+                continue
+            break  # out of reads for this poll
+        if newest:
+            state[key] = {"since": newest, "ids": sorted(newest_ids)}
+        return events
+
+    async def backfill(self, names: dict[str, str] | None = None) -> int:
+        """Cases from before mailboxes were recorded: look up a few conversations per poll (BACKFILL, paced) and record
+        their mailbox. A conversation FreeScout no longer has is remembered and not asked about again."""
+        from ..freescout_mailboxes import record, unknown
+
+        gone = set(self.cursor("mailbox_gone", []) or [])
+        refs = unknown(self.ctx.db, self.name, skip=gone, limit=int(self.setting("backfill", BACKFILL)))
+        if not refs:
+            return 0
+        names = names if names is not None else await self.mailbox_names()
+        found: dict[str, tuple[str, str]] = {}
+        for ref in refs:
+            await self.pace()
+            try:
+                r = await self.http.get(f"{self.base}/api/conversations/{ref}", headers=self.headers)
+            except Exception:  # noqa: BLE001 - FreeScout is busy or away: try again on the next poll
+                break
+            if r.status_code in (404, 410) or not str(ref).isdigit():
+                gone.add(ref)
+                continue
+            if r.status_code >= 400:
+                break
+            box = str((r.json() or {}).get("mailboxId") or "")
+            if box:
+                found[ref] = (box, names.get(box) or f"Mailbox {box}")
+            else:
+                gone.add(ref)
+        if gone:
+            self.save_cursor("mailbox_gone", sorted(gone)[-5000:])
+        return record(self.ctx.db, self.name, found, self.setting("mailbox_products") or {})
+
+    async def pace(self) -> None:
+        """A short pause between two requests, so polling stays gentle on FreeScout."""
+        seconds = float(self.setting("pace_seconds", PACE))
+        if seconds > 0:
+            await asyncio.sleep(seconds)
+
+    async def list_mailboxes(self) -> dict[str, str]:
+        """{mailbox id: name} for every mailbox this API key sees (GET /api/mailboxes, every page)."""
+        out: dict[str, str] = {}
+        for page in range(1, 21):
+            r = await self.http.get(f"{self.base}/api/mailboxes", params={"page": page, "pageSize": PAGE_SIZE},
+                                    headers=self.headers, timeout=10)
+            r.raise_for_status()
+            data = r.json() or {}
+            rows = (data.get("_embedded") or {}).get("mailboxes", [])
+            out.update({str(m["id"]): str(m.get("name") or f"Mailbox {m['id']}") for m in rows if m.get("id") is not None})
+            total = int((data.get("page") or {}).get("totalPages") or 0)
+            if len(rows) < PAGE_SIZE or not total or page >= total:
+                break
+        return out
+
+    async def mailbox_names(self, *, fresh: bool = False) -> dict[str, str]:
+        """The mailbox list, read again every NAMES_EVERY seconds and kept where Settings → Connections → FreeScout
+        reads it (kv connections/freescout:<name>). FreeScout not answering keeps the last list."""
+        key = f"freescout:{self.name}"
+        found = dict(self.ctx.db.kv_get("connections", key) or {})
+        if not fresh and found.get("mailboxes") and time.time() - float(found.get("mailboxes_at") or 0) < NAMES_EVERY:
+            return {str(k): str(v) for k, v in found["mailboxes"].items()}
+        try:
+            names = await self.list_mailboxes()
+        except Exception:  # noqa: BLE001 - polling goes on with what we knew
+            return {str(k): str(v) for k, v in (found.get("mailboxes") or {}).items()}
+        if names:
+            self.ctx.db.kv_set("connections", key, {**found, "mailboxes": names, "mailboxes_at": time.time()})
+        return names
+
+    def _customer_threads(self, conv: dict[str, Any], after: int = 0, names: dict[str, str] | None = None) -> list[InboundEvent]:
         out = []
         customer = conv.get("customer") or {}
+        mailbox = str(conv.get("mailboxId") or conv.get("mailbox_id") or "")
         # Which project a mailbox belongs to (Settings → Connections → FreeScout): {mailbox id: product name or slug}.
-        product = (self.setting("mailbox_products") or {}).get(str(conv.get("mailboxId") or conv.get("mailbox_id") or ""))
+        product = (self.setting("mailbox_products") or {}).get(mailbox)
+        if names is None:
+            names = {str(k): str(v) for k, v in ((self.ctx.db.kv_get("connections", f"freescout:{self.name}") or {})
+                                                 .get("mailboxes") or {}).items()}
         for t in sorted((conv.get("_embedded") or {}).get("threads", []), key=lambda t: int(t["id"])):
             if int(t["id"]) <= after or t.get("type") != "customer":
                 continue
@@ -71,6 +230,7 @@ class FreeScout(Connector):
                     "customer": {"name": " ".join(filter(None, [customer.get("firstName"), customer.get("lastName")])),
                                  "email": customer.get("email"), "external_id": customer.get("id")},
                     **({"product": product} if product else {}),
+                    **({"mailbox": {"id": mailbox, "name": names.get(mailbox) or f"Mailbox {mailbox}"}} if mailbox else {}),
                 },
             ))
         return out
@@ -87,6 +247,9 @@ class FreeScout(Connector):
             r = await self.http.get(f"{self.base}/api/conversations/{conv['id']}", params={"embed": "threads"}, headers=self.headers)
             r.raise_for_status()
             conv = r.json()
+        wanted = included_mailboxes(self.settings)
+        if wanted is not None and str(conv.get("mailboxId") or "") not in wanted:
+            return []  # a mailbox this connector doesn't bring in (Settings → Connections → FreeScout)
         threads = (conv.get("_embedded") or {}).get("threads", [])
         latest = [max(threads, key=lambda t: int(t["id"]))] if threads else []
         return self._customer_threads({**conv, "_embedded": {"threads": latest}})
@@ -163,23 +326,28 @@ class FreeScoutMcp(Connector):
         return json.loads(text)
 
     async def poll(self) -> list[InboundEvent]:
-        if self.setting("mailbox_id"):
-            mailboxes = [int(self.setting("mailbox_id"))]
-        else:
-            mailboxes = [m["id"] for m in (await self.call("list_mailboxes", {"include_folders": False}))["mailboxes"]]
+        wanted = included_mailboxes(self.settings)
+        names: dict[str, str] = {}
+        if wanted is None or not self.setting("mailbox_id"):
+            listed = (await self.call("list_mailboxes", {"include_folders": False}))["mailboxes"]
+            names = {str(m["id"]): str(m.get("name") or f"Mailbox {m['id']}") for m in listed}
+        mailboxes = [int(m) for m in (wanted if wanted is not None else sorted(names, key=_num)) if str(m).isdigit()]
         events: list[InboundEvent] = []
         seen: dict[str, int] = self.cursor("last_thread", {}) or {}
         counts: dict[str, int] = self.cursor("thread_count", {}) or {}
+        found: dict[str, tuple[str, str]] = {}  # conversation id -> (mailbox id, name): recorded on their cases
         for mailbox_id in mailboxes:
+            box = (str(mailbox_id), names.get(str(mailbox_id)) or f"Mailbox {mailbox_id}")
             for folder in self.setting("folders", ["unassigned", "mine", "assigned"]):
                 listing = await self.call("list_conversations", {"mailbox_id": mailbox_id, "folder": folder})
                 for row in listing.get("conversations", []):
                     cid, count = str(row["id"]), row.get("thread_count")
+                    found[cid] = box
                     # each conversation is a page load, so skip the ones whose thread count has not moved
                     if row.get("status") != "active" or (count is not None and counts.get(cid) == count):
                         continue
                     conv = await self.call("get_conversation", {"id": row["id"]})
-                    events += self._customer_threads(conv, after=seen.get(cid, 0))
+                    events += self._customer_threads(conv, after=seen.get(cid, 0), mailbox=box)
                     ids = [t["thread_id"] for t in conv.get("threads", []) if t.get("thread_id")]
                     if ids:
                         seen[cid] = max(ids)
@@ -187,11 +355,15 @@ class FreeScoutMcp(Connector):
                         counts[cid] = count
         self.save_cursor("last_thread", seen)
         self.save_cursor("thread_count", counts)
+        from ..freescout_mailboxes import record
+
+        record(self.ctx.db, self.name, found, self.setting("mailbox_products") or {})
         return events
 
-    def _customer_threads(self, conv: dict[str, Any], after: int = 0) -> list[InboundEvent]:
+    def _customer_threads(self, conv: dict[str, Any], after: int = 0, mailbox: tuple[str, str] | None = None) -> list[InboundEvent]:
         out = []
         customer = conv.get("customer") or {}
+        product = (self.setting("mailbox_products") or {}).get(mailbox[0]) if mailbox else None
         for t in sorted((t for t in conv.get("threads", []) if t.get("thread_id")), key=lambda t: t["thread_id"]):
             if t["thread_id"] <= after or t.get("type") != "customer":
                 continue
@@ -201,6 +373,8 @@ class FreeScoutMcp(Connector):
                     "thread_ref": str(conv["id"]), "subject": conv.get("subject"), "body": t.get("body") or "",
                     "external_message_id": str(t["thread_id"]),
                     "customer": {"name": customer.get("name") or "", "email": customer.get("email"), "external_id": customer.get("id")},
+                    **({"product": product} if product else {}),
+                    **({"mailbox": {"id": mailbox[0], "name": mailbox[1]}} if mailbox else {}),
                 },
             ))
         return out
