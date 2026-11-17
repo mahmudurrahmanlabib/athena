@@ -10,12 +10,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-cer
 RUN useradd --create-home --uid 10001 agentwebui \
  && mkdir -p /data /work /athena-data && chown agentwebui /data /work /athena-data
 
-# Claude Code, for Athena models on `provider: claude-code` (your Claude account via CLAUDE_CODE_OAUTH_TOKEN).
+# The agent CLIs people connect their own AI to (Connect your AI): Claude Code and Codex. Their chats run in this
+# container (`athena acp`), each with that person's own sign-in.
 ARG AGENTS="claude"
 ARG CLAUDE_CODE_VERSION=2.1.322
+ARG CODEX_VERSION=0.163.0
 RUN if [ -n "$AGENTS" ]; then \
       apt-get update && apt-get install -y --no-install-recommends nodejs npm \
       && case ",$AGENTS," in *",claude,"*) npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION";; esac \
+      && case ",$AGENTS," in *",codex,"*) npm install -g "@openai/codex@$CODEX_VERSION";; esac \
       && npm cache clean --force && rm -rf /var/lib/apt/lists/*; \
     fi
 

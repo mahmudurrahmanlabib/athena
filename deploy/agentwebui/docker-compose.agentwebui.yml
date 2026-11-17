@@ -22,6 +22,8 @@ services:
       dockerfile: deploy/agentwebui/Dockerfile
       additional_contexts:
         agentwebui: ${AGENTWEBUI_SRC:-./webui}
+      args:
+        AGENTS: ${ATHENA_AGENTS:-claude}   # the CLIs people connect their own AI to (Claude Code, Codex); their chats run here
     restart: unless-stopped
     env_file: [.env, agentwebui.env]   # Athena's secrets reach `athena acp`, which AgentWebUI starts
     environment:
@@ -30,6 +32,9 @@ services:
       ATHENA_URL: http://athena:8088
       ATHENA_REVIEWER: lead
       ATHENA_REVIEWER_TOKEN: ${ATHENA_LEAD_TOKEN:?set ATHENA_LEAD_TOKEN in .env}
+      # `athena acp` runs here: the same data folder (people's own AI sign-ins) and console changes as the athena service.
+      ATHENA_DATA_DIR: /athena-data
+      ATHENA_OVERRIDE: /athena-data/athena.override.yaml
     ports:
       - "127.0.0.1:3000:3000"   # on the server only: ssh -L 3000:127.0.0.1:3000 <server>
     volumes:

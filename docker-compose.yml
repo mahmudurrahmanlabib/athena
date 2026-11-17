@@ -57,6 +57,7 @@ services:
       BRAND_LOGO: /app/brand/athena.svg
       AGENT_ATHENA_COMMAND: /opt/athena/bin/athena acp
       ATHENA_OVERRIDE: /athena-data/athena.override.yaml   # the console's changes, shared with the athena service
+      ATHENA_DATA_DIR: /athena-data   # people's own AI sign-ins, shared with the athena service
       AGENT_ATHENA_NAME: Athena
       AGENT_ATHENA_CWD: /work
       ATHENA_CONSOLE_URL: ${ATHENA_CONSOLE_URL:-}

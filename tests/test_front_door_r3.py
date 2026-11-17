@@ -110,3 +110,12 @@ def test_the_chat_apps_project_follows_into_the_frame(athena):
     assert c.cookies.get("athena_project") == klasio.id  # the next pages in the frame stay on it
     c.get("/goals?athena_project=", headers=FRAME)
     assert not c.cookies.get("athena_project")
+
+
+def test_the_chat_apps_container_can_point_at_athenas_data(tmp_path, monkeypatch):
+    """`athena acp` runs in the chat app's container, where Athena's data volume has another path (ATHENA_DATA_DIR)."""
+    from athena.config import load_config
+
+    (tmp_path / "athena.yaml").write_text("data_dir: /data\n")
+    monkeypatch.setenv("ATHENA_DATA_DIR", str(tmp_path / "shared"))
+    assert load_config(tmp_path / "athena.yaml").data_dir == str(tmp_path / "shared")

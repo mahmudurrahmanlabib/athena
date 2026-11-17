@@ -544,5 +544,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
     config._base_raw = base
     if os.environ.get("ATHENA_DATABASE_URL"):  # set for `athena mcp-serve` started by a CLI provider
         config.database_url = os.environ["ATHENA_DATABASE_URL"]
+    if os.environ.get("ATHENA_DATA_DIR"):  # the chat app's container sees Athena's data volume at another path
+        config.data_dir = os.environ["ATHENA_DATA_DIR"]
     config._boot_dump = config.model_dump(mode="json")
     return config
