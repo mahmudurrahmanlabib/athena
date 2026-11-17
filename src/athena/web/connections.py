@@ -32,7 +32,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 from starlette.routing import Match
 
-from .. import health
+from .. import chat_voice, health
 from ..accounts import AccountError
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, FormField
 from ..connector_store import row as connector_row
@@ -41,6 +41,7 @@ from ..db import Event, Product
 from ..identity import Principal
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
+from . import chat_voice as chat_voice_web
 from .ui import SettingsLink, add_settings_link
 
 if TYPE_CHECKING:
@@ -114,8 +115,9 @@ CATALOG: tuple[Kind, ...] = (
          page=f"{BASE}/community"),
     Kind("appsumo", "community", "AppSumo", "Listing questions and reviews become cases. Answers wait in a to-post queue.",
          "Listing in · to-post queue", brand="appsumo", page=f"{BASE}/community", feature="marketplace"),
-    Kind("elevenlabs", "voice", "ElevenLabs", "Post-call transcripts continue the case; mid-call tools answer from verified "
-         "knowledge.", "Transcripts · voice tools", brand="elevenlabs", page=f"{BASE}/voice"),
+    Kind("elevenlabs", "voice", "ElevenLabs", "Natural voices in the chat: read aloud, dictation and voice mode. Post-call "
+         "transcripts continue the case; mid-call tools answer from verified knowledge.", "Chat voice · transcripts · voice tools",
+         brand="elevenlabs", page=f"{BASE}/voice"),
     Kind("n8n", "voice", "n8n", "Workflows post events in. Your refund or licence workflow becomes a tool, gated by level.",
          "Events in · tools out", brand="n8n", links=("/settings/services/n8n", "/settings/services"), badge="Bundled"),
     Kind("model", "models", "Your AI", "Each person connects their own Claude Code or Codex. The team's AI, if any, runs background work.",
@@ -238,7 +240,10 @@ settings:
 
 POLL_CHOICES = ((300, "Every 5 minutes"), (900, "Every 15 minutes"), (1800, "Every 30 minutes"), (3600, "Every hour"))
 DONE = {"saved": "Saved.", "tested": "Tested. The result is below.", "projects": "Project settings saved.",
-        "feed": "Feeds saved.", "listing": "Listings saved.", "tools": "Voice settings saved."}
+        "feed": "Feeds saved.", "listing": "Listings saved.", "tools": "Voice settings saved.",
+        "chat_saved": "Voice for chat saved.", "chat_tested": "Tested. The result is below.",
+        "chat_picked": "Saved. Athena started you on the account's first ready-made voice; choose another any time.",
+        "chat_forgot": "The saved key is forgotten."}
 
 
 def route_exists(app: FastAPI, path: str) -> bool:
@@ -350,6 +355,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 sub = f"{len(servers)} server{'s' if len(servers) != 1 else ''}" + (f", {', '.join(missing)} not reachable" if missing else "")
         elif kind.key == "claude" and athena.config.feature("remote_mcp"):
             state, words, sub = "ok", "On", "Remote MCP at /mcp"
+        if kind.key == "elevenlabs" and chat_voice.settings(athena).key:  # round 6: the chat app's voice
+            sub = ", ".join(x for x in (sub, "Voice for chat") if x)
+            if state == "none":
+                state, words = "ok", "Connected"
         return {"key": kind.key, "name": kind.name, "group": kind.group, "group_label": GROUP_LABELS[kind.group],
                 "desc": kind.desc, "io": kind.io, "brand": brand, "icon": kind.icon, "href": href, "badge": kind.badge,
                 "state": state, "words": words, "sub": sub, "feature_off": bool(kind.feature and not athena.config.feature(kind.feature))}
@@ -941,6 +950,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     @app.get(f"{BASE}/voice", response_class=HTMLResponse, include_in_schema=False)
     async def voice_page(request: Request, p: Principal = Depends(manager)) -> HTMLResponse:
+        await chat_voice.voices(athena)  # the account's voices for "Voice for chat" (kept half an hour)
         return voice_view(request, p)
 
     def voice_view(request: Request, p: Principal, revealed: dict[str, str] | None = None) -> HTMLResponse:
@@ -969,7 +979,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         return kind_page(request, p, "connections_voice.html", "elevenlabs", conn=current, cname=name, read_only=read_only,
                          settings=settings, secret_names=secret_names, tools=tools, replies=replies, reply=reply,
                          caller_check=settings.get("caller_check") or ("status_only" if current is None else "email"),
-                         checks=checks, first_line=first_line, revealed=revealed)
+                         checks=checks, first_line=first_line, revealed=revealed, chat=chat_voice_web.page_context(athena, p))
 
     @app.post(f"{BASE}/voice", include_in_schema=False)
     async def voice_save(request: Request, p: Principal = Depends(manager)) -> Response:

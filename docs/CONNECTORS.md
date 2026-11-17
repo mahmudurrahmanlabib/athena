@@ -35,7 +35,7 @@ Each person's own FreeScout (through one shared freescout-mcp) is separate from 
 | `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
 | `webwatch` | page fetch → normalized text → diff | — | `pages: [{url, label, region_regex, ignore_regex, min_changed_chars}]` |
 | `feeds` | RSS/Atom (WordPress.org, Reddit search, GitHub Discussions, advisories) | — | `feeds: [{url, platform, kind, keywords, reply_connector, enabled}]` (`enabled: false` pauses one) |
-| `elevenlabs` | HMAC-verified post-call transcripts | — | `webhook_secret`, `tool_secret`, `reply_connector`, `caller_check`, `tools_off` |
+| `elevenlabs` | HMAC-verified post-call transcripts | — | `webhook_secret`, `tool_secret`, `reply_connector`, `caller_check`, `tools_off` (the chat's voice is set apart: see [Voice for chat](#voice-for-chat-read-aloud-voice-mode-dictation)) |
 | `chat_webhook` | — | Slack/Mattermost/Discord/Google Chat notices | `url`, `style` |
 | `manual` | community-manager submissions | a "to post" queue for a human | `token` |
 | `marketplace` | listing pages (AppSumo): questions, replies, reviews | the "to post" queue, plus a team card | `listings: [{site, url, product, pages, reviews}]`, `poll_seconds` (900), `delay_seconds` (2), `user_agent` |
@@ -290,6 +290,41 @@ receivers:
 - Case lookups require the caller's email to match the case. An email address isn't a secret, so `caller_check: status_only` (the default for voice connections made in the console) speaks only the case's status; `caller_check: email` also reads out the title, summary and last update.
 - `tools_off: [get_known_incidents, …]` stops offering those tools: a call to one answers 404.
 - The agent's first message must disclose that it is an AI assistant.
+
+#### Voice for chat (read aloud, voice mode, dictation)
+
+The chat app reads replies aloud and hears dictation with the team's ElevenLabs account instead of the browser's own
+voices. An Admin sets it on **Settings → Connections → Voice → Voice for chat**:
+
+| Field | What to enter |
+| --- | --- |
+| API key | An ElevenLabs API key (ElevenLabs → Developers → API keys). If you limit the key's permissions, leave text to speech, speech to text and reading voices on (reading the user lets the Test show the plan's characters). Kept encrypted with the server key and never shown again. Without one saved, `ELEVENLABS_API_KEY` from the environment is used. |
+| Voice | One of the account's voices (`GET /v2/voices`), with ElevenLabs' sample to play. A new key starts on the first ready-made voice. |
+| Reading model | `eleven_flash_v2_5` (default: fastest, half the price per character) or `eleven_multilingual_v2` (most natural). |
+| Speech-to-text | `scribe_v2` (default) or `scribe_v3`. ElevenLabs' current docs no longer list `scribe_v1`. |
+| Read aloud a day / Dictation a day | Each person's allowance: characters read (default 20,000) and minutes dictated (default 15). When it's used, the chat says so and uses the browser's voice and recognition until midnight UTC. |
+| Read replies aloud with this voice / Listen with ElevenLabs | Turn either half off. |
+
+**Test** lists the voices, reads the plan, reads "Hello from Athena." with the chosen voice and model, and transcribes
+that sample back (a few characters and a second of speech-to-text). The card beside the form shows this month's
+characters read aloud, minutes dictated and how many people used it.
+
+How it works: the browser never sees the key. The chat app calls Athena through its bridge (`/api/athena/voice/*`), and
+Athena calls ElevenLabs with `xi-api-key`:
+
+- `GET /api/voice/config` → `{speak, dictate, voice, model, today: {chars, chars_cap, seconds, seconds_cap}}`
+- `POST /api/voice/speak` `{text}` → `audio/mpeg`, streamed as it arrives from `POST /v1/text-to-speech/{voice_id}/stream`
+  (`output_format=mp3_44100_64`). Markdown and code are taken out first, at most 5,000 characters are read per
+  request, and longer text goes to ElevenLabs in pieces of about 1,500 characters split between sentences (each with
+  the previous piece as `previous_text`). The chat app itself sends a reply a few sentences at a time, so the voice
+  starts quickly and the sentence being read is highlighted.
+- `POST /api/voice/transcribe` `{audio (base64), mime, seconds, language}` (or multipart with `file`) → `{text, language,
+  seconds}`, from `POST /v1/speech-to-text` (multipart: `model_id`, `file`, `language_code` from the person's language).
+  Recordings come from the browser's MediaRecorder (webm or ogg with Opus, mp4 on Safari), up to 2 minutes and 10 MB.
+
+Every signed-in person may use it; 409 means it isn't set up, 429 that their day's allowance is used, 502/503 that
+ElevenLabs refused or is busy (in words). Audio isn't stored by Athena or the chat app. Settings changes are audited
+(`chat_voice.settings`, `chat_voice.test`, `chat_voice.key_forgotten`), never with the key.
 
 ### Facebook
 

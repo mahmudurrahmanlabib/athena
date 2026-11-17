@@ -44,6 +44,15 @@ ALLOWED["GET"] = re.compile(ALLOWED["GET"].pattern
                             + r"|knowledge/list"  # Knowledge: entries, counts per status and what the person may do
                             + r"|usage/month"  # Usage: this month's model usage and the background budget
                             + r"|me/ai")  # the person's own Claude Code or Codex: connected or not (round 4)
+# Voice for chat with the team's ElevenLabs (round 6): what's on, a reading as audio, a dictation's words.
+ALLOWED["GET"] = re.compile(ALLOWED["GET"].pattern
+                            + r"|voice/config")  # whether read aloud and dictation use ElevenLabs, and today's allowance
+ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern
+                             + r"|voice/speak"  # {text} → audio/mpeg, passed on as it arrives (see _stream)
+                             + r"|voice/transcribe")  # {audio (base64), mime, seconds, language} → {text}
+STREAMED = re.compile(r"voice/speak")  # answers that may be audio: streamed, not read whole
+# A reading streams for as long as it takes to say; only a stall (no bytes for this long) ends it.
+STREAM_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=45)
 
 
 @dataclass
@@ -143,10 +152,11 @@ def _error(status: int, message: str) -> web.Response:
     return web.json_response({"error": message}, status=status, headers=NO_STORE)
 
 
-async def forward(request: web.Request) -> web.Response:
+async def forward(request: web.Request) -> web.StreamResponse:
     """Athena's status and JSON as they are. Two exceptions: Athena refusing our reviewer becomes a 502, because a
     401 here means the browser's own session ended; and an answer that isn't JSON becomes a 502. In athena mode the
-    session *is* the browser's, so Athena's 401 passes through and signs the page out."""
+    session *is* the browser's, so Athena's 401 passes through and signs the page out. A reading aloud (STREAMED
+    paths answered with audio) is passed on chunk by chunk as it arrives, so playback starts before it ends."""
     bridge = request.app[BRIDGE]
     path = request.match_info["path"]
     if bridge.http is None:
@@ -166,12 +176,17 @@ async def forward(request: web.Request) -> web.Response:
         from .athena_auth import token_of
 
         authorization = f"Bearer {token_of(request)}"
+    streamed = bool(STREAMED.fullmatch(path))
     try:
         async with bridge.http.request(request.method, f"{bridge.url}/api/{path}", params=request.query, json=body,
-                                       headers={"Authorization": authorization}, timeout=TIMEOUT,
+                                       headers={"Authorization": authorization},
+                                       timeout=STREAM_TIMEOUT if streamed else TIMEOUT,
                                        allow_redirects=False) as upstream:
-            status, kind, data = upstream.status, upstream.content_type, await upstream.read()
             version = upstream.headers.get(CONFIG_HEADER)
+            if streamed and upstream.status == 200 and upstream.content_type.startswith("audio/"):
+                await note_config(request.app, version)
+                return await _stream(request, upstream)
+            status, kind, data = upstream.status, upstream.content_type, await upstream.read()
         await note_config(request.app, version)
     except (aiohttp.ClientError, TimeoutError) as exc:
         log.warning("Athena at %s is unreachable: %s", bridge.url, type(exc).__name__)
@@ -189,3 +204,20 @@ async def forward(request: web.Request) -> web.Response:
     if kind != "application/json":
         return _error(502, f"Athena answered {status} without JSON")
     return web.Response(body=data, status=status, content_type="application/json", headers=NO_STORE)
+
+
+async def _stream(request: web.Request, upstream: aiohttp.ClientResponse) -> web.StreamResponse:
+    """Audio from Athena to the browser as it comes. Once the first bytes are sent the status can't change, so a
+    break in the middle just ends the audio; the browser plays what it got."""
+    response = web.StreamResponse(status=200, headers={**NO_STORE, "Content-Type": upstream.content_type,
+                                                       "X-Accel-Buffering": "no"})
+    await response.prepare(request)
+    try:
+        async for chunk in upstream.content.iter_chunked(16 * 1024):
+            await response.write(chunk)
+        await response.write_eof()
+    except (aiohttp.ClientError, TimeoutError) as exc:
+        log.warning("Athena's audio broke off: %s", type(exc).__name__)
+    except ConnectionResetError:
+        pass  # the person stopped listening
+    return response

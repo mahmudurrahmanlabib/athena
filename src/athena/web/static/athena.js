@@ -253,3 +253,31 @@ document.addEventListener('change', function (event) {
   });
   send({ type: 'athena:page', path: location.pathname + location.search, title: document.title.split(' · ')[0] });
 })();
+
+/* button[data-voice-preview="#select"]: play (or stop) ElevenLabs' sample of the voice chosen in that select, from its
+   option's data-preview address (Settings → Connections → Voice, "Voice for chat"). */
+(function () {
+  var playing = null, button = null;
+  function stop() {
+    if (playing) { playing.pause(); playing = null; }
+    if (button) { var l = button.querySelector('[data-label]'); if (l) l.textContent = button.getAttribute('data-play-label') || 'Play sample'; button = null; }
+  }
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest && e.target.closest('[data-voice-preview]');
+    if (!btn) return;
+    var again = btn === button;
+    stop();
+    if (again) return;
+    var select = document.querySelector(btn.getAttribute('data-voice-preview'));
+    var option = select && select.options[select.selectedIndex];
+    var url = option && option.getAttribute('data-preview');
+    var label = btn.querySelector('[data-label]');
+    if (!url) { if (label) label.textContent = 'No sample for this voice'; return; }
+    if (label) { btn.setAttribute('data-play-label', label.textContent === 'No sample for this voice' ? 'Play sample' : label.textContent); label.textContent = btn.getAttribute('data-stop-label') || 'Stop'; }
+    button = btn;
+    playing = new Audio(url);
+    playing.addEventListener('ended', stop);
+    playing.play().catch(stop);
+  });
+  document.addEventListener('change', function (e) { if (e.target.matches && e.target.matches('select') && button) stop(); });
+})();

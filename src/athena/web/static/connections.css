@@ -106,3 +106,11 @@
 .fs-team-foot { display: flex; flex-direction: column; gap: 10px; }
 .fs-team-foot form { margin: 0; }
 .fs-team .cx-note { display: flex; gap: 6px; align-items: flex-start; }
+
+/* Voice → Voice for chat (round 6): the two switches under the form rows, and the sample button beside the voice. */
+.cx-toggles { display: flex; flex-direction: column; gap: 12px; }
+.frow [data-voice-preview] { flex: none; }
+@media (max-width: 640px) {
+  /* The label takes the first line; the box (and its hint) the next, never squeezed to nothing beside the label. */
+  #chat .frow input, #chat .frow select { flex: 1 1 40%; }
+}
