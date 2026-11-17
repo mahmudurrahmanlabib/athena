@@ -43,7 +43,7 @@ from .db import Case, Customer, Draft, Incident, Knowledge, QuestLog, ScheduledJ
 from .events import OPEN_STATUSES
 from .policy import Policy
 from .products import auto_send_mode
-from .profile import AUTO_SEND, DAYS, WEEKDAYS, Hours, Profile, effective_auto_send
+from .profile import AUTO_SEND, DAYS, Hours, Profile, effective_auto_send
 
 if TYPE_CHECKING:
     from .identity import Principal
@@ -103,47 +103,55 @@ def _naive(at: datetime) -> datetime:
     return at.astimezone(UTC).replace(tzinfo=None)
 
 
-def hours_on(profile: Profile, day: date) -> Hours | None:
-    """The hours a person works on a local date, or None for a day off."""
-    key = DAYS[day.weekday()]
-    if key in WEEKDAYS:
-        return profile.hours if key in profile.days else None
-    return profile.weekend_hours if profile.weekends and key in profile.weekend_days else None
+def hours_on(profile: Profile, day: date) -> list[Hours]:
+    """The time ranges a person works that start on a local date, earliest first ([] on a day off)."""
+    return profile.ranges_on(DAYS[day.weekday()])
+
+
+def spans_on(profile: Profile, day: date) -> list[tuple[datetime, datetime]]:
+    """(start, end) of each range that starts on a local date, as aware local datetimes; an overnight one ends the next
+    day. Wall-clock times, so a 09:00 start is 09:00 on either side of a daylight-saving change."""
+    zone = profile.zone()
+    out = []
+    for hours in hours_on(profile, day):
+        (sh, sm), (eh, em) = (map(int, hours.start.split(":")), map(int, hours.end.split(":")))
+        start = datetime(day.year, day.month, day.day, sh, sm, tzinfo=zone)
+        end = datetime(day.year, day.month, day.day, eh, em, tzinfo=zone)
+        if end <= start:
+            end += timedelta(days=1)
+        out.append((start, end))
+    return out
 
 
 def span_on(profile: Profile, day: date) -> tuple[datetime, datetime] | None:
-    """(start, end) of the shift that starts on a local date, as aware local datetimes; an overnight shift ends the next day."""
-    hours = hours_on(profile, day)
-    if hours is None:
-        return None
-    zone = profile.zone()
-    (sh, sm), (eh, em) = (map(int, hours.start.split(":")), map(int, hours.end.split(":")))
-    start = datetime(day.year, day.month, day.day, sh, sm, tzinfo=zone)
-    end = datetime(day.year, day.month, day.day, eh, em, tzinfo=zone)
-    if end <= start:
-        end += timedelta(days=1)
-    return start, end
+    """The first range that starts on a local date (see spans_on for all of them)."""
+    spans = spans_on(profile, day)
+    return spans[0] if spans else None
 
 
 def shift(profile: Profile, at: datetime) -> dict[str, Any]:
-    """Today's shift in the person's own time zone, whether they're on it, and when that next changes."""
+    """Today's shift in the person's own time zone, whether they're on it, and when that next changes. With a split
+    shift, start and end are the range they're in, else the next one today, else today's first."""
     local = _aware(at).astimezone(profile.zone())
-    spans = [s for d in range(-1, 9) if (s := span_on(profile, local.date() + timedelta(days=d)))]
+    spans = [s for d in range(-1, 9) for s in spans_on(profile, local.date() + timedelta(days=d))]
     current = next((s for s in spans if s[0] <= local < s[1]), None)
-    today = current or next((s for s in spans if s[0].date() == local.date()), None)
+    todays = [s for s in spans if s[0].date() == local.date()]
+    today = current or next((s for s in todays if s[0] > local), None) or (todays[0] if todays else None)
     boundaries = sorted(t for s in spans for t in s if t > local)
     return {"start": today[0].strftime("%H:%M") if today else None, "end": today[1].strftime("%H:%M") if today else None,
             "on_shift": current is not None, "next_change": _iso(boundaries[0]) if boundaries else None,
-            "timezone": profile.timezone, "local_time": local.strftime("%H:%M"), "works_today": today is not None}
+            "timezone": profile.timezone, "local_time": local.strftime("%H:%M"), "works_today": today is not None,
+            "ranges_today": [f"{a:%H:%M}–{b:%H:%M}" for a, b in todays],
+            "location": profile.location_on(DAYS[local.weekday()]) if todays else ""}
 
 
 def last_shift_end(profile: Profile, at: datetime) -> datetime | None:
     """When the person's most recent finished shift ended (naive UTC), within the past week."""
     local = _aware(at).astimezone(profile.zone())
-    for back in range(0, 8):
-        s = span_on(profile, local.date() - timedelta(days=back))
-        if s and s[1] <= local:
-            return _naive(s[1])
+    for back in range(0, 8):  # a day's last range: a split shift's break isn't the end of the shift
+        spans = spans_on(profile, local.date() - timedelta(days=back))
+        if spans and max(e for _, e in spans) <= local:
+            return _naive(max(e for _, e in spans))
     return None
 
 

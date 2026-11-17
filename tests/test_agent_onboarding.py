@@ -303,13 +303,14 @@ def test_hours_save_the_profile_and_the_dm_schedule(world):
         s.add(TeamMember(principal_id="sam", surface="slack", connector="slack", chat_user_id="USAM1", dm_channel="DSAM",
                          opted_in_at=now()))
     page = client.get("/welcome/hours").text
-    assert 'name="hours.start"' in page and 'name="weekend_hours.end"' in page and 'name="weekend_days"' in page
-    assert 'value="mon" checked' in page and 'value="sat"' in page and "data-tz-detect" in page
-    assert "42.5" in page and "8.5 h a day · 42.5 h a week" in page
+    assert 'name="mon.start"' in page and 'name="sun.end"' in page and 'name="schedule_form"' in page  # round 6: any day
+    assert 'value="mon" checked' in page and 'value="sat" aria-label' in page and "data-tz-detect" in page
+    assert "42.5" in page and "5 days a week · 8.5 h a day" in page
     t = token(client, "/welcome/hours")
     r = client.post("/welcome/hours", data={
-        "token": t, "days": ["mon", "tue", "wed", "thu"], "hours.start": "08:00", "hours.end": "16:30", "timezone": "Europe/Berlin",
-        "weekends": "on", "weekend_days": ["sat"], "weekend_hours.start": "10:00", "weekend_hours.end": "14:00", "briefing_lead": "30"},
+        "token": t, "schedule_form": "1", "hours_enabled": "on", "day": ["mon", "tue", "wed", "thu", "sat"],
+        **{f"{d}.start": "08:00" for d in ("mon", "tue", "wed", "thu")}, **{f"{d}.end": "16:30" for d in ("mon", "tue", "wed", "thu")},
+        "sat.start": "10:00", "sat.end": "14:00", "timezone": "Europe/Berlin", "briefing_lead": "30"},
         follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/welcome/slack"
     p = get_profile(athena.db, "sam")
@@ -319,35 +320,43 @@ def test_hours_save_the_profile_and_the_dm_schedule(world):
     with athena.db.session() as s:
         m = s.scalars(select(TeamMember).where(TeamMember.principal_id == "sam")).one()
     assert (m.timezone, m.work_days, m.work_start, m.work_end, m.briefing_time) == ("Europe/Berlin", [0, 1, 2, 3, 5], "08:00", "16:30", "07:30")
-    assert m.setup["weekend_hours"] == {"start": "10:00", "end": "14:00"}
+    assert m.setup["schedule"]["5"] == [["10:00", "14:00"]] and "weekend_hours" not in m.setup  # every day, with its own hours
     page = client.get("/welcome/hours").text
-    assert "38" in page and "Sat · 10:00–14:00" in page and 'value="Europe/Berlin" selected' in page and "data-tz-detect" not in page
+    assert "38" in page and "<dt>Sat</dt><dd>10:00–14:00" in page and 'value="Europe/Berlin" selected' in page and "data-tz-detect" not in page
 
 
 def test_hours_refusals_come_back_with_what_was_typed(world):
     athena, client, _, _ = world
     t = token(client, "/welcome/hours")
-    r = client.post("/welcome/hours", data={"token": t, "days": ["mon"], "hours.start": "09:00", "hours.end": "17:00",
-                                            "timezone": "Mars/Olympus"})
-    assert r.status_code == 200 and "Unknown time zone: Mars/Olympus" in r.text
-    r = client.post("/welcome/hours", data={"token": t, "hours.start": "09:00", "hours.end": "17:00", "timezone": "UTC"})
-    assert r.status_code == 200 and "Pick the days you work." in r.text
-    r = client.post("/welcome/hours", data={"token": t, "days": ["mon"], "hours.start": "09:00", "hours.end": "09:00", "timezone": "UTC"})
-    assert r.status_code == 200 and "can&#39;t start and end at the same time" in r.text
+    new = {"token": t, "schedule_form": "1", "hours_enabled": "on"}
+    r = client.post("/welcome/hours", data={**new, "day": ["mon"], "mon.start": "09:00", "mon.end": "17:00", "timezone": "Mars/Olympus"})
+    assert r.status_code == 422 and "Unknown time zone: Mars/Olympus" in r.text and 'value="mon" checked' in r.text
+    r = client.post("/welcome/hours", data={**new, "timezone": "UTC"})
+    assert r.status_code == 422 and "Pick at least one day you work, or turn working hours off." in r.text
+    r = client.post("/welcome/hours", data={**new, "day": ["mon"], "mon.start": "09:00", "mon.end": "09:00", "timezone": "UTC"})
+    assert r.status_code == 422 and "can&#39;t start and end at the same time" in r.text
     assert step_state(get_profile(athena.db, "sam"), "hours") == ""
-    # weekends off: the weekend fields are ignored, even when they're left blank
-    r = client.post("/welcome/hours", data={"token": t, "days": ["mon", "fri"], "hours.start": "09:00", "hours.end": "17:00",
-                                            "timezone": "UTC", "weekend_hours.start": ""}, follow_redirects=False)
-    assert r.status_code == 303 and get_profile(athena.db, "sam").weekends is False
+    # a day that isn't picked is ignored, even with its row left blank
+    r = client.post("/welcome/hours", data={**new, "day": ["mon", "fri"], "mon.start": "09:00", "mon.end": "17:00", "fri.start": "09:00",
+                                            "fri.end": "17:00", "sat.start": "", "timezone": "UTC"}, follow_redirects=False)
+    assert r.status_code == 303 and get_profile(athena.db, "sam").working_days() == ["mon", "fri"]
+    # a tab still open on the page from before round 6 posts the old fields, and they still save
+    r = client.post("/welcome/hours", data={"token": t, "days": ["mon"], "hours.start": "09:00", "hours.end": "17:00", "timezone": "UTC",
+                                            "weekends": "on", "weekend_days": ["sun"], "weekend_hours.start": "10:00",
+                                            "weekend_hours.end": "12:00"}, follow_redirects=False)
+    assert r.status_code == 303 and get_profile(athena.db, "sam").working_days() == ["mon", "sun"]
+    r = client.post("/welcome/hours", data={"token": t, "hours.start": "09:00", "hours.end": "17:00", "timezone": "UTC"})
+    assert r.status_code == 422 and "Pick the days you work." in r.text
 
 
 def test_week_summary_and_briefing_time():
     p = Profile()
     w = week_summary(p)
-    assert (w["total"], w["workdays"], w["weekends"], w["short"]) == ("42.5", "Mon–Fri · 09:00–17:30", "Off", "42.5 h a week, weekends off")
-    p.weekends, p.weekend_days = True, ["sat", "sun"]
-    assert week_summary(p)["weekends"] == "Sat, Sun · 10:00–14:00" and week_summary(p)["total"] == "50.5"
-    p.days = ["mon", "wed", "fri"]
+    assert (w["total"], w["workdays"], w["weekends"], w["short"]) == ("42.5", "Mon–Fri 09:00–17:30", "Off", "42.5 h a week, weekends off")
+    assert w["line"] == "42.5 h a week · Mon–Fri" and w["note"] == "5 days a week · 8.5 h a day" and len(w["rows"]) == 5
+    p = Profile(weekends=True, weekend_days=["sat", "sun"])  # the fields from before round 6, read into the schedule
+    assert week_summary(p)["weekends"] == "Sat, Sun" and week_summary(p)["total"] == "50.5"
+    p = Profile(days=["mon", "wed", "fri"])
     assert week_summary(p)["workdays"].startswith("Mon, Wed, Fri")
     assert briefing_at("09:00", 15) == "08:45" and briefing_at("00:15", 30) == "23:45"
 

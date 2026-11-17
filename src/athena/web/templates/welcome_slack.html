@@ -104,8 +104,8 @@
           <dl class="ag-dl">
             <div><dt>Projects</dt><dd>{{ who.project_names or 'None yet' }}</dd></div>
             {% if who.inbox_count %}<div><dt>Inboxes</dt><dd>{{ who.inbox_count }}</dd></div>{% endif %}
-            <div><dt>Hours</dt><dd>{{ week.workdays }}</dd></div>
-            <div><dt>Weekends</dt><dd>{{ week.weekends }}</dd></div>
+            <div><dt>Hours</dt><dd>{{ week.text }}</dd></div>
+            <div><dt>Each week</dt><dd>{{ week.line }}</dd></div>
             <div><dt>Briefing</dt><dd>{{ profile.briefing_at }} on the days you work</dd></div>
             <div><dt>Notifications</dt><dd>{{ levels[level] }}</dd></div>
           </dl>

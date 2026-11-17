@@ -122,6 +122,34 @@
   </section>
   {% endif %}
 
+  {#- ---------- working hours (round 6): to read; only they change them ---------- #}
+  {%- set h = d.hours %}
+  <section class="pp-group" aria-labelledby="pp-hours-h">
+    <div class="pp-group-head"><h3 id="pp-hours-h">Working hours</h3><span class="meta">{{ h.summary }}</span></div>
+    <div class="pp-box">
+      {%- if not h.enabled %}
+      <div class="pp-line"><span class="pp-line-text"><span>Working hours off</span><span class="meta">{{ first }} keeps no set hours, so Athena never counts {{ first }} as on shift and doesn’t brief or nudge on a schedule.</span></span></div>
+      {%- else %}
+      {%- for r in h.rows %}
+      <div class="pp-line pp-hours-day">
+        <span class="pp-line-text"><span>{{ r.name }}</span>{% if r.where %}<span class="meta">{{ r.where }}</span>{% endif %}</span>
+        <span class="pp-hours-ranges">{{ r.ranges }}</span>
+      </div>
+      {%- else %}
+      <div class="pp-line"><span class="pp-line-text"><span>No working days</span><span class="meta">{{ first }} hasn’t picked any days yet.</span></span></div>
+      {%- endfor %}
+      {%- if h.off_days %}
+      <div class="pp-line"><span class="pp-line-text"><span class="meta">Off: {{ h.off_days|join(', ') }}</span></span></div>
+      {%- endif %}
+      {%- endif %}
+      <div class="pp-line">
+        <span class="pp-line-text"><span class="meta">Time zone {{ h.timezone|replace('_', ' ') }}</span></span>
+        {{ ui.pill('On shift now' if h.on_shift else 'Off shift now', 'ok' if h.on_shift else 'muted', dot=true) }}
+      </div>
+    </div>
+    <p class="pp-note">Only {{ first }} can change these, in Your account → Working hours or by telling Athena in a chat.</p>
+  </section>
+
   {#- ---------- their own AI (round 4): state only, never the token ---------- #}
   <section class="pp-group" aria-labelledby="pp-ai-h">
     <h3 id="pp-ai-h">Their AI</h3>

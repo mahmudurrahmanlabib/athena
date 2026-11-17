@@ -87,7 +87,7 @@ def test_on_shift_uses_their_time_zone_and_weekends():
     assert p.on_shift(datetime(2026, 11, 17, 4, 0))  # Tuesday 10:00 in Dhaka
     assert not p.on_shift(datetime(2026, 11, 17, 12, 0))  # 18:00 in Dhaka
     assert not p.on_shift(datetime(2026, 11, 21, 4, 0))  # Saturday, weekends off
-    p.weekends, p.weekend_days = True, ["sat"]
+    p = Profile.from_dict({"timezone": "Asia/Dhaka", "hours": {"start": "09:00", "end": "17:00"}, "weekends": True, "weekend_days": ["sat"]})
     assert p.on_shift(datetime(2026, 11, 21, 5, 0))  # Saturday 11:00 in Dhaka, inside 10:00-14:00
     night = Profile.from_dict({"hours": {"start": "22:00", "end": "06:00"}})
     assert night.on_shift(datetime(2026, 11, 17, 23, 30)) and night.on_shift(datetime(2026, 11, 17, 5, 0))

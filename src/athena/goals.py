@@ -598,8 +598,7 @@ def streak(athena: Athena, user_id: str, *, at: datetime | None = None) -> dict[
     tz = person_timezone(athena, user_id)
     today = local_now(tz, at).date()
     profile = get_profile(athena.db, user_id)
-    worked = [*profile.days, *(profile.weekend_days if profile.weekends else [])]
-    work_days = {DAYS.index(d) for d in worked if d in DAYS} or {0, 1, 2, 3, 4}
+    work_days = {DAYS.index(d) for d in profile.working_days()} or {0, 1, 2, 3, 4}  # any days (round 6), Mon–Fri when none
     with athena.db.session() as s:
         days = set(s.scalars(select(QuestLog.day).where(QuestLog.principal_id == user_id, QuestLog.status == "done")))
     n = 1 if today.isoformat() in days else 0

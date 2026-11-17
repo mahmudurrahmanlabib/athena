@@ -4,12 +4,12 @@
 {% import "_ui.html" as ui %}
 {% set side_on = true %}
 {% block title %}Working hours{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/agent.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/agent.js?v={{ static_v() }}" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/agent.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/hours.css?v={{ static_v() }}"><script src="/static/agent.js?v={{ static_v() }}" defer></script><script src="/static/hours.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Working hours', none)]) }}{% endblock %}
 {% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
 {% block content %}
 <div class="ev-page">
-{{ ui.page_head("Working hours", "When you work, so Athena briefs you at the start, stays quiet outside your hours, and hands over at the end. Now: " ~ weekly ~ ".") }}
+{{ ui.page_head("Working hours", "Any days of the week, each with its own hours and place, so Athena briefs you at the start, stays quiet outside your hours, and hands over at the end. Now: " ~ weekly ~ ".") }}
 {% if request.query_params.get('done') == 'hours' %}{{ ui.callout("Saved. Your shift, briefing and reminders follow the new hours.", "ok", role="status") }}{% endif %}
 <form method="post" action="/account/hours" class="fx-hours" data-hours-form>
   <input type="hidden" name="token" value="{{ csrf }}">

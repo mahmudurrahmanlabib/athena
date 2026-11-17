@@ -308,6 +308,7 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 - **Setup.** Someone DMs the bot "Hello Athena".
   - Athena links them to a reviewer by Slack id or email. If neither matches, an admin runs `athena team invite <reviewer>` and gives them a one-time code.
   - They set time zone, working days, hours and briefing time (buttons and a form, or typed `set ...`), then a notification level: everything, important only, or briefing only. Then they confirm.
+  - With accounts on, the hours come from their profile (Your account → Working hours, the first-day step, or `set_my_hours` in a chat): any days of the week, each with one to three time ranges (a split shift; an end before the start runs past midnight) and where they work that day, plus an "Enable working hours" switch. Briefings, nudges and the handoff note follow every day's ranges; with hours off, Athena keeps no shift for them. Hours typed in the DM take over until the profile is saved again.
 - **Start of shift.** A briefing with yesterday's numbers (quests done, points, drafts approved, cases resolved, streak) and today's quests, each worth points, with **Open**, **Approve**, **Snooze** and **Done**. Quests come from the records:
   - drafts they may approve
   - their cases near the first-response SLA

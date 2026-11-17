@@ -10,7 +10,8 @@ Pages
 - POST /account/profile/photo              where the photo comes from: Gravatar for the sign-in email (when Settings →
                                            Access allows the lookup), a Gravatar profile link, an uploaded photo, initials
 - GET  /account/avatar/{user_id}           an uploaded photo, for signed-in people only
-- GET  /account/hours, POST                working days and hours, weekends, morning briefing (templates/_hours_form.html)
+- GET  /account/hours, POST                working hours: any days, each with its own ranges and place, the time
+                                           zone and briefing (web/hours.py, templates/_hours_fields.html)
 - GET  /account/calendar                   connect your calendar (calendar.py); POST …/sources, …/sources/{id}/refresh,
                                            …/sources/{id}/delete, …/settings
 API
@@ -45,15 +46,18 @@ from ..products import auto_send_mode
 from ..profile import (
     AUTO_SEND,
     DAYS,
-    WEEKDAYS,
+    SCHEDULE_FIELDS,
     Profile,
     ProfileError,
     avatar_url,
+    days_label,
     effective_auto_send,
     get_profile,
     initials,
+    ranges_text,
     update_profile,
 )
+from .hours import hours_changes, hours_fields, sentence
 from .knowledge import ago
 
 if TYPE_CHECKING:
@@ -69,7 +73,7 @@ SEND = (("off", "Off", "Off", "Every reply waits for you."),
         ("routine", "Routine replies only", "Routine only", "Verified answers with cited knowledge. No refunds, no promises."),
         ("all", "All my customer replies", "All my customer replies", "Athena sends the replies she drafts for your customers."))
 # What a person may change about themselves through PUT /api/me/profile. `name` is on the account itself.
-SELF_FIELDS = ("name", "timezone", "days", "hours", "weekends", "weekend_days", "weekend_hours", "auto_send", "avatar_source",
+SELF_FIELDS = ("name", "timezone", "hours_enabled", "schedule", "days", "hours", "weekends", "weekend_days", "weekend_hours", "auto_send", "avatar_source",
                "gravatar_url", "title", "phone", "briefing_at", "briefing_to", "notify", "calendar")
 ADMIN_FIELDS = ("auto_send_permitted", "daily_send_cap")
 DAY_LABELS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
@@ -118,30 +122,21 @@ def photo_type(data: bytes) -> str | None:
 
 
 def days_text(days: list[str]) -> str:
-    """mon,tue,wed,thu,fri → "Mon–Fri"; mon,wed,fri → "Mon, Wed, Fri"."""
-    idx = sorted(DAYS.index(d) for d in days if d in DAYS)
-    if not idx:
-        return "no days"
-    if len(idx) > 2 and idx == list(range(idx[0], idx[-1] + 1)):
-        return f"{DAY_LABELS[DAYS[idx[0]]]}–{DAY_LABELS[DAYS[idx[-1]]]}"
-    return ", ".join(DAY_LABELS[DAYS[i]] for i in idx)
+    """mon,tue,wed,thu,fri → "Mon–Fri"; tue…sat → "Tue–Sat"; mon,wed,fri → "Mon, Wed, Fri"."""
+    return days_label(days) if any(d in DAYS for d in days) else "no days"
 
 
 def hours_text(p: Profile, *, briefing: bool = True) -> str:
-    weekend = (f"{days_text(p.weekend_days)} {p.weekend_hours.start}–{p.weekend_hours.end}"
-               if p.weekends and p.weekend_days else "weekends off")
-    text = f"{days_text(p.days)}, {p.hours.start}–{p.hours.end} · {weekend}"
-    return text + (f" · briefing at {p.briefing_at}" if briefing else "")
+    """"Tue–Fri 11:00–20:00 · Sat 11:00–20:00 from home · briefing at 10:45"."""
+    return p.schedule_text() + (f" · briefing at {p.briefing_at}" if briefing and p.hours_enabled else "")
 
 
 def weekly_text(p: Profile) -> str:
+    """"37.5 h a week · Tue–Sat", or "Working hours off"."""
     try:
-        total = p.weekly_hours()
+        return p.summary()
     except ProfileError:
         return ""
-    shown = f"{total:g}"
-    weekend = "weekends on" if p.weekends and p.weekend_days else "weekends off"
-    return f"{shown} h a week, {weekend}"
 
 
 @lru_cache(maxsize=1)
@@ -193,21 +188,14 @@ def linked_member(athena: Athena, user_id: str) -> TeamMember | None:
 
 
 def sync_team_member(athena: Athena, user_id: str, profile: Profile, *, notify_level: str | None = None) -> int:
-    """Keep the DM schedule (team_members) in step with the profile: time zone, days, hours, briefing time, and how much
-    they want to hear. The DM has one start and end for every day, so weekend days use the weekday hours there."""
-    with athena.db.session() as s:
-        members = list(s.scalars(select(TeamMember).where(TeamMember.principal_id == user_id)))
-        for m in members:
-            m.timezone = profile.timezone
-            days = [DAYS.index(d) for d in profile.days] + ([DAYS.index(d) for d in profile.weekend_days] if profile.weekends else [])
-            if days:
-                m.work_days = sorted(set(days))
-            if profile.hours.start < profile.hours.end:
-                m.work_start, m.work_end = profile.hours.start, profile.hours.end
-            m.briefing_time = profile.briefing_at
-            if notify_level:
+    """Keep the DM schedule (team_members) in step with the profile: time zone, every day's ranges, briefing time, and
+    how much they want to hear (agent_setup.sync_team_member)."""
+    n = agent_setup.sync_team_member(athena.db, user_id, profile)
+    if notify_level and n:
+        with athena.db.session() as s:
+            for m in s.scalars(select(TeamMember).where(TeamMember.principal_id == user_id)):
                 m.notify_level = notify_level
-    return len(members)
+    return n
 
 
 # ----- install ---------------------------------------------------------------------------------------------------------------
@@ -236,7 +224,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     async def form_of(request: Request, p: Principal) -> dict[str, Any]:
         form = await request.form()
         check_csrf(p, str(form.get("token") or ""))
-        return {k: form.getlist(k) if k in ("days", "weekend_days") else form.get(k) for k in form}
+        return {k: form.getlist(k) if k in ("days", "weekend_days", "day") else form.get(k) for k in form}
 
     def done(request: Request, url: str, *, message: str = "", extra: dict[str, Any] | None = None) -> Response:
         if wants_json(request):
@@ -469,59 +457,29 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     # ----- working hours ----------------------------------------------------------------------------------------------------
 
-    def hours_changes(form: dict[str, Any]) -> dict[str, Any]:
-        changes: dict[str, Any] = {
-            "timezone": form.get("timezone") or "UTC",
-            "days": [d for d in form.get("days") or [] if d in WEEKDAYS],
-            "hours": {"start": str(form.get("start") or ""), "end": str(form.get("end") or "")},
-            "weekends": form.get("weekends") in ("on", "true", "1", True),
-        }
-        if not changes["days"]:
-            raise ProfileError("pick at least one working day")
-        if changes["weekends"]:
-            changes["weekend_days"] = [d for d in form.get("weekend_days") or [] if d in DAYS[5:]]
-            if not changes["weekend_days"]:
-                raise ProfileError("pick Saturday, Sunday or both, or turn weekends off")
-            changes["weekend_hours"] = {"start": str(form.get("weekend_start") or ""), "end": str(form.get("weekend_end") or "")}
-        if form.get("briefing_at"):
-            changes["briefing_at"] = str(form["briefing_at"])
-        return changes
+    def hours_page_view(request: Request, p: Principal, *, form: Any = None, error: str = "") -> HTMLResponse:
+        saved = get_profile(athena.db, p.id)
+        view = page(request, "profile_hours.html", p, account_tab="hours", timezones=timezone_options(),
+                    weekly=weekly_text(saved), member=linked_member(athena, p.id), admins=admin_names(),
+                    **hours_fields(athena, saved, form, error=error))
+        if error:
+            view.status_code = 422
+        return view
 
     @app.get("/account/hours", response_class=HTMLResponse, include_in_schema=False)
     async def hours_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
-        from .agent import hours_fields  # the same screen as /welcome/hours (templates/_hours_fields.html)
-
-        profile = get_profile(athena.db, p.id)
-        return page(request, "profile_hours.html", p, account_tab="hours", timezones=timezone_options(),
-                    weekly=weekly_text(profile), member=linked_member(athena, p.id), admins=admin_names(),
-                    **hours_fields(athena, profile))
-
-    def welcome_names(form: dict[str, Any]) -> dict[str, Any]:
-        """The shared hours screen posts profile.Profile's names (hours.start, weekend_hours.end, briefing_lead); turn them
-        into this form's names. A form already in this shape is returned as it is."""
-        if "hours.start" not in form:
-            return form
-        out = {k: v for k, v in form.items() if "." not in k and k != "briefing_lead"}
-        out["start"], out["end"] = form.get("hours.start") or "", form.get("hours.end") or ""
-        out["weekend_start"], out["weekend_end"] = form.get("weekend_hours.start") or "", form.get("weekend_hours.end") or ""
-        try:
-            lead = int(str(form.get("briefing_lead") or 15))
-        except ValueError:
-            lead = 15
-        if lead in (0, 15, 30) and re.fullmatch(r"\d{2}:\d{2}", str(out["start"])):
-            try:
-                out["briefing_at"] = agent_setup.briefing_at(str(out["start"]), lead)
-            except ProfileError:
-                pass
-        return out
+        return hours_page_view(request, p)
 
     @app.post("/account/hours", include_in_schema=False)
     async def hours_form(request: Request, p: Principal = Depends(require)) -> Response:
-        form = welcome_names(await form_of(request, p))
+        form = await request.form()
+        check_csrf(p, str(form.get("token") or ""))
         try:
             profile = update_profile(athena.db, p.id, by=p.id, org_id=org, **hours_changes(form))
         except ProfileError as e:
-            return failed(request, "/account/hours", str(e))
+            if wants_json(request):
+                return JSONResponse({"ok": False, "error": sentence(str(e))}, status_code=422)
+            return hours_page_view(request, p, form=form, error=sentence(str(e)))
         sync_team_member(athena, p.id, profile)
         return done(request, "/account/hours?done=hours", message="Saved", extra={"summary": weekly_text(profile), "line": hours_text(profile)})
 
@@ -643,7 +601,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     update_profile(athena.db, p.id, by=p.id, org_id=org, gravatar_url="", gravatar_hash="")
             if changes:
                 profile = update_profile(athena.db, p.id, by=p.id, org_id=org, **changes)
-                if {"timezone", "days", "hours", "weekends", "weekend_days", "briefing_at"} & set(changes):
+                if {"timezone", "briefing_at", *SCHEDULE_FIELDS} & set(changes):
                     sync_team_member(athena, p.id, profile)
         except (ProfileError, AccountError, cal.CalendarError, TypeError, ValueError) as e:
             raise HTTPException(422, str(e)) from None
@@ -686,12 +644,10 @@ def calendar_view(athena: Athena, user_id: str, profile: Profile, member: TeamMe
     def hm(m: int) -> str:
         return f"{m // 60:02d}:{m % 60:02d}"
 
-    working = DAYS[today.weekday()] in (profile.days if today.weekday() < 5 else (profile.weekend_days if profile.weekends else []))
-    hours = profile.hours if today.weekday() < 5 else profile.weekend_hours
-    s_min = int(hours.start[:2]) * 60 + int(hours.start[3:])
-    e_min = int(hours.end[:2]) * 60 + int(hours.end[3:])
-    if e_min <= s_min:  # an overnight shift: show the day from its start
-        e_min = 24 * 60
+    ranges = profile.ranges_on(DAYS[today.weekday()])  # today's ranges (round 6: any day, split shifts)
+    working = bool(ranges)
+    s_min = min((int(h.start[:2]) * 60 + int(h.start[3:]) for h in ranges), default=8 * 60)
+    e_min = max(((int(h.end[:2]) * 60 + int(h.end[3:])) if h.end > h.start else 24 * 60 for h in ranges), default=18 * 60)
     spans = [(minute(e.start_at), minute(e.end_at), e) for e in todays]
     lo = min([s_min if working else 8 * 60] + [a for a, _, _ in spans])
     hi = max([e_min if working else 18 * 60] + [b for _, b, _ in spans])
@@ -752,7 +708,7 @@ def calendar_view(athena: Athena, user_id: str, profile: Profile, member: TeamMe
             vias[e.via] = vias.get(e.via, 0) + 1
     tidycal = sum(1 for e in week if e.booked_via == "TidyCal")
     return {"sources": sources, "prefs": prefs, "member": member, "today": f"{local_now:%A}, {local_now.day} {local_now:%B}",
-            "shift": f"{hours.start}–{hours.end}" if working else "Not a working day",
+            "shift": ranges_text(ranges) if working else "Not a working day",
             "hour_marks": [{"label": hm(m), "top": pct(m)} for m in range(lo, hi + 1, 60)],
             "blocks": blocks, "focus": focus_blocks, "summary": summary, "remind_line": remind_line, "preview": preview,
             "vias": sorted(vias.items(), key=lambda kv: -kv[1]), "tidycal_week": tidycal, "week_count": len([e for e in week if e.busy]),
