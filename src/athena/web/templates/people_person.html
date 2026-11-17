@@ -1,5 +1,7 @@
 {#- One person's access, beside the People list (design: AdminPeople's drawer). `d` comes from web/people.py People.drawer().
-    Each form saves on change (static/people.js posts it and redraws); without the script each has its own Save button. -#}
+    Switches save on change (static/people.js posts them and redraws); without the script each has its own Save button.
+    Text cards (name and title, email, chat accounts) have a Save button. The Role card and the account actions open a
+    confirmation first (`confirm`, from web/people_roles.py), shown at the top of this panel. -#}
 {%- set u = d.user %}
 {%- set uid = u.id %}
 {%- set first = d.first %}
@@ -17,28 +19,98 @@
     <span class="pp-saved" data-saved role="status" aria-live="polite">{% if done %}{{ ui.icon('check', 14) }}Saved{% endif %}</span>
   </div>
 
-  <p class="pp-audit">{{ ui.icon('history', 16) }}<span>Changes save immediately and are recorded in the audit log.</span></p>
+  {#- ---------- a confirmation (web/people_roles.py): nothing has changed yet ---------- #}
+  {%- if confirm %}
+  {%- set c = confirm %}
+  <section class="pp-confirm{% if c.danger %} danger{% endif %}" aria-labelledby="pp-confirm-h" id="confirm" tabindex="-1" data-confirm-panel>
+    <span class="eyebrow">{% if c.kind == 'role' %}{{ c.verb if c['from'] != c.to else 'Change' }} · check before saving{% else %}Check before saving{% endif %}</span>
+    <h3 id="pp-confirm-h">{{ c.title }}</h3>
+    <p class="pp-confirm-say">{{ c.sentence }}</p>
+    {%- if c.rows %}
+    <dl class="pp-diff">{% for what, was, now in c.rows %}<div><dt>{{ what }}</dt><dd><span class="was">{{ was }}</span><span class="to">{{ ui.icon('arrow-right', 14) }}</span><span class="now">{{ now }}</span></dd></div>{% endfor %}</dl>
+    {%- endif %}
+    {%- if c.gains %}<p class="pp-gain">{{ ui.icon('plus', 14) }}<span><b>Now also</b> {{ c.gains|join('; ') }}.</span></p>{% endif %}
+    {%- if c.losses %}<p class="pp-loss">{{ ui.icon('minus', 14) }}<span><b>No longer</b> {{ c.losses|join('; ') }}.</span></p>{% endif %}
+    {%- for w in c.warnings %}{{ ui.callout(w, 'warn') }}{% endfor %}
+    {%- if c.nothing %}<p class="pp-note">Nothing would change: this is {{ c.first }}’s role and level already.</p>{% endif %}
+    <ul class="pp-then">{% for t in c.then %}<li>{{ ui.icon('check', 14) }}<span>{{ t }}</span></li>{% endfor %}</ul>
+    <form method="post" action="{{ c.action }}" class="pp-confirm-actions">
+      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="confirm" value="yes">
+      {%- for k, v in c.hidden %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+      <a class="btn" href="/settings/users/{{ uid }}{{ qs }}">Cancel</a>
+      <button class="{{ 'danger' if c.danger else 'primary' }}"{% if c.nothing %} disabled{% endif %}>{{ c.button }}</button>
+    </form>
+  </section>
+  {%- endif %}
 
-  {#- ---------- role ---------- #}
-  <form class="pp-group" method="post" action="/settings/users/{{ uid }}/role" data-autosave>
-    <input type="hidden" name="token" value="{{ csrf }}">
+  <p class="pp-audit">{{ ui.icon('history', 16) }}<span>Switches save as you click; role changes and account actions ask first. Everything is recorded in the audit log and in {{ first }}’s history below.</span></p>
+
+  {#- ---------- role (round 6: promote, demote, change) ---------- #}
+  {%- set rc = d.rolecard %}
+  <section class="pp-group" aria-labelledby="pp-role-h" id="role">
+    <div class="pp-group-head"><h3 id="pp-role-h">Role</h3>{% if rc.yaml %}<span class="meta">{{ ui.icon('lock', 13) }} From athena.yaml</span>{% endif %}</div>
     <div class="pp-box">
-      <div class="pp-line">
-        <label class="pp-line-label" for="pp-role">Role</label>
-        {%- if is_self %}
-        <span class="pp-fixed">{{ d.role_label }}</span>
-        {%- else %}
-        <select id="pp-role" name="role">{% for r, label, hint in d.role_options %}<option value="{{ r }}"{% if r == d.role %} selected{% endif %}>{{ label }} · {{ hint }}</option>{% endfor %}</select>
-        <button class="sm save-btn">Save</button>
-        {%- endif %}
+      <div class="pp-line pp-stack pp-role-now">
+        <span class="pp-role-title"><b>{{ rc.label }}</b>{{ ui.tag(('up to L' ~ rc.level) if rc.cap else 'never approves', 'strong') }}{% if rc.custom_level %}<span class="meta">lowered from L{{ rc.cap }}</span>{% endif %}</span>
+        <span class="pp-role-desc">{{ rc.line }}</span>
+        <ul class="pp-can">
+          <li>{{ ui.icon('shield-check', 14) }}<span>{{ (rc.approvals[:1]|upper ~ rc.approvals[1:] ~ '.') if rc.cap else 'Never approves anything.' }}</span></li>
+          {%- for x in rc.can %}<li>{{ ui.icon('check', 14) }}<span>{{ x[:1]|upper ~ x[1:] }}.</span></li>{% endfor %}
+        </ul>
       </div>
     </div>
-    <p class="pp-note">{{ d.role_note }}</p>
-  </form>
+    {%- if rc.yaml %}
+    {% call ui.callout(tone='info', icon='lock') %}<span>{{ first }} is a reviewer in athena.yaml, so their role and approval level are read-only here. Change them in athena.yaml under <code>reviewers</code> (id <code>{{ uid }}</code>), or in <a href="/settings/config?s=reviewers">Settings → Configuration → Reviewers</a>; Athena applies them at its next start. Projects, email, password and the account switch below are yours to change.</span>{% endcall %}
+    {%- else %}
+    <form class="pp-role-form" method="get" action="/settings/users/{{ uid }}/role" data-role-form data-first="{{ first }}" data-current="{{ rc.role }}" data-self="{{ '1' if rc.is_self else '' }}">
+      <fieldset class="pp-roles">
+        <legend class="pp-legend">Change {{ 'your' if rc.is_self else first ~ '’s' }} role</legend>
+        {%- for o in rc.options %}
+        <label class="pp-role-opt{% if o.current %} current{% endif %}{% if o.disabled %} off{% endif %}">
+          <input type="radio" name="role" value="{{ o.role }}" data-cap="{{ o.cap }}" data-verb="{{ o.verb }}" data-label="{{ o.label }}"{% if o.current %} checked{% endif %}{% if o.disabled %} disabled{% endif %}>
+          <span class="pp-role-body">
+            <span class="pp-role-top"><span class="pp-role-name">{{ o.label }}</span>{% if o.current %}<span class="pp-way current">Current</span>{% elif not o.disabled %}<span class="pp-way {{ o.way }}">{{ o.verb }}</span>{% endif %}</span>
+            <span class="pp-role-line">{{ o.line }}</span>
+            <span class="pp-role-cap"><span class="tag{{ ' muted' if not o.cap }}">{{ o.cap_words }}</span></span>
+          </span>
+        </label>
+        {%- endfor %}
+      </fieldset>
+      {%- if rc.last_admin %}
+      <p class="pp-note">{{ ui.icon('shield', 14) }} {{ 'You are' if rc.is_self else first ~ ' is' }} the only enabled Admin, so the other roles stay off until someone else is an Admin.</p>
+      {%- elif rc.is_self %}
+      <p class="pp-note">{{ ui.icon('alert-triangle', 14) }} This is you. Demoting yourself takes People and Settings away from you as soon as you save.</p>
+      {%- endif %}
+      <div class="pp-role-level" data-level-box{% if not rc.cap %} hidden{% endif %}>
+        <label for="pp-level">Approves up to</label>
+        <select id="pp-level" name="level" data-level>
+          <option value="" data-default>The role’s most{% if rc.cap %} (L{{ rc.cap }}){% endif %}</option>
+          {%- for n in range(6) %}<option value="{{ n }}"{% if rc.custom_level and n == rc.level %} selected{% endif %}{% if n > rc.cap %} disabled{% endif %}>L{{ n }} · {{ level_means[n] }}</option>{% endfor %}
+        </select>
+        <span class="meta">Pick a lower level to hold {{ first if not rc.is_self else 'yourself' }} back; never above what the role allows.</span>
+      </div>
+      {%- if rc.projects %}
+      <details class="pp-perproj" data-perproj{% if not rc.cap %} hidden{% endif %}>
+        <summary>{{ ui.icon('layers', 14) }}<span>A different level on one project</span>{{ ui.icon('chevron-down', 14, cls='chev') }}</summary>
+        {%- for pr in rc.projects %}
+        <label class="pp-perproj-row"><span>{{ pr.name }}</span>
+          <select name="lv:{{ pr.id }}" data-lv>
+            <option value=""{% if pr.own is none %} selected{% endif %}>Same as above</option>
+            {%- for n in range(6) %}<option value="{{ n }}"{% if pr.own == n %} selected{% endif %}{% if n > rc.cap %} disabled{% endif %}>L{{ n }}</option>{% endfor %}
+          </select>
+        </label>
+        {%- endfor %}
+        <p class="meta">A project’s own level beats the one above there, within what the role allows.{% if not enforced %} Per-project levels apply once per-person access is on.{% endif %}</p>
+      </details>
+      {%- endif %}
+      <div class="pp-role-actions"><button class="primary sm" data-role-submit>Review the change</button><span class="meta" data-role-hint>Nothing changes until you confirm.</span></div>
+    </form>
+    {%- endif %}
+  </section>
 
   {#- ---------- projects and inboxes ---------- #}
   {% if d.is_admin %}
-  {{ ui.callout("Admins see every project and inbox, and approve up to L5 everywhere. There is nothing to assign.", 'info', icon='shield') }}
+  {{ ui.callout("Admins see every project and inbox, so there is nothing to assign. " ~ first ~ " " ~ rc.approvals ~ ".", 'info', icon='shield') }}
   {% else %}
   <section class="pp-group" aria-labelledby="pp-proj-h">
     <div class="pp-group-head"><h3 id="pp-proj-h">Projects and inboxes</h3><span class="meta">{{ d.projects.summary }}</span></div>
@@ -94,6 +166,25 @@
     {% endif %}
   </section>
 
+  {#- ---------- teams ---------- #}
+  {%- if d.teams is not none %}
+  <section class="pp-group" aria-labelledby="pp-teams-h">
+    <div class="pp-group-head"><h3 id="pp-teams-h">Teams</h3>{% if d.teams|selectattr('on')|list %}<span class="meta">{{ d.teams|selectattr('on')|map(attribute='name')|join(', ') }}</span>{% endif %}</div>
+    <div class="pp-box pp-card-form">
+      {%- if d.teams %}
+      <form method="post" action="/settings/users/{{ uid }}/access" data-autosave class="stack">
+        <input type="hidden" name="token" value="{{ csrf }}">
+        <div class="checks">{% for t in d.teams %}<label class="check"><input type="checkbox" name="teams" value="{{ t.id }}"{% if t.on %} checked{% endif %}> {{ t.name }}</label>{% endfor %}</div>
+        <p class="meta mb-0">A team gives its projects to everyone in it, on top of the projects you give {{ first }} above.</p>
+        <div><button class="sm save-btn">Save teams</button></div>
+      </form>
+      {%- else %}
+      <p class="mb-0">No teams yet. <a href="/settings/teams">Make one</a> to give many people the same projects at once.</p>
+      {%- endif %}
+    </div>
+  </section>
+  {%- endif %}
+
   {#- ---------- replies Athena may send ---------- #}
   <section class="pp-group" aria-labelledby="pp-auto-h">
     <h3 id="pp-auto-h">Replies</h3>
@@ -121,6 +212,95 @@
     {%- endif %}
   </section>
   {% endif %}
+
+  {#- ---------- name and title, email, chat accounts: each its own small card ---------- #}
+  <section class="pp-group" aria-labelledby="pp-name-h">
+    <h3 id="pp-name-h">Name and title</h3>
+    <form method="post" action="/settings/users/{{ uid }}" class="pp-box pp-card-form form">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <div class="field-row">
+        {{ ui.field('Name', 'name', u.name or '', id='pp-name', autocomplete='off') }}
+        {{ ui.field('Title', 'title', d.title or '', id='pp-title', autocomplete='off', placeholder='Support engineer, Klasio', hint='Shown beside their name. Optional.') }}
+      </div>
+      <div class="actions"><button class="primary sm">Save</button></div>
+    </form>
+  </section>
+
+  <section class="pp-group" aria-labelledby="pp-email-h">
+    <h3 id="pp-email-h">Email</h3>
+    <form method="post" action="/settings/users/{{ uid }}" class="pp-box pp-card-form form">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      {{ ui.field('Sign-in email', 'email', u.email or '', type='email', id='pp-email', autocomplete='off', hint='They sign in with it. Stored in lowercase; no two accounts share one' ~ ((', and it must be on ' ~ settings.allowed_email_domains|join(' or ')) if settings.allowed_email_domains else '') ~ '.') }}
+      <div class="actions"><button class="primary sm">Save</button></div>
+    </form>
+  </section>
+
+  <section class="pp-group" aria-labelledby="pp-chat-h">
+    <h3 id="pp-chat-h">Chat accounts</h3>
+    <form method="post" action="/settings/users/{{ uid }}" class="pp-box pp-card-form form">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <div class="field-row">
+        {{ ui.field('Slack user id', 'slack_user_id', u.slack_user_id or '', id='pp-slack', placeholder='U012AB3CD') }}
+        {{ ui.field('Mattermost user id', 'mattermost_user_id', u.mattermost_user_id or '', id='pp-mm') }}
+      </div>
+      <div class="field-row">
+        {{ ui.field('Telegram id', 'telegram_id', u.telegram_id or '', id='pp-tg', attrs='inputmode="numeric"') }}
+        {{ ui.field('GitHub login', 'github_login', u.github_login or '', id='pp-gh') }}
+      </div>
+      <div class="actions"><button class="primary sm">Save</button><span class="meta">Chat ids let Athena recognise {{ first }} in team chat.</span></div>
+    </form>
+  </section>
+
+  {#- ---------- account: each action opens its confirmation first ---------- #}
+  {% if is_self %}
+  {% call ui.callout(tone='info', icon='user') %}<span>This is you. Change your own password and two-factor sign-in in <a href="/account">Your account</a>. If you lose them, another Admin resets them for you.</span>{% endcall %}
+  {% endif %}
+  <section class="pp-group" aria-labelledby="pp-acct-h">
+    <h3 id="pp-acct-h">Account</h3>
+    <div class="pp-box">
+      {%- if not is_self %}
+      <div class="pp-line" data-pw-line>
+        <span class="pp-line-text"><span>Password</span><span class="meta{% if d.password.expired %} warn-text{% endif %}">{{ d.password.text }}</span></span>
+        {%- if u.email %}
+        <a class="btn sm" href="/settings/users/{{ uid }}/reset-password{{ qs }}">{{ ui.icon('key', 16) }}{{ d.password.label }}</a>
+        {%- else %}
+        <button class="sm" disabled title="Add an email first: people sign in with it">{{ ui.icon('key', 16) }}{{ d.password.label }}</button>
+        {%- endif %}
+      </div>
+      {%- endif %}
+      {%- if new_password %}
+      <div class="pp-line pp-stack pp-newpw" role="status">
+        <span class="pp-newpw-title">{{ ui.icon('lock', 16) }}New temporary password for {{ first }}. Shown only now.</span>
+        <div class="copy-row">
+          <span class="pp-secret" id="pp-pw" data-masked><code class="secret">{{ new_password }}</code></span>
+          <button type="button" class="sm" data-reveal="#pp-pw" aria-pressed="false" aria-label="Show the temporary password">{{ ui.icon('eye', 16) }}<span data-reveal-label>Show</span></button>
+          {{ ui.copy_button(source='#pp-pw code', label='Copy password', copied='Password copied') }}
+        </div>
+        <p class="meta">{{ first }} must choose a new password at the next sign-in, and every session they had is signed out now. Unused, it stops working after {{ settings.temp_password_hours|int }} hours. There is no self-service reset anywhere: not on the sign-in page, not by email. Share it with {{ first }} yourself, apart from the sign-in link ({{ signin }}).</p>
+      </div>
+      {%- endif %}
+      <div class="pp-line">
+        <span class="pp-line-text"><span>{{ 'Your other sessions' if is_self else 'Sign out everywhere' }}</span><span class="meta">{% if d.sessions %}{{ d.sessions }} open session{{ '' if d.sessions == 1 else 's' }}{% if is_self %}, this one included{% endif %}.{% else %}No open sessions.{% endif %} {% if is_self %}Ends every one but this.{% else %}Ends every one now; their password stays.{% endif %}</span></span>
+        <a class="btn sm" href="/settings/users/{{ uid }}/sign-out{{ qs }}">{{ ui.icon('log-out', 16) }}{{ 'Sign out the others' if is_self else 'Sign out' }}</a>
+      </div>
+      {%- if not is_self %}
+      <div class="pp-line">
+        <span class="pp-line-text"><span>Two-factor sign-in</span><span class="meta">{% if u.totp_enabled %}On, with an authenticator app. Turn it off if {{ first }} lost their phone.{% else %}Not set up. {{ first }} can turn it on in Your account.{% endif %}</span></span>
+        {%- if u.totp_enabled %}
+        <a class="btn sm" href="/settings/users/{{ uid }}/reset-2fa{{ qs }}">Turn off two-factor</a>
+        {%- endif %}
+      </div>
+      <div class="pp-line">
+        <span class="pp-line-text"><span>{% if u.disabled %}Account is disabled{% else %}Disable account{% endif %}</span><span class="meta">{% if u.disabled %}{{ first }} can’t sign in, use a token or approve. Turning it back on keeps every earlier record.{% elif rc.last_admin %}{{ first }} is the only enabled Admin, so the account stays on until someone else is an Admin.{% else %}Signs {{ first }} out everywhere. Accounts are never deleted: the audit trail keeps their name, and approvals not yet sent stop counting.{% endif %}</span></span>
+        {%- if u.disabled %}
+        <a class="btn sm" href="/settings/users/{{ uid }}/enable{{ qs }}">Turn back on</a>
+        {%- elif not rc.last_admin %}
+        <a class="btn sm danger" href="/settings/users/{{ uid }}/disable{{ qs }}">Disable</a>
+        {%- endif %}
+      </div>
+      {%- endif %}
+    </div>
+  </section>
 
   {#- ---------- their own AI (round 4): state only, never the token ---------- #}
   <section class="pp-group" aria-labelledby="pp-ai-h">
@@ -163,88 +343,8 @@
   </section>
   {%- endif %}
 
-  {#- ---------- account ---------- #}
-  {% if is_self %}
-  {% call ui.callout(tone='info', icon='user') %}<span>This is you. Change your own password and two-factor sign-in in <a href="/account">Your account</a>. If you lose them, another Admin resets them for you.</span>{% endcall %}
-  {% else %}
-  <section class="pp-group" aria-labelledby="pp-acct-h">
-    <h3 id="pp-acct-h">Account</h3>
-    <div class="pp-box">
-      <div class="pp-line" data-pw-line>
-        <span class="pp-line-text"><span>Password</span><span class="meta{% if d.password.expired %} warn-text{% endif %}">{{ d.password.text }}</span></span>
-        <form method="post" action="/settings/users/{{ uid }}/reset-password" data-confirm="Make a new temporary password for {{ first }}? Their current password stops working and they are signed out everywhere.">
-          <input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('key', 16) }}{{ d.password.label }}</button>
-        </form>
-      </div>
-      {%- if new_password %}
-      <div class="pp-line pp-stack pp-newpw" role="status">
-        <span class="pp-newpw-title">{{ ui.icon('lock', 16) }}New temporary password for {{ first }}. Shown only now.</span>
-        <div class="copy-row">
-          <span class="pp-secret" id="pp-pw" data-masked><code class="secret">{{ new_password }}</code></span>
-          <button type="button" class="sm" data-reveal="#pp-pw" aria-pressed="false" aria-label="Show the temporary password">{{ ui.icon('eye', 16) }}<span data-reveal-label>Show</span></button>
-          {{ ui.copy_button(source='#pp-pw code', label='Copy password', copied='Password copied') }}
-        </div>
-        <p class="meta">{{ first }} must choose a new password at the next sign-in, and every session they had is signed out now. Unused, it stops working after {{ settings.temp_password_hours|int }} hours. There is no self-service reset anywhere: not on the sign-in page, not by email. Share it with {{ first }} yourself, apart from the sign-in link ({{ signin }}).</p>
-      </div>
-      {%- endif %}
-      <div class="pp-line">
-        <span class="pp-line-text"><span>Two-factor sign-in</span><span class="meta">{% if u.totp_enabled %}On, with an authenticator app. Turn it off if {{ first }} lost their phone.{% else %}Not set up. {{ first }} can turn it on in Your account.{% endif %}</span></span>
-        <form method="post" action="/settings/users/{{ uid }}/reset-2fa" data-confirm="Turn off two-factor sign-in for {{ first }}? They can set it up again in Your account.">
-          <input type="hidden" name="token" value="{{ csrf }}"><button class="sm"{% if not u.totp_enabled %} disabled{% endif %}>Turn off two-factor</button>
-        </form>
-      </div>
-      <div class="pp-line">
-        <span class="pp-line-text"><span>{% if u.disabled %}Account is disabled{% else %}Disable account{% endif %}</span><span class="meta">{% if u.disabled %}{{ first }} can’t sign in, use a token or approve. Turning it back on keeps every earlier record.{% else %}Signs {{ first }} out everywhere. Accounts are never deleted: the audit trail keeps their name, and approvals not yet sent stop counting.{% endif %}</span></span>
-        {%- if u.disabled %}
-        <form method="post" action="/settings/users/{{ uid }}/enable"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">Turn back on</button></form>
-        {%- else %}
-        <form method="post" action="/settings/users/{{ uid }}/disable" data-confirm="Disable {{ u.name or u.email }}? They are signed out everywhere and can’t sign in until you turn the account back on."><input type="hidden" name="token" value="{{ csrf }}"><button class="sm danger">Disable</button></form>
-        {%- endif %}
-      </div>
-    </div>
-  </section>
-  {% endif %}
-
-  {#- ---------- folded: details, teams, history ---------- #}
+  {#- ---------- folded: history ---------- #}
   <div class="pp-folds">
-    <details class="fold">
-      <summary>{{ ui.icon('user', 16) }}<span>Name, email and chat accounts</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
-      <div class="fold-body">
-        <form method="post" action="/settings/users/{{ uid }}" class="form">
-          <input type="hidden" name="token" value="{{ csrf }}">
-          <div class="field-row">
-            {{ ui.field('Name', 'name', u.name or '', id='pp-name', autocomplete='off') }}
-            {{ ui.field('Email', 'email', u.email or '', type='email', id='pp-email', autocomplete='off', hint='They sign in with it.') }}
-          </div>
-          <div class="field-row">
-            {{ ui.field('Slack user id', 'slack_user_id', u.slack_user_id or '', id='pp-slack', placeholder='U012AB3CD') }}
-            {{ ui.field('Mattermost user id', 'mattermost_user_id', u.mattermost_user_id or '', id='pp-mm') }}
-          </div>
-          <div class="field-row">
-            {{ ui.field('Telegram id', 'telegram_id', u.telegram_id or '', id='pp-tg', attrs='inputmode="numeric"') }}
-            {{ ui.field('GitHub login', 'github_login', u.github_login or '', id='pp-gh') }}
-          </div>
-          <div class="actions"><button class="primary sm">Save details</button><span class="meta">Chat ids let Athena recognise {{ first }} in team chat.</span></div>
-        </form>
-      </div>
-    </details>
-    {%- if d.teams is not none %}
-    <details class="fold">
-      <summary>{{ ui.icon('users', 16) }}<span>Teams{% if d.teams|selectattr('on')|list %} · {{ d.teams|selectattr('on')|map(attribute='name')|join(', ') }}{% endif %}</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
-      <div class="fold-body">
-        {%- if d.teams %}
-        <form method="post" action="/settings/users/{{ uid }}/access" data-autosave class="stack">
-          <input type="hidden" name="token" value="{{ csrf }}">
-          <div class="checks">{% for t in d.teams %}<label class="check"><input type="checkbox" name="teams" value="{{ t.id }}"{% if t.on %} checked{% endif %}> {{ t.name }}</label>{% endfor %}</div>
-          <p class="meta mb-0">A team gives its projects to everyone in it, on top of the projects you give {{ first }} here.</p>
-          <div><button class="sm save-btn">Save teams</button></div>
-        </form>
-        {%- else %}
-        <p class="mb-0">No teams yet. <a href="/settings/teams">Make one</a> to give many people the same projects at once.</p>
-        {%- endif %}
-      </div>
-    </details>
-    {%- endif %}
     <details class="fold">
       <summary>{{ ui.icon('history', 16) }}<span>History and sign-ins</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
       <div class="fold-body">

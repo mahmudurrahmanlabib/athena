@@ -30,7 +30,9 @@
 <div class="pp-wrap"><div class="pp-layout{% if d %} has-person{% endif %}">
   <section class="pp-list" aria-label="Everyone with an account" data-people-list data-redraw id="people-list">
     {%- for r in rows %}
-    <a class="pp-row{% if r.disabled %} off{% endif %}" href="/settings/users/{{ r.id }}{{ qs }}"{% if r.id == selected %} aria-current="page"{% endif %} data-person-row data-search="{{ (r.name ~ ' ' ~ r.email ~ ' ' ~ r.id)|lower }}">
+    {%- set m = r.menu %}
+    <div class="pp-row-wrap" data-person-row data-search="{{ (r.name ~ ' ' ~ r.email ~ ' ' ~ r.id)|lower }}">
+    <a class="pp-row{% if r.disabled %} off{% endif %}" href="/settings/users/{{ r.id }}{{ qs }}"{% if r.id == selected %} aria-current="page"{% endif %}>
       {{ ui.avatar(r.user, 40) }}
       <span class="pp-row-main">
         <span class="pp-row-top"><span class="pp-name">{{ r.name }}</span>{{ ui.pill(r.status.label, r.status.tone, dot=true) }}</span>
@@ -38,6 +40,18 @@
         <span class="pp-row-chips"><span class="pp-role">{{ r.role_label }}</span>{% for c in r.chips %}<span class="chip">{{ c }}</span>{% endfor %}{% if r.yaml %}<span class="chip" title="Copied from athena.yaml">athena.yaml</span>{% endif %}{% for a in r.ai %}<span class="chip" title="Their own AI, for their own chats">{{ a }}</span>{% endfor %}{% if r.fs and r.fs.chip %}<span class="chip pp-fs {{ r.fs.tone }}" title="{{ r.fs.line }}">{{ r.fs.chip }}</span>{% endif %}</span>
       </span>
     </a>
+    <details class="pp-more" data-more>
+      <summary class="pp-more-btn" aria-label="More for {{ r.name }}" title="Promote, demote, disable, reset password">{{ ui.icon('more-horizontal', 18) }}</summary>
+      <div class="pp-more-pop" role="menu" aria-label="{{ r.name }}">
+        {%- if m.promote %}<a role="menuitem" href="/settings/users/{{ r.id }}/role?role={{ m.promote }}">{{ ui.icon('chevron-up', 16) }}Promote to {{ m.promote_label }}</a>{% endif %}
+        {%- if m.demote %}<a role="menuitem" href="/settings/users/{{ r.id }}/role?role={{ m.demote }}">{{ ui.icon('chevron-down', 16) }}Demote to {{ m.demote_label }}</a>{% endif %}
+        {%- if not m.yaml %}<a role="menuitem" href="/settings/users/{{ r.id }}#role">{{ ui.icon('users', 16) }}Change role…</a>{% endif %}
+        {%- if m.disable %}<a role="menuitem" class="bad" href="/settings/users/{{ r.id }}/disable">{{ ui.icon('x-circle', 16) }}Disable</a>{% elif m.enable %}<a role="menuitem" href="/settings/users/{{ r.id }}/enable">{{ ui.icon('check-circle', 16) }}Turn back on</a>{% endif %}
+        {%- if m.reset %}<a role="menuitem" href="/settings/users/{{ r.id }}/reset-password">{{ ui.icon('key', 16) }}Reset password</a>{% endif %}
+        {%- if m.yaml %}<span class="pp-more-note">Role and level come from athena.yaml.</span>{% elif m.last %}<span class="pp-more-note">The only enabled Admin: can’t be demoted or disabled.</span>{% endif %}
+      </div>
+    </details>
+    </div>
     {%- else %}
     <p class="pp-none">{% if total %}Nobody matches this filter.{% else %}Nobody has an account yet.{% endif %}</p>
     {%- endfor %}

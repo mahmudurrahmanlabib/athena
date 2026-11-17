@@ -215,3 +215,92 @@ label.pp-proj-head { cursor: pointer; }
 .pp-fs-all .btn .brand-tile { margin-right: 6px; }
 .chip.pp-fs.ok { color: var(--ok-2, #86EFC0); border-color: rgba(52,211,153,.35); }
 .chip.pp-fs.bad { color: var(--warn, #FCD38A); border-color: rgba(252,211,138,.35); }
+
+/* ---------- Round 6 · roles: the Role card, the confirmation, the list's "…" menu (people_person.html, people.html) ---------- */
+.pp-role-now { gap: 6px; padding: 14px 16px; }
+.pp-role-title { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 17px; }
+.pp-role-title b { font-weight: 650; }
+.pp-role-desc { font-size: 14px; line-height: 1.5; color: var(--tx-2); }
+.pp-can { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; line-height: 1.5; color: var(--tx-3); }
+.pp-can li { display: flex; align-items: flex-start; gap: 8px; }
+.pp-can li > svg { flex: none; margin-top: 3px; color: var(--lav); }
+.pp-role-form { display: flex; flex-direction: column; gap: 12px; margin: 0; }
+.pp-roles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.pp-legend { grid-column: 1 / -1; padding: 0; margin: 4px 0 2px 4px; font-size: 13px; color: var(--tx-3); }
+.pp-role-opt { position: relative; display: block; cursor: pointer; }
+.pp-role-opt > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
+.pp-role-opt.off { cursor: not-allowed; opacity: .55; }
+.pp-role-opt.off > input { cursor: not-allowed; }
+.pp-role-body { display: flex; flex-direction: column; gap: 4px; height: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 14px; background: var(--glass-2); border: 1px solid var(--line); transition: background .15s, border-color .15s; }
+.pp-role-opt:hover .pp-role-body { border-color: var(--line-3); }
+.pp-role-opt > input:focus-visible + .pp-role-body { outline: 2px solid var(--lav-2); outline-offset: 2px; }
+.pp-role-opt > input:checked + .pp-role-body { background: var(--ac-soft); border-color: rgba(167,139,250,.55); box-shadow: inset 0 0 0 1px rgba(167,139,250,.25); }
+.pp-role-top { display: flex; align-items: center; gap: 8px; }
+.pp-role-name { font-size: 15px; font-weight: 600; color: var(--tx); margin-right: auto; }
+.pp-role-line { flex: 1; font-size: 13px; line-height: 1.45; color: var(--tx-3); }
+.pp-role-cap { display: flex; margin-top: 2px; }
+.pp-way { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: var(--pill); }
+.pp-way.promote { color: var(--ok-tx); background: var(--ok-soft); }
+.pp-way.demote { color: var(--warn-tx); background: var(--warn-soft); }
+.pp-way.change { color: var(--tx-2); background: var(--glass-3); }
+.pp-way.current { color: var(--lav-3); background: rgba(124,92,255,.22); }
+.pp-role-level { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 14px; border-radius: 14px; background: var(--glass); border: 1px solid var(--line); }
+.pp-role-level[hidden], .pp-perproj[hidden] { display: none; }
+.pp-role-level > label { font-size: 14px; font-weight: 500; }
+.pp-role-level select { flex: 1 1 220px; min-width: 0; max-width: 100%; font-size: 14px; }
+.pp-role-level .meta { flex-basis: 100%; }
+.pp-perproj { border-radius: 14px; background: var(--glass); border: 1px solid var(--line); }
+.pp-perproj > summary { list-style: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; font-size: 14px; color: var(--tx-2); cursor: pointer; }
+.pp-perproj > summary::-webkit-details-marker { display: none; }
+.pp-perproj > summary .chev { margin-left: auto; color: var(--tx-3); transition: transform .2s; }
+.pp-perproj[open] > summary .chev { transform: rotate(180deg); }
+.pp-perproj-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 4px 14px; border-top: 1px solid var(--sep); font-size: 14px; }
+.pp-perproj-row select { font-size: 14px; }
+.pp-perproj > p.meta { margin: 0; padding: 8px 14px 12px; }
+.pp-role-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pp-card-form { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.pp-card-form .actions { margin: 0; }
+
+/* the confirmation: what changes, shown before anything is saved */
+.pp-confirm { display: flex; flex-direction: column; gap: 12px; padding: 18px; border-radius: 18px; background: rgba(124,92,255,.1); border: 1px solid rgba(167,139,250,.45); box-shadow: 0 20px 50px -30px rgba(124,92,255,.8); outline: none; scroll-margin-top: 16px; }
+.pp-confirm.danger { background: rgba(245,185,74,.07); border-color: rgba(245,185,74,.4); box-shadow: none; }
+.pp-confirm h3 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.01em; text-transform: none; color: var(--tx); overflow-wrap: anywhere; }
+.pp-confirm .eyebrow { font-size: 12px; }
+.pp-confirm-say { margin: 0; font-size: 15px; line-height: 1.55; color: var(--tx); }
+.pp-diff { display: flex; flex-direction: column; gap: 0; margin: 0; border-radius: 12px; background: rgba(0,0,0,.18); border: 1px solid var(--line); }
+.pp-diff > div { display: flex; gap: 12px; padding: 10px 12px; flex-wrap: wrap; }
+.pp-diff > div + div { border-top: 1px solid var(--sep); }
+.pp-diff dt { flex: 0 0 84px; font-size: 13px; color: var(--tx-4); padding-top: 1px; }
+.pp-diff dd { flex: 1 1 220px; min-width: 0; margin: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; font-size: 14px; }
+.pp-diff .was { color: var(--tx-3); text-decoration: line-through; text-decoration-color: rgba(255,255,255,.25); }
+.pp-diff .to { color: var(--tx-4); align-self: center; display: inline-flex; }
+.pp-diff .now { color: var(--tx); font-weight: 600; }
+.pp-gain, .pp-loss { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 14px; line-height: 1.5; color: var(--tx-2); }
+.pp-gain > svg { flex: none; margin-top: 4px; color: var(--ok-tx); }
+.pp-loss > svg { flex: none; margin-top: 4px; color: var(--warn-tx); }
+.pp-then { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; line-height: 1.5; color: var(--tx-3); }
+.pp-then li { display: flex; gap: 8px; align-items: flex-start; }
+.pp-then li > svg { flex: none; margin-top: 3px; color: var(--tx-4); }
+.pp-confirm-actions { display: flex; justify-content: flex-end; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 0; }
+.pp-confirm-actions > * { min-width: 120px; justify-content: center; }
+
+/* the People list's "…" menu, beside each row */
+.pp-row-wrap { position: relative; }
+.pp-row-wrap .pp-row-chips { padding-right: 44px; }
+.pp-more { position: absolute; right: 10px; bottom: 10px; }
+.pp-more > summary { list-style: none; }
+.pp-more > summary::-webkit-details-marker { display: none; }
+.pp-more-btn { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px; color: var(--tx-3); cursor: pointer; border: 1px solid transparent; }
+.pp-more-btn:hover, .pp-more[open] > .pp-more-btn { color: var(--tx); background: var(--glass-3); border-color: var(--line-2); }
+.pp-more-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 220px; padding: 6px; border-radius: 14px; display: flex; flex-direction: column; gap: 2px; background: var(--pop); border: 1px solid var(--line-3); box-shadow: 0 24px 50px -12px rgba(0,0,0,.8); }
+.pp-more-pop a { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 10px; border-radius: 9px; color: var(--tx); font-size: 14px; text-decoration: none; }
+.pp-more-pop a:hover { background: var(--glass-3); color: var(--tx); text-decoration: none; }
+.pp-more-pop a > svg { color: var(--tx-3); }
+.pp-more-pop a.bad, .pp-more-pop a.bad > svg { color: var(--bad-tx); }
+.pp-more-note { padding: 6px 10px 4px; font-size: 12px; line-height: 1.45; color: var(--tx-4); border-top: 1px solid var(--sep); margin-top: 2px; }
+.pp-row-wrap:nth-last-child(-n+3):not(:nth-child(-n+3)) .pp-more-pop { top: auto; bottom: calc(100% + 6px); }  /* the last rows open upwards */
+@media (max-width: 600px) {
+  .pp-confirm { padding: 14px; }
+  .pp-confirm-actions > * { flex: 1 1 140px; }
+  .pp-diff dt { flex-basis: 100%; }
+}

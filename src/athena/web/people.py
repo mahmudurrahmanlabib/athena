@@ -7,9 +7,12 @@ Admins only. Installed by web/auth.py when `features: {accounts: true}` is on. T
 - GET  /settings/users/invite          invite one or many people (`/settings/users/new` goes here too)
 - POST /settings/users/invite          review the pasted emails, or create the accounts and show each temporary
                                        password once, with the sign-in link and the password copied separately
-- POST /settings/users/{id}/role|projects|auto-send|details|reset-password|reset-2fa|disable|enable
-  Each change saves at once and is recorded in the audit log. The page's script posts them as you click
-  (`X-Requested-With: fetch` gets JSON back); without it every form has its own Save button.
+- POST /settings/users/{id}/projects|auto-send|reset-password|reset-2fa|disable|enable|sign-out, and POST
+  /settings/users/{id} for name, title, email and chat ids. Each change saves at once and is recorded in the audit log.
+  The page's script posts the switches as you click (`X-Requested-With: fetch` gets JSON back); the text cards have
+  their own Save buttons.
+- Role changes (promote, demote, change) and the confirmations for disabling, resetting a password, signing someone out
+  everywhere and turning off two-factor: web/people_roles.py (GET shows the confirmation, POST saves).
 - C4: POST /api/users/{id}/projects {product_ids}, POST /api/users/{id}/inboxes {connectors},
       PUT /api/users/{id}/auto-send-permission {permitted}, and GET /api/users/{id}/access to read them back.
 
@@ -44,6 +47,7 @@ from ..freescout_people import available as fs_available
 from ..identity import ROLES, Principal
 from ..products import auto_send_mode
 from ..profile import AUTO_SEND, ProfileError, get_profile, update_profile
+from . import people_roles
 
 if TYPE_CHECKING:
     from ..db_accounts import User
@@ -91,7 +95,7 @@ _SPLIT = re.compile(r"[\s,;]+")
 _EMAIL = re.compile(r"^[^@\s]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$")
 HISTORY_ACTIONS = ("user.created", "user.updated", "user.password_reset", "user.password_changed", "user.totp_enabled",
                    "user.totp_disabled", "user.teams_set", "user.auto_send_permission", "access.user_projects_set",
-                   "access.user_inboxes_set", "access.product_level_set")
+                   "access.user_inboxes_set", "access.product_level_set", "user.signed_out", "profile.updated")
 
 
 def wants_json(request: Request) -> bool:
@@ -298,6 +302,16 @@ class People:
         except Exception:
             return ZoneInfo("UTC")
 
+    def open_sessions(self, user_id: str) -> int:
+        """How many sessions this account has that haven't ended or been signed out."""
+        from sqlalchemy import func
+
+        from ..db_accounts import UserSession
+
+        with self.db.session() as s:
+            return s.scalar(select(func.count()).select_from(UserSession).where(
+                UserSession.user_id == user_id, UserSession.revoked_at.is_(None), UserSession.expires_at > now())) or 0
+
     # --- status ---
 
     def status(self, u: User, settings: Any) -> dict[str, str]:
@@ -484,6 +498,8 @@ class People:
             if d.get("user_id") != u.id and d.get("subject") != subject:
                 continue
             text = self._history_words(r.action, d, u, products)
+            if text and r.actor == u.id:  # "Alex demoted themselves from Admin to Lead"
+                text = re.sub(r"\bthem\b", "themselves", text)
             if text:
                 who = "Athena" if r.actor == "athena" else names.get(r.actor, r.actor)
                 out.append({"who": who, "text": text, "when": when(r.created_at, zone)})
@@ -500,12 +516,28 @@ class People:
             keys = set(d.get("changes") or [])
             if "disabled" in keys and "disabled" in d:
                 return "turned the account off" if d["disabled"] else "turned the account back on"
+            if "role" in keys and d.get("role") and d.get("from_role") and d["from_role"] != d["role"]:
+                way = people_roles.direction(d["from_role"], d["role"])
+                verb = {"promote": "promoted", "demote": "demoted"}.get(way, "moved")
+                level = d.get("max_level")
+                cap = ROLE_MAX_LEVEL.get(d["role"], 0)
+                tail = f", approving up to L{level}" if cap and level is not None and level != cap else ""
+                return f"{verb} them from {ROLE_LABELS.get(d['from_role'], d['from_role'])} to " \
+                       f"{ROLE_LABELS.get(d['role'], d['role'])}{tail}"
+            if keys & {"role", "max_level"} and d.get("max_level") is not None and d.get("from_level") is not None:
+                if d["max_level"] == d["from_level"]:
+                    return ""
+                return f"set their approval level to L{d['max_level']} (was L{d['from_level']})"
             if "role" in keys and d.get("role"):
                 return f"made them {article(ROLE_LABELS.get(d['role'], d['role']))} {ROLE_LABELS.get(d['role'], d['role'])}"
             words = {"name": "name", "email": "email", "role": "role", "max_level": "approval level", "disabled": "account",
                      "slack_user_id": "Slack id", "mattermost_user_id": "Mattermost id", "telegram_id": "Telegram id",
                      "github_login": "GitHub login"}
             return "changed " + join_names([words.get(k, k) for k in sorted(keys)]) if keys else ""
+        if action == "user.signed_out":
+            return "signed them out everywhere"
+        if action == "profile.updated":
+            return "changed their title" if "title" in (d.get("changes") or []) else ""
         if action == "user.password_reset":
             return "made a new temporary password"
         if action == "user.password_changed":
@@ -584,6 +616,9 @@ class People:
             "ai": self.ai_view(u.id),
             "fs": self.fs_view(u.id, role),
             "teams": teams,
+            "rolecard": people_roles.role_card(self, u, viewer.id),
+            "title": profile.title,
+            "sessions": self.open_sessions(u.id),
             "history": self.history(u, names, products, zone),
             "signins": [{**e, "when": when(datetime.fromisoformat(e["created_at"].rstrip("Z")), zone)}
                         for e in self.accounts.login_events(user_id=u.id, limit=8)],
@@ -618,8 +653,17 @@ class People:
         zone = self.zone(viewer)
         products = {p.id: p.name or p.slug for p in self.athena.products.all()}
         out = []
+        admins = [a.id for a in self.accounts.admins()]
         for u in self.accounts.list():
             status = self.status(u, settings)
+            yaml = self.accounts.yaml_locked(u)
+            last = u.role == "admin" and not u.disabled and admins == [u.id]
+            menu = {"promote": None if yaml else people_roles.PROMOTE_TO.get(u.role),
+                    "demote": None if (yaml or last) else people_roles.DEMOTE_TO.get(u.role),
+                    "disable": not u.disabled and not last and u.id != viewer.id, "enable": u.disabled,
+                    "reset": u.id != viewer.id and bool(u.email), "last": last, "yaml": yaml}
+            menu["promote_label"] = ROLE_LABELS.get(menu["promote"] or "", "")
+            menu["demote_label"] = ROLE_LABELS.get(menu["demote"] or "", "")
             last = f"Signed in {when(u.last_login_at, zone)}" if u.last_login_at else "Never signed in"
             age = self.accounts.temp_password_age(u) if u.password_hash else None
             if age is not None:  # every Admin screen shows how old a temporary password is
@@ -628,6 +672,7 @@ class People:
             out.append({"id": u.id, "name": u.name or u.email or u.id, "email": u.email or "", "user": user_row(u),
                         "role": u.role, "role_label": ROLE_LABELS.get(u.role, u.role), "status": status, "last": last,
                         "chips": self.chips(u, products), "disabled": u.disabled, "yaml": u.source == "athena.yaml",
+                        "menu": menu,
                         "ai": [a["name"] + (" ✓" if a["state"] == "connected" else " · problem" if a["state"] == "problem" else "")
                                for a in ai_summary(self.db, u.id) if a["state"] in ("connected", "problem")],
                         "fs": freescout_people.summary(self.athena, u.id) if fs_on else None})
@@ -893,30 +938,68 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     @app.post("/settings/users/{user_id}", include_in_schema=False)
     async def details_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
-        """Name, email, chat ids and GitHub login (and, from older forms, role and level)."""
+        """Name and title, email, chat ids and GitHub login: each card posts only its own fields. A role or level
+        here is ignored: those change through the Role card and its confirmation."""
         people.user(user_id)
-        form = {k: v for k, v in (await form_of(request, p)).items() if isinstance(v, str) and k != "token"}
+        form = {k: v for k, v in (await form_of(request, p)).items() if isinstance(v, str) and k not in ("token", "role", "max_level")}
+        title = form.pop("title", None)
         try:
-            accounts.update(user_id, by=p.id, **_user_fields(form, editing=True))
-        except AccountError as e:
+            fields = _user_fields(form, editing=True)
+            if fields:
+                accounts.update(user_id, by=p.id, **fields)
+            if title is not None and title.strip()[:200] != get_profile(athena.db, user_id).title:
+                update_profile(athena.db, user_id, by=p.id, org_id=athena.config.organization_id, title=title)
+        except (AccountError, ProfileError) as e:
             return answer(request, user_id, error=str(e))
         return answer(request, user_id, "details")
 
-    @app.post("/settings/users/{user_id}/role", include_in_schema=False)
-    async def role_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
+    # --- role changes and the other confirmations (web/people_roles.py) ---
+
+    def viewer_name(p: Principal) -> str:
+        return p.name or p.email or p.id
+
+    @app.get("/settings/users/{user_id}/role", response_class=HTMLResponse, include_in_schema=False)
+    async def role_review(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
+        """The person page with the role change's confirmation open. Nothing changes until it is confirmed."""
         u = people.user(user_id)
-        role = str((await form_of(request, p)).get("role") or "")
-        if role == u.role:
-            return answer(request, user_id, "role")
         try:
-            if user_id == p.id:
-                raise AccountError("you can't change your own role; ask another Admin")
-            if role not in ROLES:
-                raise AccountError(f"role must be one of: {', '.join(ROLE_LABELS[r] for r in ROLE_ORDER)}")
-            accounts.update(user_id, by=p.id, role=role, max_level=ROLE_MAX_LEVEL[role])
+            c = people_roles.plan(people, u, p.id, viewer_name(p), request.query_params)
         except AccountError as e:
             return answer(request, user_id, error=str(e))
-        return answer(request, user_id, "role", reload=True)
+        return no_store(people_page(request, p, user=u, confirm=c))
+
+    @app.post("/settings/users/{user_id}/role", include_in_schema=False)
+    async def role_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
+        """Promote, demote or change a role, and the approval level (account and per project), once confirmed."""
+        u = people.user(user_id)
+        form = await form_of(request, p)
+        try:
+            c = people_roles.plan(people, u, p.id, viewer_name(p), form)
+            if form.get("confirm") != "yes":
+                if wants_json(request):
+                    return JSONResponse({"ok": False, "confirm": {k: c[k] for k in ("title", "sentence", "button")},
+                                         "error": "Confirm the change first."}, status_code=409)
+                return no_store(people_page(request, p, user=u, confirm=c))
+            changed = [] if c["nothing"] else people_roles.apply(people, u, c, by=p.id)
+        except AccountError as e:
+            return answer(request, user_id, error=str(e))
+        if user_id == p.id and c["to"] != "admin":  # they just left People behind
+            if wants_json(request):
+                return JSONResponse({"ok": True, "saved": "Saved", "changed": changed, "go": "/account"})
+            return RedirectResponse("/account?done=role", status_code=303)
+        return answer(request, user_id, "role", reload=True, changed=changed)
+
+    @app.get("/settings/users/{user_id}/{verb}", response_class=HTMLResponse, include_in_schema=False)
+    async def action_review(user_id: str, verb: str, request: Request, p: Principal = Depends(admin)) -> Response:
+        """Disable, enable, reset password, sign out everywhere, turn off two-factor: the confirmation first."""
+        if verb not in people_roles.VERBS:
+            raise HTTPException(404)
+        u = people.user(user_id)
+        try:
+            c = people_roles.confirm_other(people, u, verb, p.id, viewer_name(p), accounts.settings())
+        except AccountError as e:
+            return answer(request, user_id, error=str(e))
+        return no_store(people_page(request, p, user=u, confirm=c))
 
     @app.post("/settings/users/{user_id}/projects", include_in_schema=False)
     async def projects_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
@@ -968,6 +1051,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                 if not u.totp_enabled:
                     raise AccountError("two-factor sign-in isn't on for this account")
                 accounts.disable_totp(user_id, by=p.id)
+            elif verb == "sign-out":  # your own: every session but this one
+                who = getattr(request.state, "who", None)
+                accounts.sign_out_everywhere(user_id, by=p.id, keep=who.token if who is not None and user_id == p.id else None)
             elif verb in ("disable", "enable"):
                 accounts.update(user_id, by=p.id, disabled=verb == "disable")
             else:

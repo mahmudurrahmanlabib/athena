@@ -173,14 +173,16 @@ def test_status_words_and_temporary_password_age(athena, ada):
 def test_admin_sees_their_own_page_without_account_actions(ada):
     page = ada.get("/settings/users/ada").text
     assert "This is you" in page and 'href="/account"' in page and "/settings/users/ada/reset-password" not in page
-    assert "Admins see every project and inbox" in page and 'name="role"' not in page
+    assert "Admins see every project and inbox" in page and "/settings/users/ada/disable" not in page
+    # their own role can change (round 6), with a warning first: tests/test_roles_r6.py
+    assert "This is you. Demoting yourself takes People and Settings away from you" in page
 
 
 def test_person_page_shows_projects_inboxes_levels_and_replies(athena, ada):
     klasio = _pid(athena, "klasio")
     access_mod.set_user_projects(athena.db, "sam", [klasio], by="ada")
     page = ada.get("/settings/users/sam").text
-    assert "Changes save immediately and are recorded in the audit log." in page
+    assert "Switches save as you click; role changes and account actions ask first." in page
     assert "Projects and inboxes" in page and "1 project · 2 inboxes" in page and "2 of 2 inboxes · up to L3" in page
     assert f'name="level:{klasio}" value="4"' in page and 'value="4" disabled' in page  # above a Support engineer's cap
     assert "No access. Dokan doesn’t appear for Sam." in page and "Inboxes not tied to a project" in page
@@ -221,15 +223,15 @@ def test_projects_form_saves_projects_inboxes_and_levels_and_audits_them(athena,
 def test_role_change_resets_the_level_to_the_roles_cap(athena, ada):
     token = _token(ada)
     r = ada.post("/settings/users/sam/role", headers=FETCH, data={"token": token, "role": "lead"})
+    assert r.status_code == 409 and athena.identity.get("sam").role == "support_engineer"  # it asks first (round 6)
+    r = ada.post("/settings/users/sam/role", headers=FETCH, data={"token": token, "role": "lead", "confirm": "yes"})
     assert r.json()["ok"] and athena.identity.get("sam").role == "lead" and athena.identity.get("sam").max_level == 4
     assert [e.detail.get("role") for e in _audit(athena, "user.updated")][-1] == "lead"
-    assert "made them a Lead" in ada.get("/settings/users/sam").text
-    r = ada.post("/settings/users/ada/role", headers=FETCH, data={"token": token, "role": "viewer"})
-    assert r.status_code == 422 and "your own role" in r.json()["error"]
-    r = ada.post("/settings/users/sam/role", headers=FETCH, data={"token": token, "role": "boss"})
+    assert "promoted them from Support engineer to Lead" in ada.get("/settings/users/sam").text
+    r = ada.post("/settings/users/sam/role", headers=FETCH, data={"token": token, "role": "boss", "confirm": "yes"})
     assert r.status_code == 422
     athena.accounts.update("kim", by="ada", role="admin", max_level=5)
-    r = ada.post("/settings/users/kim/role", data={"token": token, "role": "admin"}, follow_redirects=False)
+    r = ada.post("/settings/users/kim/role", data={"token": token, "role": "admin", "confirm": "yes"}, follow_redirects=False)
     assert r.headers["location"] == "/settings/users/kim?done=role"  # unchanged is fine
 
 

@@ -13,8 +13,10 @@ allows exactly what the matching console page allows, through the same services 
 
 Reads are L0. Changes are L3 (L4 for the Admin-only ones) and `confirm`: before anything changes, the person sees an
 approval card in the chat with the change in plain words (Tool.preview), and only their own "allow" makes it. A change
-never becomes a draft for someone else to approve. Creating accounts and resetting passwords stay in Settings → People
-(an Admin's job), and customer replies are approved in Approvals by the person who reads them: no tool here does either.
+never becomes a draft for someone else to approve. Creating accounts, resetting passwords and changing anyone's role or
+approval level (promote, demote) stay in Settings → People, an Admin's deliberate click with a confirmation (round 6,
+web/people_roles.py), and customer replies are approved in Approvals by the person who reads them: no tool here does any
+of these, and skills/athena.md tells Athena to say so and where.
 
 Learning a new project takes minutes, so a project added from the chat app (`athena acp`, its own process) is handed to
 the server's proactive loop (`tick`), which starts learning it, as the console's own "Add project" does in-process.
