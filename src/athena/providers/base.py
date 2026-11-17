@@ -65,6 +65,8 @@ class RunRequest:
     permission: PermissionFn | None
     cancel: asyncio.Event | None
     extra_tools: list[Tool] | None
+    # A person's own AI (ai_connections.run_env): their sign-in for this one run; None removes a server variable.
+    env: dict[str, str | None] | None = None
 
 
 class Provider:

@@ -11,8 +11,8 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
+from . import ai_connections, scope
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
-from . import scope
 from .access import Access
 from .accounts import Accounts, DbIdentityProvider
 from .automation.levels import ActionLevels
@@ -466,14 +466,25 @@ class Athena:
         """Someone talking to Athena directly (terminal, ACP client, web chat, team chat), on any configured model.
 
         `case_id` is the case the conversation is about, such as a case thread in Slack. Drafts Athena queues land on it.
+        `operator` is the person: their chat runs on the AI they picked, else their own AI when they chose it for their
+        chats (ai_connections.py), else the team's. Only here does a run get a person's own sign-in.
         """
         if case_id and operator and self.access is not None:  # a thread on another team's case is no way in (PRD R18)
             with self.db.session() as s:
                 if not scope.scope_for(self.identity.get(operator)).allows_case(s.get(Case, case_id)):
                     case_id = None
         ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id)
-        return await self.brain.run(prompt, ctx=ctx, history=history, listener=listener, permission=permission,
-                                    cancel=cancel, extra_tools=extra_tools, model_id=model_id)
+        model_id, run_env = ai_connections.for_chat(self, operator, model_id)
+        try:
+            return await self.brain.run(prompt, ctx=ctx, history=history, listener=listener, permission=permission,
+                                        cancel=cancel, extra_tools=extra_tools, model_id=model_id, run_env=run_env)
+        except ai_connections.PersonalAIError:
+            raise
+        except BrainUnavailable as e:
+            provider = ai_connections.provider_of(model_id)
+            if provider is not None and operator:  # their own sign-in failed: on their card, in one line for them
+                raise ai_connections.run_failed(self, operator, provider, str(e)) from e
+            raise
 
     # ----- hooks ------------------------------------------------------------------
 

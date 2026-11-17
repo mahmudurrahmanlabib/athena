@@ -34,7 +34,7 @@
       <span class="pp-row-main">
         <span class="pp-row-top"><span class="pp-name">{{ r.name }}</span>{{ ui.pill(r.status.label, r.status.tone, dot=true) }}</span>
         <span class="pp-row-mid"><span class="pp-email">{{ r.email or 'No email yet' }}</span><span class="pp-last">{{ r.last }}</span></span>
-        <span class="pp-row-chips"><span class="pp-role">{{ r.role_label }}</span>{% for c in r.chips %}<span class="chip">{{ c }}</span>{% endfor %}{% if r.yaml %}<span class="chip" title="Copied from athena.yaml">athena.yaml</span>{% endif %}</span>
+        <span class="pp-row-chips"><span class="pp-role">{{ r.role_label }}</span>{% for c in r.chips %}<span class="chip">{{ c }}</span>{% endfor %}{% if r.yaml %}<span class="chip" title="Copied from athena.yaml">athena.yaml</span>{% endif %}{% for a in r.ai %}<span class="chip" title="Their own AI, for their own chats">{{ a }}</span>{% endfor %}</span>
       </span>
     </a>
     {%- else %}

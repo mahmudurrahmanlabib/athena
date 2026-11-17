@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from .db import AgentRun, Case, now
 
@@ -164,7 +164,7 @@ class Background:
         with self.db.session() as s:
             tin, tout, runs = s.execute(select(func.coalesce(func.sum(AgentRun.input_tokens), 0),
                                                func.coalesce(func.sum(AgentRun.output_tokens), 0), func.count())
-                                        .where(AgentRun.started_at >= start)).one()
+                                        .where(AgentRun.started_at >= start, _team_runs())).one()
         s_ = self.settings()
         usd = None
         if s_.usd_per_million_input is not None and s_.usd_per_million_output is not None:
@@ -179,7 +179,7 @@ class Background:
         days = [{"day": d, "tokens": 0, "runs": 0} for d in range(1, at.day + 1)]
         with self.db.session() as s:
             rows = s.execute(select(AgentRun.started_at, AgentRun.input_tokens, AgentRun.output_tokens)
-                             .where(AgentRun.started_at >= start)).all()
+                             .where(AgentRun.started_at >= start, _team_runs())).all()
         for started, tin, tout in rows:
             if started is not None and 1 <= started.day <= len(days):
                 days[started.day - 1]["tokens"] += int(tin or 0) + int(tout or 0)
@@ -220,3 +220,8 @@ class Background:
         usage = self.month_usage()
         return {"settings": s.model_dump(), "modes": MODES, "usage": usage, "budget_used": self.budget_used(s, usage),
                 "waiting": self.waiting(), "models": sorted(self.athena.brain.choices)}
+
+
+def _team_runs() -> Any:
+    """Runs the team pays for: not a person's own AI (`personal:…`, ai_connections.py), which their own plan pays for."""
+    return or_(AgentRun.model.is_(None), AgentRun.model.not_like("personal:%"))

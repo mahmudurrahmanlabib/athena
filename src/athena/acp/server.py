@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .. import __version__
+from .. import ai_connections as personal_ai
 from ..brain import BrainUnavailable, history_text
 from ..commands import COMMANDS, run_command
 from ..config import McpServerConfig
@@ -27,6 +28,7 @@ PROTOCOL_VERSION = 1
 # How the model menu groups models, by provider.
 PROVIDER_GROUPS = {"anthropic": "Anthropic API", "openrouter": "OpenRouter", "openai": "OpenAI-compatible",
                    "claude-code": "Claude account", "codex": "ChatGPT account"}
+PERSONAL_GROUP = "Your own AI"  # each person's own Claude Code or Codex (ai_connections.py), when an Admin allows it
 MAX_CARRY = 24_000  # characters of an earlier conversation carried over when the model changes
 ReadLine = Callable[[], Awaitable[bytes]]
 Write = Callable[[bytes], Awaitable[None]]
@@ -216,19 +218,20 @@ class AcpServer:
         """The model menu (ACP `configOptions`), grouped by provider when there is more than one."""
         brain = self.athena.brain
         groups: dict[str, list[dict[str, str]]] = {}
-        for m in brain.menu():
-            notes = [m["name"] or m["provider"]]
+        for m in brain.menu(personal=True):
+            notes = ["your own plan, connected in Connect your AI"] if m.get("personal") else [m["name"] or m["provider"]]
             if not m["available"]:
                 notes.append(f"unavailable: {m['reason']}")
             elif not m["approvals_in_chat"]:
                 notes.append("L3+ actions are queued as drafts")
-            groups.setdefault(PROVIDER_GROUPS.get(m["provider"], m["provider"]), []).append(
-                {"value": m["id"], "name": m["label"], "description": " · ".join(notes)})
+            group = PERSONAL_GROUP if m.get("personal") else PROVIDER_GROUPS.get(m["provider"], m["provider"])
+            groups.setdefault(group, []).append({"value": m["id"], "name": m["label"], "description": " · ".join(notes)})
         options: list[dict[str, Any]] = (
             [{"group": g, "name": g, "options": opts} for g, opts in groups.items()] if len(groups) > 1
             else next(iter(groups.values())))
         return [{"id": "model", "name": "Model", "category": "model", "type": "select",
-                 "description": "The model Athena thinks with in this conversation. Background work uses the default.",
+                 "description": "The model Athena thinks with in this conversation. Background work always uses the "
+                                "team's AI, never anyone's own.",
                  "currentValue": session.model_id or brain.default_id, "options": options}]
 
     def _session(self, params: dict[str, Any]) -> AcpSession:
@@ -238,7 +241,7 @@ class AcpServer:
         return session
 
     def _switch_model(self, session: AcpSession, model_id: str) -> None:
-        if model_id not in self.athena.brain.choices:
+        if not self.athena.brain.knows(model_id):
             raise RpcError(-32602, f"unknown model '{model_id}'")
         if session.busy:
             raise RpcError(-32000, "a prompt is running; switch models when it ends")
@@ -290,6 +293,7 @@ class AcpServer:
                 return {"stopReason": "end_turn"}
             if text.startswith("/"):
                 return {"stopReason": await self._command(session, text, listener, principal)}
+            await self._settle_model(session, person if principal is not None else None)
             try:
                 result = await self.athena.ask(
                     _with_carry(text, session.carry), history=session.history, listener=listener, cancel=session.cancel,
@@ -297,6 +301,9 @@ class AcpServer:
                                                                                         summary),
                     extra_tools=session.tools, origin="acp", model_id=session.model_id, operator=person,
                 )
+            except personal_ai.PersonalAIError as e:  # one friendly line, with where to connect
+                await listener.text(str(e))
+                return {"stopReason": "end_turn"}
             except BrainUnavailable as e:
                 label = self.athena.brain.label(session.model_id)
                 await listener.text(f"Athena can't reach its model ({label}): {e}. Pick another model, or use "
@@ -308,6 +315,20 @@ class AcpServer:
                     ("end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled") else "end_turn"}
         finally:
             session.busy = False
+
+    async def _settle_model(self, session: AcpSession, person: str | None) -> None:
+        """A conversation that hasn't picked a model runs on the person's own AI when they chose it for their chats
+        (Connect your AI). It stays on it, and the client's menu says so."""
+        if session.model_id is not None or person is None:
+            return
+        chosen = personal_ai.chat_model(self.athena, person, None)
+        if chosen is None:
+            return
+        session.carry += history_text(session.history)
+        session.history = []
+        session.model_id = chosen
+        await self.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": "config_option_update", "configOptions": self._config_options(session)}})
 
     async def _permission(self, session: AcpSession, listener: _AcpListener, tool: Tool, tool_input: dict[str, Any],
                           summary: str | None = None) -> str:

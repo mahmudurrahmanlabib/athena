@@ -1,14 +1,32 @@
 {% extends "welcome_layout.html" %}
-{#- A4 · Your Claude (design: AgentClaude): add Athena's remote MCP server to the Claude (or Codex, or Cursor) you already
-    use. The connection itself is the OAuth grant (remote_mcp.py); this page shows it as soon as it exists. -#}
+{#- A4 · Connect your AI (round 4; was "Your Claude", design: AgentClaude). First the person's own Claude Code or Codex
+    for their chats in Athena (templates/_ai_cards.html, web/personal_ai.py, the same cards as /account/ai). Then, folded
+    away, the other direction: Athena's remote MCP server added to the Claude (or Codex, or Cursor) they already use.
+    That connection is the OAuth grant (remote_mcp.py); the fold shows it as soon as it exists. -#}
 {% import "_ui.html" as ui %}
-{% block title %}Connect your Claude{% endblock %}
+{% block title %}Connect your AI{% endblock %}
+{% block head %}{{ super() }}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/personal-ai.css?v={{ static_v() }}"><script src="/static/personal-ai.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block content %}
+{%- set error = request.query_params.get('error', '') %}
+{%- set done = request.query_params.get('done', '') %}
 <div class="wizard-head">
-  <h1>Connect your Claude</h1>
-  <p class="lede">Work your queue from the Claude you already use. Your own plan does the thinking. Athena brings your cases, the knowledge and the guardrails, and every call runs as you.</p>
+  <h1>Connect your AI</h1>
+  <p class="lede">Chat with Athena on your own Claude or ChatGPT plan. Athena brings your cases, the knowledge and the guardrails; your plan does the thinking, for your chats only.</p>
 </div>
 
+{%- if error %}{{ ui.callout(error, 'bad', role='alert') }}
+{%- elif done.endswith('-problem') %}{{ ui.callout("Saved, but the test didn’t work. The card below says what went wrong.", 'warn', role='status') }}
+{%- elif done in ('claude-code', 'codex') or done.endswith('-tested') %}{{ ui.callout("Connected, and it answered a test with your account.", 'ok', role='status') }}
+{%- elif done.endswith('-removed') %}{{ ui.callout("Disconnected. Athena deleted your sign-in for it.", 'ok', role='status') }}{% endif %}
+
+<div class="ev-page pa-page pa-welcome">
+{% set back = '/welcome/claude' %}
+{% include "_ai_cards.html" %}
+
+<details class="fold pa-secondary"{% if connections %} open{% endif %}>
+  <summary>{{ ui.brand_tile('claude', 20) }}<span>Also: use Athena from your own Claude app</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+  <div class="fold-body">
+  <p class="meta mb-0">The other way round: add Athena to claude.ai, Claude Desktop, Claude Code, Codex or Cursor, and work your queue from there. Every call runs as you.</p>
 {% if not mcp_on %}
 {% call ui.callout(tone='info', title="Your admin hasn't turned this on yet") %}
 <span>Athena in your Claude needs the remote MCP server, which an admin switches on. Carry on with your setup and come back when it's on: this step stays open.</span>
@@ -20,7 +38,6 @@
   remote_mcp: true</code></pre>
 <p class="mb-0 note">Then the MCP URL is <code>{{ mcp_url }}</code>. See docs/BYO_CLAUDE.md.</p>
 {% endcall %}
-<form id="wizard-form" method="post" action="/welcome/claude"><input type="hidden" name="token" value="{{ csrf }}"></form>
 {% else %}
 <div class="ag-split">
   <div class="ag-col">
@@ -34,7 +51,6 @@
       <div data-connected hidden>{% call ui.callout(tone='ok', title='Connected') %}<span data-connected-text></span> <span>Disconnect any time in <a href="/account/connections">Your account → Connected apps</a>.</span>{% endcall %}</div>
       {% endif %}
     </div>
-    <form id="wizard-form" method="post" action="/welcome/claude"><input type="hidden" name="token" value="{{ csrf }}"></form>
   </div>
 
   <aside class="ag-aside">
@@ -49,9 +65,12 @@
       </ul>
     </section>
     <p class="ag-note">{{ ui.icon('lock', 16) }}<span>You sign in on Athena's own page. Athena never sees your Claude login and keeps only hashes of the tokens it issues.</span></p>
-    <p class="ag-note">{{ ui.icon('moon', 16) }}<span>Your plan only does your work. Overnight triage runs on the team's own setup{% if background_on %} (Settings → Background){% endif %}, never on a personal plan.</span></p>
     {% call ui.dev_details() %}<p class="mb-0">MCP URL: <code>{{ mcp_url }}</code> · OAuth 2.1 with PKCE, dynamic client registration. See docs/BYO_CLAUDE.md.</p>{% endcall %}
   </aside>
 </div>
 {% endif %}
+  </div>
+</details>
+</div>
+<form id="wizard-form" method="post" action="/welcome/claude"><input type="hidden" name="token" value="{{ csrf }}"></form>
 {% endblock %}

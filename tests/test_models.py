@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import create_engine, select, text
 
+from athena.ai_connections import set_allowed
 from athena.config import Config
 from athena.db import AgentRun, Database
 from athena.providers import make_provider
@@ -70,6 +71,7 @@ async def test_acp_model_menu_switches_and_carries_the_conversation(tmp_path):
     athena = _two_models(tmp_path, [response(text_block("Refunds take 5 days."))],
                          [response(text_block("Sonnet here; you asked about refunds."))])
     second_client = athena.brain._providers["sonnet"].client
+    set_allowed(athena.db, [], by="test", org_id="test")  # no personal AI (round 4): only the team's models
     pipe, task, _, sid = await _start(athena)
 
     new = next(m for m in pipe.out if "result" in m and "sessionId" in m["result"])
@@ -110,7 +112,8 @@ async def test_acp_groups_models_by_provider(tmp_path):
     pipe, task, _, _ = await _start(Athena(cfg, client=FakeClient([])))
     new = next(m for m in pipe.out if "result" in m and "sessionId" in m["result"])
     groups = new["result"]["configOptions"][0]["options"]
-    assert [g["group"] for g in groups] == ["Anthropic API", "OpenRouter", "Claude account"]
+    assert [g["group"] for g in groups] == ["Anthropic API", "OpenRouter", "Claude account", "Your own AI"]
+    assert [o["value"] for o in groups[3]["options"]] == ["personal:claude-code", "personal:codex"]
     luna = groups[1]["options"][0]
     assert luna["value"] == "luna" and "unavailable" in luna["description"]
     task.cancel()

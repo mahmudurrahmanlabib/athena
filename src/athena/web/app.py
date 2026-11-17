@@ -453,6 +453,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     knowledge_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf)
     profile_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf)  # with accounts on: C3 /api/me/profile
+    from . import personal_ai as personal_ai_web  # round 4: Connect your AI, /account/ai and /api/me/ai
+
+    personal_ai_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf)
 
     @app.post("/ui/cases/{case_id}/work")
     async def ui_work(case_id: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:

@@ -9,8 +9,8 @@ Athena reaches a model through a *provider*, set with `model.provider` in `athen
 | Production, a team desk serving customers, or you distribute Athena | `anthropic` with an API key |
 | One key for many models, or routing routine work to cheaper models | `openrouter` |
 | Fully local or offline: nothing leaves the machine | `openai` pointed at Ollama |
-| A personal desk on your existing Claude Pro or Max plan | `claude-code` |
-| A personal desk on your existing ChatGPT plan | `codex` |
+| Each person chats with Athena on their own Claude Pro or Max plan | `claude-code`, connected per person ([Each person's own AI](#each-persons-own-ai)) |
+| Each person chats with Athena on their own ChatGPT plan (or OpenAI key) | `codex`, connected per person ([Each person's own AI](#each-persons-own-ai)) |
 
 ## Providers
 
@@ -19,8 +19,56 @@ Athena reaches a model through a *provider*, set with `model.provider` in `athen
 | `anthropic` (default) | Claude API through the official Anthropic Python SDK; Athena's tool loop | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or an `ant auth login` profile | `claude-opus-5-5` |
 | `openrouter` | OpenRouter Chat Completions (OpenAI format) with tool calling; Athena's tool loop | `OPENROUTER_API_KEY` | `anthropic/claude-opus-5.5` |
 | `openai` | Any OpenAI-compatible Chat Completions endpoint: OpenAI, Ollama, vLLM, LM Studio, Groq, Together…; Athena's tool loop | `OPENAI_API_KEY` (optional for local endpoints) | none: `name` is required |
-| `claude-code` | The Claude Code CLI, headless; Claude Code runs the loop with Athena's tools over MCP | whatever `claude` is signed in with: a Pro/Max plan or `ANTHROPIC_API_KEY` | Claude Code's default |
-| `codex` | The Codex CLI, headless; Codex runs the loop with Athena's tools over MCP | whatever `codex` is signed in with: a ChatGPT plan or an API key | Codex's default |
+| `claude-code` | The Claude Code CLI, headless; Claude Code runs the loop with Athena's tools over MCP | each person's own token (`claude setup-token`), for their own chats; as the team's model, whatever the server's `claude` is signed in with | Claude Code's default |
+| `codex` | The Codex CLI, headless; Codex runs the loop with Athena's tools over MCP | each person's own ChatGPT sign-in or OpenAI key, for their own chats; as the team's model, whatever the server's `codex` is signed in with | Codex's default |
+
+The team's model (`model` in athena.yaml, or Settings → Background → Team AI) runs background work and answers people who haven't connected their own AI. Claude Code and Codex are meant to be **each person's own**: see below.
+
+## Each person's own AI
+
+Each person connects their own Claude Code (with their Claude Pro or Max plan) or Codex (with their ChatGPT plan, or an OpenAI API key) in **Connect your AI**: the console page `/account/ai`, shown inside the chat app at `#/athena/settings?p=/account/ai`, in the chat app's account menu, and as a support agent's onboarding step (`/welcome/claude`). The Admin doesn't provide one login for everyone.
+
+**Which ones people may connect** is an Admin's choice (Settings → Background → Team AI, under "Which AI people may connect themselves"; `ai_connections.set_allowed`). Both are allowed by default. Turning one off stops every connection to it from being used at once (chats fall back to the team's AI); people can still disconnect what they had.
+
+**Connecting:**
+
+- **Claude Code.** On their own computer the person runs `claude setup-token` (it needs Claude Code there and a Claude Pro or Max plan), signs in, and pastes the long-lived token it prints (it starts with `sk-ant-oat`). Athena checks it with a one-line `claude -p` run.
+- **Codex, Sign in with ChatGPT.** Athena runs `codex login --device-auth` for that person in the background and shows the link (`https://auth.openai.com/codex/device`) and the one-time code. The page notices when they've signed in (`codex login status`); the code expires after 15 minutes.
+- **Codex, OpenAI API key.** The key is piped to `codex login --with-api-key`.
+
+**What's stored where:**
+
+| What | Where | How |
+|---|---|---|
+| Claude Code token | `ai_connections.secret` (one row per person and AI, migration 0801) | encrypted with the server key (`ATHENA_SECRET_KEY`), like connector secrets |
+| OpenAI API key | `ai_connections.secret`, and Codex's own `auth.json` | encrypted in the database; Codex's file is mode 600 |
+| ChatGPT sign-in | Codex's own `auth.json` in the person's `CODEX_HOME` | Codex keeps and refreshes it; mode 600 |
+| The person's folders | `<data_dir>/ai/<user id>/claude` (`CLAUDE_CONFIG_DIR`) and `…/codex` (`CODEX_HOME`) | mode 700, created empty; removed on Disconnect |
+| Their choice for chats | key-value store `ai.preferred` | `claude-code`, `codex` or `team` |
+| Status | `ai_connections.status`, `detail`, `checked_at` | Connected · checked 2 min ago / Not connected / Problem: what the CLI said |
+
+Tokens are never shown back, not even in part, on any page or in any API answer. An Admin sees on People (`/settings/users/<id>`) which AI each person connected and whether it works, never the secret.
+
+**Which runs use it:** only that person's own chats: the chat app (`athena acp` hears who sent each message), the console's `/api/chat`, and their "Hello Athena" DMs. The chat's model menu lists **Claude Code (your account)** and **Codex (your account)** under "Your own AI" (model ids `personal:claude-code`, `personal:codex`) when the Admin allows them. A chat that hasn't picked a model uses what the person chose under **Use for my chats** (the first AI they connect is chosen for them), else the team's AI. If they pick one they haven't connected, Athena answers with one line and the link to Connect your AI. With no team AI at all (supervisor only) and nothing connected, Athena says so and how to connect.
+
+**Background work never uses a personal connection.** The proactive loop, the supervisor, onboarding crawls, Setup's model test and anything else without a person run on the team's AI. In code: a `personal:` model runs only with a person's own sign-in, which only `Athena.ask` passes for that person; any other call is refused.
+
+**Each run is isolated.** A run for person X gets `CLAUDE_CODE_OAUTH_TOKEN` (X's token) and `CLAUDE_CONFIG_DIR` (X's folder), or `CODEX_HOME` (X's folder), and the server's own AI sign-ins are removed from its environment (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CONFIG_DIR`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `OPENAI_BASE_URL`, `CODEX_HOME`), so the server's own login is never used. Everything else is as described for each CLI below: no built-in tools for Claude Code, a read-only sandbox for Codex, only Athena's tools, the same L0–L5 gate under the person's own access.
+
+**Usage.** Runs on a person's own AI are recorded as `personal:claude-code` / `personal:codex` in `agent_runs`. Their plan pays for them, so they don't count toward the background budget (Settings → Background); Usage lists them as "people's own plans".
+
+**Installing the CLIs.** The `claude` and `codex` CLIs must be on the Athena server (people only bring their sign-in). Athena finds them through `$ATHENA_CLAUDE_CLI` / `$ATHENA_CODEX_CLI`, then any `cli_path` of a model with that provider, then `PATH`. In Docker, build with `AGENTS=claude,codex`. A card says so when its CLI is missing.
+
+**Terms.** Anthropic's and OpenAI's terms govern using a personal Claude or ChatGPT subscription in a tool like this. Anthropic's documentation says that, unless previously approved, third-party developers may not offer claude.ai login or rate limits in their products; OpenAI has its own terms for each plan. Check them for how your team uses Athena before you allow personal connections; an OpenAI API key, or the team's model on an API key, avoids the question for that provider.
+
+<details><summary>For developers: the API</summary>
+
+- `GET /api/me/ai`: allowed, each connection's state in words, `connected`, `use`, the team's AI. Never a secret. (The chat app's bridge allows this one GET.)
+- `POST /api/me/ai/claude {token}`, `POST /api/me/ai/codex/key {key}`, `POST|GET /api/me/ai/codex/device`, `POST /api/me/ai/codex/cancel`, `POST /api/me/ai/{claude-code|codex}/test`, `POST /api/me/ai/{claude-code|codex}/disconnect`, `POST /api/me/ai/use {use}`: JSON bodies only (a cross-site form can't send one), the signed-in person's own connections only.
+- The console page posts forms with the CSRF token to the same actions under `/account/ai/…`.
+- Code: `src/athena/ai_connections.py` (connect, test, disconnect, `status_for`, `preferred`, `run_env`, `for_chat`), `src/athena/web/personal_ai.py`, `templates/_ai_cards.html`.
+
+</details>
 
 ## Configuration
 
@@ -151,6 +199,8 @@ Other endpoints take the same shape. Use `api_key_env` when the key lives in a d
 
 ### claude-code
 
+As each person's own AI, nothing is set here: install the CLI on the server and people connect their own ([Each person's own AI](#each-persons-own-ai)). The rest of this section is `claude-code` as the **team's model**, signed in once on the server; then everyone without their own AI, and background work, use that one login.
+
 Install the Claude Code CLI on the machine that runs Athena and sign in as the same OS user Athena runs as.
 
 ```bash
@@ -176,9 +226,11 @@ The stream-json events become the same text and tool-call updates that ACP clien
 
 #### Claude Code in Docker
 
-Build the image with `AGENTS=claude` (`ATHENA_AGENTS=claude` in `.env` for the compose file) to add the `claude` CLI. A container has no Keychain or browser, so sign in with a long-lived token. On any machine where you're signed in to Claude Code, run `claude setup-token`, then put the token in `.env` as `CLAUDE_CODE_OAUTH_TOKEN`. On Linux, Athena marks `claude-code` models unavailable until it finds that token, `ANTHROPIC_API_KEY`, or `~/.claude/.credentials.json`.
+Build the image with `AGENTS=claude` (`ATHENA_AGENTS=claude` in `.env` for the compose file) to add the `claude` CLI (`AGENTS=claude,codex` for both). A container has no Keychain or browser, so sign in with a long-lived token. On any machine where you're signed in to Claude Code, run `claude setup-token`, then put the token in `.env` as `CLAUDE_CODE_OAUTH_TOKEN`. On Linux, Athena marks `claude-code` models unavailable until it finds that token, `ANTHROPIC_API_KEY`, or `~/.claude/.credentials.json`.
 
 ### codex
+
+As each person's own AI, nothing is set here: install the CLI on the server and people connect their own ([Each person's own AI](#each-persons-own-ai)). The rest of this section is `codex` as the **team's model**, signed in once on the server.
 
 Install the Codex CLI and sign in as the same OS user Athena runs as.
 
@@ -269,9 +321,8 @@ Desktop apps don't inherit your shell's `PATH`, so give the full path to the ven
 
 ## Terms and safety
 
-- **Credentials.** Athena never reads, stores, or proxies Claude or ChatGPT subscription credentials. It only runs the official CLI that you signed in to yourself.
-- **Claude subscriptions.** Anthropic's documentation says that, unless previously approved, third-party developers may not offer claude.ai login or rate limits in their products. `claude-code` is therefore for running your own Athena on your own subscription. For a team desk serving customers, for production, or if you distribute Athena, use `provider: anthropic` with an API key. Subscription usage limits apply and a busy desk can hit them; Athena's per-case cap (6 runs per hour) still applies.
-- **ChatGPT plans.** The same pattern holds for `codex`. Your plan's limits apply, check OpenAI's terms for your plan, and prefer an API key for production.
+- **Credentials.** As the team's model, Athena runs the official CLI the server was signed in to and never reads that login. With [each person's own AI](#each-persons-own-ai), Athena keeps each person's Claude Code token (and an OpenAI key, if they use one) encrypted with the server key, Codex keeps its own sign-in in that person's folder, and a person's sign-in only ever runs that person's own chats.
+- **Terms.** Anthropic's and OpenAI's terms govern using personal Claude or ChatGPT subscriptions in tools like this. Anthropic's documentation says that, unless previously approved, third-party developers may not offer claude.ai login or rate limits in their products. The Admin should check both providers' terms for their own use before allowing personal connections. For a team desk serving customers, for production, or if you distribute Athena, use an API key (`provider: anthropic`, or an OpenAI key) for the team's model. Subscription usage limits apply and a busy person can hit them; Athena's per-case cap (6 runs per hour) still applies.
 - **Codex's shell tool.** It can't be fully disabled. Athena runs it read-only in an empty directory with no inherited environment, but it can still read any file the OS user can read. Run Athena under a dedicated user or in a container when you use `provider: codex`. Claude Code's built-in tools are fully disabled (`--tools ""`), so it can only call Athena's tools.
 - **Local models.** `openai` with Ollama keeps all data on the machine, but tool-calling quality varies a lot by model. Use a model that handles tool calling well.
 
@@ -286,6 +337,10 @@ Tested with Claude Code 2.1.312 and Codex CLI 0.163.0. Both CLIs change quickly;
 | Claude Code not logged in | Run `claude auth login` as the OS user Athena runs as, then check `claude auth status`. |
 | Codex not logged in | Run `codex login` (or `codex login --with-api-key`) as the OS user Athena runs as, then check `codex login status`. |
 | CLI runs are cut off | A run hit `timeout_seconds` (default 900). Raise it. |
+| Connect your AI: "isn't installed on the Athena server" | Install `claude` / `codex` on the server (Docker: `AGENTS=claude,codex`), or point `ATHENA_CLAUDE_CLI` / `ATHENA_CODEX_CLI` at it. |
+| Connect your AI: "Claude refused this token" | The token expired or was revoked. Run `claude setup-token` again and paste the new one. |
+| Connect your AI: Codex is signed out | Press Sign in with ChatGPT again (the code lasts 15 minutes), or use an OpenAI API key. |
+| A person's chats don't use their AI | Check Use for my chats on their Connect your AI page, and that an Admin still allows that AI (Settings → Background → Team AI). |
 | OpenRouter returns 404 for the model | The slug is wrong or retired. Copy it exactly from openrouter.ai/models, e.g. `anthropic/claude-sonnet-5.5`. |
 | A local model answers without calling tools, or prints tool JSON as text | The model doesn't handle tool calling well. Pick one that supports tools (Ollama tags them `tools`). |
 | `provider: openai` with no `name` | Set `model.name`; this provider has no default. |

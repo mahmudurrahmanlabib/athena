@@ -1,0 +1,252 @@
+"""Connect your AI (redesign round 4): each person's own Claude Code or Codex, for their own chats (ai_connections.py).
+
+Installed from web/app.py when accounts are on (a connection belongs to an account). Inside the chat app the page shows
+in the Athena tab (`#/athena/settings?p=/account/ai`); the support agent's onboarding step /welcome/claude shows the
+same cards (templates/_ai_cards.html, context from `view()`).
+
+Pages (signed in; every POST carries the CSRF token; `back` may send the person back to /welcome/claude):
+- GET  /account/ai                         the cards: status, Connect, Test, Disconnect; then "Use for my chats"
+- POST /account/ai/claude                  keep the `claude setup-token` token (encrypted) and test it
+- POST /account/ai/codex/device            Sign in with ChatGPT: start `codex login --device-auth`, show link and code
+- POST /account/ai/codex/cancel            stop that sign-in
+- POST /account/ai/codex/key               sign Codex in with an OpenAI API key instead
+- POST /account/ai/{provider}/test         a tiny run with the person's own sign-in
+- POST /account/ai/{provider}/disconnect   forget it (row, encrypted secret and the person's folder for it)
+- POST /account/ai/use                     what the person's chats use: claude-code | codex | team
+JSON (the person's own only; POST bodies are application/json):
+- GET  /api/me/ai                          allowed, connections (words first, never a secret), use, team, page
+- POST /api/me/ai/claude {token} · /api/me/ai/codex/device · /api/me/ai/codex/cancel · /api/me/ai/codex/key {key}
+- GET  /api/me/ai/codex/device             where Sign in with ChatGPT is (waiting with link and code, connected, …)
+- POST /api/me/ai/{provider}/test · /api/me/ai/{provider}/disconnect · /api/me/ai/use {use}
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+
+from .. import ai_connections as personal
+
+if TYPE_CHECKING:
+    from ..identity import Principal
+    from ..runtime import Athena
+
+BACKS = ("/account/ai", "/welcome/claude")  # where a form may send the person back to
+TAGLINES = {"claude-code": "With your Claude Pro or Max plan.", "codex": "With your ChatGPT plan, or an OpenAI API key."}
+
+
+PROVIDER_WORDS = {"anthropic": "Anthropic API", "openrouter": "OpenRouter", "openai": "OpenAI-compatible",
+                  "claude-code": "Claude Code (the server's own sign-in)", "codex": "Codex (the server's own sign-in)"}
+
+
+def team_ai(athena: Athena) -> dict[str, Any]:
+    """The team's AI, in words: what a person's chats use when they haven't chosen their own."""
+    brain = athena.brain
+    model = brain.choices.get(brain.default_id)
+    if model is None or model.provider == "none":
+        return {"none": True, "label": "Supervisor only: no team AI"}
+    words = model.label or " · ".join(x for x in (PROVIDER_WORDS.get(model.provider, model.provider), brain.provider.model) if x)
+    return {"none": False, "label": words, "available": brain.available}
+
+
+def view(athena: Athena, p: Principal) -> dict[str, Any]:
+    """Everything the cards and "Use for my chats" show (templates/_ai_cards.html)."""
+    cards = personal.status_for(athena, p.id)
+    for c in cards:
+        c["tagline"] = TAGLINES[c["provider"]]
+    usable = personal.connected(athena.db, p.id)
+    allowed = personal.allowed(athena.db)
+    options = [(name, personal.PERSONAL_LABELS[name], name not in usable) for name in allowed]
+    team = team_ai(athena)
+    options.append((personal.TEAM, "Team AI", False))
+    admins = []
+    if athena.accounts is not None:
+        admins = sorted((u.name or u.email or u.id).strip() for u in athena.accounts.admins())
+    return {"cards": cards, "allowed": allowed, "connected": usable, "use": personal.preferred(athena, p.id),
+            "use_options": options, "need_connect": any(o[2] for o in options), "team": team, "admins": admins, "waiting": any(
+                (c.get("login") or {}).get("state") == "waiting" for c in cards)}
+
+
+def body(athena: Athena, p: Principal) -> dict[str, Any]:
+    """GET /api/me/ai."""
+    cards = personal.status_for(athena, p.id)
+    return {"allowed": personal.allowed(athena.db), "connections": cards, "connected": personal.connected(athena.db, p.id),
+            "use": personal.preferred(athena, p.id), "team": team_ai(athena), "page": personal.PAGE,
+            "chat_link": personal.CHAT_LINK}
+
+
+def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], require: Callable[..., Principal],
+            check_csrf: Callable[[Any, str], None]) -> None:
+    if athena.accounts is None:
+        return
+
+    def provider_or_404(provider: str) -> str:
+        if provider not in personal.PERSONAL:
+            raise HTTPException(404, "no such AI")
+        return provider
+
+    async def form_of(request: Request, p: Principal) -> dict[str, str]:
+        form = await request.form()
+        check_csrf(p, str(form.get("token") or ""))
+        return {k: str(v) for k, v in form.items() if isinstance(v, str)}
+
+    def back_to(form: dict[str, str], done: str = "", error: str = "", anchor: str = "") -> RedirectResponse:
+        base = form.get("back") if form.get("back") in BACKS else "/account/ai"
+        query = f"?error={quote(error)}" if error else (f"?done={quote(done)}" if done else "")
+        return RedirectResponse(f"{base}{query}{('#' + anchor) if anchor else ''}", status_code=303)
+
+    async def json_of(request: Request) -> dict[str, Any]:
+        media = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if media != "application/json":  # a cross-site form can't send JSON without a preflight
+            raise HTTPException(415, "expected Content-Type: application/json")
+        try:
+            data = await request.json()
+        except ValueError as e:
+            raise HTTPException(400, "body is not JSON") from e
+        if not isinstance(data, dict):
+            raise HTTPException(400, "body must be a JSON object")
+        return data
+
+    # ----- the page ------------------------------------------------------------------------------------------------
+
+    @app.get("/account/ai", response_class=HTMLResponse, include_in_schema=False)
+    async def ai_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
+        response = page(request, "account_ai.html", p, account_tab="ai", ai=view(athena, p), back="/account/ai")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/account/ai/claude", include_in_schema=False)
+    async def ai_claude(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await form_of(request, p)
+        try:
+            result = await personal.connect_claude(athena, p.id, form.get("claude_token", ""))
+        except personal.ConnectError as e:
+            return back_to(form, error=str(e), anchor="ai-claude-code")
+        return back_to(form, done="claude-code" if result["state"] == "connected" else "claude-code-problem", anchor="ai-claude-code")
+
+    @app.post("/account/ai/codex/device", include_in_schema=False)
+    async def ai_codex_device(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await form_of(request, p)
+        try:
+            await personal.start_codex_device_login(athena, p.id)
+        except personal.ConnectError as e:
+            return back_to(form, error=str(e), anchor="ai-codex")
+        return back_to(form, anchor="ai-codex")
+
+    @app.post("/account/ai/codex/cancel", include_in_schema=False)
+    async def ai_codex_cancel(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await form_of(request, p)
+        personal.cancel_device_login(athena, p.id)
+        return back_to(form, anchor="ai-codex")
+
+    @app.post("/account/ai/codex/key", include_in_schema=False)
+    async def ai_codex_key(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await form_of(request, p)
+        try:
+            result = await personal.connect_codex_api_key(athena, p.id, form.get("openai_key", ""))
+        except personal.ConnectError as e:
+            return back_to(form, error=str(e), anchor="ai-codex")
+        return back_to(form, done="codex" if result["state"] == "connected" else "codex-problem", anchor="ai-codex")
+
+    @app.post("/account/ai/use", include_in_schema=False)
+    async def ai_use(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await form_of(request, p)
+        try:
+            personal.set_preferred(athena, p.id, form.get("use", ""), by=p.id)
+        except personal.ConnectError as e:
+            return back_to(form, error=str(e), anchor="ai-use")
+        return back_to(form, done="use", anchor="ai-use")
+
+    @app.post("/account/ai/{provider}/test", include_in_schema=False)
+    async def ai_test(provider: str, request: Request, p: Principal = Depends(require)) -> Response:
+        provider_or_404(provider)
+        form = await form_of(request, p)
+        try:
+            result = await personal.test(athena, p.id, provider)
+        except personal.ConnectError as e:
+            return back_to(form, error=str(e), anchor=f"ai-{provider}")
+        return back_to(form, done=f"{provider}-tested" if result["state"] == "connected" else f"{provider}-problem",
+                       anchor=f"ai-{provider}")
+
+    @app.post("/account/ai/{provider}/disconnect", include_in_schema=False)
+    async def ai_disconnect(provider: str, request: Request, p: Principal = Depends(require)) -> Response:
+        provider_or_404(provider)
+        form = await form_of(request, p)
+        personal.disconnect(athena, p.id, provider, by=p.id)
+        return back_to(form, done=f"{provider}-removed", anchor=f"ai-{provider}")
+
+    # ----- JSON -----------------------------------------------------------------------------------------------------
+
+    def refused(e: personal.ConnectError) -> HTTPException:
+        return HTTPException(422, str(e))
+
+    @app.get("/api/me/ai", tags=["me"])
+    async def api_ai(p: Principal = Depends(require)) -> dict[str, Any]:
+        """Your own AI: which ones you may connect, each one's state in words, and what your chats use. Never a secret."""
+        return body(athena, p)
+
+    @app.post("/api/me/ai/claude", tags=["me"])
+    async def api_ai_claude(request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        data = await json_of(request)
+        try:
+            await personal.connect_claude(athena, p.id, str(data.get("token") or ""))
+        except personal.ConnectError as e:
+            raise refused(e) from None
+        return body(athena, p)
+
+    @app.get("/api/me/ai/codex/device", tags=["me"])
+    async def api_ai_codex_state(p: Principal = Depends(require)) -> dict[str, Any]:
+        return await personal.codex_login_status(athena, p.id)
+
+    @app.post("/api/me/ai/codex/device", tags=["me"])
+    async def api_ai_codex_device(request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        await json_of(request)
+        try:
+            return await personal.start_codex_device_login(athena, p.id)
+        except personal.ConnectError as e:
+            raise refused(e) from None
+
+    @app.post("/api/me/ai/codex/cancel", tags=["me"])
+    async def api_ai_codex_cancel(request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        await json_of(request)
+        personal.cancel_device_login(athena, p.id)
+        return body(athena, p)
+
+    @app.post("/api/me/ai/codex/key", tags=["me"])
+    async def api_ai_codex_key(request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        data = await json_of(request)
+        try:
+            await personal.connect_codex_api_key(athena, p.id, str(data.get("key") or ""))
+        except personal.ConnectError as e:
+            raise refused(e) from None
+        return body(athena, p)
+
+    @app.post("/api/me/ai/use", tags=["me"])
+    async def api_ai_use(request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        data = await json_of(request)
+        try:
+            personal.set_preferred(athena, p.id, str(data.get("use") or ""), by=p.id)
+        except personal.ConnectError as e:
+            raise refused(e) from None
+        return body(athena, p)
+
+    @app.post("/api/me/ai/{provider}/test", tags=["me"])
+    async def api_ai_test(provider: str, request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        provider_or_404(provider)
+        await json_of(request)
+        try:
+            await personal.test(athena, p.id, provider)
+        except personal.ConnectError as e:
+            raise refused(e) from None
+        return body(athena, p)
+
+    @app.post("/api/me/ai/{provider}/disconnect", tags=["me"])
+    async def api_ai_disconnect(provider: str, request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        provider_or_404(provider)
+        await json_of(request)
+        personal.disconnect(athena, p.id, provider, by=p.id)
+        return body(athena, p)

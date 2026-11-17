@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{#- Your account → Connect your AI (redesign round 4): each person's own Claude Code or Codex, for their own chats.
+    Rendered by web/personal_ai.py; the cards are templates/_ai_cards.html (also on /welcome/claude). -#}
+{% import "_ui.html" as ui %}
+{% set side_on = true %}
+{% block title %}Connect your AI{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/personal-ai.css?v={{ static_v() }}"><script src="/static/personal-ai.js?v={{ static_v() }}" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Connect your AI', none)]) }}{% endblock %}
+{% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
+{% block content %}
+{%- set done = request.query_params.get('done', '') %}
+{%- set error = request.query_params.get('error', '') %}
+<div class="ev-page pa-page">
+{% call ui.page_head("Connect your AI", "Bring your own Claude or ChatGPT plan. Athena thinks with it in your chats; nobody else’s chats and no background work ever use it.") %}
+  {{ ui.pill('Private to you', 'info', dot=true, cls='lg') }}
+{% endcall %}
+
+{%- if error %}{{ ui.callout(error, 'bad', role='alert') }}
+{%- elif done == 'claude-code' %}{{ ui.callout("Claude Code is connected and answered a test. Your chats can use it now.", 'ok', role='status') }}
+{%- elif done == 'codex' %}{{ ui.callout("Codex is connected and answered a test. Your chats can use it now.", 'ok', role='status') }}
+{%- elif done.endswith('-problem') %}{{ ui.callout("Saved, but the test didn’t work. The card below says what went wrong.", 'warn', role='status') }}
+{%- elif done.endswith('-tested') %}{{ ui.callout("Test passed: it answered with your account.", 'ok', role='status') }}
+{%- elif done.endswith('-removed') %}{{ ui.callout("Disconnected. Athena deleted your sign-in for it.", 'ok', role='status') }}
+{%- elif done == 'use' %}{{ ui.callout("Saved. New chats use your choice.", 'ok', role='status') }}{% endif %}
+
+{% include "_ai_cards.html" %}
+</div>
+{% endblock %}

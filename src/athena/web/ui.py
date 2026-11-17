@@ -145,7 +145,7 @@ def gradient_for(key: str | None) -> str:
 AGENT_SETUP_STEPS = [
     {"key": "password", "title": "Your password", "sub": "Choose your own", "icon": "key"},
     {"key": "crisp", "title": "Crisp", "sub": "Your operator account", "icon": "message-circle"},
-    {"key": "claude", "title": "Your Claude", "sub": "Work from your own plan", "icon": "sparkles"},
+    {"key": "claude", "title": "Connect your AI", "sub": "Claude Code or Codex, your own plan", "icon": "sparkles"},
     {"key": "hours", "title": "Working hours", "sub": "Days, hours, weekends", "icon": "clock"},
     {"key": "slack", "title": "Slack", "sub": "Athena in your DMs", "icon": "hash"},
 ]
