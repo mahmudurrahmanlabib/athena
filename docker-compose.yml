@@ -10,7 +10,7 @@ services:
     build:
       context: .
       args:
-        AGENTS: ${ATHENA_AGENTS:-}   # "claude" adds Claude Code, for `provider: claude-code` models
+        AGENTS: ${ATHENA_AGENTS:-}   # "claude", "codex" or "claude,codex": the CLIs people connect their own AI to
     restart: unless-stopped
     env_file: .env
     environment:

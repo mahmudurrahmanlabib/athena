@@ -122,6 +122,22 @@
   </section>
   {% endif %}
 
+  {#- ---------- their own AI (round 4): state only, never the token ---------- #}
+  <section class="pp-group" aria-labelledby="pp-ai-h">
+    <h3 id="pp-ai-h">Their AI</h3>
+    <div class="pp-box">
+      {%- for a in d.ai['items'] %}
+      <div class="pp-line">
+        <span class="pp-line-text"><span class="cluster">{{ ui.brand_tile(a.provider, 20) }}{{ a.name }}</span><span class="meta">{% if a.state == 'connected' %}Connected with {{ first }}’s own account. It runs only {{ first }}’s chats.{% elif a.state == 'off' %}Connected, but turned off for the team, so it isn’t used.{% elif a.state == 'pending' %}{{ first }} is signing in.{% else %}Connected, but its last test failed. {{ first }} can fix it in Connect your AI.{% endif %}</span></span>
+        {{ ui.pill(a.words, {'connected': 'ok', 'problem': 'warn', 'pending': 'warn'}.get(a.state, 'muted'), dot=true) }}
+      </div>
+      {%- else %}
+      <div class="pp-line"><span class="pp-line-text"><span>None connected</span><span class="meta">{% if d.ai.allowed %}{{ first }}’s chats use the team’s AI. {{ first }} can connect their own {{ d.ai.allowed_names }} in Connect your AI.{% else %}Personal AI is turned off for the team (Settings → Background → Team AI).{% endif %}</span></span></div>
+      {%- endfor %}
+    </div>
+    <p class="pp-note">Only {{ first }} can connect or disconnect these. Athena never shows anyone the token, and background work never uses it.</p>
+  </section>
+
   {#- ---------- account ---------- #}
   {% if is_self %}
   {% call ui.callout(tone='info', icon='user') %}<span>This is you. Change your own password and two-factor sign-in in <a href="/account">Your account</a>. If you lose them, another Admin resets them for you.</span>{% endcall %}

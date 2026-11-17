@@ -434,9 +434,12 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                 for d in range(1, at.day + 1)]
         models: dict[str, dict[str, Any]] = {}
         tin = tout = errors = 0
+        team_in = team_out = 0  # what the team pays for: not people's own plans (personal:…)
         for started, model, i, o, error in runs:
             i, o = int(i or 0), int(o or 0)
             tin, tout, errors = tin + i, tout + o, errors + (1 if error else 0)
+            if not str(model or "").startswith("personal:"):
+                team_in, team_out = team_in + i, team_out + o
             if started is not None and 1 <= started.day <= len(days):
                 day = days[started.day - 1]
                 day["tokens"] += i + o
@@ -453,8 +456,8 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
 
             b = athena.background.settings()
             if b.usd_per_million_input is not None and b.usd_per_million_output is not None:
-                usage["usd"] = round(tin / 1e6 * b.usd_per_million_input + tout / 1e6 * b.usd_per_million_output, 2)
-            used = athena.background.budget_used(b, usage)
+                usage["usd"] = round(team_in / 1e6 * b.usd_per_million_input + team_out / 1e6 * b.usd_per_million_output, 2)
+            used = athena.background.budget_used(b, {**usage, "tokens": team_in + team_out})
             labels = {m[0]: (m[1], m[2]) for m in MODE_CHOICES}
             background = {"on": True, "mode": b.mode, "mode_label": labels.get(b.mode, (b.mode, ""))[0],
                           "mode_words": labels.get(b.mode, ("", ""))[1], "token_budget": b.monthly_token_budget,
@@ -467,6 +470,10 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
     def model_label(model: str | None) -> str:
         if not model:
             return "Not recorded"
+        if model.startswith("personal:"):  # people's own Claude Code or Codex (ai_connections.py): their plans pay
+            from ..ai_connections import PERSONAL_LABELS
+
+            return f"{PERSONAL_LABELS.get(model[len('personal:'):], model)} (people's own plans)"
         choice = athena.brain.choices.get(model)
         return (choice.label or model) if choice is not None else model
 

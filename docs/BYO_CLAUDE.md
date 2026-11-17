@@ -1,6 +1,24 @@
 # Bring your own Claude
 
-Each engineer's AI work runs on their own Claude plan, while Athena supplies the queue, the context, the rules and the audit trail (PRD R17). Athena is a **remote MCP server**: you add it to your Claude as a custom connector and sign in with your **Athena** account.
+Each person brings their own AI account; the Admin doesn't provide one login for everyone. There are two ways, and a person can use both:
+
+1. **Connect your AI** (inside Athena). Each person connects their own Claude Code (Claude Pro or Max plan) or Codex (ChatGPT plan, or an OpenAI API key), and Athena thinks with it in **their own chats**: the chat app, the console chat and their "Hello Athena" DMs. See [Connect your AI](#connect-your-ai) below and [docs/PROVIDERS.md](PROVIDERS.md#each-persons-own-ai) for the details.
+2. **Athena in your Claude app** (outside Athena). Athena is a **remote MCP server**: you add it to claude.ai, Claude Desktop, Claude Code, Codex or Cursor and sign in with your **Athena** account. The rest of this page up to "Background work" is about this one.
+
+Either way your plan only runs your own work, and Athena supplies the queue, the context, the rules and the audit trail (PRD R17).
+
+## Connect your AI
+
+Open **Connect your AI**: in the chat app, the account menu (bottom left) → Connect your AI; or the support agent's onboarding step of the same name; or `/account/ai` on the console.
+
+- **Claude Code:** on your own computer run `claude setup-token` (it needs Claude Code there and a Claude Pro or Max plan), sign in, and paste the token it prints (it starts with `sk-ant-oat`). Athena tests it with one tiny message.
+- **Codex:** press **Sign in with ChatGPT**, open the link Athena shows, enter the one-time code, and come back: the page notices. Or fold open **Use an OpenAI API key instead**.
+- **Use for my chats:** Claude Code, Codex or the team's AI. In any chat you can still pick another model from the model menu ("Claude Code (your account)", "Codex (your account)").
+- **Test** and **Disconnect** are on each card. Disconnect deletes your token and your folder for it.
+
+What's stored: your Claude Code token (and an OpenAI key, if you use one), encrypted with the server key; Codex's own sign-in file in your private folder on the server (`<data_dir>/ai/<you>/codex`, mode 700). Nobody sees your token again, not even you, and Admins see only whether it's connected and working. An Admin chooses which of the two people may connect (Settings → Background → Team AI); turning one off stops it being used at once.
+
+Your plan runs only your own chats. Background work never uses it (see below).
 
 - **Router.** `my_queue` and `my_goals` say what to work on next: your cases, SLA risk, drafts you can approve, today's quests, and cases waiting for a person.
 - **Context.** `get_case`, `search_cases` and `search_knowledge` serve the case, the customer history and the knowledge. Customer text is marked untrusted.
@@ -8,13 +26,12 @@ Each engineer's AI work runs on their own Claude plan, while Athena supplies the
 
 ## Compliance
 
-Athena never asks for, stores or proxies claude.ai credentials, and it never runs one person's plan for other people's work.
+Athena never runs one person's plan for other people's work, and background work never uses a personal plan.
 
-- You sign in to Athena on Athena's own sign-in page, with your Athena email and password.
-- Your Claude app holds the OAuth tokens Athena issues, and Athena keeps only hashes of them.
-- Claude's reasoning runs in your session and counts against your plan.
+- **Athena in your Claude app:** Athena never asks for or stores claude.ai credentials. You sign in to Athena on Athena's own sign-in page, your Claude app holds the OAuth tokens Athena issues (Athena keeps only hashes of them), and Claude's reasoning runs in your session and counts against your plan.
+- **Connect your AI:** Athena does store your Claude Code token (`claude setup-token`) or OpenAI key, encrypted with the server key, and runs the official CLI with it for your own chats only. Codex keeps its ChatGPT sign-in in your own folder on the server.
 
-Anthropic's terms forbid third-party apps from offering claude.ai login or routing requests through Free, Pro or Max credentials on behalf of their users; see [legal and compliance](https://code.claude.com/docs/en/legal-and-compliance). Background work therefore never uses personal plans (see below).
+**Terms.** Anthropic's and OpenAI's terms govern using personal Claude or ChatGPT subscriptions in tools like this. Anthropic's terms restrict third-party apps from offering claude.ai login or routing requests through Free, Pro or Max credentials on behalf of their users; see [legal and compliance](https://code.claude.com/docs/en/legal-and-compliance). OpenAI has its own terms for each ChatGPT plan. The Admin should check them for their own use before allowing personal connections (Settings → Background → Team AI lets them turn either off). An OpenAI API key, or the team's model on an API key, avoids the question.
 
 ## Turning it on (Admins)
 
@@ -80,7 +97,7 @@ Then run `/mcp` in Claude Code and choose **athena → Authenticate**.
 
 ## Background work
 
-Overnight triage and proactive drafts for unassigned cases can't use personal plans. With `features: {background_work: true}`, an Admin picks one mode in **Settings → Background** (or `PUT /api/background`):
+Overnight triage and proactive drafts for unassigned cases never use personal plans: neither a connected Claude Code or Codex (Athena refuses to run one without its person) nor anyone's Claude app. With `features: {background_work: true}`, an Admin picks one mode in **Settings → Background** (or `PUT /api/background`):
 
 | Mode | What runs proactive work |
 | --- | --- |

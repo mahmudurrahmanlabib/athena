@@ -43,6 +43,10 @@ async def fake_athena(aiohttp_server):
                                                  "tone": "info", "unread": True}], "unread": 1, "seen_at": None})
         if tail == "me/notifications/seen":
             return web.json_response({"seen_at": (body or {}).get("at") or "2026-11-16T09:05:00Z", "unread": 0})
+        if tail == "me/ai":
+            return web.json_response({"allowed": ["claude-code", "codex"], "connected": [], "use": "team",
+                                      "connections": [{"provider": "claude-code", "state": "none", "words": "Not connected"}],
+                                      "page": "/account/ai"})
         if tail == "setup":
             return web.json_response({"steps": [{"id": "admin", "label": "Admin account", "state": "done"}],
                                       "complete": False, "next": "model"})
@@ -142,6 +146,21 @@ async def test_the_views_paths_pass_through_with_their_query(settings_for, clien
                          ("GET", "knowledge/list/x"), ("PUT", "usage/month"), ("GET", "usage/months")):
         before = len(fake_athena.seen)
         refused = await client.request(method, f"/api/athena/{path}", json={} if method in ("POST", "PUT") else None)
+        assert refused.status == 404 and len(fake_athena.seen) == before
+
+
+async def test_the_home_reads_whether_the_person_connected_their_own_ai(settings_for, client_for, fake_athena):
+    """Round 4: the home's "Finish your setup" asks Athena whether the person connected their own Claude Code or Codex.
+    Connecting (a token, an API key, a sign-in) happens only on Athena's own page in the frame, never through here."""
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    answer = await client.get("/api/athena/me/ai")
+    assert answer.status == 200 and (await answer.json())["connected"] == []
+    assert fake_athena.seen[-1]["method"] == "GET" and fake_athena.seen[-1]["path"] == "/api/me/ai"
+    for method, path in (("POST", "me/ai/claude"), ("POST", "me/ai/codex/key"), ("POST", "me/ai/codex/device"),
+                         ("GET", "me/ai/codex/device"), ("POST", "me/ai/use"), ("POST", "me/ai/claude-code/disconnect"),
+                         ("PUT", "me/ai"), ("POST", "me/ai"), ("GET", "me/ai/x")):
+        before = len(fake_athena.seen)
+        refused = await client.request(method, f"/api/athena/{path}", json={"token": "sk-ant-oat01-x"} if method != "GET" else None)
         assert refused.status == 404 and len(fake_athena.seen) == before
 
 

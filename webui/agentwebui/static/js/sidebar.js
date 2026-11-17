@@ -213,6 +213,7 @@ function Account() {
       <${MenuItem} icon="key" keys="?" onClick=${() => store.set({ overlay: { type: 'shortcuts' } })}>Keyboard shortcuts<//>
       ${(athenaUser || consoleUrl) && html`<${MenuSep} />`}
       ${profile && html`<${MenuItem} icon="person" onClick=${() => { store.set({ drawer: false }); navigate(profile); }}>Your profile<//>`}
+      ${athenaUser && html`<${MenuItem} icon="sparkle" onClick=${() => to(pageHref('/account/ai'))}>Connect your AI<//>`}
       ${consoleUrl && html`<${MenuItem} icon="link" onClick=${() => window.open(consoleUrl, '_blank', 'noopener')}>Open console<//>`}
       ${athenaUser && html`<${MenuItem} icon="locked" onClick=${() => store.set({ changingPassword: true })}>Change password<//>`}
       ${passwordRequired && html`<${MenuSep} /><${MenuItem} icon="signout" onClick=${signOut}>Sign out<//>`}

@@ -1,23 +1,108 @@
 """Each person connects their own AI (Claude Code with their Claude plan, Codex with their ChatGPT plan).
 
-An Admin decides which of these people may connect (Setup → Connect AI). The team's own AI (OpenRouter, a local model,
+An Admin decides which of these people may connect (Settings → Background → Team AI). The team's own AI (OpenRouter, a local model,
 the Anthropic API, or none: supervisor only) is separate: it runs background work and answers people who haven't
 connected one. A person's connection only ever runs that person's own chats; background work never uses it.
 
-This module starts with the Admin's choice (`allowed`, `set_allowed`); per-person connections build on it.
+What is stored where (one row per person and AI in `ai_connections`, migrations/0801):
+- Claude Code: the long-lived token the person made with `claude setup-token` on their own computer (Claude Pro or
+  Max), encrypted with the server key (secretbox, like connector secrets). A run for that person gets it as
+  CLAUDE_CODE_OAUTH_TOKEN, with CLAUDE_CONFIG_DIR set to their own empty folder (<data_dir>/ai/<user>/claude, mode 700),
+  and every other Claude or Anthropic sign-in variable of the server removed, so the server's own login is never used.
+- Codex: the CLI's own sign-in, in that person's CODEX_HOME (<data_dir>/ai/<user>/codex, mode 700; Codex keeps
+  auth.json there, mode 600, and refreshes it). "Sign in with ChatGPT" runs `codex login --device-auth` there and shows
+  the person the link and the one-time code; "Use an OpenAI API key" pipes the key to `codex login --with-api-key`,
+  and the key is also kept encrypted in the row so a lost auth.json can be made again.
+- Which one the person's chats use (`preferred`): claude-code, codex or team, in the key-value store.
+
+Tokens are never shown back, not even in part. Turning a provider off (`set_allowed`) stops every connection to it
+from being used at once; the rows stay until their person disconnects.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import tempfile
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy import DateTime, String, Text, select
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .db import Base, now
+from .providers.base import BrainUnavailable
+
 if TYPE_CHECKING:
+    from .config import Config
     from .db import Database
+    from .runtime import Athena
+
+log = logging.getLogger("athena.ai_connections")
 
 # Connected by each person, with their own account. In the order the Connect AI step shows them.
 PERSONAL: tuple[str, ...] = ("claude-code", "codex")
 PERSONAL_LABELS = {"claude-code": "Claude Code", "codex": "Codex"}
 _NS, _KEY = "ai", "allowed"
+_PREF_NS = "ai.preferred"
+
+PREFIX = "personal:"  # a person's own AI in the chat's model menu: personal:claude-code, personal:codex
+TEAM = "team"
+CHOICES = (*PERSONAL, TEAM)  # what "Use for my chats" can be
+PAGE = "/account/ai"  # the console page; inside the chat app it's CHAT_LINK
+CHAT_LINK = "#/athena/settings?p=/account/ai"
+CLAUDE_TOKEN_PREFIX = "sk-ant-oat"
+BINARIES = {"claude-code": "claude", "codex": "codex"}
+BINARY_ENV = {"claude-code": "ATHENA_CLAUDE_CLI", "codex": "ATHENA_CODEX_CLI"}  # where the CLI is, when not on PATH
+# The server's own sign-ins: removed from a person's run, so it can only ever use what that person connected.
+SCRUB: dict[str, tuple[str, ...]] = {
+    "claude-code": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY_HELPER"),
+    "codex": ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"),
+}
+SCRUB_ALL = tuple(dict.fromkeys(SCRUB["claude-code"] + SCRUB["codex"]))  # neither CLI sees the server's keys for the other
+TEST_TIMEOUT = 90.0  # seconds for a Test run
+LOGIN_START_TIMEOUT = 30.0  # seconds for `codex login --device-auth` to show its link and code
+DEVICE_TIMEOUT = 15 * 60.0  # the one-time code expires after 15 minutes
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_URL = re.compile(r"https://\S+")
+_CODE = re.compile(r"\b[A-Z0-9]{4,5}-[A-Z0-9]{4,6}\b")
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$")
+
+
+class AIConnection(Base):
+    """One person's own AI. Created by migrations/0801_ai_connections.py."""
+
+    __tablename__ = "ai_connections"
+    user_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(32), primary_key=True)  # claude-code | codex
+    secret: Mapped[str | None] = mapped_column(Text)  # secretbox-encrypted: the Claude token, or an OpenAI API key
+    label: Mapped[str] = mapped_column(String(200), default="")  # how they connected, in words (never the secret)
+    status: Mapped[str] = mapped_column(String(16), default="connected")  # connected | problem | pending
+    detail: Mapped[str] = mapped_column(Text, default="")  # the problem, in words
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime)  # the last Test (or sign-in) that worked or failed
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class ConnectError(ValueError):
+    """Connecting didn't work; the message is one sentence the person can act on."""
+
+
+class PersonalAIError(BrainUnavailable):
+    """A person's chat can't run on the AI it should: the message is one friendly line for that person, with the link
+    to Connect your AI. Chat surfaces show it as it is."""
+
+
+# ----- the Admin's choice ----------------------------------------------------------------------------------------------
 
 
 def allowed(db: Database) -> list[str]:
@@ -33,3 +118,676 @@ def set_allowed(db: Database, providers: Any, *, by: str, org_id: str) -> list[s
     db.kv_set(_NS, _KEY, chosen)
     db.audit(org_id, by, "ai.allowed", providers=chosen)
     return chosen
+
+
+# ----- names -----------------------------------------------------------------------------------------------------------
+
+
+def is_personal(model_id: str | None) -> bool:
+    return bool(model_id) and str(model_id).startswith(PREFIX) and str(model_id)[len(PREFIX):] in PERSONAL
+
+
+def model_id_for(provider: str) -> str:
+    return PREFIX + provider
+
+
+def provider_of(model_id: str | None) -> str | None:
+    return str(model_id)[len(PREFIX):] if is_personal(model_id) else None
+
+
+def label_for(provider: str) -> str:
+    """How the chat's model menu names it."""
+    return f"{PERSONAL_LABELS[provider]} (your account)"
+
+
+def connect_line(provider: str | None = None) -> str:
+    """The link a chat answer ends with (a link inside the chat app; the console redirects /account/ai there too)."""
+    what = f"your {PERSONAL_LABELS[provider]}" if provider else "your own AI"
+    return f"Connect {what} in [Connect your AI]({CHAT_LINK})."
+
+
+def binary(config: Config, provider: str) -> str | None:
+    """The CLI for a person's runs: $ATHENA_CLAUDE_CLI / $ATHENA_CODEX_CLI, else a configured model's cli_path for that
+    provider, else `claude` / `codex` on PATH."""
+    explicit = os.environ.get(BINARY_ENV[provider], "").strip()
+    if explicit:
+        return shutil.which(explicit)
+    for m in config.model_choices():
+        if m.provider == provider and m.cli_path:
+            return shutil.which(m.cli_path)
+    return shutil.which(BINARIES[provider])
+
+
+def _folder_name(user_id: str) -> str:
+    """A person's folder name: their id when it's a plain one, else a hash of it (never a path)."""
+    if _SAFE_ID.match(user_id) and user_id not in (".", ".."):
+        return user_id
+    return "u-" + hashlib.sha256(user_id.encode()).hexdigest()[:32]
+
+
+def home(config: Config, user_id: str, provider: str) -> Path:
+    """<data_dir>/ai/<user>/claude or …/codex (not created here)."""
+    return Path(config.data_dir).expanduser().resolve() / "ai" / _folder_name(user_id) / ("claude" if provider == "claude-code" else "codex")
+
+
+def private_dir(config: Config, user_id: str, provider: str) -> Path:
+    """The person's folder for one AI, created with mode 700 (and its parents under data_dir/ai too)."""
+    path = home(config, user_id, provider)
+    for p in (path.parent.parent, path.parent, path):
+        p.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(p, 0o700)
+    return path
+
+
+def clean_env(provider: str) -> dict[str, str]:
+    """The server's environment without any of its own AI sign-ins (for this provider or the other one)."""
+    return {k: v for k, v in os.environ.items() if k not in SCRUB_ALL}
+
+
+def apply_env(changes: dict[str, str | None]) -> dict[str, str]:
+    """The server's environment with a run_env applied: None removes a variable, a string sets it."""
+    env = {**os.environ, "NO_COLOR": "1"}
+    for k, v in changes.items():
+        if v is None:
+            env.pop(k, None)
+        else:
+            env[k] = v
+    return env
+
+
+# ----- rows ------------------------------------------------------------------------------------------------------------
+
+
+def get(db: Database, user_id: str, provider: str) -> AIConnection | None:
+    with db.session() as s:
+        return s.get(AIConnection, (user_id, provider))
+
+
+def _save(db: Database, user_id: str, provider: str, **fields: Any) -> None:
+    with db.session() as s:
+        row = s.get(AIConnection, (user_id, provider))
+        if row is None:
+            row = AIConnection(user_id=user_id, provider=provider)
+            s.add(row)
+        for k, v in fields.items():
+            setattr(row, k, v)
+        row.updated_at = now()
+
+
+def connected(db: Database, user_id: str) -> list[str]:
+    """The person's personal AI that are allowed and signed in (not waiting for a sign-in)."""
+    ok = set(allowed(db))
+    with db.session() as s:
+        rows = list(s.scalars(select(AIConnection).where(AIConnection.user_id == user_id)))
+    return [p for p in PERSONAL if p in ok and any(r.provider == p and r.status != "pending" for r in rows)]
+
+
+def summary(db: Database, user_id: str) -> list[dict[str, str]]:
+    """For an Admin (People): which personal AI a person connected and whether each works. Never the secret."""
+    with db.session() as s:
+        rows = {r.provider: r for r in s.scalars(select(AIConnection).where(AIConnection.user_id == user_id))}
+    ok = set(allowed(db))
+    out = []
+    for p in PERSONAL:
+        row = rows.get(p)
+        if row is None:
+            continue
+        state = "off" if p not in ok else row.status
+        out.append({"provider": p, "name": PERSONAL_LABELS[p], "state": state,
+                    "words": {"connected": "Connected", "problem": "Has a problem", "pending": "Signing in",
+                              "off": "Turned off by an Admin"}.get(state, state)})
+    return out
+
+
+def _ago(at: datetime | None) -> str:
+    if not at:
+        return ""
+    minutes = int((now() - at).total_seconds() // 60)
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    if minutes < 24 * 60:
+        return f"{minutes // 60} h ago"
+    days = minutes // (24 * 60)
+    return "yesterday" if days == 1 else f"{days} days ago"
+
+
+def status_for(athena: Athena, user_id: str) -> list[dict[str, Any]]:
+    """One entry per personal AI the person may connect (Claude Code first), plus any they still have that an Admin
+    turned off, so they can remove it. Words first; the secret never."""
+    db = athena.db
+    ok = allowed(db)
+    with db.session() as s:
+        rows = {r.provider: r for r in s.scalars(select(AIConnection).where(AIConnection.user_id == user_id))}
+    out = []
+    for p in PERSONAL:
+        row = rows.get(p)
+        if p not in ok and row is None:
+            continue
+        login = _device_state(athena, user_id) if p == "codex" else None
+        if p not in ok:
+            state, words = "off", "Turned off by an Admin: your chats don't use it. You can disconnect it."
+        elif row is None:
+            state, words = "none", "Not connected"
+        elif row.status == "pending":
+            state, words = "pending", "Waiting for you to sign in"
+        elif row.status == "problem":
+            state, words = "problem", f"Problem: {row.detail}" if row.detail else "Problem"
+        else:
+            state = "connected"
+            words = "Connected" + (f" · checked {_ago(row.checked_at)}" if row.checked_at else "")
+        out.append({"provider": p, "name": PERSONAL_LABELS[p], "allowed": p in ok, "state": state, "words": words,
+                    "label": row.label if row else "", "detail": row.detail if row else "",
+                    "checked_at": row.checked_at.isoformat() + "Z" if row and row.checked_at else None,
+                    "checked": _ago(row.checked_at) if row else "",
+                    "connected_at": row.created_at.isoformat() + "Z" if row and row.created_at else None,
+                    "via": ("api_key" if row and row.secret else "chatgpt") if p == "codex" and row else None,
+                    "login": login, "installed": binary(athena.config, p) is not None})
+    return out
+
+
+# ----- which AI a person's chats use ---------------------------------------------------------------------------------------
+
+
+def stored_preference(db: Database, user_id: str) -> str | None:
+    value = db.kv_get(_PREF_NS, user_id)
+    return value if value in CHOICES else None
+
+
+def preferred(athena: Athena, user_id: str) -> str:
+    """What the person's chats use: their chosen personal AI while it's allowed and connected, else the team's AI."""
+    choice = stored_preference(athena.db, user_id)
+    if choice in PERSONAL and choice in connected(athena.db, user_id):
+        return choice
+    return TEAM
+
+
+def set_preferred(athena: Athena, user_id: str, choice: str, *, by: str) -> str:
+    if choice not in CHOICES:
+        raise ConnectError("Pick Claude Code, Codex or the team's AI.")
+    if choice in PERSONAL:
+        if choice not in allowed(athena.db):
+            raise ConnectError(f"An Admin turned off {PERSONAL_LABELS[choice]} for this team.")
+        if choice not in connected(athena.db, user_id):
+            raise ConnectError(f"Connect {PERSONAL_LABELS[choice]} first.")
+    athena.db.kv_set(_PREF_NS, user_id, choice)
+    athena.db.audit(athena.config.organization_id, by, "ai.preferred", choice=choice, user_id=user_id)
+    return choice
+
+
+def _prefer_if_unset(athena: Athena, user_id: str, provider: str) -> None:
+    """Connecting is the intent to use it: the first one a person connects becomes what their chats use."""
+    if stored_preference(athena.db, user_id) is None:
+        athena.db.kv_set(_PREF_NS, user_id, provider)
+
+
+def chat_model(athena: Athena, person: str | None, model_id: str | None) -> str | None:
+    """The model a person's chat runs on: the one they picked, else their own AI when they chose it for their chats,
+    else None (the team's AI). Never raises; for_chat says what's wrong."""
+    if model_id:
+        return model_id
+    if person:
+        choice = preferred(athena, person)
+        if choice in PERSONAL:
+            return model_id_for(choice)
+    return None
+
+
+def for_chat(athena: Athena, person: str | None, model_id: str | None) -> tuple[str | None, dict[str, str | None] | None]:
+    """(model id, run env) for one of a person's chat turns. The env is set only for their own AI.
+
+    Raises PersonalAIError with one friendly line when their pick can't run: not connected, turned off by an Admin, or
+    no team AI at all (supervisor only)."""
+    mid = chat_model(athena, person, model_id)
+    provider = provider_of(mid)
+    if provider is not None:
+        if not person:
+            raise PersonalAIError(f"{label_for(provider)} runs only in a signed-in person's own chat. Pick the team's AI.")
+        return mid, run_env(athena, person, provider)
+    if person:
+        brain = athena.brain
+        team = brain.choices.get(mid or brain.default_id)
+        if team is not None and team.provider == "none":
+            ok = allowed(athena.db)
+            if ok:
+                names = " or ".join(PERSONAL_LABELS[p] for p in ok)
+                raise PersonalAIError(f"There's no team AI on this Athena (supervisor only), so I can't think this one "
+                                      f"through. Connect your own {names} in [Connect your AI]({CHAT_LINK}) and I'll "
+                                      "use it for your chats. Slash commands (/inbox, /approvals) work without one.")
+            raise PersonalAIError("There's no team AI on this Athena (supervisor only), and personal AI is turned off. "
+                                  "Ask an Admin to set one up. Slash commands (/inbox, /approvals) work without one.")
+    return mid, None
+
+
+def run_env(athena: Athena, user_id: str, provider: str) -> dict[str, str | None]:
+    """The environment for one run on the person's own AI: their sign-in and their own folder. A None value means
+    "remove it from the server's environment", so the server's own sign-in can't stand in."""
+    if provider not in PERSONAL:
+        raise ValueError(f"not a personal AI: {provider}")
+    name = PERSONAL_LABELS[provider]
+    if provider not in allowed(athena.db):
+        raise PersonalAIError(f"An Admin turned off {name} for this team, so I can't use yours. Pick the team's AI, "
+                              f"or ask an Admin. Your other choices are in [Connect your AI]({CHAT_LINK}).")
+    row = get(athena.db, user_id, provider)
+    if row is None or row.status == "pending":
+        raise PersonalAIError(f"You haven't connected {name} yet. {connect_line(provider)}")
+    env: dict[str, str | None] = dict.fromkeys(SCRUB_ALL)
+    if provider == "claude-code":
+        try:
+            token = athena.secret_box.decrypt(row.secret or "")
+        except Exception:
+            note_problem(athena, user_id, provider, "Athena can't read your token any more (the server key changed). "
+                                                    "Paste a new one.")
+            raise PersonalAIError(f"I can't read your {name} token any more. {connect_line(provider)}") from None
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+        env["CLAUDE_CONFIG_DIR"] = str(private_dir(athena.config, user_id, provider))
+    else:
+        folder = private_dir(athena.config, user_id, provider)
+        if not (folder / "auth.json").exists():
+            note_problem(athena, user_id, provider, "Codex is signed out. Sign in again.")
+            raise PersonalAIError(f"Your Codex is signed out. {connect_line(provider)}")
+        env["CODEX_HOME"] = str(folder)
+    return env
+
+
+def note_problem(athena: Athena, user_id: str, provider: str, words: str) -> None:
+    if get(athena.db, user_id, provider) is not None:
+        _save(athena.db, user_id, provider, status="problem", detail=words[:500], checked_at=now())
+
+
+def run_failed(athena: Athena, user_id: str, provider: str, error: str) -> PersonalAIError:
+    """A chat run on the person's own AI failed to start or sign in: remember it on their card, and say it in one line."""
+    words = explain(provider, error)
+    note_problem(athena, user_id, provider, words)
+    return PersonalAIError(f"Your {PERSONAL_LABELS[provider]} didn't work: {words} {connect_line(provider)}")
+
+
+def explain(provider: str, error: str) -> str:
+    """The CLI's error, in words a person can act on (its own words kept, shortened)."""
+    raw = _ANSI.sub("", str(error or "")).strip()
+    low = raw.lower()
+    tail = raw[-240:]
+    if provider == "claude-code":
+        if "401" in low or ("invalid" in low and "token" in low) or "authenticat" in low or "not logged in" in low:
+            return f"Claude refused this token; it may have expired or been revoked. Run claude setup-token again and paste the new one. ({tail})"
+        if "rate limit" in low or "usage limit" in low or "429" in low:
+            return f"Your Claude plan's usage limit is reached for now. ({tail})"
+    else:
+        if "not logged in" in low or "401" in low or "unauthorized" in low or "sign in" in low or "login" in low:
+            return f"Codex is signed out or its sign-in was refused. Sign in again. ({tail})"
+        if "rate limit" in low or "usage limit" in low or "429" in low or "quota" in low:
+            return f"Your plan's usage limit is reached for now. ({tail})"
+    if "not found" in low and "install" in low:
+        return tail
+    return tail or "it stopped without saying why."
+
+
+# ----- connecting -----------------------------------------------------------------------------------------------------
+
+
+def _require_allowed(athena: Athena, provider: str) -> None:
+    if provider not in allowed(athena.db):
+        raise ConnectError(f"An Admin turned off {PERSONAL_LABELS[provider]} for this team.")
+
+
+def _require_binary(athena: Athena, provider: str) -> str:
+    exe = binary(athena.config, provider)
+    if exe is None:
+        raise ConnectError(f"{PERSONAL_LABELS[provider]} isn't installed on the Athena server. Ask an Admin to install "
+                           f"`{BINARIES[provider]}` there (docs/PROVIDERS.md).")
+    return exe
+
+
+async def connect_claude(athena: Athena, user_id: str, token: str, *, by: str | None = None) -> dict[str, Any]:
+    """Keep the person's `claude setup-token` token (encrypted) and test it. Returns their Claude Code status."""
+    _require_allowed(athena, "claude-code")
+    token = "".join(str(token or "").split())  # pasted across lines, or with spaces around it
+    if not token.startswith(CLAUDE_TOKEN_PREFIX) or len(token) < 40 or not re.fullmatch(r"[A-Za-z0-9_\-]+", token):
+        raise ConnectError("That doesn't look like a Claude Code token. Run claude setup-token on your computer and "
+                           f"paste the line that starts with {CLAUDE_TOKEN_PREFIX}.")
+    _save(athena.db, user_id, "claude-code", secret=athena.secret_box.encrypt(token), label="Your Claude Pro or Max plan",
+          status="connected", detail="", checked_at=None)
+    private_dir(athena.config, user_id, "claude-code")
+    athena.db.audit(athena.config.organization_id, by or user_id, "ai.connected", provider="claude-code", user_id=user_id)
+    result = await test(athena, user_id, "claude-code")
+    _prefer_if_unset(athena, user_id, "claude-code")
+    return result
+
+
+async def connect_codex_api_key(athena: Athena, user_id: str, key: str, *, by: str | None = None) -> dict[str, Any]:
+    """Sign the person's Codex in with their OpenAI API key (`codex login --with-api-key`), then test it."""
+    _require_allowed(athena, "codex")
+    key = "".join(str(key or "").split())
+    if not key.startswith("sk-") or len(key) < 20 or not re.fullmatch(r"[A-Za-z0-9_\-]+", key):
+        raise ConnectError("That doesn't look like an OpenAI API key. It starts with sk- (platform.openai.com → API keys).")
+    exe = _require_binary(athena, "codex")
+    cancel_device_login(athena, user_id)
+    folder = private_dir(athena.config, user_id, "codex")
+    code, out = await _run([exe, "login", "--with-api-key"], env={**clean_env("codex"), "CODEX_HOME": str(folder), "NO_COLOR": "1"},
+                           stdin=key + "\n", cwd=folder, timeout=LOGIN_START_TIMEOUT)
+    if code != 0:
+        raise ConnectError(f"Codex didn't take the key: {explain('codex', out)}")
+    _save(athena.db, user_id, "codex", secret=athena.secret_box.encrypt(key), label="Your OpenAI API key",
+          status="connected", detail="", checked_at=None)
+    athena.db.audit(athena.config.organization_id, by or user_id, "ai.connected", provider="codex", via="api_key", user_id=user_id)
+    result = await test(athena, user_id, "codex")
+    _prefer_if_unset(athena, user_id, "codex")
+    return result
+
+
+def disconnect(athena: Athena, user_id: str, provider: str, *, by: str | None = None) -> bool:
+    """Forget the person's connection: the row (and its encrypted secret) and their folder for it, sign-in files and all."""
+    if provider not in PERSONAL:
+        raise ConnectError("Pick Claude Code or Codex.")
+    if provider == "codex":
+        cancel_device_login(athena, user_id)
+    with athena.db.session() as s:
+        row = s.get(AIConnection, (user_id, provider))
+        had = row is not None
+        if row is not None:
+            s.delete(row)
+    folder = home(athena.config, user_id, provider)
+    if folder.exists():
+        shutil.rmtree(folder, ignore_errors=True)
+    if stored_preference(athena.db, user_id) == provider:
+        athena.db.kv_set(_PREF_NS, user_id, TEAM)
+    if had:
+        athena.db.audit(athena.config.organization_id, by or user_id, "ai.disconnected", provider=provider, user_id=user_id)
+    return had
+
+
+# ----- testing ----------------------------------------------------------------------------------------------------------
+
+
+async def test(athena: Athena, user_id: str, provider: str) -> dict[str, Any]:
+    """A tiny run with the person's own sign-in (nothing of Athena's attached). Saves and returns their status."""
+    if provider not in PERSONAL:
+        raise ConnectError("Pick Claude Code or Codex.")
+    _require_allowed(athena, provider)
+    row = get(athena.db, user_id, provider)
+    if row is None:
+        raise ConnectError(f"Connect {PERSONAL_LABELS[provider]} first.")
+    if row.status == "pending":
+        raise ConnectError("Finish signing in first.")
+    exe = binary(athena.config, provider)
+    if exe is None:
+        words = f"{PERSONAL_LABELS[provider]} isn't installed on the Athena server. Ask an Admin to install `{BINARIES[provider]}`."
+        _save(athena.db, user_id, provider, status="problem", detail=words, checked_at=now())
+        return _entry(athena, user_id, provider)
+    try:
+        if provider == "codex":
+            await _restore_codex(athena, user_id, exe)
+        env = run_env(athena, user_id, provider)
+    except PersonalAIError:
+        return _entry(athena, user_id, provider)
+    full = apply_env(env)
+    with tempfile.TemporaryDirectory(prefix="athena-ai-test-") as tmp:
+        if provider == "claude-code":
+            ok, words = await _test_claude(exe, full, Path(tmp))
+        else:
+            ok, words = await _test_codex(exe, full, Path(tmp))
+    _save(athena.db, user_id, provider, status="connected" if ok else "problem", detail="" if ok else words, checked_at=now())
+    athena.db.audit(athena.config.organization_id, user_id, "ai.tested", provider=provider, ok=ok, user_id=user_id)
+    return _entry(athena, user_id, provider)
+
+
+def _entry(athena: Athena, user_id: str, provider: str) -> dict[str, Any]:
+    return next((e for e in status_for(athena, user_id) if e["provider"] == provider),
+                {"provider": provider, "name": PERSONAL_LABELS[provider], "state": "none", "words": "Not connected"})
+
+
+async def _test_claude(exe: str, env: dict[str, str], cwd: Path) -> tuple[bool, str]:
+    argv = [exe, "-p", "Reply with the single word OK.", "--output-format", "json", "--tools", "", "--strict-mcp-config",
+            "--setting-sources", "local", "--no-session-persistence", "--max-turns", "1"]
+    try:
+        code, out = await _run(argv, env=env, cwd=cwd, timeout=TEST_TIMEOUT, stderr_too=False)
+    except TimeoutError:
+        return False, (f"Claude Code didn't answer within {TEST_TIMEOUT:.0f} seconds. Try again; if it keeps happening, "
+                       "ask an Admin to check the server can reach Anthropic.")
+    result: dict[str, Any] = {}
+    for line in out.splitlines():
+        with contextlib.suppress(ValueError):
+            obj = json.loads(line)
+            if isinstance(obj, dict) and obj.get("type") == "result":
+                result = obj
+    if result and not result.get("is_error") and code == 0:
+        return True, ""
+    return False, explain("claude-code", str(result.get("result") or "") or out)
+
+
+async def _test_codex(exe: str, env: dict[str, str], cwd: Path) -> tuple[bool, str]:
+    code, out = await _run([exe, "login", "status"], env=env, cwd=cwd, timeout=30)
+    if code != 0 or "logged in" not in out.lower() or "not logged in" in out.lower():
+        return False, explain("codex", out or "Not logged in")
+    argv = [exe, "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--sandbox", "read-only",
+            "-C", str(cwd), "-c", 'approval_policy="never"', "Reply with the single word OK."]
+    try:
+        code, out = await _run(argv, env=env, cwd=cwd, timeout=TEST_TIMEOUT, stderr_too=True)
+    except TimeoutError:
+        return False, f"Codex didn't answer within {TEST_TIMEOUT:.0f} seconds. Try again."
+    errors, answered = [], False
+    for line in out.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") in ("error", "turn.failed"):
+            err = ev.get("error") or ev.get("message") or ev
+            errors.append(err.get("message", json.dumps(err)) if isinstance(err, dict) else str(err))
+        elif ev.get("type") == "item.completed" and (ev.get("item") or {}).get("type") == "agent_message":
+            answered = True
+    if code == 0 and answered and not errors:
+        return True, ""
+    return False, explain("codex", " ".join(errors) or out)
+
+
+async def _restore_codex(athena: Athena, user_id: str, exe: str) -> None:
+    """An API-key sign-in whose auth.json went missing (a restored backup, a moved data folder): make it again."""
+    row = get(athena.db, user_id, "codex")
+    folder = private_dir(athena.config, user_id, "codex")
+    if row is None or not row.secret or (folder / "auth.json").exists():
+        return
+    with contextlib.suppress(Exception):
+        key = athena.secret_box.decrypt(row.secret)
+        await _run([exe, "login", "--with-api-key"], env={**clean_env("codex"), "CODEX_HOME": str(folder), "NO_COLOR": "1"},
+                   stdin=key + "\n", cwd=folder, timeout=LOGIN_START_TIMEOUT)
+
+
+async def _run(argv: list[str], *, env: dict[str, str], cwd: Path, timeout: float, stdin: str | None = None,
+               stderr_too: bool = True) -> tuple[int, str]:
+    """Run a CLI to the end: (exit code, its output). Raises TimeoutError after `timeout` seconds (and stops it)."""
+    proc = await asyncio.create_subprocess_exec(*argv, cwd=str(cwd), env=env,
+                                                stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
+                                                stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.STDOUT if stderr_too else asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(stdin.encode() if stdin is not None else None), timeout)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        raise
+    text = (out or b"").decode(errors="replace")
+    if not stderr_too and proc.returncode and err:
+        text += "\n" + err.decode(errors="replace")
+    return proc.returncode or 0, _ANSI.sub("", text)
+
+
+# ----- Codex: Sign in with ChatGPT (device code) -------------------------------------------------------------------------
+
+
+@dataclass
+class DeviceLogin:
+    user_id: str
+    proc: asyncio.subprocess.Process
+    url: str = ""
+    code: str = ""
+    started_at: datetime = field(default_factory=now)
+    state: str = "waiting"  # waiting | connected | expired | failed | cancelled
+    detail: str = ""
+    task: asyncio.Task[Any] | None = None
+
+    @property
+    def expires_at(self) -> datetime:
+        return self.started_at + timedelta(seconds=DEVICE_TIMEOUT)
+
+
+_DEVICE: dict[tuple[str, str], DeviceLogin] = {}  # (data_dir, user id) → their sign-in in progress
+
+
+def _key(athena: Athena, user_id: str) -> tuple[str, str]:
+    return str(Path(athena.config.data_dir).expanduser().resolve()), user_id
+
+
+def _device_state(athena: Athena, user_id: str) -> dict[str, Any] | None:
+    login = _DEVICE.get(_key(athena, user_id))
+    if login is None:
+        return None
+    return {"state": login.state, "url": login.url, "code": login.code, "detail": login.detail,
+            "expires_at": login.expires_at.isoformat() + "Z",
+            "minutes_left": max(0, int((login.expires_at - now()).total_seconds() // 60))}
+
+
+def parse_device_output(text: str) -> tuple[str, str]:
+    """The verification link and the one-time code from `codex login --device-auth`'s output ("" when not there yet)."""
+    clean = _ANSI.sub("", text)
+    url = next((u.rstrip(".,)") for u in _URL.findall(clean)), "")
+    after = clean.split("one-time code", 1)[1] if "one-time code" in clean else clean
+    code = next(iter(_CODE.findall(after)), "")
+    return url, code
+
+
+async def start_codex_device_login(athena: Athena, user_id: str) -> dict[str, Any]:
+    """Start "Sign in with ChatGPT": `codex login --device-auth` in the person's CODEX_HOME, in the background.
+    Returns the link and the one-time code to show them; codex_login_status says when they finished."""
+    _require_allowed(athena, "codex")
+    exe = _require_binary(athena, "codex")
+    current = _DEVICE.get(_key(athena, user_id))
+    if current is not None and current.state == "waiting" and current.proc.returncode is None:
+        return _device_state(athena, user_id) or {}
+    folder = private_dir(athena.config, user_id, "codex")
+    proc = await asyncio.create_subprocess_exec(exe, "login", "--device-auth", cwd=str(folder),
+                                                env={**clean_env("codex"), "CODEX_HOME": str(folder), "NO_COLOR": "1"},
+                                                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.STDOUT)
+    assert proc.stdout is not None
+    login = DeviceLogin(user_id=user_id, proc=proc)
+    seen = ""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + LOGIN_START_TIMEOUT
+    try:
+        while not (login.url and login.code):
+            left = deadline - loop.time()
+            if left <= 0:
+                raise TimeoutError
+            chunk = await asyncio.wait_for(proc.stdout.read(4096), left)
+            if not chunk:
+                break
+            seen += chunk.decode(errors="replace")
+            login.url, login.code = parse_device_output(seen)
+    except TimeoutError:
+        pass
+    if not (login.url and login.code):
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(proc.wait(), 5)
+        tail = " ".join(_ANSI.sub("", seen).split())[-200:]
+        raise ConnectError("Codex didn't show a sign-in code" + (f": {tail}" if tail else ". Try again in a minute."))
+    row = get(athena.db, user_id, "codex")
+    if row is None or row.status != "connected":  # an existing sign-in keeps working until the new one replaces it
+        _save(athena.db, user_id, "codex", secret=None, label="Your ChatGPT plan", status="pending",
+              detail="Waiting for you to sign in", checked_at=None)
+    _DEVICE[_key(athena, user_id)] = login
+    login.task = asyncio.create_task(_finish_device_login(athena, login))
+    return _device_state(athena, user_id) or {}
+
+
+async def _finish_device_login(athena: Athena, login: DeviceLogin) -> None:
+    proc = login.proc
+    assert proc.stdout is not None
+    tail = ""
+
+    async def drain() -> None:
+        nonlocal tail
+        while chunk := await proc.stdout.read(4096):  # type: ignore[union-attr]
+            tail = (tail + chunk.decode(errors="replace"))[-2000:]
+
+    try:
+        await asyncio.wait_for(asyncio.gather(drain(), proc.wait()), DEVICE_TIMEOUT)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        login.state, login.detail = "expired", "The code expired before you signed in. Start again."
+    except asyncio.CancelledError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        login.state = "cancelled"
+        raise
+    else:
+        if login.state == "cancelled":
+            return
+        if proc.returncode == 0 and await _codex_signed_in(athena, login.user_id):
+            login.state = "connected"
+            _save(athena.db, login.user_id, "codex", secret=None, label="Your ChatGPT plan", status="connected", detail="",
+                  checked_at=now())
+            athena.db.audit(athena.config.organization_id, login.user_id, "ai.connected", provider="codex", via="chatgpt",
+                            user_id=login.user_id)
+            _prefer_if_unset(athena, login.user_id, "codex")
+            return
+        login.state = "failed"
+        login.detail = explain("codex", " ".join(_ANSI.sub("", tail).split())[-300:] or "the sign-in didn't finish")
+    row = get(athena.db, login.user_id, "codex")
+    if row is not None and row.status == "pending":
+        _save(athena.db, login.user_id, "codex", status="problem", detail=login.detail, checked_at=now())
+
+
+async def _codex_signed_in(athena: Athena, user_id: str) -> bool:
+    exe = binary(athena.config, "codex")
+    if exe is None:
+        return False
+    folder = home(athena.config, user_id, "codex")
+    try:
+        code, out = await _run([exe, "login", "status"], env={**clean_env("codex"), "CODEX_HOME": str(folder), "NO_COLOR": "1"},
+                               cwd=folder, timeout=30)
+    except TimeoutError:
+        return False
+    return code == 0 and "logged in" in out.lower() and "not logged in" not in out.lower()
+
+
+async def codex_login_status(athena: Athena, user_id: str) -> dict[str, Any]:
+    """Where "Sign in with ChatGPT" is: waiting (with the link and code), connected, expired, failed, or none."""
+    state = _device_state(athena, user_id)
+    if state is not None:
+        return state
+    row = get(athena.db, user_id, "codex")
+    if row is None:
+        return {"state": "none"}
+    if row.status == "pending":  # the server restarted while the person was signing in
+        if await _codex_signed_in(athena, user_id):
+            _save(athena.db, user_id, "codex", status="connected", detail="", checked_at=now())
+            return {"state": "connected"}
+        return {"state": "expired", "detail": "Start the sign-in again."}
+    return {"state": "connected" if row.status == "connected" else "failed", "detail": row.detail}
+
+
+def cancel_device_login(athena: Athena, user_id: str) -> None:
+    login = _DEVICE.pop(_key(athena, user_id), None)
+    if login is None:
+        return
+    login.state = "cancelled"
+    if login.proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            login.proc.kill()
+    if login.task is not None and not login.task.done():
+        login.task.cancel()
+    row = get(athena.db, user_id, "codex")
+    if row is not None and row.status == "pending":
+        with athena.db.session() as s:
+            r = s.get(AIConnection, (user_id, "codex"))
+            if r is not None:
+                s.delete(r)

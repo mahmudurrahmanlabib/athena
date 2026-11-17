@@ -580,15 +580,27 @@ class People:
                      "mine": mine, "mine_label": AUTO_SEND_WORDS[mine], "choices": AUTO_SEND_WORDS, "allows": allows,
                      "feature": bool(self.athena.config.feature("auto_send")), "cap": profile.daily_send_cap},
             "password": self.password_view(u, settings, zone, names),
+            "ai": self.ai_view(u.id),
             "teams": teams,
             "history": self.history(u, names, products, zone),
             "signins": [{**e, "when": when(datetime.fromisoformat(e["created_at"].rstrip("Z")), zone)}
                         for e in self.accounts.login_events(user_id=u.id, limit=8)],
         }
 
+    def ai_view(self, user_id: str) -> dict[str, Any]:
+        """Their own Claude Code or Codex (round 4, ai_connections.py): which they connected and whether it works.
+        Never the token: an Admin only sees the state."""
+        from .. import ai_connections
+
+        allowed = ai_connections.allowed(self.db)
+        return {"items": ai_connections.summary(self.db, user_id), "allowed": allowed,
+                "allowed_names": " or ".join(ai_connections.PERSONAL_LABELS[x] for x in allowed)}
+
     # --- the list ---
 
     def rows(self, viewer: Principal, settings: Any, names: dict[str, str]) -> list[dict[str, Any]]:
+        from ..ai_connections import summary as ai_summary  # each person's own AI: state only (round 4)
+
         zone = self.zone(viewer)
         products = {p.id: p.name or p.slug for p in self.athena.products.all()}
         out = []
@@ -601,7 +613,9 @@ class People:
                 last += f" · password expired {span(-left)} ago" if left <= timedelta(0) else f" · password {span(age)} old"
             out.append({"id": u.id, "name": u.name or u.email or u.id, "email": u.email or "", "user": user_row(u),
                         "role": u.role, "role_label": ROLE_LABELS.get(u.role, u.role), "status": status, "last": last,
-                        "chips": self.chips(u, products), "disabled": u.disabled, "yaml": u.source == "athena.yaml"})
+                        "chips": self.chips(u, products), "disabled": u.disabled, "yaml": u.source == "athena.yaml",
+                        "ai": [a["name"] + (" ✓" if a["state"] == "connected" else " · problem" if a["state"] == "problem" else "")
+                               for a in ai_summary(self.db, u.id) if a["state"] in ("connected", "problem")]})
         order = {r: i for i, r in enumerate(ROLE_ORDER)}
         out.sort(key=lambda r: (r["disabled"], order.get(r["role"], 9), r["name"].lower()))
         return out

@@ -1,8 +1,13 @@
 """Subscription-friendly providers: drive the official Claude Code or Codex CLI in headless mode.
 
-Athena never touches your Claude or ChatGPT credentials. It runs the CLI you signed in to yourself, gives
-it Athena's tools over MCP (`athena mcp-serve`), and nothing else. Every tool call still passes through
-Athena's autonomy gate inside that MCP server, so L3+ actions become drafts for human approval.
+Two ways to run them:
+- a person's own AI (`personal`, the usual way): each person connects their own Claude or ChatGPT plan
+  (ai_connections.py) and a run for them gets their sign-in only, through RunRequest.env, with the server's own
+  sign-in variables removed. It runs only that person's chats, never background work.
+- the team's model (`model.provider: claude-code | codex`): the CLI the server itself is signed in to.
+
+Either way the CLI gets Athena's tools over MCP (`athena mcp-serve`) and nothing else. Every tool call still passes
+through Athena's autonomy gate inside that MCP server, so L3+ actions become drafts for human approval.
 """
 
 from __future__ import annotations
@@ -29,14 +34,22 @@ AUTH_HINTS = ("not logged in", "please log in", "/login", "invalid api key", "au
 class CliProvider(Provider):
     binary: ClassVar[str] = ""
     supports_permission = False
+    personal: bool = False  # a person's own AI: runs only with their RunRequest.env, and a failure is theirs alone
+    locate: Any = None  # for a person's own AI: finds the CLI each time (ai_connections.binary)
 
     def check(self) -> None:
+        if self.personal:
+            if not self.executable():
+                raise BrainUnavailable(f"`{self.binary}` isn't installed on the Athena server; ask an Admin to install it")
+            return
         if self._unavailable:
             raise BrainUnavailable(self._unavailable)
         if not self.executable():
             raise BrainUnavailable(f"`{self.config.model.cli_path or self.binary}` not found; install it or set model.cli_path")
 
     def executable(self) -> str | None:
+        if self.locate is not None:
+            return self.locate()
         return shutil.which(self.config.model.cli_path or self.binary)
 
     def mcp_launch(self, req: RunRequest, secrets_dir: Path) -> tuple[str, list[str], dict[str, str]]:
@@ -79,8 +92,21 @@ class CliProvider(Provider):
         prefix = f"mcp__{MCP_SERVER_NAME}__"
         return name[len(prefix):] if name.startswith(prefix) else name
 
+    def describe(self) -> str:
+        return f"{self.name} · your account" if self.personal else super().describe()
+
+    def own_run(self, req: RunRequest) -> None:
+        """A person's own AI runs only with that person's sign-in (never the server's, never for background work)."""
+        if self.personal and req.env is None:
+            raise BrainUnavailable("a person's own AI runs only that person's chats")
+
     async def spawn(self, args: list[str], stdin_text: str, cwd: Path, req: RunRequest, on_line: Any) -> tuple[int, str]:
         env = {**os.environ, "NO_COLOR": "1"}
+        for key, value in (req.env or {}).items():  # the person's own sign-in; None removes the server's
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
         proc = await asyncio.create_subprocess_exec(*args, cwd=str(cwd), env=env, stdin=asyncio.subprocess.PIPE,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                     limit=64 * 1024 * 1024)
@@ -127,6 +153,8 @@ class CliProvider(Provider):
 
     def fail(self, code: int, stderr: str, detail: str = "") -> None:
         text = f"{detail} {stderr}".lower()
+        if self.personal:  # the person's own sign-in: theirs to fix, and nobody else's model stops
+            raise BrainUnavailable((detail or stderr).strip()[-600:] or f"{self.binary} exited {code}")
         if any(h in text for h in AUTH_HINTS):
             self.mark_unavailable(f"{self.binary} is not signed in ({stderr.strip()[-200:]})")
             raise BrainUnavailable(f"`{self.binary}` is not signed in. Run `{self.login_hint}`.")
@@ -145,6 +173,8 @@ class ClaudeCodeProvider(CliProvider):
 
     def check(self) -> None:
         super().check()
+        if self.personal:
+            return
         # On Linux (servers, containers) a sign-in is an env token or ~/.claude/.credentials.json. macOS keeps it
         # in the Keychain, which there's no cheap way to read, so there we find out on the first run.
         if sys.platform != "darwin" and not self._signed_in():
@@ -159,6 +189,7 @@ class ClaudeCodeProvider(CliProvider):
 
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
+        self.own_run(req)
         with tempfile.TemporaryDirectory(prefix="athena-claude-") as tmp, tempfile.TemporaryDirectory(prefix="athena-cfg-") as secret:
             work = Path(tmp)
             command, args, env = self.mcp_launch(req, Path(secret))
@@ -239,6 +270,7 @@ class CodexProvider(CliProvider):
 
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
+        self.own_run(req)
         with tempfile.TemporaryDirectory(prefix="athena-codex-") as tmp, tempfile.TemporaryDirectory(prefix="athena-cfg-") as secret:
             work = Path(tmp)  # Codex's sandbox root: stays empty
             command, args, env = self.mcp_launch(req, Path(secret))

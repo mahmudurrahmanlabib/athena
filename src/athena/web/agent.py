@@ -89,7 +89,15 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         profile = Profile.from_dict(user.profile)
         steps = [{"key": s["key"], "title": s["title"], "sub": s["sub"], "state": setup.step_state(profile, s["key"]),
                   "href": f"/welcome/{s['key']}"} for s in ui.AGENT_SETUP_STEPS if s["key"] in setup.STEPS]
-        return {"steps": steps, "left": sum(1 for s in steps if not s["state"]), "next": setup.next_step(profile)}
+        from .. import ai_connections
+
+        for step in steps:  # Connect your AI is done when one of their own AI is connected (wherever they did it),
+            if step["key"] == "claude" and ai_connections.allowed(athena.db):  # and open until then unless skipped
+                own = ai_connections.connected(athena.db, p.id)
+                step["state"] = "done" if own else ("skipped" if step["state"] == "skipped" else "")
+        left = [s["key"] for s in steps if not s["state"]]
+        nxt = setup.next_step(profile)
+        return {"steps": steps, "left": len(left), "next": nxt if nxt in left else (left[0] if left else None)}
 
     @app.get("/api/me/morning", tags=["me"])
     async def api_morning(project: str = "", p: Principal = Depends(require)) -> dict[str, Any]:
@@ -179,8 +187,13 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         user, profile = person(p)
         ctx.setdefault("profile", profile)
         i = setup.STEPS.index(step)
+        steps = setup.wizard_steps(profile, ui.AGENT_SETUP_STEPS)
+        from .. import ai_connections
+
+        if ai_connections.connected(athena.db, p.id):  # Connect your AI is done once one of their own AI is connected
+            steps = [{**s, "done": True} if s["key"] == "claude" else s for s in steps]
         return page(request, template, p, user=user, who=setup.setup_by(athena, user),
-                    wizard_steps=setup.wizard_steps(profile, ui.AGENT_SETUP_STEPS), wizard_current=step,
+                    wizard_steps=steps, wizard_current=step,
                     role_label=ROLE_LABELS.get(p.role, p.role), back_url="/account" if i == 0 else f"/welcome/{setup.STEPS[i - 1]}",
                     skip_action=f"/welcome/skip/{step}", done=request.query_params.get("done", ""), **ctx)
 
@@ -273,10 +286,13 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             from ..remote_mcp import tools_for
 
             tools = tools_for(p)
+        from .personal_ai import view as ai_view  # round 4: the person's own Claude Code or Codex, first
+
         return wizard(request, p, "claude", "welcome_claude.html", mcp_on=provider is not None, mcp_url=url, clients=clients,
                       connections=provider.connections(p.id) if provider is not None else [], tools=tools,
                       tool_words=TOOL_WORDS, projects=[x.name or x.slug for x in mornings.projects_of(athena, p)],
-                      background_on=getattr(athena, "background", None) is not None, continue_label="Continue")
+                      background_on=getattr(athena, "background", None) is not None, continue_label="Continue",
+                      ai=ai_view(athena, p), back="/welcome/claude")
 
     @app.post("/welcome/claude", include_in_schema=False)
     async def claude_save(request: Request, p: Principal = Depends(require)) -> Response:

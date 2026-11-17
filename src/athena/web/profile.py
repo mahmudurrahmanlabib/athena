@@ -295,8 +295,16 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             except Exception:  # a summary row must never take the page down
                 apps = []
             meta = (", ".join(sorted({a["client_name"] for a in apps})) + " · every call runs as you") if apps else "Not connected yet"
-            rows.append({"title": "Your Claude", "brand": "claude", "meta": meta,
+            rows.append({"title": "Athena in your Claude app", "brand": "claude", "meta": meta,
                          "href": "/account/connections" if route_exists("/account/connections") else None})
+        from .. import ai_connections
+
+        own_ai = ai_connections.connected(athena.db, p.id)
+        if ai_connections.allowed(athena.db) or own_ai:  # their own Claude Code or Codex for their chats (round 4)
+            names = " and ".join(ai_connections.PERSONAL_LABELS[x] for x in own_ai)
+            rows.append({"title": "Your AI", "brand": own_ai[0] if own_ai else "claude-code",
+                         "meta": f"{names} · runs your own chats" if own_ai else "Not connected. Your chats use the team's AI.",
+                         "href": ai_connections.PAGE if route_exists(ai_connections.PAGE) else None})
         if user.github_login:
             rows.append({"title": "GitHub", "brand": "github", "meta": f"@{user.github_login}", "href": None})
         try:

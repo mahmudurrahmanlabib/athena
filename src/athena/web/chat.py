@@ -23,7 +23,8 @@ from typing import Any
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from ..brain import BrainUnavailable
+from .. import ai_connections as personal_ai
+from ..brain import BrainUnavailable, history_text
 from ..commands import run_command
 from ..config import Reviewer
 from ..tooling import Tool
@@ -67,6 +68,7 @@ class ChatSession:
     history: list[Any] = field(default_factory=list)
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     turn: Turn | None = None
+    model_id: str | None = None  # the model `history` belongs to (None: the team's default)
 
 
 class _Listener:
@@ -280,13 +282,23 @@ class WebChat:
                 if prompt.startswith("/"):
                     await run_command(self.athena, prompt, listener, via="web", operator=reviewer)
                     return
-                result = await self.athena.ask(prompt, history=session.history, listener=listener, cancel=session.cancel,
+                # The person's own AI when they chose it for their chats (Connect your AI), else the team's. Each
+                # provider keeps history its own way, so a change of model carries the conversation over as text.
+                model_id = personal_ai.chat_model(self.athena, reviewer.id, None)
+                text = prompt
+                if model_id != session.model_id:
+                    text = _with_transcript(prompt, [f"{'Operator' if role == 'user' else 'Athena'}: {said}"
+                                                     for role, said in history_text(session.history)])
+                    session.history, session.model_id = [], model_id
+                result = await self.athena.ask(text, history=session.history, listener=listener, cancel=session.cancel,
                                                permission=permission if protocol.interactive else None,
-                                               origin="web", operator=reviewer.id)
-                session.history = self.athena.brain.seal(result.messages)
+                                               origin="web", operator=reviewer.id, model_id=model_id)
+                session.history = self.athena.brain.seal(result.messages, model_id)
                 if result.queued_drafts:
                     await listener.text(f"Waiting for approval: {', '.join(result.queued_drafts)}. Review it in Approvals "
                                         f"or with `/approve <draft>`.")
+            except personal_ai.PersonalAIError as e:  # one friendly line, with where to connect
+                await listener.text(str(e).replace(personal_ai.CHAT_LINK, personal_ai.PAGE))
             except BrainUnavailable as e:
                 await listener.text(f"Athena can't reach its model: {e}. Slash commands still work (/inbox, /approvals, ...).")
             except Exception as e:

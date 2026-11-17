@@ -42,7 +42,8 @@ ALLOWED["GET"] = re.compile(ALLOWED["GET"].pattern
                             + r"|me/now"  # Overview: what needs the person now, the week, quests, recent activity
                             + r"|approvals"  # Approvals: drafts with words, project, waiting time and sources
                             + r"|knowledge/list"  # Knowledge: entries, counts per status and what the person may do
-                            + r"|usage/month")  # Usage: this month's model usage and the background budget
+                            + r"|usage/month"  # Usage: this month's model usage and the background budget
+                            + r"|me/ai")  # the person's own Claude Code or Codex: connected or not (round 4)
 
 
 @dataclass

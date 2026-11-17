@@ -160,7 +160,7 @@ def test_the_step_list_and_who_set_you_up(world):
     assert "Set up by your admin" in page and "Ada Lovelace gave you Klasio (2 inboxes)" in page
     assert "Signed in, password set" in page and 'href="/welcome/claude"' in page and 'href="/welcome/slack"' in page
     assert 'action="/welcome/skip/crisp"' in page and 'href="/account"' in page  # skip, and back to your account
-    for path, title in (("/welcome/claude", "Connect your Claude"), ("/welcome/hours", "When do you work?"), ("/welcome/slack", "Connect Slack")):
+    for path, title in (("/welcome/claude", "Connect your AI"), ("/welcome/hours", "When do you work?"), ("/welcome/slack", "Connect Slack")):
         r = client.get(path)
         assert r.status_code == 200 and title in r.text and "/static/agent.css" in r.text
 

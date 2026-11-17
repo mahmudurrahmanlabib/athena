@@ -127,6 +127,10 @@ export function AthenaHomeSections({ project, temporary, starters }) {
   const product = several && scope !== 'all' ? products.find((p) => p.id === current) || null : null;
   const morning = useLive(temporary ? null : product ? `me/morning?project=${encodeURIComponent(product.id)}` : 'me/morning');
   const m = morning.data && typeof morning.data === 'object' && !Array.isArray(morning.data) ? morning.data : null;
+  // The person's own Claude Code or Codex (Athena's GET /api/me/ai): an older Athena without it leaves this out.
+  const ai = useLive(temporary ? null : 'me/ai', EVERY * 5).data;
+  const noAi = !!ai && Array.isArray(ai.allowed) && ai.allowed.length > 0 && Array.isArray(ai.connected) && ai.connected.length === 0;
+  const aiInMySetup = !admin && (m?.my_setup?.steps || []).some((st) => st.key === 'claude' && !st.state);
   useEffect(() => {
     if (!m) return;
     store.set({ athenaMorning: m });
@@ -143,6 +147,7 @@ export function AthenaHomeSections({ project, temporary, starters }) {
     </div>
     ${m && html`<${NeedsYou} m=${m} project=${project} agent=${agent} product=${product} several=${several} scope=${scope} onScope=${setScope} />`}
     ${admin ? html`<${AdminSetup} agent=${agent} />` : m?.my_setup && html`<${MySetup} setup=${m.my_setup} project=${project} agent=${agent} />`}
+    ${noAi && !aiInMySetup && html`<${ConnectAi} />`}
     ${m?.meetings?.length > 0 && html`<${Meetings} meetings=${m.meetings} />`}
     ${!admin && m?.auto_send && html`<${AutoSend} auto=${m.auto_send} projects=${m.projects || []} onSaved=${morning.reload} />`}`;
 }
@@ -269,13 +274,30 @@ function AdminSetup({ agent }) {
 }
 
 // A person's own steps after their password (the console's /welcome), each doable by chatting with Athena or on its page.
+// Connect your AI (`claude`) is page-only: a token or a sign-in never goes through a chat.
 const MY_STEP_ASK = {
   crisp: 'Help me finish my Crisp setup: which of my Crisp inboxes are mine and which Crisp operator I am. Check it against Crisp, and save it only when I confirm.',
-  claude: 'Help me connect my own Claude to Athena: how to add Athena’s MCP server to Claude, Claude Code, Codex or Cursor, and how to check that it works.',
   hours: 'Set my working hours: ask me my days, hours, time zone, weekends and briefing time, then save them to my profile when I confirm.',
   slack: 'Help me link my Slack account to Athena, so my briefings and nudges come as Slack DMs.',
 };
 const STATE_WORDS = { done: 'Done', skipped: 'Skipped' };
+
+// Round 4: connect your own Claude Code or Codex, for anyone with none connected whose "Finish your setup" doesn't
+// already list it (Admins, and people who finished or skipped their other steps).
+function ConnectAi() {
+  return html`<section class="card setup-mine" aria-labelledby="setup-ai-h">
+    <div class="setup-mini-top">
+      <span class="ico ac"><${Icon} name="sparkle" size=${16} /></span>
+      <div class="setup-mini-t"><h2 id="setup-ai-h">Finish your setup</h2>
+        <p>Chat with Athena on your own Claude or ChatGPT plan. It runs only your chats; background work stays on the team’s AI.</p></div>
+    </div>
+    <ul class="setup-steps" style="grid-template-columns: 1fr"><li class="next">
+      <span class="st-mark todo" style="width: 20px; height: 20px" aria-label="To do"></span>
+      <span class="t"><span class="n">Connect your AI</span><span class="s">Claude Code or Codex, your own plan</span></span>
+      <span class="acts"><a class="btn btn-sm" href=${pageHref('/account/ai')} aria-label="Open Connect your AI">Open</a></span>
+    </li></ul>
+  </section>`;
+}
 
 function MySetup({ setup, project, agent }) {
   const steps = Array.isArray(setup?.steps) ? setup.steps : [];
@@ -289,7 +311,7 @@ function MySetup({ setup, project, agent }) {
     </div>
     <ul class="setup-steps">${steps.map((st) => {
       const open = !st.state;
-      const page = pageHref(st.href || `/welcome/${st.key}`);
+      const page = pageHref(st.key === 'claude' ? '/account/ai' : st.href || `/welcome/${st.key}`);
       return html`<li key=${st.key} class=${cx(open && st.key === setup.next && 'next')}>
         <span class=${cx('st-mark', st.state === 'done' ? 'ok' : st.state === 'skipped' ? 'skipped' : 'todo')} style="width: 20px; height: 20px"
           aria-label=${STATE_WORDS[st.state] || 'To do'}>${st.state === 'done' ? html`<${Icon} name="check" size=${12} />` : st.state === 'skipped' ? html`<${Icon} name="arrow-right" size=${12} />` : null}</span>
