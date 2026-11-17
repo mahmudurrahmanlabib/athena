@@ -10,6 +10,7 @@ Everything here is deterministic and audited. The web layer (web/auth.py) only c
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import secrets
 from dataclasses import dataclass
@@ -37,6 +38,7 @@ _ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _DOMAIN = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
 TOUCH_EVERY = timedelta(minutes=1)  # how often a session's last_seen_at is written
 COUNTED = ("bad_credentials", "disabled", "bad_otp")  # what the sign-in rate limit counts
+log = logging.getLogger("athena.accounts")
 
 
 class AccountError(Exception):
@@ -135,6 +137,8 @@ class Accounts:
         self.box = box
         self.hasher = hasher or PasswordHasher()  # argon2id, RFC 9106 low-memory profile
         self._dummy: str | None = None
+        # Reviewers still listed in athena.yaml (set by seed_from_reviewers): their role and level come from there.
+        self.yaml_ids: frozenset[str] = frozenset()
 
     @property
     def _dummy_hash(self) -> str:
@@ -264,6 +268,11 @@ class Accounts:
             if u is None:
                 raise AccountError("no such account")
             role = changes.get("role", u.role)
+            from_role, from_level = u.role, effective_level(u.role, u.max_level)
+            if by != "athena.yaml" and self.yaml_locked(u) and (
+                    role != u.role or ("max_level" in changes and changes["max_level"] is not None
+                                       and int(changes["max_level"]) != from_level)):
+                raise AccountError(yaml_locked_words(u.id))
             if "email" in changes:
                 email = normalize_email(changes["email"])
                 if not _EMAIL.match(email):
@@ -293,9 +302,24 @@ class Accounts:
                 setattr(u, key, value)
         if changes.get("disabled"):
             self.revoke_sessions(user_id)
-        self.db.audit(self.org_id, by, "user.updated", user_id=user_id, changes=sorted(changes),
-                      **{k: (bool(changes[k]) if k == "disabled" else changes[k]) for k in ("role", "disabled") if k in changes})
+        extra: dict[str, Any] = {k: (bool(changes[k]) if k == "disabled" else changes[k]) for k in ("role", "disabled") if k in changes}
+        if "role" in changes or "max_level" in changes:  # what it was, for the person's history and notification
+            after = self.get(user_id)
+            extra.update(from_role=from_role, from_level=from_level, max_level=effective_level(after.role, after.max_level))
+        self.db.audit(self.org_id, by, "user.updated", user_id=user_id, changes=sorted(changes), **extra)
         return self.get(user_id)  # type: ignore[return-value]
+
+    def yaml_locked(self, user: User | None) -> bool:
+        """A reviewer copied from athena.yaml and still listed there: their role and level are changed there."""
+        return user is not None and user.source == "athena.yaml" and user.id in self.yaml_ids
+
+    def sign_out_everywhere(self, user_id: str, *, by: str, keep: str | None = None) -> int:
+        """End every session the account has (but `keep`, the caller's own). Audited; returns how many ended."""
+        if self.get(user_id) is None:
+            raise AccountError("no such account")
+        n = self.revoke_sessions(user_id, keep=keep)
+        self.db.audit(self.org_id, by, "user.signed_out", user_id=user_id, sessions=n)
+        return n
 
     def reset_password(self, user_id: str, *, by: str) -> str:
         """A new temporary password, which must be changed at next sign-in. Ends every session the account has."""
@@ -340,18 +364,33 @@ class Accounts:
 
     def seed_from_reviewers(self, reviewers: list[Any]) -> list[str]:
         """Copy athena.yaml reviewers that aren't accounts yet. They keep their id (so approvals and the audit log still
-        name them), level and chat ids, and keep signing in to the API with their yaml token. The database is the
-        source of truth from then on: editing a reviewer in athena.yaml no longer changes their account."""
-        added = []
+        name them), level and chat ids, and keep signing in to the API with their yaml token.
+        While a reviewer stays listed in athena.yaml, their role and approval level come from there: each start applies
+        what athena.yaml says (never taking away the last enabled Admin), and People shows them read-only. Everything
+        else (projects, email, password, disabling) is the database's. Returns the ids added."""
+        added: list[str] = []
+        synced: list[tuple[str, dict[str, Any]]] = []
         with self.db.session() as s:
-            have = set(s.scalars(select(User.id)))
-            emails = {e for e in s.scalars(select(User.email)) if e}
+            have = {u.id: u for u in s.scalars(select(User))}
+            emails = {u.email for u in have.values() if u.email}
             for r in reviewers:
-                if r.id in have:
+                role = _yaml_role(r)
+                if r.id in added:
                     continue
-                role = getattr(r, "role", None) or ("admin" if r.max_level >= 5 else "lead" if r.max_level >= 4 else "support_engineer")
-                if role not in ROLES:
-                    role = "support_engineer"
+                if r.id in have:
+                    u = have[r.id]
+                    level = effective_level(role, r.max_level)
+                    if u.source != "athena.yaml" or (u.role, u.max_level) == (role, level):
+                        continue
+                    if u.role == "admin" and role != "admin" and not u.disabled and not s.scalar(
+                            select(func.count()).select_from(User).where(User.role == "admin", User.disabled.is_(False),
+                                                                         User.id != u.id)):
+                        log.warning("athena.yaml makes %s a %s, but they are the last enabled Admin: left as they are", u.id, role)
+                        continue
+                    synced.append((u.id, {"changes": ["max_level", "role"], "role": role, "from_role": u.role,
+                                          "from_level": effective_level(u.role, u.max_level), "max_level": level}))
+                    u.role, u.max_level = role, level
+                    continue
                 email = normalize_email(getattr(r, "email", None)) or None
                 if email in emails:
                     email = None
@@ -360,12 +399,14 @@ class Accounts:
                            telegram_id=str(r.telegram_id) if getattr(r, "telegram_id", None) else None,
                            slack_user_id=getattr(r, "slack_user_id", None) or None,
                            mattermost_user_id=getattr(r, "mattermost_user_id", None) or None))
-                have.add(r.id)
                 if email:
                     emails.add(email)
                 added.append(r.id)
         for rid in added:
             self.db.audit(self.org_id, "athena.yaml", "user.seeded", user_id=rid)
+        for uid, detail in synced:
+            self.db.audit(self.org_id, "athena.yaml", "user.updated", user_id=uid, **detail)
+        self.yaml_ids = frozenset(r.id for r in reviewers)
         return added
 
     # ----- sign-in ----------------------------------------------------------------------
@@ -577,6 +618,17 @@ class Accounts:
                     raise AccountError(f"that {key.replace('_', ' ')} already belongs to {taken}")
             out[key] = text
         return out
+
+
+def _yaml_role(r: Any) -> str:
+    """A reviewer's role in athena.yaml: as written, else from their level."""
+    role = getattr(r, "role", None) or ("admin" if r.max_level >= 5 else "lead" if r.max_level >= 4 else "support_engineer")
+    return role if role in ROLES else "support_engineer"
+
+
+def yaml_locked_words(user_id: str) -> str:
+    return (f"{user_id}'s role and approval level come from athena.yaml (reviewers → id: {user_id}). Change them there, "
+            f"or in Settings → Configuration → Reviewers; Athena applies them at its next start")
 
 
 def _first_error(e: Exception) -> str:

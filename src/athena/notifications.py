@@ -14,6 +14,8 @@ Derived at the moment a person looks, only from records they may see; nothing is
 - password     a temporary password that expires within a day, or already has (Admins, with accounts on)
 - freescout    someone lost FreeScout access they had, or their FreeScout sign-in stopped working (that person, and
                every Admin), until a check finds it back (freescout_people.py)
+- role         someone changed their role or approval level in the last 14 days (Settings → People, the API, or
+               athena.yaml at start), from the audit log: who did it and what they approve now
 An item is unread when it happened after their "seen up to" time.
 
     for_principal(athena, principal, limit=20) -> [{id, kind, title, detail, href, at, tone, unread}]
@@ -49,6 +51,7 @@ AUTO_SEND_WINDOW = timedelta(days=1)
 FAILED_WINDOW = timedelta(days=3)
 PASSWORD_WARNING = timedelta(hours=24)
 PER_KIND = 20  # at most this many items of one kind before sorting
+ROLE_WINDOW = timedelta(days=14)
 
 
 def _aware(t: datetime) -> datetime:
@@ -110,7 +113,8 @@ def _collect(athena: Athena, principal: Principal, *, at: datetime | None = None
     at = _naive(at or now())
     principal = athena.identity.get(principal.id) or principal
     items: list[dict[str, Any]] = []
-    for source in (_approvals, _new_cases, _assigned, _incidents, _auto_sends, _failed_sends, _knowledge, _passwords, _freescout):
+    for source in (_approvals, _new_cases, _assigned, _incidents, _auto_sends, _failed_sends, _knowledge, _passwords, _freescout,
+                   _roles):
         try:
             items += source(athena, principal, at)[:PER_KIND]
         except Exception:  # one source failing leaves the others
@@ -312,6 +316,38 @@ def _freescout(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any
     from .freescout_people import notifications as lost
 
     return [_item(i["kind"], i["id"], i["title"], i["detail"], i["href"], i["at"], i["tone"]) for i in lost(athena, p, at)]
+
+
+def _roles(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    """Their role or approval level changed (round 6). Changes they made to themselves aren't news to them."""
+    if getattr(athena, "accounts", None) is None:
+        return []
+    from .accounts import ROLE_LABELS, ROLE_MAX_LEVEL
+    from .db import AuditEvent
+
+    with athena.db.session() as s:
+        rows = list(s.scalars(select(AuditEvent).where(AuditEvent.action == "user.updated", AuditEvent.created_at >= at - ROLE_WINDOW)
+                              .order_by(AuditEvent.id.desc()).limit(500)))
+    out = []
+    for r in rows:
+        d = r.detail or {}
+        if d.get("user_id") != p.id or r.actor == p.id or "from_role" not in d:
+            continue
+        who = "athena.yaml" if r.actor == "athena.yaml" else getattr(athena.identity.get(r.actor), "display_name", r.actor)
+        new, old, level = d.get("role") or d["from_role"], d["from_role"], d.get("max_level")
+        label = ROLE_LABELS.get(new, new)
+        if new != old:
+            a, b = ROLE_MAX_LEVEL.get(old, 0), ROLE_MAX_LEVEL.get(new, 0)
+            verb, tone = ("promoted", "ok") if b > a else ("demoted", "warn") if b < a else ("moved", "info")
+            approves = f"You approve up to L{level}." if b and level is not None else "You don't approve anything in this role."
+            out.append(_item("role", str(r.id), f"You’re now {'an' if label[:1] in 'AEIOU' else 'a'} {label}",
+                             f"{who} {verb} you from {ROLE_LABELS.get(old, old)} to {label}. {approves}", "/account",
+                             r.created_at, tone))
+        elif level is not None and level != d.get("from_level"):
+            out.append(_item("role", str(r.id), f"You now approve up to L{level}",
+                             f"{who} changed your approval level from L{d.get('from_level')} to L{level}.", "/account",
+                             r.created_at, "ok" if level > (d.get("from_level") or 0) else "warn"))
+    return out[:5]
 
 
 def as_json(item: dict[str, Any]) -> dict[str, Any]:

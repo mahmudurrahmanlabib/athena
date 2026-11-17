@@ -5,7 +5,11 @@
    - [data-people-search]: filters the list as you type (the form still searches on Enter).
    - Invite: the role picker updates the note and hides projects for roles without inboxes; Enter in the emails box adds.
    - [data-reveal="#id"]: show or hide a temporary password. [data-shared]: "I've shared it" progress.
-   - form[data-confirm]: asks before a reset or disabling someone. */
+   - form[data-confirm]: asks before a reset or disabling someone (older pages; People now opens a confirmation page).
+   - form[data-role-form]: picking a role shows what the button will do (promote, demote, change) and keeps the level
+     pickers within what that role allows. The server still checks, and asks you to confirm before anything changes.
+   - details[data-more]: the People list's "…" menus close on a click elsewhere or Escape.
+   - [data-confirm-panel]: brought into view and focused when a confirmation opens. */
 (function () {
   'use strict';
   var root = document.documentElement;
@@ -116,6 +120,63 @@
     if (ask && !window.confirm(ask)) { event.preventDefault(); return; }
     if (form.matches('[data-autosave]')) { event.preventDefault(); autosave(form); }
   });
+
+  /* ---------- the Role card ---------- */
+
+  function rolePicked(form) {
+    var picked = $('input[name="role"]:checked', form);
+    if (!picked) return;
+    var cap = parseInt(picked.getAttribute('data-cap'), 10) || 0;
+    var current = form.getAttribute('data-current') === picked.value;
+    var level = $('[data-level]', form);
+    if (level) {
+      $$('option', level).forEach(function (o) {
+        if (o.hasAttribute('data-default')) o.textContent = 'The role’s most' + (cap ? ' (L' + cap + ')' : '');
+        else o.disabled = parseInt(o.value, 10) > cap;
+      });
+      if (level.selectedOptions[0] && level.selectedOptions[0].disabled) level.value = '';
+    }
+    $$('[data-lv]', form).forEach(function (sel) {
+      $$('option', sel).forEach(function (o) { if (o.value !== '') o.disabled = parseInt(o.value, 10) > cap; });
+      if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) sel.value = String(cap);
+    });
+    var box = $('[data-level-box]', form); if (box) box.hidden = !cap;
+    var per = $('[data-perproj]', form); if (per) per.hidden = !cap || picked.value === 'admin';
+    var btn = $('[data-role-submit]', form);
+    if (btn) {
+      var who = form.getAttribute('data-self') ? 'yourself' : form.getAttribute('data-first');
+      btn.textContent = current ? 'Review the change' : 'Review: ' + picked.getAttribute('data-verb').toLowerCase() + ' ' + who + ' to ' + picked.getAttribute('data-label');
+    }
+  }
+
+  document.addEventListener('change', function (event) {
+    var form = event.target.closest && event.target.closest('form[data-role-form]');
+    if (form && event.target.name === 'role') rolePicked(form);
+  });
+
+  /* ---------- the list's "…" menus ---------- */
+
+  document.addEventListener('click', function (event) {
+    $$('details[data-more][open]').forEach(function (d) { if (!d.contains(event.target)) d.open = false; });
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== 'Escape') return;
+    $$('details[data-more][open]').forEach(function (d) { d.open = false; var s = $('summary', d); if (s) s.focus(); });
+  });
+  document.addEventListener('toggle', function (event) {
+    var d = event.target;
+    if (d.matches && d.matches('details[data-more]') && d.open) {
+      $$('details[data-more][open]').forEach(function (o) { if (o !== d) o.open = false; });
+    }
+  }, true);
+
+  /* ---------- a confirmation that just opened ---------- */
+
+  var panel = $('[data-confirm-panel]');
+  if (panel) {
+    try { panel.scrollIntoView({ block: 'start' }); } catch (e) { /* older browsers */ }
+    panel.focus({ preventScroll: true });
+  }
 
   /* ---------- live search ---------- */
 

@@ -71,10 +71,14 @@ def test_reviewers_from_athena_yaml_become_accounts_once(athena):
     assert users["lead"].role == "lead" and users["lead"].max_level == 4 and users["lead"].telegram_id == "111"
     assert users["cto"].role == "admin" and users["agent"].role == "support_engineer"
     assert all(u.source == "athena.yaml" and u.password_hash is None for u in users.values())
-    # The database is the source of truth from then on: a second start doesn't overwrite an Admin's edit.
-    athena.accounts.update("agent", by="cto", max_level=2)
+    # While they stay listed in athena.yaml, their role and level are changed there (round 6): an Admin's edit is
+    # refused with where to change it, and the next start applies what athena.yaml says. The rest is the database's.
+    with pytest.raises(AccountError, match="come from athena.yaml"):
+        athena.accounts.update("agent", by="cto", max_level=2)
+    athena.accounts.update("agent", by="cto", name="Agent Smith", max_level=3)  # the same level is no change
+    athena.config.reviewer("agent").max_level = 2
     assert athena.accounts.seed_from_reviewers(athena.config.reviewers) == []
-    assert athena.identity.get("agent").max_level == 2
+    assert athena.identity.get("agent").max_level == 2 and athena.identity.get("agent").name == "Agent Smith"
 
 
 def test_yaml_tokens_still_sign_in_and_approve(athena, client):
@@ -224,7 +228,7 @@ def test_allowed_email_domains(athena, client):
 def test_the_last_admin_stays(athena):
     _admin(athena)
     athena.accounts.update("cto", by="ada", disabled=True)  # the L5 reviewers from athena.yaml are Admins too
-    athena.accounts.update("sec", by="ada", role="lead")
+    athena.accounts.update("sec", by="ada", disabled=True)
     with pytest.raises(AccountError, match="last Admin"):
         athena.accounts.update("ada", by="sec", role="lead")
     with pytest.raises(AccountError, match="last Admin"):
