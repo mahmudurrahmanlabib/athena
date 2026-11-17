@@ -32,10 +32,16 @@ class Telegram(Connector):
 
     async def _call(self, method: str, **payload: Any) -> Any:
         r = await self.http.post(f"{self.api}/{method}", json=payload)
-        r.raise_for_status()
-        data = r.json()
-        if not data.get("ok"):
-            raise RuntimeError(f"Telegram {method}: {data.get('description')}")
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        if r.is_error or not data.get("ok"):
+            # Telegram's own reason ("chat not found", "bot was blocked by the user", ...), never the URL: it holds the
+            # bot token, and httpx would put it in the error and so in the log.
+            reason = data.get("description") or f"HTTP {r.status_code}"
+            chat = payload.get("chat_id")
+            raise RuntimeError(f"Telegram {method}{f' to chat {chat}' if chat is not None else ''}: {reason}")
         return data.get("result")
 
     async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,

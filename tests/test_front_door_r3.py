@@ -145,3 +145,19 @@ def test_static_files_are_cached_so_framed_pages_load_fast(athena):
     css = page.split('href="/static/athena.css?v=')[1].split('"')[0]
     assert c.get(f"/static/athena.css?v={css}").headers["cache-control"] == "public, max-age=31536000, immutable"
     assert c.get("/static/owl.svg").headers["cache-control"] == "public, max-age=3600"
+
+
+async def test_telegram_errors_say_why_and_never_carry_the_bot_token(tmp_path):
+    import httpx
+
+    from athena.connectors.telegram import Telegram
+
+    conn = Telegram("tg", {"bot_token": "123456:SECRET-TOKEN", "team_chat_ids": [-100]}, None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"ok": False, "error_code": 400, "description": "Bad Request: chat not found"})
+
+    conn._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(RuntimeError) as e:
+        await conn._call("sendMessage", chat_id=-100, text="hi")
+    assert "chat not found" in str(e.value) and "SECRET-TOKEN" not in str(e.value) and "-100" in str(e.value)
