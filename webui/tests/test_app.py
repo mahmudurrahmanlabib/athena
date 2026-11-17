@@ -780,8 +780,12 @@ async def test_the_page_loads_the_client_from_an_address_that_changes_with_it(se
     client = await client_for(settings_for())
     page = await (await client.get("/")).text()
     script = re.search(r'<script type="module" src="(/assets/[0-9a-f]{12}/js/main\.js)"', page)
-    assert script and (await client.get(script.group(1))).status == 200
+    versioned = await client.get(script.group(1))
+    assert script and versioned.status == 200
+    assert versioned.headers["Cache-Control"] == "public, max-age=31536000, immutable"  # a new version, a new address
     assert '"/assets/css/' not in page
+    preloads = re.findall(r'<link rel="modulepreload" href="(/assets/[0-9a-f]{12}/(?:js|vendor)/[\w-]+\.js)">', page)
+    assert script.group(1) in preloads and any("/vendor/" in x for x in preloads) and len(preloads) > 20
 
 
 async def test_every_logo_the_client_names_is_served(settings_for, client_for):

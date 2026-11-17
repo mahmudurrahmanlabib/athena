@@ -119,3 +119,29 @@ def test_the_chat_apps_container_can_point_at_athenas_data(tmp_path, monkeypatch
     (tmp_path / "athena.yaml").write_text("data_dir: /data\n")
     monkeypatch.setenv("ATHENA_DATA_DIR", str(tmp_path / "shared"))
     assert load_config(tmp_path / "athena.yaml").data_dir == str(tmp_path / "shared")
+
+
+def test_a_switched_off_athena_yaml_connector_does_not_lock_its_page(tmp_path, monkeypatch):
+    """The example config's placeholders (enabled: false) must not make a connection page read-only."""
+    from athena.config import ConnectorConfig
+
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    features = {"accounts": True, "connector_store": True, "setup_ui": True}
+    cfg = make_config(tmp_path, features=features)
+    cfg.connectors.append(ConnectorConfig(type="freescout", name="helpdesk", enabled=False, url="https://support.example.com"))
+    a = Athena(cfg, client=FakeClient([]))
+    a.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+    user, temp = a.accounts.create(email="admin@example.com", role="admin", by="test", name="Ada")
+    a.accounts.change_password(user.id, temp, PW)
+    c = signed_in(a)
+    page = c.get("/settings/connections/freescout").text
+    assert "is set in athena.yaml" not in page and 'name="url"' in page
+    assert 'name="url" value="" placeholder="https://help.example.com" inputmode="url">' in page  # editable, not disabled
+
+
+def test_static_files_are_cached_so_framed_pages_load_fast(athena):
+    c = signed_in(athena)
+    page = c.get("/settings/health").text
+    css = page.split('href="/static/athena.css?v=')[1].split('"')[0]
+    assert c.get(f"/static/athena.css?v={css}").headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert c.get("/static/owl.svg").headers["cache-control"] == "public, max-age=3600"

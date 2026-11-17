@@ -379,7 +379,9 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         db = next((r for r in rows if not r["read_only"]), None)
         if db is not None:
             return db, db["name"], False
-        yaml = next((r for r in rows if r["read_only"]), None)
+        # An athena.yaml connector that's switched on is managed there (or in Settings → Configuration). A switched-off
+        # one, such as the example config's placeholders, doesn't stop anyone setting this up here.
+        yaml = next((r for r in rows if r["read_only"] and r.get("enabled", True)), None)
         if yaml is not None:
             return yaml, yaml["name"], True
         taken = {r["name"] for r in inventory()} | (athena.connector_store.yaml_names if athena.connector_store else set())

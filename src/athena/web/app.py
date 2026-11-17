@@ -77,8 +77,13 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     @app.middleware("http")
     async def _revalidate_static(request: Request, call_next: Any) -> Response:
         response = await call_next(request)
-        if request.url.path.startswith("/static/"):
-            response.headers["Cache-Control"] = "no-cache"  # browsers ask again (a 304 when unchanged)
+        if request.url.path.startswith("/static/") and response.status_code == 200:
+            # CSS and JS carry ?v=<version of the static folder>: a change is a new address, so keep them for good.
+            # Images and fonts change rarely: an hour, then ask again. On a distant link each check costs a round trip.
+            response.headers["Cache-Control"] = ("public, max-age=31536000, immutable" if request.query_params.get("v")
+                                                 else "public, max-age=3600")
+        elif request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     # ----- auth -------------------------------------------------------------------

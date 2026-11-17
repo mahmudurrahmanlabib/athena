@@ -173,9 +173,12 @@ def _assets_version() -> str:
 
 
 async def _revalidate_assets(request: web.Request, response: web.StreamResponse) -> None:
-    """The browser checks every client file on each load (a cheap 304), so an update never mixes old and new
-    modules into a blank page."""
-    if request.path.startswith("/assets/"):
+    """Files under /assets/<version>/ never change (an update gets a new version), so browsers and a CDN keep them
+    for good: no round trip per module on every load, which on a slow or distant link is most of the wait. Anything
+    else under /assets/ is checked each time (a cheap 304), so an update never mixes old and new modules."""
+    if request.path.startswith(f"/assets/{request.app[ASSETS]}/") and response.status == 200:
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif request.path.startswith("/assets/"):
         response.headers.setdefault("Cache-Control", "no-cache")
 
 
@@ -312,6 +315,10 @@ async def index(request: web.Request) -> web.Response:
     if settings.brand_logo:
         page = page.replace('<html lang="en" class="app">', '<html lang="en" class="app" data-own-logo>')
     page = page.replace('"/assets/', f'"/assets/{request.app[ASSETS]}/')
+    # Every module up front, fetched in parallel, instead of one wave of imports after another.
+    preload = "".join(f'<link rel="modulepreload" href="/assets/{request.app[ASSETS]}/{path.relative_to(STATIC).as_posix()}">'
+                      for path in sorted([*STATIC.glob("js/*.js"), *STATIC.glob("vendor/*.js")]))
+    page = page.replace("</head>", preload + "</head>", 1)
     return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
 

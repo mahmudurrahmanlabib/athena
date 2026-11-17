@@ -9,7 +9,7 @@
 {% call cx.head(['freescout'], 'Connect your FreeScout inbox', "Athena reads every conversation. Replies go back on the same thread, and only after a person approves them.") %}
 <nav class="seg" aria-label="How Athena reaches FreeScout"><a href="?mode=api"{% if mode == 'api' %} aria-current="page"{% endif %}>API module</a><a href="?mode=mcp"{% if mode == 'mcp' %} aria-current="page"{% endif %}>freescout-mcp</a></nav>
 {% endcall %}
-{% if read_only %}{{ ui.callout("This inbox is managed in athena.yaml, so it's shown here but changed there.", 'info') }}{% endif %}
+{% if read_only %}{% call ui.callout(tone='info', title="This inbox is set in athena.yaml") %}<span>Change it in <a href="/settings/config?s=connectors">Settings → Configuration → Connectors</a>, which saves over athena.yaml.</span>{% endcall %}{% endif %}
 
 <div class="cx-layout">
 <div class="cx-main">

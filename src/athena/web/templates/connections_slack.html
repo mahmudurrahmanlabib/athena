@@ -11,7 +11,7 @@
   else "One-way notices through an incoming webhook, with links back to the console. Approvals happen in the console.") %}
 <nav class="seg" aria-label="Slack mode"><a href="?mode=bot"{% if mode == 'bot' %} aria-current="page"{% endif %}>Bot · approvals and chat</a><a href="?mode=webhook"{% if mode == 'webhook' %} aria-current="page"{% endif %}>Webhook · notices only</a></nav>
 {% endcall %}
-{% if read_only %}{{ ui.callout("This connection is managed in athena.yaml, so it's shown here but changed there.", 'info') }}{% endif %}
+{% if read_only %}{% call ui.callout(tone='info', title="This connection is set in athena.yaml") %}<span>Change it in <a href="/settings/config?s=connectors">Settings → Configuration → Connectors</a>, which saves over athena.yaml.</span>{% endcall %}{% endif %}
 
 <div class="cx-layout">
 <div class="cx-main">

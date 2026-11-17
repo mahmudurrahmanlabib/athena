@@ -5,7 +5,7 @@
 {% block title %}Voice · Connections{% endblock %}
 {% block page %}
 {% call cx.head(['elevenlabs'], 'Connect voice (ElevenLabs)', "Your ElevenLabs agent answers the phone. Mid-call, Athena gives it short, verified answers. After the call, the transcript and its summary land on the caller's case, and Athena works it like any other: follow-ups wait for a person's approval.") %}{{ ui.pill('Inbound calls only', 'info') }}{% endcall %}
-{% if read_only %}{{ ui.callout("Voice is managed in athena.yaml, so it's shown here but changed there.", 'info') }}{% endif %}
+{% if read_only %}{% call ui.callout(tone='info', title="Voice is set in athena.yaml") %}<span>Change it in <a href="/settings/config?s=connectors">Settings → Configuration → Connectors</a>, which saves over athena.yaml.</span>{% endcall %}{% endif %}
 
 <div class="cx-layout">
 <div class="cx-main">

@@ -7,7 +7,7 @@
 {%- set s = (conn or {}).get('settings') or {} %}
 {%- set sec = (conn or {}).get('secrets') or {} %}
 {% call cx.head(brands, spec.title, spec.lede) %}{% endcall %}
-{% if read_only %}{{ ui.callout("This connection is managed in athena.yaml, so it's shown here but changed there.", 'info') }}{% endif %}
+{% if read_only %}{% call ui.callout(tone='info', title="This connection is set in athena.yaml") %}<span>Change it in <a href="/settings/config?s=connectors">Settings → Configuration → Connectors</a>, which saves over athena.yaml.</span>{% endcall %}{% endif %}
 {% if not feature_on %}{% call ui.callout(tone='warn', title='This connection is switched off.') %}<span>You can save it now; it starts once <code>{{ feature }}</code> is turned on under <code>features:</code> in athena.yaml.</span>{% endcall %}{% endif %}
 
 <div class="cx-layout">

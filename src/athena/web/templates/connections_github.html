@@ -8,7 +8,7 @@
 {% call cx.head(['github'], 'Connect GitHub', "When a defect is confirmed, Athena searches for duplicates, drafts the issue and tracks it until the fix reaches customers. A person decides how each issue is filed.") %}
 <nav class="seg" aria-label="Sign in as"><a href="?auth=app"{% if auth == 'app' %} aria-current="page"{% endif %}>GitHub App</a><a href="?auth=token"{% if auth == 'token' %} aria-current="page"{% endif %}>Fine-grained token</a></nav>
 {% endcall %}
-{% if read_only %}{{ ui.callout("GitHub is managed in athena.yaml, so it's shown here but changed there.", 'info') }}{% endif %}
+{% if read_only %}{% call ui.callout(tone='info', title="GitHub is set in athena.yaml") %}<span>Change it in <a href="/settings/config?s=connectors">Settings → Configuration → Connectors</a>, which saves over athena.yaml.</span>{% endcall %}{% endif %}
 {% if not drafts_on %}{% call ui.callout(tone='info', title='Drafting issues is switched off.') %}<span>Releases and issue updates still come in. Ask whoever runs Athena to turn on <code>github_drafts</code> under <code>features:</code> so Athena drafts issues for a person to file.</span>{% endcall %}{% endif %}
 
 <div class="cx-layout">

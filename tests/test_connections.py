@@ -252,7 +252,7 @@ def test_athena_yaml_connectors_are_shown_read_only(tmp_path, monkeypatch):
                                                                       account_id=1, api_token="cw-secret-token")])
     with signed_in(athena) as c:
         page = c.get("/settings/connections/chatwoot").text
-        assert "managed in athena.yaml" in page and "cw-secret-token" not in page and " disabled" in page
+        assert "is set in athena.yaml" in page and "/settings/config?s=connectors" in page and "cw-secret-token" not in page and " disabled" in page
         r = c.post("/settings/connections/chatwoot", data={"token": csrf(c), "set_url": "https://x.example", "set_account_id": "2",
                                                            "set_api_token": "new"}, follow_redirects=False)
         assert "athena.yaml" in r.headers["location"].replace("%20", " ").replace("+", " ")
