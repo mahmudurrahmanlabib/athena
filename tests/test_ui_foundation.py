@@ -247,7 +247,7 @@ def test_wizard_layouts(render, athena):
         query_params: dict = {}
 
     steps = [{"key": "account", "title": "Your account", "sub": "Admin and two-factor", "icon": "user", "done": True},
-             {"key": "brain", "title": "Athena's brain", "sub": "Model or supervisor-only", "icon": "cpu"}]
+             {"key": "brain", "title": "Connect AI", "sub": "Each person's own, plus the team's", "icon": "cpu"}]
     page = ('{% extends "wizard.html" %}{% set wizard_title = "Setup" %}{% set wizard_badge = "Admin setup" %}'
             '{% block content %}<form id="wizard-form"></form>{% endblock %}')
     side = render(page, request=Req(), me=None, wizard_steps=steps, wizard_current="brain", wizard_steps_title="Admin setup",

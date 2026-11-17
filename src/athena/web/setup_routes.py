@@ -24,7 +24,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import ValidationError
 
-from .. import health, mcp_store
+from .. import ai_connections, health, mcp_store
 from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccessSettings, AccountError, effective_level
 from ..background import MODE_CHOICES as BACKGROUND_MODES
 from ..config import McpServerConfig
@@ -62,20 +62,24 @@ STEP_INTRO = {
     "tools": ("2 min", "MCP servers become Athena's tools, each behind an autonomy level."),
     "product": ("1 min, then she learns", "Its website and docs. Athena writes a cited brief and asks before taking over."),
 }
+# The Connect AI step, in this order. Personal ones each person connects with their own account (ai_connections.py,
+# Connect your AI); the Admin only says whether people may. The rest are the team's AI: background work and anyone
+# who hasn't connected their own; one of them, or none.
 PROVIDER_CARDS = (
-    {"id": "anthropic", "name": "Anthropic API", "brands": ("anthropic",), "badge": "Recommended",
-     "desc": "Claude on your organization's key. Athena runs her own tool loop, so permission prompts work in every surface."},
-    {"id": "openrouter", "name": "OpenRouter", "brands": ("openrouter",), "badge": "",
-     "desc": "Many models behind one key. Switch models without touching Athena."},
+    {"id": "claude-code", "name": "Claude Code", "brands": ("claude-code",), "badge": "Each person's own", "personal": True,
+     "desc": "Everyone connects their own Claude plan. It runs only their own chats, never anyone else's work."},
+    {"id": "codex", "name": "Codex", "brands": ("codex",), "badge": "Each person's own", "personal": True,
+     "desc": "Everyone signs in with their own ChatGPT plan or OpenAI key. It runs only their own chats."},
+    {"id": "openrouter", "name": "OpenRouter", "brands": ("openrouter",), "badge": "Team key",
+     "desc": "Many models behind one team key, for background work and for anyone who hasn't connected their own."},
     {"id": "openai", "name": "Local or compatible", "brands": ("ollama", "vllm"), "badge": "Private",
      "desc": "Ollama, vLLM or any OpenAI-compatible endpoint. With a local model, nothing leaves your network."},
-    {"id": "claude-code", "name": "Claude Code", "brands": ("claude-code",), "badge": "No key", "binary": "claude",
-     "desc": "Uses this server's own Claude Code sign-in. Actions at L3 and up become drafts."},
-    {"id": "codex", "name": "Codex", "brands": ("codex",), "badge": "No key", "binary": "codex",
-     "desc": "Uses this server's own Codex sign-in. Actions at L3 and up become drafts."},
+    {"id": "anthropic", "name": "Anthropic API", "brands": ("anthropic",), "badge": "Team key",
+     "desc": "Claude on your organization's API key, for background work and for anyone without their own."},
     {"id": "none", "name": "Supervisor only", "brands": (), "badge": "",
-     "desc": "No model for now. SLAs, follow-ups and alerts keep running; nothing gets drafted."},
+     "desc": "No team AI. SLAs, follow-ups and alerts keep running; people chat with their own AI."},
 )
+TEAM_PROVIDERS = tuple(c["id"] for c in PROVIDER_CARDS if not c.get("personal"))
 LEVELS = (
     (0, "Read cases, search knowledge"), (1, "Diagnostics, internal notes, drafts"),
     (2, "Acknowledgments, tickets, team notices"), (3, "Each reply to a customer"),
@@ -415,7 +419,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             return go("/setup/account", str(e))
         raise HTTPException(404)
 
-    # ----- 2 · Athena's brain ------------------------------------------------------------------------
+    # ----- 2 · Connect AI ------------------------------------------------------------------------
 
     def cli_status(pid: str) -> dict[str, Any]:
         """Claude Code or Codex on this server: found, and signed in where that can be checked (not macOS)."""
@@ -445,8 +449,11 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         layer = athena.config_layer
         running = athena.config.model
         configured = "model" in layer.merged_raw() or bool(setup.model_row().get("provider"))
-        chosen = request.query_params.get("provider") or (
-            running.provider if configured else ("none" if setup.state().get("model") else "anthropic"))
+        asked = request.query_params.get("provider", "")
+        chosen = asked if asked in TEAM_PROVIDERS else (
+            (running.provider if running.provider in TEAM_PROVIDERS else "") if configured
+            else ("none" if setup.state().get("model") else ""))  # nothing picked: saving keeps what athena.yaml says
+        personal_on = set(ai_connections.allowed(athena.db))
         env = layer.environ()
         cards = []
         for card in PROVIDER_CARDS:
@@ -459,9 +466,11 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             cards.append({**card, "default_name": provider_default(pid), "has_key": has_key, "known": known,
                           "model_name": running.name if running.provider == pid and running.name else "",
                           "base_url": running.base_url if running.provider == pid and running.base_url else "",
-                          "cli": cli_status(pid) if card.get("binary") else None})
+                          "cli": cli_status(pid) if card.get("binary") else None,
+                          "on": pid in personal_on if card.get("personal") else pid == chosen})
         bg = athena.background
-        return render(request, p, "setup_brain.html", "brain", cards=cards, chosen=chosen, providers=PROVIDERS,
+        legacy = running.provider if configured and running.provider not in TEAM_PROVIDERS else ""
+        return render(request, p, "setup_brain.html", "brain", cards=cards, chosen=chosen, providers=PROVIDERS, legacy=legacy,
                       yaml_model="model" in layer.read_base(), dashboard_on=layer.enabled(), test=setup.model_test(),
                       background=bg.settings() if bg else None, modes=BACKGROUND_MODES,
                       usage=bg.month_usage() if bg else None,
@@ -474,6 +483,11 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         data = await form(request, p)
         provider = data.get("provider", "")
         layer = athena.config_layer
+        if data.get("personal_posted"):  # which AI each person may connect with their own account
+            ai_connections.set_allowed(athena.db, [c["id"] for c in PROVIDER_CARDS if c.get("personal") and data.get(f"personal__{c['id']}")],
+                                       by=p.id, org_id=athena.config.organization_id)
+        if provider and provider not in TEAM_PROVIDERS:
+            return go("/setup/brain", "Claude Code and Codex are each person's own: people connect them in Connect your AI")
         try:
             if provider:  # the provider cards are read-only (and not posted) while dashboard overrides are off
                 if not layer.enabled():

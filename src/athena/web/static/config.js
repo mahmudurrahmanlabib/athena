@@ -1,4 +1,4 @@
-/* Settings → Configuration, Setup → Athena's brain and Settings → Background (styles in config.css).
+/* Settings → Configuration, Setup → Connect AI and Settings → Background (styles in config.css).
    - form[data-autosubmit]: flipping its switch submits it (the "Overrides athena.yaml" switch).
    - form[data-restart]: posts with fetch, shows "Restarting Athena…", and waits on /healthz until a new process
      answers (a new X-Athena-Boot), then reloads the page. Without JavaScript the form posts and the server's own

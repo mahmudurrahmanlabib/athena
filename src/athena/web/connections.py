@@ -118,7 +118,7 @@ CATALOG: tuple[Kind, ...] = (
          "knowledge.", "Transcripts · voice tools", brand="elevenlabs", page=f"{BASE}/voice"),
     Kind("n8n", "voice", "n8n", "Workflows post events in. Your refund or licence workflow becomes a tool, gated by level.",
          "Events in · tools out", brand="n8n", links=("/settings/services/n8n", "/settings/services"), badge="Bundled"),
-    Kind("model", "models", "Athena's brain", "The model Athena drafts, triages and answers with.", "Drafts · triage · answers",
+    Kind("model", "models", "Connect AI", "Each person connects their own Claude Code or Codex; the team's AI runs background work.", "Drafts · triage · answers",
          links=("/setup/brain",)),
     Kind("mcp-servers", "mcp", "MCP servers", "Tools Athena can call, each at its own autonomy level.", "Tools out",
          icon="server", links=("/setup/tools",)),

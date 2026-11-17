@@ -33,7 +33,7 @@ MODES: dict[str, str] = {
     "wait_for_engineer": "No model in the background: work waits as quests for the next engineer's Claude session",
 }
 
-# The modes as people see them (Setup → Athena's brain and Settings → Background), in this order.
+# The modes as people see them (Setup → Connect AI and Settings → Background), in this order.
 MODE_CHOICES: tuple[tuple[str, str, str], ...] = (
     ("default", "Same model", "Overnight triage and proactive drafts use Athena's model, on the same key."),
     ("org_api_key", "Org key + budget", "Athena's model on the organization's own key, with a monthly budget. "

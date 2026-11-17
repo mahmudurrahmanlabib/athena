@@ -1,6 +1,6 @@
 """First-run setup (PRD R1): the wizard's state, its one-time setup token, and the settings it keeps in the database.
 
-The admin sees six steps (WIZARD): your account → Athena's brain → workspace & people → connections → tools & MCP →
+The admin sees six steps (WIZARD): your account → Connect AI → workspace & people → connections → tools & MCP →
 first product. Each is made of the parts recorded in kv `setup/state` (STEPS), so older installs and the API keep
 their keys. Every step but the first can be skipped and revisited.
 
@@ -48,7 +48,7 @@ STEPS = (
 # The six steps the admin sees: id (also its page, /setup/<id>), title, the line under it, icon, and its parts.
 WIZARD = (
     ("account", "Your account", "Admin and two-factor", "user", ("admin",)),
-    ("brain", "Athena's brain", "Model or supervisor-only", "cpu", ("model",)),
+    ("brain", "Connect AI", "Each person's own, plus the team's", "cpu", ("model",)),
     ("workspace", "Workspace & people", "Organization, roles, levels", "users", ("organization", "users")),
     ("connections", "Connections", "Team chat, inboxes, monitors", "plug", ("team_channel", "customer_channel")),
     ("tools", "Tools & MCP", "What Athena can reach", "server", ("tools",)),

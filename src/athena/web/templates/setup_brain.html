@@ -1,6 +1,7 @@
 {% extends "wizard.html" %}
-{#- 02 · Athena's brain (design: Brain): the model provider (or supervisor only) with the chosen provider's rows, a
-    test call, and what runs overnight work. The model is saved as the console's override of athena.yaml
+{#- 02 · Connect AI (design: Brain, renamed by the user): Claude Code and Codex are each person's own (the Admin only
+    says whether people may connect them; people do it in Connect your AI); then the team's AI (OpenRouter, a local
+    model, the Anthropic API, or supervisor only) with its rows, a test call, and what runs overnight work. The model is saved as the console's override of athena.yaml
     (config_layer.py), its key in the .env beside it; the background mode in Settings → Background's setting. -#}
 {% import "_ui.html" as ui %}
 {% import "_setup.html" as su %}
@@ -8,13 +9,13 @@
 {% set back_url = '/setup/account' %}
 {% set skip_action = '/setup/skip/brain' %}
 {% set continue_label = 'Save and continue' %}
-{% block title %}Athena's brain · Setup{% endblock %}
+{% block title %}Connect AI · Setup{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/config.css?v={{ static_v() }}"><script src="/static/config.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block wizard_side_extra %}{{ su.supervisor_note() }}{% endblock %}
 {% block content %}
 <div class="wizard-head">
-  <h1>Give Athena a brain</h1>
-  <p class="lede">Pick the model Athena thinks with: triage, investigation, drafts. Change it any time. Without one she still keeps the desk running, she just can't write.</p>
+  <h1>Connect AI</h1>
+  <p class="lede">Each person brings their own AI: Claude Code with their Claude plan, or Codex with their ChatGPT plan. Pick which they may connect, then the team's AI for background work and for anyone who hasn't connected one.</p>
 </div>
 {% if not dashboard_on %}
 {% call ui.callout(tone='warn', title='Console changes to athena.yaml are off') %}<span>The model shown is what athena.yaml sets. To change it here, turn on “Overrides athena.yaml” in {% if link('/settings/config') %}<a href="/settings/config">Settings → Configuration</a>{% else %}Settings → Configuration{% endif %}.</span>{% endcall %}
@@ -23,9 +24,14 @@
   <input type="hidden" name="token" value="{{ csrf }}">
   <fieldset class="provider-grid"{% if not dashboard_on %} disabled{% endif %}>
     <legend class="sr-only">Model provider</legend>
+    <input type="hidden" name="personal_posted" value="1">
     {% for c in cards %}
-    <label class="provider-card">
-      <input type="radio" name="provider" value="{{ c.id }}"{% if c.id == chosen %} checked{% endif %}>
+    <label class="provider-card{{ ' personal' if c.personal }}">
+      {%- if c.personal %}
+      <input type="checkbox" name="personal__{{ c.id }}" value="1"{% if c.on %} checked{% endif %} aria-describedby="personal-note">
+      {%- else %}
+      <input type="radio" name="provider" value="{{ c.id }}"{% if c.on %} checked{% endif %}>
+      {%- endif %}
       <span class="provider-body">
         <span class="provider-top">
           <span class="cluster">{% for b in c.brands %}{{ ui.brand_tile(b, 40) }}{% else %}<span class="tile lg">{{ ui.icon('moon', 20) }}</span>{% endfor %}</span>
@@ -37,23 +43,22 @@
     </label>
     {% endfor %}
   </fieldset>
+  <p class="section-foot personal-note" id="personal-note">{{ ui.icon('user', 14) }}<span>Claude Code and Codex: each person connects their own account in <b>Connect your AI</b>, and it runs only their own chats. Background work never uses anyone's personal plan.{% if link('/account/ai') %} <a href="/account/ai">Connect yours</a>.{% endif %}</span></p>
+  {% if legacy %}{% call ui.callout(tone='info', title='athena.yaml uses this server’s ' ~ ('Claude Code' if legacy == 'claude-code' else 'Codex') ~ ' sign-in for team work') %}<span>That stays until you pick a team AI here. People connect their own {{ 'Claude Code' if legacy == 'claude-code' else 'Codex' }} instead.</span>{% endcall %}{% endif %}
 
   <div class="setup-split">
     <div class="setup-col brain-col">
       <section class="section" aria-label="Model">
-        <div class="section-head">{% for c in cards %}<h2 class="eyebrow brain-current" data-for="{{ c.id }}">{{ c.name }}</h2>{% endfor %}</div>
+        <div class="section-head"><h2 class="eyebrow">Team AI</h2>{% for c in cards if not c.personal %}<span class="brain-current" data-for="{{ c.id }}">{{ c.name }}</span>{% endfor %}</div>
         <div class="callout none-note">{{ ui.icon('moon', 18) }}<div class="callout-body"><span>Athena runs supervisor-only. New items are still taken in, deduped and linked to cases, SLAs are tracked and people are paged. Add a model later, nothing else changes.</span></div></div>
         <fieldset class="form-rows provider-fields brain-rows"{% if not dashboard_on %} disabled{% endif %}>
           <legend class="sr-only">Model settings</legend>
-          {% for c in cards if c.id != 'none' %}
+          {% for c in cards if c.id != 'none' and not c.personal %}
           <div class="frow" data-for="{{ c.id }}"><label class="frow-label" for="f-name-{{ c.id }}">Model</label><input type="text" id="f-name-{{ c.id }}" name="name__{{ c.id }}" value="{{ c.model_name }}" placeholder="{{ ('Default: ' ~ c.default_name) if c.default_name else 'The provider’s default' }}" list="known-{{ c.id }}" spellcheck="false" autocomplete="off">{{ ui.icon('chevron-down', 14, cls='frow-end') }}<datalist id="known-{{ c.id }}">{% for m in c.known %}<option value="{{ m }}">{% endfor %}</datalist></div>
           {% endfor %}
           <div class="frow" data-for="openai"><label class="frow-label" for="f-base_url">Endpoint</label><input type="url" id="f-base_url" name="base_url" value="{% for c in cards if c.id == 'openai' %}{{ c.base_url }}{% endfor %}" placeholder="http://localhost:11434/v1" class="mono" spellcheck="false"></div>
           {% for c in cards if c.id in ('anthropic', 'openrouter', 'openai') %}
           <div class="frow" data-for="{{ c.id }}"><label class="frow-label" for="f-key-{{ c.id }}">API key</label><input type="password" id="f-key-{{ c.id }}" name="api_key__{{ c.id }}" autocomplete="off" spellcheck="false" placeholder="{% if c.has_key %}Stored · leave empty to keep it{% elif c.id == 'openai' %}Optional for a local endpoint{% else %}Paste the key{% endif %}">{{ ui.icon('lock', 16, cls='frow-end') }}</div>
-          {% endfor %}
-          {% for c in cards if c.cli %}
-          <div class="frow" data-for="{{ c.id }}"><span class="frow-label">Sign-in</span><span class="grow frow-text">{{ c.cli.text }}</span><span class="status-dot {{ 'ok' if c.cli.ok else 'warn' }}" role="img" aria-label="{{ 'Ready' if c.cli.ok else 'Not ready' }}"></span></div>
           {% endfor %}
         </fieldset>
         <div class="brain-foot provider-fields">
@@ -81,8 +86,13 @@
         {% endif %}
       </section>
     </div>
-    <aside class="card setup-aside" aria-label="What needs a model">
-      <h2>What needs a model</h2>
+    <aside class="card setup-aside" aria-label="How AI is connected">
+      <h2>Whose AI runs what</h2>
+      <ul class="dot-list">
+        <li><b>Your own Claude Code or Codex</b>: your chats with Athena</li><li><b>The team's AI</b>: overnight triage, drafts for unassigned cases, and chats from people who haven't connected their own</li>
+      </ul>
+      <hr>
+      <h2>What needs AI</h2>
       <ul class="dot-list">
         <li>Triage, severity and duplicates</li><li>Investigation and diagnostics</li><li>Drafted replies and issues</li><li>Product briefs and knowledge</li>
       </ul>

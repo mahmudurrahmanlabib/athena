@@ -204,3 +204,16 @@ details.fold + details.fold { margin-top: 10px; }
   .created-list .secret { width: 100%; }
   .welcome-agent { margin-left: 0; }
 }
+/* Connect AI: personal cards are checkboxes (people may connect), the team's AI a radio */
+.provider-card.personal > input:checked + .provider-body .provider-dot { border-radius: 7px; }
+.provider-card.personal .provider-dot { border-radius: 7px; }
+.personal-note { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0 4px; }
+.personal-note > svg { margin-top: 3px; color: var(--lav); flex: none; }
+.brain-form .section-head .brain-current { display: none; }
+@supports selector(:has(*)) {
+  .brain-form:has(input[name=provider][value="openrouter"]:checked) .section-head .brain-current[data-for="openrouter"],
+  .brain-form:has(input[name=provider][value="openai"]:checked) .section-head .brain-current[data-for="openai"],
+  .brain-form:has(input[name=provider][value="anthropic"]:checked) .section-head .brain-current[data-for="anthropic"],
+  .brain-form:has(input[name=provider][value="none"]:checked) .section-head .brain-current[data-for="none"] { display: inline; color: var(--tx-3); margin-left: 8px; font-size: 13px; }
+}
+.brain-form .provider-name { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }

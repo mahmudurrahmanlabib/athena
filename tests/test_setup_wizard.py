@@ -84,7 +84,7 @@ def test_welcome_before_and_after_the_first_admin(tmp_path, monkeypatch):
         page = c.get("/setup?token=wrong").text
         assert "Meet Athena." in page and "Needs the setup link" in page and "athena setup-token" in page
         assert 'href="/login"' in page and "Triage" in page and "Coordination" in page  # the ten hats
-        for title in ("Your account", "Athena&#39;s brain", "Workspace &amp; people", "Connections", "Tools &amp; MCP", "First product"):
+        for title in ("Your account", "Connect AI", "Workspace &amp; people", "Connections", "Tools &amp; MCP", "First product"):
             assert title in page
         token = athena.setup.issue_token()
         page = c.get(f"/setup?token={token}").text
@@ -141,19 +141,29 @@ def test_api_setup_lists_the_six_steps(admin):
     assert all(s["href"] == f"/setup/{s['id']}" for s in data["steps"])
 
 
-# ----- Athena's brain -----------------------------------------------------------------------------
+# ----- Connect AI -----------------------------------------------------------------------------
 
 
 def test_brain_providers_supervisor_only_and_saving_twice(admin):
     athena = admin.athena
     page = admin.get("/setup/brain").text
-    for name in ("Anthropic API", "OpenRouter", "Local or compatible", "Claude Code", "Codex", "Supervisor only"):
-        assert name in page
+    order = ("Claude Code", "Codex", "OpenRouter", "Local or compatible", "Anthropic API", "Supervisor only")
+    grid = page[page.index('class="provider-grid"'):page.index("</fieldset>")]
+    assert [n for n in order if n in grid] == list(order) and sorted(order, key=grid.index) == list(order)
+    assert page.count("<h1>Connect AI</h1>") == 1 and "Each person&#39;s own" in page
     assert "What never does" in page and "24 h and 72 h follow-ups" in page and "Background work" in page
     # The design's rows: a model field with known models, an endpoint for local, a masked key, sign-in for the CLIs.
     assert 'list="known-anthropic"' in page and '<option value="claude-sonnet-5-5">' in page
     assert 'name="base_url"' in page and 'name="api_key__anthropic"' in page and 'type="password"' in page
-    assert "Sign-in" in page
+    # Claude Code and Codex are each person's own: the Admin only says whether people may connect them.
+    assert 'type="checkbox" name="personal__claude-code" value="1" checked' in page and 'name="personal__codex"' in page
+    assert 'name="provider" value="claude-code"' not in page and 'name="provider" value="codex"' not in page
+    from athena import ai_connections
+
+    admin.post("/setup/model", data={"token": admin.csrf, "personal_posted": "1", "personal__claude-code": "1"})
+    assert ai_connections.allowed(athena.db) == ["claude-code"]
+    r = admin.post("/setup/model", data={"token": admin.csrf, "provider": "codex"}, follow_redirects=False)
+    assert "each+person" in r.headers["location"].lower() or "each%20person" in r.headers["location"].lower()
     admin.post("/setup/model", data={"token": admin.csrf, "provider": "openrouter", "api_key__openrouter": "sk-or-v1-0123456789abcdef"})
     assert athena.config.model.provider == "openrouter"
     # Saved through the console's override, so the step can always be saved again.

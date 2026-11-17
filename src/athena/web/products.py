@@ -78,7 +78,7 @@ STAGES = (("reading", "Reading sources"), ("thinking", "Building knowledge"), ("
 SEVERITIES = (("sev1", "outage"), ("sev2", "broken"), ("sev3", "degraded"), ("sev4", "question"))
 SETUP_STEPS = (
     ("account", "Your account", "Admin and two-factor", "user", "/setup/account", ("admin",)),
-    ("brain", "Athena's brain", "Model and provider", "cpu", "/setup/brain", ("model",)),
+    ("brain", "Connect AI", "Each person's own, plus the team's", "cpu", "/setup/brain", ("model",)),
     ("workspace", "Workspace & people", "Name, people, approvals", "users", "/setup/workspace", ("organization", "users")),
     ("connections", "Connections", "Team chat and inboxes", "plug", "/setup/connections", ("team_channel", "customer_channel")),
     ("tools", "Tools & MCP", "What Athena may use", "wand", "/setup/tools", ("tools",)),
