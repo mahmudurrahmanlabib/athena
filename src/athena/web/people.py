@@ -40,6 +40,7 @@ from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, effective_leve
 from ..connector_store import is_secret
 from ..db import AuditEvent, now
 from ..db_access import ProductLevel, TeamProduct, TeamUser
+from ..freescout_people import available as fs_available
 from ..identity import ROLES, Principal
 from ..products import auto_send_mode
 from ..profile import AUTO_SEND, ProfileError, get_profile, update_profile
@@ -581,6 +582,7 @@ class People:
                      "feature": bool(self.athena.config.feature("auto_send")), "cap": profile.daily_send_cap},
             "password": self.password_view(u, settings, zone, names),
             "ai": self.ai_view(u.id),
+            "fs": self.fs_view(u.id, role),
             "teams": teams,
             "history": self.history(u, names, products, zone),
             "signins": [{**e, "when": when(datetime.fromisoformat(e["created_at"].rstrip("Z")), zone)}
@@ -596,10 +598,22 @@ class People:
         return {"items": ai_connections.summary(self.db, user_id), "allowed": allowed,
                 "allowed_names": " or ".join(ai_connections.PERSONAL_LABELS[x] for x in allowed)}
 
+    def fs_view(self, user_id: str, role: str) -> dict[str, Any] | None:
+        """Their own FreeScout (round 5, freescout_people.py): signed in or not, and whether their FreeScout account sees
+        the mailboxes of their projects. None when the team's freescout-mcp isn't set up. Never the sign-in."""
+        from .. import freescout_people
+
+        if not freescout_people.available(self.athena):
+            return None
+        return {**freescout_people.summary(self.athena, user_id), "role_ok": role in freescout_people.ROLES}
+
     # --- the list ---
 
     def rows(self, viewer: Principal, settings: Any, names: dict[str, str]) -> list[dict[str, Any]]:
+        from .. import freescout_people  # each person's own FreeScout: state only (round 5)
         from ..ai_connections import summary as ai_summary  # each person's own AI: state only (round 4)
+
+        fs_on = freescout_people.available(self.athena)
 
         zone = self.zone(viewer)
         products = {p.id: p.name or p.slug for p in self.athena.products.all()}
@@ -615,7 +629,8 @@ class People:
                         "role": u.role, "role_label": ROLE_LABELS.get(u.role, u.role), "status": status, "last": last,
                         "chips": self.chips(u, products), "disabled": u.disabled, "yaml": u.source == "athena.yaml",
                         "ai": [a["name"] + (" ✓" if a["state"] == "connected" else " · problem" if a["state"] == "problem" else "")
-                               for a in ai_summary(self.db, u.id) if a["state"] in ("connected", "problem")]})
+                               for a in ai_summary(self.db, u.id) if a["state"] in ("connected", "problem")],
+                        "fs": freescout_people.summary(self.athena, u.id) if fs_on else None})
         order = {r: i for i, r in enumerate(ROLE_ORDER)}
         out.sort(key=lambda r: (r["disabled"], order.get(r["role"], 9), r["name"].lower()))
         return out
@@ -757,7 +772,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         response = page(request, "people.html", p, rows=shown, total=len(rows), counts=filter_counts(rows), filters=FILTERS,
                         show=kind, q=q, qs=("?" + urlencode(keep)) if keep else "", d=d,
                         selected=user.id if user is not None else None, settings=settings, enforced=people.enforced,
-                        done=request.query_params.get("done", ""), level_means=LEVEL_MEANS, **ctx)
+                        done=request.query_params.get("done", ""), level_means=LEVEL_MEANS,
+                        fs_on=fs_available(athena), **ctx)
         response.status_code = status
         return response
 

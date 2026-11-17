@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Each support agent connects their own FreeScout
+
+- **The team's freescout-mcp** ([ma-04/freescout-mcp](https://github.com/ma-04/freescout-mcp), HTTP mode): its address and token on Settings → Connections → FreeScout → *People's own FreeScout access* (token encrypted; `FREESCOUT_MCP_URL` / `FREESCOUT_MCP_TOKEN` as defaults), with a Test (`/healthz` and an MCP `initialize`). docker-compose.yml has an optional `freescout-mcp` profile, built from GitHub at commit `36f6c17`, not published outside the compose network, replies off. Intake stays the Admin's API connector.
+- **Your accounts** (`/account/ai`, was Connect your AI): a FreeScout card beside your AI. Your FreeScout email and password (recommended) or a browser cookie for SSO installs, encrypted, never shown back; Test and Disconnect. Also a first-day step (`/welcome/freescout`, after Crisp) and a row in the chat home's "Finish your setup".
+- **Access checked against Athena.** Test signs in as you through freescout-mcp (`whoami`, `list_mailboxes`) and checks your account sees the mailboxes mapped to your projects: "Signed in as Sam Rivera · Support, Billing". People shows "✓ All their projects' mailboxes", "✗ No access to Billing (Dokan)" or "Not connected", with *Check again* for one person or everyone. Re-checked daily by the supervisor; losing access notifies the person and Admins.
+- **Athena works FreeScout as you** in your chats: reads at L0, notes, tags and reply drafts at L2 (you send drafts from FreeScout), closing at L3 with a confirmation card. One session per run with your identity, closed after; background work never uses it, and nothing sends a customer reply.
+
 ### The redesign: onboarding for everyone, in the purple glass look
 
 - **A new console look.** Dark purple glass, Apple-like type, the mini owl, checked brand tiles for every service, a left sidebar with a project switcher, and phone-width layouts. `/settings/design` shows every component.

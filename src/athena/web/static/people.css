@@ -209,3 +209,9 @@ label.pp-proj-head { cursor: pointer; }
   .pp-head { flex-wrap: wrap; }
   .pp-who .row { flex-direction: column; gap: 4px; }
 }
+
+/* Round 5 · their own FreeScout (people.html chips, people_person.html "Their FreeScout") */
+.pp-fs-all { margin: 0; display: inline-flex; }
+.pp-fs-all .btn .brand-tile { margin-right: 6px; }
+.chip.pp-fs.ok { color: var(--ok-2, #86EFC0); border-color: rgba(52,211,153,.35); }
+.chip.pp-fs.bad { color: var(--warn, #FCD38A); border-color: rgba(252,211,138,.35); }

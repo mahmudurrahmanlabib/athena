@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from . import ai_connections, scope
+from . import ai_connections, freescout_people, scope
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
 from .access import Access
 from .accounts import Accounts, DbIdentityProvider
@@ -295,6 +295,11 @@ class Athena:
                 stats["calendar"] = cal
         except Exception:
             log.exception("calendar failed")
+        try:  # people's own FreeScout: everyone's access checked again once a day, in the background (reads only)
+            if (fs := freescout_people.tick(self)) is not None:
+                stats["freescout_people"] = fs
+        except Exception:
+            log.exception("FreeScout access check failed")
         stats["started"] = await self._dispatch_work()
         try:  # Settings → Data & retention: keep periods, applied once a day
             if (kept := Retention(self).tick()) is not None:
@@ -475,9 +480,12 @@ class Athena:
                     case_id = None
         ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id)
         model_id, run_env = ai_connections.for_chat(self, operator, model_id)
+        # Their own FreeScout (freescout_people.py): tools that act as them, one MCP session for this run, closed after.
+        fs_tools, fs_session = freescout_people.chat_tools(self, operator, origin)
         try:
             return await self.brain.run(prompt, ctx=ctx, history=history, listener=listener, permission=permission,
-                                        cancel=cancel, extra_tools=extra_tools, model_id=model_id, run_env=run_env)
+                                        cancel=cancel, extra_tools=[*(extra_tools or []), *fs_tools] if fs_tools else extra_tools,
+                                        model_id=model_id, run_env=run_env)
         except ai_connections.PersonalAIError:
             raise
         except BrainUnavailable as e:
@@ -485,6 +493,9 @@ class Athena:
             if provider is not None and operator:  # their own sign-in failed: on their card, in one line for them
                 raise ai_connections.run_failed(self, operator, provider, str(e)) from e
             raise
+        finally:
+            if fs_session is not None:
+                await fs_session.close()
 
     # ----- hooks ------------------------------------------------------------------
 

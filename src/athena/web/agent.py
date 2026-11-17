@@ -87,24 +87,39 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if user is None:
             return None
         profile = Profile.from_dict(user.profile)
+        order = setup.steps_for(athena)
         steps = [{"key": s["key"], "title": s["title"], "sub": s["sub"], "state": setup.step_state(profile, s["key"]),
-                  "href": f"/welcome/{s['key']}"} for s in ui.AGENT_SETUP_STEPS if s["key"] in setup.STEPS]
-        from .. import ai_connections
+                  "href": f"/welcome/{s['key']}"} for s in ui.AGENT_SETUP_STEPS if s["key"] in order]
+        from .. import ai_connections, freescout_people
 
         for step in steps:  # Connect your AI is done when one of their own AI is connected (wherever they did it),
             if step["key"] == "claude" and ai_connections.allowed(athena.db):  # and open until then unless skipped
                 own = ai_connections.connected(athena.db, p.id)
                 step["state"] = "done" if own else ("skipped" if step["state"] == "skipped" else "")
+            if step["key"] == "freescout":  # the same for their own FreeScout (round 5)
+                own = freescout_people.get(athena, p.id) is not None
+                step["state"] = "done" if own else ("skipped" if step["state"] == "skipped" else "")
         left = [s["key"] for s in steps if not s["state"]]
-        nxt = setup.next_step(profile)
+        nxt = setup.next_step(profile, steps=order)
         return {"steps": steps, "left": len(left), "next": nxt if nxt in left else (left[0] if left else None)}
 
     @app.get("/api/me/morning", tags=["me"])
     async def api_morning(project: str = "", p: Principal = Depends(require)) -> dict[str, Any]:
         """Your day (C1): greeting, shift, projects, what needs you (most urgent first, with time estimates), what Athena
         already did since your last shift, meetings, your auto-send choice, today's quests, the home's glance (counts
-        for the chat app's tiles) and, for everyone but Admins, your own setup steps (my_setup, null when none)."""
-        return {**mornings.morning(athena, p, project_id=project or None), "my_setup": my_setup(p)}
+        for the chat app's tiles) and, for everyone but Admins, your own setup steps (my_setup, null when none); your own
+        FreeScout (my_freescout: state in words, null when the team hasn't set it up or your role doesn't use it)."""
+        return {**mornings.morning(athena, p, project_id=project or None), "my_setup": my_setup(p), "my_freescout": my_freescout(p)}
+
+    def my_freescout(p: Principal) -> dict[str, Any] | None:
+        """Round 5: their own FreeScout, for the chat home (words, never the sign-in). None when it isn't for them."""
+        from .. import freescout_people
+
+        if not freescout_people.available(athena) or p.role not in freescout_people.ROLES:
+            return None
+        card = freescout_people.status_for(athena, p.id)
+        return {key: card[key] for key in ("state", "words", "checked", "page", "chat_link")} | {
+            "access_words": card.get("access_words") or ""}
 
     @app.get("/api/me/projects", tags=["me"])
     async def api_projects(p: Principal = Depends(require)) -> list[dict[str, Any]]:
@@ -123,7 +138,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         briefing = None
         if member is not None and member.opted_in_at:
             briefing = {"at": member.briefing_time, "sent": athena.db.kv_get("team_briefing", member.id) == today}
-        left = [s for s in setup.unfinished(profile) if s != "password"] if user is not None and p.role != "admin" else []
+        left = [s for s in setup.unfinished(profile, setup.steps_for(athena)) if s != "password"] \
+            if user is not None and p.role != "admin" else []
         streak = None
         if data.get("quests"):  # quests are on: show the streak beside them (days they don't work don't break it)
             from .. import goals
@@ -186,33 +202,37 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     def wizard(request: Request, p: Principal, step: str, template: str, **ctx: Any) -> HTMLResponse:
         user, profile = person(p)
         ctx.setdefault("profile", profile)
-        i = setup.STEPS.index(step)
-        steps = setup.wizard_steps(profile, ui.AGENT_SETUP_STEPS)
-        from .. import ai_connections
+        order = setup.steps_for(athena)
+        i = order.index(step)
+        steps = setup.wizard_steps(profile, [s for s in ui.AGENT_SETUP_STEPS if s["key"] in ("password", *order)])
+        from .. import ai_connections, freescout_people
 
         if ai_connections.connected(athena.db, p.id):  # Connect your AI is done once one of their own AI is connected
             steps = [{**s, "done": True} if s["key"] == "claude" else s for s in steps]
+        if freescout_people.get(athena, p.id) is not None:  # and Connect your FreeScout once theirs is (round 5)
+            steps = [{**s, "done": True} if s["key"] == "freescout" else s for s in steps]
         return page(request, template, p, user=user, who=setup.setup_by(athena, user),
                     wizard_steps=steps, wizard_current=step,
-                    role_label=ROLE_LABELS.get(p.role, p.role), back_url="/account" if i == 0 else f"/welcome/{setup.STEPS[i - 1]}",
+                    role_label=ROLE_LABELS.get(p.role, p.role), back_url="/account" if i == 0 else f"/welcome/{order[i - 1]}",
                     skip_action=f"/welcome/skip/{step}", done=request.query_params.get("done", ""), **ctx)
 
     def advance(p: Principal, step: str, *, skipped: bool = False) -> RedirectResponse:
         profile = mark_onboarding(athena.db, p.id, step, by=p.id, skipped=skipped, org_id=org)
-        nxt = setup.next_step(profile, after=step)
-        return RedirectResponse(f"/welcome/{nxt}" if nxt and step != setup.STEPS[-1] else "/morning?done=welcome", status_code=303)
+        order = setup.steps_for(athena)
+        nxt = setup.next_step(profile, after=step, steps=order)
+        return RedirectResponse(f"/welcome/{nxt}" if nxt and step != order[-1] else "/morning?done=welcome", status_code=303)
 
     @app.get("/welcome", include_in_schema=False)
     async def welcome(p: Principal = Depends(require)) -> RedirectResponse:
         _, profile = person(p)
-        nxt = setup.next_step(profile)
+        nxt = setup.next_step(profile, steps=setup.steps_for(athena))
         return RedirectResponse(f"/welcome/{nxt}" if nxt else "/morning", status_code=303)
 
     @app.post("/welcome/skip/{step}", include_in_schema=False)
     async def skip(step: str, request: Request, p: Principal = Depends(require)) -> RedirectResponse:
         form = await request.form()
         check_csrf(p, str(form.get("token", "")))
-        if step not in setup.STEPS:
+        if step not in setup.steps_for(athena):
             raise HTTPException(404)
         person(p)
         return advance(p, step, skipped=True)
@@ -300,6 +320,26 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         check_csrf(p, str(form.get("token", "")))
         person(p)
         return advance(p, "claude")
+
+    # --- Round 5: Connect your FreeScout (only once an Admin set up the team's freescout-mcp) ---
+
+    @app.get("/welcome/freescout", response_class=HTMLResponse, include_in_schema=False)
+    async def freescout_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
+        from .. import freescout_people
+        from .freescout_people import card as fs_card
+
+        if not freescout_people.available(athena):
+            return RedirectResponse("/welcome", status_code=303)  # type: ignore[return-value]
+        return wizard(request, p, "freescout", "welcome_freescout.html", fs=fs_card(athena, p), back="/welcome/freescout",
+                      projects=[x.name or x.slug for x in mornings.projects_of(athena, p)],
+                      continue_label="Continue", error=request.query_params.get("error", ""))
+
+    @app.post("/welcome/freescout", include_in_schema=False)
+    async def freescout_save(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await request.form()
+        check_csrf(p, str(form.get("token", "")))
+        person(p)
+        return advance(p, "freescout")
 
     # --- A5 Working hours ---
 

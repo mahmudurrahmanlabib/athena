@@ -12,6 +12,8 @@ Derived at the moment a person looks, only from records they may see; nothing is
 - send_failed  an approved send that failed in the last 3 days, on a case they may see (reviewers)
 - knowledge    proposed knowledge waiting to be verified (Leads and Admins)
 - password     a temporary password that expires within a day, or already has (Admins, with accounts on)
+- freescout    someone lost FreeScout access they had, or their FreeScout sign-in stopped working (that person, and
+               every Admin), until a check finds it back (freescout_people.py)
 An item is unread when it happened after their "seen up to" time.
 
     for_principal(athena, principal, limit=20) -> [{id, kind, title, detail, href, at, tone, unread}]
@@ -108,7 +110,7 @@ def _collect(athena: Athena, principal: Principal, *, at: datetime | None = None
     at = _naive(at or now())
     principal = athena.identity.get(principal.id) or principal
     items: list[dict[str, Any]] = []
-    for source in (_approvals, _new_cases, _assigned, _incidents, _auto_sends, _failed_sends, _knowledge, _passwords):
+    for source in (_approvals, _new_cases, _assigned, _incidents, _auto_sends, _failed_sends, _knowledge, _passwords, _freescout):
         try:
             items += source(athena, principal, at)[:PER_KIND]
         except Exception:  # one source failing leaves the others
@@ -304,6 +306,12 @@ def _passwords(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any
                              "They haven't signed in yet. Remind them, or give them a new one.", f"/settings/users/{u.id}",
                              expires - PASSWORD_WARNING, "warn"))
     return out
+
+
+def _freescout(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    from .freescout_people import notifications as lost
+
+    return [_item(i["kind"], i["id"], i["title"], i["detail"], i["href"], i["at"], i["tone"]) for i in lost(athena, p, at)]
 
 
 def as_json(item: dict[str, Any]) -> dict[str, Any]:

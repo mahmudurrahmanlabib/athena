@@ -456,6 +456,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     from . import personal_ai as personal_ai_web  # round 4: Connect your AI, /account/ai and /api/me/ai
 
     personal_ai_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf)
+    from . import freescout_people as freescout_people_web  # round 5: each person's own FreeScout, the team's freescout-mcp
+
+    freescout_people_web.install(app, athena, require=reviewer, check_csrf=check_csrf)
 
     @app.post("/ui/cases/{case_id}/work")
     async def ui_work(case_id: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:

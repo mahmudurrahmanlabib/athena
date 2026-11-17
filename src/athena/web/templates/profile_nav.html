@@ -6,7 +6,7 @@
   <a class="subnav-back" href="{{ '/morning' if has_morning else '/' }}">{{ ui.icon('chevron-left', 14) }}{{ 'Back to your morning' if has_morning else 'Back to console' }}</a>
   <span class="eyebrow">Your account</span>
   {%- for key, label, href, icon in [('profile', 'Profile', '/account/profile', 'user'), ('hours', 'Working hours', '/account/hours', 'clock'),
-                                     ('calendar', 'Calendar', '/account/calendar', 'calendar'), ('ai', 'Connect your AI', '/account/ai', 'sparkles'),
+                                     ('calendar', 'Calendar', '/account/calendar', 'calendar'), ('ai', 'Your accounts', '/account/ai', 'sparkles'),
                                      ('connections', 'Connections', '/account/profile#connections', 'link'),
                                      ('notifications', 'Notifications', '/account/profile#notifications', 'bell'),
                                      ('autosend', 'Athena sends my replies', '/account/profile#autosend', 'send'), ('security', 'Security', '/account', 'lock')] %}

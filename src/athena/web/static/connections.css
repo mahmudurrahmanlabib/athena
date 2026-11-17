@@ -95,3 +95,14 @@
 .cx-grid > .cx-wide { grid-column: 1 / -1; }
 .cx-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .cx-fieldset > legend { padding: 0; margin: 0 0 10px; }
+
+/* Round 5 · People's own FreeScout access (templates/_freescout_people_team.html) */
+.fs-team { margin-top: 24px; }
+.fs-team-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.fs-team-head h2 { margin: 0; }
+.fs-team .pa-line { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 14px; line-height: 1.5; color: var(--tx-2); }
+.fs-team .pa-line > svg { flex: none; margin-top: 2px; color: var(--lav-3, #CBBEFF); }
+.fs-team .pa-line.warn-text > svg { color: var(--warn, #FCD38A); }
+.fs-team-foot { display: flex; flex-direction: column; gap: 10px; }
+.fs-team-foot form { margin: 0; }
+.fs-team .cx-note { display: flex; gap: 6px; align-items: flex-start; }

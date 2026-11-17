@@ -5,6 +5,7 @@
 #   https         Caddy in front, with automatic HTTPS for ATHENA_DOMAIN
 #   n8n           n8n workflows                      (or connect your own: Settings → Services)
 #   uptime-kuma   Uptime Kuma monitors               (or connect your own: Settings → Services)
+#   freescout-mcp ma-04/freescout-mcp for people's own FreeScout (or run your own: Settings → Connections → FreeScout)
 services:
   athena:
     build:
@@ -112,6 +113,30 @@ services:
       - uptime-kuma-data:/app/data
     ports:
       - "127.0.0.1:3001:3001"          # its webhook to Athena: http://athena:8088/webhooks/monitoring
+
+  freescout-mcp:
+    # People's own FreeScout (docs/DEPLOYMENT.md, docs/CONNECTORS.md): https://github.com/ma-04/freescout-mcp in HTTP
+    # mode, built from GitHub at a pinned commit. One server for the team; each person's FreeScout sign-in travels in
+    # their own requests from Athena. No port is published: only containers on this compose network reach it, at
+    # http://freescout-mcp:8787/mcp (set FREESCOUT_MCP_URL to that in .env). Intake stays the `freescout` API connector.
+    build:
+      context: https://github.com/ma-04/freescout-mcp.git#36f6c17fb16bd8808812cd0b75d055c316c3717f
+    image: athena-freescout-mcp:36f6c17
+    profiles: [freescout-mcp]
+    restart: unless-stopped
+    environment:
+      FREESCOUT_URL: ${FREESCOUT_URL:-}            # your FreeScout, e.g. https://help.example.com (the server refuses to start without it)
+      MCP_TOKEN: ${FREESCOUT_MCP_TOKEN:-}          # the same value Athena reads as FREESCOUT_MCP_TOKEN (openssl rand -hex 32)
+      MCP_HOST: 0.0.0.0                            # inside the container only: nothing is published
+      MCP_PORT: "8787"
+      MCP_ALLOW_PUBLIC_BIND: "1"                   # needed for 0.0.0.0; the compose network is the only way in
+      # FREESCOUT_REPLY_ENABLED stays unset, so freescout-mcp has no tool that emails a customer. Customer replies go out
+      # only after an approval in Athena, through the Admin's `freescout` API connector.
+    expose: ["8787"]
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
 
 volumes:
   athena-data:

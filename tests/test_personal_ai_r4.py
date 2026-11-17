@@ -465,7 +465,7 @@ def test_onboarding_step_is_connect_your_ai_with_the_remote_mcp_folded(athena):
     assert next(s for s in client.get("/api/me/morning").json()["my_setup"]["steps"] if s["key"] == "claude")["state"] == ""
     asyncio.run(ai.connect_claude(athena, athena.ids["sam"], SAM_TOKEN))
     assert next(s for s in client.get("/api/me/morning").json()["my_setup"]["steps"] if s["key"] == "claude")["state"] == "done"
-    assert "Connect your AI" in client.get("/account/profile").text  # the account nav and the Your AI row
+    assert "Your accounts" in client.get("/account/profile").text  # the account nav (round 5: Your AI and Your FreeScout)
     client.__exit__(None, None, None)
 
 

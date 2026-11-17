@@ -138,6 +138,31 @@
     <p class="pp-note">Only {{ first }} can connect or disconnect these. Athena never shows anyone the token, and background work never uses it.</p>
   </section>
 
+  {#- ---------- their own FreeScout (round 5): state only, never the sign-in ---------- #}
+  {%- if d.fs %}
+  <section class="pp-group" aria-labelledby="pp-fs-h">
+    <h3 id="pp-fs-h">Their FreeScout</h3>
+    <div class="pp-box">
+      <div class="pp-line">
+        <span class="pp-line-text"><span class="cluster">{{ ui.brand_tile('freescout', 20) }}{% if d.fs.state == 'none' %}Not connected{% elif d.fs.as %}Signed in as {{ d.fs.as }}{% else %}FreeScout{% endif %}</span>
+          <span class="meta{% if d.fs.tone == 'bad' %} warn-text{% endif %}">{% if d.fs.state == 'none' %}{% if d.fs.role_ok %}{{ first }} hasn’t connected their FreeScout. They do it in Your accounts, or in their first-day setup.{% else %}Their role doesn’t connect FreeScout.{% endif %}{% else %}{{ d.fs.line }}{% if d.fs.checked %} · checked {{ d.fs.checked }}{% endif %}{% endif %}</span>
+          {%- if d.fs.access and d.fs.access.mailboxes %}
+          <span class="meta">{% for m in d.fs.access.mailboxes %}{{ '✓' if m.ok else '✗' }} {{ m.mailbox }} ({{ m.project }}){% if not loop.last %} · {% endif %}{% endfor %}</span>
+          {%- endif %}
+        </span>
+        {{ ui.pill({'none': 'Not connected', 'problem': 'Problem', 'checking': 'Not checked'}.get(d.fs.state, 'Connected' if d.fs.tone == 'ok' else 'Missing access'), {'ok': 'ok', 'bad': 'warn'}.get(d.fs.tone, 'muted'), dot=true) }}
+      </div>
+      {%- if d.fs.state != 'none' %}
+      <div class="pp-line">
+        <span class="pp-line-text"><span class="meta">Signs in as {{ first }} through the team’s freescout-mcp and lists their mailboxes. It never changes anything.</span></span>
+        <form method="post" action="/settings/freescout-access/check/{{ uid }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('refresh', 14) }}Check again</button></form>
+      </div>
+      {%- endif %}
+    </div>
+    <p class="pp-note">Only {{ first }} can connect or disconnect it. Athena never shows anyone the password or cookie. Projects’ mailboxes come from Settings → Connections → FreeScout.</p>
+  </section>
+  {%- endif %}
+
   {#- ---------- account ---------- #}
   {% if is_self %}
   {% call ui.callout(tone='info', icon='user') %}<span>This is you. Change your own password and two-factor sign-in in <a href="/account">Your account</a>. If you lose them, another Admin resets them for you.</span>{% endcall %}

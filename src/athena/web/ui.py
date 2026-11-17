@@ -145,6 +145,7 @@ def gradient_for(key: str | None) -> str:
 AGENT_SETUP_STEPS = [
     {"key": "password", "title": "Your password", "sub": "Choose your own", "icon": "key"},
     {"key": "crisp", "title": "Crisp", "sub": "Your operator account", "icon": "message-circle"},
+    {"key": "freescout", "title": "FreeScout", "sub": "Your own FreeScout account", "icon": "inbox"},  # when set up (round 5)
     {"key": "claude", "title": "Connect your AI", "sub": "Claude Code or Codex, your own plan", "icon": "sparkles"},
     {"key": "hours", "title": "Working hours", "sub": "Days, hours, weekends", "icon": "clock"},
     {"key": "slack", "title": "Slack", "sub": "Athena in your DMs", "icon": "hash"},
@@ -311,7 +312,7 @@ def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require
         brand_categories=brands.CATEGORIES, gradient_for=gradient_for,
         avatar_info=lambda user, size=36, photo=True: avatar_info(athena, user, size, photo),
         shell_projects=shell_projects, settings_links=settings_links, settings_label=settings_label,
-        route_exists=lambda request, path: route_exists(request.app, path), agent_setup_steps=AGENT_SETUP_STEPS,
+        route_exists=lambda request, path: route_exists(request.app, path), agent_setup_steps=[x for x in AGENT_SETUP_STEPS if x["key"] != "freescout"],
     )
 
     @app.get("/settings", include_in_schema=False)

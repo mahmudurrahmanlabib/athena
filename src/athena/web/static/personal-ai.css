@@ -29,3 +29,11 @@
   .pa-code { font-size: 19px; }
   .pa-actions .meta { flex: 1 1 100%; }
 }
+
+/* Round 5 · Connect your FreeScout (templates/_freescout_card.html): on Your accounts and /welcome/freescout. */
+.fs-card { gap: 14px; }
+.fs-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; align-items: start; }
+.fs-row .field { margin: 0; }
+.fs-form .field-hint { margin-top: -4px; }
+.fs-card .pa-line b { color: var(--tx); font-weight: 600; }
+@media (max-width: 640px) { .fs-row { grid-template-columns: 1fr; } }

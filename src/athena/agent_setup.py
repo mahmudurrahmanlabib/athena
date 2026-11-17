@@ -1,4 +1,5 @@
-"""A person's own setup after their first sign-in (/welcome, web/agent.py): Crisp, their own Claude, hours, Slack.
+"""A person's own setup after their first sign-in (/welcome, web/agent.py): Crisp, their own FreeScout (round 5, when
+the team set it up), their own AI, hours, Slack.
 
 The steps (ui.AGENT_SETUP_STEPS, keys from profile.ONBOARDING_STEPS) each save through profile.mark_onboarding and can
 be skipped and revisited. What each one changes:
@@ -37,6 +38,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.agent_setup")
 
 STEPS = ("crisp", "claude", "hours", "slack")  # the steps after the password, in order
+# Round 5: "Connect your FreeScout" comes after Crisp once the team's freescout-mcp is set up (freescout_people.py).
+WITH_FREESCOUT = ("crisp", "freescout", "claude", "hours", "slack")
 NOTIFY_LEVELS = ("all", "important", "briefing")  # team.NOTIFY_LEVELS
 NOTIFY_LABELS = {"all": "Everything", "important": "Important only", "briefing": "Briefing only"}
 DAY_LABELS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
@@ -93,17 +96,24 @@ def wizard_steps(profile: Profile, base: list[dict[str, Any]]) -> list[dict[str,
     return out
 
 
-def next_step(profile: Profile, after: str | None = None) -> str | None:
+def steps_for(athena: Athena) -> tuple[str, ...]:
+    """The steps this team's people see: Connect your FreeScout only once an Admin set up the team's freescout-mcp."""
+    from .freescout_people import available
+
+    return WITH_FREESCOUT if available(athena) else STEPS
+
+
+def next_step(profile: Profile, after: str | None = None, steps: tuple[str, ...] = STEPS) -> str | None:
     """The next step to show: after `after` if given, else the first one not done or skipped yet."""
     if after is not None:
-        later = STEPS[STEPS.index(after) + 1:] if after in STEPS else STEPS
+        later = steps[steps.index(after) + 1:] if after in steps else steps
         return next((s for s in later if not step_state(profile, s)), later[0] if later else None)
-    return next((s for s in STEPS if not step_state(profile, s)), None)
+    return next((s for s in steps if not step_state(profile, s)), None)
 
 
-def unfinished(profile: Profile) -> list[str]:
+def unfinished(profile: Profile, steps: tuple[str, ...] = STEPS) -> list[str]:
     """The agent steps neither done nor skipped (the redirect after the first password and the morning nudge use it)."""
-    return [s for s in ("password", *STEPS) if not step_state(profile, s)]
+    return [s for s in ("password", *steps) if not step_state(profile, s)]
 
 
 def setup_by(athena: Athena, user: Any) -> dict[str, Any]:

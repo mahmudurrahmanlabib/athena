@@ -131,6 +131,12 @@ export function AthenaHomeSections({ project, temporary, starters }) {
   const ai = useLive(temporary ? null : 'me/ai', EVERY * 5).data;
   const noAi = !!ai && Array.isArray(ai.allowed) && ai.allowed.length > 0 && Array.isArray(ai.connected) && ai.connected.length === 0;
   const aiInMySetup = !admin && (m?.my_setup?.steps || []).some((st) => st.key === 'claude' && !st.state);
+  // Round 5: their own FreeScout (the morning's `my_freescout`, null when the team hasn't set it up): missing, or needing
+  // attention, and not already an open step of "Finish your setup".
+  const fs = m?.my_freescout && typeof m.my_freescout === 'object' ? m.my_freescout : null;
+  const mySetupShown = !admin && (m?.my_setup?.steps || []).length > 0 && m.my_setup.left > 0;
+  const fsInMySetup = !admin && (m?.my_setup?.steps || []).some((st) => st.key === 'freescout' && (!st.state || mySetupShown));
+  const fsRow = fs && !fsInMySetup && ['none', 'problem', 'missing'].includes(fs.state) ? fs : null;
   useEffect(() => {
     if (!m) return;
     store.set({ athenaMorning: m });
@@ -146,8 +152,8 @@ export function AthenaHomeSections({ project, temporary, starters }) {
       ${starters}
     </div>
     ${m && html`<${NeedsYou} m=${m} project=${project} agent=${agent} product=${product} several=${several} scope=${scope} onScope=${setScope} />`}
-    ${admin ? html`<${AdminSetup} agent=${agent} />` : m?.my_setup && html`<${MySetup} setup=${m.my_setup} project=${project} agent=${agent} />`}
-    ${noAi && !aiInMySetup && html`<${ConnectAi} />`}
+    ${admin ? html`<${AdminSetup} agent=${agent} />` : m?.my_setup && html`<${MySetup} setup=${m.my_setup} project=${project} agent=${agent} fs=${fs} />`}
+    ${((noAi && !aiInMySetup) || fsRow) && html`<${ConnectMine} ai=${noAi && !aiInMySetup} fs=${fsRow} />`}
     ${m?.meetings?.length > 0 && html`<${Meetings} meetings=${m.meetings} />`}
     ${!admin && m?.auto_send && html`<${AutoSend} auto=${m.auto_send} projects=${m.projects || []} onSaved=${morning.reload} />`}`;
 }
@@ -274,7 +280,8 @@ function AdminSetup({ agent }) {
 }
 
 // A person's own steps after their password (the console's /welcome), each doable by chatting with Athena or on its page.
-// Connect your AI (`claude`) is page-only: a token or a sign-in never goes through a chat.
+// Connect your AI (`claude`) and Connect your FreeScout (`freescout`) are page-only: a token or a sign-in never goes
+// through a chat.
 const MY_STEP_ASK = {
   crisp: 'Help me finish my Crisp setup: which of my Crisp inboxes are mine and which Crisp operator I am. Check it against Crisp, and save it only when I confirm.',
   hours: 'Set my working hours: ask me my days, hours, time zone, weekends and briefing time, then save them to my profile when I confirm.',
@@ -282,27 +289,37 @@ const MY_STEP_ASK = {
 };
 const STATE_WORDS = { done: 'Done', skipped: 'Skipped' };
 
-// Round 4: connect your own Claude Code or Codex, for anyone with none connected whose "Finish your setup" doesn't
-// already list it (Admins, and people who finished or skipped their other steps).
-function ConnectAi() {
+// Round 4 and 5: connect your own Claude Code or Codex, and your own FreeScout, for anyone missing them whose "Finish your
+// setup" doesn't already list them (Admins, and people who finished or skipped their other steps). Both are on Your
+// accounts (/account/ai): a token, a password or a cookie never goes through a chat.
+const FS_SUB = { none: 'Your own FreeScout account, so Athena works it as you', problem: 'Your sign-in doesn’t work any more' };
+function ConnectMine({ ai, fs }) {
+  const rows = [
+    ai && { key: 'ai', n: 'Connect your AI', s: 'Claude Code or Codex, your own plan', todo: true },
+    fs && { key: 'fs', n: fs.state === 'none' ? 'Connect your FreeScout' : 'Check your FreeScout',
+      s: FS_SUB[fs.state] || fs.access_words || fs.words || '', todo: fs.state === 'none' },
+  ].filter(Boolean);
+  const lede = ai && fs ? 'Your own AI and your own FreeScout: each works only as you, in your chats.'
+    : ai ? 'Chat with Athena on your own Claude or ChatGPT plan. It runs only your chats; background work stays on the team’s AI.'
+      : 'Athena checks your FreeScout account sees your projects’ mailboxes, and works FreeScout as you in your chats.';
   return html`<section class="card setup-mine" aria-labelledby="setup-ai-h">
     <div class="setup-mini-top">
-      <span class="ico ac"><${Icon} name="sparkle" size=${16} /></span>
-      <div class="setup-mini-t"><h2 id="setup-ai-h">Finish your setup</h2>
-        <p>Chat with Athena on your own Claude or ChatGPT plan. It runs only your chats; background work stays on the team’s AI.</p></div>
+      <span class="ico ac"><${Icon} name=${ai ? 'sparkle' : 'person'} size=${16} /></span>
+      <div class="setup-mini-t"><h2 id="setup-ai-h">Finish your setup</h2><p>${lede}</p></div>
     </div>
-    <ul class="setup-steps" style="grid-template-columns: 1fr"><li class="next">
-      <span class="st-mark todo" style="width: 20px; height: 20px" aria-label="To do"></span>
-      <span class="t"><span class="n">Connect your AI</span><span class="s">Claude Code or Codex, your own plan</span></span>
-      <span class="acts"><a class="btn btn-sm" href=${pageHref('/account/ai')} aria-label="Open Connect your AI">Open</a></span>
-    </li></ul>
+    <ul class="setup-steps" style="grid-template-columns: 1fr">${rows.map((r, i) => html`<li key=${r.key} class=${cx(i === 0 && 'next')}>
+      <span class=${cx('st-mark', r.todo ? 'todo' : 'skipped')} style="width: 20px; height: 20px" aria-label=${r.todo ? 'To do' : 'Needs attention'}>${r.todo ? null : html`<${Icon} name="arrow-right" size=${12} />`}</span>
+      <span class="t"><span class="n">${r.n}</span><span class="s">${r.s}</span></span>
+      <span class="acts"><a class="btn btn-sm" href=${pageHref('/account/ai')} aria-label=${`Open ${r.n}`}>Open</a></span>
+    </li>`)}</ul>
   </section>`;
 }
 
-function MySetup({ setup, project, agent }) {
+function MySetup({ setup, project, agent, fs }) {
   const steps = Array.isArray(setup?.steps) ? setup.steps : [];
   if (!steps.length || !(setup.left > 0)) return null;
-  const done = steps.filter((st) => st.state === 'done').length;
+  const fsAttention = !!fs && ['problem', 'missing'].includes(fs.state);
+  const done = steps.filter((st) => st.state === 'done' && !(st.key === 'freescout' && fsAttention)).length;
   return html`<section class="card setup-mine" aria-labelledby="setup-mine-h">
     <div class="setup-mini-top">
       <span class="ico ac"><${Icon} name="person" size=${16} /></span>
@@ -310,11 +327,14 @@ function MySetup({ setup, project, agent }) {
         <p>${done} of ${steps.length} done. Each step takes a minute, here in chat or on its page. Skipped steps stay open for later.</p></div>
     </div>
     <ul class="setup-steps">${steps.map((st) => {
+      // Their FreeScout is connected but can't see a project's mailbox, or its sign-in stopped working: say so here.
+      const attention = st.key === 'freescout' && st.state === 'done' && fsAttention;
+      if (attention) st = { ...st, state: '', sub: fs.access_words || fs.words || st.sub, attention: true };
       const open = !st.state;
-      const page = pageHref(st.key === 'claude' ? '/account/ai' : st.href || `/welcome/${st.key}`);
+      const page = pageHref(st.key === 'claude' || st.key === 'freescout' ? '/account/ai' : st.href || `/welcome/${st.key}`);
       return html`<li key=${st.key} class=${cx(open && st.key === setup.next && 'next')}>
-        <span class=${cx('st-mark', st.state === 'done' ? 'ok' : st.state === 'skipped' ? 'skipped' : 'todo')} style="width: 20px; height: 20px"
-          aria-label=${STATE_WORDS[st.state] || 'To do'}>${st.state === 'done' ? html`<${Icon} name="check" size=${12} />` : st.state === 'skipped' ? html`<${Icon} name="arrow-right" size=${12} />` : null}</span>
+        <span class=${cx('st-mark', st.state === 'done' ? 'ok' : st.state === 'skipped' || st.attention ? 'skipped' : 'todo')} style="width: 20px; height: 20px"
+          aria-label=${st.attention ? 'Needs attention' : STATE_WORDS[st.state] || 'To do'}>${st.state === 'done' ? html`<${Icon} name="check" size=${12} />` : st.state === 'skipped' || st.attention ? html`<${Icon} name="arrow-right" size=${12} />` : null}</span>
         <span class="t"><span class="n">${st.title}</span><span class="s">${STATE_WORDS[st.state] ? `${STATE_WORDS[st.state]} · ${st.sub}` : st.sub}</span></span>
         <span class="acts">
           ${open && agent && MY_STEP_ASK[st.key] && html`<button class="btn btn-g btn-sm btn-chat" aria-label=${`Do ${st.title} in chat`}

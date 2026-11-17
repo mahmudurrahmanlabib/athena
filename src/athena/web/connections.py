@@ -610,9 +610,12 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         test_details = ((current or {}).get("test") or {}).get("details") or {}
         mailboxes = found.get("mailboxes") or test_details.get("mailboxes") or {}
         teams = athena.access.teams() if athena.access is not None else []
+        from ..freescout_people import team_view  # round 5: People's own FreeScout access (the team's freescout-mcp)
+
         return kind_page(request, p, "connections_freescout.html", "freescout", mode=mode, conn=current, cname=name,
                          read_only=read_only, mailboxes=mailboxes, fs_users=found.get("users") or [], teams=teams,
-                         products=products(), revealed=revealed)
+                         products=products(), revealed=revealed, people_access=team_view(athena),
+                         people_done=request.query_params.get("done", ""))
 
     async def freescout_discover(name: str) -> None:
         """After a test: the mailboxes and users this API key sees, for the pickers (kept in kv, no secrets)."""

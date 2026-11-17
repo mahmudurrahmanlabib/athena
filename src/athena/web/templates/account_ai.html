@@ -1,27 +1,39 @@
 {% extends "base.html" %}
-{#- Your account → Connect your AI (redesign round 4): each person's own Claude Code or Codex, for their own chats.
-    Rendered by web/personal_ai.py; the cards are templates/_ai_cards.html (also on /welcome/claude). -#}
+{#- Your account → Your accounts (redesign round 4, round 5): each person's own Claude Code or Codex, for their own chats,
+    and their own FreeScout. Rendered by web/personal_ai.py; the cards are templates/_ai_cards.html (also on /welcome/claude)
+    and templates/_freescout_card.html (also on /welcome/freescout). The address stays /account/ai. -#}
 {% import "_ui.html" as ui %}
 {% set side_on = true %}
-{% block title %}Connect your AI{% endblock %}
+{% block title %}Your accounts{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/personal-ai.css?v={{ static_v() }}"><script src="/static/personal-ai.js?v={{ static_v() }}" defer></script>{% endblock %}
-{% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Connect your AI', none)]) }}{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Your accounts', none)]) }}{% endblock %}
 {% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
 {% block content %}
 {%- set done = request.query_params.get('done', '') %}
 {%- set error = request.query_params.get('error', '') %}
 <div class="ev-page pa-page">
-{% call ui.page_head("Connect your AI", "Bring your own Claude or ChatGPT plan. Athena thinks with it in your chats; nobody else’s chats and no background work ever use it.") %}
+{% call ui.page_head("Your accounts", "Connect your AI and your FreeScout. Each works only as you, in your own chats: nobody else’s chats and no background work ever use them.") %}
   {{ ui.pill('Private to you', 'info', dot=true, cls='lg') }}
 {% endcall %}
 
 {%- if error %}{{ ui.callout(error, 'bad', role='alert') }}
+{%- elif done == 'fs-connected' %}{{ ui.callout("FreeScout is connected, and your account sees every mailbox of your projects.", 'ok', role='status') }}
+{%- elif done == 'fs-missing' %}{{ ui.callout("FreeScout is connected, but your account can’t see every mailbox of your projects. The FreeScout card says which.", 'warn', role='status') }}
+{%- elif done == 'fs-problem' %}{{ ui.callout("Saved, but FreeScout didn’t accept it. The FreeScout card says what went wrong.", 'warn', role='status') }}
+{%- elif done == 'fs-removed' %}{{ ui.callout("Disconnected. Athena deleted your FreeScout sign-in.", 'ok', role='status') }}
 {%- elif done == 'claude-code' %}{{ ui.callout("Claude Code is connected and answered a test. Your chats can use it now.", 'ok', role='status') }}
 {%- elif done == 'codex' %}{{ ui.callout("Codex is connected and answered a test. Your chats can use it now.", 'ok', role='status') }}
 {%- elif done.endswith('-problem') %}{{ ui.callout("Saved, but the test didn’t work. The card below says what went wrong.", 'warn', role='status') }}
 {%- elif done.endswith('-tested') %}{{ ui.callout("Test passed: it answered with your account.", 'ok', role='status') }}
 {%- elif done.endswith('-removed') %}{{ ui.callout("Disconnected. Athena deleted your sign-in for it.", 'ok', role='status') }}
 {%- elif done == 'use' %}{{ ui.callout("Saved. New chats use your choice.", 'ok', role='status') }}{% endif %}
+
+{%- if fs %}
+<section class="ev-section" aria-labelledby="acc-fs">
+  <div class="ev-lead"><h2 id="acc-fs" class="ev-h2">Your FreeScout</h2><span>Your own FreeScout account. In your chats Athena reads and works conversations as you: what your account sees, nothing more.</span></div>
+  {% include "_freescout_card.html" %}
+</section>
+{%- endif %}
 
 {% include "_ai_cards.html" %}
 </div>

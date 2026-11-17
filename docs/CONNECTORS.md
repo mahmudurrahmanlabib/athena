@@ -23,6 +23,8 @@ raw list.
 |---|---|---|---|
 | `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`) |
 | `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders` |
+
+Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
 | `crisp` | webhook `message:send`, plus a catch-up poll with `crisp_history` | operator messages | `website_id`, `identifier`, `key`, `webhook_secret`, `poll_seconds` (300), `catchup_hours` (24) |
 | `chatwoot` | webhook `message_created` (signed) | agent messages on the conversation's channel | `url`, `account_id`, `api_token`, `webhook_secret`, `inbox_ids` |
 | `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |
@@ -107,6 +109,50 @@ Until this connector shipped, the n8n workflow "Klasio AppSumo - Q&A alerts (Sla
 - **Intake** polls `list_conversations` for each folder in `folders` (default `unassigned`, `mine`, `assigned`) and opens only the active conversations whose thread count changed since the last poll. Each one opened is a page load on FreeScout, so keep `poll_seconds` at 120 or more on busy inboxes. There is no webhook.
 - **Delivery** never reaches the customer directly. freescout-mcp has no send tool, so every approved reply, follow-up, and auto-acknowledgment is saved with `save_draft`, and that agent sends it from FreeScout. Athena counts a reply as sent once the draft is saved. Set `policy.auto_acknowledge: false` if ack drafts are noise.
 - **Tools** match the `freescout` connector: `<name>_get_conversation`. To give Athena freescout-mcp's other tools (search, notes, tags, close), also list the server under `mcp_servers` with a level per tool group.
+
+### Each person's own FreeScout (people's FreeScout access)
+
+The `freescout` connector above is the team's intake: the Admin's API key, mailboxes → projects (`mailbox_products`),
+approved replies. On top of it, each support agent, Lead and Admin can connect **their own** FreeScout account
+(`freescout_people.py`), through one shared [freescout-mcp](https://github.com/ma-04/freescout-mcp) in HTTP mode.
+
+- **Team side, once.** Settings → Connections → FreeScout → *People's own FreeScout access*: the freescout-mcp address
+  (its `/mcp` endpoint) and its `MCP_TOKEN`, encrypted with the server key (kv `freescout_people`/`server`). Without them
+  Athena reads `FREESCOUT_MCP_URL` and `FREESCOUT_MCP_TOKEN` from its environment. *Test* is `GET /healthz`, then an MCP
+  `initialize` with the token and nobody's FreeScout sign-in (freescout-mcp answers "Missing FreeScout identity" once
+  the token is right). docker-compose.yml's `freescout-mcp` profile runs it next to Athena (docs/DEPLOYMENT.md).
+- **Each person.** Your accounts (`/account/ai`, beside Connect your AI) and the first-day step `/welcome/freescout`
+  (after Crisp, shown once the team's server is set). Either their FreeScout email and password (recommended:
+  freescout-mcp signs in again by itself when FreeScout's session ends) or a browser cookie for single sign-on installs
+  (log in with *Remember me*, then copy `laravel_session` or `*_session` and `remember_web_…` as `name=value; …`).
+  Kept encrypted in `freescout_people` (migration 0901), never shown back. Test and Disconnect on the card.
+- **Checking access.** A check opens one MCP session with the person's identity headers (`X-FreeScout-User` +
+  `X-FreeScout-Password`, or `X-FreeScout-Cookie`, plus the bearer token) and calls `whoami` and
+  `list_mailboxes` (`include_folders: false`). Athena keeps their FreeScout user (id, name, role) and mailboxes with
+  `checked_at`, and compares: every mailbox mapped to a project they're on (Admins: every project) must be in their
+  list. Their card says "Signed in as Sam Rivera · Support, Billing"; People says "✓ All their projects' mailboxes",
+  "✗ No access to Billing (Dokan)" or "Not connected", and an Admin can *Check again* for one person or everyone
+  (`POST /settings/freescout-access/check[/{user_id}]`, `GET /api/users/{id}/freescout`). The supervisor tick checks
+  everyone once a day in the background (one session per person, two seconds apart; reads only). When a check finds
+  someone lost access they had, or their sign-in stopped working, the bell tells them and every Admin until a check
+  finds it back.
+- **Chat, as the person.** When someone chats with Athena (the chat app, a team-chat DM, their own Claude Code or Codex
+  through `athena mcp-serve`), their run gets `my_freescout` plus tools that go through freescout-mcp with **their**
+  identity: `my_freescout_get_conversation`, `_search_conversations`, `_customer_history`,
+  `_waiting_conversations` (L0); `_add_note`, `_add_tag`, `_save_draft` (L2; a draft only, they send it from FreeScout);
+  `_close_conversation` (L3: an approval card in the chat, so it's refused where there are no cards). One MCP session per
+  run, opened on first use and closed when the run ends. Writes are audited (`freescout_people.note`, `.tag`, `.draft`,
+  `.close`). Without a connection only `my_freescout` is offered, and it says where to connect.
+- **Never.** Background work (the proactive loop, intake, approved actions, voice) never gets a person's FreeScout, and
+  nothing here sends a customer reply: keep `FREESCOUT_REPLY_ENABLED` unset on freescout-mcp. Customer replies are still
+  approved in Athena and delivered by the API connector.
+
+| Endpoint | Who | What |
+| --- | --- | --- |
+| `GET /api/me/freescout` | the person | state in words, FreeScout user, mailboxes, access; never the sign-in |
+| `POST /api/me/freescout` `{method, email, password}` or `{cookie}` | Admin, Lead, Support engineer | connect and check |
+| `POST /api/me/freescout/test`, `/disconnect` | the person | check again; forget it |
+| `POST /settings/connections/freescout/people[/test, /remove]` | Admins, Operators | the team's freescout-mcp |
 
 ### Crisp
 

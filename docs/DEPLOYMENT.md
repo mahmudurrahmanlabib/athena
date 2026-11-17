@@ -37,8 +37,37 @@ Then put a model key in `.env` and run `docker compose up -d`.
 | `https` | Caddy on ports 80 and 443 with automatic HTTPS for `ATHENA_DOMAIN`. It routes `/` to the chat app and `/webhooks/`, `/voice/tools/`, `/api/events` and `/healthz` to Athena (`deploy/Caddyfile`). | your own proxy, as in `deploy/agentwebui/nginx.conf` |
 | `n8n` | n8n on `127.0.0.1:5678`. Set it to "Bundled" in Settings → Services. | Settings → Services → n8n → existing (URL and API key) |
 | `uptime-kuma` | Uptime Kuma on `127.0.0.1:3001`. Point its webhook notification at `http://athena:8088/webhooks/monitoring` with `Authorization: Bearer <ATHENA_MONITORING_TOKEN>`. | Settings → Services → Uptime Kuma → existing |
+| `freescout-mcp` | [freescout-mcp](https://github.com/ma-04/freescout-mcp) in HTTP mode, built from GitHub at commit `36f6c17`, for people's own FreeScout (below). Not published: only the compose network reaches `http://freescout-mcp:8787/mcp`. | your own freescout-mcp: its address and token in Settings → Connections → FreeScout |
 
 Athena's own console isn't published by any profile. Reach it on the server at `127.0.0.1:8088`.
+
+### People's own FreeScout (the `freescout-mcp` profile)
+
+New tickets come in through the Admin's `freescout` connector (the API & Webhooks module). Separately, each support
+agent can connect their own FreeScout account, so Athena checks it sees their projects' mailboxes and works FreeScout as
+them in their chats (docs/CONNECTORS.md). That goes through one shared freescout-mcp server:
+
+1. In `.env`:
+
+   ```sh
+   COMPOSE_PROFILES=core,freescout-mcp          # add it to the profiles you already use
+   FREESCOUT_URL=https://help.example.com       # your FreeScout (https; http only for localhost)
+   FREESCOUT_MCP_TOKEN=$(openssl rand -hex 32)  # paste the value; at least 32 characters
+   FREESCOUT_MCP_URL=http://freescout-mcp:8787/mcp
+   ```
+
+2. `docker compose up -d --build freescout-mcp`, then restart `athena` and `webui` so they read the two variables.
+   The image is built from `https://github.com/ma-04/freescout-mcp.git` at commit
+   `36f6c17fb16bd8808812cd0b75d055c316c3717f`; to move to a newer commit, change it in `docker-compose.yml` after
+   reading what changed.
+3. Settings → Connections → FreeScout → **People's own FreeScout access** shows the server (from the environment) and
+   **Test** checks `/healthz` and that it accepts the token. Saving an address and token there overrides the
+   environment, for a freescout-mcp you run elsewhere (on a Tailscale address, say).
+4. Map each mailbox to its project on the same page (the API connector's "Which project each mailbox is for"). People
+   then connect in Your accounts, or in their first-day setup.
+
+Leave `FREESCOUT_REPLY_ENABLED` unset: then freescout-mcp has no tool that emails a customer, and Athena never asks for
+one either way. Customer replies are approved in Athena and delivered by the API connector, as before.
 
 Images for amd64 and arm64 are built by `.github/workflows/images.yml` and pushed to GHCR on version tags (`v*`): `athena` from the `Dockerfile`, and `athena-webui` from `deploy/agentwebui/Dockerfile` with `webui/`.
 

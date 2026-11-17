@@ -115,7 +115,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     @app.get("/account/ai", response_class=HTMLResponse, include_in_schema=False)
     async def ai_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
-        response = page(request, "account_ai.html", p, account_tab="ai", ai=view(athena, p), back="/account/ai")
+        from .freescout_people import card as fs_card  # round 5: their own FreeScout, on the same page
+
+        response = page(request, "account_ai.html", p, account_tab="ai", ai=view(athena, p), back="/account/ai",
+                        fs=fs_card(athena, p))
         response.headers["Cache-Control"] = "no-store"
         return response
 

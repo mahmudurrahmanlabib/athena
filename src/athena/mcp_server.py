@@ -28,7 +28,8 @@ def context_from_env() -> ToolContext:
     )
 
 
-def build_server(athena: Any) -> Any:
+def build_server(athena: Any, extra: list[Any] | None = None) -> Any:
+    """`extra`: tools only this run gets, such as the person's own FreeScout (freescout_people.chat_tools)."""
     from mcp import types
     from mcp.server.lowlevel import Server
 
@@ -37,13 +38,13 @@ def build_server(athena: Any) -> Any:
     async def list_tools(_ctx: Any, _params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=[
             types.Tool(name=t["name"], description=t["description"], input_schema=t["input_schema"])
-            for t in athena.toolbox.definitions()
+            for t in athena.toolbox.definitions(extra)
         ])
 
     async def call_tool(_ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         ctx = ToolContext(origin=base.origin, case_id=base.case_id, incident_id=base.incident_id, actor=base.actor, run_id=base.run_id,
                           operator=base.operator)
-        outcome = await athena.toolbox.call(params.name, dict(params.arguments or {}), ctx)
+        outcome = await athena.toolbox.call(params.name, dict(params.arguments or {}), ctx, extra=extra)
         return types.CallToolResult(content=[types.TextContent(type="text", text=outcome.content)], is_error=outcome.is_error)
 
     return Server("athena", version=__version__, instructions=INSTRUCTIONS, on_list_tools=list_tools, on_call_tool=call_tool)
@@ -52,10 +53,16 @@ def build_server(athena: Any) -> Any:
 async def serve(athena: Any) -> None:
     from mcp.server.stdio import stdio_server
 
-    server = build_server(athena)
+    from .freescout_people import chat_tools
+
+    base = context_from_env()  # a person's chat on their own Claude Code or Codex: their FreeScout, as them, this run only
+    extra, session = chat_tools(athena, base.operator, base.origin)
+    server = build_server(athena, extra)
     await athena.start()
     try:
         async with stdio_server() as (read, write):
             await server.run(read, write, server.create_initialization_options())
     finally:
+        if session is not None:
+            await session.close()
         await athena.stop()
