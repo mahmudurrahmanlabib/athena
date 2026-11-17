@@ -41,13 +41,22 @@ export async function loadAthena() {
 const linking = new Map();
 export const linkedTo = (product, projects = store.get().projects) => projects.find((c) => c.config?.athena_product === product.id) || null;
 
+// A chat project with the product's name that isn't linked to anything yet (made by hand before Athena had the
+// project) becomes the linked one, with its chats and instructions, instead of a second project with the same name.
+const sameName = (product, projects = store.get().projects) => projects.find((c) => !c.config?.athena_product
+  && String(c.name || '').trim().toLowerCase() === String(product.name || '').trim().toLowerCase()) || null;
+
 export function chatProjectFor(product) {
   const found = linkedTo(product);
   if (found) return Promise.resolve(found);
   if (!linking.has(product.id)) {
     const agent = athenaAgent();
-    linking.set(product.id, api('/api/projects', { method: 'POST', body: { name: product.name, target: agent ? `agent:${ATHENA_AGENT}` : '',
-      config: { athena_product: product.id } } })
+    const mine = sameName(product);
+    linking.set(product.id, (mine
+      ? api(`/api/projects/${mine.id}`, { method: 'PATCH', body: { config: { ...(mine.config || {}), athena_product: product.id },
+        ...(!mine.target && agent ? { target: `agent:${ATHENA_AGENT}` } : {}) } })
+      : api('/api/projects', { method: 'POST', body: { name: product.name, target: agent ? `agent:${ATHENA_AGENT}` : '',
+        config: { athena_product: product.id } } }))
       .then(async (made) => { await loadProjects(); return made; })
       .finally(() => linking.delete(product.id)));
   }
