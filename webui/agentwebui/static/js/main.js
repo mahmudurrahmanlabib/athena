@@ -14,6 +14,7 @@ import { FilesScreen, FilePicker } from './files.js';
 import { AthenaScreen } from './athena.js';
 import { ProjectDialog, MoveDialog } from './projects.js';
 import { loadAthena } from './athena-home.js';
+import { loadVoice } from './athena-voice.js';
 import { createLanding } from './athena-landing.js';
 import { VoiceMode } from './voice.js';
 import { loadConfig, loadChats, loadProjects, onRoute, newChat, openPalette, openPicker, toggleSidebar, stop, renameChat, chatTarget, switchModel } from './actions.js';
@@ -154,6 +155,7 @@ async function boot() {
     brandDefaults(config.brand);
     await Promise.all([loadChats(), loadProjects()]);
     if (config.athena?.enabled) loadAthena().catch(() => {}); // the person's projects, profile and what needs them; not waited for
+    if (config.athena?.enabled) loadVoice(); // the team's ElevenLabs voice for read aloud and dictation, if set up
     const { chats, chatPrefs } = store.get();
     const landed = landing.arrive({ athena: !!config.athena?.enabled });
     if (landed && location.hash !== landed) history.replaceState(null, '', landed);

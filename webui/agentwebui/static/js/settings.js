@@ -6,7 +6,8 @@ import { Icon } from './icons.js';
 import { Logo, agentLogo, providerLogo } from './logos.js';
 import { THEMES, SWATCHES, FONTS, CODES, SIZES, ACCENTS, setPrefs, customVars, setChatPrefs, resetEverything } from './prefs.js';
 import { loadConfig, followChecks, targets, defaultTarget } from './actions.js';
-import { canDictate, canSpeak, voices, speak } from './voice.js';
+import { canDictate, canSpeak, voices, speak, useVoiceSupport, CloudVoiceNote, loadVoice } from './voice.js';
+import { useCloudVoice } from './athena-voice.js';
 import { confirm } from './ui.js';
 
 const NAV = [
@@ -353,29 +354,39 @@ function ChatSettings() {
 const LANGUAGES = [['', 'Same as the browser'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['bn-BD', 'Bengali'], ['hi-IN', 'Hindi'], ['es-ES', 'Spanish'],
   ['fr-FR', 'French'], ['de-DE', 'German'], ['it-IT', 'Italian'], ['pt-BR', 'Portuguese (Brazil)'], ['ar-SA', 'Arabic'], ['ja-JP', 'Japanese'], ['zh-CN', 'Chinese'], ['fi-FI', 'Finnish']];
 
+const BROWSER_VOICE = 'browser-default'; // with the team's ElevenLabs voice on, "the browser's own default" instead
 function Voice() {
   const prefs = useStore((s) => s.chatPrefs);
   const [list, setList] = useState(voices());
+  const cloud = useCloudVoice(); // the team's ElevenLabs voice, when Athena has one (athena-voice.js)
+  const can = useVoiceSupport();
+  useEffect(() => { if (store.get().config?.athena?.enabled) loadVoice(); }, []); // today's allowance, fresh
   useEffect(() => {
     if (!canSpeak) return undefined;
     const update = () => setList(voices());
     speechSynthesis.addEventListener?.('voiceschanged', update);
     return () => speechSynthesis.removeEventListener?.('voiceschanged', update);
   }, []);
-  return html`<${Page} title="Voice" sub="Speak instead of typing, hear replies, or talk hands-free in voice mode. It all runs in your browser; audio never reaches the server.">
+  const voiceName = !cloud.speak && prefs.voiceName === BROWSER_VOICE ? '' : prefs.voiceName;
+  return html`<${Page} title="Voice" sub=${cloud.speak || cloud.dictate
+    ? 'Speak instead of typing, hear replies, or talk hands-free in voice mode, in your team’s ElevenLabs voice.'
+    : 'Speak instead of typing, hear replies, or talk hands-free in voice mode. It all runs in your browser; audio never reaches the server.'}>
     <section class="ssec" style="gap: 0">
-      <div class="srow" style="border-top: 0; padding-top: 0"><div class="lab"><div class="t">Dictation and voice mode</div><div class="sub">Your words appear in the message box first.</div></div>
-        <span class=${cx('pill', canDictate ? 'ok' : 'warn')}>${canDictate ? 'Browser' : 'Not in this browser'}</span></div>
+      <${CloudVoiceNote} />
+      <div class="srow" style=${cloud.speak || cloud.dictate ? '' : 'border-top: 0; padding-top: 0'}><div class="lab"><div class="t">Dictation and voice mode</div><div class="sub">Your words appear in the message box first.</div></div>
+        <span class=${cx('pill', can.dictate ? 'ok' : 'warn')}>${cloud.dictate ? 'ElevenLabs' : canDictate ? 'Browser' : 'Not in this browser'}</span></div>
       <div class="srow"><div class="lab"><div class="t">Language</div><div class="sub">What you speak.</div></div>
         <select class="sel" style="width: 220px" aria-label="Language" value=${prefs.voiceLang} onChange=${(e) => setChatPrefs({ voiceLang: e.target.value })}>
           ${LANGUAGES.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select></div>
       <div class="srow"><div class="lab"><div class="t">Read replies aloud</div><div class="sub">Automatically, when a reply finishes in the chat you’re looking at.</div></div>
         <${Switch} on=${prefs.autoRead} label="Read replies aloud" onChange=${(v) => setChatPrefs({ autoRead: v })} /></div>
-      <div class="srow"><div class="lab"><div class="t">Voice</div><div class="sub">${canSpeak ? 'Used for reading aloud and in voice mode.' : 'This browser can’t read aloud.'}</div></div>
+      <div class="srow"><div class="lab"><div class="t">Voice</div><div class="sub">${can.speak ? 'Used for reading aloud and in voice mode.' : 'This browser can’t read aloud.'}</div></div>
         <div style="display: flex; gap: 8px">
-          <select class="sel" style="width: 240px" aria-label="Voice" value=${prefs.voiceName} disabled=${!canSpeak} onChange=${(e) => setChatPrefs({ voiceName: e.target.value })}>
-            <option value="">Default</option>${list.map((v) => html`<option value=${v.name}>${v.name} · ${v.lang}</option>`)}</select>
-          <button class="btn" aria-label="Play a sample" disabled=${!canSpeak} onClick=${() => speak('Hello. This is how replies will sound.')}><${Icon} name="play" size=${14} />Try</button>
+          <select class="sel" style="width: 240px" aria-label="Voice" value=${voiceName} disabled=${!can.speak} onChange=${(e) => setChatPrefs({ voiceName: e.target.value })}>
+            ${cloud.speak
+              ? html`<option value="">${cloud.voice || 'Your team’s voice'} · ElevenLabs</option>${canSpeak && html`<option value=${BROWSER_VOICE}>The browser’s default voice</option>`}`
+              : html`<option value="">Default</option>`}${list.map((v) => html`<option value=${v.name}>${v.name} · ${v.lang}</option>`)}</select>
+          <button class="btn" aria-label="Play a sample" disabled=${!can.speak} onClick=${() => speak('Hello. This is how replies will sound.')}><${Icon} name="play" size=${14} />Try</button>
         </div></div>
       <div class="srow"><div class="lab"><div class="t">Speed</div><div class="sub">${prefs.rate.toFixed(1)}×</div></div>
         <input type="range" min="0.6" max="1.8" step="0.1" value=${prefs.rate} aria-label="Speaking speed" style="width: 240px; accent-color: var(--ac)" onInput=${(e) => setChatPrefs({ rate: +e.target.value })} /></div>

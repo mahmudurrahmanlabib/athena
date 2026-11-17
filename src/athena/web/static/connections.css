@@ -114,3 +114,10 @@
 .fs-box .fs-box-name small { font-size: 13px; color: var(--tx-4); }
 .fs-box .fs-in { display: inline-flex; align-items: center; gap: 8px; flex: none; min-height: 44px; font-size: 14px; color: var(--tx-2); white-space: nowrap; cursor: pointer; }
 .fs-box .fs-in input { flex: none; width: 18px; height: 18px; min-height: 0; margin: 0; }
+/* Voice → Voice for chat (round 6): the two switches under the form rows, and the sample button beside the voice. */
+.cx-toggles { display: flex; flex-direction: column; gap: 12px; }
+.frow [data-voice-preview] { flex: none; }
+@media (max-width: 640px) {
+  /* The label takes the first line; the box (and its hint) the next, never squeezed to nothing beside the label. */
+  #chat .frow input, #chat .frow select { flex: 1 1 40%; }
+}

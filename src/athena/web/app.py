@@ -464,6 +464,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     from . import freescout_people as freescout_people_web  # round 5: each person's own FreeScout, the team's freescout-mcp
 
     freescout_people_web.install(app, athena, require=reviewer, check_csrf=check_csrf)
+    from . import chat_voice as chat_voice_web  # round 6: ElevenLabs for the chat app's read aloud, voice mode, dictation
+
+    chat_voice_web.install(app, athena, require=reviewer, admin=auth.require_admin, check_csrf=check_csrf)
 
     @app.post("/ui/cases/{case_id}/work")
     async def ui_work(case_id: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:

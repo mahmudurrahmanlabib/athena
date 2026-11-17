@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### ElevenLabs voices in the chat
+
+- **Read aloud, voice mode and dictation use the team's ElevenLabs** instead of the browser's robotic voices and patchy recognition. An Admin sets it on Settings → Connections → Voice → *Voice for chat*: API key (encrypted; `ELEVENLABS_API_KEY` as the default), a voice from the account with its sample, the reading model (`eleven_flash_v2_5` by default, or `eleven_multilingual_v2`), speech-to-text (`scribe_v2` or `scribe_v3`), each person's daily allowance, and a Test that reads a sample and hears it back. This month's characters and minutes show beside it.
+- **Athena keeps the key.** New API for signed-in people: `GET /api/voice/config`, `POST /api/voice/speak` (streams `audio/mpeg`; markdown and code taken out, 5,000 characters at most, long text read in pieces) and `POST /api/voice/transcribe` (a MediaRecorder recording → its words). A used-up allowance answers 429 in words. The chat app reaches them through its bridge, which now passes a reading's audio on as it arrives.
+- **In the chat:** Read aloud plays the team's voice with pause and stop and highlights the sentence being read; the microphone records with a level meter ("Listening…", "Transcribing…") and works in Firefox too; voice mode records until you pause, transcribes, sends, reads the reply aloud and listens again. Settings › Voice shows the team's voice and what's left of today; picking one of the browser's voices still uses it. Without ElevenLabs set up, everything works as before with the browser's own voices.
+
 ### Each support agent connects their own FreeScout
 
 - **The team's freescout-mcp** ([ma-04/freescout-mcp](https://github.com/ma-04/freescout-mcp), HTTP mode): its address and token on Settings → Connections → FreeScout → *People's own FreeScout access* (token encrypted; `FREESCOUT_MCP_URL` / `FREESCOUT_MCP_TOKEN` as defaults), with a Test (`/healthz` and an MCP `initialize`). docker-compose.yml has an optional `freescout-mcp` profile, built from GitHub at commit `36f6c17`, not published outside the compose network, replies off. Intake stays the Admin's API connector.

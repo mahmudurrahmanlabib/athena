@@ -4,11 +4,57 @@
 {% set crumb_title = 'Voice' %}
 {% block title %}Voice · Connections{% endblock %}
 {% block page %}
-{% call cx.head(['elevenlabs'], 'Connect voice (ElevenLabs)', "Your ElevenLabs agent answers the phone. Mid-call, Athena gives it short, verified answers. After the call, the transcript and its summary land on the caller's case, and Athena works it like any other: follow-ups wait for a person's approval.") %}{{ ui.pill('Inbound calls only', 'info') }}{% endcall %}
+{% call cx.head(['elevenlabs'], 'Connect voice (ElevenLabs)', "Natural voices in the chat: replies read aloud, voice mode and dictation. And on the phone, your ElevenLabs agent answers: mid-call, Athena gives it short, verified answers; after the call, the transcript and its summary land on the caller's case, and follow-ups wait for a person's approval.") %}{{ ui.pill('Inbound calls only', 'info') }}{% endcall %}
 {% if read_only %}{% call ui.callout(tone='info', title="Voice is set in athena.yaml") %}<span>Change it in <a href="/settings/config?s=connectors">Settings → Configuration → Connectors</a>, which saves over athena.yaml.</span>{% endcall %}{% endif %}
 
 <div class="cx-layout">
 <div class="cx-main">
+  {%- set cv = chat %}
+  {%- set off = not cv.can_edit %}
+  <form method="post" action="/settings/connections/voice/chat" class="card form" id="chat">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <section class="cx-section">
+      <div class="spread"><h2 class="mt-0 mb-0">Voice for chat</h2>{{ cx.state_pill(cv.state, cv.words) }}</div>
+      <p class="cx-note">Read aloud, voice mode and dictation in the chat use this ElevenLabs voice instead of the browser's. The key stays on this server: the chat app asks Athena, Athena asks ElevenLabs, and no audio is kept. Without it, the chat keeps using the browser's own voices.</p>
+      {% if off %}{{ ui.callout("Only Admins change the team's voice.", 'info') }}{% endif %}
+      <div class="form-rows">
+        <label class="frow" for="cv-key"><span class="frow-label">API key</span>
+          <input type="password" id="cv-key" name="key" autocomplete="off" spellcheck="false" aria-describedby="cv-key-h"{% if off %} disabled{% endif %}
+            placeholder="{{ (cv.key_hint ~ (' · from ' ~ cv.env_key if cv.key_from == 'env' else ' · saved, encrypted')) if cv.key_hint else 'Paste it here (ElevenLabs → Developers → API keys)' }}"></label>
+        <label class="frow" for="cv-voice"><span class="frow-label">Voice</span>
+          <select id="cv-voice" name="voice_id"{% if off or not cv.voices %} disabled{% endif %}>
+            {%- if not cv.voices %}<option value="">{{ 'Save the API key, then choose a voice' if not cv.key_hint else 'No voices loaded yet' }}</option>{% else %}
+            {%- if not cv.voice_id %}<option value="">Choose a voice</option>{% endif %}
+            {%- for v in cv.voices %}<option value="{{ v.id }}"{% if v.id == cv.voice_id %} selected{% endif %}{% if v.preview_url %} data-preview="{{ v.preview_url }}"{% endif %}>{{ v.name }}{% if v.about %} · {{ v.about }}{% endif %}</option>{% endfor %}
+            {%- endif %}
+          </select>
+          <button type="button" class="sm" data-voice-preview="#cv-voice" data-stop-label="Stop"{% if not cv.voices %} disabled{% endif %}>{{ ui.icon('play', 16) }}<span data-label>Play sample</span></button></label>
+        <label class="frow" for="cv-tts"><span class="frow-label">Reading model</span>
+          <select id="cv-tts" name="tts_model"{% if off %} disabled{% endif %}>{% for m, name, desc in cv.tts_models %}<option value="{{ m }}"{% if m == cv.tts_model %} selected{% endif %}>{{ name }} · {{ desc }}</option>{% endfor %}</select></label>
+        <label class="frow" for="cv-stt"><span class="frow-label">Speech-to-text</span>
+          <select id="cv-stt" name="stt_model"{% if off %} disabled{% endif %}>{% for m, name, desc in cv.stt_models %}<option value="{{ m }}"{% if m == cv.stt_model %} selected{% endif %}>{{ name }} · {{ desc }}</option>{% endfor %}</select></label>
+        <label class="frow" for="cv-chars"><span class="frow-label">Read aloud a day</span>
+          <input id="cv-chars" name="daily_chars" inputmode="numeric" value="{{ cv.daily_chars }}" aria-describedby="cv-cap-h"{% if off %} disabled{% endif %}><span class="frow-hint">characters, each person</span></label>
+        <label class="frow" for="cv-mins"><span class="frow-label">Dictation a day</span>
+          <input id="cv-mins" name="daily_minutes" inputmode="numeric" value="{{ cv.daily_minutes }}" aria-describedby="cv-cap-h"{% if off %} disabled{% endif %}><span class="frow-hint">minutes, each person</span></label>
+      </div>
+      <div class="cx-toggles">
+        {{ ui.toggle('speak', checked=cv.speak, label='Read replies aloud with this voice', hint='Read aloud, replies in voice mode, and replies read automatically when someone turned that on.', disabled=off) }}
+        {{ ui.toggle('dictation', checked=cv.dictation, label='Listen with ElevenLabs', hint="The microphone button and voice mode. Works in every browser that can record, Firefox too.", disabled=off) }}
+      </div>
+      <ul class="cx-checks">
+        <li class="wait" id="cv-key-h">{{ ui.icon('lock', 16) }}<span>The key is kept encrypted and never shown again; leave the box empty to keep it.{% if cv.key_from == 'env' %} It comes from <code>{{ cv.env_key }}</code> on the server; a key saved here takes over.{% endif %}</span></li>
+        <li class="wait" id="cv-cap-h">{{ ui.icon('info', 16) }}<span>When someone uses their day's allowance, the chat says so and goes back to the browser's voice until midnight UTC.</span></li>
+        {% if cv.voices_error %}<li class="warn">{{ ui.icon('alert-triangle', 16) }}<span>Voices didn't load: {{ cv.voices_error }}</span></li>{% endif %}
+      </ul>
+    </section>
+    {% if not off %}<div class="cluster">
+      <button class="primary">{{ 'Save' if cv.key_hint else 'Connect' }}</button>
+      {% if cv.key_hint %}<button class="ghost" formaction="/settings/connections/voice/chat/test">{{ ui.icon('refresh', 16) }}Test</button>{% endif %}
+      {% if cv.saved_key %}<button class="ghost" formaction="/settings/connections/voice/chat/forget">Forget the saved key</button>{% endif %}
+    </div>{% endif %}
+  </form>
+
   <section class="card cx-section" id="setup"><h2>ElevenLabs setup</h2>
     <p>In your ElevenLabs agent, add a post-call webhook for transcriptions, and each mid-call tool below as a server tool with the header.</p>
     {{ cx.copy_row('Webhook URL', public_url ~ '/webhooks/' ~ cname) }}
@@ -53,6 +99,21 @@
 </div>
 
 <aside class="cx-aside" aria-label="About voice">
+  <div class="card" id="chat-usage"><div class="cx-section">
+    <div class="spread"><b>Voice for chat</b><span class="meta">this month</span></div>
+    {% set m = chat.month %}
+    {% if m.readings or m.dictations %}
+    <ul class="cx-checks">
+      <li class="ok">{{ ui.icon('volume', 16) }}<span>{{ '{:,}'.format(m.chars) }} characters read aloud · {{ m.readings }} reading{{ 's' if m.readings != 1 }}</span></li>
+      <li class="ok">{{ ui.icon('mic', 16) }}<span>{% if m.seconds < 60 %}{{ m.seconds }} second{{ 's' if m.seconds != 1 }}{% else %}{{ (m.seconds / 60)|round(1) }} minutes{% endif %} dictated · {{ m.dictations }} recording{{ 's' if m.dictations != 1 }}</span></li>
+      <li class="wait">{{ ui.icon('users', 16) }}<span>{{ m.people }} {{ 'person' if m.people == 1 else 'people' }}</span></li>
+    </ul>
+    {% else %}<p class="cx-note">Nothing read aloud or dictated with ElevenLabs this month yet.</p>{% endif %}
+    {% if chat.test %}
+    <div class="spread"><b>Last test</b><span class="meta">{{ chat.test.checked_at[:16]|replace('T', ' ') }} UTC</span></div>
+    <ul class="cx-checks">{% for tone, text in chat.test.checks %}<li class="{{ tone }}">{{ ui.icon({'ok': 'check-circle', 'bad': 'x-circle', 'warn': 'alert-triangle'}.get(tone, 'info'), 16) }}<span>{{ text }}</span></li>{% endfor %}</ul>
+    {% endif %}
+  </div></div>
   {% call ui.callout(tone='info', title='No unsupervised outbound calls') %}<span>Athena never places a call. A callback request lands on a case and the team is told; a person makes the call.</span>{% endcall %}
   <div class="card"><div class="cx-section"><b>The agent's first line</b>
     <p class="cx-note">Set this as the first message in ElevenLabs. Callers are told it's an AI assistant before anything else.</p>
@@ -70,6 +131,7 @@
     <ul class="cx-checks">{% for tone, text in checks %}<li class="{{ tone }}">{{ ui.icon({'ok': 'check-circle', 'bad': 'x-circle', 'warn': 'alert-triangle'}.get(tone, 'clock'), 16) }}<span>{{ text }}</span></li>{% endfor %}</ul>
   </div></div>
   {% call ui.dev_details() %}
+  <span>Voice for chat: <code>GET /api/voice/config</code>, <code>POST /api/voice/speak</code> {text} → audio/mpeg, <code>POST /api/voice/transcribe</code> {audio (base64), mime} → {text}; the key from here or <code>{{ chat.env_key }}</code>.</span>
   <span>Connector <code>{{ cname }}</code>, type <code>elevenlabs</code>. Settings: <code>reply_connector</code>, <code>caller_check</code> (status_only or email), <code>tools_off</code>; secrets <code>webhook_secret</code> (ElevenLabs-Signature HMAC) and <code>tool_secret</code> (the <code>x-athena-voice-secret</code> header on <code>POST /voice/tools/&lt;tool&gt;</code>).</span>
   {% endcall %}
 </aside>

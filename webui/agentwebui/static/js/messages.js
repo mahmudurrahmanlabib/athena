@@ -6,7 +6,7 @@ import { Logo, targetLogo, agentLogo } from './logos.js';
 import { Menu, MenuItem, MenuSep, useToggle } from './ui.js';
 import { parse, highlight } from './markdown.js';
 import { Choices } from './choices.js';
-import { ReadAloud, canSpeak } from './voice.js';
+import { ReadAloud, useVoiceSupport } from './voice.js';
 import { answer, retry, describeTarget, openPicker, switchModel, send, showVersion } from './actions.js';
 
 // A path an agent names, as a URL the server serves from the chat's folder.
@@ -438,6 +438,7 @@ async function branchFrom(chat, message) {
 function Actions({ chat, message, last }) {
   const [vote, setVote] = useState(null);
   const [reading, setReading] = useState(false);
+  const { speak: canSpeak } = useVoiceSupport(); // the browser's voices, or the team's ElevenLabs voice (Athena)
   const regen = useToggle();
   const more = useToggle();
   const meta = message.meta || {};

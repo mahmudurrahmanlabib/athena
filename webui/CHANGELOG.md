@@ -8,6 +8,11 @@ change settings or behavior, and its entry says how.
 
 ### Added
 
+- With Athena's ElevenLabs voice set up (Athena's Settings → Connections → Voice): Read aloud, automatic reading and
+  voice mode play the team's voice through Athena (`/api/athena/voice/speak`, streamed through the bridge), with pause
+  and the sentence being read highlighted; the microphone records and Athena transcribes (`voice/transcribe`), with a
+  level meter and "Listening…" / "Transcribing…"; voice mode records until a pause. Settings › Voice shows the team's
+  voice and today's allowance. Without it, the browser's own voices and recognition work as before.
 - Athena's redesign in the chat: the sign-in page with Athena's owl (Show password, **Forgot your password?** that
   names the Admins to ask and gives a message to send them, and an expired temporary password explained), a
   **Choose your own password** page with a strength meter and the rules as they're met, and the owl as Athena's mark

@@ -5,7 +5,7 @@ import { Logo, targetLogo, agentLogo, modelLogo } from './logos.js';
 import { Menu, MenuItem, MenuHead, MenuSep, useToggle } from './ui.js';
 import { send, stop, describeTarget, openPicker, setMode, setConfig, loadAgentOptions, upload, optionChoices, choiceName } from './actions.js';
 import { Attachments } from './messages.js';
-import { useDictation, canDictate } from './voice.js';
+import { useDictation, useVoiceSupport, LevelMeter } from './voice.js';
 
 export function TargetButton({ value, onClick, big }) {
   const info = describeTarget(value);
@@ -35,6 +35,7 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
   const info = describeTarget(target);
   const isAgent = info?.kind === 'agent';
   const dictation = useDictation((words) => setText((t) => `${t}${t && !/\s$/.test(t) ? ' ' : ''}${words}`));
+  const { dictate: canDictate } = useVoiceSupport(); // the browser's recognition, or the team's ElevenLabs (Athena)
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -120,7 +121,7 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
     if (e.dataTransfer?.files?.length) attachFiles([...e.dataTransfer.files]);
   };
   const name = info?.name || 'the model';
-  const placeholder = dictation.listening ? 'Listening…'
+  const placeholder = dictation.transcribing ? 'Transcribing…' : dictation.listening ? 'Listening…'
     : big ? (temporary ? 'Ask anything. This chat won’t be saved.' : 'How can I help?')
     : waiting ? 'Answer above, or reply in your own words…'
     : running && isAgent ? 'Add to the task or redirect…'
@@ -144,6 +145,7 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
     <textarea id="composer" ref=${area} rows=${big ? 3 : 2} class="bare" placeholder=${placeholder} value=${text}
       onInput=${(e) => setText(e.target.value)} onKeyDown=${onKey} onPaste=${onPaste}></textarea>
     ${dictation.interim && html`<div class="interim">${dictation.interim}</div>`}
+    ${dictation.status && html`<div class="interim" role="status"><${LevelMeter} level=${dictation.level} busy=${dictation.transcribing} />${dictation.status}</div>`}
     <div class="composer-bar">
       <button class=${cx('ib attach', plus.open && 'on')} ref=${plus.ref} aria-label="Add files and more" title="Add files and more" aria-haspopup="menu" aria-expanded=${plus.open} onClick=${plus.toggle}><${Icon} name="plus" /></button>
       <input type="file" multiple hidden ref=${picker} onChange=${(e) => { attachFiles([...e.target.files]); e.target.value = ''; }} />
@@ -154,7 +156,7 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
       <span style="flex: 1"></span>
       ${!isAgent && html`<${TargetButton} value=${target} big=${big} onClick=${pickTarget} />`}
       ${canDictate && html`<button class=${cx('ib', dictation.listening && 'rec')} aria-label=${dictation.listening ? 'Stop dictating' : 'Dictate'} aria-pressed=${dictation.listening}
-        title=${dictation.listening ? 'Stop dictating' : 'Dictate'} style="width: 30px; height: 30px" onClick=${dictation.toggle}><${Icon} name="mic" /></button>`}
+        title=${dictation.transcribing ? 'Transcribing…' : dictation.listening ? 'Stop dictating' : 'Dictate'} disabled=${dictation.transcribing} style="width: 30px; height: 30px" onClick=${dictation.toggle}><${Icon} name="mic" /></button>`}
       ${canDictate && !text.trim() && !files.length && !running && target && html`<button class="round-send voice-btn" aria-label="Voice mode" title="Voice mode" onClick=${startVoice}
         style=${big ? 'width: 34px; height: 34px' : ''}><${Icon} name="waveform" /></button>`}
       ${running
