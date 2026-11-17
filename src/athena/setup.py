@@ -1,15 +1,15 @@
 """First-run setup (PRD R1): the wizard's state, its one-time setup token, and the settings it keeps in the database.
 
-The admin sees six steps (WIZARD): your account → Connect AI → workspace & people → connections → tools & MCP →
+The admin sees five steps (WIZARD): your account → workspace & people → connections → tools & MCP →
 first product. Each is made of the parts recorded in kv `setup/state` (STEPS), so older installs and the API keep
 their keys. Every step but the first can be skipped and revisited.
 
 - Before any Admin exists, only someone holding the setup token (printed once to the log at startup, or by
   `athena setup-token`) can create the first Admin. The token is stored hashed and dies once used.
-- The brain step saves the model through the dashboard's override of athena.yaml (config_layer.py), its key in the
+- Settings → Background's Team AI saves the model through the dashboard's override of athena.yaml (config_layer.py), its key in the
   .env beside it. The organization, time zone and approval steps fill in only what athena.yaml (and the override) leave
   out; their values live in kv `setup/*` and are applied at startup and again whenever the wizard saves. An older
-  install's model in kv `setup/model` still applies until the brain step is saved again.
+  install's model in kv `setup/model` still applies until the Team AI is saved again.
 - MCP servers added on the Tools & MCP step live in mcp_store.py and join config.mcp_servers here.
 """
 
@@ -37,7 +37,6 @@ log = logging.getLogger("athena.setup")
 # The parts recorded in kv setup/state, in order. Their ids are stable: the API and older installs use them.
 STEPS = (
     ("admin", "Admin account"),
-    ("model", "Model provider"),
     ("organization", "Organization"),
     ("users", "People"),
     ("team_channel", "Team channel"),
@@ -48,7 +47,6 @@ STEPS = (
 # The six steps the admin sees: id (also its page, /setup/<id>), title, the line under it, icon, and its parts.
 WIZARD = (
     ("account", "Your account", "Admin and two-factor", "user", ("admin",)),
-    ("brain", "Connect AI", "Each person's own, plus the team's", "cpu", ("model",)),
     ("workspace", "Workspace & people", "Organization, roles, levels", "users", ("organization", "users")),
     ("connections", "Connections", "Team chat, inboxes, monitors", "plug", ("team_channel", "customer_channel")),
     ("tools", "Tools & MCP", "What Athena can reach", "server", ("tools",)),
@@ -117,7 +115,7 @@ class Setup:
         return next((step for step, _ in STEPS if step not in st), None)
 
     def wizard(self) -> list[dict[str, Any]]:
-        """The six steps with their state (None, done or skipped) and their parts."""
+        """The five steps with their state (None, done or skipped) and their parts."""
         st = self.state()
         labels = dict(STEPS)
         return [{"id": wid, "title": title, "sub": sub, "icon": icon, "href": f"/setup/{wid}",

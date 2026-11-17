@@ -26,7 +26,6 @@ from pydantic import ValidationError
 
 from .. import ai_connections, health, mcp_store
 from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccessSettings, AccountError, effective_level
-from ..background import MODE_CHOICES as BACKGROUND_MODES
 from ..config import McpServerConfig
 from ..config_layer import PROVIDER_KEY_ENV
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, parse
@@ -34,7 +33,7 @@ from ..db import now
 from ..identity import ROLES, Principal
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
-from ..setup import KNOWN_MODELS, PROVIDERS, STEPS, WIZARD, WIZARD_IDS, announce_token
+from ..setup import KNOWN_MODELS, STEPS, WIZARD, WIZARD_IDS, announce_token
 from ..tooling import ToolContext
 from . import brands
 from .ui import ICONS, SettingsLink, add_settings_link, route_exists
@@ -444,8 +443,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             return DEFAULT_MODEL
         return str(getattr(PROVIDER_CLASSES.get(pid), "default_model", None) or "")
 
-    @app.get("/setup/brain", response_class=HTMLResponse, include_in_schema=False)
-    async def setup_brain(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
+    def team_ai(request: Request) -> dict[str, Any]:
+        """Settings → Background's Team AI card: the team's provider (OpenRouter, local, Anthropic API, or none) with
+        its rows, and which personal AI people may connect. People's own Claude Code and Codex aren't set here."""
         layer = athena.config_layer
         running = athena.config.model
         configured = "model" in layer.merged_raw() or bool(setup.model_row().get("provider"))
@@ -466,15 +466,20 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             cards.append({**card, "default_name": provider_default(pid), "has_key": has_key, "known": known,
                           "model_name": running.name if running.provider == pid and running.name else "",
                           "base_url": running.base_url if running.provider == pid and running.base_url else "",
-                          "cli": cli_status(pid) if card.get("binary") else None,
                           "on": pid in personal_on if card.get("personal") else pid == chosen})
-        bg = athena.background
         legacy = running.provider if configured and running.provider not in TEAM_PROVIDERS else ""
-        return render(request, p, "setup_brain.html", "brain", cards=cards, chosen=chosen, providers=PROVIDERS, legacy=legacy,
-                      yaml_model="model" in layer.read_base(), dashboard_on=layer.enabled(), test=setup.model_test(),
-                      background=bg.settings() if bg else None, modes=BACKGROUND_MODES,
-                      usage=bg.month_usage() if bg else None,
-                      local_models=[(m, athena.brain.label(m)) for m in athena.brain.choices if m != athena.brain.default_id])
+        return {"ta_cards": cards, "ta_chosen": chosen, "ta_legacy": legacy, "ta_dashboard_on": layer.enabled(),
+                "ta_yaml_model": "model" in layer.read_base(), "ta_test": setup.model_test(), "ta_brain": athena.brain}
+
+    app.state.team_ai = team_ai  # Settings → Background shows it (web/background.py)
+
+    @app.get("/setup/brain", include_in_schema=False)
+    async def setup_brain(request: Request, p: Principal = Depends(admin)) -> RedirectResponse:
+        """No longer a setup step: each person connects their own AI; the team's AI is in Settings → Background."""
+        if athena.background is None:  # without background work, the team's model is in Settings → Configuration
+            return RedirectResponse("/settings/config?s=model", status_code=303)
+        q = request.url.query
+        return RedirectResponse("/settings/background" + (f"?{q}" if q else "") + "#team-ai", status_code=303)
 
     @app.post("/setup/model", include_in_schema=False)
     async def setup_model(request: Request, p: Principal = Depends(admin)) -> Response:
@@ -486,8 +491,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         if data.get("personal_posted"):  # which AI each person may connect with their own account
             ai_connections.set_allowed(athena.db, [c["id"] for c in PROVIDER_CARDS if c.get("personal") and data.get(f"personal__{c['id']}")],
                                        by=p.id, org_id=athena.config.organization_id)
+        back = "/settings/background" if athena.background is not None else "/settings/config"
         if provider and provider not in TEAM_PROVIDERS:
-            return go("/setup/brain", "Claude Code and Codex are each person's own: people connect them in Connect your AI")
+            return go(back, "Claude Code and Codex are each person's own: people connect them in Connect your AI")
         try:
             if provider:  # the provider cards are read-only (and not posted) while dashboard overrides are off
                 if not layer.enabled():
@@ -512,9 +518,10 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                 except BackgroundError as e:
                     raise ValueError(str(e)) from None
         except (ValueError, SecretBoxError) as e:
-            return go("/setup/brain", str(e), provider=provider)
-        setup.mark("model")
-        return go(after("brain"))
+            return go(back, str(e), provider=provider)
+        if provider:
+            setup.mark("model")
+        return go(back, done="saved")
 
     @app.post("/setup/brain/test", include_in_schema=False)
     async def setup_brain_test(request: Request, p: Principal = Depends(admin)) -> Response:
@@ -536,7 +543,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                 result = {"ok": False, "summary": forget_known(f"{describe} failed: {type(e).__name__}: {e}")[:300]}
         setup.record_model_test({**result, "at": now().isoformat() + "Z"})
         athena.db.audit(athena.config.organization_id, p.id, "setup.model_tested", ok=result["ok"])
-        return RedirectResponse("/setup/brain#test", status_code=303)
+        return RedirectResponse("/settings/background#team-ai" if athena.background is not None else "/settings/config?s=model", status_code=303)
 
     # ----- 3 · workspace and people ------------------------------------------------------------------
 

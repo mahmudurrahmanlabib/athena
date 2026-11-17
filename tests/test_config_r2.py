@@ -397,12 +397,13 @@ def test_brain_and_settings_background_share_one_panel(tmp_path, monkeypatch):
     athena = make(tmp_path)
     c = client(athena)
     try:
-        brain, settings = c.get("/setup/brain").text, c.get("/settings/background").text
-        for page in (brain, settings):
+        assert c.get("/setup/brain", follow_redirects=False).headers["location"] == "/settings/background#team-ai"
+        settings = c.get("/settings/background").text
+        for page in (settings,):
             assert 'class="bgm-seg"' in page and page.count('name="mode"') == 5
             assert "Same model" in page and "Org key + budget" in page and "Supervisor only" in page
             assert 'data-mode="local_model"' in page and "qwen3:32b" in page or "local" in page
-        assert brain.count("bgm-seg") == 1 and 'name="usd_per_million_input"' not in brain
+        assert settings.count('class="bgm-seg"') == 1 and 'id="team-ai"' in settings  # Team AI sits above the modes
         assert 'name="usd_per_million_input"' in settings and "Tokens per day" in settings and "This month" in settings
         token = csrf_of(settings)
         r = c.post("/settings/background", data={"token": token, "mode": "org_api_key", "monthly_token_budget": "3,000,000",

@@ -32,7 +32,9 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         days = background.daily_usage()
         peak = max((d["tokens"] for d in days), default=0)
         labels = dict((m[0], m[1]) for m in MODE_CHOICES)
-        return page(request, "settings_background.html", p, **status, choices=MODE_CHOICES, days=days, peak=peak,
+        team_ai = getattr(request.app.state, "team_ai", None)  # the team's AI card (web/setup_routes.py), with setup_ui
+        return page(request, "settings_background.html", p, **status, **(team_ai(request) if team_ai else {}),
+                    choices=MODE_CHOICES, days=days, peak=peak,
                     mode_label=labels.get(status["settings"]["mode"], status["settings"]["mode"]),
                     bg_settings=background.settings(), month_name=now().strftime("%B %Y"),
                     local_models=[(m, athena.brain.label(m)) for m in athena.brain.choices if m != athena.brain.default_id])

@@ -81,7 +81,7 @@ def test_in_a_frame_the_console_has_no_shell(athena):
     assert '<aside class="sidebar"' not in framed and '<header class="topbar">' not in framed and "Back to console" not in framed
     plain = c.get("/inbox").text
     assert '<header class="topbar">' in plain and "embed" not in plain.split("<body", 1)[1].split(">", 1)[0]
-    wizard = c.get("/setup/brain", headers=FRAME).text
+    wizard = c.get("/setup/workspace", headers=FRAME).text
     assert 'class="wizard embed"' in wizard and '<header class="wizard-top">' not in wizard
     assert c.get("/settings/health", headers=FRAME).headers["content-security-policy"].endswith(
         "frame-ancestors 'self' http://localhost:3100")

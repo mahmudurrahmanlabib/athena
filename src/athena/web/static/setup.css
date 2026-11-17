@@ -217,3 +217,19 @@ details.fold + details.fold { margin-top: 10px; }
   .brain-form:has(input[name=provider][value="none"]:checked) .section-head .brain-current[data-for="none"] { display: inline; color: var(--tx-3); margin-left: 8px; font-size: 13px; }
 }
 .brain-form .provider-name { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+/* Settings → Background: Team AI (_team_ai.html) */
+.team-ai { margin-bottom: 20px; display: flex; flex-direction: column; gap: 16px; }
+.team-ai .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.team-ai .card-head h2 { margin: 0; }
+.team-ai-lede { margin: 0; max-width: 720px; }
+.team-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.team-grid .provider-body { height: 100%; }
+.team-ai-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--sep); }
+.personal-policy > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; color: var(--tx-2); font-size: 14px; }
+.personal-policy > summary::-webkit-details-marker { display: none; }
+.personal-policy > summary > svg:last-child { margin-left: auto; color: var(--tx-4); }
+.personal-policy[open] > summary > svg:last-child { transform: rotate(180deg); }
+.personal-form { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin: 12px 0 8px; }
+.personal-form .check { gap: 10px; }
+@media (max-width: 1100px) { .team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .team-grid { grid-template-columns: minmax(0, 1fr); } }

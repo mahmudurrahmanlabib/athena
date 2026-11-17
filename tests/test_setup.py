@@ -157,8 +157,8 @@ def test_people_channels_and_product_steps(tmp_path, monkeypatch):
         c.post("/setup/product", data={"token": token, "name": "Klasio", "website": "https://klasio.example", "docs": "https://docs.klasio.example"})
         product = athena.products.resolve("Klasio")
         assert product.settings["sources"] == {"website": "https://klasio.example", "docs": "https://docs.klasio.example"}
-        assert not athena.setup.complete() and athena.setup.next_step() == "model"
-        for step in ("model", "organization", "tools"):
+        assert not athena.setup.complete() and athena.setup.next_step() == "organization"
+        for step in ("organization", "tools"):
             c.post(f"/setup/skip/{step}", data={"token": token})
         assert athena.setup.complete()
         assert "is set up" in c.get("/setup").text and "Continue setup" not in c.get("/").text
@@ -173,7 +173,7 @@ def test_unfinished_setup_shows_a_banner_to_admins(tmp_path, monkeypatch):
         assert "Continue setup" in c.get("/").text
         assert c.get("/api/setup").json()["next"] == "account"
         c.get("/setup")  # an Admin made outside the wizard counts as step one
-        assert c.get("/api/setup").json()["next"] == "brain"
+        assert c.get("/api/setup").json()["next"] == "workspace"  # no AI step: people connect their own
     finally:
         c.__exit__(None, None, None)
 
@@ -222,11 +222,11 @@ def test_steps_athena_yaml_manages_count_as_done(tmp_path, monkeypatch):
     athena.config.model_fields_set.add("model")  # as when athena.yaml has a model: section
     c = admin_client(athena)
     try:
-        token = csrf_of(c.get("/setup?step=model").text)
-        for step in ("model", "organization", "users"):
+        token = csrf_of(c.get("/setup/account").text)
+        for step in ("organization", "users"):
             c.post(f"/setup/skip/{step}", data={"token": token})
         state = athena.setup.state()
-        assert {k: state[k] for k in ("model", "organization", "users")} == {"model": "done", "organization": "skipped", "users": "skipped"}
+        assert {k: state[k] for k in ("organization", "users")} == {"organization": "skipped", "users": "skipped"}
     finally:
         c.__exit__(None, None, None)
 

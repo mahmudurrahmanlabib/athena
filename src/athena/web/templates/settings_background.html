@@ -1,14 +1,16 @@
 {% extends "settings_layout.html" %}{% set tab = 'background' %}
-{#- Settings → Background (PRD R17): the same five modes as Setup → Connect AI (_background.html), with prices and
+{#- Settings → Background (PRD R17): the team's AI (optional; _team_ai.html), the five modes (_background.html), with prices and
     a dollar budget, then this month's real usage: a budget meter and tokens per day. -#}
 {% import "_ui.html" as ui %}
 {% import "_background.html" as bgm with context %}
 {% block title %}Background work{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/config.css?v={{ static_v() }}"><script src="/static/config.js?v={{ static_v() }}" defer></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/config.css?v={{ static_v() }}"><script src="/static/config.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block content %}
-{{ ui.page_head('Background work', "Who does Athena's work when nobody is watching: overnight triage and drafts for unassigned cases. Personal Claude plans can't, so pick one of these.") }}
+{{ ui.page_head('Background work', "Who does Athena's work when nobody is watching: overnight triage and drafts for unassigned cases. People's own Claude Code and Codex never do it.") }}
 {% if request.query_params.get('done') %}{{ ui.callout('Saved. The proactive loop uses it from its next round.', 'ok', role='status') }}{% endif %}
 {% if request.query_params.get('error') %}{{ ui.callout(request.query_params.get('error'), 'bad', role='alert') }}{% endif %}
+
+{% if ta_cards is defined %}{% include "_team_ai.html" %}{% endif %}
 
 <form method="post" action="/settings/background" class="card bg-card">
   <input type="hidden" name="token" value="{{ csrf }}">

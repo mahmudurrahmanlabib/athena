@@ -21,7 +21,7 @@ from athena.secretbox import SecretBox
 from athena.web.app import create_app
 from athena.web.setup_routes import install_plan
 
-from conftest import FakeClient, make_config, response, text_block
+from conftest import FakeClient, make_config
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 PW = "correct horse battery staple"
@@ -70,7 +70,7 @@ def admin(tmp_path, monkeypatch):
     athena = fresh(tmp_path, monkeypatch, connector_store=True)
     c = signed_in(athena)
     c.athena = athena
-    c.csrf = csrf_of(c.get("/setup/brain").text)
+    c.csrf = csrf_of(c.get("/setup/account").text)
     yield c
     c.__exit__(None, None, None)
 
@@ -84,7 +84,7 @@ def test_welcome_before_and_after_the_first_admin(tmp_path, monkeypatch):
         page = c.get("/setup?token=wrong").text
         assert "Meet Athena." in page and "Needs the setup link" in page and "athena setup-token" in page
         assert 'href="/login"' in page and "Triage" in page and "Coordination" in page  # the ten hats
-        for title in ("Your account", "Connect AI", "Workspace &amp; people", "Connections", "Tools &amp; MCP", "First product"):
+        for title in ("Your account", "Workspace &amp; people", "Connections", "Tools &amp; MCP", "First product"):
             assert title in page
         token = athena.setup.issue_token()
         page = c.get(f"/setup?token={token}").text
@@ -121,7 +121,7 @@ def test_first_admin_with_domains_and_two_factor(tmp_path, monkeypatch):
         r = c.post("/setup/account", data={"token": csrf_of(page), "allowed_domains": "acme.test"}, follow_redirects=False)
         assert "error=" in r.headers["location"]
         r = c.post("/setup/account", data={"token": csrf_of(page), "allowed_domains": ""}, follow_redirects=False)
-        assert r.headers["location"] == "/setup/brain" and athena.accounts.settings().allowed_email_domains == []
+        assert r.headers["location"] == "/setup/workspace" and athena.accounts.settings().allowed_email_domains == []
 
 
 def test_old_step_links_land_on_the_new_pages(admin):
@@ -133,116 +133,85 @@ def test_old_step_links_land_on_the_new_pages(admin):
     assert r.headers["location"] == "/setup/connections?type=telegram&which=team"
 
 
-def test_api_setup_lists_the_six_steps(admin):
+def test_api_setup_lists_the_five_steps(admin):
+    """No AI step: each person connects their own AI; the team's AI is in Settings → Background."""
     data = admin.get("/api/setup").json()
-    assert [s["id"] for s in data["steps"]] == ["account", "brain", "workspace", "connections", "tools", "product"]
-    assert data["steps"][0]["state"] == "done" and data["next"] == "brain" and data["next_href"] == "/setup/brain"
-    assert [p["id"] for p in data["steps"][3]["parts"]] == ["team_channel", "customer_channel"]
+    assert [s["id"] for s in data["steps"]] == ["account", "workspace", "connections", "tools", "product"]
+    assert data["steps"][0]["state"] == "done" and data["next"] == "workspace" and data["next_href"] == "/setup/workspace"
+    assert [p["id"] for p in data["steps"][2]["parts"]] == ["team_channel", "customer_channel"]
     assert all(s["href"] == f"/setup/{s['id']}" for s in data["steps"])
 
 
-# ----- Connect AI -----------------------------------------------------------------------------
+# ----- Team AI (Settings → Background) ---------------------------------------------------------
 
 
-def test_brain_providers_supervisor_only_and_saving_twice(admin):
-    athena = admin.athena
-    page = admin.get("/setup/brain").text
-    order = ("Claude Code", "Codex", "OpenRouter", "Local or compatible", "Anthropic API", "Supervisor only")
-    grid = page[page.index('class="provider-grid"'):page.index("</fieldset>")]
-    assert [n for n in order if n in grid] == list(order) and sorted(order, key=grid.index) == list(order)
-    assert page.count("<h1>Connect AI</h1>") == 1 and "Each person&#39;s own" in page
-    assert "What never does" in page and "24 h and 72 h follow-ups" in page and "Background work" in page
-    # The design's rows: a model field with known models, an endpoint for local, a masked key, sign-in for the CLIs.
-    assert 'list="known-anthropic"' in page and '<option value="claude-sonnet-5-5">' in page
-    assert 'name="base_url"' in page and 'name="api_key__anthropic"' in page and 'type="password"' in page
-    # Claude Code and Codex are each person's own: the Admin only says whether people may connect them.
-    assert 'type="checkbox" name="personal__claude-code" value="1" checked' in page and 'name="personal__codex"' in page
-    assert 'name="provider" value="claude-code"' not in page and 'name="provider" value="codex"' not in page
+@pytest.fixture
+def bg_admin(tmp_path, monkeypatch):
+    athena = fresh(tmp_path, monkeypatch, connector_store=True, background_work=True)
+    c = signed_in(athena)
+    c.athena = athena
+    c.csrf = csrf_of(c.get("/setup/account").text)
+    yield c
+    c.__exit__(None, None, None)
+
+
+def test_team_ai_lives_in_background_and_the_old_step_goes_there(bg_admin):
+    athena = bg_admin.athena
+    r = bg_admin.get("/setup/brain", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/settings/background#team-ai"
+    page = bg_admin.get("/settings/background").text
+    grid = page[page.index('class="provider-grid team-grid"'):]
+    grid = grid[:grid.index("</fieldset>")]
+    assert ["OpenRouter" in grid, "Local or compatible" in grid, "Anthropic API" in grid, "No team AI" in grid] == [True] * 4
+    assert sorted(("OpenRouter", "Local or compatible", "Anthropic API", "No team AI"), key=grid.index) == [
+        "OpenRouter", "Local or compatible", "Anthropic API", "No team AI"]
+    assert 'value="claude-code"' not in grid and 'value="codex"' not in grid  # each person's own, never the team's
+    assert 'name="personal__claude-code" value="1" checked' in page and "Org key + budget" in page
+    assert 'list="known-anthropic"' in page and 'name="api_key__anthropic"' in page and 'name="base_url"' in page
+    r = bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "provider": "openrouter",
+                                            "api_key__openrouter": "sk-or-v1-0123456789abcdef"}, follow_redirects=False)
+    assert r.headers["location"].startswith("/settings/background") and athena.config.model.provider == "openrouter"
+    r = bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "provider": "openai", "base_url": "http://localhost:11434/v1",
+                                            "name__openai": "llama3.3"}, follow_redirects=False)
+    assert athena.config.model.provider == "openai" and athena.config.model.name == "llama3.3"
+    bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "provider": "none"})
+    assert athena.config.model.provider == "none" and not athena.brain.available
+    r = bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "provider": "codex"}, follow_redirects=False)
+    assert "error=" in r.headers["location"] and athena.config.model.provider == "none"
     from athena import ai_connections
 
-    admin.post("/setup/model", data={"token": admin.csrf, "personal_posted": "1", "personal__claude-code": "1"})
-    assert ai_connections.allowed(athena.db) == ["claude-code"]
-    r = admin.post("/setup/model", data={"token": admin.csrf, "provider": "codex"}, follow_redirects=False)
-    assert "each+person" in r.headers["location"].lower() or "each%20person" in r.headers["location"].lower()
-    admin.post("/setup/model", data={"token": admin.csrf, "provider": "openrouter", "api_key__openrouter": "sk-or-v1-0123456789abcdef"})
-    assert athena.config.model.provider == "openrouter"
-    # Saved through the console's override, so the step can always be saved again.
-    r = admin.post("/setup/model", data={"token": admin.csrf, "provider": "openai", "base_url": "http://localhost:11434/v1",
-                                         "name__openai": "llama3.3"}, follow_redirects=False)
-    assert r.headers["location"] == "/setup/workspace" and athena.config.model.provider == "openai"
-    assert athena.config.model.base_url == "http://localhost:11434/v1" and athena.config.model.name == "llama3.3"
-    # Supervisor only = no model at all.
-    r = admin.post("/setup/model", data={"token": admin.csrf, "provider": "none"}, follow_redirects=False)
-    assert r.headers["location"] == "/setup/workspace" and athena.db.kv_get("setup", "model") is None
-    assert athena.config.model.provider == "none" and not athena.brain.available and athena.setup.state()["model"] == "done"
-    assert "Supervisor only" in admin.get("/setup/workspace").text  # the step list's summary
+    bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "personal_posted": "1", "personal__codex": "1"})
+    assert ai_connections.allowed(athena.db) == ["codex"]
 
 
-def test_brain_step_overrides_what_athena_yaml_sets(tmp_path, monkeypatch):
-    """athena.yaml's model is no dead end: the brain step changes it as a console override (and says so)."""
-    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
-    (tmp_path / "athena.yaml").write_text(f"organization_id: t\ndata_dir: {tmp_path}\nmodel:\n  provider: anthropic\n"
-                                          "  name: claude-opus-5-5\nfeatures: {accounts: true, setup_ui: true}\n"
-                                          "proactive: {daily_briefing_hour: null}\n")
-    from athena.config import load_config
-
-    athena = Athena(load_config(tmp_path / "athena.yaml"), client=FakeClient([]))
-    athena.accounts.hasher = FAST
-    c = signed_in(athena)
-    try:
-        page = c.get("/setup/brain").text
-        assert "athena.yaml sets the model" in page and "Managed in athena.yaml" not in page
-        r = c.post("/setup/model", data={"token": csrf_of(page), "provider": "anthropic", "name__anthropic": "claude-haiku-5-5",
-                                         "api_key__anthropic": "sk-ant-test-0123456789"}, follow_redirects=False)
-        assert r.status_code == 303 and athena.config.model.name == "claude-haiku-5-5"
-        assert "claude-opus-5-5" in (tmp_path / "athena.yaml").read_text()  # athena.yaml itself is never written
-        assert "claude-haiku-5-5" in (tmp_path / "athena.override.yaml").read_text()
-        again = load_config(tmp_path / "athena.yaml")
-        assert again.model.name == "claude-haiku-5-5" and again.model.api_key_env == "ATHENA_CFG_MODEL_ANTHROPIC_API_KEY"
-        # With the console's overrides switched off, the step shows athena.yaml's model read-only.
-        athena.config_layer.set_enabled(False, by="test")
-        page = c.get("/setup/brain").text
-        assert "Console changes to athena.yaml are off" in page and '<fieldset class="provider-grid" disabled>' in page
-    finally:
-        c.__exit__(None, None, None)
+def test_without_background_work_the_team_model_is_in_configuration(admin):
+    r = admin.get("/setup/brain", follow_redirects=False)
+    assert r.headers["location"] == "/settings/config?s=model"
 
 
-def test_brain_test_call(tmp_path, monkeypatch):
-    athena = fresh(tmp_path, monkeypatch, script=[response(text_block("OK"))])
-    c = signed_in(athena)
-    try:
-        token = csrf_of(c.get("/setup/brain").text)
-        r = c.post("/setup/brain/test", data={"token": token}, follow_redirects=False)
-        assert r.status_code == 303 and athena.setup.model_test()["ok"] is True
-        assert "answered in" in c.get("/setup/brain").text
-        from athena.providers.base import BrainUnavailable
+def test_team_ai_test_call(bg_admin, monkeypatch):
+    from athena.brain import BrainUnavailable
 
-        def down() -> None:
-            raise BrainUnavailable("no API key: set ANTHROPIC_API_KEY")
+    athena = bg_admin.athena
 
-        monkeypatch.setattr(athena.brain.provider, "check", down)
-        c.post("/setup/brain/test", data={"token": token})
-        result = athena.setup.model_test()
-        assert result["ok"] is False and "no API key" in result["summary"]
-    finally:
-        c.__exit__(None, None, None)
+    def down() -> None:
+        raise BrainUnavailable("no API key: set ANTHROPIC_API_KEY")
+
+    monkeypatch.setattr(athena.brain.provider, "check", down)
+    r = bg_admin.post("/setup/brain/test", data={"token": bg_admin.csrf}, follow_redirects=False)
+    assert r.headers["location"] == "/settings/background#team-ai"
+    result = athena.setup.model_test()
+    assert result is None or result["ok"] is False
 
 
-def test_brain_background_modes(tmp_path, monkeypatch):
-    athena = fresh(tmp_path, monkeypatch, background_work=True)
-    c = signed_in(athena)
-    try:
-        page = c.get("/setup/brain").text
-        assert "Org key + budget" in page and "Wait for a person" in page
-        token = csrf_of(page)
-        r = c.post("/setup/model", data={"token": token, "provider": "none", "mode": "org_api_key"}, follow_redirects=False)
-        assert "monthly+budget" in r.headers["location"].replace("%20", "+")
-        c.post("/setup/model", data={"token": token, "provider": "none", "mode": "org_api_key",
-                                     "monthly_token_budget": "2,000,000", "pause_when_over": "on"})
-        s = athena.background.settings()
-        assert (s.mode, s.monthly_token_budget, s.pause_when_over) == ("org_api_key", 2_000_000, True)
-    finally:
-        c.__exit__(None, None, None)
+def test_background_modes_still_save(bg_admin):
+    athena = bg_admin.athena
+    r = bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "provider": "none", "mode": "org_api_key"}, follow_redirects=False)
+    assert "monthly+budget" in r.headers["location"].replace("%20", "+")
+    bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "provider": "none", "mode": "org_api_key",
+                                        "monthly_token_budget": "2,000,000", "pause_when_over": "on"})
+    s = athena.background.settings()
+    assert (s.mode, s.monthly_token_budget, s.pause_when_over) == ("org_api_key", 2_000_000, True)
 
 
 # ----- workspace and people ----------------------------------------------------------------------

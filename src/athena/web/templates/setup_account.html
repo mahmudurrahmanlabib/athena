@@ -100,6 +100,9 @@
 </div>
 {% endblock %}
 {% block footer %}
+{% if not first_run and link('/account/ai') %}
+<div class="callout info your-ai">{{ ui.brand_tile('claude-code', 28) }}{{ ui.brand_tile('codex', 28) }}<div class="callout-body"><span class="callout-title">Your own AI</span><span>Like everyone on the team, you connect your own Claude Code or Codex. It runs only your chats.</span></div><div class="callout-actions"><a class="btn sm" href="/account/ai">Connect your AI</a></div></div>
+{% endif %}
 <div class="wizard-foot">
   <a class="btn" href="/setup{% if first_run and token_ok %}?token={{ token|urlencode }}{% endif %}">{{ ui.icon('chevron-left', 16) }}Back</a>
   <div class="wizard-foot-end">
