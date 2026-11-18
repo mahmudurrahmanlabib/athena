@@ -2,6 +2,11 @@
 
 JSON-RPC 2.0 over stdio, newline-delimited. Athena is the Agent; the editor or console is the Client.
 L3+ tool calls surface as `session/request_permission`, so the client becomes an approval surface.
+
+A session that names a person (`_meta: {"athena": {"person": "<account id>"}}` on session/new or session/prompt, as
+Athena's chat app does) is that person's chat: its model menu lists only their own Claude Code and Codex
+(ai_connections.py) and it never runs on the team's AI. Without a person (an editor on the operator's machine) the
+menu is the team's models.
 """
 
 from __future__ import annotations
@@ -28,7 +33,6 @@ PROTOCOL_VERSION = 1
 # How the model menu groups models, by provider.
 PROVIDER_GROUPS = {"anthropic": "Anthropic API", "openrouter": "OpenRouter", "openai": "OpenAI-compatible",
                    "claude-code": "Claude account", "codex": "ChatGPT account"}
-PERSONAL_GROUP = "Your own AI"  # each person's own Claude Code or Codex (ai_connections.py), when an Admin allows it
 MAX_CARRY = 24_000  # characters of an earlier conversation carried over when the model changes
 ReadLine = Callable[[], Awaitable[bytes]]
 Write = Callable[[bytes], Awaitable[None]]
@@ -50,6 +54,7 @@ class AcpSession:
     tools: list[Tool] = field(default_factory=list)
     busy: bool = False
     model_id: str | None = None  # None = the default model
+    person: str | None = None  # the chat app's signed-in person: their chat runs only on their own AI
     # A conversation held by a model the operator switched away from: replayed as text to the next one.
     carry: list[tuple[str, str]] = field(default_factory=list)
 
@@ -196,6 +201,9 @@ class AcpServer:
         self._counter += 1
         sid = f"athena-{self._counter}-{id(self) % 100000}"
         session = AcpSession(id=sid, cwd=params.get("cwd", ""))
+        person = _person(params)
+        if person is not None:  # a person's chat: it starts on their own AI (their connected Claude Code, else Codex)
+            session.person, session.model_id = person, personal_ai.own_model(self.athena, person)
         level = self.athena.config.acp_client_mcp_level
         for spec in params.get("mcpServers") or []:
             cfg = McpServerConfig(
@@ -215,16 +223,23 @@ class AcpServer:
         return {"sessionId": sid, "configOptions": self._config_options(session)}
 
     def _config_options(self, session: AcpSession) -> list[dict[str, Any]]:
-        """The model menu (ACP `configOptions`), grouped by provider when there is more than one."""
+        """The model menu (ACP `configOptions`). A person's chat: only their own Claude Code and Codex. Otherwise the
+        team's models, grouped by provider when there is more than one."""
         brain = self.athena.brain
+        if session.person is not None:
+            return [{"id": "model", "name": "Model", "category": "model", "type": "select",
+                     "description": "Your own Claude Code or Codex, connected in Connect your AI. Only your own chats "
+                                    "use it; Athena's background work never does.",
+                     "currentValue": session.model_id or personal_ai.own_model(self.athena, session.person),
+                     "options": self._own_choices()}]
         groups: dict[str, list[dict[str, str]]] = {}
-        for m in brain.menu(personal=True):
-            notes = ["your own plan, connected in Connect your AI"] if m.get("personal") else [m["name"] or m["provider"]]
+        for m in brain.menu():
+            notes = [m["name"] or m["provider"]]
             if not m["available"]:
                 notes.append(f"unavailable: {m['reason']}")
             elif not m["approvals_in_chat"]:
                 notes.append("L3+ actions are queued as drafts")
-            group = PERSONAL_GROUP if m.get("personal") else PROVIDER_GROUPS.get(m["provider"], m["provider"])
+            group = PROVIDER_GROUPS.get(m["provider"], m["provider"])
             groups.setdefault(group, []).append({"value": m["id"], "name": m["label"], "description": " · ".join(notes)})
         options: list[dict[str, Any]] = (
             [{"group": g, "name": g, "options": opts} for g, opts in groups.items()] if len(groups) > 1
@@ -234,6 +249,23 @@ class AcpServer:
                                 "team's AI, never anyone's own.",
                  "currentValue": session.model_id or brain.default_id, "options": options}]
 
+    def _own_choices(self) -> list[dict[str, str]]:
+        """Claude Code and Codex, as an Admin allows them (both, marked turned off, when an Admin allows neither, so
+        the menu still says why). The same for everyone: whether each is connected is the person's own business (the
+        chat app shows it from GET /api/me/ai, and a run that can't use it says how to connect it)."""
+        ok = personal_ai.allowed(self.athena.db)
+        out = []
+        for name in ok or personal_ai.PERSONAL:
+            mid = personal_ai.model_id_for(name)
+            provider = self.athena.brain.provider_for(mid)
+            notes = [personal_ai.PLANS[name]]
+            if name not in ok:
+                notes.append("turned off by an Admin")
+            elif not provider.available:
+                notes.append(f"unavailable: {provider.unavailable_reason}")
+            out.append({"value": mid, "name": personal_ai.label_for(name), "description": " · ".join(notes)})
+        return out
+
     def _session(self, params: dict[str, Any]) -> AcpSession:
         session = self.sessions.get(params.get("sessionId", ""))
         if session is None:
@@ -241,11 +273,22 @@ class AcpServer:
         return session
 
     def _switch_model(self, session: AcpSession, model_id: str) -> None:
-        if not self.athena.brain.knows(model_id):
+        brain = self.athena.brain
+        if session.person is not None:  # a person's chat: their own Claude Code or Codex, nothing else
+            if not personal_ai.is_personal(model_id):
+                if model_id in brain.choices:
+                    raise RpcError(-32602, f"{brain.label(model_id)} is the team's AI, which runs only Athena's background "
+                                           "work. Your chats run on your own Claude Code or Codex (Connect your AI).")
+                raise RpcError(-32602, f"unknown model '{model_id}'")
+            if model_id not in {c["value"] for c in self._own_choices()}:
+                raise RpcError(-32602, f"An Admin turned off {brain.label(model_id)} for this team.")
+        elif personal_ai.is_personal(model_id):
+            raise RpcError(-32602, f"{brain.label(model_id)} runs only in a signed-in person's own chat.")
+        elif not brain.knows(model_id):
             raise RpcError(-32602, f"unknown model '{model_id}'")
         if session.busy:
             raise RpcError(-32000, "a prompt is running; switch models when it ends")
-        if model_id == (session.model_id or self.athena.brain.default_id):
+        if model_id == (session.model_id or brain.default_id):
             return
         # Each provider keeps history in its own format, so the next model gets the conversation as text.
         session.carry += history_text(session.history)
@@ -317,18 +360,21 @@ class AcpServer:
             session.busy = False
 
     async def _settle_model(self, session: AcpSession, person: str | None) -> None:
-        """A conversation that hasn't picked a model runs on the person's own AI when they chose it for their chats
-        (Connect your AI). It stays on it, and the client's menu says so."""
-        if session.model_id is not None or person is None:
+        """A prompt from a person makes this their chat: it runs only on their own AI. One that hasn't picked it yet
+        (nothing picked, or a team model picked before) moves to theirs (own_model). The client's menu says so."""
+        if person is None:
             return
-        chosen = personal_ai.chat_model(self.athena, person, None)
-        if chosen is None:
-            return
-        session.carry += history_text(session.history)
-        session.history = []
-        session.model_id = chosen
-        await self.notify("session/update", {"sessionId": session.id, "update": {
-            "sessionUpdate": "config_option_update", "configOptions": self._config_options(session)}})
+        changed = session.person is None
+        if changed:
+            session.person = person
+        if not personal_ai.is_personal(session.model_id):
+            session.carry += history_text(session.history)
+            session.history = []
+            session.model_id = personal_ai.own_model(self.athena, person)
+            changed = True
+        if changed:
+            await self.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "config_option_update", "configOptions": self._config_options(session)}})
 
     async def _permission(self, session: AcpSession, listener: _AcpListener, tool: Tool, tool_input: dict[str, Any],
                           summary: str | None = None) -> str:

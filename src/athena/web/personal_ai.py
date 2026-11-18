@@ -5,16 +5,19 @@ in the Athena tab (`#/athena/settings?p=/account/ai`); the support agent's onboa
 same cards (templates/_ai_cards.html, context from `view()`).
 
 Pages (signed in; every POST carries the CSRF token; `back` may send the person back to /welcome/claude):
-- GET  /account/ai                         the cards: status, Connect, Test, Disconnect; then "Use for my chats"
+- GET  /account/ai                         the cards (Claude Code, Codex): status, Connect, Test, Disconnect; then
+                                           "Use for my chats" (which of the two new chats start on)
 - POST /account/ai/claude                  keep the `claude setup-token` token (encrypted) and test it
 - POST /account/ai/codex/device            Sign in with ChatGPT: start `codex login --device-auth`, show link and code
 - POST /account/ai/codex/cancel            stop that sign-in
 - POST /account/ai/codex/key               sign Codex in with an OpenAI API key instead
 - POST /account/ai/{provider}/test         a tiny run with the person's own sign-in
 - POST /account/ai/{provider}/disconnect   forget it (row, encrypted secret and the person's folder for it)
-- POST /account/ai/use                     what the person's chats use: claude-code | codex | team
+- POST /account/ai/use                     what the person's chats use: claude-code | codex (round 8: a person's
+                                           chats run only on their own AI; "team" is refused)
 JSON (the person's own only; POST bodies are application/json):
-- GET  /api/me/ai                          allowed, connections (words first, never a secret), use, team, page
+- GET  /api/me/ai                          allowed, connections (words first, never a secret), use (claude-code,
+                                           codex, or null when none is connected), team (background work), page
 - POST /api/me/ai/claude {token} · /api/me/ai/codex/device · /api/me/ai/codex/cancel · /api/me/ai/codex/key {key}
 - GET  /api/me/ai/codex/device             where Sign in with ChatGPT is (waiting with link and code, connected, …)
 - POST /api/me/ai/{provider}/test · /api/me/ai/{provider}/disconnect · /api/me/ai/use {use}
@@ -44,7 +47,7 @@ PROVIDER_WORDS = {"anthropic": "Anthropic API", "openrouter": "OpenRouter", "ope
 
 
 def team_ai(athena: Athena) -> dict[str, Any]:
-    """The team's AI, in words: what a person's chats use when they haven't chosen their own."""
+    """The team's AI, in words: what Athena's background work runs on (never a person's chats in the chat app)."""
     brain = athena.brain
     model = brain.choices.get(brain.default_id)
     if model is None or model.provider == "none":
@@ -62,7 +65,6 @@ def view(athena: Athena, p: Principal) -> dict[str, Any]:
     allowed = personal.allowed(athena.db)
     options = [(name, personal.PERSONAL_LABELS[name], name not in usable) for name in allowed]
     team = team_ai(athena)
-    options.append((personal.TEAM, "Team AI", False))
     admins = []
     if athena.accounts is not None:
         admins = sorted((u.name or u.email or u.id).strip() for u in athena.accounts.admins())

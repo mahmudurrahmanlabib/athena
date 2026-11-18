@@ -63,6 +63,8 @@ def read() -> dict | None:
                 log.write("blocks:" + ",".join(b.get("type", "") for b in message["params"]["prompt"]) + "\n")
                 if "_meta" in message["params"]:
                     log.write("meta:" + json.dumps(message["params"]["_meta"], separators=(",", ":")) + "\n")
+            if message["method"] == "session/new" and "_meta" in message["params"]:
+                log.write("newmeta:" + json.dumps(message["params"]["_meta"], separators=(",", ":")) + "\n")
     return message
 
 

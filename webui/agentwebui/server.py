@@ -443,7 +443,8 @@ async def agent_options(request: web.Request) -> web.Response:
     process = request.app[AGENTS].get(agent.id)
     assert process is not None
     try:
-        _, session, _ = await process.open(agent.cwd if os.path.isdir(agent.cwd) else settings.workspace)
+        _, session, _ = await process.open(agent.cwd if os.path.isdir(agent.cwd) else settings.workspace,
+                                           meta=await athena.person_meta(request, agent.id))
     except AgentError as exc:
         return _error(502, str(exc))
     options = session.config or []
@@ -488,7 +489,7 @@ async def create_chat(request: web.Request) -> web.Response:
     project_id = str(body.get("project_id") or "")
     project = store.get_project(project_id) if project_id else None
     if project_id and project is None:
-        return _error(422, "no such project")
+        return _error(422, "no such product")
     cwd, chat_config = "", {}
     if kind == "model":
         provider_id, _, model = target.partition("/")
@@ -567,7 +568,7 @@ async def update_chat(request: web.Request) -> web.Response:
     if "project_id" in body:
         project_id = str(body["project_id"] or "")
         if project_id and request.app[STORE].get_project(project_id) is None:
-            return _error(422, "no such project")
+            return _error(422, "no such product")
         fields["project_id"] = project_id
     if "config" in body:
         if chat["kind"] != "model":
@@ -882,13 +883,13 @@ async def save_project(request: web.Request) -> web.Response:
     store = request.app[STORE]
     project_id = request.match_info.get("id")
     if project_id and store.get_project(project_id) is None:
-        return _error(404, "no such project")
+        return _error(404, "no such product")
     body = await _body(request)
     fields: dict[str, Any] = {}
     if "name" in body or not project_id:
         name = str(body.get("name") or "").strip()[:80]
         if not name:
-            return _error(422, "give the project a name")
+            return _error(422, "give the product a name")
         fields["name"] = name
     if "folder" in body:
         folder = str(body.get("folder") or "").strip()
@@ -911,7 +912,7 @@ async def save_project(request: web.Request) -> web.Response:
 
 async def delete_project(request: web.Request) -> web.Response:
     if not request.app[STORE].delete_project(request.match_info["id"]):
-        return _error(404, "no such project")
+        return _error(404, "no such product")
     return web.Response(status=204)
 
 
@@ -1161,7 +1162,7 @@ async def _run(app: web.Application, chat: dict[str, Any], message: dict[str, An
             process = app[AGENTS].get(chat["target"])
             if process is None:
                 raise AgentError(f"the agent {chat['target']!r} is no longer in .env")
-            session_id, session, lost = await process.open(chat["cwd"], chat["session_id"])
+            session_id, session, lost = await process.open(chat["cwd"], chat["session_id"], meta=acp_meta)
             if session_id != chat["session_id"]:
                 store.update_chat(chat["id"], touch=False, session_id=session_id)
                 chat["session_id"] = session_id

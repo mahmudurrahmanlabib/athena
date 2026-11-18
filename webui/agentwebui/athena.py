@@ -94,8 +94,16 @@ async def prompt_meta(request: web.Request, chat: dict) -> dict | None:
     """For a message to Athena herself (`athena acp`) with AUTH_MODE=athena: who sent it, as ACP `_meta`, so Athena
     acts with that person's access and asks them, not her operator, to confirm a change. Athena already said who the
     session belongs to (athena_auth.session_of, cached); None for any other agent or sign-in mode."""
+    if chat.get("kind") != "agent":
+        return None
+    return await person_meta(request, str(chat.get("target") or ""))
+
+
+async def person_meta(request: web.Request, agent_id: str) -> dict | None:
+    """The same `_meta` for any request to an Athena agent: also sent when a session opens (session/new), so Athena
+    knows the chat is that person's and offers only their own Claude Code or Codex in its model menu."""
     bridge = request.app[BRIDGE]
-    if not bridge.per_person or chat.get("kind") != "agent" or chat.get("target") not in bridge.agents:
+    if not bridge.per_person or agent_id not in bridge.agents:
         return None
     from .athena_auth import session_of, token_of
 

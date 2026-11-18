@@ -473,15 +473,16 @@ class Athena:
         """Someone talking to Athena directly (terminal, ACP client, web chat, team chat), on any configured model.
 
         `case_id` is the case the conversation is about, such as a case thread in Slack. Drafts Athena queues land on it.
-        `operator` is the person: their chat runs on the AI they picked, else their own AI when they chose it for their
-        chats (ai_connections.py), else the team's. Only here does a run get a person's own sign-in.
+        `operator` is the person. In the chat app (ACP, ai_connections.CHAT_ORIGINS) their chat runs only on their own
+        Claude Code or Codex; elsewhere on the AI they picked, else their own when they connected one, else the team's.
+        Only here does a run get a person's own sign-in.
         """
         if case_id and operator and self.access is not None:  # a thread on another team's case is no way in (PRD R18)
             with self.db.session() as s:
                 if not scope.scope_for(self.identity.get(operator)).allows_case(s.get(Case, case_id)):
                     case_id = None
         ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id)
-        model_id, run_env = ai_connections.for_chat(self, operator, model_id)
+        model_id, run_env = ai_connections.for_chat(self, operator, model_id, origin=origin)
         # Their own FreeScout (freescout_people.py): tools that act as them, one MCP session for this run, closed after.
         fs_tools, fs_session = freescout_people.chat_tools(self, operator, origin)
         try:

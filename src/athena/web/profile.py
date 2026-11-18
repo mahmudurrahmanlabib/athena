@@ -291,7 +291,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if ai_connections.allowed(athena.db) or own_ai:  # their own Claude Code or Codex for their chats (round 4)
             names = " and ".join(ai_connections.PERSONAL_LABELS[x] for x in own_ai)
             rows.append({"title": "Your AI", "brand": own_ai[0] if own_ai else "claude-code",
-                         "meta": f"{names} · runs your own chats" if own_ai else "Not connected. Your chats use the team's AI.",
+                         "meta": f"{names} · runs your own chats" if own_ai else "Not connected. Connect one to chat with Athena.",
                          "href": ai_connections.PAGE if route_exists(ai_connections.PAGE) else None})
         if user.github_login:
             rows.append({"title": "GitHub", "brand": "github", "meta": f"@{user.github_login}", "href": None})
