@@ -9,7 +9,7 @@ import { send, stop, describeTarget, openPicker, setMode, setConfig, loadAgentOp
 import { Attachments } from './messages.js';
 import { useDictation, useVoiceSupport, LevelMeter } from './voice.js';
 import { ATHENA_AGENT } from './athena-kit.js';
-import { ProductPicker, chatProjectFor } from './athena-product.js';
+import { ProductPicker, chatProjectFor, canAddProduct, addProduct } from './athena-product.js';
 import { ownModelFor, ownAiState } from './athena-pick.js';
 
 export function TargetButton({ value, onClick, big }) {
@@ -188,8 +188,8 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
       <${MenuHead}>Product<//>
       <${MenuItem} radio checked=${!currentProject} onClick=${() => onProject?.(null)}>No product<//>
       ${projects.map((p) => html`<${MenuItem} key=${p.id} radio checked=${currentProject?.id === p.id} desc=${p.folder ? basename(p.folder) : undefined} onClick=${() => onProject?.(p.id)}>${p.name}<//>`)}
-      <${MenuSep} />
-      <${MenuItem} icon="plus" onClick=${() => store.set({ overlay: { type: 'project' } })}>New product…<//>
+      ${canAddProduct() && html`<${MenuSep} />
+      <${MenuItem} icon="plus" onClick=${() => addProduct()}>New product…<//>`}
     <//>`}
   </div>`;
 }

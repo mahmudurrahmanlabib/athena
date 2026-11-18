@@ -4,6 +4,7 @@ import { Icon } from './icons.js';
 import { Dialog } from './ui.js';
 import { newChat, openPicker, toggleSidebar, exportChat } from './actions.js';
 import { setPrefs } from './prefs.js';
+import { canAddProduct, addProduct } from './athena-product.js';
 
 export function Palette({ onClose }) {
   const { chats, prefs, config } = useStore((s) => ({ chats: s.chats, prefs: s.prefs, config: s.config }));
@@ -23,7 +24,7 @@ export function Palette({ onClose }) {
     { label: 'New chat', keys: `${mod}N`, icon: 'plus', run: () => newChat() },
     ...(config?.agents || []).map((a) => ({ label: `New chat with ${a.name}`, icon: 'agent', run: () => newChat(`agent:${a.id}`) })),
     { label: 'New temporary chat', icon: 'temporary', run: () => newChat(undefined, { temporary: true }) },
-    { label: 'New product', icon: 'layers', run: () => store.set({ overlay: { type: 'project' } }) },
+    ...(canAddProduct() ? [{ label: 'New product', icon: 'layers', run: () => addProduct() }] : []),
     ...(config?.athena?.enabled ? [{ label: 'Open Athena', icon: 'shield', run: () => navigate('#/athena') }] : []),
     ...(config?.roots?.length ? [{ label: 'Open files', icon: 'folder', run: () => navigate('#/files') }] : []),
     ...(store.get().chat && store.get().route.name === 'chat' ? [{ label: 'Export this chat as Markdown', icon: 'export', run: () => exportChat(store.get().chat.id, 'md') }] : []),

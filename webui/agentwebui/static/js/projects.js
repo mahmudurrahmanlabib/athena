@@ -4,6 +4,7 @@ import { html, useState, store, useStore, cx, basename } from './lib.js';
 import { Icon } from './icons.js';
 import { Dialog, confirm } from './ui.js';
 import { saveProject, deleteProject, moveToProject, targets, newChat } from './actions.js';
+import { canAddProduct, addProduct } from './athena-product.js';
 
 export function ProjectDialog({ project, moveChat, onClose }) {
   const config = useStore((s) => s.config);
@@ -65,7 +66,7 @@ export function MoveDialog({ chat, onClose }) {
         <${Icon} name="layers" size=${15} /><span class="t">${p.name}</span><span class="meta">${p.folder ? basename(p.folder) : ''}</span></button>`)}
       ${!projects.length && html`<div class="side-empty" style="padding: 20px">No products yet.</div>`}
     </div>
-    <div class="df"><button class="btn btn-g" style="margin-right: auto" onClick=${() => store.set({ overlay: { type: 'project', moveChat: chat.id } })}><${Icon} name="plus" />New product</button>
+    <div class="df">${canAddProduct() && html`<button class="btn btn-g" style="margin-right: auto" onClick=${() => addProduct({ moveChat: chat.id })}><${Icon} name="plus" />New product</button>`}
       <button class="btn" onClick=${onClose}>Cancel</button></div>
   <//>`;
 }

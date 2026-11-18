@@ -10,12 +10,13 @@ import { Menu, MenuItem, MenuSep, confirm, useToggle } from './ui.js';
 import { renameChat, deleteChat, openPalette, openPicker, toggleSidebar, newChat, pinChat, archiveChat, cloneChat, exportChat } from './actions.js';
 import { startInProject } from './projects.js';
 import { OwlMark, consoleHref } from './athena-kit.js';
-import { ProductPicker, ProductLogo, pickProduct, chatProjectFor, linkedTo } from './athena-product.js';
+import { ProductPicker, ProductLogo, pickProduct, chatProjectFor, linkedTo, canAddProduct, addProduct } from './athena-product.js';
 
 export function Sidebar({ drawer = false }) {
   const { chats, route, config, live, projects, athenaProjects, athenaProject, needs } = useStore((s) => ({ chats: s.chats, route: s.route,
     config: s.config, live: s.live, projects: s.projects, athenaProjects: s.config?.athena?.enabled ? s.athenaProjects : null,
     athenaProject: s.athenaProject, needs: s.athenaNeeds ?? s.athenaPending }));
+  const canAdd = useStore((s) => canAddProduct(s));
   const [showArchived, setShowArchived] = useState(false);
   const [open, setOpen] = useState(() => local.get('openProjects', {}));
   const close = () => store.set({ drawer: false });
@@ -62,7 +63,7 @@ export function Sidebar({ drawer = false }) {
         <${OwlMark} size=${18} /><span class="t">Athena</span>${needs > 0 && html`<span class="ncount" aria-label=${`${needs} need${needs === 1 ? 's' : ''} you`}>${needs}</span>`}</button>`}
       ${config?.roots?.length > 0 && html`<button class=${cx('nav', route.name === 'files' && 'on')} onClick=${() => go('#/files')}><${Icon} name="folder" /><span class="t">Files</span></button>`}
       <button class="nav" onClick=${() => { close(); openPicker({ tab: 'agents' }); }}><${Icon} name="agent" /><span class="t">Agents</span>${agents.length > 0 && html`<span class="count">${agents.length}</span>`}</button>
-      <button class="nav" onClick=${() => { close(); store.set({ overlay: { type: 'project' } }); }}><${Icon} name="layers" /><span class="t">New product</span></button>
+      ${canAdd && html`<button class="nav" onClick=${() => { close(); addProduct(); }}><${Icon} name="layers" /><span class="t">New product</span></button>`}
     </div>
     <div class="side-list">
       ${drawer && agents.length > 0 && html`<div class="lbl">Agents</div>

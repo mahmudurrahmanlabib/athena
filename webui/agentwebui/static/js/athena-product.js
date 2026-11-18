@@ -7,7 +7,7 @@
 // project carries no instructions: Athena reads a slash command (/inbox, /briefing) only when it starts the first
 // message, and instructions would come before it. Athena-specific (this fork).
 import { pageHref } from './athena-embed.js';
-import { html, useState, store, useStore, cx, api, local } from './lib.js';
+import { html, useState, store, useStore, cx, api, local, navigate } from './lib.js';
 import { Icon } from './icons.js';
 import { Menu, useToggle } from './ui.js';
 import { loadProjects } from './actions.js';
@@ -15,6 +15,15 @@ import { webUrl, consoleHref, ATHENA_AGENT } from './athena-kit.js';
 import { currentProduct, productOfChat } from './athena-pick.js';
 
 const SAVED = 'athenaProject'; // the selected product's id
+
+// "New product": with Athena on, a product is one of Athena's (her Add a product page), and only an Admin or a Lead
+// adds one, so nobody else sees the button. Without Athena it is the chat app's own folder dialog, as upstream.
+export const canAddProduct = (s = store.get()) => !s.config?.athena?.enabled || ['admin', 'lead'].includes(s.athenaUser?.role);
+export function addProduct(overlay = {}) {
+  if (!store.get().config?.athena?.enabled) return store.set({ overlay: { type: 'project', ...overlay } });
+  store.set({ overlay: null, drawer: false });
+  navigate(pageHref('/projects/new'));
+}
 const SCOPE = 'athenaHomeScope'; // 'all' while "All products" is on, else 'project'
 
 // The selection from a fresh list of products (me/projects): the saved one while the person still has it, else the
