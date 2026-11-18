@@ -52,11 +52,15 @@ class Telegram(Connector):
             body = draft["body"] if len(draft["body"]) < 2500 else draft["body"][:2500] + "…"
             text = (f"{text}\n\nCase: {draft.get('case_title') or draft.get('case_id') or '-'}\n"
                     f"Reviewer note: {draft.get('internal_summary') or '-'}\n\n---\n{body}\n---\n{draft['console_url']}")
+            if (link := draft.get("case_link")) and str(link.get("url") or "").startswith("http"):  # round 10
+                text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
             key = f"{draft['id']}:{draft['revision']}"
             markup = {"inline_keyboard": [[
                 {"text": "✅ Approve", "callback_data": f"a:{key}"},
                 {"text": "✖️ Reject", "callback_data": f"r:{key}"},
             ]]}
+        elif case and (link := case.get("link")) and str(link.get("url") or "").startswith("http"):  # round 10
+            text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
         picked = self.routes.pick(case, kind)
         for chat in [int(picked)] if picked else self.team_chats:
             await self._call("sendMessage", chat_id=chat, text=text[:4000], reply_markup=markup,

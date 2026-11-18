@@ -109,6 +109,10 @@ class Slack(ChatBot):
         if draft.get("console_url"):
             buttons.append({"type": "button", "action_id": CONSOLE, "url": draft["console_url"],
                             "text": {"type": "plain_text", "text": "Edit in console"}})
+        link = draft.get("case_link") or {}
+        if str(link.get("url") or "").startswith("http"):  # round 10: the ticket where it lives
+            buttons.append({"type": "button", "action_id": f"{CONSOLE}_ext", "url": link["url"],
+                            "text": {"type": "plain_text", "text": f"{link.get('title') or 'Open'} {link.get('label') or ''}".strip()[:75]}})
         blocks.append({"type": "actions", "block_id": "athena_draft", "elements": buttons})
         return blocks
 

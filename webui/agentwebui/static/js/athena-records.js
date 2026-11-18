@@ -7,7 +7,7 @@ import { confirm } from './ui.js';
 import { send } from './actions.js';
 import { startingConfig } from './composer.js';
 import { ath, useAthena, When, fullTime, epoch, label, show, webUrl, Text, Pill, Attention, Section, Empty, Skeleton, Failure, Stale,
-  DraftCard, Title, Severity, Status, KindGlyph, ProjectScope, useProjectScope, num, draftKind } from './athena-kit.js';
+  DraftCard, Title, Severity, Status, KindGlyph, ProjectScope, useProjectScope, num, draftKind, CaseLink } from './athena-kit.js';
 import { Columns, Trend, Segments, durationWords } from './athena-charts.js';
 
 const ATHENA_AGENT = 'athena'; // AGENT_ATHENA_COMMAND in .env: the agent "Chat about this case" opens
@@ -43,6 +43,11 @@ const StatHead = ({ icon, kind, title, href, more, side }) => html`<div class="i
 // how long it has waited. Takes the Inbox's rows (inbox_stats) and the older case rows (incidents, cases/{id}).
 // `compact` (Overview's half-width card): what it is, who, and the wait on one line; severity only when it's high.
 export function CaseRow({ c, compact = false }) {
+  const row = CaseRowLink({ c, compact });
+  return c.link ? html`<div class=${cx('ath-ext-row', compact && 'compact')}>${row}<${CaseLink} link=${c.link} /></div>` : row;
+}
+
+function CaseRowLink({ c, compact = false }) {
   const who = c.customer || c.customer_name || c.customer_email;
   const project = c.project || c.product;
   const activity = c.last_activity_at || c.created_at;
@@ -63,7 +68,7 @@ export function CaseRow({ c, compact = false }) {
       <span class="ath-row-title">${c.needs_attention && html`<span class="ib-dot" title="Needs attention"></span><span class="sr">Needs attention. </span>`}${c.title || 'Untitled case'}${c.draft_waiting && html`<span class="pill ac ib-tag">Draft waiting</span>`}</span>
       <span class="ath-row-sub">${c.kind_label && html`<span>${c.kind_label} via ${c.via}</span>`}${c.mailbox && html`<span title="FreeScout mailbox">${c.mailbox} mailbox</span>`}${who && html`<span>${who}</span>`}
         ${project && html`<span>${project}</span>`}${c.assignee_name && html`<span>Assigned to ${c.assignee_name}</span>`}
-        ${!c.wait && activity && html`<span>Active <${When} at=${activity} /></span>`}<span class="tn">${c.id}</span></span>
+        ${!c.wait && activity && html`<span>Active <${When} at=${activity} /></span>`}${!c.link && html`<span class="tn">${c.id}</span>`}</span>
     </div>
     <span class="ath-row-side ib-side">
       <${Severity} value=${c.severity} words=${c.severity_words} tone=${c.severity_tone ? TONES[c.severity_tone] || '' : undefined} />
@@ -203,7 +208,7 @@ export function CaseDetail({ id }) {
           <${Status} value=${c.status} /><${Severity} value=${c.severity} /><${Pill} value=${c.kind} tone="" />
           ${c.product && html`<span class="badge">${c.product}</span>`}${c.channel && html`<span class="badge">via ${c.channel}</span>`}${c.mailbox && html`<span class="badge" title="FreeScout mailbox">${c.mailbox} mailbox</span>`}
           ${c.incident_id && html`<a class="pill bad" href=${incidentHref(c.incident_id)}><${Icon} name="unverified" />Part of an incident</a>`}
-          <span class="tn">${c.id}</span>
+          <${CaseLink} link=${c.link} /><span class="tn" title="Athena's case id">${c.id}</span>
         </div>
       </div>
       <div class="ath-actions">

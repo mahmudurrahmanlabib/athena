@@ -26,6 +26,14 @@ class Chatwoot(Connector):
     def base(self) -> str:
         return f"{str(self.setting('url', required=True)).rstrip('/')}/api/v1/accounts/{self.setting('account_id', required=True)}"
 
+    def url_for(self, thread_ref: str) -> str | None:
+        """The conversation in Chatwoot's agent app (round 10, D5)."""
+        url, account = str(self.setting("url") or "").rstrip("/"), self.setting("account_id")
+        return f"{url}/app/accounts/{account}/conversations/{thread_ref}" if url and account and thread_ref else None
+
+    def link_label(self, thread_ref: str, number: str | None = None) -> str:
+        return f"Chatwoot #{thread_ref}"
+
     @property
     def headers(self) -> dict[str, str]:
         return {"api_access_token": self.setting("api_token", required=True), "Accept": "application/json"}

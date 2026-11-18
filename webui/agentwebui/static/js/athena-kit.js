@@ -151,6 +151,12 @@ export const short = (n) => (n == null ? '—' : compact.format(n));
 export const webUrl = (url) => (/^https?:\/\/[^\s]+$/i.test(String(url || '')) ? String(url) : null);
 
 // Customer and agent text, exactly as written: whitespace kept, never parsed as HTML or Markdown.
+// Round 10: a case's conversation opened where it lives (FreeScout #12345, a Crisp chat). `link` is {url, label, title}
+// from Athena (ConnectorSet.case_link); nothing without one. Always beside a row's link, never inside it.
+export const CaseLink = ({ link, class: klass }) => (link && webUrl(link.url)
+  ? html`<a class=${cx('ath-ext', klass)} href=${link.url} target="_blank" rel="noopener" title=${link.title || 'Open where it lives'}
+      onClick=${(e) => e.stopPropagation()}>${link.label}<span aria-hidden="true"> ↗</span></a>` : null);
+
 export const Text = ({ children, class: klass }) => html`<div class=${cx('ath-text', klass)}>${children ?? ''}</div>`;
 
 // --- pills ---
@@ -380,8 +386,8 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
         <span class="ath-grow"></span>
         <span class="meta">r${shown.revision} · <${When} at=${shown.created_at} /></span>
       </div>
-      ${withCase && shown.case_id && html`<a class="ath-case-link" href=${`#/athena/inbox/${encodeURIComponent(shown.case_id)}`}>
-        <span class="ath-ellipsis">${shown.case_title || 'Untitled case'}</span><span class="tn">${shown.case_id}</span></a>`}
+      ${withCase && shown.case_id && html`<div class="ath-line ath-case-line"><a class="ath-case-link" href=${`#/athena/inbox/${encodeURIComponent(shown.case_id)}`}>
+        <span class="ath-ellipsis">${shown.case_title || 'Untitled case'}</span><span class="tn">${shown.case_id}</span></a><${CaseLink} link=${shown.case_link} /></div>`}
     </div>`}
     ${!head && changed && html`<div class="nt warn ath-inline" role="status"><${Icon} name="unverified" /><div><b>Changed since you opened it</b>
       <p>Athena or another reviewer saved r${shown.revision}. Read it again before you approve.</p></div></div>`}

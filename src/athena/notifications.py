@@ -203,6 +203,7 @@ def _assigned(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]
         detail = f"“{(c.title or 'Untitled')[:80]}” · assigned to you · waiting {ago_words(c.last_inbound_at, at)}"
         out.append(_item("assigned", c.id, f"{who} is waiting on your reply", detail, f"/cases/{c.id}",
                          c.last_inbound_at, tone))  # type: ignore[arg-type]
+        out[-1]["link"] = athena.connectors.case_link(c)  # round 10: the ticket where it lives
     return out
 
 

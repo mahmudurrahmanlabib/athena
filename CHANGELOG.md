@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Every case opens where it lives (round 10)
+
+- **`#12345 ↗` instead of an Athena id.** A FreeScout case shows FreeScout's own number and opens the ticket in FreeScout (`<url>/conversation/<id>`); a Crisp case opens the chat in Crisp's inbox (`app.crisp.chat/website/<website>/inbox/<session>/`); Chatwoot opens its conversation. Athena's `case_…` id stays, smaller, beside it. New tab, `rel="noopener"`, and only real web addresses.
+- **Where:** the console's inbox (beside each row, never inside it), case page, approvals and draft pages, morning page; the chat app's inbox rows, case page, approvals and draft cards (`CaseLink` in athena-kit.js); Slack and Mattermost case threads and approval cards (an *Open in FreeScout #12345* button on Slack); Telegram notices; Hello Athena tasks name the ticket number.
+- **API:** `Connector.url_for(thread_ref)` and `link_label()`, `ConnectorSet.case_link(case)` → `{url, label, title}`; `link` and `number` on the case snapshot, inbox rows, morning items and bell items; `case_link` on drafts (`/api/approvals`, `Dispatcher.describe`); `link` and `number` on `case_brief` notices.
+- Watched-page cases keep their product (they had none, so only people who see unassigned cases saw them). The morning page names FreeScout in "Finish setting up", and the guide lists the setup steps in the order the app shows them.
+
 ### Athena sees what the team does in FreeScout (round 10)
 
 - **Replies made in FreeScout are recorded, without their text.** A teammate's reply comes in as `case.reply.sent`: who and when, nothing of what they wrote (Athena keeps state, FreeScout keeps the conversation). It sets the case's first response, ends the customer's wait, and puts the reply to the Athena person behind that FreeScout user (their own FreeScout connection, else their email; FreeScout's user list is read once a day for this). Notes, status lines and unsent drafts don't count.

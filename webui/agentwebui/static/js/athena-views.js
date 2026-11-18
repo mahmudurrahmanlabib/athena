@@ -4,7 +4,7 @@
 import { html, useState, useEffect, store, useStore, cx, navigate } from './lib.js';
 import { Icon } from './icons.js';
 import { useAthena, label, num, short, show, Section, Empty, Skeleton, Failure, Stale, DraftCard, Pill, When, Title,
-  KindGlyph, LevelWords, ProjectScope, useProjectScope, chatHref } from './athena-kit.js';
+  KindGlyph, LevelWords, ProjectScope, useProjectScope, chatHref, CaseLink } from './athena-kit.js';
 import { CaseRow, IncidentRow, Delta } from './athena-records.js';
 import { Columns, Meter } from './athena-charts.js';
 import { pageHref } from './athena-embed.js';
@@ -162,8 +162,8 @@ function ApprovalItem({ d, open, onToggle, onChanged }) {
       </span>
     </button>
     ${open && html`<div id=${id} class="ap-body">
-      ${d.case_id && html`<a class="ath-case-link ap-open-case" href=${`#/athena/inbox/${encodeURIComponent(d.case_id)}`}>
-        <${Icon} name="chat" size=${14} /><span class="ath-ellipsis">Open the case: ${d.case_title || 'Untitled case'}</span><span class="tn">${d.case_id}</span></a>`}
+      ${d.case_id && html`<div class="ath-line ath-case-line"><a class="ath-case-link ap-open-case" href=${`#/athena/inbox/${encodeURIComponent(d.case_id)}`}>
+        <${Icon} name="chat" size=${14} /><span class="ath-ellipsis">Open the case: ${d.case_title || 'Untitled case'}</span><span class="tn">${d.case_id}</span></a><${CaseLink} link=${d.case_link} /></div>`}
       <${DraftCard} draft=${d} head=${false} withCase=${false} onChanged=${onChanged} />
     </div>`}
   </article>`;

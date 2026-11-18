@@ -28,7 +28,7 @@
 {% elif done == 'welcome' %}{{ ui.callout("You're set up. This is your morning: it's here every time you sign in.", 'ok', title='Welcome to Athena') }}{% endif %}
 
 {% if setup_left %}
-{% call ui.callout(tone='info', title='Finish setting up') %}<span>{{ setup_left|length }} step{{ 's' if setup_left|length != 1 }} left: {% for s in setup_left %}{{ {'crisp': 'Crisp', 'claude': 'your Claude', 'hours': 'working hours', 'slack': 'Slack'}[s] }}{% if not loop.last %}, {% endif %}{% endfor %}. <a href="/welcome">Continue your setup</a></span>{% endcall %}
+{% call ui.callout(tone='info', title='Finish setting up') %}<span>{{ setup_left|length }} step{{ 's' if setup_left|length != 1 }} left: {% for s in setup_left %}{{ {'crisp': 'Crisp', 'freescout': 'FreeScout', 'claude': 'your Claude', 'hours': 'working hours', 'slack': 'Slack'}.get(s, s) }}{% if not loop.last %}, {% endif %}{% endfor %}. <a href="/welcome">Continue your setup</a></span>{% endcall %}
 {% endif %}
 
 {% if m.projects|length > 1 %}
@@ -90,6 +90,7 @@
         </div>
         <div class="ag-need-end">
           <a class="btn{% if loop.first %} primary{% endif %}" href="{{ it.href }}" aria-label="{{ it.action }}: {{ it.title }}">{{ it.action }}</a>
+          {% if it.link %}<a class="chip chip-ext" href="{{ it.link.url }}" target="_blank" rel="noopener" title="{{ it.link.title }}">{{ it.link.label }} ↗</a>{% endif %}
           <span class="meta">{{ ui.icon('clock', 14) }}about {{ it.est_minutes }} min</span>
         </div>
       </li>

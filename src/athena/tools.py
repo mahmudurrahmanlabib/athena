@@ -283,7 +283,7 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
             "first_response_at": _iso(case.first_response_at), "resolved_at": _iso(case.resolved_at),
             "last_inbound_at": _iso(case.last_inbound_at), "last_outbound_at": _iso(case.last_outbound_at),
             "waiting_since": _iso(case.waiting_since), "last_reply_by": case.last_reply_by,
-            "number": case.external_number, "meta": case.meta,
+            "number": case.external_number, "link": athena.connectors.case_link(case), "meta": case.meta,
         },
         "customer": {"id": customer.id, "name": customer.name, "email": customer.email, "meta": customer.meta} if customer else None,
         "messages_newest_first": [

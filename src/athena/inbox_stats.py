@@ -376,6 +376,8 @@ def open_cases(athena: Athena, principal: Principal, *, product_id: str | None =
         pids = {c.product_id for c in cases if c.product_id}
         products = {p.id: p for p in s.scalars(select(Product).where(Product.id.in_(pids)))} if pids else {}
         rows = [_row(c, customers.get(c.customer_id or ""), products.get(c.product_id or ""), types, at, sla) for c in cases]
+        for r, c in zip(rows, cases, strict=True):  # round 10: the ticket or chat it is, opened where it lives
+            r["number"], r["link"] = c.external_number, athena.connectors.case_link(c)
     names: dict[str, str] = {}
     for r in rows:
         if r["assignee"] and r["assignee"] not in names:

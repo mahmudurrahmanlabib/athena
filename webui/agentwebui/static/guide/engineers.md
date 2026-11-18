@@ -4,10 +4,11 @@
 
 1. **Sign in and choose your password.** Your Admin or Lead sends you a sign-in link and a temporary password. Unused, it stops working after 72 hours unless your team changed that. There's no reset link or email: if you're locked out, ask an Admin or Lead for a new temporary password.
 2. **Finish your setup** on the [home](#/). Each step takes a minute, and you can skip one and come back. The steps depend on what your team uses:
-   - **Connect your AI**: your own Claude Code or Codex, so you can chat with Athena.
+   - **Crisp**: which of your products' Crisp inboxes are yours, and your Crisp operator.
    - **FreeScout**: your own FreeScout account, once an Admin has set up FreeScout access for people.
+   - **Connect your AI**: your own Claude Code or Codex, so you can chat with Athena.
    - **Working hours**: the days and hours you work. Athena works around your shift.
-   - **Crisp** or **Slack**, if your team uses them.
+   - **Slack**, if your team uses it.
 
 ## Connect your AI and FreeScout
 

@@ -81,6 +81,15 @@ a.ath-row:hover { background: var(--bg-hover); }
 .ath-draft-kind { margin: 0; font-size: 14.5px; font-weight: 600; }
 .ath-case-link { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--tx-2); text-decoration: none; font-size: 13.5px; }
 .ath-case-link:hover { color: var(--tx); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+/* round 10: a case's conversation opened where it lives (FreeScout #12345, a Crisp chat), beside the row, never in it */
+.ath-ext { flex: none; display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  font-variant-numeric: tabular-nums; white-space: nowrap; text-decoration: none; color: var(--ac-tx); background: color-mix(in srgb, var(--ac) 12%, transparent); }
+.ath-ext:hover, .ath-ext:focus-visible { background: color-mix(in srgb, var(--ac) 20%, transparent); }
+.ath-ext-row { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); }
+.ath-ext-row:first-child { border-top: 0; }
+.ath-ext-row > .ath-row { flex: 1 1 auto; min-width: 0; border-top: 0; }
+.ath-ext-row > .ath-ext { margin-right: 12px; }
+.ath-case-line { gap: 10px; min-width: 0; }
 .ath-dest { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--tx-3); overflow-wrap: anywhere; }
 .ath-summary { margin: 12px 16px 0; padding: 10px 12px; border-radius: 10px; background: var(--info-soft); }
 .ath-summary .ath-text { color: var(--tx-2); font-size: 13px; }

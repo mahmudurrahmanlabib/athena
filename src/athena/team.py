@@ -56,6 +56,11 @@ HELP = ("Here's what I understand in this DM:\n"
         "Anything else is a question for me.")
 
 
+def _ref(case: Case) -> str:
+    """How a person knows the case: the helpdesk's number (FreeScout #12345) when there is one (round 10)."""
+    return f"#{case.external_number}" if case.external_number else case.id
+
+
 @dataclass
 class Quest:
     key: str
@@ -478,17 +483,17 @@ class TeamDesk:
             for c in s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
                                                                      Case.first_response_at.is_(None), Case.created_at <= near, mine))
                                .order_by(Case.created_at).limit(MAX_QUESTS)):
-                out.append(Quest(f"sla:{c.id}", "sla", f"First response on {c.id} \"{c.title[:80]}\" is due", c.id, f"{base}/cases/{c.id}"))
+                out.append(Quest(f"sla:{c.id}", "sla", f"First response on {_ref(c)} \"{c.title[:80]}\" is due", c.id, f"{base}/cases/{c.id}"))
             for job, case in s.execute(scope.filter_cases(select(ScheduledJob, Case).join(Case, Case.id == ScheduledJob.case_id).where(
                     ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")),
                     ScheduledJob.due_at < day_end, mine)).order_by(ScheduledJob.due_at).limit(MAX_QUESTS)):
-                out.append(Quest(f"followup:{job.id}", "followup", f"Follow-up on {case.id} \"{case.title[:80]}\" goes out today",
+                out.append(Quest(f"followup:{job.id}", "followup", f"Follow-up on {_ref(case)} \"{case.title[:80]}\" goes out today",
                                  job.id, f"{base}/cases/{case.id}"))
             background = getattr(self.athena, "background", None)
             waiting = background.waiting() if background is not None and permissions.allows(who, "work_cases") else []
             if waiting:  # Settings → Background is waiting for engineers: the cases Athena didn't work itself (PRD R17)
                 for c in s.scalars(scope.filter_cases(select(Case).where(Case.id.in_(waiting))).limit(MAX_QUESTS)):
-                    out.append(Quest(f"work:{c.id}", "work", f"Work {c.id} \"{c.title[:80]}\" in your Claude (Athena is waiting)", c.id,
+                    out.append(Quest(f"work:{c.id}", "work", f"Work {_ref(c)} \"{c.title[:80]}\" in your Claude (Athena is waiting)", c.id,
                                      f"{base}/cases/{c.id}"))
             if who.max_level >= 3:
                 for k in s.scalars(scope.filter_knowledge(select(Knowledge).where(Knowledge.org_id == org, Knowledge.status == "proposed"))

@@ -286,9 +286,11 @@ class ChatBot(Connector):
                 known = dict(((row.meta or {}) if row else {}).get(self.surface) or {})
             if known.get("connector") == self.name and known.get("ts") and channel in (known.get("channel"), known.get("asked_for")):
                 return known["channel"], known["ts"]
-            header = (f"**Case {case['id']}** · {case.get('severity') or '-'} · {case.get('product') or 'no product yet'}\n"
+            ref = (case.get("link") or {}).get("label") or case["id"]
+            header = (f"**Case {ref}** · {case.get('severity') or '-'} · {case.get('product') or 'no product yet'}\n"
                       f"{case.get('title') or ''}")
-            posted = await self.post(channel, self.markup(self.escape(private(header))) + self._link(case.get("console_url")))
+            posted = await self.post(channel, self.markup(self.escape(private(header))) + self._link(case.get("console_url"))
+                                     + self._ext(case.get("link")))
             with self.ctx.db.session() as s:
                 row = s.get(Case, case["id"])
                 if row is not None:
@@ -303,6 +305,13 @@ class ChatBot(Connector):
     def _link(self, url: str | None) -> str:
         return f"\n{self.markup(f'[Open in the console]({url})')}" if url else ""
 
+    def _ext(self, link: dict[str, Any] | None) -> str:
+        """Round 10: the conversation where it lives (FreeScout #12345, a Crisp chat)."""
+        if not link or not str(link.get("url") or "").startswith("http"):
+            return ""
+        words = f"{link.get('title') or 'Open where it lives'}: {link.get('label')}"
+        return "\n" + self.markup(f"[{words}]({link['url']})")
+
     # ----- approvals -------------------------------------------------------------------------
 
     @staticmethod
@@ -314,7 +323,7 @@ class ChatBot(Connector):
         """(summary, body) of an approval card, made safe for a team channel."""
         summary = (f"**{self.escape(self.headline(draft))}**\n"
                    f"Case: {self.escape(private(draft.get('case_title') or draft.get('case_id') or '-'))}\n"
-                   f"Reviewer note: {self.escape(private(draft.get('internal_summary') or '-'))}")
+                   f"Reviewer note: {self.escape(private(draft.get('internal_summary') or '-'))}") + self._ext(draft.get("case_link"))
         body = draft.get("body") or ""
         shown = private(body[:MAX_BODY])
         note = []

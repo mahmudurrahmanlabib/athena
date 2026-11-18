@@ -409,17 +409,18 @@ class Dispatcher:
         return case.product_id if case is not None else None
 
     def describe(self, d: Draft) -> dict[str, Any]:
-        title = ""
+        title, link = "", None
         if d.case_id:
             with self.db.session() as s:
                 case = s.get(Case, d.case_id)
                 title = case.title if case else ""
+                link = self.connectors.case_link(case) if case else None  # round 10: the ticket where it lives
         return {
             "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "status": d.status,
             "level": d.required_level, "case_id": d.case_id, "case_title": title, "subject": d.subject, "body": d.body,
             "connector": d.connector, "destination": d.destination, "created_at": d.created_at.isoformat() + "Z" if d.created_at else None,
             "internal_summary": d.internal_summary, "confidence": d.confidence, "evidence": d.evidence,
-            "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}",
+            "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}", "case_link": link,
         }
 
     def _headline(self, d: Draft) -> str:
@@ -434,8 +435,8 @@ class Dispatcher:
         if case is None:
             return None
         return {"id": case.id, "title": case.title, "product": case.product, "product_id": case.product_id,
-                "severity": case.severity, "kind": case.kind, "status": case.status,
-                "console_url": f"{self.config.web.public_url.rstrip('/')}/cases/{case.id}"}
+                "severity": case.severity, "kind": case.kind, "status": case.status, "number": case.external_number,
+                "console_url": f"{self.config.web.public_url.rstrip('/')}/cases/{case.id}", "link": self.connectors.case_link(case)}
 
     async def notify_team(self, text: str, *, draft: dict[str, Any] | None = None, case: Case | str | None = None,
                           kind: str | None = None) -> None:

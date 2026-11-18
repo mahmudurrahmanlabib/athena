@@ -247,6 +247,8 @@ def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) 
             if d.id in scheduled or not athena.policy.can_approve(principal, d.required_level, product_id):
                 continue
             items.append(_draft_item(d, case, customers.get(case.customer_id or "") if case else None, at, sla))
+            if case is not None:  # round 10: the ticket or chat, opened where it lives
+                items[-1].extra["link"] = athena.connectors.case_link(case)
 
         # cases that need a person's own words
         mine = Case.assignee == principal.id
@@ -265,6 +267,7 @@ def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) 
                 continue
             item = _case_item(c, more.get(c.customer_id or ""), at, sla, principal.id, waiting)
             if item is not None:
+                item.extra["link"] = athena.connectors.case_link(c)
                 items.append(item)
 
         # incidents on their projects

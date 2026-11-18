@@ -482,11 +482,20 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             raise HTTPException(404, f"unknown case {case_id}")
         with athena.db.session() as s:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
-        return page(request, "case.html", r, snap=snap, drafts=drafts)
+        return page(request, "case.html", r, snap=snap, drafts=drafts, case_links={case_id: snap["case"].get("link")})
+
+    def draft_case_links(drafts: list[Draft]) -> dict[str, Any]:
+        """Round 10: each draft's case opened where it lives (FreeScout #12345, a Crisp chat), for _draft.html."""
+        ids = {d.case_id for d in drafts if d.case_id}
+        if not ids:
+            return {}
+        with athena.db.session() as s:
+            return {c.id: athena.connectors.case_link(c) for c in s.scalars(select(Case).where(Case.id.in_(ids)))}
 
     @app.get("/approvals", response_class=HTMLResponse)
     async def approvals(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        return page(request, "approvals.html", r, drafts=athena.dispatcher.pending(scope=scope_for(r)))
+        drafts = athena.dispatcher.pending(scope=scope_for(r))
+        return page(request, "approvals.html", r, drafts=drafts, case_links=draft_case_links(drafts))
 
     @app.get("/drafts/{draft_id}", response_class=HTMLResponse)
     async def draft_page(draft_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
@@ -495,7 +504,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             raise HTTPException(404, "no such draft")
         if d.case_id:
             visible_case(r, d.case_id)
-        return page(request, "approvals.html", r, drafts=[d])
+        return page(request, "approvals.html", r, drafts=[d], case_links=draft_case_links([d]))
 
     @app.post("/ui/drafts/{draft_id}/{verb}")
     async def ui_decide(draft_id: str, verb: str, request: Request, revision: int = Form(0), body: str = Form(""),

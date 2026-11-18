@@ -449,6 +449,11 @@ class Intake:
             if created:
                 case = Case(org_id=self.org_id, kind=kind, title=title[:480], status="new", source=ev.source,
                             connector=connector or ev.source, thread_ref=thread_ref)
+                # A product the source knows (a watched page's product): the case belongs to it, so the people who
+                # work that product see it (round 10; before, these cases had no product).
+                pid = ev.payload.get("product_id")
+                if pid and (owner := s.get(Product, str(pid))) is not None:
+                    case.product_id, case.product = owner.id, owner.name
                 s.add(case)
                 s.flush()
             s.add(Message(case_id=case.id, direction="inbound", author=ev.source, body=body, connector=ev.source))

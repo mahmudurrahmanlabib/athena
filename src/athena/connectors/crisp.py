@@ -81,10 +81,19 @@ class Crisp(Connector):
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self.history = self.ctx.config.feature("crisp_history")
+
         if self.history:
             self.capabilities = frozenset({"deliver", "webhook", "intake", "tools"})  # type: ignore[misc]
             self.poll_seconds = float(self.settings.get("poll_seconds", 300))
         self.api = CrispRest(self)
+
+    def url_for(self, thread_ref: str) -> str | None:
+        """The chat in Crisp's operator inbox (round 10, D5): the address the Crisp app itself uses."""
+        website = str(self.setting("website_id") or "").strip()
+        return f"https://app.crisp.chat/website/{website}/inbox/{thread_ref}/" if website and thread_ref else None
+
+    def link_label(self, thread_ref: str, number: str | None = None) -> str:
+        return "Crisp chat"
 
     @property
     def headers(self) -> dict[str, str]:

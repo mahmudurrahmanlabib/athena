@@ -173,6 +173,14 @@ class FreeScout(Connector):
     def headers(self) -> dict[str, str]:
         return {"X-FreeScout-API-Key": self.setting("api_key", required=True), "Accept": "application/json"}
 
+    def url_for(self, thread_ref: str) -> str | None:
+        """FreeScout's own page for the conversation (it asks a signed-out visitor to sign in first)."""
+        base = str(self.setting("url") or "").rstrip("/")
+        return f"{base}/conversation/{thread_ref}" if base and str(thread_ref).isdigit() else None
+
+    def link_label(self, thread_ref: str, number: str | None = None) -> str:
+        return f"#{number}" if number else "FreeScout"
+
     # ----- intake: per mailbox, paged, paced (round 6) ---------------------------------------------------------------
 
     async def poll(self) -> list[InboundEvent]:
@@ -506,6 +514,14 @@ class FreeScoutMcp(Connector):
 
     async def start(self) -> None:
         await self._connect()
+
+    def url_for(self, thread_ref: str) -> str | None:
+        """FreeScout's page for the conversation: setting `url`, else the FREESCOUT_URL freescout-mcp is started with."""
+        base = str(self.setting("url") or (self.setting("env") or {}).get("FREESCOUT_URL") or "").rstrip("/")
+        return f"{base}/conversation/{thread_ref}" if base.startswith("http") and str(thread_ref).isdigit() else None
+
+    def link_label(self, thread_ref: str, number: str | None = None) -> str:
+        return f"#{number}" if number else "FreeScout"
 
     async def stop(self) -> None:
         if self._conn is not None:
