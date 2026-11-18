@@ -242,6 +242,11 @@ function AgentBar({ chat, info, cwd, onCwd, live, onPick, draft, onDraft }) {
     window.addEventListener('awl:model-menu', open);
     return () => window.removeEventListener('awl:model-menu', open);
   }, [hasModel]);
+  // Athena's menu is each person's own (their Claude Code and Codex), never saved for everyone: ask for it once a new
+  // chat's composer shows, so the chip names the right model before the menu opens.
+  useEffect(() => {
+    if (!chat && agent && agent.options == null && !probing) loadAgentOptions(agent.id).catch(() => {});
+  }, [chat?.id, agent?.id]);
   const openModels = async () => {
     modelMenu.toggle();
     if (!chat && agent && agent.options == null && !probing) {

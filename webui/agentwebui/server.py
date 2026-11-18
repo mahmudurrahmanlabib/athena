@@ -67,8 +67,12 @@ def create_app(settings: Settings) -> web.Application:
     app[STORE] = Store(settings.data_dir / "chats.db")
     app[TEMP] = Store(":memory:")  # temporary chats: never written to disk, gone on restart
     app[AGENTS] = Agents(settings.agents, settings.agent_idle_minutes)
+    def saved(agent_id: str, options: list[dict[str, Any]]) -> None:  # a session told its menu: kept when it's everyone's
+        if athena.shared_menu(app, agent_id):
+            app[STORE].set_agent_options(agent_id, options)
+
     for process in app[AGENTS].processes.values():
-        process.on_options = app[STORE].set_agent_options
+        process.on_options = saved
     for agent in settings.agents:
         # Options cached before AGENT_<ID>_MODELS changed still list the old models; everything cached after this
         # comes from a session, which applies the list itself.
@@ -141,6 +145,9 @@ def create_app(settings: Settings) -> web.Application:
         web.static("/assets", STATIC),
     ])
     athena.setup(app, settings)
+    for agent in settings.agents:  # Athena's menu is each person's own: a shared one saved earlier is never shown
+        if not athena.shared_menu(app, agent.id):
+            app[STORE].forget_agent_options(agent.id)
     athena_auth.setup(app, settings)  # AUTH_MODE=athena
     product_folders.setup(app, settings)  # a folder for each of Athena's products (PRODUCTS_DIR)
     return app
@@ -414,7 +421,8 @@ async def config(request: web.Request) -> web.Response:
         "models": await request.app[PROVIDERS].models(),
         "providers": await request.app[PROVIDERS].summary(),
         "agents": [{"id": a.id, "name": a.name, "cwd": a.cwd, "command": " ".join(a.command), "model": a.model,
-                    "running": agents.get(a.id).running, "options": store.agent_options(a.id)}
+                    "running": agents.get(a.id).running,
+                    "options": store.agent_options(a.id) if athena.shared_menu(request.app, a.id) else None}
                    for a in settings.agents],
         "workspace": settings.workspace,
         "roots": workspace.roots(settings),
@@ -441,7 +449,11 @@ async def agent_options(request: web.Request) -> web.Response:
     if agent is None:
         return _error(404, "no such agent")
     store = request.app[STORE]
-    cached = store.agent_options(agent.id)
+    key = await athena.options_key(request, agent.id)
+    age = store.agent_options_age(key) if key is not None else None
+    fresh = key is not None and (athena.shared_menu(request.app, agent.id)
+                                 or (age is not None and age < athena.PERSON_MENU_SECONDS))
+    cached = store.agent_options(key) if fresh else None
     if cached is not None and not request.query.get("refresh"):
         return web.json_response({"options": cached})
     process = request.app[AGENTS].get(agent.id)
@@ -452,7 +464,8 @@ async def agent_options(request: web.Request) -> web.Response:
     except AgentError as exc:
         return _error(502, str(exc))
     options = session.config or []
-    store.set_agent_options(agent.id, options)
+    if key is not None:
+        store.set_agent_options(key, options)
     return web.json_response({"options": options})
 
 

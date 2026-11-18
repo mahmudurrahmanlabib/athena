@@ -416,3 +416,47 @@ async def test_password_mode_has_no_account_password_route(settings_for, client_
     response = await client.post("/api/account/password", json={"current_password": "secret", "new_password": "x" * 12})
     assert response.status == 404
     assert "mode" not in await (await client.get("/api/session")).json()
+
+
+async def test_athenas_model_menu_is_each_persons_own_and_an_old_shared_one_is_never_shown(settings_for, client_for,
+                                                                                         fake_athena, monkeypatch, tmp_path):
+    """Round 9 (production): the chat app kept one saved model menu per agent, shared by everyone, and Athena's still
+    listed the team's OpenRouter models and "(your account)" labels from before round 8. With per-person sign-in,
+    Athena's menu is never saved for everyone: an old one is dropped at start, and each person's is asked of Athena
+    with their name (their own Claude Code and Codex) and saved for them alone, for a minute. Other agents as before."""
+    from agentwebui.store import Store
+
+    monkeypatch.setenv("FAKE_MODE", "echo")
+    log = tmp_path / "methods.log"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    url = str(fake_athena.make_url("")).rstrip("/")
+    base = settings_for(athena_url=url, auth_mode="athena")
+    agents = (*base.agents, config.Agent("athena", "Athena", base.agents[0].command, base.agents[0].cwd))
+    stale = [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "sonnet",
+              "options": [{"value": "sonnet", "name": "Claude Sonnet 5.5 (OpenRouter)"},
+                          {"value": "personal:claude-code", "name": "Claude Code (your account)"}]}]
+    old = Store(base.data_dir / "chats.db")
+    old.set_agent_options("athena", stale)
+    old.set_agent_options("fake", stale)
+    client = await client_for(base.__class__(**{**base.__dict__, "agents": agents}))
+    store = client.server.app[server.STORE]
+    assert store.agent_options("athena") is None, "the shared menu saved before is gone"
+    assert store.agent_options("fake") == stale, "other agents keep theirs"
+    await sign_in(client)
+    shown = {a["id"]: a["options"] for a in (await (await client.get("/api/config")).json())["agents"]}
+    assert shown["athena"] is None and shown["fake"] == stale
+    menu = (await (await client.get("/api/agents/athena/options")).json())["options"]
+    assert "OpenRouter" not in str(menu) and "(your account)" not in str(menu)
+    assert [line for line in log.read_text().split() if line.startswith("newmeta:")] == ['newmeta:{"athena":{"person":"sam"}}']
+    assert store.agent_options("athena@sam") == menu and store.agent_options("athena") is None
+    # a chat's own session reporting its menu doesn't make it everyone's
+    from .conftest import events
+    chat = await (await client.post("/api/chats", json={"target": "agent:athena"})).json()
+    await events(await client.post(f"/api/chats/{chat['id']}/messages", json={"text": "hi"}))
+    assert store.agent_options("athena") is None
+    # within a minute the person's saved menu answers; after it, Athena is asked again
+    assert (await (await client.get("/api/agents/athena/options")).json())["options"] == menu
+    asked = log.read_text().split().count("session/new")
+    store.db.execute("UPDATE agent_options SET updated_at = updated_at - 120 WHERE agent_id = 'athena@sam'")
+    await client.get("/api/agents/athena/options")
+    assert log.read_text().split().count("session/new") == asked + 1

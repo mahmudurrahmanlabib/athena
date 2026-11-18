@@ -114,6 +114,27 @@ async def prompt_meta(request: web.Request, chat: dict) -> dict | None:
     return {"athena": meta} if meta else None
 
 
+PERSON_MENU_SECONDS = 60  # a person's saved Athena menu is asked again after this: it says which of their AI is connected
+
+
+def shared_menu(app: web.Application, agent_id: str) -> bool:
+    """Whether one saved menu (models, effort) serves everyone for this agent. Not Athena's with per-person sign-in:
+    her menu is each person's own Claude Code and Codex (round 8), so one person's menu is never shown to another,
+    and a menu saved before that change (the team's OpenRouter models) is never shown at all."""
+    bridge = app.get(BRIDGE)
+    return bridge is None or not bridge.per_person or agent_id not in bridge.agents
+
+
+async def options_key(request: web.Request, agent_id: str) -> str | None:
+    """Where an agent's menu is saved: the agent, or for Athena with per-person sign-in the agent and the person
+    ("athena@sam"). None: Athena's menu with nobody signed in, which isn't saved."""
+    if shared_menu(request.app, agent_id):
+        return agent_id
+    meta = await person_meta(request, agent_id)
+    person = ((meta or {}).get("athena") or {}).get("person")
+    return f"{agent_id}@{person}" if person else None
+
+
 async def person_meta(request: web.Request, agent_id: str) -> dict | None:
     """Who is chatting, for any request to an Athena agent: also sent when a session opens (session/new), so Athena
     knows the chat is that person's and offers only their own Claude Code or Codex in its model menu."""

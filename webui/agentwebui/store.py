@@ -299,6 +299,14 @@ class Store:
         row = self.db.execute("SELECT options FROM agent_options WHERE agent_id = ?", (agent_id,)).fetchone()
         return json.loads(row["options"]) if row else None
 
+    def agent_options_age(self, agent_id: str) -> float | None:
+        """Seconds since this menu was saved, or None when there is none."""
+        row = self.db.execute("SELECT updated_at FROM agent_options WHERE agent_id = ?", (agent_id,)).fetchone()
+        return time.time() - row["updated_at"] if row else None
+
+    def forget_agent_options(self, agent_id: str) -> None:
+        self.db.execute("DELETE FROM agent_options WHERE agent_id = ?", (agent_id,))
+
     def set_agent_options(self, agent_id: str, options: list[dict[str, Any]]) -> None:
         self.db.execute("INSERT INTO agent_options (agent_id, options, updated_at) VALUES (?, ?, ?) ON CONFLICT"
                         "(agent_id) DO UPDATE SET options = excluded.options, updated_at = excluded.updated_at",
