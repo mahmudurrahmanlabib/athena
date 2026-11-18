@@ -21,7 +21,7 @@ const VIEWS = [
   ['approvals', 'verified', 'Approvals'],
   ['incidents', 'unverified', 'Incidents'],
   ['knowledge', 'knowledge', 'Knowledge'],
-  ['projects', 'layers', 'Projects', '/products', ['admin', 'lead', 'operator']],
+  ['projects', 'layers', 'Products', '/products', ['admin', 'lead', 'operator']],
   ['people', 'users', 'People', '/settings/users', ['admin']],
   ['goals', 'star', 'Goals', '/goals'],
   ['watched', 'eye', 'Watched pages', '/watched-pages', ['admin', 'lead', 'operator']],

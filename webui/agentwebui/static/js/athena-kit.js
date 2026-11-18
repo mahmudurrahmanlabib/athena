@@ -1,9 +1,10 @@
 // The Athena dashboard's plumbing and shared parts: the bridge to Athena's reviewer API (/api/athena/…), loading and
 // polling, times, pills, and the draft card that Approvals and a case both show. Athena-specific (this fork).
 // Everything Athena sends can hold customer data, so it is always rendered as text, never as HTML.
-import { html, useState, useEffect, useRef, store, useStore, toast, cx, ago, local, navigate, ApiError } from './lib.js';
+import { html, useState, useEffect, useRef, store, useStore, toast, cx, ago, navigate, ApiError } from './lib.js';
 import { Icon } from './icons.js';
 import { pageHref } from './athena-embed.js';
+import { ProductPicker, showAllProducts } from './athena-product.js';
 
 const POLL_MS = 30000;
 const REFRESH = 'awl:athena-refresh';
@@ -241,41 +242,33 @@ export function chatHref(path) {
   return p.startsWith('/') ? pageHref(p) : null;
 }
 
-// --- the person's project: the sidebar's Project switcher sets it for every view that lists cases or knowledge ---
-// `?project=all` widens one view to every project the person works. `ready` is false until the projects are loaded,
-// so a view never shows every project's numbers for a moment before narrowing.
+// --- the person's product: the one product selection (athena-product.js) narrows every view that lists cases or
+// knowledge. "All products" widens them (and "What needs you" on the home); a link with `?project=all` turns it on.
+// `ready` is false until the products are loaded, so a view never shows every product's numbers for a moment before
+// narrowing.
 export function useProjectScope() {
-  const { projects, current, query } = useStore((s) => ({ projects: s.athenaProjects, current: s.athenaProject, query: s.route?.query }));
+  const { projects, current, allOn, query } = useStore((s) => ({ projects: s.athenaProjects, current: s.athenaProject,
+    allOn: !!s.athenaAll, query: s.route?.query }));
   const list = Array.isArray(projects) ? projects : [];
-  const all = query?.project === 'all' && list.length > 1;
+  const asked = query?.project === 'all' && list.length > 1;
+  useEffect(() => { if (asked && !allOn) showAllProducts(true); }, [asked]);
+  const all = (allOn || asked) && list.length > 1;
   const project = all ? null : list.find((p) => p.id === current) || list[0] || null;
   return { ready: projects !== undefined, projects: list, project, all, param: project ? `project=${encodeURIComponent(project.id)}` : '' };
 }
 
-// The project a view shows, and a picker when there's more than one: picking a project moves the sidebar's switcher too.
-export function ProjectScope({ scope, base, id = 'ath-project' }) {
+// The product a view shows, with the same picker as the sidebar's and the composer's: picking a product (or "All
+// products") changes it everywhere. The view's address keeps its other filters.
+export function ProjectScope({ scope, base }) {
   if (!scope.projects.length) return null;
-  if (scope.projects.length === 1) return html`<span class="ath-scope" title="Your project"><span class="k">Project</span>${scope.projects[0].name}</span>`;
-  const pick = (value) => {
+  const picked = () => {
     const query = { ...(store.get().route?.query || {}) };
+    if (!query.project) return;
     delete query.project;
-    if (value === 'all') query.project = 'all';
-    else {
-      const p = scope.projects.find((x) => x.id === value);
-      if (p) {
-        local.set('athenaProject', p.id);
-        store.set({ athenaProject: p.id });
-        import('./athena-home.js').then((m) => m.pickProject(p)).catch(() => {}); // the sidebar's chat project follows
-      }
-    }
     const q = new URLSearchParams(Object.entries(query).filter(([, v]) => v)).toString();
     navigate(`${base}${q ? `?${q}` : ''}`);
   };
-  return html`<label class="sr" for=${id}>Project</label>
-    <select id=${id} class="sel ath-select ath-scope-sel" value=${scope.all ? 'all' : scope.project?.id || ''} onChange=${(e) => pick(e.target.value)}>
-      ${scope.projects.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
-      <option value="all">All your projects</option>
-    </select>`;
+  return html`<${ProductPicker} all onPicked=${picked} />`;
 }
 
 // A heading with its lead and, on the right, what the page acts on.

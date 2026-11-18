@@ -82,7 +82,7 @@ export function Inbox() {
   const stats = useAthena(scope.ready ? `inbox/stats${params ? `?${params}` : ''}` : null, { poll: true });
   const st = stats.data;
   const chips = [['', 'All', 'all'], ['tickets', 'Tickets', 'ticket'], ['live-chats', 'Live chats', 'live_chat'], ['queries', 'Queries', 'query']];
-  const lead = `${scope.project ? `${scope.project.name} only. ` : scope.all ? 'All your projects. ' : ''}The last 7 days against the 7 days before, which the charts show muted.`;
+  const lead = `${scope.project ? `${scope.project.name} only. ` : scope.all ? 'All your products. ' : ''}The last 7 days against the 7 days before, which the charts show muted.`;
   return html`
     <${Title} title="Inbox" lead=${lead} action=${html`<${ProjectScope} scope=${scope} base="#/athena/inbox" />`} />
     ${st?.model_available === false && html`<div class="nt warn" role="status"><${Icon} name="unverified" />
@@ -304,7 +304,7 @@ export function Incidents() {
   const all = route.query?.status === 'all';
   const list = useAthena(all ? 'incidents?status=all' : 'incidents', { poll: true });
   return html`
-    <${Title} title="Incidents" lead="Alerts with one root cause, grouped into one incident. Every incident is shown, whichever project it hits."
+    <${Title} title="Incidents" lead="Alerts with one root cause, grouped into one incident. Every incident is shown, whichever product it hits."
       action=${html`<div class="seg" role="radiogroup" aria-label="Which incidents">
         ${[[false, 'Not resolved'], [true, 'All']].map(([value, name]) => html`<button key=${name} role="radio" aria-checked=${all === value} class=${all === value ? 'on' : ''}
           onClick=${() => navigate(value ? '#/athena/incidents?status=all' : '#/athena/incidents')}>${name}</button>`)}</div>`} />

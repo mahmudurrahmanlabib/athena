@@ -1,5 +1,5 @@
 // The Athena tab's Overview, Approvals and Usage, read from Athena through the server's /api/athena bridge as the
-// signed-in person. Overview and Approvals follow the sidebar's project. Every number comes from Athena; an empty
+// signed-in person. Overview and Approvals follow the one product selection (athena-product.js). Every number comes from Athena; an empty
 // part says so. Athena-specific (this fork); the Inbox, cases, incidents and knowledge are in athena-records.js.
 import { html, useState, useEffect, store, useStore, cx, navigate } from './lib.js';
 import { Icon } from './icons.js';
@@ -41,7 +41,7 @@ function OverviewBody({ d, where }) {
     { name: 'Cases need attention', value: n.attention, href: '#/athena/inbox', tone: n.attention > 0 && 'warn',
       sub: n.attention ? 'Flagged for a person' : 'None flagged' },
     { name: 'Open incidents', value: n.incidents, href: '#/athena/incidents', tone: n.incidents > 0 && 'bad',
-      sub: n.incidents ? 'Every project' : 'All clear' },
+      sub: n.incidents ? 'Every product' : 'All clear' },
     { name: 'Follow-ups due', value: n.followups, href: '#/athena/inbox', tone: n.followups_overdue > 0 && 'warn',
       sub: n.followups_overdue ? `${num(n.followups_overdue)} overdue` : 'In the next 24 hours' },
     { name: 'Engineering updates overdue', value: n.engineering_overdue, href: '#/athena/inbox', tone: n.engineering_overdue > 0 && 'warn',
@@ -138,7 +138,7 @@ export function Approvals() {
         ${d.kinds.map((k) => html`<button key=${k.key} class=${cx('chip', kind === k.key && 'on')} aria-pressed=${kind === k.key} onClick=${() => setKind(k.key)}>
           ${k.label}<span class="meta">${num(k.count)}</span></button>`)}</div>`}
       ${d.drafts.length === 0 ? html`<${Empty} icon="success">${kind && inProject ? html`Nothing of that kind waits${where}. <a href="#/athena/approvals" onClick=${(e) => { e.preventDefault(); setKind(''); }}>Show all</a>`
-          : `Nothing waits for approval${where}. Athena asks here when it needs a person.`}${!scope.all && scope.projects.length > 1 && d.total > 0 ? html` <a href="#/athena/approvals?project=all">${plural(d.total, 'draft waits', 'drafts wait')} across your projects</a>` : ''}<//>`
+          : `Nothing waits for approval${where}. Athena asks here when it needs a person.`}${!scope.all && scope.projects.length > 1 && d.total > 0 ? html` <a href="#/athena/approvals?project=all">${plural(d.total, 'draft waits', 'drafts wait')} across your products</a>` : ''}<//>`
         : html`<div class="ap-list">${d.drafts.map((x) => html`<${ApprovalItem} key=${x.id} d=${x} open=${isOpen(x.id)} onToggle=${() => toggle(x.id)} onChanged=${list.reload} />`)}</div>`}`}`;
 }
 

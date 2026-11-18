@@ -84,7 +84,7 @@ function ChatHeader({ chat, live }) {
   const titleItems = chat.temporary ? html`<${MenuItem} icon="delete" danger onClick=${() => deleteChat(chat.id)}>Delete now<//>` : html`
     <${MenuItem} icon="edit" onClick=${rename}>Rename<//>
     <${MenuItem} icon="pin" onClick=${() => pinChat(chat.id, !chat.pinned)}>${chat.pinned ? 'Unpin' : 'Pin'}<//>
-    <${MenuItem} icon="layers" onClick=${() => store.set({ overlay: { type: 'move', chat } })}>Move to project…<//>
+    <${MenuItem} icon="layers" onClick=${() => store.set({ overlay: { type: 'move', chat } })}>Move to product…<//>
     <${MenuItem} icon="clone" onClick=${() => cloneChat(chat.id)}>Clone<//>
     <${MenuItem} icon="archive" onClick=${() => archiveChat(chat.id, !chat.archived)}>${chat.archived ? 'Unarchive' : 'Archive'}<//>
     <${MenuSep} />
@@ -217,7 +217,7 @@ function ModelContext({ chat }) {
     <div style="display: flex; flex-direction: column; gap: 4px">
       <span style="font-size: 13px; font-weight: 500; margin-bottom: 6px">Sent with each reply</span>
       ${config?.system_prompt && html`<div class="ctx-item"><${Icon} name="library" style="color: var(--ac-tx)" /><span>Server instructions</span><span class="n">from .env</span></div>`}
-      ${project?.instructions && html`<div class="ctx-item"><${Icon} name="layers" style="color: var(--ac-tx)" /><span>${project.name} instructions</span><span class="n">project</span></div>`}
+      ${project?.instructions && html`<div class="ctx-item"><${Icon} name="layers" style="color: var(--ac-tx)" /><span>${project.name} instructions</span><span class="n">product</span></div>`}
       ${chat.config?.instructions && html`<div class="ctx-item"><${Icon} name="pencil" style="color: var(--ac-tx)" /><span>This chat’s instructions</span><span class="n">controls</span></div>`}
       ${files.length > 0 && html`<div class="ctx-item"><${Icon} name="attach" style="color: var(--warn)" /><span>${files.length} attached file${files.length === 1 ? '' : 's'}</span><span class="n">${size(files.reduce((n, f) => n + f.size, 0))}</span></div>`}
       <div class="ctx-item"><${Icon} name="chat" style="color: #3a8ee6" /><span>${messages.length} message${messages.length === 1 ? '' : 's'} in this chat</span><span class="n">≈ ${k(history)}</span></div>

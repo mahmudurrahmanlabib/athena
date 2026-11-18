@@ -380,7 +380,7 @@ export async function updateChat(id, patch, done) {
 export const renameChat = (id, title) => updateChat(id, { title });
 export const pinChat = (id, pinned) => updateChat(id, { pinned }, pinned ? 'Pinned.' : 'Unpinned.');
 export const archiveChat = (id, archived) => updateChat(id, { archived }, archived ? 'Archived. Find it under Archived in the sidebar.' : 'Moved back to your chats.');
-export const moveToProject = (id, projectId) => updateChat(id, { project_id: projectId || '' }, projectId ? 'Moved to the project.' : 'Removed from the project.');
+export const moveToProject = (id, projectId) => updateChat(id, { project_id: projectId || '' }, projectId ? 'Moved to the product.' : 'Removed from the product.');
 
 export async function cloneChat(id) {
   try {
@@ -427,7 +427,7 @@ export async function saveProject(id, fields) {
   try {
     const project = await api(id ? `/api/projects/${id}` : '/api/projects', { method: id ? 'PATCH' : 'POST', body: fields });
     await loadProjects();
-    toast(id ? 'Project saved.' : `Created ${project.name}.`);
+    toast(id ? 'Product saved.' : `Created ${project.name}.`);
     return project;
   } catch (e) { toast(e.message); return null; }
 }
@@ -436,7 +436,7 @@ export async function deleteProject(id) {
   try {
     await api(`/api/projects/${id}`, { method: 'DELETE' });
     await Promise.all([loadProjects(), loadChats()]);
-    toast('Project deleted. Its chats are kept.');
+    toast('Product deleted. Its chats are kept.');
   } catch (e) { toast(e.message); }
 }
 

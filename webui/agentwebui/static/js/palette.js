@@ -23,7 +23,7 @@ export function Palette({ onClose }) {
     { label: 'New chat', keys: `${mod}N`, icon: 'plus', run: () => newChat() },
     ...(config?.agents || []).map((a) => ({ label: `New chat with ${a.name}`, icon: 'agent', run: () => newChat(`agent:${a.id}`) })),
     { label: 'New temporary chat', icon: 'temporary', run: () => newChat(undefined, { temporary: true }) },
-    { label: 'New project', icon: 'layers', run: () => store.set({ overlay: { type: 'project' } }) },
+    { label: 'New product', icon: 'layers', run: () => store.set({ overlay: { type: 'project' } }) },
     ...(config?.athena?.enabled ? [{ label: 'Open Athena', icon: 'shield', run: () => navigate('#/athena') }] : []),
     ...(config?.roots?.length ? [{ label: 'Open files', icon: 'folder', run: () => navigate('#/files') }] : []),
     ...(store.get().chat && store.get().route.name === 'chat' ? [{ label: 'Export this chat as Markdown', icon: 'export', run: () => exportChat(store.get().chat.id, 'md') }] : []),
