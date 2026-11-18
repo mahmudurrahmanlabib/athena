@@ -1,4 +1,4 @@
-"""Chats, messages, attached files, projects and cached agent options in one SQLite file. Calls are short and local,
+"""Chats, messages, attached files, projects, cached agent options and Athena's product folders in one SQLite file. Calls are short and local,
 so they run on the event loop.
 
 Messages form a tree: each one records the message it follows (`parent`), and a chat points at the last message of
@@ -54,6 +54,17 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS agent_options (
     agent_id TEXT PRIMARY KEY,
     options TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+-- Athena (this fork): the folder each of Athena's products got (product_folders.py), by product id, so a renamed
+-- product keeps it. Rows are never deleted, and neither are the folders.
+CREATE TABLE IF NOT EXISTS product_folders (
+    product_id TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    slug TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    logo TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat_id, id);
@@ -266,6 +277,22 @@ class Store:
     def delete_project(self, project_id: str) -> bool:
         self.db.execute("UPDATE chats SET project_id = '' WHERE project_id = ?", (project_id,))
         return self.db.execute("DELETE FROM projects WHERE id = ?", (project_id,)).rowcount > 0
+
+    # --- Athena's product folders (product_folders.py) ---
+    def product_folders(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.db.execute("SELECT * FROM product_folders ORDER BY name COLLATE NOCASE")]
+
+    def product_folder(self, product_id: str) -> dict[str, Any] | None:
+        row = self.db.execute("SELECT * FROM product_folders WHERE product_id = ?", (product_id,)).fetchone()
+        return dict(row) if row else None
+
+    def save_product_folder(self, product_id: str, path: str, slug: str = "", name: str = "", logo: str = "") -> None:
+        """Record a product's folder, or the product's latest name, slug and logo (for showing it)."""
+        now = time.time()
+        self.db.execute("INSERT INTO product_folders (product_id, path, slug, name, logo, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (product_id) DO UPDATE SET path = excluded.path, "
+                        "slug = excluded.slug, name = excluded.name, logo = excluded.logo, updated_at = excluded.updated_at",
+                        (product_id, path, slug, name, logo, now, now))
 
     # --- what each agent offers (model, effort, …), so the home screen can show it before a session exists ---
     def agent_options(self, agent_id: str) -> list[dict[str, Any]] | None:

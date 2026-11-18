@@ -39,6 +39,8 @@ export function Home() {
   const chosen = projects.find((p) => p.id === project);
   useEffect(() => { if (draftTarget) setTarget(draftTarget); }, [draftTarget]);
   useEffect(() => { if (draftProject !== undefined) setProject(draftProject); }, [draftProject]);
+  // A product's chats work in its folder (product_folders.py): another product selected brings its folder along.
+  useEffect(() => { if (info?.agent && chosen?.folder) setCwd(chosen.folder); }, [chosen?.id, chosen?.folder]);
   useEffect(() => {
     if (!info?.agent) return;
     setCwd(store.get().draftCwd || chosen?.folder || info.agent.cwd);

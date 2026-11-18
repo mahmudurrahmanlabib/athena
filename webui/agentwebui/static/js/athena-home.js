@@ -11,6 +11,7 @@ import { startingConfig } from './composer.js';
 import { ath, label, webUrl, epoch, firstName, ATHENA_AGENT, OwlMark } from './athena-kit.js';
 import { selectionFor, chatProjectFor, followOpenChats } from './athena-product.js';
 import { looksAfterAthena, triagesUnassigned } from './athena-can.js';
+import { loadProductFolders } from './files.js';
 
 // Who looks after Athena's setup: who changes Settings (Admins and Leads by default; Settings → Roles & permissions).
 export const isAdmin = (user) => looksAfterAthena(user);
@@ -28,6 +29,7 @@ export async function loadAthena() {
   store.set({ athenaProjects: list, athenaMe: me && typeof me === 'object' && !Array.isArray(me) ? me : null,
     athenaAi: ai && Array.isArray(ai.connected) ? ai : null, ...selection });
   followOpenChats();
+  loadProductFolders(); // each product's folder (product_folders.py), made as the list above came through
   const current = list?.find((p) => p.id === selection.athenaProject);
   if (current) chatProjectFor(current).then((p) => p && store.set({ draftProject: store.get().draftProject ?? p.id })).catch(() => {});
   const morning = await get('me/morning');

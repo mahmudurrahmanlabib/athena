@@ -10,6 +10,7 @@ import mimetypes
 import os
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -139,19 +140,24 @@ def delete(settings: Settings, path: str) -> None:
         raise WorkspaceError(404, f"{path} doesn't exist")
 
 
-def _walk(folder: Path):
+def _walk(folder: Path, skip: Callable[[Path], bool] | None = None):
+    """The files under `folder`, leaving out SKIP, hidden folders and whatever `skip` says (Athena: what is in, or
+    links into, the folder of a product the person doesn't work on; product_folders.py)."""
     for current, dirs, files in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith(".")
+                         and not (skip and skip(Path(current) / d)))
         for name in sorted(files):
-            yield Path(current) / name
+            if not (skip and skip(Path(current) / name)):
+                yield Path(current) / name
 
 
-def find_files(settings: Settings, path: str, query: str, limit: int = 50) -> list[dict[str, Any]]:
+def find_files(settings: Settings, path: str, query: str, limit: int = 50,
+               skip: Callable[[Path], bool] | None = None) -> list[dict[str, Any]]:
     """Files whose path contains the query's letters in order (like ⌘P in an editor), best first."""
     folder = resolve(settings, path)
     needle = query.lower().replace(" ", "")
     scored = []
-    for count, file in enumerate(_walk(folder)):
+    for count, file in enumerate(_walk(folder, skip)):
         if count > 20000:
             break
         rel = str(file.relative_to(folder))
@@ -181,7 +187,7 @@ def _fuzzy(needle: str, text: str) -> int | None:
 
 
 def grep(settings: Settings, path: str, query: str, regex: bool = False, case: bool = False,
-         include: str = "", limit: int = 300) -> dict[str, Any]:
+         include: str = "", limit: int = 300, skip: Callable[[Path], bool] | None = None) -> dict[str, Any]:
     """Lines matching `query` in the text files under `path`, grouped by file."""
     folder = resolve(settings, path)
     try:
@@ -190,7 +196,7 @@ def grep(settings: Settings, path: str, query: str, regex: bool = False, case: b
         raise WorkspaceError(422, f"not a valid pattern: {exc}") from None
     files: list[dict[str, Any]] = []
     total = 0
-    for file in _walk(folder):
+    for file in _walk(folder, skip):
         rel = str(file.relative_to(folder))
         if include and not fnmatch.fnmatch(rel, include):
             continue

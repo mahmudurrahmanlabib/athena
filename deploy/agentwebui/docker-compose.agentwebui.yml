@@ -42,7 +42,7 @@ services:
       - athena-data:/athena-data
       - agentwebui-data:/data
       - agentwebui-home:/home/agentwebui
-      - agentwebui-work:/work
+      - agentwebui-work:/work   # FILES_ROOTS; each Athena product's folder is /work/products/<slug> (PRODUCTS_DIR)
 
   web:
     image: nginxinc/nginx-unprivileged:1.31.7-alpine

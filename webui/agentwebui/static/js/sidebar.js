@@ -16,6 +16,7 @@ export function Sidebar({ drawer = false }) {
   const { chats, route, config, live, projects, athenaProjects, athenaProject, needs } = useStore((s) => ({ chats: s.chats, route: s.route,
     config: s.config, live: s.live, projects: s.projects, athenaProjects: s.config?.athena?.enabled ? s.athenaProjects : null,
     athenaProject: s.athenaProject, needs: s.athenaNeeds ?? s.athenaPending }));
+  const folders = useStore((s) => s.productFolders?.products);
   const [showArchived, setShowArchived] = useState(false);
   const [open, setOpen] = useState(() => local.get('openProjects', {}));
   const close = () => store.set({ drawer: false });
@@ -79,7 +80,7 @@ export function Sidebar({ drawer = false }) {
           const inside = chatProject ? active.filter((c) => c.project_id === chatProject.id && !c.pinned) : [];
           const shown = open[key] ?? product.id === athenaProject;
           return html`<div key=${key}>
-            <${AthenaProjectRow} product=${product} current=${product.id === athenaProject} open=${shown} count=${inside.length}
+            <${AthenaProjectRow} product=${product} current=${product.id === athenaProject} open=${shown} count=${inside.length} folder=${config?.roots?.length > 0 && (folders?.find((f) => f.id === product.id)?.path || chatProject?.folder)}
               onToggle=${() => { if (product.id !== athenaProject) pickProduct(product); toggleProject(key, shown); }}
               onNew=${async () => { close(); const p = await chatProjectFor(product).catch(() => null); if (p) { pickProduct(product); startInProject(p); } }} />
             ${shown && html`<div class="side-nest">${inside.map(row)}${!inside.length && html`<div class="side-empty" style="padding: 6px 10px; align-items: flex-start">No chats yet.</div>`}</div>`}
@@ -117,9 +118,9 @@ function ProjectRow({ project, open, count, onToggle, onNew }) {
   </div>`;
 }
 
-// An Athena product in the sidebar: its logo, its chats here, and a new chat in it. The product itself is Athena's,
-// so it's changed in the console, not here.
-function AthenaProjectRow({ product, current, open, count, onToggle, onNew }) {
+// An Athena product in the sidebar: its logo, its chats here, a new chat in it, and its folder (product_folders.py).
+// The product itself is Athena's, so it's changed in the console, not here.
+function AthenaProjectRow({ product, current, open, count, folder, onToggle, onNew }) {
   const menu = useToggle();
   const page = pageHref(`/products/${encodeURIComponent(product.id)}`);
   return html`<div class=${cx('row-wrap', menu.open && 'menu-open')}>
@@ -129,6 +130,7 @@ function AthenaProjectRow({ product, current, open, count, onToggle, onNew }) {
     <button class="row-more" ref=${menu.ref} aria-label=${`Actions for ${product.name}`} aria-haspopup="menu" onClick=${menu.toggle}><${Icon} name="more" size=${14} /></button>
     ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Product actions" width=${220}>
       <${MenuItem} icon="new-chat" onClick=${onNew}>New chat in product<//>
+      ${folder && html`<${MenuItem} icon="folder-open" onClick=${() => { store.set({ drawer: false }); navigate(`#/files?path=${encodeURIComponent(folder)}`); }}>Open files<//>`}
       ${page && html`<${MenuItem} icon="layers" onClick=${() => { store.set({ drawer: false }); navigate(page); }}>Product settings<//>`}
     <//>`}
   </div>`;
