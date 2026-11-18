@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Console pages follow the chat app's theme; People and Settings tidied
+
+- **Light and dark in the Athena tab.** Products, People, Settings, Goals, Watched pages and the Setup steps framed in the chat app now use its theme instead of always being dark, and switch at once when you change it (Settings · Appearance, or your device for System). Light, Paper and a light Custom theme are light; Dark, Graphite, Terminal and High contrast are dark. The frame's address carries `athena_theme=light|dark`, a cookie keeps it for the next pages, and the chat app posts `athena:theme` when it changes. The console has a complete light palette (the chat app's own values), outside the frame it stays dark, and the sign-in pages stay white.
+- **People uses the whole width.** No more "Pick someone" panel: everyone is one list, a row per person (who, what they work, how their account is, and their role picker and Delete beside it, never over it). A person opens on a page of their own with a back link to People, in two columns on wide screens; their confirmations (role, delete, reset, …) open at the top of it. The addresses are unchanged.
+- **A Settings home** (`/settings`, was a redirect to Health): every section in four groups (People and access, Products and routines, Connections and services, Running Athena) with a line each, Developer tools folded at the end. In the chat app there is no second Settings menu beside the page: each page has a back link instead, and page headers are sized like the chat app's. Sections register as before, now with `section=` and `desc=` (`add_settings_link(SettingsLink(..., section="people", desc="…"))`; without a section a link sits beside its neighbour by order; `add_settings_section` adds a group).
+
 ### ElevenLabs voices in the chat
 
 - **Read aloud, voice mode and dictation use the team's ElevenLabs** instead of the browser's robotic voices and patchy recognition. An Admin sets it on Settings → Connections → Voice → *Voice for chat*: API key (encrypted; `ELEVENLABS_API_KEY` as the default), a voice from the account with its sample, the reading model (`eleven_flash_v2_5` by default, or `eleven_multilingual_v2`), speech-to-text (`scribe_v2` or `scribe_v3`), each person's daily allowance, and a Test that reads a sample and hears it back. This month's characters and minutes show beside it.

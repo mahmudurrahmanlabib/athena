@@ -125,7 +125,8 @@ def brief_sections(brief: str) -> list[dict[str, Any]]:
 def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer], page: Callable[..., HTMLResponse],
              check_csrf: Callable[[Reviewer, str], None]) -> None:
     add_settings_link(SettingsLink("projects", "Products", "/settings/projects", icon="layers", order=15, roles=("admin", "lead", "viewer"),
-                                   count=lambda a: len(a.products.all())))
+                                   count=lambda a: len(a.products.all()), section="products",
+                                   desc="Each product's inboxes, Slack channel, knowledge and people."))
 
     def on() -> bool:
         return athena.config.feature(FEATURE)

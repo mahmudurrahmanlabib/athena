@@ -252,6 +252,20 @@ document.addEventListener('change', function (event) {
       send({ type: 'athena:open', hash: ask ? '#/?ask=' + encodeURIComponent(ask) : '#/' });
     }
   });
+  // The chat app's theme, when it changes while this page is open: {type: 'athena:theme', theme: 'light' | 'dark'}.
+  // Kept in a cookie too, so the next page in the frame is drawn in it from the start (web/embed.py).
+  window.addEventListener('message', function (e) {
+    var m = e.data;
+    if (e.origin !== parentOrigin || e.source !== window.parent || !m || m.type !== 'athena:theme') return;
+    var theme = m.theme === 'light' ? 'light' : 'dark';
+    var root = document.documentElement;
+    if (theme === 'light') root.setAttribute('data-theme', 'light'); else root.removeAttribute('data-theme');
+    var meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.setAttribute('content', theme);
+    var bar = document.querySelector('meta[name="theme-color"]');
+    if (bar) bar.setAttribute('content', theme === 'light' ? '#FFFFFF' : '#0A0910');
+    try { document.cookie = 'athena_theme=' + theme + '; path=/; max-age=31536000; samesite=lax'; } catch (err) {}
+  });
   send({ type: 'athena:page', path: location.pathname + location.search, title: document.title.split(' · ')[0] });
 })();
 

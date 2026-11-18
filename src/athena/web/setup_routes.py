@@ -48,7 +48,8 @@ HEALTH_ROLES = permissions.RolesWith("connections", readers=True)
 
 ICONS.setdefault("mic", '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>')
 ICONS.setdefault("laptop", '<rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 20h20"/>')
-add_settings_link(SettingsLink("install", "Install", "/setup/install", icon="terminal", order=950, group="developers"))
+add_settings_link(SettingsLink("install", "Install", "/setup/install", icon="terminal", order=950, group="developers",
+                               desc="Install and run commands for this server."))
 
 # ----- what the pages show -------------------------------------------------------------------------------------------
 

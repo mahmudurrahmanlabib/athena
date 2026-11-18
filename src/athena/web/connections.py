@@ -53,10 +53,12 @@ if TYPE_CHECKING:
 MANAGERS = permissions.RolesWith("connections", readers=True)
 BASE = "/settings/connections"
 
-add_settings_link(SettingsLink("connections", "Connections", BASE, icon="plug", order=45))  # the Admin pages' rule
+add_settings_link(SettingsLink("connections", "Connections", BASE, icon="plug", order=45,  # the Admin pages' rule
+                               section="connections", desc="The inboxes, chats and bots Athena works in, under your name."))
 # The raw list stays for people who want every setting and secret name: under "For developers".
 add_settings_link(SettingsLink("connectors", "Connectors (raw list)", "/settings/connectors", icon="code", order=910,
-                               group="developers"))  # admins only, folded away under "Developer tools"
+                               group="developers", desc="Every connector as configured, with its settings and secret names."))
+# admins only, folded away under "Developer tools"
 
 # ----- the catalog -------------------------------------------------------------------------------------------------
 

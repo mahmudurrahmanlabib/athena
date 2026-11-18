@@ -31,7 +31,7 @@
 .pj-card-foot a { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
 .pj-avatars { display: inline-flex; align-items: center; padding-left: 6px; }
 .pj-avatars .avatar { margin-left: -6px; box-shadow: 0 0 0 2px #15121e; }
-.pj-mini-bar { display: block; height: 4px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
+.pj-mini-bar { display: block; height: 4px; border-radius: 999px; background: rgba(var(--fg),.08); overflow: hidden; }
 .pj-mini-bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7255F5, #A78BFA); }
 
 /* what one person sees */
@@ -46,15 +46,15 @@
 /* the three steps of adding a product */
 .pj-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 14px 16px; max-width: 760px; }
 .pj-steps > li { flex: 1 1 180px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
-.pj-steps .bar { display: block; height: 4px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
+.pj-steps .bar { display: block; height: 4px; border-radius: 999px; background: rgba(var(--fg),.08); overflow: hidden; }
 .pj-steps .bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7255F5, #A78BFA); }
 .pj-steps li.done .bar { background: var(--ok); }
 .pj-steps .lbl { display: inline-flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 500; color: var(--tx-3); text-decoration: none; }
 .pj-steps a.lbl { color: var(--tx-2); }
 .pj-steps .n { width: 22px; height: 22px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
-  border: 1.5px solid rgba(255,255,255,.22); font-size: 12px; font-weight: 600; }
+  border: 1.5px solid rgba(var(--fg),.22); font-size: 12px; font-weight: 600; }
 .pj-steps li.done .n { border: 0; background: rgba(52,211,153,.16); color: var(--ok-tx); }
-.pj-steps li[aria-current] .lbl { color: #fff; font-weight: 600; }
+.pj-steps li[aria-current] .lbl { color: var(--tx-hi); font-weight: 600; }
 .pj-steps li[aria-current] .n { border: 0; background: var(--ac-solid); color: #fff; box-shadow: 0 0 16px -2px rgba(139,108,255,.9); }
 
 /* the add-a-product form */
@@ -64,13 +64,13 @@
 .pj-logo { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; padding: 16px; border-radius: var(--r); background: var(--glass-2); border: 1px solid var(--line); }
 .pj-logo-now { flex: none; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 88px; text-align: center; }
 .pj-logo-now .brand-tile { box-shadow: 0 10px 24px -12px rgba(0,0,0,.8); }
-.pj-logo-now img.preview { width: 64px; height: 64px; border-radius: 23%; object-fit: contain; background: rgba(255,255,255,.06); }
+.pj-logo-now img.preview { width: 64px; height: 64px; border-radius: 23%; object-fit: contain; background: rgba(var(--fg),.06); }
 .pj-logo-body { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .pj-panel[hidden] { display: none; }
-.pj-drop { display: flex; flex-direction: column; gap: 6px; padding: 16px; border-radius: 14px; border: 1.5px dashed rgba(255,255,255,.18); background: rgba(255,255,255,.02); }
+.pj-drop { display: flex; flex-direction: column; gap: 6px; padding: 16px; border-radius: 14px; border: 1.5px dashed rgba(var(--fg),.18); background: rgba(var(--fg),.02); }
 .pj-drop input[type=file] { max-width: 100%; }
 .pj-found { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px; border-radius: 14px; background: rgba(124,92,255,.10); border: 1px solid rgba(167,139,250,.26); }
-.pj-found img { width: 48px; height: 48px; border-radius: 23%; object-fit: contain; background: rgba(255,255,255,.06); }
+.pj-found img { width: 48px; height: 48px; border-radius: 23%; object-fit: contain; background: rgba(var(--fg),.06); }
 .pj-found .pj-found-text { flex: 1 1 200px; min-width: 0; font-size: 14px; color: var(--tx-2); }
 .pj-src { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .pj-src > li { display: grid; grid-template-columns: minmax(110px, 160px) minmax(0, 1fr); gap: 10px; align-items: center; }
@@ -87,9 +87,9 @@
 .pj-pick .pj-pick-text b { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
 .pj-pick .pj-pick-text small { font-size: 13px; color: var(--tx-3); }
 .pj-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.pj-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 14px; border-radius: var(--pill); background: rgba(255,255,255,.05);
-  border: 1px solid rgba(255,255,255,.12); color: var(--tx-2); font-size: 14px; cursor: pointer; }
-.pj-chip:has(input:checked) { background: rgba(124,92,255,.22); border-color: rgba(167,139,250,.45); color: #fff; }
+.pj-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 14px; border-radius: var(--pill); background: rgba(var(--fg),.05);
+  border: 1px solid rgba(var(--fg),.12); color: var(--tx-2); font-size: 14px; cursor: pointer; }
+.pj-chip:has(input:checked) { background: rgba(124,92,255,.22); border-color: rgba(167,139,250,.45); color: var(--tx-hi); }
 .pj-chip input { width: 16px; height: 16px; margin: 0; accent-color: var(--ac); }
 .pj-copy { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .pj-copy li label { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; background: var(--glass-2); border: 1px solid var(--line); cursor: pointer; }
@@ -113,7 +113,7 @@
 .pj-ring { position: relative; width: 200px; height: 200px; flex: none; }
 .pj-ring svg { display: block; }
 .pj-ring .pj-ring-logo { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
-.pj-ring .pj-ring-logo .brand-tile { box-shadow: 0 16px 36px -14px rgba(0,0,0,.9), 0 0 0 1px rgba(255,255,255,.08); }
+.pj-ring .pj-ring-logo .brand-tile { box-shadow: 0 16px 36px -14px rgba(0,0,0,.9), 0 0 0 1px rgba(var(--fg),.08); }
 .pj-ring-note { margin: 0; display: flex; align-items: baseline; gap: 8px; font-size: 15px; color: var(--tx-3); white-space: nowrap; }
 .pj-ring-note b { font-size: 22px; font-weight: 700; letter-spacing: -.02em; color: var(--tx); }
 .pj-now { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
@@ -125,7 +125,7 @@
 .pj-live.bad .dot { background: var(--bad); box-shadow: none; }
 .pj-stages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .pj-stages li { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 14px; border-radius: 12px; font-size: 15px; color: var(--tx-2); }
-.pj-stages li .s { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 1.5px solid rgba(255,255,255,.2); display: inline-flex; align-items: center; justify-content: center; }
+.pj-stages li .s { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 1.5px solid rgba(var(--fg),.2); display: inline-flex; align-items: center; justify-content: center; }
 .pj-stages li.done .s { border: 0; background: rgba(52,211,153,.16); color: var(--ok-tx); }
 .pj-stages li.current { background: rgba(124,92,255,.12); color: var(--tx); }
 .pj-stages li.current .s { border: 2px solid var(--lav-2); border-right-color: transparent; animation: pj-spin 1s linear infinite; }
@@ -203,3 +203,8 @@ a.pj-cite:hover { text-decoration: none; }
 }
 .pj-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; align-items: start; }
 .pj-table-wrap { overflow-x: auto; max-width: 100%; }
+/* light theme (athena.css section 17): popovers and rings on white, logos on a softer shadow */
+html[data-theme="light"] .pj-avatars .avatar { box-shadow: 0 0 0 2px #FFFFFF; }
+html[data-theme="light"] .pj-head .brand-tile, html[data-theme="light"] .pj-logo-now .brand-tile,
+html[data-theme="light"] .pj-ring .pj-ring-logo .brand-tile { box-shadow: 0 10px 24px -14px rgba(24,24,27,.35), 0 0 0 1px rgba(24,24,27,.06); }
+html[data-theme="light"] .pj-foot { background: rgba(255,255,255,.92); box-shadow: 0 8px 24px -16px rgba(24,24,27,.3); }

@@ -12,10 +12,10 @@
 .pa-connect .form { display: flex; flex-direction: column; gap: 12px; }
 .pa-step { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .pa-cmd, .pa-code-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.pa-cmd code { padding: 7px 12px; border-radius: 10px; background: rgba(255,255,255,.05); border: 1px solid var(--line); font-size: 14px; color: var(--tx); }
+.pa-cmd code { padding: 7px 12px; border-radius: 10px; background: rgba(var(--fg),.05); border: 1px solid var(--line); font-size: 14px; color: var(--tx); }
 .pa-device { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 16px; background: rgba(124,92,255,.08); border: 1px solid rgba(167,139,250,.25); }
 .pa-device a { word-break: break-all; }
-.pa-code { padding: 10px 16px; border-radius: 12px; background: rgba(255,255,255,.06); border: 1px solid var(--line-2, rgba(255,255,255,.10));
+.pa-code { padding: 10px 16px; border-radius: 12px; background: rgba(var(--fg),.06); border: 1px solid var(--line-2, rgba(var(--fg),.10));
   font-size: 22px; font-weight: 700; letter-spacing: .12em; color: var(--tx); font-variant-numeric: tabular-nums; }
 .pa-use { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .pa-use .seg { flex: 0 1 auto; }

@@ -23,8 +23,8 @@
 /* ----- the identity pair: the logo, then the name and the one line stacked at the same width and height */
 .fx-identity { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 20px; align-items: center; }
 .fx-identity-logo { display: flex; align-items: center; justify-content: center; }
-.fx-identity-logo .brand-tile { box-shadow: 0 14px 30px -14px rgba(0,0,0,.9), 0 0 0 1px rgba(255,255,255,.08); }
-.fx-logo-preview { width: 72px; height: 72px; border-radius: 23%; object-fit: contain; background: rgba(255,255,255,.06); box-shadow: 0 0 0 1px rgba(255,255,255,.08); }
+.fx-identity-logo .brand-tile { box-shadow: 0 14px 30px -14px rgba(0,0,0,.9), 0 0 0 1px rgba(var(--fg),.08); }
+.fx-logo-preview { width: 72px; height: 72px; border-radius: 23%; object-fit: contain; background: rgba(var(--fg),.06); box-shadow: 0 0 0 1px rgba(var(--fg),.08); }
 .fx-identity-fields { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 
 /* ----- logo picker: title and the two choices on one line, then a full-width drop zone */
@@ -63,7 +63,7 @@
 .fx-rows > .fx-add-row { padding: 0; }
 button.fx-add, label.fx-add { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; min-height: 52px; padding: 4px 16px;
   border: 0; border-radius: 0; background: transparent; color: var(--link); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; box-shadow: none; }
-button.fx-add:hover, label.fx-add:hover { background: rgba(255,255,255,.03); color: var(--link-hover); }
+button.fx-add:hover, label.fx-add:hover { background: rgba(var(--fg),.03); color: var(--link-hover); }
 label.fx-add:focus-within { outline: 2px solid var(--lav-2); outline-offset: -2px; }
 .fx-add .tile { color: var(--lav); }
 .fx-file-rows { flex-direction: column; align-items: stretch; gap: 0; padding: 4px 16px 4px 56px; }
@@ -74,7 +74,7 @@ label.fx-add:focus-within { outline: 2px solid var(--lav-2); outline-offset: -2p
 /* lists of checkable rows (inboxes, settings to copy) */
 .fx-checklist { list-style: none; }
 .fx-checklist label.row { cursor: pointer; }
-.fx-checklist label.row:hover { background: rgba(255,255,255,.03); }
+.fx-checklist label.row:hover { background: rgba(var(--fg),.03); }
 .fx-checklist label.row:has(input:checked) { background: rgba(124,92,255,.08); }
 .fx-checklist .row > input[type=checkbox] { flex: none; }
 
@@ -86,7 +86,7 @@ label.fx-add:focus-within { outline: 2px solid var(--lav-2); outline-offset: -2p
 /* people pills: avatar · name · level, ticked or not */
 .fx-people { display: flex; flex-wrap: wrap; gap: 8px; }
 .fx-person { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 12px 4px 4px; border-radius: var(--pill);
-  background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.12); color: var(--tx-2); font-size: 14px; cursor: pointer; max-width: 100%; }
+  background: rgba(var(--fg),.04); border: 1px solid rgba(var(--fg),.12); color: var(--tx-2); font-size: 14px; cursor: pointer; max-width: 100%; }
 .fx-person > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .fx-person:hover { border-color: var(--line-3); }
 .fx-person:has(input:checked) { background: rgba(124,92,255,.18); border-color: rgba(167,139,250,.45); color: var(--tx); }
@@ -134,14 +134,14 @@ label.fx-add:focus-within { outline: 2px solid var(--lav-2); outline-offset: -2p
 /* ----- Overview (home_overview.html): the area chart, the SLA line, waiting rows, the checklist -------------------- */
 .fx-area { position: relative; height: 180px; margin-top: 8px; }
 .fx-area svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.fx-area .grid { stroke: rgba(255,255,255,.05); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.fx-area .grid { stroke: rgba(var(--fg),.05); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .fx-area .line { fill: none; stroke: #B9A6FF; stroke-width: 2.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 .fx-area-now { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #fff; border: 3px solid #8B6CFF; box-shadow: 0 0 14px rgba(139,108,255,.9); }
 .fx-area-axis { position: relative; height: 20px; font-size: 13px; color: var(--tx-3); }
 .fx-area-axis span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
 .fx-area-axis span.first { transform: none; }
 .fx-area-axis span.last { transform: translateX(-100%); }
-.stat > .fx-kpi-line { display: block; order: 1; height: 3px; margin-top: 6px; border-radius: var(--pill); background: rgba(255,255,255,.06); overflow: hidden; }
+.stat > .fx-kpi-line { display: block; order: 1; height: 3px; margin-top: 6px; border-radius: var(--pill); background: rgba(var(--fg),.06); overflow: hidden; }
 .fx-kpi-line > i { display: block; height: 100%; border-radius: var(--pill); background: var(--ok); box-shadow: 0 0 10px rgba(52,211,153,.6); }
 .ov-stats .stat { justify-content: flex-start; }
 .ov-wait a, .ov-check a, .ov-check summary { text-decoration: none; }
@@ -188,7 +188,7 @@ label.fx-add:focus-within { outline: 2px solid var(--lav-2); outline-offset: -2p
 .rt-periods .frow select { flex: 0 1 220px; max-width: 220px; min-height: 44px; padding: 0 38px 0 14px; border: 1px solid var(--line-2); border-radius: var(--r-input);
   background-color: var(--glass-2); background-position: right 12px center; }
 .rt-periods .frow .fx-kept { flex: 0 1 220px; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; white-space: nowrap; color: var(--tx-2);
-  border-radius: var(--r-input); background: rgba(255,255,255,.03); border: 1px dashed var(--line-2); }
+  border-radius: var(--r-input); background: rgba(var(--fg),.03); border: 1px dashed var(--line-2); }
 @media (max-width: 640px) { .rt-periods .frow select, .rt-periods .frow .fx-kept { flex: 1 1 100%; max-width: none; } .rt-periods .frow { gap: 6px; } }
 
 /* ----- Settings → Health: groups in two even columns; boxes in a row share a height; every row has a tile ---------- */
@@ -297,8 +297,6 @@ details.fold > .pj-edit { padding: 4px 16px 16px; }
 .pp-search { flex: 1 1 320px; max-width: 420px; min-height: 44px; height: auto; background: var(--glass-2); border-color: var(--line-2); }
 .pp-search:focus-within { border-color: rgba(167,139,250,.7); box-shadow: 0 0 0 4px rgba(124,92,255,.18); }
 .pp-tools .seg > a, .pp-tools .seg > label > span, .pp-tools .seg > button { min-height: 38px; }
-@container (min-width: 700px) { .pp-layout { grid-template-columns: minmax(300px, .95fr) minmax(0, 1.05fr); } }
-.pp-row-chips { flex-wrap: nowrap; overflow: hidden; }
 .pp-row-chips .chip { flex: none; }
 .pp-always { flex-wrap: nowrap; align-items: flex-start; }
 .pp-always > svg { margin-top: 3px; flex: none; }
@@ -384,3 +382,7 @@ details.fold > .pj-edit { padding: 4px 16px 16px; }
 .pp-person .seg.pp-readonly > span { display: inline-flex; align-items: center; justify-content: center; text-align: center; white-space: normal; line-height: 1.25; padding-top: 6px; padding-bottom: 6px; }
 .fx-key > span { flex: 1 1 220px; min-width: 0; display: flex; }
 .fx-key > span > code.secret { flex: 1; display: inline-flex; align-items: center; min-height: 44px; padding-top: 0; padding-bottom: 0; overflow-wrap: anywhere; }
+/* light theme (athena.css section 17) */
+html[data-theme="light"] .fx-identity-logo .brand-tile { box-shadow: 0 10px 24px -14px rgba(24,24,27,.35), 0 0 0 1px rgba(24,24,27,.06); }
+html[data-theme="light"] .fx-area .line { stroke: #6E56CF; }
+html[data-theme="light"] .fx-area-now { border-color: #6E56CF; box-shadow: 0 0 0 3px rgba(110,86,207,.18); }

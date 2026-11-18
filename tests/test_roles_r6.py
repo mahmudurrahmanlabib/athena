@@ -455,9 +455,9 @@ def test_people_list_changes_a_role_in_one_step(athena, ada):
     assert r.status_code == 303 and r.headers["location"] == "/settings/users?done=role&who=Kim%20Park"
     assert _role(athena, "kim")[0] == "engineer"
     assert "Saved Kim Park’s role." in ada.get(r.headers["location"]).text
-    # the older confirmation page still works for links people kept
+    # the older confirmation page still works for links people kept: on Kim's own page (round 9: no list beside it)
     text = ada.get("/settings/users/kim/role?role=viewer").text
-    assert "Demote Kim Park to Viewer?" in text and 'class="pp-row-wrap"' in text
+    assert "Demote Kim Park to Viewer?" in text and 'class="pp-row-wrap"' not in text and 'href="/settings/users"' in text
 
 
 def test_an_admin_deletes_an_account_for_good(athena, ada):

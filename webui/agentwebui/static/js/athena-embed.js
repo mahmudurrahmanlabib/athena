@@ -3,9 +3,12 @@
 // is the only navigation. The page and this app talk through postMessage, checked against the console's origin:
 //   from the page: {type: 'athena:page', path, title}  (where it is now: the address follows it)
 //                  {type: 'athena:open', hash}         (a link to Chat, Inbox, Approvals or Knowledge: open it here)
+//   to the page:   {type: 'athena:theme', theme}       ('light' or 'dark': this app's theme, whenever it changes and
+//                                                       whenever a page loads; the first page also gets athena_theme=)
 // Athena-specific (this fork).
 import { html, useEffect, useRef, store, useStore, navigate } from './lib.js';
 import { newChat } from './actions.js';
+import { frameTheme, pagePath } from './athena-frame.js';
 
 // Which Athena tab section a console page belongs to (the same rules as Athena's web/embed.py section()).
 export function sectionOf(path) {
@@ -29,6 +32,17 @@ export function consoleOrigin() {
   try { return base ? new URL(base).origin : ''; } catch { return ''; }
 }
 
+// This app's theme as the console knows them: light themes (Light, Paper, a light Custom) are 'light', the rest 'dark'.
+export function chatTheme() {
+  try { return frameTheme(getComputedStyle(document.documentElement).colorScheme); } catch { return 'dark'; }
+}
+
+function postTheme(target) {
+  const origin = consoleOrigin();
+  if (!origin || !target) return;
+  try { target.postMessage({ type: 'athena:theme', theme: chatTheme() }, origin); } catch { /* the frame is elsewhere */ }
+}
+
 // The frame. `path` is the console page to show; the frame only reloads when the page asked for isn't the one it
 // already shows (its own navigation reports back through athena:page and moves the address along without a reload).
 export function AthenaFrame({ path }) {
@@ -41,7 +55,8 @@ export function AthenaFrame({ path }) {
     const want = `${project || ''}|${path}`;  // the chat app's project goes along, so the page shows the same project
     if (frame.dataset.want !== want && (frame.dataset.path !== path || frame.dataset.project !== String(project || ''))) {
       frame.dataset.want = want; frame.dataset.path = path; frame.dataset.project = String(project || '');
-      frame.src = `${origin}${path}${path.includes('?') ? '&' : '?'}athena_project=${encodeURIComponent(project || '')}`;
+      frame.src = `${origin}${path}${path.includes('?') ? '&' : '?'}athena_project=${encodeURIComponent(project || '')}`
+        + `&athena_theme=${chatTheme()}`;
     }
   }, [path, origin, consoleUrl, project]);
   if (!origin) {
@@ -61,7 +76,8 @@ window.addEventListener('message', (e) => {
     return;
   }
   if (m.type === 'athena:page' && typeof m.path === 'string' && m.path.startsWith('/')) {
-    const path = m.path.replace(/([?&])athena_project=[^&]*&?/, '$1').replace(/[?&]$/, '');  // ours, not the page's
+    postTheme(e.source);  // a new page in the frame: in this app's theme, whatever it was drawn in
+    const path = pagePath(m.path);  // without ours, which aren't the page's
     const frame = document.querySelector('iframe.ath-frame');
     if (frame) { frame.dataset.path = path; frame.dataset.want = `${frame.dataset.project || ''}|${path}`; }
     const view = sectionOf(path);
@@ -71,3 +87,12 @@ window.addEventListener('message', (e) => {
       : {}));
   }
 });
+
+// The theme changes (Settings · Appearance, or the device for System): every open frame follows at once.
+let lastTheme = chatTheme();
+new MutationObserver(() => {
+  const now = chatTheme();
+  if (now === lastTheme) return;
+  lastTheme = now;
+  for (const frame of document.querySelectorAll('iframe.ath-frame')) postTheme(frame.contentWindow);
+}).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });

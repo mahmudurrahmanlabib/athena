@@ -12,10 +12,11 @@
     Blocks: title · head · wizard_top_end · wizard_side (replace the step list) · wizard_side_extra (cards under it)
             content · footer_note (text before the footer buttons) · footer (replace the whole footer). -#}
 <!doctype html>
-<html lang="en">
+{%- set theme = request.state.theme if request is defined and request.state is defined and request.state.embed is defined and request.state.embed and request.state.theme is defined else 'dark' %}{#- framed in the chat app: its theme (web/embed.py) #}
+<html lang="en"{% if theme == 'light' %} data-theme="light"{% endif %}>
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0A0910">
+<meta name="color-scheme" content="{{ theme }}"><meta name="theme-color" content="{{ '#FFFFFF' if theme == 'light' else '#0A0910' }}">
 <title>{% block title %}Set up Athena{% endblock %}{% if org %} · {{ org }}{% endif %}</title>
 <link rel="icon" href="/static/owl.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/athena.css?v={{ static_v() }}">

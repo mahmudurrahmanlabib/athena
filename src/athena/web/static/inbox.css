@@ -105,3 +105,5 @@
   .ib-count { margin-left: 4px; }
   .nt-row .row-end { width: 100%; justify-content: flex-start; padding-left: 44px; }
 }
+/* light theme (athena.css section 17) */
+html[data-theme="light"] .ch-empty > span { background: #FFFFFF; }

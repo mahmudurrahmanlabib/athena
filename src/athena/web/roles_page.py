@@ -38,7 +38,8 @@ if TYPE_CHECKING:
 PAGE = "/settings/roles"
 ACTIONS = ("permissions.updated", "permissions.reset")
 
-add_settings_link(SettingsLink("roles", "Roles & permissions", PAGE, icon="shield-check", order=35))
+add_settings_link(SettingsLink("roles", "Roles & permissions", PAGE, icon="shield-check", order=35, section="people",
+                               desc="What Leads, Engineers and Viewers may do, and up to which approval level."))
 
 
 def matrix(athena: Athena) -> dict[str, Any]:

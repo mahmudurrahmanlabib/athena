@@ -21,7 +21,8 @@ from .ui import SettingsLink, add_settings_link
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-add_settings_link(SettingsLink("retention", "Data & retention", "/settings/retention", icon="database", order=82))
+add_settings_link(SettingsLink("retention", "Data & retention", "/settings/retention", icon="database", order=82,
+                               section="system", desc="How long Athena keeps customer data, and deleting it."))
 
 
 def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], require: Callable[..., Principal],

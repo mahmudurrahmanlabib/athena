@@ -24,7 +24,7 @@
 .hr-pills { display: flex; gap: 8px; }
 .hr-pill { position: relative; display: inline-flex; flex: 0 1 44px; min-width: 0; }
 .hr-pill > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
-.hr-pill > span { display: inline-flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 1; min-height: 36px; border-radius: var(--pill); background: rgba(255,255,255,.05); border: 1px solid var(--line-2); color: var(--tx-3); font-size: 15px; font-weight: 600; transition: background .15s, color .15s, box-shadow .15s; }
+.hr-pill > span { display: inline-flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 1; min-height: 36px; border-radius: var(--pill); background: rgba(var(--fg),.05); border: 1px solid var(--line-2); color: var(--tx-3); font-size: 15px; font-weight: 600; transition: background .15s, color .15s, box-shadow .15s; }
 .hr-pill:hover > span { border-color: var(--line-3); color: var(--tx); }
 .hr-pill > input:checked + span { background: var(--primary); border-color: rgba(255,255,255,.18); color: #fff; box-shadow: 0 6px 18px -8px rgba(124,92,255,.9); }
 .hr-pill > input:focus-visible + span { outline: 2px solid var(--lav-2); outline-offset: 2px; }
