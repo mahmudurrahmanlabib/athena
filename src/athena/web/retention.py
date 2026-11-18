@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from ..accounts import AccountError
-from ..identity import Principal
+from ..identity import Principal, sees_all
 from ..retention import CHOICES, SOURCES, Retention, choice_label
 from .ui import SettingsLink, add_settings_link
 
@@ -29,9 +29,9 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     athena.retention = retention  # type: ignore[attr-defined]
 
     def admin(request: Request) -> Principal:
-        p = require(request)
-        if p.role != "admin":
-            raise HTTPException(403, "only Admins manage data and retention")
+        p = require(request)  # Admins and Leads manage it; Viewers look (auth.WebAuth.require refuses their writes)
+        if not sees_all(p):
+            raise HTTPException(403, "only Admins and Leads manage data and retention")
         return p
 
     async def form_of(request: Request, p: Principal) -> dict[str, str]:

@@ -37,8 +37,8 @@ def world(tmp_path, monkeypatch):
                       features={"accounts": True, "team_scope": True, "remote_mcp": True, "background_work": True})
     athena = Athena(cfg, client=FakeClient([]))
     athena.accounts.hasher = FAST
-    for email, role in (("ada@example.com", "admin"), ("kim@example.com", "lead"), ("vic@example.com", "viewer"),
-                        ("sam@example.com", "support_engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator")):
+    for email, role in (("ada@example.com", "admin"), ("kim@example.com", "engineer"), ("vic@example.com", "viewer"),
+                        ("sam@example.com", "engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator")):
         user, temp = athena.accounts.create(email=email, role=role, by="test")
         athena.accounts.change_password(user.id, temp, PW)
     products = {p.slug: p.id for p in athena.products.all()}
@@ -288,8 +288,8 @@ def test_tools_follow_the_role(world):
     names = {who: set(tools_for(athena.identity.get(who))) for who in ("ada", "kim", "sam", "vic", "eli", "olga")}
     assert "approve_draft" in names["kim"] and "approve_draft" in names["sam"] and "approve_draft" in names["ada"]
     assert names["vic"] == {"my_queue", "get_case", "search_knowledge", "search_cases", "my_goals"}
-    assert names["eli"] == names["vic"] | {"add_note", "draft_issue"}
-    assert names["olga"] == {"search_knowledge", "my_goals"}
+    assert names["eli"] == names["kim"]  # every Engineer notes, drafts and approves (round 8)
+    assert names["olga"] == names["vic"]  # an old "operator" is a Viewer: reads only
     text, error = asyncio.run(call_tool(athena, athena.identity.get("vic"), "draft_reply", {"case_id": "x", "body": "hi"}))
     assert error and "isn't available to your role" in text
 

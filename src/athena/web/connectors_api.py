@@ -1,6 +1,6 @@
 """/api/connectors and Settings → Connectors: connectors kept in the database, secrets masked (PRD R1).
 
-Admins and Operators manage them. Connectors from athena.yaml are listed as "managed in athena.yaml" and can't be
+Admins and Leads manage them; Viewers look. Connectors from athena.yaml are listed as "managed in athena.yaml" and can't be
 changed here. The setup wizard, Test connection and the Health page (Session E) build on this.
 Installed by web/auth.py when `features: {connector_store: true}` is on (with `accounts`).
 """
@@ -22,7 +22,7 @@ from ..secretbox import SecretBoxError
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-MANAGERS = ("admin", "operator")
+MANAGERS = ("admin", "lead", "viewer")  # Admins and Leads change connectors; Viewers look (auth.WebAuth.require)
 
 
 def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], require: Callable[..., Principal]) -> None:
@@ -32,13 +32,13 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     def manager(request: Request) -> Principal:
         p = require(request)
         if p.role not in MANAGERS:
-            raise HTTPException(403, "only Admins and Operators manage connectors")
+            raise HTTPException(403, "only Admins and Leads manage connectors")
         return p
 
     def admin(request: Request) -> Principal:
         p = require(request)
-        if p.role != "admin":
-            raise HTTPException(403, "the raw connector list is for Admins")
+        if p.role not in MANAGERS:
+            raise HTTPException(403, "the raw connector list is for Admins and Leads")
         return p
 
     def rows() -> list[dict[str, Any]]:

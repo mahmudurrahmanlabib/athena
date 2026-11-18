@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from ..runtime import Athena
     from .auth import WebAuth
 
-HEALTH_ROLES = ("admin", "operator")
+HEALTH_ROLES = ("admin", "lead", "viewer")  # Viewers read Health; auth.WebAuth.require refuses their actions
 
 ICONS.setdefault("mic", '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>')
 ICONS.setdefault("laptop", '<rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 20h20"/>')
@@ -84,8 +84,8 @@ LEVELS = (
     (2, "Acknowledgments, tickets, team notices"), (3, "Each reply to a customer"),
     (4, "Restarts, production config"), (5, "Deletes, credential rotation"),
 )
-ROLE_NOTES = {"engineer": "never · gets issues", "operator": "never · runs the install", "viewer": "never · read-only"}
-APPROVER_ORDER = ("admin", "lead", "support_engineer", "engineer", "operator", "viewer")
+ROLE_NOTES = {"viewer": "never · read-only"}
+APPROVER_ORDER = ("admin", "lead", "engineer", "viewer")
 # Remote MCP servers with a public URL and a bearer token. Command servers go in athena.yaml.
 MCP_PRESETS = {
     "github": {"name": "github", "url": "https://api.githubcopilot.com/mcp/", "label": "GitHub",
@@ -210,7 +210,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     def operator(request: Request) -> Principal:
         p = auth.require(request)
         if p.role not in HEALTH_ROLES:
-            raise HTTPException(403, "only Admins and Operators see Health")
+            raise HTTPException(403, "only Admins, Leads and Viewers see Health")
         return p
 
     def first_run() -> bool:
@@ -560,9 +560,10 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     def workspace_page(request: Request, p: Principal, status: int = 200, **ctx: Any) -> HTMLResponse:
         policy = athena.config.policy
         org = athena.db.kv_get("setup", "organization") or {}
-        role = request.query_params.get("role") if request.query_params.get("role") in ROLES else "support_engineer"
+        role = request.query_params.get("role") if request.query_params.get("role") in ROLES else "engineer"
+        roles = tuple(r for r in ROLES if p.role == "admin" or r != "admin")  # a Lead never makes anyone an Admin
         return render(request, p, "setup_workspace.html", "workspace", status=status, people=people(),
-                      admins=len(accounts.admins()), roles=ROLES, labels=ROLE_LABELS, role=role,
+                      admins=len(accounts.admins()), roles=roles, labels=ROLE_LABELS, role=role,
                       yaml_org=setup.yaml_sets_org(), yaml_tz=setup.yaml_sets("timezone"),
                       yaml_l2=setup.yaml_sets_policy("auto_allowed_up_to"), yaml_ack=setup.yaml_sets_policy("auto_acknowledge"),
                       timezones=timezones(), timezone=org.get("timezone") or athena.config.timezone or "UTC",
@@ -599,7 +600,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         """Invite one or more people. Each temporary password is shown once, here, for the admin to hand over."""
         data = await form(request, p)
         emails = split_emails(data.get("emails", "") or data.get("email", ""))
-        role = data.get("role", "support_engineer")
+        role = data.get("role", "engineer")
         if not emails:
             return workspace_page(request, p, status=422, invite_error="enter at least one work email", values=data)
         created, failed = [], []

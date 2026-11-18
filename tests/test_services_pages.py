@@ -236,9 +236,7 @@ def test_watch_mode_check_all_now_and_edit(athena, offline):
                      data={"token": token, "every_minutes": "1", "enabled": "on"})
         assert bad.status_code == 400 and "every 5 minutes to every 7 days" in bad.text  # shown at the field, in place
         assert athena.watches.get(page.id).every_minutes == 30
-        assert c.post("/watched-pages/mode", data={"token": token, "mode": "own"}, auth=LEAD).status_code == 403
-        admin_token = token_of(c.get("/watched-pages", auth=ADMIN).text)
-        c.post("/watched-pages/mode", data={"token": admin_token, "mode": "own"}, auth=ADMIN)
+        c.post("/watched-pages/mode", data={"token": token, "mode": "own"}, auth=LEAD)  # a Lead may too (round 8)
         assert watch_mode(athena.db) == "own" and conn.pages() == []  # Athena fetches none of the console's pages
         r = c.post("/watched-pages/check", data={"token": token}, auth=LEAD, follow_redirects=False)
         assert "error=" in r.headers["location"]

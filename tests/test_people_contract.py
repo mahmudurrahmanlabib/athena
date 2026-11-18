@@ -50,7 +50,7 @@ def _case(a: Athena, case_id: str) -> Case:
         return case
 
 
-def _person(a: Athena, email: str, role: str = "support_engineer"):
+def _person(a: Athena, email: str, role: str = "engineer"):
     user, temp = a.accounts.create(email=email, role=role, by="test")
     a.accounts.change_password(user.id, temp, PW)
     return user
@@ -131,7 +131,7 @@ def test_auto_send_is_the_lesser_of_project_and_person():
 
 
 def test_temporary_password_expires_unused(athena):
-    user, temp = athena.accounts.create(email="new@example.com", role="support_engineer", by="ada")
+    user, temp = athena.accounts.create(email="new@example.com", role="engineer", by="ada")
     assert athena.accounts.temp_password_age(athena.accounts.get(user.id)) < timedelta(minutes=1)
     with athena.db.session() as s:
         s.get(User, user.id).temp_password_at = datetime.utcnow() - timedelta(hours=73)

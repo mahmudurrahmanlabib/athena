@@ -162,7 +162,7 @@ class SettingsLink:
     icon: str = "settings"
     order: int = 100
     group: str = "settings"  # settings | developers
-    roles: tuple[str, ...] = ("admin",)
+    roles: tuple[str, ...] = ("admin", "lead", "viewer")  # the Admin pages: Leads too, and Viewers read them
     count: Callable[[Any], int | None] | None = None  # (athena) -> a number shown on the right, or None
     when: Callable[[Any], bool] | None = None  # (athena) -> show it? Default: the route exists.
     extra: dict[str, Any] = field(default_factory=dict)
@@ -188,11 +188,11 @@ for _link in (
     SettingsLink("users", "People", "/settings/users", icon="users", order=10, count=_people_count),
     SettingsLink("teams", "Teams", "/settings/teams", icon="users", order=30, count=_team_count),
     SettingsLink("access", "Access", "/settings/access", icon="shield", order=40),
-    SettingsLink("connectors", "Connectors", "/settings/connectors", icon="plug", order=50, roles=("admin", "operator")),
-    SettingsLink("services", "Services", "/settings/services", icon="package", order=60, roles=("admin", "operator")),
+    SettingsLink("connectors", "Connectors", "/settings/connectors", icon="plug", order=50),
+    SettingsLink("services", "Services", "/settings/services", icon="package", order=60),
     SettingsLink("background", "Background", "/settings/background", icon="moon", order=70),
-    SettingsLink("health", "Health", "/settings/health", icon="activity", order=80, roles=("admin", "operator")),
-    SettingsLink("setup", "Rerun setup", "/setup", icon="refresh", order=999),  # always last
+    SettingsLink("health", "Health", "/settings/health", icon="activity", order=80),
+    SettingsLink("setup", "Rerun setup", "/setup", icon="refresh", order=999, roles=("admin", "lead")),  # always last
     SettingsLink("sign-ins", "Sign-ins", "/settings/sign-ins", icon="log-in", order=90),
     SettingsLink("design", "Design kit", "/settings/design", icon="layers", order=900, group="developers"),
     SettingsLink("api", "API reference", "/api/docs", icon="code", order=990, group="developers"),

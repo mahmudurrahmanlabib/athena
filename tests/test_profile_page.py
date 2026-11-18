@@ -43,7 +43,7 @@ def person(athena: Athena, email: str, role: str, name: str):
 
 @pytest.fixture
 def sam(athena):
-    return person(athena, "sam@example.com", "support_engineer", "Sam Rivera")
+    return person(athena, "sam@example.com", "engineer", "Sam Rivera")
 
 
 @pytest.fixture

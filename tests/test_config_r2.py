@@ -325,10 +325,10 @@ def test_switch_off_makes_the_page_read_only_and_load_ignores_the_override(home)
         c.__exit__(None, None, None)
 
 
-def test_admin_only_and_csrf(home):
+def test_admins_and_leads_only_and_csrf(home):
     athena = make(home)
     admin = client(athena)
-    lead = client(athena, role="lead", email="lee@example.com")
+    lead = client(athena, role="engineer", email="lee@example.com")  # an Engineer: no Settings (round 8)
     try:
         assert lead.get("/settings/config").status_code == 403
         assert lead.post("/settings/config/restart", data={"token": "x"}).status_code == 403

@@ -43,8 +43,8 @@ def _athena(tmp_path, monkeypatch, **features) -> Athena:
                                   ConnectorConfig(type="fake", name="loose")])
     a = Athena(cfg, client=FakeClient([]))
     a.accounts.hasher = FAST
-    for email, role, name in (("ada@example.com", "admin", "Ada Lovelace"), ("sam@example.com", "support_engineer", "Sam Rivera"),
-                              ("tom@example.com", "engineer", "Tom Becker"), ("kim@example.com", "lead", "Kim Park")):
+    for email, role, name in (("ada@example.com", "admin", "Ada Lovelace"), ("sam@example.com", "engineer", "Sam Rivera"),
+                              ("tom@example.com", "viewer", "Tom Becker"), ("kim@example.com", "lead", "Kim Park")):
         user, temp = a.accounts.create(email=email, role=role, name=name, by="test")
         a.accounts.change_password(user.id, temp, PW)
     return a
@@ -121,11 +121,11 @@ def test_working_inboxes_resolve_every_inbox_of_their_projects(athena):
 
 
 def test_people_list_filters_and_search(athena, ada):
-    athena.accounts.create(email="priya@example.com", role="support_engineer", name="Priya Das", by="ada")
+    athena.accounts.create(email="priya@example.com", role="engineer", name="Priya Das", by="ada")
     athena.accounts.update("tom", by="ada", disabled=True)
     page = ada.get("/settings/users").text
     assert "Invite people" in page and "Priya Das" in page and "Invited" in page and "Disabled" in page
-    assert "Never signed in · password under an hour old" in page and "No projects" in page and "All projects" in page
+    assert "Never signed in · password under an hour old" in page and "No products" in page and "Every product" in page
     assert 'class="seg" aria-label="Show"' in page and "Needs a password" in page
     needs = ada.get("/settings/users?show=needs").text
     assert "Priya Das" in needs and "Sam Rivera" not in needs and "No password yet" in needs  # yaml reviewers have none
@@ -138,8 +138,8 @@ def test_people_list_filters_and_search(athena, ada):
     assert ada.get("/settings/users/nobody").status_code == 404
 
 
-def test_people_pages_are_for_admins(athena):
-    c = _client(athena, "kim")
+def test_people_pages_are_for_admins_and_leads(athena):
+    c = _client(athena, "sam")  # an Engineer
     try:
         for path in ("/settings/users", "/settings/users/sam", "/settings/users/invite", "/api/users/sam/access"):
             assert c.get(path).status_code == 403, path
@@ -147,10 +147,17 @@ def test_people_pages_are_for_admins(athena):
         assert c.put("/api/users/sam/auto-send-permission", json={"permitted": False}).status_code == 403
     finally:
         c.__exit__(None, None, None)
+    c = _client(athena, "kim")  # a Lead (round 8)
+    try:
+        for path in ("/settings/users", "/settings/users/sam", "/settings/users/invite", "/api/users/sam/access"):
+            assert c.get(path).status_code == 200, path
+        assert c.post("/api/users/sam/projects", json={"product_ids": []}).status_code == 200
+    finally:
+        c.__exit__(None, None, None)
 
 
 def test_status_words_and_temporary_password_age(athena, ada):
-    priya, _ = athena.accounts.create(email="priya@example.com", role="support_engineer", name="Priya Das", by="ada")
+    priya, _ = athena.accounts.create(email="priya@example.com", role="engineer", name="Priya Das", by="ada")
     page = ada.get("/settings/users/priya").text
     assert "Invited" in page and "Temporary, made under an hour ago by Ada Lovelace" in page and "more if unused" in page
     with athena.db.session() as s:
@@ -173,9 +180,9 @@ def test_status_words_and_temporary_password_age(athena, ada):
 def test_admin_sees_their_own_page_without_account_actions(ada):
     page = ada.get("/settings/users/ada").text
     assert "This is you" in page and 'href="/account"' in page and "/settings/users/ada/reset-password" not in page
-    assert "Admins see every project and inbox" in page and "/settings/users/ada/disable" not in page
+    assert "Admins see every product and inbox" in page and "/settings/users/ada/disable" not in page
     # their own role can change (round 6), with a warning first: tests/test_roles_r6.py
-    assert "This is you. If you pick another role you lose People and Settings" in page
+    assert "This is you. Only another Admin can make you an Admin again" in page
 
 
 def test_person_page_shows_projects_inboxes_levels_and_replies(athena, ada):
@@ -183,9 +190,9 @@ def test_person_page_shows_projects_inboxes_levels_and_replies(athena, ada):
     access_mod.set_user_projects(athena.db, "sam", [klasio], by="ada")
     page = ada.get("/settings/users/sam").text
     assert "Switches save as you click, a role when you press Save; Delete, Disable and password resets ask first." in page
-    assert "Projects and inboxes" in page and "1 project · 2 inboxes" in page and "2 of 2 inboxes · up to L3" in page
-    assert f'name="level:{klasio}" value="4"' in page and 'value="4" disabled' in page  # above a Support engineer's cap
-    assert "No access. Dokan doesn’t appear for Sam." in page and "Inboxes not tied to a project" in page
+    assert "Products and inboxes" in page and "1 product · 2 inboxes" in page and "2 of 2 inboxes · up to L3" in page
+    assert f'name="level:{klasio}" value="4"' in page and 'value="4" disabled' in page  # above an Engineer's cap
+    assert "No access. Dokan doesn’t appear for Sam." in page and "Inboxes not tied to a product" in page
     assert "May let Athena send their replies" in page and "Refunds, restarts and deletes (L4 and up) always wait" in page
     assert "Auto-send is off for this whole install" in page and "features: {auto_send: true}" in page
     tom = ada.get("/settings/users/tom").text
@@ -223,11 +230,11 @@ def test_projects_form_saves_projects_inboxes_and_levels_and_audits_them(athena,
 def test_role_change_resets_the_level_to_the_roles_cap(athena, ada):
     token = _token(ada)
     r = ada.post("/settings/users/sam/role", headers=FETCH, data={"token": token, "role": "lead"})
-    assert r.status_code == 409 and athena.identity.get("sam").role == "support_engineer"  # it asks first (round 6)
+    assert r.status_code == 409 and athena.identity.get("sam").role == "engineer"  # it asks first (round 6)
     r = ada.post("/settings/users/sam/role", headers=FETCH, data={"token": token, "role": "lead", "confirm": "yes"})
     assert r.json()["ok"] and athena.identity.get("sam").role == "lead" and athena.identity.get("sam").max_level == 4
     assert [e.detail.get("role") for e in _audit(athena, "user.updated")][-1] == "lead"
-    assert "promoted them from Support engineer to Lead" in ada.get("/settings/users/sam").text
+    assert "promoted them from Engineer to Lead" in ada.get("/settings/users/sam").text
     r = ada.post("/settings/users/sam/role", headers=FETCH, data={"token": token, "role": "boss", "confirm": "yes"})
     assert r.status_code == 422
     athena.accounts.update("kim", by="ada", role="admin", max_level=5)
@@ -308,7 +315,7 @@ def test_invite_reviews_the_pasted_emails_and_skips_what_cant_be_made(athena, ad
     assert "jordan@gmail.com isn’t on an allowed domain (example.com), so no account will be made for it." in r.text
     assert "sam@example.com already has an account" in r.text and "nope isn’t an email address" in r.text
     assert 'name="person" value="priya.das@example.com"' in r.text and 'value="Priya Das"' in r.text
-    assert "Create 1 account" in r.text and "will be skipped" in r.text and "No projects yet" in r.text
+    assert "Create 1 account" in r.text and "will be skipped" in r.text and "No products yet" in r.text
     # removing a chip keeps everything else (and the card's settings)
     r = ada.post("/settings/users/invite", data={"token": token, "person": "priya.das@example.com", "skipped": ["jordan@gmail.com"],
                                                  "name:priya.das@example.com": "Priya D.", "role:priya.das@example.com": "lead",
@@ -323,7 +330,7 @@ def test_invite_creates_accounts_with_access_and_shows_each_password_once(athena
     token = _token(ada, "/settings/users/invite")
     r = ada.post("/settings/users/invite", data={
         "token": token, "action": "create", "person": ["priya.das@example.com", "omar@example.com", "eli@example.com"],
-        "name:priya.das@example.com": "Priya Das", "role:priya.das@example.com": "support_engineer",
+        "name:priya.das@example.com": "Priya Das", "role:priya.das@example.com": "engineer",
         "project:priya.das@example.com": [klasio], "inbox:priya.das@example.com": ["klasio-chat"],
         "name:omar@example.com": "Omar Haddad", "role:omar@example.com": "viewer", "project:omar@example.com": [dokan],
         "inbox:omar@example.com": ["loose"],
@@ -340,12 +347,15 @@ def test_invite_creates_accounts_with_access_and_shows_each_password_once(athena
         message = r.text.split(f'id="msg-{i}"')[1].split("</div>\n        <div class=\"actions")[0]
         assert temp not in message and "/login" in message and "separate message" in message
     assert "(72 hours)" in r.text and "0 of 3 shared" in r.text and "I’ve shared it" in r.text
-    assert "Klasio · 1 inbox" in r.text and "Viewer · Dokan" in r.text and "Engineer · No inboxes" in r.text
+    assert "Engineer · Klasio · 1 inbox" in r.text and "Viewer · Every product" in r.text
+    assert "Engineer · Klasio · 2 inboxes" in r.text
     assert access_mod.user_projects(athena.db, "priya.das") == [klasio]
     assert access_mod.user_inboxes(athena.db, "priya.das") == ["klasio-chat"]
-    # Omar ticked Dokan but none of its inboxes: that counts as all of Dokan, so with "loose" he has every inbox
-    assert access_mod.user_projects(athena.db, "omar") == [dokan] and access_mod.user_inboxes(athena.db, "omar") == []
-    assert access_mod.user_projects(athena.db, "eli") == []  # Engineers get no projects while inviting
+    # a Viewer sees every product, so what was ticked for Omar isn't recorded (round 8)
+    assert access_mod.user_projects(athena.db, "omar") == [] and access_mod.user_inboxes(athena.db, "omar") == []
+    # Eli ticked Klasio but none of its inboxes: that counts as all of Klasio's
+    assert access_mod.user_projects(athena.db, "eli") == [klasio]
+    assert access_mod.user_inboxes(athena.db, "eli") == ["klasio-chat", "klasio-mail"]
     assert athena.accounts.get("omar").role == "viewer" and athena.accounts.get("priya.das").created_by == "ada"
     # creating the same people again (a re-posted form) makes nothing new
     r = ada.post("/settings/users/invite", data={"token": token, "action": "create", "person": ["omar@example.com"]})
@@ -380,7 +390,7 @@ def test_c4_projects_inboxes_and_auto_send_permission(athena, ada):
     assert ada.put("/api/users/tom/auto-send-permission", json={"permitted": True}).status_code == 422
     body = ada.get("/api/users/sam/access").json()
     assert body["product_ids"] == [klasio] and body["connectors"] == ["klasio-chat"] and body["auto_send_permitted"] is False
-    assert body["enforced"] is True and body["role"] == "support_engineer"
+    assert body["enforced"] is True and body["role"] == "engineer"
     # the scope follows: Sam now sees only Klasio's chat inbox
     scope = scope_for(athena.identity.get("sam"))
     assert scope.products == {klasio} and scope.inboxes == {"klasio-chat"}

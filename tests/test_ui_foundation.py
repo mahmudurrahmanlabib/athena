@@ -152,7 +152,7 @@ def test_shell_for_an_admin(athena, client):
 
 def test_shell_for_someone_who_is_not_an_admin(athena, client):
     _person(athena, "ada@example.com", "admin", "Ada Lovelace")
-    _person(athena, "sam@example.com", "support_engineer", "Sam Rivera", by="ada")
+    _person(athena, "sam@example.com", "engineer", "Sam Rivera", by="ada")
     _login(client, "sam@example.com")
     page = client.get("/").text
     assert 'href="/settings/users"' not in page and "Sam Rivera" in page and "Sign out" in page
@@ -174,7 +174,7 @@ def test_settings_links_show_only_when_their_route_exists(athena, client):
 
 def test_design_kit_is_for_admins(athena, client):
     _person(athena, "ada@example.com", "admin", "Ada Lovelace")
-    _person(athena, "lee@example.com", "lead", "Lee", by="ada")
+    _person(athena, "lee@example.com", "engineer", "Lee", by="ada")  # Leads and Viewers see Settings (round 8)
     assert client.get("/settings/design").status_code == 401
     _login(client, "lee@example.com")
     assert client.get("/settings/design").status_code == 403
@@ -201,7 +201,7 @@ def test_sign_in_page_looks_like_the_design(athena, client):
 def test_forgot_password_lists_admins_by_name_only(athena, client):
     _person(athena, "ada@example.com", "admin", "Ada Lovelace")
     grace = _person(athena, "grace@example.com", "admin", "Grace Hopper", by="ada")
-    _person(athena, "sam@example.com", "support_engineer", "Sam Rivera", by="ada")
+    _person(athena, "sam@example.com", "engineer", "Sam Rivera", by="ada")
     athena.accounts.update(grace.id, by="ada", disabled=True)
     page = client.get("/login/forgot?email=sam@example.com").text
     assert "To Ada Lovelace" in page and "Grace Hopper" not in page and "Sam Rivera" not in page
@@ -214,7 +214,7 @@ def test_forgot_password_lists_admins_by_name_only(athena, client):
 
 def test_an_expired_temporary_password_says_so(athena, client):
     _person(athena, "ada@example.com", "admin", "Ada Lovelace")
-    user, temp = athena.accounts.create(email="sam@example.com", role="support_engineer", name="Sam", by="ada")
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", name="Sam", by="ada")
     with athena.db.session() as s:
         s.get(User, user.id).temp_password_at = now() - timedelta(hours=100)
     r = client.post("/login", data={"email": "sam@example.com", "password": temp})
@@ -224,7 +224,7 @@ def test_an_expired_temporary_password_says_so(athena, client):
 def test_first_password_page(athena, client):
     ada = _person(athena, "ada@example.com", "admin", "Ada Lovelace")
     athena.accounts.update_settings({"password_require_digit": True}, by=ada.id)
-    _, temp = athena.accounts.create(email="sam@example.com", role="support_engineer", name="Sam Rivera", by=ada.id)
+    _, temp = athena.accounts.create(email="sam@example.com", role="engineer", name="Sam Rivera", by=ada.id)
     _login(client, "sam@example.com", temp)
     page = client.get("/account/password").text
     assert "Choose your own password" in page and "<nav hidden>" in page and "Ada Lovelace" in page

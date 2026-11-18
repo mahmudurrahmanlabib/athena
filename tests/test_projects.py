@@ -20,6 +20,7 @@ from athena.db import Knowledge, Product
 from athena.db_sources import ProductProposal
 from athena.projects import LogoError, clean_logo, instruction_flags, learning_progress, logo_candidates, logo_url, sanitize_svg, sniff
 from athena.runtime import Athena
+from athena.scope import scope_for
 from athena.web.app import create_app
 
 from conftest import FakeClient, make_config, response, text_block
@@ -90,7 +91,7 @@ def with_accounts(tmp_path: Any, monkeypatch: Any, script: list[Any] | None = No
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     a = configured(tmp_path, script, accounts=True, connector_store=True, **features)
     a.accounts.hasher = FAST  # type: ignore[union-attr]
-    for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "support_engineer", "Sam Rivera"),
+    for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("nadia@example.com", "lead", "Nadia Karim")):
         user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PW)  # type: ignore[union-attr]
@@ -498,7 +499,7 @@ def test_admins_choose_who_works_a_project_its_inboxes_and_what_athena_may_send(
         sees = c.get(f"/settings/projects?as={sam}").text
         assert "What Sam sees" in sees and "Sam has 1 project" in sees and "approves up to L3" in sees
         reach = c.get(f"/settings/projects?as={nadia}")
-        assert "What Nadia sees" in reach.text and "has no project yet" in reach.text
+        assert "What Nadia sees" in reach.text and "has no project yet" not in reach.text  # a Lead: every product (round 8)
 
         # the C5 API
         api = c.put(f"/api/products/{p.id}/project", json={"auto_send": "all", "brand_guidelines_url": "https://klasio.com/brand"})
@@ -506,13 +507,11 @@ def test_admins_choose_who_works_a_project_its_inboxes_and_what_athena_may_send(
         assert c.put(f"/api/products/{p.id}/project", json={"auto_send": "always"}).status_code == 400
 
     with TestClient(create_app(athena, run_loop=False)) as c:
-        login(c, "nadia")  # a Lead without the project doesn't see it; with it, she reads access but can't change it
-        assert c.get("/settings/projects").status_code == 200 and "Klasio" not in c.get("/settings/projects").text
-        assert c.get(f"/products/{p.id}").status_code == 404
-        access.set_user_projects(athena.db, nadia, [p.id], by="test")
+        login(c, "nadia")  # a Lead sees every product and changes its access, as an Admin does (round 8)
+        assert c.get("/settings/projects").status_code == 200 and "Klasio" in c.get("/settings/projects").text
         home = c.get(f"/products/{p.id}")
-        assert home.status_code == 200 and "Save access" not in home.text and "Sam Rivera" in home.text
-        assert c.put(f"/api/products/{p.id}/project", json={"auto_send": "off"}).status_code == 403
+        assert home.status_code == 200 and "Save access" in home.text and "Sam Rivera" in home.text
+        assert c.put(f"/api/products/{p.id}/project", json={"auto_send": "off"}).status_code == 200
     with TestClient(create_app(athena, run_loop=False)) as c:
         login(c, "sam")  # Sam works Klasio now, so he sees it; the add flow isn't his
         assert c.get(f"/products/{p.id}").status_code == 200
@@ -540,13 +539,14 @@ def test_adding_a_product_assigns_people_teams_and_inboxes(tmp_path, monkeypatch
         assert access.project_members(athena.db, p.id) == sorted([sam, nadia])
         assert athena.connector_store.get("mobile-chat").record.product_id == p.id
     with TestClient(create_app(athena, run_loop=False)) as c:
-        login(c, "nadia")  # a Lead adding a product works it herself
+        login(c, "nadia")  # a Lead adds a product as an Admin does, and sees it without being given it (round 8)
         form = c.get("/projects/new")
-        assert "Who gets this project" not in form.text
+        assert "Who gets this project" in form.text
         c.post("/projects/new", data={"token": token(form.text), "name": "Dokan"})
         p = athena.products.resolve("Dokan")
         wait(c, athena, p.id)
-        assert nadia in access.project_members(athena.db, p.id)
+        assert nadia not in access.project_members(athena.db, p.id)
+        assert scope_for(athena.identity.get(nadia)).allows(p.id)
 
 
 # ----- starting from another project ----------------------------------------------------------------------------------

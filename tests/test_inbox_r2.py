@@ -30,8 +30,8 @@ from conftest import FakeClient, make_config
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 PW = "correct horse battery staple 9"
-PEOPLE = (("ada@example.com", "admin", "Ada Lovelace", None), ("sam@example.com", "support_engineer", "Sam Rivera", "Klasio"),
-          ("kim@example.com", "lead", "Kim Lee", "Klasio"), ("ops@example.com", "operator", "Oz Park", None),
+PEOPLE = (("ada@example.com", "admin", "Ada Lovelace", None), ("sam@example.com", "engineer", "Sam Rivera", "Klasio"),
+          ("kim@example.com", "lead", "Kim Lee", "Klasio"), ("ops@example.com", "operator", "Oz Park", None),  # a Viewer now
           ("val@example.com", "viewer", "Val Kerr", "Klasio"))
 
 
@@ -300,7 +300,7 @@ def seeded(tmp_path: Any, **features: bool) -> Athena:
     with athena.db.session() as s:
         inc = s.scalars(select(Incident)).one()
         s.get(Case, b).incident_id = inc.id
-    user, _ = athena.accounts.create(email="new@example.com", role="support_engineer", name="Nadia Islam", by="test")
+    user, _ = athena.accounts.create(email="new@example.com", role="engineer", name="Nadia Islam", by="test")
     with athena.db.session() as s:
         s.get(User, user.id).temp_password_at = now() - timedelta(hours=60)
     assert a
@@ -323,12 +323,12 @@ def test_notifications_for_each_role(tmp_path):
     assert {i["title"] for i in sam["new_cases"]} == {"2 new tickets"}  # Dokan's chat isn't theirs
     assert "incident" not in sam and "knowledge" not in sam and "password" not in sam
 
-    kim = kinds_for(athena, "kim@example.com")  # a Lead on Klasio
-    assert "knowledge" in kim and "password" not in kim and "assigned" not in kim
-    assert all("Dokan" not in i["detail"] for i in kim.get("approval", []))
+    kim = kinds_for(athena, "kim@example.com")  # a Lead: every product, and People (round 8)
+    assert "knowledge" in kim and "password" in kim and "assigned" not in kim
+    assert {i["title"] for i in kim["new_cases"]} == titles
 
-    ops = kinds_for(athena, "ops@example.com")
-    assert set(ops) <= {"incident"} and ops["incident"]  # Operators: incidents, never drafts or cases
+    ops = kinds_for(athena, "ops@example.com")  # an old "operator": a Viewer, who sees everything and approves nothing
+    assert ops["incident"] and "approval" not in ops and "password" not in ops and "knowledge" not in ops
 
     viewer = kinds_for(athena, "val@example.com")
     assert "approval" not in viewer and "knowledge" not in viewer and "password" not in viewer

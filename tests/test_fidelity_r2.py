@@ -35,7 +35,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     cfg = make_config(tmp_path, products=["Klasio", "Dokan"], features=features)
     a = Athena(cfg, client=FakeClient([]))
     a.accounts.hasher = FAST  # type: ignore[union-attr]
-    for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "support_engineer", "Sam Rivera"),
+    for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("nadia@example.com", "lead", "Nadia Karim")):
         user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PW)  # type: ignore[union-attr]
@@ -131,8 +131,8 @@ def test_what_someone_sees_opens_on_a_person_with_projects(athena):
     c.__exit__(None, None, None)
 
 
-def test_a_lead_without_projects_is_told_why_the_list_is_empty(athena):
-    c = signed_in(athena, "nadia")
+def test_an_engineer_without_projects_is_told_why_the_list_is_empty(athena):
+    c = signed_in(athena, "sam")  # a Lead sees every product (round 8); an Engineer only the ones given to them
     html = c.get("/products").text
     assert "No projects of yours yet" in html and "An Admin gives each person their projects in People" in html
     c.__exit__(None, None, None)

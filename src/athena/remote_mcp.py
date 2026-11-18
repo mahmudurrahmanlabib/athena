@@ -41,7 +41,7 @@ from .db import Case, new_id, now
 from .db_mcp import OAuthClient, OAuthCode, OAuthRequest
 from .db_mcp import OAuthToken as TokenRow
 from .dispatch import DispatchError
-from .identity import Principal
+from .identity import Principal, read_only
 from .policy import NOT_REVIEWERS
 from .scope import scope_for
 from .tooling import ToolContext
@@ -283,12 +283,10 @@ DESCRIPTIONS = {
 
 
 def tools_for(p: Principal) -> list[str]:
-    """Which tools a person gets: Operators see no cases; Viewers read; Engineers also note and draft issues;
-    reviewers also draft replies and approve."""
-    if p.role == "operator":
-        return ["search_knowledge", "my_goals"]
+    """Which tools a person gets: Viewers only read; everyone else also notes and drafts issues; reviewers (Admins,
+    Leads, Engineers) also draft replies and approve."""
     names = list(READ_TOOLS)
-    if p.role != "viewer":
+    if not read_only(p):
         names += WRITE_TOOLS
     if p.role not in NOT_REVIEWERS:
         names += REVIEWER_TOOLS

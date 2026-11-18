@@ -75,7 +75,7 @@ class Reviewer(BaseModel):
     max_level: int = 3
     token: str = ""  # HTTP Basic password for the web console / API
     # Who they are elsewhere. Read through athena.identity, never directly.
-    role: str | None = None  # admin | operator | lead | support_engineer | engineer | viewer; default from max_level
+    role: str | None = None  # admin | lead | engineer | viewer (old names: identity.ROLE_ALIASES); default from max_level
     email: str | None = None  # matches chat users whose id isn't listed (Slack users.info)
     telegram_id: int | None = None
     slack_user_id: str | None = None  # e.g. U012AB3CD

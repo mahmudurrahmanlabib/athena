@@ -3,10 +3,12 @@ a person's own hours and auto-send, feature flags and settings, and the setup ch
 
 Every tool asks who is talking (the person in ToolContext: `ctx.operator`, else the reviewer marked `acp: true`) and
 allows exactly what the matching console page allows, through the same services and the same role checks:
-- Goals and routines: Admins and Leads, on projects they can see (web/goals.py and web/routines.py: can_manage, scope).
-- Watched pages: Admins, Leads and Operators, on their projects (web/companions.py: WATCH_ROLES, own_product).
-- Adding a project: Admins and anyone cleared for L4 (web/products.py: is_lead), with product_onboarding on.
-- Giving a person projects, feature flags and settings: Admins (Settings → People, Settings → Configuration).
+- Goals and routines: Admins and Leads, on every product (web/goals.py and web/routines.py: can_manage, scope).
+- Watched pages: Admins and Leads change them; Viewers read them (web/companions.py: WATCH_ROLES, own_product).
+- Adding a product: Admins and Leads (web/products.py: is_lead), with product_onboarding on.
+- Giving an Engineer products, feature flags and settings: Admins and Leads (Settings → People, Settings →
+  Configuration). The setup wizard's steps: Admins.
+- Viewers read everything and change nothing: tools.Toolbox.call refuses them every tool here that changes something.
 - Working hours, time zone and auto-send: each person, for themselves only (Your profile); auto-send stays within what
   their projects and their Admin allow (web/profile.py: auto_send_state).
 - The setup checklist: Admins mark the setup wizard's steps; everyone marks their own first-day steps.
@@ -14,7 +16,7 @@ allows exactly what the matching console page allows, through the same services 
 Reads are L0. Changes are L3 (L4 for the Admin-only ones) and `confirm`: before anything changes, the person sees an
 approval card in the chat with the change in plain words (Tool.preview), and only their own "allow" makes it. A change
 never becomes a draft for someone else to approve. Creating accounts, resetting passwords and changing anyone's role or
-approval level (promote, demote) stay in Settings → People, an Admin's deliberate click with a confirmation (round 6,
+approval level (promote, demote) stay in Settings → People, an Admin's or Lead's deliberate click with a confirmation (round 6,
 web/people_roles.py), and customer replies are approved in Approvals by the person who reads them: no tool here does any
 of these, and skills/athena.md tells Athena to say so and where.
 
@@ -39,6 +41,7 @@ from .automation.levels import LevelError
 from .config import FEATURES
 from .config_layer import LIVE, ConfigError, Form, parse_path, parse_value, raw_get, spec_for
 from .db import Product, now
+from .identity import can_manage, normalize_role, sees_all
 from .policy import Level
 from .products import auto_send_mode, slugify
 from .profile import AUTO_SEND, DAY_NAMES, DAYS, Profile, ProfileError, get_profile, mark_onboarding, update_profile
@@ -178,9 +181,13 @@ class ChatSetup:
                           "ask your Lead to change them.")
 
     @staticmethod
-    def admin(p: Principal, what: str) -> None:
-        if p.role != "admin":
-            raise Refusal(f"Only Admins can {what}. Ask an Admin, or see Settings in the Athena tab.")
+    def admin(p: Principal, what: str, *, leads: bool = True) -> None:
+        """Admins (and Leads, who can do everything an Admin can but change an Admin's account)."""
+        if p.role == "admin" or (leads and can_manage(p)):
+            return
+        who = "Admins and Leads" if leads else "Admins"
+        raise Refusal(f"Only {who} can {what}. Ask {'an Admin or Lead' if leads else 'an Admin'}, or see Settings in "
+                      "the Athena tab.")
 
     def watches(self, p: Principal) -> tuple[Any, set[str] | None]:
         """The watched-pages store and the projects this person's watches may belong to (None: any)."""
@@ -190,9 +197,9 @@ class ChatSetup:
         if store is None:
             raise Refusal("Watched pages are off for this Athena (features.watched_pages). An Admin can turn them on.")
         if p.role not in WATCH_ROLES:
-            raise Refusal("Admins, Leads and Operators look after watched pages. Ask your Lead to watch a page for you.")
+            raise Refusal("Admins and Leads look after watched pages. Ask your Lead to watch a page for you.")
         scope = scope_for(p)
-        return store, None if scope.everything or p.role == "operator" else set(scope.products)
+        return store, None if scope.everything or sees_all(p) else set(scope.products)
 
     def account(self, what: str) -> Any:
         accounts = getattr(self.athena, "accounts", None)
@@ -277,23 +284,18 @@ class ChatSetup:
         from . import access as access_mod
 
         p = self.person(ctx)
-        if p.role not in ("admin", "lead"):
-            raise Refusal("Admins and Leads see who works which project. Your own projects are in show_projects.")
+        if not sees_all(p):
+            raise Refusal("Admins, Leads and Viewers see who works which product. Your own products are in show_projects.")
         names = {x.id: x.name or x.slug for x in self.athena.products.all()}
         accounts = getattr(self.athena, "accounts", None)
         if accounts is None:
             return [{"name": x.display_name, "role": ROLE_LABELS.get(x.role, x.role)} for x in self.athena.identity.all()]
         team_scope = self.athena.access is not None
-        if p.role == "admin":
-            people = [x for x in self.athena.identity.all()]
-            allowed = set(names)
-        else:  # a Lead: the people on their own projects
-            allowed = {x.id for x in self.projects(p)}
-            ids = {uid for pid in allowed for uid in access_mod.project_members(self.athena.db, pid)}
-            people = [x for x in self.athena.identity.all() if x.id in ids or x.id == p.id]
+        people = list(self.athena.identity.all())  # Admins, Leads and Viewers see everyone
+        allowed = set(names)
         out = []
         for x in people:
-            works = ["every project"] if x.role == "admin" else sorted(
+            works = ["every product"] if sees_all(x) else sorted(
                 names[pr.id] for pr in access_mod.projects_for(self.athena.db, x, team_scope=team_scope) if pr.id in allowed)
             out.append({"name": x.display_name, "email": x.email, "role": ROLE_LABELS.get(x.role, x.role), "projects": works})
         return out
@@ -344,7 +346,7 @@ class ChatSetup:
         cfg = self.athena.config
         out: dict[str, Any] = {"features": [{"name": n, "on": bool(cfg.features.get(n)), "what": d}
                                             for n, d in FEATURES.items()]}
-        if p.role == "admin":
+        if sees_all(p):
             layer = self.athena.config_layer
             out["dashboard_changes_allowed"] = layer.enabled()
             pending = layer.pending_restart()
@@ -481,7 +483,7 @@ class ChatSetup:
         url = str(i["url"]).strip()
         product = None
         if i.get("project"):
-            product = self.project(p, i["project"]) if p.role != "operator" else (
+            product = self.project(p, i["project"]) if not sees_all(p) else (
                 self.athena.products.resolve(i["project"]) or self.athena.products.get(i["project"]))
             if product is None or (ids is not None and product.id not in ids):
                 raise Refusal(f"I can't find a project called '{i['project']}' that you work.")
@@ -546,8 +548,8 @@ class ChatSetup:
 
     def plan_project(self, i: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
         p = self.person(ctx)
-        if not (p.role == "admin" or p.max_level >= Level.PRIVILEGED):  # web/products.py is_lead
-            raise Refusal("Admins and Leads add projects. Ask your Lead or an Admin.")
+        if not can_manage(p):  # web/products.py is_lead
+            raise Refusal("Admins and Leads add products. Ask your Lead or an Admin.")
         if not self.athena.config.feature("product_onboarding"):
             raise Refusal("Learning projects is off for this Athena (features.product_onboarding). An Admin can turn "
                           "it on.")
@@ -609,8 +611,8 @@ class ChatSetup:
                 athena.sources.add(product_id, kind=kind, url=url, schedule=schedule, actor=p.id)
             except SourceError as e:
                 notes.append(f"{url[:80]}: {e}")
-        if p.role != "admin" and athena.access is not None and p.id not in access_mod.project_members(athena.db, product_id):
-            # a Lead who adds a project works it (with per-project access on, they'd otherwise not see it)
+        if not sees_all(p) and athena.access is not None and p.id not in access_mod.project_members(athena.db, product_id):
+            # someone who adds a product works it (with per-product access on, they'd otherwise not see it)
             access_mod.set_user_projects(athena.db, p.id, [*access_mod.user_projects(athena.db, p.id), product_id],
                                          by=p.id, org_id=self.org)
         said = f"Added {name}."
@@ -670,11 +672,12 @@ class ChatSetup:
         from . import access as access_mod
 
         p = self.person(ctx)
-        self.admin(p, "give people projects")
+        self.admin(p, "give people products")
         user = self._who(str(i["person"]))
         who = user.name or user.email or user.id
-        if user.role == "admin":
-            raise Refusal(f"{who} is an Admin, and Admins see every project already.")
+        if sees_all(user):
+            label = ROLE_LABELS.get(normalize_role(user.role), user.role)
+            raise Refusal(f"{who} is {'an' if label[:1] in 'AEIOU' else 'a'} {label}, and {label}s see every product already.")
         wanted = [self.project(p, ref) for ref in i["projects"]]
         if not wanted:
             raise Refusal("Name the projects.")
@@ -953,7 +956,7 @@ class ChatSetup:
         setup = getattr(self.athena, "setup", None)
         if setup is None:
             raise Refusal("The setup wizard is off for this Athena (features.setup_ui).")
-        self.admin(p, "mark the setup wizard's steps")
+        self.admin(p, "mark the setup wizard's steps", leads=False)
         title, parts = wizard[step] if step in wizard else (labels[step], (step,))
         state = setup.state()
         todo = [x for x in parts if state.get(x) != "done"]
@@ -1001,14 +1004,14 @@ class ChatSetup:
                  "project for its detail: each goal's target and progress this week, metrics not set yet, and every "
                  "routine with its level and whether it can be switched.", {"project": project}, self.show_projects),
             look("list_watched_pages", "Watched pages (changelogs, pricing, status pages Athena checks for changes), "
-                 "optionally for one project. Admins, Leads and Operators.", {"project": project}, self.list_watched_pages),
-            look("list_people", "Who works which project. Admins see everyone; Leads see the people on their projects.",
+                 "optionally for one project. Admins, Leads and Viewers.", {"project": project}, self.list_watched_pages),
+            look("list_people", "Who works which product. Admins, Leads and Viewers see everyone.",
                  {}, self.list_people),
             look("show_my_profile", "Your own working hours, time zone, auto-send choice (and what your projects allow), "
                  "and today's quests.", {}, self.show_my_profile),
             look("show_setup_checklist", "What's set up and what's left: the setup wizard's steps (Admins), your own "
                  "first-day steps, and what would make Athena better.", {}, self.show_setup_checklist),
-            look("show_features", "Which features are on for this Athena; for Admins also whether settings can be "
+            look("show_features", "Which features are on for this Athena; for Admins, Leads and Viewers also whether settings can be "
                  "changed from the dashboard and what waits for a restart.", {}, self.show_features),
             change("set_goal", "Add a goal to a project, change its target, or turn it on or off. Admins and Leads. "
                    "Targets: minutes for first_response, hours for resolution, percent for sla_rate and reopen_rate, "
@@ -1022,11 +1025,11 @@ class ChatSetup:
                                                          "what needs a person by default"}},
                    ["routine"], self.plan_routine, self.set_routine),
             change("watch_page", "Watch a web page for changes (or change how an already-watched page is checked). "
-                   "Admins, Leads and Operators.",
+                   "Admins and Leads.",
                    {"url": S, "label": S, "project": project,
                     "every_minutes": {"type": "integer", "description": "How often to check it, 5 to 10080; default 60"}},
                    ["url"], self.plan_watch, self.watch_page),
-            change("stop_watching_page", "Stop watching a page. Admins, Leads and Operators.",
+            change("stop_watching_page", "Stop watching a page. Admins and Leads.",
                    {"page": {"type": "string", "description": "The page's URL, label or id"}}, ["page"],
                    self.plan_unwatch, self.stop_watching_page, kind="delete"),
             change("add_project", "Add a project (a product Athena supports) from its name and addresses, and start "
@@ -1035,8 +1038,8 @@ class ChatSetup:
                     "description": {"type": "string", "description": "One line about the product"},
                     "learn": {"type": "boolean", "description": "Start learning now (default true)"}},
                    ["name"], self.plan_project, self.add_project),
-            change("give_projects", "Give a person projects to work, take projects away, or set their list. Admins only. "
-                   "It never creates accounts: an Admin does that in Settings → People.",
+            change("give_projects", "Give an Engineer products to work, take products away, or set their list. Admins and "
+                   "Leads. It never creates accounts: an Admin or Lead does that in Settings → People.",
                    {"person": {"type": "string", "description": "Their name or email"},
                     "projects": {"type": "array", "items": S},
                     "mode": {"type": "string", "enum": ["add", "remove", "set"], "description": "Default add"}},
@@ -1070,12 +1073,12 @@ class ChatSetup:
             change("set_my_auto_send", "Choose whether Athena sends your customer replies for you: off, routine (verified, "
                    "cited answers only) or all. Never more than your projects and your Admin allow. Only for yourself.",
                    {"mode": {"type": "string", "enum": list(AUTO_SEND)}}, ["mode"], self.plan_send, self.set_my_auto_send),
-            change("set_feature", "Turn a feature on or off for this Athena (needs a restart). Admins only.",
+            change("set_feature", "Turn a feature on or off for this Athena (needs a restart). Admins and Leads.",
                    {"feature": {"type": "string", "enum": list(FEATURES)}, "on": {"type": "boolean"}},
                    ["feature", "on"], self.plan_feature, self.set_feature, level=Level.PRIVILEGED),
             change("set_config_value", "Change one of Athena's settings (athena.yaml, through the dashboard's override), "
                    "like policy.first_response_minutes or proactive.daily_briefing_hour. Says when a restart is needed. "
-                   "Never keys or passwords. Admins only.",
+                   "Never keys or passwords. Admins and Leads.",
                    {"path": {"type": "string", "description": "The setting, like policy.first_response_minutes"},
                     "value": {"type": "string", "description": "The new value: a number, true/false, or text"}},
                    ["path", "value"], self.plan_config, self.set_config_value, level=Level.PRIVILEGED),

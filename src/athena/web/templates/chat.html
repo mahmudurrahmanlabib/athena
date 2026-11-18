@@ -18,7 +18,7 @@
   {% call ui.callout(tone='info', title='Your question is waiting') %}<span>“{{ ask }}” goes to Athena as soon as the chat app is connected.</span>{% endcall %}
   {%- endif %}
   {{ ui.empty('The chat app isn’t connected yet', 'Athena’s chat runs as its own small app next to the console. Once an admin tells the console where it is, it opens right here.', icon='message-circle') }}
-  {%- if me.role == 'admin' %}
+  {%- if me.role in ('admin', 'lead') %}
   <ol class="steps-list">
     <li>Start the chat app (<code>webui/</code>, see docs/WEBUI.md) on this server.</li>
     <li>Set <code>web.chat_url</code> in Settings → Configuration, or <code>ATHENA_CHAT_URL</code> in .env, to the address people open it at, for example <code>http://localhost:3000</code>.</li>

@@ -24,7 +24,7 @@ from sqlalchemy import select
 
 from .. import goals
 from ..db import TeamMember
-from ..identity import Principal
+from ..identity import Principal, sees_all
 from .routines import (
     can_manage,
     choose_project,
@@ -76,11 +76,11 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         return "From today's records", None
 
     def goals_view(request: Request, p: Principal, product: Product, who: str, period: str) -> dict[str, Any]:
-        lead = can_manage(p)
+        lead, look = can_manage(p), sees_all(p)  # Viewers look at everyone's numbers but change nothing
         period = period if period in goals.PERIODS else "week"
         people = goals.project_people(athena, product.id)
-        options = [x for x in people if lead or x.id == p.id]
-        default = "team" if lead or p.id not in {x.id for x in people} else p.id
+        options = [x for x in people if look or x.id == p.id]
+        default = "team" if look or p.id not in {x.id for x in people} else p.id
         who = who if who == "team" or who in {x.id for x in options} else default
         person = next((x for x in options if x.id == who), None)
         tz = goals.person_timezone(athena, p.id)
@@ -98,7 +98,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         week_points = goals.points_for(athena, quester.id, today_start, today_end)
         board_on = goals.leaderboard_on(athena, product.id)
         on_project = p.id in {x.id for x in people}
-        board = goals.leaderboard(athena, product.id, tz=tz) if board_on and (lead or on_project) else []
+        board = goals.leaderboard(athena, product.id, tz=tz) if board_on and (look or on_project) else []
         where, where_href = where_quests_go(quester, request, mine)
         return dict(lead=lead, period=period, periods=goals.PERIODS, period_label=period_label,
                     who=who, person=person, people=options, team_count=len(people), rows=rows, addable=addable,
@@ -239,7 +239,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         product = resolve_product(athena, slug, p)
         if period not in goals.PERIODS:
             raise HTTPException(400, f"period is one of {', '.join(goals.PERIODS)}")
-        if person and person != p.id and not can_manage(p):
+        if person and person != p.id and not sees_all(p):
             raise HTTPException(403, "you can see the project's numbers and your own")
         tz = goals.person_timezone(athena, p.id)
         start, end, label, _ = goals.window(period, tz)

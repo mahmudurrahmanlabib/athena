@@ -55,7 +55,7 @@ log = logging.getLogger("athena.freescout_people")
 
 NS = "freescout_people"  # kv: server (the team's freescout-mcp), server_test (its last Test), daily (last re-check day)
 ENV_URL, ENV_TOKEN = "FREESCOUT_MCP_URL", "FREESCOUT_MCP_TOKEN"
-ROLES = ("admin", "lead", "support_engineer")  # who connects their own FreeScout
+ROLES = ("admin", "lead", "engineer")  # who connects their own FreeScout (Viewers change nothing)
 METHODS = ("password", "cookie")
 PAGE = "/account/ai"  # Your accounts: Connect your AI and Connect your FreeScout
 CHAT_LINK = "#/athena/settings?p=/account/ai"
@@ -370,7 +370,7 @@ def _require(athena: Athena, principal: Principal | None) -> None:
     if athena.accounts is None:
         raise ConnectError("Connecting your FreeScout needs Athena accounts.")
     if principal is None or principal.role not in ROLES:
-        raise ConnectError("Admins, Leads and Support engineers connect their own FreeScout.")
+        raise ConnectError("Admins, Leads and Engineers connect their own FreeScout.")
     if not server(athena).ready:
         raise ConnectError("An Admin sets up FreeScout access for people first (Settings → Connections → FreeScout).")
 
@@ -649,13 +649,13 @@ def tick(athena: Athena) -> str | None:
 
 
 def notifications(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
-    """For notifications.py: the person's own lost access, and for Admins everyone's. (kind, id, title, detail, href,
-    at, tone) tuples as dicts; notifications.py makes the items."""
+    """For notifications.py: the person's own lost access, and for Admins and Leads everyone's. (kind, id, title, detail,
+    href, at, tone) tuples as dicts; notifications.py makes the items."""
     if athena.accounts is None:
         return []
     with athena.db.session() as s:
         stmt = select(FreeScoutPerson).where(FreeScoutPerson.lost_at.is_not(None))
-        if p.role != "admin":
+        if p.role not in ("admin", "lead"):
             stmt = stmt.where(FreeScoutPerson.user_id == p.id)
         rows = list(s.scalars(stmt))
     out = []

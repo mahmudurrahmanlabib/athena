@@ -152,7 +152,8 @@ HELP: dict[str, str] = {
     "reviewers": "With accounts on, these people are copied into Settings → People at startup.",
     "reviewers.*.max_level": "The highest action level this person may approve.",
     "reviewers.*.token": "HTTP Basic password for the console and API.",
-    "reviewers.*.role": "admin, operator, lead, support_engineer, engineer or viewer. Empty: from the level.",
+    "reviewers.*.role": "admin, lead, engineer or viewer (the old support_engineer reads as engineer, operator as "
+                        "viewer). Empty: from the level.",
     "reviewers.*.email": "Matches chat users whose id isn't listed.",
     "connectors": "Connectors added in Settings → Connections are kept in the database, not here.",
     "mcp_servers": "MCP servers added in Setup → Tools & MCP are kept in the database, not here.",

@@ -1,4 +1,4 @@
-"""Athena is on duty: the console home for Admins, Leads and Operators (design: OnDuty).
+"""Athena is on duty: the console home for Admins, Leads and Viewers (design: OnDuty).
 
 Every number here is counted from records (cases, drafts, messages, runs, knowledge, the supervisor's last tick);
 the model writes none of it. "Today" starts at local midnight in the person's time zone (their profile, else
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from .identity import Principal
     from .runtime import Athena
 
-OVERVIEW_ROLES = ("admin", "lead", "operator")
+OVERVIEW_ROLES = ("admin", "lead", "viewer")  # the roles that see every product (identity.SEE_ALL_ROLES)
 LEVEL_WORDS = {0: "Runs on its own", 1: "Runs on its own", 2: "Runs by policy", 3: "Needs one approval",
                4: "Needs an L4 reviewer", 5: "Needs two people"}
 KIND_WORDS = {"reply": "Reply", "followup": "Follow-up", "ack": "Acknowledgment", "community_reply": "Community reply",
@@ -288,9 +288,10 @@ def _waiting_row(athena: Athena, principal: Principal, d: Draft) -> dict[str, An
 
 
 def checklist(athena: Athena, principal: Principal, *, proposed: int | None = None) -> dict[str, Any]:
-    """What would make Athena better, each item from real state. Admins see setup items; others see what's theirs."""
+    """What would make Athena better, each item from real state. Admins and Leads see setup items; others see what's
+    theirs."""
     items: list[dict[str, Any]] = []
-    admin = principal.role == "admin"
+    admin = principal.role in ("admin", "lead")
     if proposed is None:
         with athena.db.session() as s:
             proposed = s.scalar(scope_for(principal).filter_knowledge(select(func.count()).select_from(Knowledge)

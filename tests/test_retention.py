@@ -138,10 +138,11 @@ def test_delete_one_customer(athena):
         r.delete_customer(cid, by="cto", confirm="priya@example.com")
 
 
-def test_the_page_and_api_are_for_admins(athena):
+def test_the_page_and_api_are_for_admins_and_leads(athena):
     case_for(athena, "priya@example.com", "t1", "m1")
     with TestClient(create_app(athena, run_loop=False)) as c:
-        assert c.get("/settings/retention", auth=("lead", "lead-token")).status_code == 403
+        assert c.get("/settings/retention", auth=("lead", "lead-token")).status_code == 200  # a Lead too (round 8)
+        assert c.get("/settings/retention", auth=("junior", "junior-token")).status_code == 403  # an Engineer
         assert c.get("/api/retention", auth=("agent", "agent-token")).status_code == 403
         page = c.get("/settings/retention", auth=ADMIN)
         assert page.status_code == 200 and "Keep periods" in page.text and "Delete one customer" in page.text

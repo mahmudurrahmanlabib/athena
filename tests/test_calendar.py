@@ -52,7 +52,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
 
 @pytest.fixture
 def sam(athena):
-    user, temp = athena.accounts.create(email="sam@example.com", role="support_engineer", name="Sam Rivera", by="test")
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", name="Sam Rivera", by="test")
     athena.accounts.change_password(user.id, temp, GOOD)
     return user
 

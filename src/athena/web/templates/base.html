@@ -17,7 +17,8 @@
 {%- set embed = request.state is defined and request.state.embed is defined and request.state.embed %}{#- shown inside the chat app: no console shell (web/embed.py) #}
 {%- set path = request.url.path %}
 {%- set here = path ~ ('?' ~ request.url.query if request.url.query else '') %}
-{%- set is_admin = me and me.role == 'admin' %}
+{%- set is_admin = me and me.role in ('admin', 'lead') %}{#- Admins and Leads: everything (a Lead never changes an Admin) #}
+{%- set sees_all = me and me.role in ('admin', 'lead', 'viewer') %}{#- every product and the Admin pages; Viewers only look #}
 {%- set slinks = settings_links(request, me, false) if me and accounts else [] %}
 {%- set settings_href = (slinks|selectattr('key', 'equalto', 'health')|map(attribute='href')|first) or (slinks|rejectattr('key', 'equalto', 'users')|map(attribute='href')|first) or (slinks|map(attribute='href')|first) %}
 {%- set role_line = (me.role|replace('_', ' ')|capitalize ~ (' · up to L' ~ me.max_level if me.max_level else '')) if me else '' %}
@@ -25,7 +26,7 @@
 <a class="nav-link" href="{{ href }}"{% if active %} aria-current="page"{% endif %}>{{ ui.icon(icon, 18) }}<span class="label">{{ label }}</span>{% if badge %}{{ ui.badge(badge, label=badge ~ ' waiting') }}{% elif count is not none %}<span class="count">{{ count }}</span>{% endif %}</a>
 {%- endmacro %}
 {%- set navlinks -%}
-  {%- set overview_home = me and me.role in ('admin', 'lead', 'operator') %}
+  {%- set overview_home = sees_all %}
   {% if overview_home %}{{ navlink('/', 'Overview', 'home', path == '/') }}{% endif %}
   {% if chat %}{{ navlink('/chat', 'Chat', 'message-circle', path == '/chat') }}{% endif %}
   {{ navlink('/inbox', 'Inbox', 'inbox', path == '/inbox' or path.startswith('/cases/') or (path == '/' and not overview_home)) }}
@@ -34,9 +35,9 @@
   {% if features and features.get('product_onboarding') %}{{ navlink('/products', 'Projects', 'package', path.startswith('/products') or path.startswith('/projects/')) }}{% endif %}
   {% if features and features.get('marketplace') %}{{ navlink('/to-post', 'To post', 'send', path.startswith('/to-post')) }}{% endif %}
   {% if features and features.get('release_followups') %}{{ navlink('/releases', 'Releases', 'git-branch', path.startswith('/releases')) }}{% endif %}
-  {% if accounts and is_admin %}{{ navlink('/settings/users', 'People', 'users', path.startswith('/settings/users')) }}{% endif %}
+  {% if accounts and sees_all %}{{ navlink('/settings/users', 'People', 'users', path.startswith('/settings/users')) }}{% endif %}
   {% if me and route_exists(request, '/goals') %}{{ navlink('/goals', 'Goals', 'target', path == '/goals' or (path.startswith('/routines/') and path.endswith('/goals'))) }}{% endif %}
-  {% if request.app.state.companions is defined and request.app.state.companions.watched and me.role in ('admin', 'lead', 'operator') %}{{ navlink('/watched-pages', 'Watched pages', 'eye-watch', path.startswith('/watched-pages')) }}{% endif %}
+  {% if request.app.state.companions is defined and request.app.state.companions.watched and sees_all %}{{ navlink('/watched-pages', 'Watched pages', 'eye-watch', path.startswith('/watched-pages')) }}{% endif %}
   {% if settings_href %}{{ navlink(settings_href, 'Settings', 'settings', (path.startswith('/settings') and not path.startswith('/settings/users')) or path == '/setup') }}{% endif %}
 {%- endset %}
 <body class="{% block body_class %}console{% endblock %}{{ ' embed' if embed }}"{% if embed %} data-chat-origin="{{ request.state.chat_origin }}"{% endif %}>
@@ -49,7 +50,7 @@
       {{ navlinks }}
       {% block nav_extra %}{% endblock %}
     </nav>
-    {%- if is_admin or not accounts %}
+    {%- if sees_all or not accounts %}
     <div class="sidebar-foot">
       <a class="nav-link small" href="/api/docs">{{ ui.icon('code', 16) }}<span class="label">API</span></a>
     </div>

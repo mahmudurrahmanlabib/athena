@@ -40,8 +40,9 @@ def build(tmp_path: Any, **features: bool) -> Athena:
     athena = Athena(cfg, client=FakeClient([]))
     athena.accounts.hasher = FAST
     for email, role, name, project in (("ada@example.com", "admin", "Ada Lovelace", None),
-                                       ("sam@example.com", "support_engineer", "Sam Rivera", "Klasio"),
-                                       ("kim@example.com", "lead", "Kim Lee", "Dokan")):
+                                       ("sam@example.com", "engineer", "Sam Rivera", "Klasio"),
+                                       ("kim@example.com", "engineer", "Kim Lee", "Dokan"),
+                                       ("lou@example.com", "lead", "Lou Reed", "Dokan")):
         user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")
         athena.accounts.change_password(user.id, temp, PW)
         if project:
@@ -171,13 +172,16 @@ async def test_the_morning_page_lists_each_draft_to_open_not_to_bulk_approve(tmp
     client.__exit__(None, None, None)
 
 
-async def test_a_lead_sees_their_project_and_the_project_filter(tmp_path):
+async def test_an_engineer_sees_their_product_and_the_product_filter(tmp_path):
     athena = build(tmp_path)
     await draft(athena, await case(athena, 1))
     await draft(athena, await case(athena, 2, product="Dokan", assignee=None))
-    lead = signed_in(athena, "kim@example.com")
+    lead = signed_in(athena, "kim@example.com")  # an Engineer on Dokan
     data = lead.get("/api/me/morning").json()
     assert [it["product_id"] for it in data["needs_you"]] == [pid(athena, "Dokan")]
+    everyone = signed_in(athena, "lou@example.com")  # a Lead sees every product (round 8)
+    assert {it["product_id"] for it in everyone.get("/api/me/morning").json()["needs_you"]} == {pid(athena, "Dokan"), pid(athena, "Klasio")}
+    everyone.__exit__(None, None, None)
     admin = signed_in(athena, "ada@example.com")
     data = admin.get("/api/me/morning").json()
     assert {p["slug"]: p["needs_you"] for p in data["projects"]} == {"klasio": 1, "dokan": 1}

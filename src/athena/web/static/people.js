@@ -175,9 +175,8 @@
   function summarize(card) {
     var out = $('[data-summary]', card), select = $('[data-role]', card);
     if (!out || !select) return;
-    var role = select.value, text;
-    if (role === 'admin') text = 'Every project';
-    else if (role === 'engineer' || role === 'operator') text = 'No inboxes';
+    var opt = select.options[select.selectedIndex], text;
+    if (opt && opt.getAttribute('data-grid') !== '1') text = 'Every product';  // Admins, Leads and Viewers
     else {
       var names = [], n = 0;
       $$('[data-proj]', card).forEach(function (p) {
@@ -188,10 +187,10 @@
         }
       });
       var list = names.length <= 2 ? names.join(' and ') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
-      text = names.length ? list + ' · ' + n + (n === 1 ? ' inbox' : ' inboxes') : 'No projects yet';
+      text = names.length ? list + ' · ' + n + (n === 1 ? ' inbox' : ' inboxes') : 'No products yet';
     }
     out.textContent = text;
-    out.classList.toggle('warn-text', text === 'No projects yet');
+    out.classList.toggle('warn-text', text === 'No products yet');
   }
 
   document.addEventListener('keydown', function (event) {

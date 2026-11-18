@@ -11,7 +11,7 @@ import { send, loadProjects } from './actions.js';
 import { startingConfig } from './composer.js';
 import { ath, label, webUrl, consoleHref, epoch, firstName, ATHENA_AGENT, OwlMark } from './athena-kit.js';
 
-export const isAdmin = (user) => user?.role === 'admin';
+export const isAdmin = (user) => user?.role === 'admin' || user?.role === 'lead'; // Leads can do all an Admin can
 export const athenaAgent = (config = store.get().config) => config?.agents?.find((a) => a.id === ATHENA_AGENT) || null;
 
 // --- loading: once after sign-in, again when the home shows newer numbers ---

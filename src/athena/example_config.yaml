@@ -72,7 +72,7 @@ reviewers:
     max_level: 4                 # may approve production actions
     token: ${ATHENA_LEAD_TOKEN}   # web console / API password (user: lead)
     # email: lead@example.com     # matches chat users by email when their id isn't listed
-    # role: lead                  # admin | operator | lead | support_engineer | engineer | viewer (default from max_level)
+    # role: lead                  # admin | lead | engineer | viewer (default from max_level)
     telegram_id: ${ATHENA_LEAD_TELEGRAM_ID:-0}
     # slack_user_id: U012AB3CD    # approves from Slack buttons; or match by `email`
     # mattermost_user_id: 8xk3...  # approves from Mattermost buttons

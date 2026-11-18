@@ -7,13 +7,14 @@
 {% block head %}<link rel="stylesheet" href="/static/people.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/people.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Settings', none), ('People', '/settings/users' if d else none)] + ([(d.user.name or d.user.email or d.user.id, none)] if d else [])) }}{% endblock %}
 {% block content %}
-{% call ui.page_head("People", "Everyone who can sign in to Athena. You create each account and decide which projects, inboxes and approvals each person gets.") %}{% if fs_on %}<form method="post" action="/settings/freescout-access/check" class="pp-fs-all"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn">{{ ui.brand_tile('freescout', 18) }}Check everyone’s FreeScout</button></form>{% endif %}<a class="btn primary" href="/settings/users/invite">{{ ui.icon('plus', 16) }}Invite people</a>{% endcall %}
+{% call ui.page_head("People", "Everyone who can sign in to Athena, with one of four roles: Admin, Lead, Engineer or Viewer. Engineers work the products and inboxes they are given; everyone else sees every product.") %}{% if not read_only %}{% if fs_on %}<form method="post" action="/settings/freescout-access/check" class="pp-fs-all"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn">{{ ui.brand_tile('freescout', 18) }}Check everyone’s FreeScout</button></form>{% endif %}<a class="btn primary" href="/settings/users/invite">{{ ui.icon('plus', 16) }}Invite people</a>{% endif %}{% endcall %}
+{%- if read_only %}{{ ui.callout("You’re a Viewer: you can see everyone’s access here, but not change it.", 'info', icon='eye') }}{% endif %}
 {%- if done in ('role', 'deleted') and request.query_params.get('who') %}{{ ui.callout(("Saved " ~ request.query_params.get('who') ~ "’s role.") if done == 'role' else ("Deleted " ~ request.query_params.get('who') ~ "’s account."), 'ok', role='status') }}{% endif %}
 {%- if done == 'fs-checked-all' %}{{ ui.callout("Checked everyone’s FreeScout again" ~ (" (" ~ request.query_params.get('n') ~ " " ~ ("person" if request.query_params.get('n') == '1' else "people") ~ ")" if request.query_params.get('n') else "") ~ ". Each person’s access is in the list.", 'ok', role='status') }}{% endif %}
 
 {% if not enforced %}
 {% call ui.callout(tone='info', title='Access is recorded, not yet enforced') %}
-<span>Athena keeps each person’s projects, inboxes and levels, and uses them for their project switcher and morning. Everyone still sees every project’s cases until per-person access is turned on.</span>
+<span>Athena keeps each Engineer’s products, inboxes and levels, and uses them for their product switcher and morning. Everyone still sees every product’s cases until per-person access is turned on.</span>
 {% call ui.dev_details() %}<span>Turn it on in athena.yaml: <code>features: {team_scope: true}</code> (needs <code>accounts: true</code>), then restart Athena.</span>{% endcall %}
 {% endcall %}
 {% endif %}
@@ -47,7 +48,7 @@
       <form method="post" action="/settings/users/{{ r.id }}/role" data-quick-role>
         <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="confirm" value="yes"><input type="hidden" name="next" value="list">
         <select name="role" aria-label="Role for {{ r.name }}" data-current="{{ r.role }}"{% if m.last %} disabled title="The only enabled Admin: make someone else an Admin first"{% endif %}>
-          {%- for value, text in role_choices %}<option value="{{ value }}"{% if value == r.role %} selected{% endif %}>{{ text }}</option>{% endfor %}
+          {%- for value, text, line in role_choices %}<option value="{{ value }}" title="{{ line }}"{% if value == r.role %} selected{% endif %}>{{ text }}</option>{% endfor %}
         </select>
         <button class="primary sm" data-quick-save>Save</button>
       </form>
@@ -66,7 +67,7 @@
   {% include "people_person.html" %}
   {% else %}
   <aside class="pp-person pp-pick" aria-label="Details">
-    {{ ui.empty("Pick someone to see their access", "Role, projects and inboxes, approval levels, whether Athena may send their replies, and their password and two-factor sign-in.", "users") }}
+    {{ ui.empty("Pick someone to see their access", "Role, products and inboxes, approval levels, whether Athena may send their replies, and their password and two-factor sign-in.", "users") }}
   </aside>
   {% endif %}
 </div></div>

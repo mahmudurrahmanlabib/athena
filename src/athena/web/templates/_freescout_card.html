@@ -12,7 +12,7 @@
   </div>
 
   {%- if not fs.roles_ok %}
-  <p class="pa-line">{{ ui.icon('info', 16) }}<span>Admins, Leads and Support engineers connect their own FreeScout. Your role works without it.</span></p>
+  <p class="pa-line">{{ ui.icon('info', 16) }}<span>Admins, Leads and Engineers connect their own FreeScout. Viewers change nothing, so they work without it.</span></p>
   {%- elif not fs.team_ready %}
   <p class="pa-line">{{ ui.icon('info', 16) }}<span>An Admin sets up FreeScout access for people first, in Settings → Connections → FreeScout. Then you sign in here with your own FreeScout account.</span></p>
   {%- else %}

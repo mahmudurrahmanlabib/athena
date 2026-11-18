@@ -98,7 +98,7 @@ def build(tmp_path: Any, monkeypatch: Any, *, crisp: bool = True, slack: bool = 
 def new_agent(athena: Athena, *, projects: tuple[str, ...] = ("Klasio",), inboxes: tuple[str, ...] = ()) -> tuple[str, str]:
     from athena.access import set_user_inboxes, set_user_projects
 
-    user, temp = athena.accounts.create(email="sam@example.com", role="support_engineer", name="Sam Rivera", by="ada")
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", name="Sam Rivera", by="ada")
     set_user_projects(athena.db, user.id, [athena.products.resolve(p).id for p in projects], by="ada")
     if inboxes:
         set_user_inboxes(athena.db, user.id, list(inboxes), by="ada")

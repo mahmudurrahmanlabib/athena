@@ -41,7 +41,7 @@
       </div>
       {%- endfor %}
     </div>
-    <p class="pp-note">A level here applies to this team’s people on that project, never above their role (a Support engineer stops at L3). A level set on the person in People wins.</p>
+    <p class="pp-note">A level here applies to this team’s people on that project, never above their role (an Engineer stops at L3). A level set on the person in People wins.</p>
     {%- else %}
     {{ ui.empty("No projects yet", "Add a project, then give it to this team.", "package", "/projects/new" if route_exists(request, "/projects/new") else none, "Add a project") }}
     {%- endif %}

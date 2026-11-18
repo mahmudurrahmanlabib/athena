@@ -7,7 +7,7 @@ import sys
 from typing import Any
 
 from .accounts import ROLE_LABELS, AccountError, Accounts, user_row
-from .identity import ROLES
+from .identity import ROLE_ALIASES, ROLES
 from .secretbox import ENV_KEY, SecretBox, new_key
 
 
@@ -17,7 +17,7 @@ def register(sub: Any) -> None:
 
     u = users.add_parser("add", help="create an account; prints its temporary password once")
     u.add_argument("email")
-    u.add_argument("--role", default="support_engineer", choices=ROLES)
+    u.add_argument("--role", default="engineer", choices=(*ROLES, *ROLE_ALIASES))  # old names still work
     u.add_argument("--name", default="")
     u.add_argument("--level", type=int, help="highest level they may approve (default: the role's most)")
     u.set_defaults(fn=cmd_users_add)

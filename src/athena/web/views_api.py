@@ -285,7 +285,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                                                                          *[str(e) for e in (d.evidence or [])]]))}
             entries = {k.id: k for k in s.scalars(select(Knowledge).where(Knowledge.id.in_(cited)))} if cited else {}
         names = {x.id: x.name or x.slug for x in projects(p)}
-        if p.role == "admin" or scope_for(p).everything:
+        if p.role in ("admin", "lead", "viewer") or scope_for(p).everything:
             names.update({x.id: x.name or x.slug for x in athena.products.all()})
         try:
             scheduled = {x["draft_id"] for x in athena.supervisor.autosend.pending_sends(p.id)} if athena.supervisor else set()
@@ -478,6 +478,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
         return (choice.label or model) if choice is not None else model
 
     def p_is_admin(r: Principal) -> bool:
-        return person(r).role == "admin"
+        """Admins and Leads change Settings (Background's budget among them)."""
+        return person(r).role in ("admin", "lead")
 
     return router

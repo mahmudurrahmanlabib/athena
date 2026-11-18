@@ -16,7 +16,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode
 
-from fastapi import Depends, FastAPI, Request
+import yaml
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.background import BackgroundTask
 
@@ -138,6 +139,12 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
 
     def admin(request: Request) -> Principal:
         return auth.require_admin(request)
+
+    def reviewers_guard(p: Principal, *paths: str | None) -> None:
+        """athena.yaml's reviewers are accounts (an Admin's among them) and their tokens sign in: a Lead, who never
+        overrides an Admin, doesn't change them (round 8). Everything else here is open to Leads."""
+        if p.role != "admin" and any(str(x).split(".")[0].split("[")[0].strip() == "reviewers" for x in paths if x):
+            raise HTTPException(403, "Only Admins change Reviewers: they are accounts, Admins’ among them")
 
     async def posted(request: Request, p: Principal) -> Form:
         form = await request.form()
@@ -335,6 +342,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     @app.post("/settings/config/section/{key}", include_in_schema=False)
     async def save_section(key: str, request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
+        reviewers_guard(p, *(spec.path for spec in cl.section(key)["fields"]) if key in {x["key"] for x in cl.sections()} else ())
         before = layer.effective().model_dump(mode="json")
         try:
             cl.section(key)
@@ -350,6 +358,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     async def save_secret(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
         path, section = form.get("path") or "", form.get("s") or None
+        reviewers_guard(p, path)
         before = layer.effective().model_dump(mode="json")
         try:
             if form.get("key"):
@@ -370,6 +379,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     async def reset(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
         section = form.get("s") or None
+        reviewers_guard(p, form.get("section"), form.get("path"))
         before = layer.effective().model_dump(mode="json")
         try:
             if form.get("section"):
@@ -387,6 +397,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     async def item(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
         section = form.get("s") or None
+        reviewers_guard(p, form.get("remove"), form.get("top"))
         before = layer.effective().model_dump(mode="json")
         try:
             if form.get("remove"):
@@ -424,6 +435,13 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     async def save_raw(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
         text = form.get("yaml") or ""
+        if p.role != "admin":  # the raw override may carry reviewers too: a Lead leaves them exactly as they are
+            try:
+                wanted = yaml.safe_load(text) if text.strip() else {}
+            except yaml.YAMLError:
+                wanted = None  # save_raw says what's wrong with it
+            if isinstance(wanted, dict) and wanted.get("reviewers") != layer.read_override().get("reviewers"):
+                reviewers_guard(p, "reviewers")
         before = layer.effective().model_dump(mode="json")
         try:
             moved = layer.save_raw(text, by=p.id)

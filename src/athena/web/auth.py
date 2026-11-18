@@ -22,8 +22,8 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from ..accounts import REVIEWER_ROLES, ROLE_LABELS, AccountError, normalize_email, principal_of, user_row
-from ..identity import Principal
+from ..accounts import REVIEWER_ROLES, ROLE_LABELS, AccountError, NotAllowed, normalize_email, principal_of, user_row
+from ..identity import READ_ONLY_WORDS, Principal, can_manage, read_only, sees_all
 from ..secretbox import SecretBoxError
 
 if TYPE_CHECKING:
@@ -35,6 +35,16 @@ COOKIE = "athena_session"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 # What an account that must change its password may still reach.
 DURING_CHANGE = {"/api/auth/session", "/api/auth/password", "/api/auth/logout", "/account", "/account/password", "/logout"}
+# The only writes a Viewer may make (round 8: Viewers see everything and change nothing): their own sign-in essentials
+# (sign out, their password, two-factor, an MCP client's sign-in), chatting with Athena (whose tools refuse a Viewer
+# anything that changes something: tools.Toolbox.call), its read-aloud and dictation, and marking their own
+# notifications seen. Every other POST, PUT, PATCH and DELETE is refused in WebAuth.require.
+VIEWER_WRITES = frozenset({
+    "/api/auth/login", "/api/auth/logout", "/api/auth/password", "/login", "/logout", "/account/password",
+    *(f"{base}/{verb}" for base in ("/api/auth/totp", "/account/totp") for verb in ("setup", "enable", "disable")),
+    "/oauth/consent", "/api/chat", "/api/chats/messages", "/api/ag-ui", "/api/voice/speak", "/api/voice/transcribe",
+    "/notifications/seen", "/api/me/notifications/seen",
+})
 LOGIN_ERRORS = {
     "bad_credentials": (401, "Wrong email or password."),
     "otp_required": (401, "Enter the 6-digit code from your authenticator app."),
@@ -144,13 +154,31 @@ class WebAuth:
             if page:
                 raise GoTo("/account/password")
             raise HTTPException(403, "change your password first (POST /api/auth/password)")
+        if request.method not in SAFE_METHODS and read_only(who.principal) and path not in VIEWER_WRITES:
+            raise HTTPException(403, READ_ONLY_WORDS)  # the real guard: whatever a page shows, a Viewer changes nothing
         request.state.who = who
         return who.principal
 
     def require_admin(self, request: Request) -> Principal:
+        """The Admin pages (People, Settings, connections, Health…): Admins and Leads use them, Viewers read them
+        (require refuses a Viewer's writes). A Lead never changes an Admin's account: accounts.Accounts.check_actor."""
+        p = self.require(request)
+        if not sees_all(p):
+            raise HTTPException(403, "only Admins and Leads can do that")
+        return p
+
+    def require_manager(self, request: Request) -> Principal:
+        """Admins and Leads only, reads included (a Viewer gets the same 403 as for any write)."""
+        p = self.require(request)
+        if not can_manage(p):
+            raise HTTPException(403, READ_ONLY_WORDS if read_only(p) else "only Admins and Leads can do that")
+        return p
+
+    def require_owner(self, request: Request) -> Principal:
+        """Admins only: what would let someone change an Admin's account (athena.yaml reviewers, the first Admin)."""
         p = self.require(request)
         if p.role != "admin":
-            raise HTTPException(403, "only Admins can do that")
+            raise HTTPException(403, READ_ONLY_WORDS if read_only(p) else "only Admins can do that")
         return p
 
     def check_origin(self, request: Request) -> None:
@@ -432,7 +460,7 @@ class WebAuth:
             try:
                 user, temp = accounts.create(by=p.id, source="api", **_user_fields(payload, json=True))
             except (AccountError, TypeError) as e:
-                raise HTTPException(422, str(e)) from None
+                raise HTTPException(_status(e), str(e)) from None
             return {**user_row(user), "temporary_password": temp}
 
         @app.get("/api/users/{user_id}", tags=["users"])
@@ -447,21 +475,21 @@ class WebAuth:
             try:
                 return user_row(accounts.update(user_id, by=p.id, **_user_fields(payload, json=True, editing=True)))
             except (AccountError, TypeError) as e:
-                raise HTTPException(404 if str(e) == "no such account" else 422, str(e)) from None
+                raise HTTPException(_status(e), str(e)) from None
 
         @app.post("/api/users/{user_id}/reset-password", tags=["users"])
         async def api_reset_password(user_id: str, p: Principal = Depends(admin)) -> dict[str, Any]:
             try:
                 return {"id": user_id, "temporary_password": accounts.reset_password(user_id, by=p.id), "must_change_password": True}
             except AccountError as e:
-                raise HTTPException(404 if str(e) == "no such account" else 422, str(e)) from None
+                raise HTTPException(_status(e), str(e)) from None
 
         @app.post("/api/users/{user_id}/reset-2fa", tags=["users"])
         async def api_reset_totp(user_id: str, p: Principal = Depends(admin)) -> dict[str, Any]:
             try:
                 accounts.disable_totp(user_id, by=p.id)
             except AccountError as e:
-                raise HTTPException(404, str(e)) from None
+                raise HTTPException(_status(e, 404), str(e)) from None
             return {"id": user_id, "totp_enabled": False}
 
         @app.get("/api/access", tags=["users"])
@@ -493,8 +521,8 @@ class WebAuth:
 
     def _after_first_password(self, request: Request, p: Principal) -> str:
         """Where the first password leads: a person's own setup (/welcome, web/agent.py) while it's unfinished. Admins
-        have their own setup."""
-        if p.role != "admin" and any(getattr(r, "path", None) == "/welcome" for r in request.app.router.routes):
+        have their own setup; Viewers change nothing, so they have none."""
+        if p.role not in ("admin", "viewer") and any(getattr(r, "path", None) == "/welcome" for r in request.app.router.routes):
             from ..agent_setup import unfinished
             from ..profile import get_profile
 
@@ -525,6 +553,13 @@ class WebAuth:
             out["expires_in"] = (f"{round(left / 24)} days" if left >= 48 else f"{int(left)} hours" if left >= 2
                                  else "under 2 hours" if left > 0 else "")
         return out
+
+
+def _status(e: Exception, default: int = 422) -> int:
+    """The HTTP status for an account refusal: 403 when the person may not, 404 for no such account."""
+    if isinstance(e, NotAllowed):
+        return 403
+    return 404 if str(e) == "no such account" else default
 
 
 def _safe_next(url: str | None) -> str:

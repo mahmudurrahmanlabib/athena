@@ -194,8 +194,8 @@ def athena(tmp_path, monkeypatch, fake) -> Athena:
     a.accounts.hasher = FAST  # type: ignore[union-attr]
     a.db.kv_set("connections", "freescout:freescout", {"mailboxes": {"1": "Support", "2": "Billing"}})
     ids = {}
-    for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "support_engineer", "Sam Rivera"),
-                              ("priya@example.com", "lead", "Priya Shah"), ("eli@example.com", "engineer", "Eli Engineer")):
+    for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
+                              ("priya@example.com", "engineer", "Priya Shah"), ("eli@example.com", "viewer", "Eli Viewer")):
         user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
         ids[name.split()[0].lower()] = user.id
@@ -313,11 +313,11 @@ async def test_a_wrong_password_is_a_problem_in_words_and_disconnect_forgets_it(
     assert fsp.get(athena, athena.ids["sam"]) is None and fsp.status_for(athena, athena.ids["sam"])["state"] == "none"
 
 
-async def test_admins_leads_and_support_engineers_connect_others_dont_and_only_once_the_team_set_it_up(athena, fake):
+async def test_admins_leads_and_engineers_connect_viewers_dont_and_only_once_the_team_set_it_up(athena, fake):
     with pytest.raises(fsp.ConnectError, match="An Admin sets up FreeScout access"):
         await connect_sam(athena)
     team_on(athena)
-    with pytest.raises(fsp.ConnectError, match="Admins, Leads and Support engineers"):
+    with pytest.raises(fsp.ConnectError, match="Admins, Leads and Engineers"):
         await fsp.connect(athena, principal(athena, "eli"), method="password", email="e@fs.example", password="x")
     card = await fsp.connect(athena, principal(athena, "alex"), method="cookie", cookie=PRIYA_COOKIE)
     assert card["state"] == "missing"  # Admins are on every project, so every mapped mailbox counts

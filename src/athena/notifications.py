@@ -6,7 +6,7 @@ Derived at the moment a person looks, only from records they may see; nothing is
                and not one already scheduled to auto-send for them (that one is an auto_send item)
 - new_cases    new tickets, live chats and queries in their scope in the last 24 hours, one item per kind
 - assigned     a customer case assigned to them where the customer is waiting on a reply and no draft is pending
-- incident     an open or recovering incident (Admins and Operators: every one; others: those with cases in their scope)
+- incident     an open or recovering incident (Admins, Leads and Viewers: every one; Engineers: those with cases in their scope)
 - auto_send    a reply queued to go out under their name in a few seconds (features.auto_send), or one of theirs that
                was cancelled, skipped or failed in the last day
 - send_failed  an approved send that failed in the last 3 days, on a case they may see (reviewers)
@@ -207,7 +207,7 @@ def _assigned(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]
 
 def _incidents(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
     scope = scope_for(p)
-    every = scope.everything or p.role in ("admin", "operator")
+    every = scope.everything or p.role in ("admin", "lead", "viewer")
     out = []
     with athena.db.session() as s:
         for inc in s.scalars(select(Incident).where(Incident.org_id == athena.config.organization_id, Incident.status != "resolved")
@@ -290,7 +290,7 @@ def _knowledge(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any
 
 def _passwords(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
     accounts = getattr(athena, "accounts", None)
-    if p.role != "admin" or accounts is None:
+    if p.role not in ("admin", "lead") or accounts is None:
         return []
     hours = accounts.settings().temp_password_hours
     out = []
@@ -322,7 +322,7 @@ def _roles(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
     """Their role or approval level changed (round 6). Changes they made to themselves aren't news to them."""
     if getattr(athena, "accounts", None) is None:
         return []
-    from .accounts import ROLE_LABELS, ROLE_MAX_LEVEL
+    from .accounts import ROLE_MAX_LEVEL, role_label
     from .db import AuditEvent
 
     with athena.db.session() as s:
@@ -335,13 +335,13 @@ def _roles(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
             continue
         who = "athena.yaml" if r.actor == "athena.yaml" else getattr(athena.identity.get(r.actor), "display_name", r.actor)
         new, old, level = d.get("role") or d["from_role"], d["from_role"], d.get("max_level")
-        label = ROLE_LABELS.get(new, new)
+        label = role_label(new)
         if new != old:
             a, b = ROLE_MAX_LEVEL.get(old, 0), ROLE_MAX_LEVEL.get(new, 0)
             verb, tone = ("promoted", "ok") if b > a else ("demoted", "warn") if b < a else ("moved", "info")
             approves = f"You approve up to L{level}." if b and level is not None else "You don't approve anything in this role."
             out.append(_item("role", str(r.id), f"You’re now {'an' if label[:1] in 'AEIOU' else 'a'} {label}",
-                             f"{who} {verb} you from {ROLE_LABELS.get(old, old)} to {label}. {approves}", "/account",
+                             f"{who} {verb} you from {role_label(old)} to {label}. {approves}", "/account",
                              r.created_at, tone))
         elif level is not None and level != d.get("from_level"):
             out.append(_item("role", str(r.id), f"You now approve up to L{level}",

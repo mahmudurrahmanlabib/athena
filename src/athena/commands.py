@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from .dispatch import DispatchError
+from .identity import READ_ONLY_WORDS, read_only
 from .providers.base import Listener
 from .reports import daily_briefing
 from .scope import scope_for
@@ -23,6 +24,7 @@ COMMANDS = [
 ]
 SURFACES = {"acp": "ACP", "cli": "the terminal", "web": "the web chat", "slack": "Slack", "mattermost": "Mattermost"}
 TEAM_CHAT = ("slack", "mattermost")  # approvals there are buttons on the card, not /approve
+CHANGES = ("approve", "reject", "work", "tick")  # what a Viewer may not run
 
 
 async def run_command(athena: Any, text: str, listener: Listener, *, via: str, operator: Any | None = None) -> str:
@@ -35,9 +37,12 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
     if operator is None:
         operator = next((r for r in athena.config.reviewers if r.acp), None)
     say = listener.text
-    scope = scope_for(athena.identity.get(operator.id) if operator is not None else None)
+    who = athena.identity.get(operator.id) if operator is not None else None
+    scope = scope_for(who)
     try:
-        if name == "inbox":
+        if name in CHANGES and read_only(who):  # a Viewer's chat only reads (round 8)
+            await say(f"{READ_ONLY_WORDS}, so /{name} isn't for you. An Admin, Lead or Engineer can do it.")
+        elif name == "inbox":
             cases, incidents = athena.attention_queue()
             cases = [c for c in cases if scope.allows_case(c)]
             lines = [f"- `{c.id}` [{c.severity}] {c.title} — {c.status}" for c in cases[:30]]

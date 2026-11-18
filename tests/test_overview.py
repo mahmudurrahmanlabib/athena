@@ -174,7 +174,7 @@ def test_health_groups_and_summary(tmp_path, monkeypatch):
 def test_health_page_actions(tmp_path, monkeypatch):
     athena = _accounts_athena(tmp_path, monkeypatch)
     _person(athena, "ada@example.com", "admin", "Ada Lovelace")
-    _person(athena, "sam@example.com", "support_engineer", "Sam Rivera")
+    _person(athena, "sam@example.com", "engineer", "Sam Rivera")
 
     async def fake_webhooks(a):
         row = {"url": "x", "ok": True, "status": 200, "checked_at": now().isoformat() + "Z"}

@@ -95,9 +95,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         return auth.require(request)
 
     def acting(r: Reviewer) -> None:
-        """Changing cases, drafts and knowledge is for reviewer roles; Operators, Engineers and Viewers only look."""
+        """Changing cases, drafts and knowledge is for reviewer roles (Admins, Leads, Engineers); Viewers only look."""
         if not athena.policy.is_reviewer(r):
-            raise HTTPException(403, "your role can view this but not change it")
+            raise HTTPException(403, "Viewers can look but not change anything")
 
     def visible_case(r: Reviewer, case_id: str) -> None:
         """Another team's case (PRD R18) is "not found", the same as a case that doesn't exist."""

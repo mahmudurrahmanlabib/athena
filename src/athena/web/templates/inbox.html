@@ -57,7 +57,7 @@
         <h2 class="ib-label">Waiting for you</h2>
         <a class="ib-more" href="/approvals" aria-label="Open approvals">{{ ui.icon('chevron-right', 18) }}</a>
       </div>
-      <div class="ib-value"><b>{{ w.count }}</b><span class="ib-delta">{% if w.count %}oldest waits {{ w.oldest_words }}{% elif me.role in ('engineer', 'operator', 'viewer') %}Your role reads drafts but doesn't approve them{% else %}Nothing waits for your approval{% endif %}</span></div>
+      <div class="ib-value"><b>{{ w.count }}</b><span class="ib-delta">{% if w.count %}oldest waits {{ w.oldest_words }}{% elif me.role == 'viewer' %}Viewers read drafts but don't approve them{% else %}Nothing waits for your approval{% endif %}</span></div>
       {{ figures.waiting }}
       <ul class="ib-legend">{% for b in w.buckets %}<li><i class="k{{ loop.index }}" aria-hidden="true"></i>{{ b.count }} <span>{{ b.label|lower }}</span></li>{% endfor %}</ul>
     </div>
@@ -141,7 +141,7 @@
     {%- set shown_of = counts[kind] if kind else counts.all %}
     {% if shown_of > rows|length %}<p class="section-foot">Showing the {{ rows|length }} with the newest activity, of {{ shown_of }} open.</p>{% endif %}
     {% elif not can_see_cases %}
-    {{ ui.empty("Your role doesn't see cases", "Operators watch the system, incidents and services. Cases go to Support engineers and Leads.", "shield") }}
+    {{ ui.empty("Your role doesn't see cases", "Cases go to Engineers on their products, and to Admins, Leads and Viewers.", "shield") }}
     {% elif kind %}
     {{ ui.empty("No open " ~ (kinds|selectattr('key', 'equalto', kind)|map(attribute='label')|first|lower), "Pick All to see every open case.", "inbox", "/inbox#cases", "Show all") }}
     {% else %}

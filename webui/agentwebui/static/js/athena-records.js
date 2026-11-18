@@ -94,7 +94,7 @@ export function Inbox() {
           ? `The ${st.cases.length} with the newest activity, of ${num(kind ? st.counts[KIND_SLUGS[kind]] : st.counts.all)} open.` : 'Newest activity first.'}>
           <nav class="ib-chips" aria-label="Show cases">${chips.map(([slug, name, key]) => html`<a key=${key} class=${cx('chip', slug === kind && 'on')}
             href=${hrefWith('#/athena/inbox', query, { kind: slug })} aria-current=${slug === kind ? 'page' : undefined}>${name}<span class="meta">${num(st.counts?.[key] ?? 0)}</span></a>`)}</nav>
-          ${!st.can_see_cases ? html`<${Empty} icon="shield">Your role doesn’t see cases. Operators watch the system, incidents and services; cases go to Support engineers and Leads.<//>`
+          ${!st.can_see_cases ? html`<${Empty} icon="shield">Your role doesn’t see cases. Cases go to Engineers on their products, and to Admins, Leads and Viewers.<//>`
             : !st.cases?.length ? html`<${Empty} icon="chat">${kind ? html`No open ${chips.find((c) => c[0] === kind)[1].toLowerCase()}. <a href=${hrefWith('#/athena/inbox', query, { kind: '' })}>Show all</a>`
               : 'No open cases. New tickets, live chats and queries show here as they come in.'}<//>`
             : html`<div class="card ath-list">${st.cases.map((c) => html`<${CaseRow} key=${c.id} c=${c} />`)}</div>`}

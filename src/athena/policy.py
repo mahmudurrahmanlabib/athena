@@ -12,9 +12,8 @@ class Approver(Protocol):
     max_level: int
 
 
-# Roles that never approve, whatever their level says (PRD R15): Operators run the install, Engineers fix defects,
-# Viewers read dashboards.
-NOT_REVIEWERS = frozenset({"operator", "engineer", "viewer"})
+# Roles that never approve, whatever their level says (PRD R15): Viewers see everything and change nothing.
+NOT_REVIEWERS = frozenset({"viewer"})
 
 
 class Level(IntEnum):

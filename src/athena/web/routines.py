@@ -27,7 +27,7 @@ from sqlalchemy import select
 from .. import routines
 from ..db import Product, now
 from ..db_techwatch import VulnItem
-from ..identity import Principal
+from ..identity import Principal, sees_all
 from ..overview import ago
 from ..scope import scope_for
 from ..techwatch.advisories import SEVERITY_TO_CASE
@@ -52,7 +52,8 @@ EXACT_VERSION = re.compile(r"v?\d+(\.\d+)*([-+][0-9A-Za-z.-]+)?")
 
 FLOW = "setup"  # ?flow=setup: the page is a step of the setup or hand-over flow, so it wears the wizard
 
-add_settings_link(SettingsLink("routines", "Routines", "/settings/routines", icon="zap", order=20, roles=("admin", "lead")))
+add_settings_link(SettingsLink("routines", "Routines", "/settings/routines", icon="zap", order=20,
+                               roles=("admin", "lead", "viewer")))
 
 
 def in_flow(request: Request) -> bool:
@@ -275,9 +276,10 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
     @app.get("/settings/routines", response_class=HTMLResponse, include_in_schema=False)
     async def settings_routines(request: Request, project: str = "", show: str = "all",
                                 p: Principal = Depends(reviewer)) -> HTMLResponse:
-        """Settings → Routines: one project at a time (the switcher's, or picked here), with links to its Tech watch
-        and Goals."""
-        manager(p)
+        """Settings → Routines: one product at a time (the switcher's, or picked here), with links to its Tech watch
+        and Goals. Viewers see it; only Admins and Leads change it."""
+        if not sees_all(p):
+            manager(p)
         product, mine = choose_project(athena, request, p, project)
         if product is None:
             return page(request, "routines_empty.html", p, **console(None, "settings_layout.html"))
@@ -370,7 +372,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
             "repos": settings.get("repos") or [], "manifests": settings.get("manifests") or [],
             "adv_sources": adv_sources, "release_sources": release_sources,
             "source_count": sum(1 for x in adv_sources if x["on"]), "not_applicable": not_applicable,
-            "digest": digest, "owner": owner, "people": [x for x in athena.identity.all() if x.role not in ("viewer",)],
+            "digest": digest, "owner": owner, "people": [x for x in athena.identity.all() if x.role != "viewer"],
             "run_hour": tw.run_hour(), "hours": sorted({6, 7, 8, tw.run_hour()}),
             "weekly": athena.config.techwatch.weekly_report_weekday, "watch_on": athena.config.feature("vuln_watch"),
             "routine_on": routines.runs(athena.db, "tech_watch", product.id), "digest_posts": posts,
