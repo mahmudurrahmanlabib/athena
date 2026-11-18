@@ -103,14 +103,13 @@ def _only_ada_is_admin(athena: Athena) -> None:
 def test_role_card_says_the_role_in_words_and_offers_all_six(athena, ada):
     page = ada.get("/settings/users/sam").text
     assert 'id="pp-role-h">Role<' in page and "Works their projects’ cases and approves each customer reply." in page
-    assert "Approves up to L3 on Klasio." in page and "Works their projects’ cases." in page
-    for label, words in (("Admin", "Up to L5"), ("Lead", "Up to L4"), ("Support engineer", "Up to L3"),
-                         ("Engineer", "Never approves"), ("Viewer", "Never approves"), ("Operator", "Never approves")):
-        found = re.search(rf'pp-role-name">{label}</span>.*?<span class="tag[^"]*">([^<]+)</span>', page, re.S)
-        assert found and found.group(1) == words, label
-    assert '<span class="pp-way promote">Promote</span>' in page and '<span class="pp-way demote">Demote</span>' in page
-    assert '<span class="pp-way current">Current</span>' in page
-    assert 'action="/settings/users/sam/role"' in page and "Review the change" in page and 'name="lv:' in page
+    # one dropdown with all six roles, the current one picked; Save posts it straight away (confirm=yes)
+    card = page[page.index('id="pp-role-h"'):page.index("projects and inboxes") if "projects and inboxes" in page else None]
+    for role, label in (("admin", "Admin"), ("lead", "Lead"), ("support_engineer", "Support engineer"),
+                        ("engineer", "Engineer"), ("viewer", "Viewer"), ("operator", "Operator")):
+        assert re.search(rf'<option value="{role}" data-line="[^"]+"( selected)?>{label}</option>', card), label
+    assert '<option value="support_engineer" data-line="Works their projects’ cases and approves each customer reply." selected>' in card
+    assert 'action="/settings/users/sam/role" data-quick-role' in page and 'name="confirm" value="yes"' in card
 
 
 def test_promote_shows_exactly_what_changes_then_saves(athena, ada):
@@ -187,7 +186,6 @@ def test_levels_default_from_the_role_with_an_override_within_it(athena, ada):
     assert "Sam becomes a Lead: approves up to L2 on Klasio" in text
     ada.post("/settings/users/sam/role", data={"token": token, "role": "lead", "level": "2", "confirm": "yes"})
     assert _role(athena, "sam") == ("lead", 2)
-    assert "lowered from L4" in ada.get("/settings/users/sam").text
     # above what the role allows is refused, whatever the form says
     r = ada.post("/settings/users/vic/role", headers=FETCH, data={"token": token, "role": "support_engineer", "level": "4",
                                                                   "confirm": "yes"})
@@ -233,8 +231,8 @@ def test_the_last_enabled_admin_is_never_demoted_or_disabled(athena, ada):
     _only_ada_is_admin(athena)
     token = _token(ada)
     page = ada.get("/settings/users/ada").text
-    assert "You are the only enabled Admin, so the other roles stay off" in page
-    assert 'value="lead" data-cap="4" data-verb="Demote" data-label="Lead" disabled' in page
+    assert "You are the only enabled Admin. Make someone else an Admin first." in page
+    assert '<select name="role" aria-label="Your role" data-current="admin" disabled>' in page
     r = ada.get("/settings/users/ada/role?role=lead", follow_redirects=False)
     assert r.status_code == 303 and "only%20enabled%20Admin" in r.headers["location"]
     r = ada.post("/settings/users/ada/role", headers=FETCH, data={"token": token, "role": "lead", "confirm": "yes"})
@@ -246,8 +244,8 @@ def test_the_last_enabled_admin_is_never_demoted_or_disabled(athena, ada):
     with pytest.raises(AccountError, match="last Admin"):
         athena.accounts.update("ada", by="kim", disabled=True)
     listing = ada.get("/settings/users").text
-    assert "The only enabled Admin: can’t be demoted or disabled." in listing
-    assert "/settings/users/ada/role?role=lead" not in listing and "/settings/users/ada/disable" not in listing
+    assert 'action="/settings/users/ada/role"' not in listing and "/settings/users/ada/delete" not in listing  # yourself
+    assert "/settings/users/ada/disable" not in listing
     # with a second Admin, either may be demoted or disabled
     ada.post("/settings/users/kim/role", data={"token": token, "role": "admin", "confirm": "yes"})
     assert "Disable Kim Park?" in ada.get("/settings/users/kim/disable").text
@@ -259,7 +257,7 @@ def test_the_last_enabled_admin_is_never_demoted_or_disabled(athena, ada):
 def test_an_admin_demoting_themselves_is_warned_first(athena, ada):
     token = _token(ada)
     page = ada.get("/settings/users/ada").text
-    assert "This is you. Demoting yourself takes People and Settings away from you" in page
+    assert "This is you. If you pick another role you lose People and Settings as soon as you save." in page
     text = ada.get("/settings/users/ada/role?role=lead").text
     assert "Demote yourself to Lead?" in text and "You are demoting yourself." in text and ">Demote myself</button>" in text
     assert "only another Admin can make you an Admin again" in text
@@ -274,8 +272,8 @@ def test_an_admin_demoting_themselves_is_warned_first(athena, ada):
 def test_athena_yaml_reviewers_are_read_only_here(athena, ada):
     token = _token(ada)
     page = ada.get("/settings/users/agent").text
-    assert "is a reviewer in athena.yaml, so their role and approval level are read-only here" in page
-    assert "Change them in athena.yaml under <code>reviewers</code>" in page and "/settings/config?s=reviewers" in page
+    assert "is a reviewer in athena.yaml, so their role is read-only here" in page
+    assert "Change it in athena.yaml under <code>reviewers</code>" in page and "/settings/config?s=reviewers" in page
     assert 'action="/settings/users/agent/role"' not in page
     r = ada.get("/settings/users/agent/role?role=lead", follow_redirects=False)
     assert r.status_code == 303 and "athena.yaml" in r.headers["location"]
@@ -284,7 +282,7 @@ def test_athena_yaml_reviewers_are_read_only_here(athena, ada):
     assert ada.patch("/api/users/agent", json={"role": "lead"}).status_code == 422
     assert _role(athena, "agent") == ("support_engineer", 3)
     listing = ada.get("/settings/users").text
-    assert "/settings/users/agent/role?role=lead" not in listing and "Role and level come from athena.yaml." in listing
+    assert 'action="/settings/users/agent/role"' not in listing and "/settings/users/agent/delete" not in listing
     # what isn't in athena.yaml stays the database's: projects, and the account switch
     ada.post("/settings/users/agent/disable", data={"token": token})
     assert athena.accounts.get("agent").disabled
@@ -435,16 +433,48 @@ def test_account_actions_open_their_confirmation(athena, ada):
     assert ada.get("/settings/users/sam/nonsense").status_code == 404
 
 
-def test_people_list_menu_opens_the_same_confirmation(athena, ada):
+def test_people_list_changes_a_role_in_one_step(athena, ada):
     listing = ada.get("/settings/users").text
-    assert 'aria-label="More for Sam Rivera"' in listing
-    assert '/settings/users/sam/role?role=lead">' in listing and "Promote to Lead" in listing
-    assert '/settings/users/kim/role?role=support_engineer">' in listing and "Demote to Support engineer" in listing
-    assert '/settings/users/vic/role?role=support_engineer">' in listing  # a Viewer's next step up
-    assert 'href="/settings/users/sam/disable"' in listing and 'href="/settings/users/sam/reset-password"' in listing
-    assert "/settings/users/ada/disable" not in listing and "/settings/users/ada/reset-password" not in listing  # yourself
-    text = ada.get("/settings/users/kim/role?role=support_engineer").text
-    assert "Demote Kim Park to Support engineer?" in text and 'class="pp-row-wrap"' in text  # the list stays beside it
+    assert 'aria-label="Role for Sam Rivera" data-current="support_engineer"' in listing
+    assert 'action="/settings/users/kim/role" data-quick-role' in listing and 'name="next" value="list"' in listing
+    assert 'href="/settings/users/sam/delete"' in listing and 'aria-label="Delete Sam Rivera"' in listing
+    assert 'action="/settings/users/ada/role"' not in listing and "/settings/users/ada/delete" not in listing  # yourself
+    r = ada.post("/settings/users/kim/role", data={"token": _token(ada), "role": "support_engineer", "confirm": "yes",
+                                                   "next": "list"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/settings/users?done=role&who=Kim%20Park"
+    assert _role(athena, "kim")[0] == "support_engineer"
+    assert "Saved Kim Park’s role." in ada.get(r.headers["location"]).text
+    # the older confirmation page still works for links people kept
+    text = ada.get("/settings/users/kim/role?role=viewer").text
+    assert "Demote Kim Park to Viewer?" in text and 'class="pp-row-wrap"' in text
+
+
+def test_an_admin_deletes_an_account_for_good(athena, ada):
+    token = _token(ada)
+    assert access_mod.user_projects(athena.db, "sam")  # Sam is on a project before
+    text = ada.get("/settings/users/sam/delete").text
+    assert "Delete Sam Rivera?" in text and "removed for good" in text and ">Delete Sam</button>" in text
+    r = ada.post("/settings/users/sam/delete", data={"token": token, "confirm": "yes"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/settings/users?done=deleted")
+    assert athena.accounts.get("sam") is None
+    assert access_mod.user_projects(athena.db, "sam") == []
+    assert "Deleted Sam Rivera’s account." in ada.get(r.headers["location"]).text
+    assert ada.get("/settings/users/sam").status_code == 404
+    from sqlalchemy import select
+
+    from athena.db import AuditEvent
+    with athena.db.session() as s:
+        actors = s.scalars(select(AuditEvent.actor).where(AuditEvent.action == "user.deleted")).all()
+    assert actors == ["ada"]
+    # never yourself, never the last Admin, never an athena.yaml reviewer
+    assert ada.get("/settings/users/ada/delete", follow_redirects=False).status_code == 303
+    r = ada.post("/settings/users/ada/delete", headers=FETCH, data={"token": token})
+    assert r.status_code == 422 and athena.accounts.get("ada") is not None
+    r = ada.post("/settings/users/agent/delete", headers=FETCH, data={"token": token})
+    assert r.status_code == 422 and "athena.yaml" in r.json()["error"]
+    with pytest.raises(AccountError, match="last Admin"):
+        _only_ada_is_admin(athena)
+        athena.accounts.delete("ada", by="kim")
 
 
 def test_role_changes_stay_out_of_chat(athena):

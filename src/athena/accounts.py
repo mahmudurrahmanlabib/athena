@@ -40,6 +40,15 @@ TOUCH_EVERY = timedelta(minutes=1)  # how often a session's last_seen_at is writ
 COUNTED = ("bad_credentials", "disabled", "bad_otp")  # what the sign-in rate limit counts
 log = logging.getLogger("athena.accounts")
 
+# What belongs only to one person and goes when their account is deleted: (table, column holding the user id).
+_OWN_ROWS = (
+    ("user_sessions", "user_id"), ("project_members", "user_id"), ("inbox_members", "user_id"), ("team_users", "user_id"),
+    ("ai_connections", "user_id"), ("freescout_people", "user_id"), ("operator_links", "user_id"),
+    ("calendar_events", "user_id"), ("calendar_sources", "user_id"), ("oauth_codes", "user_id"), ("oauth_tokens", "user_id"),
+    ("github_links", "principal_id"), ("team_members", "principal_id"), ("quest_log", "principal_id"),
+)
+_OWN_KV = ("notifications.seen", "ai.preferred", "github_device")  # kv namespaces keyed by user id
+
 
 class AccountError(Exception):
     """A refusal the person can act on; the message is safe to show."""
@@ -320,6 +329,49 @@ class Accounts:
         n = self.revoke_sessions(user_id, keep=keep)
         self.db.audit(self.org_id, by, "user.signed_out", user_id=user_id, sessions=n)
         return n
+
+    def delete(self, user_id: str, *, by: str) -> dict[str, int]:
+        """Delete an account for good: the user row and what belongs only to them (sessions, project and team
+        membership, their own AI and FreeScout sign-ins, calendars, MCP tokens, per-project levels, chat links).
+        History keeps their id as written: the audit log, sign-in log, approvals and sent messages. Cases assigned
+        to them become unassigned. Returns rows removed per table."""
+        from sqlalchemy import inspect, text
+
+        u = self.get(user_id)
+        if u is None:
+            raise AccountError("no such account")
+        if user_id == by:
+            raise AccountError("you can't delete your own account")
+        if self.yaml_locked(u):
+            raise AccountError(f"{user_id} is a reviewer in athena.yaml: remove them there first")
+        tables = set(inspect(self.db.engine).get_table_names())
+        removed: dict[str, int] = {}
+        with self.db.session() as s:
+            if "connectors" in tables:
+                owned = [r[0] for r in s.execute(text("select name from connectors where owner_user_id = :u"), {"u": user_id})]
+                if owned:
+                    raise AccountError(f"{user_id} owns the connection{'s' if len(owned) > 1 else ''} {', '.join(owned)}: "
+                                       f"share it with the team or remove it first (Settings → Connections)")
+            if u.role == "admin" and not u.disabled:
+                self._keep_an_admin(s, u.id)
+            for table, column in _OWN_ROWS:
+                if table in tables:
+                    n = s.execute(text(f'delete from "{table}" where "{column}" = :u'), {"u": user_id}).rowcount
+                    if n:
+                        removed[table] = n
+            if "product_levels" in tables:
+                if n := s.execute(text("delete from product_levels where subject = :s"), {"s": f"user:{user_id}"}).rowcount:
+                    removed["product_levels"] = n
+            for table, column in (("cases", "assignee"), ("knowledge_reviews", "assignee")):
+                if table in tables:
+                    if n := s.execute(text(f'update "{table}" set "{column}" = null where "{column}" = :u'), {"u": user_id}).rowcount:
+                        removed[f"{table}.{column}"] = n
+            for ns in _OWN_KV:
+                s.execute(text("delete from kv where namespace = :n and key = :u"), {"n": ns, "u": user_id})
+            s.execute(text("delete from kv where namespace = 'mcp' and key = :k"), {"k": f"pending:{user_id}"})
+            s.delete(s.get(User, user_id))
+        self.db.audit(self.org_id, by, "user.deleted", user_id=user_id, email=u.email, role=u.role, removed=removed)
+        return removed
 
     def reset_password(self, user_id: str, *, by: str) -> str:
         """A new temporary password, which must be changed at next sign-in. Ends every session the account has."""

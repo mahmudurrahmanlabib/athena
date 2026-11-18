@@ -6,9 +6,8 @@
    - Invite: the role picker updates the note and hides projects for roles without inboxes; Enter in the emails box adds.
    - [data-reveal="#id"]: show or hide a temporary password. [data-shared]: "I've shared it" progress.
    - form[data-confirm]: asks before a reset or disabling someone (older pages; People now opens a confirmation page).
-   - form[data-role-form]: picking a role shows what the button will do (promote, demote, change) and keeps the level
-     pickers within what that role allows. The server still checks, and asks you to confirm before anything changes.
-   - details[data-more]: the People list's "…" menus close on a click elsewhere or Escape.
+   - form[data-quick-role]: a role picker (each row of the list, and the person's Role card). Save shows once the
+     picked role differs from the current one; one click saves it.
    - [data-confirm-panel]: brought into view and focused when a confirmation opens. */
 (function () {
   'use strict';
@@ -121,54 +120,21 @@
     if (form.matches('[data-autosave]')) { event.preventDefault(); autosave(form); }
   });
 
-  /* ---------- the Role card ---------- */
+  /* ---------- role pickers ---------- */
 
-  function rolePicked(form) {
-    var picked = $('input[name="role"]:checked', form);
-    if (!picked) return;
-    var cap = parseInt(picked.getAttribute('data-cap'), 10) || 0;
-    var current = form.getAttribute('data-current') === picked.value;
-    var level = $('[data-level]', form);
-    if (level) {
-      $$('option', level).forEach(function (o) {
-        if (o.hasAttribute('data-default')) o.textContent = 'The role’s most' + (cap ? ' (L' + cap + ')' : '');
-        else o.disabled = parseInt(o.value, 10) > cap;
-      });
-      if (level.selectedOptions[0] && level.selectedOptions[0].disabled) level.value = '';
-    }
-    $$('[data-lv]', form).forEach(function (sel) {
-      $$('option', sel).forEach(function (o) { if (o.value !== '') o.disabled = parseInt(o.value, 10) > cap; });
-      if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) sel.value = String(cap);
-    });
-    var box = $('[data-level-box]', form); if (box) box.hidden = !cap;
-    var per = $('[data-perproj]', form); if (per) per.hidden = !cap || picked.value === 'admin';
-    var btn = $('[data-role-submit]', form);
-    if (btn) {
-      var who = form.getAttribute('data-self') ? 'yourself' : form.getAttribute('data-first');
-      btn.textContent = current ? 'Review the change' : 'Review: ' + picked.getAttribute('data-verb').toLowerCase() + ' ' + who + ' to ' + picked.getAttribute('data-label');
-    }
+  function quickRole(form) {
+    var sel = $('select[name="role"]', form), btn = $('[data-quick-save]', form);
+    if (!sel || !btn) return;
+    btn.hidden = sel.value === sel.getAttribute('data-current');
+    var opt = sel.selectedOptions && sel.selectedOptions[0];
+    var line = form.parentNode && $('[data-role-line]', form.parentNode);
+    if (line && opt && opt.getAttribute('data-line')) line.textContent = opt.getAttribute('data-line');
   }
-
+  $$('form[data-quick-role]').forEach(quickRole);
   document.addEventListener('change', function (event) {
-    var form = event.target.closest && event.target.closest('form[data-role-form]');
-    if (form && event.target.name === 'role') rolePicked(form);
+    var form = event.target.closest && event.target.closest('form[data-quick-role]');
+    if (form && event.target.name === 'role') quickRole(form);
   });
-
-  /* ---------- the list's "…" menus ---------- */
-
-  document.addEventListener('click', function (event) {
-    $$('details[data-more][open]').forEach(function (d) { if (!d.contains(event.target)) d.open = false; });
-  });
-  document.addEventListener('keydown', function (event) {
-    if (event.key !== 'Escape') return;
-    $$('details[data-more][open]').forEach(function (d) { d.open = false; var s = $('summary', d); if (s) s.focus(); });
-  });
-  document.addEventListener('toggle', function (event) {
-    var d = event.target;
-    if (d.matches && d.matches('details[data-more]') && d.open) {
-      $$('details[data-more][open]').forEach(function (o) { if (o !== d) o.open = false; });
-    }
-  }, true);
 
   /* ---------- a confirmation that just opened ---------- */
 

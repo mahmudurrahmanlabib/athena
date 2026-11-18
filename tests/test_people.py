@@ -175,14 +175,14 @@ def test_admin_sees_their_own_page_without_account_actions(ada):
     assert "This is you" in page and 'href="/account"' in page and "/settings/users/ada/reset-password" not in page
     assert "Admins see every project and inbox" in page and "/settings/users/ada/disable" not in page
     # their own role can change (round 6), with a warning first: tests/test_roles_r6.py
-    assert "This is you. Demoting yourself takes People and Settings away from you" in page
+    assert "This is you. If you pick another role you lose People and Settings" in page
 
 
 def test_person_page_shows_projects_inboxes_levels_and_replies(athena, ada):
     klasio = _pid(athena, "klasio")
     access_mod.set_user_projects(athena.db, "sam", [klasio], by="ada")
     page = ada.get("/settings/users/sam").text
-    assert "Switches save as you click; role changes and account actions ask first." in page
+    assert "Switches save as you click, a role when you press Save; Delete, Disable and password resets ask first." in page
     assert "Projects and inboxes" in page and "1 project · 2 inboxes" in page and "2 of 2 inboxes · up to L3" in page
     assert f'name="level:{klasio}" value="4"' in page and 'value="4" disabled' in page  # above a Support engineer's cap
     assert "No access. Dokan doesn’t appear for Sam." in page and "Inboxes not tied to a project" in page

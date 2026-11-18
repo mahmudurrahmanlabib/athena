@@ -43,68 +43,31 @@
   </section>
   {%- endif %}
 
-  <p class="pp-audit">{{ ui.icon('history', 16) }}<span>Switches save as you click; role changes and account actions ask first. Everything is recorded in the audit log and in {{ first }}’s history below.</span></p>
+  <p class="pp-audit">{{ ui.icon('history', 16) }}<span>Switches save as you click, a role when you press Save; Delete, Disable and password resets ask first. Everything is recorded in the audit log and in {{ first }}’s history below.</span></p>
 
   {#- ---------- role (round 6: promote, demote, change) ---------- #}
   {%- set rc = d.rolecard %}
   <section class="pp-group" aria-labelledby="pp-role-h" id="role">
     <div class="pp-group-head"><h3 id="pp-role-h">Role</h3>{% if rc.yaml %}<span class="meta">{{ ui.icon('lock', 13) }} From athena.yaml</span>{% endif %}</div>
-    <div class="pp-box">
-      <div class="pp-line pp-stack pp-role-now">
-        <span class="pp-role-title"><b>{{ rc.label }}</b>{{ ui.tag(('up to L' ~ rc.level) if rc.cap else 'never approves', 'strong') }}{% if rc.custom_level %}<span class="meta">lowered from L{{ rc.cap }}</span>{% endif %}</span>
-        <span class="pp-role-desc">{{ rc.line }}</span>
-        <ul class="pp-can">
-          <li>{{ ui.icon('shield-check', 14) }}<span>{{ (rc.approvals[:1]|upper ~ rc.approvals[1:] ~ '.') if rc.cap else 'Never approves anything.' }}</span></li>
-          {%- for x in rc.can %}<li>{{ ui.icon('check', 14) }}<span>{{ x[:1]|upper ~ x[1:] }}.</span></li>{% endfor %}
-        </ul>
-      </div>
-    </div>
     {%- if rc.yaml %}
-    {% call ui.callout(tone='info', icon='lock') %}<span>{{ first }} is a reviewer in athena.yaml, so their role and approval level are read-only here. Change them in athena.yaml under <code>reviewers</code> (id <code>{{ uid }}</code>), or in <a href="/settings/config?s=reviewers">Settings → Configuration → Reviewers</a>; Athena applies them at its next start. Projects, email, password and the account switch below are yours to change.</span>{% endcall %}
+    <div class="pp-box"><div class="pp-line pp-stack pp-role-now"><span class="pp-role-title"><b>{{ rc.label }}</b></span><span class="pp-role-desc">{{ rc.line }}</span></div></div>
+    {% call ui.callout(tone='info', icon='lock') %}<span>{{ first }} is a reviewer in athena.yaml, so their role is read-only here. Change it in athena.yaml under <code>reviewers</code> (id <code>{{ uid }}</code>), or in <a href="/settings/config?s=reviewers">Settings → Configuration → Reviewers</a>.</span>{% endcall %}
     {%- else %}
-    <form class="pp-role-form" method="get" action="/settings/users/{{ uid }}/role" data-role-form data-first="{{ first }}" data-current="{{ rc.role }}" data-self="{{ '1' if rc.is_self else '' }}">
-      <fieldset class="pp-roles">
-        <legend class="pp-legend">Change {{ 'your' if rc.is_self else first ~ '’s' }} role</legend>
-        {%- for o in rc.options %}
-        <label class="pp-role-opt{% if o.current %} current{% endif %}{% if o.disabled %} off{% endif %}">
-          <input type="radio" name="role" value="{{ o.role }}" data-cap="{{ o.cap }}" data-verb="{{ o.verb }}" data-label="{{ o.label }}"{% if o.current %} checked{% endif %}{% if o.disabled %} disabled{% endif %}>
-          <span class="pp-role-body">
-            <span class="pp-role-top"><span class="pp-role-name">{{ o.label }}</span>{% if o.current %}<span class="pp-way current">Current</span>{% elif not o.disabled %}<span class="pp-way {{ o.way }}">{{ o.verb }}</span>{% endif %}</span>
-            <span class="pp-role-line">{{ o.line }}</span>
-            <span class="pp-role-cap"><span class="tag{{ ' muted' if not o.cap }}">{{ o.cap_words }}</span></span>
-          </span>
-        </label>
-        {%- endfor %}
-      </fieldset>
-      {%- if rc.last_admin %}
-      <p class="pp-note">{{ ui.icon('shield', 14) }} {{ 'You are' if rc.is_self else first ~ ' is' }} the only enabled Admin, so the other roles stay off until someone else is an Admin.</p>
-      {%- elif rc.is_self %}
-      <p class="pp-note">{{ ui.icon('alert-triangle', 14) }} This is you. Demoting yourself takes People and Settings away from you as soon as you save.</p>
-      {%- endif %}
-      <div class="pp-role-level" data-level-box{% if not rc.cap %} hidden{% endif %}>
-        <label for="pp-level">Approves up to</label>
-        <select id="pp-level" name="level" data-level>
-          <option value="" data-default>The role’s most{% if rc.cap %} (L{{ rc.cap }}){% endif %}</option>
-          {%- for n in range(6) %}<option value="{{ n }}"{% if rc.custom_level and n == rc.level %} selected{% endif %}{% if n > rc.cap %} disabled{% endif %}>L{{ n }} · {{ level_means[n] }}</option>{% endfor %}
+    <div class="pp-box">
+      <form class="pp-line pp-role-quick" method="post" action="/settings/users/{{ uid }}/role" data-quick-role>
+        <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="confirm" value="yes">
+        <select name="role" aria-label="{{ 'Your' if rc.is_self else first ~ '’s' }} role" data-current="{{ rc.role }}"{% if rc.last_admin %} disabled{% endif %}>
+          {%- for o in rc.options %}<option value="{{ o.role }}" data-line="{{ o.line }}"{% if o.current %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
         </select>
-        <span class="meta">Pick a lower level to hold {{ first if not rc.is_self else 'yourself' }} back; never above what the role allows.</span>
-      </div>
-      {%- if rc.projects %}
-      <details class="pp-perproj" data-perproj{% if not rc.cap %} hidden{% endif %}>
-        <summary>{{ ui.icon('layers', 14) }}<span>A different level on one project</span>{{ ui.icon('chevron-down', 14, cls='chev') }}</summary>
-        {%- for pr in rc.projects %}
-        <label class="pp-perproj-row"><span>{{ pr.name }}</span>
-          <select name="lv:{{ pr.id }}" data-lv>
-            <option value=""{% if pr.own is none %} selected{% endif %}>Same as above</option>
-            {%- for n in range(6) %}<option value="{{ n }}"{% if pr.own == n %} selected{% endif %}{% if n > rc.cap %} disabled{% endif %}>L{{ n }}</option>{% endfor %}
-          </select>
-        </label>
-        {%- endfor %}
-        <p class="meta">A project’s own level beats the one above there, within what the role allows.{% if not enforced %} Per-project levels apply once per-person access is on.{% endif %}</p>
-      </details>
-      {%- endif %}
-      <div class="pp-role-actions"><button class="primary sm" data-role-submit>Review the change</button><span class="meta" data-role-hint>Nothing changes until you confirm.</span></div>
-    </form>
+        <button class="primary sm" data-quick-save>Save</button>
+      </form>
+      <p class="pp-line pp-role-desc" data-role-line>{{ rc.line }}</p>
+    </div>
+    {%- if rc.last_admin %}
+    <p class="pp-note">{{ ui.icon('shield', 14) }} {{ 'You are' if rc.is_self else first ~ ' is' }} the only enabled Admin. Make someone else an Admin first.</p>
+    {%- elif rc.is_self %}
+    <p class="pp-note">{{ ui.icon('alert-triangle', 14) }} This is you. If you pick another role you lose People and Settings as soon as you save.</p>
+    {%- endif %}
     {%- endif %}
   </section>
 
@@ -319,13 +282,19 @@
         {%- endif %}
       </div>
       <div class="pp-line">
-        <span class="pp-line-text"><span>{% if u.disabled %}Account is disabled{% else %}Disable account{% endif %}</span><span class="meta">{% if u.disabled %}{{ first }} can’t sign in, use a token or approve. Turning it back on keeps every earlier record.{% elif rc.last_admin %}{{ first }} is the only enabled Admin, so the account stays on until someone else is an Admin.{% else %}Signs {{ first }} out everywhere. Accounts are never deleted: the audit trail keeps their name, and approvals not yet sent stop counting.{% endif %}</span></span>
+        <span class="pp-line-text"><span>{% if u.disabled %}Account is disabled{% else %}Disable account{% endif %}</span><span class="meta">{% if u.disabled %}{{ first }} can’t sign in, use a token or approve. Turning it back on keeps every earlier record.{% elif rc.last_admin %}{{ first }} is the only enabled Admin, so the account stays on until someone else is an Admin.{% else %}Signs {{ first }} out everywhere until you turn it back on; approvals not yet sent stop counting.{% endif %}</span></span>
         {%- if u.disabled %}
         <a class="btn sm" href="/settings/users/{{ uid }}/enable{{ qs }}">Turn back on</a>
         {%- elif not rc.last_admin %}
         <a class="btn sm danger" href="/settings/users/{{ uid }}/disable{{ qs }}">Disable</a>
         {%- endif %}
       </div>
+      {%- if not rc.yaml and not (rc.last_admin and not u.disabled) %}
+      <div class="pp-line">
+        <span class="pp-line-text"><span>Delete account</span><span class="meta">Removes {{ first }}’s account for good. The audit log keeps what they did.</span></span>
+        <a class="btn sm danger" href="/settings/users/{{ uid }}/delete{{ qs }}">Delete</a>
+      </div>
+      {%- endif %}
       {%- endif %}
     </div>
   </section>

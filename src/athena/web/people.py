@@ -25,10 +25,12 @@ There is no self-service password reset anywhere: only an Admin makes a new temp
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode, urlparse
 from zoneinfo import ZoneInfo
@@ -663,7 +665,9 @@ class People:
             menu = {"promote": None if yaml else people_roles.PROMOTE_TO.get(u.role),
                     "demote": None if (yaml or last) else people_roles.DEMOTE_TO.get(u.role),
                     "disable": not u.disabled and not last and u.id != viewer.id, "enable": u.disabled,
-                    "reset": u.id != viewer.id and bool(u.email), "last": last, "yaml": yaml}
+                    "reset": u.id != viewer.id and bool(u.email), "last": last, "yaml": yaml,
+                    # the list's own controls: a role picker and Delete, for everyone but you and athena.yaml reviewers
+                    "quick": not yaml and u.id != viewer.id, "delete": not yaml and u.id != viewer.id and not last}
             menu["promote_label"] = ROLE_LABELS.get(menu["promote"] or "", "")
             menu["demote_label"] = ROLE_LABELS.get(menu["demote"] or "", "")
             last = f"Signed in {when(u.last_login_at, zone)}" if u.last_login_at else "Never signed in"
@@ -820,7 +824,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                         show=kind, q=q, qs=("?" + urlencode(keep)) if keep else "", d=d,
                         selected=user.id if user is not None else None, settings=settings, enforced=people.enforced,
                         done=request.query_params.get("done", ""), level_means=LEVEL_MEANS,
-                        fs_on=fs_available(athena), **ctx)
+                        fs_on=fs_available(athena), role_choices=[(r, ROLE_LABELS[r]) for r in people_roles.PICKER], **ctx)
         response.status_code = status
         return response
 
@@ -989,6 +993,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             if wants_json(request):
                 return JSONResponse({"ok": True, "saved": "Saved", "changed": changed, "go": "/account"})
             return RedirectResponse("/account?done=role", status_code=303)
+        if form.get("next") == "list" and not wants_json(request):  # the list's role picker: stay on the list
+            return RedirectResponse(f"/settings/users?done=role&who={quote(u.name or u.email or user_id)}", status_code=303)
         return answer(request, user_id, "role", reload=True, changed=changed)
 
     @app.get("/settings/users/{user_id}/{verb}", response_class=HTMLResponse, include_in_schema=False)
@@ -1058,6 +1064,15 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                 accounts.sign_out_everywhere(user_id, by=p.id, keep=who.token if who is not None and user_id == p.id else None)
             elif verb in ("disable", "enable"):
                 accounts.update(user_id, by=p.id, disabled=verb == "disable")
+            elif verb == "delete":
+                avatar = get_profile(athena.db, user_id).avatar_path
+                accounts.delete(user_id, by=p.id)
+                if avatar and ".." not in avatar:
+                    with contextlib.suppress(OSError):
+                        (Path(athena.config.data_dir) / avatar).unlink(missing_ok=True)
+                if wants_json(request):
+                    return JSONResponse({"ok": True, "saved": "Deleted", "go": "/settings/users"})
+                return RedirectResponse(f"/settings/users?done=deleted&who={quote(u.name or u.email or user_id)}", status_code=303)
             else:
                 raise HTTPException(404)
         except AccountError as e:

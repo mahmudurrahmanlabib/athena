@@ -287,21 +287,19 @@ label.pp-proj-head { cursor: pointer; }
 .pp-confirm-actions { display: flex; justify-content: flex-end; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 0; }
 .pp-confirm-actions > * { min-width: 120px; justify-content: center; }
 
-/* the People list's "…" menu, beside each row */
+/* the People list's role picker and Delete, bottom right of each row (outside the row's link) */
 .pp-row-wrap { position: relative; }
-.pp-row-wrap .pp-row-chips { padding-right: 44px; }
-.pp-more { position: absolute; right: 10px; bottom: 10px; }
-.pp-more > summary { list-style: none; }
-.pp-more > summary::-webkit-details-marker { display: none; }
-.pp-more-btn { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px; color: var(--tx-3); cursor: pointer; border: 1px solid transparent; }
-.pp-more-btn:hover, .pp-more[open] > .pp-more-btn { color: var(--tx); background: var(--glass-3); border-color: var(--line-2); }
-.pp-more-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 220px; padding: 6px; border-radius: 14px; display: flex; flex-direction: column; gap: 2px; background: var(--pop); border: 1px solid var(--line-3); box-shadow: 0 24px 50px -12px rgba(0,0,0,.8); }
-.pp-more-pop a { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 10px; border-radius: 9px; color: var(--tx); font-size: 14px; text-decoration: none; }
-.pp-more-pop a:hover { background: var(--glass-3); color: var(--tx); text-decoration: none; }
-.pp-more-pop a > svg { color: var(--tx-3); }
-.pp-more-pop a.bad, .pp-more-pop a.bad > svg { color: var(--bad-tx); }
-.pp-more-note { padding: 6px 10px 4px; font-size: 12px; line-height: 1.45; color: var(--tx-4); border-top: 1px solid var(--sep); margin-top: 2px; }
-.pp-row-wrap:nth-last-child(-n+3):not(:nth-child(-n+3)) .pp-more-pop { top: auto; bottom: calc(100% + 6px); }  /* the last rows open upwards */
+.pp-row-wrap .pp-row-chips { padding-right: 230px; min-height: 32px; }
+.pp-quick { position: absolute; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 6px; }
+.pp-quick form, .pp-role-quick { display: flex; align-items: center; gap: 8px; margin: 0; }
+.pp-quick select { height: 32px; font-size: 13px; max-width: 160px; }
+.pp-role-quick select { min-width: 220px; }
+.pp-del { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 9px; color: var(--tx-3); border: 1px solid transparent; }
+.pp-del:hover, .pp-del:focus-visible { color: var(--bad-tx); background: var(--glass-3); border-color: var(--line-2); text-decoration: none; }
+@media (max-width: 640px) {
+  .pp-row-wrap .pp-row-chips { padding-right: 0; }
+  .pp-quick { position: static; padding: 0 14px 12px 68px; }
+}
 @media (max-width: 600px) {
   .pp-confirm { padding: 14px; }
   .pp-confirm-actions > * { flex: 1 1 140px; }

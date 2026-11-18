@@ -68,7 +68,7 @@ ROLE_CAN = {
 PROMOTE_TO = {"viewer": "support_engineer", "engineer": "support_engineer", "operator": "support_engineer",
               "support_engineer": "lead", "lead": "admin"}
 DEMOTE_TO = {"admin": "lead", "lead": "support_engineer", "support_engineer": "viewer"}
-VERBS = ("disable", "enable", "reset-password", "sign-out", "reset-2fa")  # the other confirmations
+VERBS = ("disable", "enable", "reset-password", "sign-out", "reset-2fa", "delete")  # the other confirmations
 
 
 def label(role: str) -> str:
@@ -331,8 +331,7 @@ def confirm_other(people: People, u: User, verb: str, viewer_id: str, viewer_nam
                 "sentence": f"{first} is signed out everywhere and can’t sign in, use a token or approve until you turn the "
                             f"account back on.",
                 "then": ["Approvals they gave that haven’t been sent yet stop counting.",
-                         "Accounts are never deleted: the audit trail keeps their name, and turning it back on keeps every "
-                         "earlier record.", logged]}
+                         "Turning it back on keeps every earlier record. To remove the account for good, use Delete.", logged]}
     if verb == "enable":
         if not u.disabled:
             raise AccountError(f"{first}’s account is already on")
@@ -368,6 +367,19 @@ def confirm_other(people: People, u: User, verb: str, viewer_id: str, viewer_nam
                 "danger": True, "sentence": f"{first} signs in with their password alone until they set it up again in "
                                             f"Your account. Do this when they lost their phone.",
                 "then": [logged]}
+    if verb == "delete":
+        if is_self:
+            raise AccountError("you can't delete your own account")
+        if people.accounts.yaml_locked(u):
+            raise AccountError(f"{first} is a reviewer in athena.yaml: remove them there first")
+        if u.role == "admin" and not u.disabled and is_last_admin(people, u):
+            raise AccountError(f"{first} is the only enabled Admin: make someone else an Admin first")
+        return {**base, "title": f"Delete {name}?", "button": f"Delete {first}", "danger": True,
+                "sentence": f"{first}’s account is removed for good: they are signed out everywhere and can’t sign in again. "
+                            f"Their projects, teams, connected AI and FreeScout sign-ins, calendars and tokens go with it.",
+                "then": ["Cases assigned to them become unassigned.",
+                         "The audit log keeps what they did, under their name. This can’t be undone; invite them again to "
+                         "give them a new account.", f"Recorded in the audit log under {viewer_name}."]}
     raise AccountError("nothing to confirm")
 
 
