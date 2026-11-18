@@ -305,7 +305,15 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     else:
         ok = False
         print(f"  ✗ {reason} (Athena runs supervisor-only until this is fixed)")
-    if not cfg.reviewers:
+    if athena.accounts is not None:  # people approve with their own accounts (Settings → People), not athena.yaml
+        approvers = [u for u in athena.accounts.list() if not u.disabled and u.max_level > 0]
+        if not approvers:
+            ok = False
+            print("  ✗ no account approves anything: nobody can approve customer messages")
+        else:
+            print(f"  ✓ {len(approvers)} account{'s' if len(approvers) != 1 else ''} approve customer messages "
+                  f"(up to L{max(u.max_level for u in approvers)})")
+    elif not cfg.reviewers:
         ok = False
         print("  ✗ no reviewers: nobody can approve customer messages")
     for r in cfg.reviewers:
