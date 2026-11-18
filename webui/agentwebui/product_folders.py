@@ -159,22 +159,29 @@ async def products_for(app: web.Application, authorization: str) -> list[dict[st
     hit = app[LISTS].get(_key(authorization))
     if hit and time.monotonic() - hit[0] < LIST_SECONDS:
         return hit[1]
+    data, _ = await _ask(app, authorization)
+    return None if data is None else remember(app, authorization, data)
+
+
+async def _ask(app: web.Application, authorization: str, *, quiet: bool = False) -> tuple[Any, int | None]:
+    """Athena's GET /api/me/projects for `authorization`: (the list, 200), or (None, her status, or None when she
+    didn't answer). `quiet`: the caller says what a refusal means itself."""
     from .athena import BRIDGE
 
     bridge = app[BRIDGE]
     if bridge.http is None:
-        return None
+        return None, None
     try:
         async with bridge.http.get(f"{bridge.url}/api/me/projects", headers={"Authorization": authorization},
                                    timeout=TIMEOUT, allow_redirects=False) as answer:
             if answer.status != 200:
-                log.warning("Athena answered %s for the product list", answer.status)
-                return None
-            data = await answer.json(content_type=None)
+                if not (quiet and answer.status in (401, 403)):
+                    log.warning("Athena answered %s for the product list", answer.status)
+                return None, answer.status
+            return await answer.json(content_type=None), 200
     except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
         log.warning("couldn't read Athena's products: %s", type(exc).__name__)
-        return None
-    return remember(app, authorization, data)
+        return None, None
 
 
 async def _keep_up(app: web.Application):
@@ -200,7 +207,11 @@ async def _ask_every_while(app: web.Application) -> None:
     while True:
         authorization = app[BRIDGE].authorization
         app[LISTS].pop(_key(authorization), None)  # ask afresh
-        products = await products_for(app, authorization)
+        data, status = await _ask(app, authorization, quiet=True)
+        if status in (401, 403):  # a reviewer Athena no longer has: asking again every 30 seconds changes nothing
+            log.warning("Athena refuses ATHENA_REVIEWER (%s): product folders are made when people open the app instead", status)
+            return
+        products = None if data is None else remember(app, authorization, data)
         await asyncio.sleep(SYNC_SECONDS if products is not None else RETRY_SECONDS)
 
 

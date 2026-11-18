@@ -60,9 +60,9 @@ async def athena(aiohttp_server):
 
 
 def folder_settings(settings_for, athena, tmp_path, **kw) -> Settings:
-    return settings_for(athena_url=str(athena.make_url("")).rstrip("/"), athena_reviewer="lead",
-                        athena_reviewer_token="secret-token", products_dir=str(tmp_path / "products"),
-                        **{"auth_mode": "athena", **kw})
+    return settings_for(**{"athena_url": str(athena.make_url("")).rstrip("/"), "athena_reviewer": "lead",
+                           "athena_reviewer_token": "secret-token", "products_dir": str(tmp_path / "products"),
+                           "auth_mode": "athena", **kw})
 
 
 class Person:
@@ -426,3 +426,20 @@ async def test_folder_access_follows_the_roles_permissions_athena_sends(started,
     assert listing["read_only"] is True
     refused = await lou.post("/api/fs/write", {"path": str(tmp_path / "products" / "flywp" / "plan.md"), "content": "x"})
     assert refused.status == 403 and (await refused.json())["error"] == product_folders.LOOK_ONLY
+
+
+async def test_a_refused_reviewer_stops_the_background_look_and_people_still_get_folders(settings_for, client_for, athena,
+                                                                                          tmp_path, monkeypatch, caplog):
+    """Round 9 (production): ATHENA_REVIEWER named a reviewer Athena no longer has, and the background look at the
+    products asked again every 30 seconds, refused each time. One refusal stops it with one clear warning; folders are
+    then made from each person's own product list when they open the app."""
+    monkeypatch.setattr(product_folders, "RETRY_SECONDS", 0.01)
+    caplog.set_level("WARNING")
+    client = await client_for(folder_settings(settings_for, athena, tmp_path, athena_reviewer_token="old-token"))
+    assert await until(lambda: any("refuses ATHENA_REVIEWER" in r.message for r in caplog.records))
+    await asyncio.sleep(0.1)
+    reviewer_asks = [path for path, auth in athena.seen if path == "/api/me/projects" and auth.startswith("Basic ")]
+    assert len(reviewer_asks) == 1 and not (tmp_path / "products" / "flywp").exists()
+    assert not [r for r in caplog.records if "answered 401 for the product list" in r.message]
+    assert (await Person(client, "tok-admin").get("/api/fs/products")).status == 200  # someone opens the app
+    assert await until(lambda: (tmp_path / "products" / "flywp").is_dir() and (tmp_path / "products" / "klasio").is_dir())
