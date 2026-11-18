@@ -42,6 +42,7 @@ from urllib.parse import urlparse
 from sqlalchemy import JSON, DateTime, String, Text, select
 from sqlalchemy.orm import Mapped, mapped_column
 
+from . import permissions
 from .config import McpServerConfig
 from .connectors.mcp import McpConnection
 from .db import Base, now
@@ -55,7 +56,9 @@ log = logging.getLogger("athena.freescout_people")
 
 NS = "freescout_people"  # kv: server (the team's freescout-mcp), server_test (its last Test), daily (last re-check day)
 ENV_URL, ENV_TOKEN = "FREESCOUT_MCP_URL", "FREESCOUT_MCP_TOKEN"
-ROLES = ("admin", "lead", "engineer")  # who connects their own FreeScout (Viewers change nothing)
+# Who connects their own FreeScout: who works cases (Admins, Leads and Engineers by default; Viewers change nothing).
+# A live view of Settings → Roles & permissions.
+ROLES = permissions.RolesWith("work_cases")
 METHODS = ("password", "cookie")
 PAGE = "/account/ai"  # Your accounts: Connect your AI and Connect your FreeScout
 CHAT_LINK = "#/athena/settings?p=/account/ai"
@@ -655,7 +658,7 @@ def notifications(athena: Athena, p: Principal, at: datetime) -> list[dict[str, 
         return []
     with athena.db.session() as s:
         stmt = select(FreeScoutPerson).where(FreeScoutPerson.lost_at.is_not(None))
-        if p.role not in ("admin", "lead"):
+        if not permissions.allows(p, "connections"):  # everyone's, for who manages connections (Admins and Leads)
             stmt = stmt.where(FreeScoutPerson.user_id == p.id)
         rows = list(s.scalars(stmt))
     out = []

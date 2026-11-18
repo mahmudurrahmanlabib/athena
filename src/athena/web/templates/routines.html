@@ -130,7 +130,7 @@
     </ul>
     {% else %}
     {% set connections = '/settings/connections' if route_exists(request, '/settings/connections') else '/settings/connectors' %}
-    {{ ui.empty('No team chat connected', 'Notices show in the console until a Slack, Mattermost or Telegram bot is connected.', 'hash', connections if me.role in ('admin', 'lead') else none, 'Connect team chat') }}
+    {{ ui.empty('No team chat connected', 'Notices show in the console until a Slack, Mattermost or Telegram bot is connected.', 'hash', connections if can(me, 'connections') else none, 'Connect team chat') }}
     {% endif %}
   </section>
 </div>

@@ -208,10 +208,11 @@ def settings_links(request: Request, me: Any, counts: bool = True) -> list[dict[
     """The Settings nav entries this person may open, in order, each with its count (or None; always None when
     `counts` is false, as for the shell's own Settings link)."""
     athena = getattr(request.app.state, "athena", None)
-    role = getattr(me, "role", None)
+    from ..permissions import opens_link
+
     out = []
     for link in sorted(SETTINGS_LINKS.values(), key=lambda x: (x.group != "settings", x.order, x.label)):
-        if role not in link.roles:
+        if not opens_link(me, link.href, link.roles):  # Settings → Roles & permissions decides (permissions.opens)
             continue
         shown = link.when(athena) if link.when else route_exists(request.app, link.href)
         if not shown:
@@ -305,6 +306,12 @@ def _static_version() -> str:
     return str(_STATIC_SEEN[1])
 
 
+def _can(who: Any, key: str) -> bool:
+    from ..permissions import allows
+
+    return bool(who) and allows(who, key)
+
+
 def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require: Callable[..., Principal]) -> None:
     app.state.athena = athena
     templates.env.globals.update(
@@ -313,6 +320,7 @@ def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require
         avatar_info=lambda user, size=36, photo=True: avatar_info(athena, user, size, photo),
         shell_projects=shell_projects, settings_links=settings_links, settings_label=settings_label,
         route_exists=lambda request, path: route_exists(request.app, path), agent_setup_steps=[x for x in AGENT_SETUP_STEPS if x["key"] != "freescout"],
+        can=_can,  # {% if can(me, 'people') %}: Settings → Roles & permissions (permissions.allows)
     )
 
     @app.get("/settings", include_in_schema=False)

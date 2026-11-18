@@ -24,7 +24,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import ValidationError
 
-from .. import ai_connections, health, mcp_store
+from .. import ai_connections, health, mcp_store, permissions
 from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccessSettings, AccountError, effective_level
 from ..config import McpServerConfig
 from ..config_layer import PROVIDER_KEY_ENV
@@ -42,7 +42,9 @@ if TYPE_CHECKING:
     from ..runtime import Athena
     from .auth import WebAuth
 
-HEALTH_ROLES = ("admin", "lead", "viewer")  # Viewers read Health; auth.WebAuth.require refuses their actions
+# Health: those who see every product read it (Viewers by default; auth.WebAuth.require refuses their actions), those
+# who manage connections, services and Health act. A live view of Settings → Roles & permissions.
+HEALTH_ROLES = permissions.RolesWith("connections", readers=True)
 
 ICONS.setdefault("mic", '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>')
 ICONS.setdefault("laptop", '<rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 20h20"/>')
@@ -210,7 +212,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     def operator(request: Request) -> Principal:
         p = auth.require(request)
         if p.role not in HEALTH_ROLES:
-            raise HTTPException(403, "only Admins, Leads and Viewers see Health")
+            raise HTTPException(403, f"only {permissions.holders_words('see_all')} see Health")
         return p
 
     def first_run() -> bool:

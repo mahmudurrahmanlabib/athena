@@ -28,11 +28,11 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
-from .accounts import ROLE_MAX_LEVEL, AccountError, Accounts
+from .accounts import ROLE_MAX_LEVEL, AccountError, Accounts, NotAllowed, principal_of
 from .db import Database, Product
 from .db_access import ProductLevel, Team, TeamProduct, TeamUser
 from .db_accounts import InboxMember, ProjectMember
-from .identity import sees_all
+from .identity import normalize_role, sees_all
 from .scope import Scope
 
 if TYPE_CHECKING:
@@ -212,7 +212,19 @@ class Access:
 
     def set_user_projects(self, user_id: str, product_ids: list[str], *, by: str) -> None:
         self._may(by, user_id)
+        self._within_reach(by, user_id, product_ids)
         set_user_projects(self.db, user_id, product_ids, by=by, org_id=self.org_id)
+
+    def _within_reach(self, by: str, user_id: str, product_ids: list[str]) -> None:
+        """Someone who manages People but doesn't see every product (an Engineer an Admin let manage People) gives
+        only products they work themselves, to themselves included: managing People never widens their own reach."""
+        actor = self.accounts.get(by) if by else None
+        if actor is None or sees_all(actor) or normalize_role(actor.role) == "admin":
+            return
+        mine = set(user_projects(self.db, by)) | {p.id for p in projects_for(self.db, principal_of(actor), team_scope=True)}
+        added = set(product_ids) - set(user_projects(self.db, user_id))
+        if added - mine:
+            raise NotAllowed("you can only give products you work yourself: ask an Admin or someone who sees every product")
 
     def user_projects(self, user_id: str) -> list[str]:
         return user_projects(self.db, user_id)

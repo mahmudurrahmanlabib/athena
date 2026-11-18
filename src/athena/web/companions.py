@@ -26,12 +26,14 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 
+from .. import permissions
 from ..accounts import AccountError
 from ..companions import SPECS, WATCH_MODES, check_service, last_test, proposed_monitors, service_name, set_watch_mode, watch_mode
 from ..connector_store import masked
 from ..db import Case, Event, Incident, Message, Product, now
-from ..identity import Principal, can_manage, sees_all
+from ..identity import Principal, sees_all
 from ..overview import ago_iso
+from ..permissions import RolesWith
 from ..scope import scope_for
 from ..secretbox import SecretBoxError
 from ..watch import EDITABLE, page_row
@@ -41,8 +43,13 @@ if TYPE_CHECKING:
     from ..runtime import Athena
 
 # Round 8: Admins and Leads change services and watched pages; Viewers see them (auth.WebAuth.require refuses their writes).
-SERVICE_ROLES = ("admin", "lead", "viewer")
-WATCH_ROLES = ("admin", "lead", "viewer")
+# Round 9: who reads them sees every product or may change them; who changes them holds the permission (Settings →
+# Roles & permissions): services "Manages connections, services and Health", watched pages "Sets goals, routines and
+# watched pages". Live views, so `role in WATCH_ROLES` follows the configuration.
+SERVICE_PERM, WATCH_PERM = "connections", "goals"
+
+SERVICE_ROLES = RolesWith(SERVICE_PERM, readers=True)
+WATCH_ROLES = RolesWith(WATCH_PERM, readers=True)
 # Where "Save and continue" goes: the setup flow's order (design: n8n → monitoring → watched pages → tools).
 NEXT = {"n8n": "/settings/services/n8n", "kuma": "/settings/services/kuma", "watch": "/watched-pages?flow=setup",
         "services": "/settings/services"}
@@ -58,15 +65,17 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     if services is None and watches is None:
         return
 
-    def role_in(roles: tuple[str, ...]) -> Callable[[Request], Principal]:
+    def role_in(perm: str) -> Callable[[Request], Principal]:
+        """Reads: those who see every product or hold `perm`; changes: those who hold it."""
         def dep(request: Request) -> Principal:
             p = require(request)
-            if p.role not in roles:
-                raise HTTPException(403, f"only {', '.join(r.replace('_', ' ').title() + 's' for r in roles)} can do that")
+            change = request.method not in ("GET", "HEAD", "OPTIONS")
+            if not (permissions.allows(p, perm) or (not change and sees_all(p))):
+                raise HTTPException(403, permissions.only_words(perm))
             return p
         return dep
 
-    service_admin, watcher = role_in(SERVICE_ROLES), role_in(WATCH_ROLES)
+    service_admin, watcher = role_in(SERVICE_PERM), role_in(WATCH_PERM)
 
     def products_for(p: Principal) -> list[Product]:
         scope = scope_for(p)
@@ -355,7 +364,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                                "failing": [r for r in shown if r["enabled"] and r["last_error"]],
                                "changed": sum(1 for r in shown if r["last_changed_at"] and r["last_changed_at"] >= week_ago),
                                "js": [r for r in shown if r["enabled"] and r["render_js"]]},
-                        can_mode=can_manage(p), in_flow=flow_on, layout="wizard.html" if flow_on else "base.html",
+                        can_mode=permissions.allows(p, WATCH_PERM), in_flow=flow_on, layout="wizard.html" if flow_on else "base.html",
                         **{"add_error": None, "add_values": {}, "edit_errors": {}, "mode_error": None, **shared(request), **extra})
             resp.status_code = status
             return resp
@@ -417,8 +426,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         async def watched_mode(request: Request, p: Principal = Depends(watcher)) -> Response:
             """Built-in watcher, your own detector, or off. Admins and Leads: it changes what Athena fetches."""
             form = await form_of(request, p)
-            if not can_manage(p):
-                raise HTTPException(403, "only Admins and Leads change how pages are watched")
+            if not permissions.allows(p, WATCH_PERM):
+                raise HTTPException(403, f"only {permissions.holders_words(WATCH_PERM)} change how pages are watched")
             flow_on = form.get("flow") == "setup" or form.get("next") == "tools"
             try:
                 set_watch_mode(athena.db, athena.config.organization_id, form.get("mode", ""), by=p.id)
@@ -527,8 +536,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
 
 def _can_edit_tools(p: Principal) -> bool:
-    """As /api/n8n-tools: Leads and Admins."""
-    return can_manage(p)
+    """As /api/n8n-tools: "Manages connections, services and Health" (Leads and Admins by default)."""
+    return permissions.allows(p, SERVICE_PERM)
 
 
 def _tool_name(title: str) -> str:

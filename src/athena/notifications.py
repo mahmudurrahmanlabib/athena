@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_, select
 
+from . import permissions
 from .db import Case, Customer, Draft, Incident, Knowledge, Outbound, now
 from .events import OPEN_STATUSES
 from .inbox_stats import KINDS, NOUN, SLUG, ago_words, classify, connector_types, duration_words
@@ -207,7 +208,7 @@ def _assigned(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]
 
 def _incidents(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
     scope = scope_for(p)
-    every = scope.everything or p.role in ("admin", "lead", "viewer")
+    every = scope.everything or permissions.allows(p, "see_all")
     out = []
     with athena.db.session() as s:
         for inc in s.scalars(select(Incident).where(Incident.org_id == athena.config.organization_id, Incident.status != "resolved")
@@ -276,7 +277,7 @@ def _failed_sends(athena: Athena, p: Principal, at: datetime) -> list[dict[str, 
 
 
 def _knowledge(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
-    if p.role not in ("lead", "admin"):
+    if not permissions.allows(p, "knowledge"):  # who verifies knowledge (Admins and Leads by default)
         return []
     with athena.db.session() as s:
         n, newest = s.execute(scope_for(p).filter_knowledge(select(func.count(), func.max(Knowledge.created_at)).where(
@@ -290,7 +291,7 @@ def _knowledge(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any
 
 def _passwords(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
     accounts = getattr(athena, "accounts", None)
-    if p.role not in ("admin", "lead") or accounts is None:
+    if not permissions.allows(p, "people") or accounts is None:  # who resets passwords (Admins and Leads by default)
         return []
     hours = accounts.settings().temp_password_hours
     out = []

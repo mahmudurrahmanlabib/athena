@@ -33,7 +33,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 from starlette.routing import Match
 
-from .. import chat_voice, health
+from .. import chat_voice, health, permissions
 from ..accounts import AccountError
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, FormField
 from ..connector_store import row as connector_row
@@ -48,10 +48,12 @@ from .ui import SettingsLink, add_settings_link
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-MANAGERS = ("admin", "lead", "viewer")  # Admins and Leads change connections; Viewers look (auth.WebAuth.require)
+# Who opens Connections: those who see every product look (Viewers by default; auth.WebAuth.require refuses their
+# changes), those who manage connections change them. A live view of Settings → Roles & permissions.
+MANAGERS = permissions.RolesWith("connections", readers=True)
 BASE = "/settings/connections"
 
-add_settings_link(SettingsLink("connections", "Connections", BASE, icon="plug", order=45, roles=MANAGERS))
+add_settings_link(SettingsLink("connections", "Connections", BASE, icon="plug", order=45))  # the Admin pages' rule
 # The raw list stays for people who want every setting and secret name: under "For developers".
 add_settings_link(SettingsLink("connectors", "Connectors (raw list)", "/settings/connectors", icon="code", order=910,
                                group="developers"))  # admins only, folded away under "Developer tools"
@@ -271,7 +273,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     def manager(request: Request) -> Principal:
         p = require(request)
         if p.role not in MANAGERS:
-            raise HTTPException(403, "only Admins and Leads manage connections")
+            raise HTTPException(403, f"only {permissions.holders_words('connections')} manage connections")
         return p
 
     # ----- what is connected -----------------------------------------------------------------------------------------

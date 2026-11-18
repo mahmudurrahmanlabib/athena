@@ -24,10 +24,10 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 
-from .. import routines
+from .. import permissions, routines
 from ..db import Product, now
 from ..db_techwatch import VulnItem
-from ..identity import Principal, sees_all
+from ..identity import Principal, read_only, sees_all
 from ..overview import ago
 from ..scope import scope_for
 from ..techwatch.advisories import SEVERITY_TO_CASE
@@ -38,7 +38,7 @@ from .ui import SettingsLink, add_settings_link, current_project_id
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-LEAD_ROLES = ("admin", "lead")
+LEAD_ROLES = permissions.RolesWith("goals")  # who changes goals and routines (Admins and Leads by default)
 SOURCE_INFO = {
     "osv": ("OSV", "Packagist, npm, PyPI, Go and more", "package"),
     "ghsa": ("GitHub Security Advisories", "Reviewed advisories with affected ranges", "github"),
@@ -96,7 +96,9 @@ def when_text(value: Any) -> str:
 
 
 def can_manage(p: Principal | None) -> bool:
-    return p is not None and p.role in LEAD_ROLES
+    """Who changes a product's goals, routines and tech watch: "Sets goals, routines and watched pages" (Settings →
+    Roles & permissions; Admins and Leads by default)."""
+    return p is not None and permissions.allows(p, "goals")
 
 
 def projects_for_page(athena: Athena, p: Principal) -> list[Product]:
@@ -219,7 +221,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
 
     def manager(p: Principal) -> None:
         if not can_manage(p):
-            raise HTTPException(403, "only an admin or a lead can change a product's routines")
+            raise HTTPException(403, f"only {permissions.holders_words('goals')} can change a product's routines")
 
     def back(url: str, error: str | None = None, done: str | None = None) -> RedirectResponse:
         return RedirectResponse(with_query(url, error=error) if error else with_query(url, done=done), status_code=303)
@@ -372,7 +374,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
             "repos": settings.get("repos") or [], "manifests": settings.get("manifests") or [],
             "adv_sources": adv_sources, "release_sources": release_sources,
             "source_count": sum(1 for x in adv_sources if x["on"]), "not_applicable": not_applicable,
-            "digest": digest, "owner": owner, "people": [x for x in athena.identity.all() if x.role != "viewer"],
+            "digest": digest, "owner": owner, "people": [x for x in athena.identity.all() if not read_only(x)],
             "run_hour": tw.run_hour(), "hours": sorted({6, 7, 8, tw.run_hour()}),
             "weekly": athena.config.techwatch.weekly_report_weekday, "watch_on": athena.config.feature("vuln_watch"),
             "routine_on": routines.runs(athena.db, "tech_watch", product.id), "digest_posts": posts,

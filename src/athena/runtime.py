@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from . import ai_connections, freescout_mailboxes, freescout_people, scope
+from . import ai_connections, freescout_mailboxes, freescout_people, permissions, scope
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
 from .access import Access
 from .accounts import Accounts, DbIdentityProvider
@@ -91,6 +91,9 @@ class Athena:
             # A FreeScout case follows its mailbox (round 6): the person's own FreeScout list, else their projects' mailboxes.
             self.access.mailbox_rule = lambda p, product_ids: freescout_mailboxes.scope_part(self, p, product_ids)
         scope.use(self.access.scope if self.access else None)
+        # Roles & permissions (round 9): what Leads, Engineers and Viewers may do, as an Admin set it (permissions.py).
+        self.permissions = permissions.PermissionStore(self.db, config.organization_id)
+        permissions.use(self.permissions if self.accounts is not None else None)
         self.products = ProductStore(self.db)
         self.products.sync(config.products)
         self.policy = Policy(config)

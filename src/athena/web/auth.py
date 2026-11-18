@@ -22,8 +22,9 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
+from .. import permissions
 from ..accounts import REVIEWER_ROLES, ROLE_LABELS, AccountError, NotAllowed, normalize_email, principal_of, user_row
-from ..identity import READ_ONLY_WORDS, Principal, can_manage, read_only, sees_all
+from ..identity import Principal, read_only, read_only_words
 from ..secretbox import SecretBoxError
 
 if TYPE_CHECKING:
@@ -154,31 +155,42 @@ class WebAuth:
             if page:
                 raise GoTo("/account/password")
             raise HTTPException(403, "change your password first (POST /api/auth/password)")
-        if request.method not in SAFE_METHODS and read_only(who.principal) and path not in VIEWER_WRITES:
-            raise HTTPException(403, READ_ONLY_WORDS)  # the real guard: whatever a page shows, a Viewer changes nothing
+        if request.method not in SAFE_METHODS and path not in VIEWER_WRITES:
+            # The real guards: whatever a page shows, someone read-only (a Viewer by default) changes nothing, and a
+            # write in an area (People, Settings, connections, goals and routines: permissions.AREAS) needs that
+            # area's permission (Settings → Roles & permissions), whatever the route itself checks.
+            if read_only(who.principal):
+                raise HTTPException(403, read_only_words(who.principal))
+            area = permissions.area_of(path)
+            if area is not None and permissions.lacks(who.principal, area):
+                raise HTTPException(403, permissions.only_words(area))
         request.state.who = who
         return who.principal
 
     def require_admin(self, request: Request) -> Principal:
-        """The Admin pages (People, Settings, connections, Health…): Admins and Leads use them, Viewers read them
-        (require refuses a Viewer's writes). A Lead never changes an Admin's account: accounts.Accounts.check_actor."""
+        """The Admin pages (People, Settings, connections, Health…): open to those who see every product (Admins,
+        Leads and Viewers by default; Viewers read them, require refuses their writes) and to those who hold the
+        page's permission (permissions.opens). A Lead never changes an Admin's account: accounts.Accounts.check_actor."""
         p = self.require(request)
-        if not sees_all(p):
-            raise HTTPException(403, "only Admins and Leads can do that")
+        if not permissions.opens(p, request.url.path):
+            raise HTTPException(403, "your role can't open this page: an Admin sets what each role may do in Settings → "
+                                     "Roles & permissions")
         return p
 
     def require_manager(self, request: Request) -> Principal:
-        """Admins and Leads only, reads included (a Viewer gets the same 403 as for any write)."""
+        """Those who manage People (Admins and Leads by default), reads included (someone read-only gets the same 403
+        as for any write)."""
         p = self.require(request)
-        if not can_manage(p):
-            raise HTTPException(403, READ_ONLY_WORDS if read_only(p) else "only Admins and Leads can do that")
+        if not permissions.allows(p, "people"):
+            raise HTTPException(403, read_only_words(p) if read_only(p) else permissions.only_words("people"))
         return p
 
     def require_owner(self, request: Request) -> Principal:
-        """Admins only: what would let someone change an Admin's account (athena.yaml reviewers, the first Admin)."""
+        """Admins only, whatever Settings → Roles & permissions says: what would let someone change an Admin's account
+        (athena.yaml reviewers, the first Admin) or what others may do (the permissions themselves)."""
         p = self.require(request)
         if p.role != "admin":
-            raise HTTPException(403, READ_ONLY_WORDS if read_only(p) else "only Admins can do that")
+            raise HTTPException(403, read_only_words(p) if read_only(p) else "only Admins can do that")
         return p
 
     def check_origin(self, request: Request) -> None:
@@ -311,7 +323,8 @@ class WebAuth:
             if who.via == "basic":
                 p = who.principal
                 return JSONResponse({"signed_in": True, "via": "basic", "must_change_password": False,
-                                     "user": {"id": p.id, "name": p.name, "email": p.email, "role": p.role, "max_level": p.max_level}})
+                                     "user": {"id": p.id, "name": p.name, "email": p.email, "role": p.role, "max_level": p.max_level,
+                                              "can": permissions.effective(p)}})
             live = accounts.session(who.token)
             assert live is not None
             return JSONResponse({**_session_body(*live), "via": who.via}, headers={"Cache-Control": "no-store"})
@@ -522,7 +535,7 @@ class WebAuth:
     def _after_first_password(self, request: Request, p: Principal) -> str:
         """Where the first password leads: a person's own setup (/welcome, web/agent.py) while it's unfinished. Admins
         have their own setup; Viewers change nothing, so they have none."""
-        if p.role not in ("admin", "viewer") and any(getattr(r, "path", None) == "/welcome" for r in request.app.router.routes):
+        if p.role != "admin" and not read_only(p) and any(getattr(r, "path", None) == "/welcome" for r in request.app.router.routes):
             from ..agent_setup import unfinished
             from ..profile import get_profile
 
@@ -575,7 +588,8 @@ def _session_body(user: Any, session: Any) -> dict[str, Any]:
     return {"signed_in": True, "must_change_password": user.must_change_password,
             "expires_at": session.expires_at.isoformat() + "Z" if session else None,
             "user": {"id": p.id, "email": p.email, "name": p.name, "role": p.role, "role_label": ROLE_LABELS.get(p.role, p.role),
-                     "max_level": p.max_level, "reviewer": p.role in REVIEWER_ROLES, "totp_enabled": user.totp_enabled}}
+                     "max_level": p.max_level, "reviewer": p.role in REVIEWER_ROLES, "totp_enabled": user.totp_enabled,
+                     "can": permissions.effective(p)}}
 
 
 def _user_fields(form: dict[str, Any], *, json: bool = False, editing: bool = False) -> dict[str, Any]:

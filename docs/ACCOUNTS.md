@@ -52,6 +52,29 @@ An account's own level can be lower than its role allows, never higher.
 
 **Viewers change nothing.** Every write (POST, PUT, PATCH, DELETE on the console and `/api/`) is refused with 403 "Viewers can look but not change anything", except signing in and out, changing their own password, two-factor setup, chatting with Athena (where every tool that would change something is refused) and marking their own notifications seen.
 
+### Roles & permissions (configurable)
+
+What a Lead, an Engineer and a Viewer may do is set by an Admin in **Settings → Roles & permissions** (`/settings/roles`). The table above is the default; **Reset to defaults** goes back to it. One matrix: a row per permission, a column per role (Admin fixed), a switch per cell, and each role's approval cap (L0–L5). Leads and Viewers can look at it; only Admins change it.
+
+| Permission | Lead | Engineer | Viewer | What it covers |
+| --- | --- | --- | --- | --- |
+| Sees every product | on | off | on | every product, inbox and case, and the Admin pages to read; off: only the products assigned to them |
+| Works cases | on | on | off | triage, assign, notes, asking Athena to work a case, proposing knowledge |
+| Approves customer replies | on | on | off | approving, editing, rejecting drafts and actions, up to the cap |
+| Chats with tools that change things | on | on | off | chat tools and slash commands that change something |
+| Adds and verifies knowledge | on | off | off | additions verified at once; verify, edit, place others' entries |
+| Sets goals, routines and watched pages | on | off | off | goals, routines, tech watch, watched pages |
+| Adds and edits products | on | off | off | products, their sources, settings, mailboxes, who works them, auto-send allowance |
+| Manages People | on | off | off | invite, roles, products, levels, reset and disable (never an Admin, never above their own role) |
+| Changes Settings and Configuration | on | off | off | Access, Configuration (never the athena.yaml reviewers), retention, Background, setup |
+| Manages connections, services and Health | on | off | off | connections, the team's voice, n8n and monitoring, Health checks |
+| Changes anything at all | on | on | off | off: read-only, whatever else is on (own password, 2FA and chat still work) |
+| Approval cap | L4 | L3 | L0 | people at a role's cap move with a raised cap; a lower level set for one person stays |
+
+Guardrails no setting changes: Admins always have everything (L5); only Admins change permissions; only Admins change, disable, delete or reset an Admin or make someone an Admin, and nobody else changes someone above their own role or gives a role above their own; the athena.yaml reviewers stay Admin-only; nobody approves above L5; there is always at least one enabled Admin.
+
+Every check reads the configuration through `permissions.py` (`allows`, `cap`, `opens`), never a role name: the central write guard in `web/auth.py` (a read-only role's writes, and writes under each area's paths), scope (`access.py`), approval caps (`accounts.ROLE_MAX_LEVEL` is live), approvals (`policy.py`), chat tools and slash commands, the console pages and the chat app's tabs (`can` in `GET /api/auth/session`'s `user`, and `GET /api/me/permissions`). It's stored in the kv table (`permissions/roles`), cached and dropped on every save, so a change applies on the next request with no restart. Every save and reset is audited (`permissions.updated`, `permissions.reset`: who, and each switch or cap from → to) and listed on the page.
+
 **Old role names** (before round 8) still load: in athena.yaml, the CLI and the API, `support_engineer` means Engineer and `operator` means Viewer. Migration 1003 converted existing accounts: Support engineers became Engineers (keeping their products, inboxes and levels), Engineers stayed Engineers (now working the products they are given, up to L3), Operators became Viewers.
 
 ## Teams and per-product access
@@ -118,6 +141,10 @@ web:
 | `PUT /api/users/{id}/auto-send-permission` | Admins: `{permitted: true\|false}` |
 | `GET/PUT /api/access` | Admins: Settings → Access |
 | `GET /api/auth/events` | Admins: the login audit log |
+| `GET /api/permissions` | the permission list, each role's switches and cap, the effective permissions, the defaults and the guardrails (whoever opens the Admin pages) |
+| `PUT /api/permissions` | Admins only: `{lead\|engineer\|viewer: {perms: {key: true\|false}, cap: 0-5}}`, only what's given changes |
+| `POST /api/permissions/reset` | Admins only: back to the defaults |
+| `GET /api/me/permissions` | what the signed-in person may do: `{role, can: {key: bool, cap}}` (also `user.can` in `/api/auth/session`) |
 
 Every other `/api/*` route accepts the session cookie, a Bearer session token, or HTTP Basic with a copied reviewer's id and yaml token. A cookie-signed request from another site is refused.
 

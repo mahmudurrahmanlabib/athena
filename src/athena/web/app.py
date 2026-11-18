@@ -21,11 +21,12 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
+from .. import permissions
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
 from ..events import InboundEvent
-from ..identity import Principal
+from ..identity import Principal, read_only, read_only_words
 from ..knowledge import NO_PRODUCT
 from ..reports import metrics
 from ..runtime import Athena
@@ -44,7 +45,7 @@ from .autosend_api import autosend_router
 from .chat import WebChat
 from .feedback_api import feedback_public_router, feedback_router
 from .flags_api import flags_router
-from .knowledge import can_assign, is_lead, may_read
+from .knowledge import can_assign, is_lead, may_propose, may_read
 from .techwatch_api import techwatch_router
 from .views_api import views_router
 
@@ -95,10 +96,19 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         """The signed-in person: a session (accounts flag) or HTTP Basic with an athena.yaml reviewer's token."""
         return auth.require(request)
 
-    def acting(r: Reviewer) -> None:
-        """Changing cases, drafts and knowledge is for reviewer roles (Admins, Leads, Engineers); Viewers only look."""
-        if not athena.policy.is_reviewer(r):
-            raise HTTPException(403, "Viewers can look but not change anything")
+    def acting(r: Reviewer, perm: str = "approve") -> None:
+        """Changing cases, drafts and knowledge takes the matching permission (Settings → Roles & permissions):
+        working a case `work_cases`, deciding on a draft `approve`, adding knowledge `work_cases` or `knowledge`.
+        Viewers (anyone read-only) only look."""
+        if read_only(r):
+            raise HTTPException(403, read_only_words(r))
+        if perm == "knowledge":
+            if not may_propose(r):
+                raise HTTPException(403, "your role can read knowledge but not change it")
+        elif perm == "approve" and not athena.policy.is_reviewer(r):
+            raise HTTPException(403, "your role reads drafts but doesn't approve them")
+        elif perm != "approve" and permissions.lacks(r, perm):
+            raise HTTPException(403, permissions.only_words(perm))
 
     def visible_case(r: Reviewer, case_id: str) -> None:
         """Another team's case (PRD R18) is "not found", the same as a case that doesn't exist."""
@@ -150,6 +160,10 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
     design_kit.install(app, page=page, admin=auth.require_admin)  # Settings → Design kit (/settings/design)
     config_page.install(app, athena, auth=auth, page=page, check_csrf=check_csrf)  # Settings → Configuration, restart
+    if athena.accounts is not None:  # Settings → Roles & permissions (round 9)
+        from .roles_page import install as install_roles
+
+        install_roles(app, athena, auth=auth, page=page, check_csrf=check_csrf)
     if athena.accounts is not None and athena.config.feature("remote_mcp"):  # /mcp and its OAuth routes (PRD R17)
         from .remote_mcp import install as install_remote_mcp
 
@@ -239,7 +253,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.post("/api/cases/{case_id}/work", status_code=202)
     async def api_work_case(case_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
-        acting(r)
+        acting(r, "work_cases")
         visible_case(r, case_id)
         queued, reason = athena.queue_case(case_id)
         if reason == "no such case":
@@ -335,7 +349,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         status = payload.get("status")
         if status not in ("verified", "rejected", "deprecated"):
             raise HTTPException(422, "status must be verified, rejected or deprecated")
-        acting(r)
+        acting(r, "knowledge")
         if not is_lead(athena.identity.get(r.id) or r):  # the console's rule (web/knowledge.py): a lead decides
             raise HTTPException(403, "only a lead can verify, reject or deprecate knowledge; propose it instead")
         visible_knowledge(r, entry_id)
@@ -384,7 +398,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     async def api_add_knowledge(payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         """A new entry in one product: `product_id` or `product` (id, slug or name), else the product of `case_id`.
         Without one it's refused (422): every knowledge entry belongs to a product."""
-        acting(r)
+        acting(r, "knowledge")
         wanted = payload.get("product_id") or payload.get("product")
         if not wanted and payload.get("case_id"):
             visible_case(r, str(payload["case_id"]))
@@ -521,7 +535,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     @app.post("/ui/cases/{case_id}/work")
     async def ui_work(case_id: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
         check_csrf(r, token)
-        acting(r)
+        acting(r, "work_cases")
         visible_case(r, case_id)
         with athena.db.session() as s:
             c = s.get(Case, case_id)

@@ -30,6 +30,7 @@ from .. import agent_setup as setup
 from .. import morning as mornings
 from ..accounts import ROLE_LABELS, AccountError
 from ..db import now
+from ..identity import read_only
 from ..profile import AUTO_SEND, Profile, ProfileError, mark_onboarding, update_profile
 from . import ui
 from .hours import hours_changes, hours_fields, sentence
@@ -85,7 +86,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         """A person's own setup steps after the password (/welcome), for the chat app's "Finish your setup" card: None
         for Admins (they have the install's setup) and Viewers (who change nothing), without accounts, or for someone
         not in the accounts list."""
-        user = accounts.get(p.id) if accounts is not None and p.role not in ("admin", "viewer") else None
+        user = accounts.get(p.id) if accounts is not None and p.role != "admin" and not read_only(p) else None
         if user is None:
             return None
         profile = Profile.from_dict(user.profile)
@@ -141,7 +142,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if member is not None and member.opted_in_at:
             briefing = {"at": member.briefing_time, "sent": athena.db.kv_get("team_briefing", member.id) == today}
         left = [s for s in setup.unfinished(profile, setup.steps_for(athena)) if s != "password"] \
-            if user is not None and p.role not in ("admin", "viewer") else []
+            if user is not None and p.role != "admin" and not read_only(p) else []
         streak = None
         if data.get("quests"):  # quests are on: show the streak beside them (days they don't work don't break it)
             from .. import goals

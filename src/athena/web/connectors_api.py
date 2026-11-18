@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
+from .. import permissions
 from ..accounts import AccountError
 from ..connector_store import row
 from ..connectors.base import REGISTRY
@@ -22,7 +23,9 @@ from ..secretbox import SecretBoxError
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-MANAGERS = ("admin", "lead", "viewer")  # Admins and Leads change connectors; Viewers look (auth.WebAuth.require)
+# Those who see every product look (Viewers by default; auth.WebAuth.require refuses their changes), those who manage
+# connections change them. A live view of Settings → Roles & permissions.
+MANAGERS = permissions.RolesWith("connections", readers=True)
 
 
 def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], require: Callable[..., Principal]) -> None:
@@ -32,13 +35,13 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     def manager(request: Request) -> Principal:
         p = require(request)
         if p.role not in MANAGERS:
-            raise HTTPException(403, "only Admins and Leads manage connectors")
+            raise HTTPException(403, f"only {permissions.holders_words('connections')} manage connectors")
         return p
 
     def admin(request: Request) -> Principal:
         p = require(request)
         if p.role not in MANAGERS:
-            raise HTTPException(403, "the raw connector list is for Admins and Leads")
+            raise HTTPException(403, f"the raw connector list is for {permissions.holders_words('connections')}")
         return p
 
     def rows() -> list[dict[str, Any]]:

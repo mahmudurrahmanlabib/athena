@@ -115,7 +115,7 @@ def test_new_product_opens_athenas_add_a_product_for_admins_and_leads_only():
     """With Athena on, a product is one of Athena's: "New product" (sidebar, composer, palette, Move to product) opens
     her Add a product page, for an Admin or a Lead, and is hidden from everyone else. It never makes a chat folder."""
     product = (JS / "athena-product.js").read_text()
-    assert "['admin', 'lead'].includes(s.athenaUser?.role)" in product and "navigate(pageHref('/projects/new'))" in product
+    assert "can(s.athenaUser, 'products')" in product and "navigate(pageHref('/projects/new'))" in product  # round 9: by permission
     for name in ("sidebar.js", "composer.js", "palette.js", "projects.js"):
         src = (JS / name).read_text()
         assert "canAddProduct" in src and "addProduct(" in src, name

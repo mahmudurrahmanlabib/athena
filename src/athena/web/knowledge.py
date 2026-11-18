@@ -33,9 +33,10 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import false, func, or_, select
 
+from .. import permissions
 from ..db import Knowledge, Product, now
 from ..db_sources import ProductSource, SourcePage
-from ..identity import Principal, can_manage, sees_all
+from ..identity import Principal, sees_all
 from ..policy import Level
 from ..scope import scope_for
 from ..sources import SourceError
@@ -66,7 +67,16 @@ def reads_like_instructions(text: str) -> bool:
 
 
 def is_lead(p: Principal | None) -> bool:
-    return p is not None and (p.role in ("admin", "lead") or p.max_level >= Level.PRIVILEGED)
+    """Who verifies knowledge, and whose additions are verified at once: "Adds and verifies knowledge" (Settings →
+    Roles & permissions; Admins and Leads by default). Someone without a role (athena.yaml before roles): L4 and up."""
+    if p is None:
+        return False
+    return permissions.allows(p, "knowledge") if permissions.known(p) else p.max_level >= Level.PRIVILEGED
+
+
+def may_propose(p: Principal | None) -> bool:
+    """Who adds knowledge at all (a proposal, unless they also verify): people who work cases or verify knowledge."""
+    return p is not None and not (permissions.lacks(p, "work_cases") and permissions.lacks(p, "knowledge"))
 
 
 def is_admin(p: Principal | None) -> bool:
@@ -75,8 +85,9 @@ def is_admin(p: Principal | None) -> bool:
 
 
 def can_assign(p: Principal | None) -> bool:
-    """Who moves knowledge into a product: Admins and Leads (a Viewer looks, never changes)."""
-    return p is not None and can_manage(p)
+    """Who moves knowledge into a product: "Adds and verifies knowledge" (Admins and Leads by default; a Viewer looks,
+    never changes)."""
+    return p is not None and permissions.allows(p, "knowledge")
 
 
 def knowledge_products(athena: Athena, p: Principal) -> list[Product]:
@@ -133,7 +144,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     tasks: set[asyncio.Task[Any]] = set()
 
     def acting(p: Principal) -> None:
-        if not athena.policy.is_reviewer(p):
+        if not may_propose(p):
             raise HTTPException(403, "your role can read knowledge but not change it")
 
     def lead(p: Principal) -> None:
@@ -277,7 +288,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                                                              "internal": n_int, "sources": len(source_rows),
                                                              "unassigned": n_unassigned or 0},
                     products=list(products.values()), kb_product=cur, is_admin=admin and can_assign(principal), all_products=athena.products.all() if admin else [],
-                    is_lead=is_lead(principal), can_act=athena.policy.is_reviewer(principal),
+                    is_lead=is_lead(principal), can_act=may_propose(principal),
                     kinds=KINDS, write_kinds=WRITE_KINDS, site_kinds=SITE_KINDS, schedules=SCHEDULES, sources=source_rows,
                     mcp_servers=[m.name for m in athena.config.mcp_servers], drafts=drafts, name_of=name_of,
                     hybrid={"flag": athena.config.feature("hybrid_search"), "on": athena.hybrid.enabled},
@@ -285,7 +296,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     def lead_names() -> list[str]:
         people = athena.identity.all()
-        return sorted((x.name or x.id) for x in people if x.role in ("lead", "admin"))[:4]
+        return sorted((x.name or x.id) for x in people if permissions.allows(x, "knowledge"))[:4]  # who verifies
 
     def sources_view(products: dict[str, Product]) -> list[dict[str, Any]]:
         if not products:

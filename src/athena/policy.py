@@ -5,6 +5,7 @@ from __future__ import annotations
 from enum import IntEnum
 from typing import Protocol
 
+from . import permissions
 from .config import Config
 
 
@@ -12,8 +13,9 @@ class Approver(Protocol):
     max_level: int
 
 
-# Roles that never approve, whatever their level says (PRD R15): Viewers see everything and change nothing.
-NOT_REVIEWERS = frozenset({"viewer"})
+# Roles that never approve, whatever their level says (PRD R15): by default Viewers, who see everything and change
+# nothing. A live view of Settings → Roles & permissions ("Approves customer replies", round 9).
+NOT_REVIEWERS = permissions.RolesWith("approve", holding=False)
 
 
 class Level(IntEnum):
@@ -41,7 +43,7 @@ class Policy:
 
     def can_approve(self, reviewer: Approver | None, level: int, product_id: str | None = None) -> bool:
         """`product_id`: the product the action is about, whose per-product level (PRD R18) applies instead."""
-        if reviewer is None or getattr(reviewer, "role", None) in NOT_REVIEWERS:
+        if not Policy.is_reviewer(reviewer):
             return False
         if product_id:
             from .scope import scope_for
@@ -51,5 +53,6 @@ class Policy:
 
     @staticmethod
     def is_reviewer(person: Approver | None) -> bool:
-        """Whether this person's role may decide on drafts at all (edit, approve, reject)."""
-        return person is not None and getattr(person, "role", None) not in NOT_REVIEWERS
+        """Whether this person's role may decide on drafts at all (edit, approve, reject): "Approves customer replies"
+        in Settings → Roles & permissions. Someone without a role (an athena.yaml reviewer before roles) may."""
+        return person is not None and not permissions.lacks(person, "approve")

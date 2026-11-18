@@ -28,25 +28,25 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .. import permissions
 from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, effective_level, yaml_locked_words
-from ..identity import ROLES, SEE_ALL_ROLES, normalize_role
+from ..identity import ROLES, SEE_ALL_ROLES, normalize_role, read_only
 
 if TYPE_CHECKING:
     from ..db_accounts import User
     from .people import People
 
 PICKER = ROLES  # admin, lead, engineer, viewer: most power first
-# One line each, as the user defined them (round 8).
-ROLE_LINES = {
+# One line each, as the user defined them (round 8); a role an Admin changed in Settings → Roles & permissions is
+# described from its permissions instead (permissions.summary).
+ROLE_LINES = permissions.RoleWords({
     "admin": "Has all access: every product and inbox, People and Settings. Approves up to L5.",
     "lead": "Has all access, but can’t override an Admin. Approves up to L4.",
     "engineer": "Works only the products an Admin or Lead gives them. Approves up to L3 there.",
     "viewer": "Sees everything an Admin sees, but can’t change anything.",
-}
-# What each role may do besides approving, in words that finish "Sam …". Checked against the code that decides:
-# scope (access.py: identity.sees_all), People and Settings (auth.require_admin, accounts.Accounts.check_actor),
-# connections and Health (web/connections.py, web/overview.py: identity.can_manage), goals, routines and knowledge
-# (web/routines.py LEAD_ROLES, web/knowledge.py), Viewers' writes (auth.WebAuth.require, tools.Toolbox.call).
+})
+# What each role may do besides approving, in words that finish "Sam …". Since round 9 every check reads Settings →
+# Roles & permissions (permissions.py); ROLE_CAN is round 8's words for the defaults, role_can() reads a changed role.
 CAN = {
     "every_product": "sees every product and inbox",
     "people": "manages People and Settings",
@@ -64,6 +64,40 @@ ROLE_CAN = {
     "engineer": ("assigned", "cases"),
     "viewer": ("every_product", "admin_pages", "read_only"),
 }
+CAN.update({"people_only": "manages People (never an Admin’s account)", "settings": "changes Settings",
+            "goals_only": "sets goals and routines", "knowledge": "adds and verifies knowledge",
+            "products": "adds and edits products", "cases_all": "works cases on every product"})
+
+
+def role_can(role: str) -> tuple[str, ...]:
+    """What a role may do besides approving (keys of CAN): round 8's words while it keeps its default permissions,
+    else read from Settings → Roles & permissions."""
+    role = normalize_role(role)
+    if role == "admin" or permissions.is_default(role):
+        return ROLE_CAN.get(role, ())
+    has = lambda k: permissions.allows(role, k)  # noqa: E731
+    out = ["every_product" if has("see_all") else "assigned"]
+    if read_only(role):
+        return (*out, *(["admin_pages"] if has("see_all") else []), "read_only")
+    if has("people") and has("settings"):
+        out.append("people_not_admins")
+    elif has("people"):
+        out.append("people_only")
+    elif has("settings"):
+        out.append("settings")
+    if has("connections"):
+        out.append("connections")
+    if has("goals"):
+        out.append("goals" if has("knowledge") else "goals_only")
+    elif has("knowledge"):
+        out.append("knowledge")
+    if has("products"):
+        out.append("products")
+    if has("work_cases"):
+        out.append("cases_all" if has("see_all") else "cases")
+    if has("see_all") and len(out) == 1:
+        out.append("admin_pages")
+    return tuple(out)
 # The People list's shortcuts: one step up or down the approval ladder.
 PROMOTE_TO = {"viewer": "engineer", "engineer": "lead", "lead": "admin"}
 DEMOTE_TO = {"admin": "lead", "lead": "engineer", "engineer": "viewer"}
@@ -178,7 +212,7 @@ def role_card(people: People, u: User, viewer_id: str) -> dict[str, Any]:
     last = is_last_admin(people, u)
     yaml = people.accounts.yaml_locked(u)
     actor = people.accounts.get(viewer_id)
-    locked = (actor is not None and normalize_role(actor.role) == "viewer") or not people.accounts.may_change(viewer_id, u)
+    locked = (actor is not None and read_only(actor)) or not people.accounts.may_change(viewer_id, u)
     options = []
     for r in picker_for(people, viewer_id):
         way = direction(role, r)
@@ -192,7 +226,7 @@ def role_card(people: People, u: User, viewer_id: str) -> dict[str, Any]:
     may_promote = PROMOTE_TO.get(role) if not (yaml or locked) else None
     return {
         "role": role, "label": label(role), "a_role": a_role(role), "line": ROLE_LINES.get(role, ""),
-        "can": [CAN[k] for k in ROLE_CAN.get(role, ())], "approvals": approvals_words(people, u, role, level, own),
+        "can": [CAN[k] for k in role_can(role)], "approvals": approvals_words(people, u, role, level, own),
         "level": level, "cap": ROLE_MAX_LEVEL.get(role, 0), "custom_level": level != ROLE_MAX_LEVEL.get(role, 0),
         "options": options, "projects": projects, "last_admin": last, "yaml": yaml, "locked": locked,
         "yaml_words": yaml_locked_words(u.id) if yaml else "", "is_self": u.id == viewer_id,
@@ -272,11 +306,11 @@ def plan(people: People, u: User, viewer_id: str, viewer_name: str, form: Any) -
         rows.append(("Role", label(old), label(new)))
     if before != after:
         rows.append(("Approvals", upper1(before), upper1(after)))
-    gains = [CAN[k] for k in ROLE_CAN[new] if k not in ROLE_CAN.get(old, ())]
-    losses = [CAN[k] for k in ROLE_CAN.get(old, ()) if k not in ROLE_CAN[new]]
+    gains = [CAN[k] for k in role_can(new) if k not in role_can(old)]
+    losses = [CAN[k] for k in role_can(old) if k not in role_can(new)]
     if ROLE_MAX_LEVEL.get(old, 0) and not cap:
         losses.insert(0, "approves anything")
-    sentence = f"{first} becomes {a_role(new)}: " + join([after, *[CAN[k] for k in ROLE_CAN[new]]]) + "." if new != old else \
+    sentence = f"{first} becomes {a_role(new)}: " + join([after, *[CAN[k] for k in role_can(new)]]) + "." if new != old else \
         f"{first} stays {a_role(new)} and {after}."
     cleared = [names.get(pid, pid) for pid, value in project_changes if value is None and new == "admin"]
     warnings = []

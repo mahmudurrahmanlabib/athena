@@ -43,6 +43,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from sqlalchemy import select
 
 from .. import access as access_mod
+from .. import permissions
 from ..access import Access
 from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, NotAllowed, effective_level, normalize_email, role_label, user_row
 from ..connector_store import is_secret
@@ -64,9 +65,14 @@ if TYPE_CHECKING:
 
 ROLE_ORDER = ROLES  # People: most power first (admin, lead, engineer, viewer)
 INVITE_ROLE_ORDER = ("engineer", "lead", "viewer", "admin")  # Invite: the usual first
-ROLE_HINTS = {"admin": "all access, up to L5", "lead": "all access but Admins, up to L4",
-              "engineer": "their products, up to L3", "viewer": "sees everything, changes nothing"}
-INVITE_NOTES = {
+# The words below are round 8's, while a role keeps its default permissions; a role an Admin changed in Settings →
+# Roles & permissions is described from its permissions instead (permissions.RoleWords).
+ROLE_HINTS = permissions.RoleWords(
+    {"admin": "all access, up to L5", "lead": "all access but Admins, up to L4", "engineer": "their products, up to L3",
+     "viewer": "sees everything, changes nothing"},
+    lambda r: ("every product" if permissions.allows(r, "see_all") else "their products")
+    + (", changes nothing" if read_only(r) else f", up to L{permissions.cap(r)}" if permissions.cap(r) else ", never approves"))
+INVITE_NOTES = permissions.RoleWords({
     "engineer": "Works only the products and inboxes you tick, and approves up to L3 there: one customer reply at a "
                 "time. You can lower it per product later in People.",
     "lead": "Has all access: every product and inbox, People and Settings, and approves up to L4. Can’t change an "
@@ -75,20 +81,23 @@ INVITE_NOTES = {
               "approves.",
     "admin": "Has all access: every product and inbox, People and Settings, and approves up to L5. Give this role "
              "sparingly.",
-}
-ROLE_NOTES = {
+})
+ROLE_NOTES = permissions.RoleWords({
     "admin": "Has all access. Approves up to L5 on every product.",
     "lead": "Has all access, but can’t override an Admin. Approves up to L4 on every product.",
     "viewer": "Never approves. Sees everything an Admin sees but can’t change anything.",
-}
+}, lambda r: None if permissions.cap(r) else permissions.summary(r))  # None: "Approves up to L…" (person_view)
 LEVEL_MEANS = ("reading only", "notes and drafts", "templated acks, tickets and team notices", "each customer reply",
                "restarts and production config", "deletes and credential rotation, with a second reviewer")
 AUTO_SEND_WORDS = {"off": "Off", "routine": "Routine replies only", "all": "All my customer replies"}
 PROJECT_AUTO_WORDS = {"off": "none", "routine": "routine replies", "all": "all replies"}
-INBOX_ROLES = frozenset({"engineer"})  # roles given products and inboxes (the others see every one)
+INBOX_ROLES = permissions.RolesWith("see_all", holding=False)  # roles given products and inboxes (the others see every one)
 GRID_ROLES = INBOX_ROLES  # roles whose products and inboxes are picked while inviting
-SEE_ALL_WORDS = {"admin": "Admins see every product and inbox", "lead": "Leads see every product and inbox",
-                 "viewer": "Viewers see every product and inbox, read-only"}
+SEE_ALL_WORDS = permissions.RoleWords(
+    {"admin": "Admins see every product and inbox", "lead": "Leads see every product and inbox",
+     "viewer": "Viewers see every product and inbox, read-only"},
+    lambda r: (f"{r.capitalize()}s see every product and inbox" + (", read-only" if read_only(r) else ""))
+    if permissions.allows(r, "see_all") else None)
 FILTERS = (("all", "All"), ("admins", "Admins"), ("needs", "Needs a password"), ("disabled", "Disabled"))
 NEEDS = frozenset({"invited", "must_change", "expired", "no_password"})
 
@@ -1050,7 +1059,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         u = people.user(user_id)
         guard(p, u)
         form = await form_of(request, p)
-        if normalize_role(u.role) in ("admin", "viewer"):
+        if normalize_role(u.role) == "admin" or (normalize_role(u.role) in SEE_ALL_ROLES and read_only(u)):
             return answer(request, user_id, error=SEE_ALL_WORDS[normalize_role(u.role)] + "; there is nothing to assign")
         levels = {k[6:]: str(v) for k, v in form.items() if k.startswith("level:")}
         try:

@@ -81,6 +81,16 @@ def response(*blocks: Any, stop_reason: str | None = None) -> Any:
                            usage=SimpleNamespace(input_tokens=100, output_tokens=20, cache_read_input_tokens=0))
 
 
+@pytest.fixture(autouse=True)
+def _default_permissions() -> Any:
+    """Each test starts from the default roles & permissions (permissions.use is process-wide, like scope.use)."""
+    from athena import permissions
+
+    permissions.use(None)
+    yield
+    permissions.use(None)
+
+
 @pytest.fixture
 def athena(tmp_path: Any) -> Athena:
     return Athena(make_config(tmp_path), client=FakeClient([]))
