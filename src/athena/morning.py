@@ -610,4 +610,15 @@ def morning(athena: Athena, principal: Principal, *, at: datetime | None = None,
         "auto_send": auto_send_state(athena, profile, products),
         "quests": todays,
         "glance": glance(athena, principal, items, profile, at, project_id=project_id, quest_list=todays),
+        "replies": _my_replies(athena, principal.id, at),
     }
+
+
+def _my_replies(athena: Athena, user_id: str, at: datetime) -> dict[str, Any]:
+    """Round 10: how many customers they answered in the last 24 hours, and how fast (reply_stats.py)."""
+    from .reply_stats import for_person
+
+    try:
+        return for_person(athena, user_id, at=at)
+    except Exception:  # noqa: BLE001 - a number on the morning page never breaks it
+        return {"replies": 0, "median_wait": None, "median_words": ""}

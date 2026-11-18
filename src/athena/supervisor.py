@@ -94,7 +94,8 @@ class Supervisor:
         if (auto_sent := await self.autosend.tick(at)) is not None:  # None while features.auto_send is off
             stats["auto_sends"] = auto_sent
         stats["jobs"] = await self._run_due_jobs(at)
-        stats["sla_alerts"] = await self._first_response_sla(at)
+        # round 10: features.owner_sla replaces the one-time team alert with owner-first warnings (owner_sla.py)
+        stats["sla_alerts"] = 0 if self.config.feature("owner_sla") else await self._first_response_sla(at)
         stats["stalled"] = await self._stalled_cases(at)
         stats["dev_nudges"] = await self._dev_issue_updates(at)
         stats["stuck_deliveries"] = await self._stuck_deliveries(at)

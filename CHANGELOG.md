@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Owner-first SLA warnings, and who replied when (round 10)
+
+- **`features: {owner_sla: true}`** replaces the one-time "SLA risk" team alert. The clock runs while the customer waits on the team (`cases.waiting_since`): any reply, in Athena or in FreeScout, stops it, and a new customer message starts it over.
+- **The owner hears first.** At 50% and 80% of the target, privately: the bell (with the clock: "waiting 40 min of 1 h") and a direct message on Slack, Mattermost or Telegram if they said Hello Athena. One message per person per tick lists all their cases, each with its `#12345 ↗`. Their clock counts only their working hours.
+- **The team hears once:** when the target is missed, or at the first warning when nobody owns the case. **The Leads hear** when the owner is off shift and the customer has waited 80% of the target in real time (Leads on shift only), and once when a customer case stays unowned for `policy.unassigned_minutes` (30).
+- **Targets:** the product's SLA for the case's severity, else `policy.chat_response_minutes` (5) for live chats and `policy.first_response_minutes` for tickets.
+- **Shadow first.** While `policy.sla_warnings_live` is off (the default), nothing is sent; each warning that would have gone out is in the audit log as `sla.would_warn`. Turn it on in Settings → Approvals when the count looks right. The product routine *SLA nudges* switches it off per product.
+- **Who replied when** (`reply_stats.py`, from the audit log): replies per person, the median wait they answered, and the share inside the target. On the morning page ("You answered 14 in the last 24 h, median wait 22 min"), the overview's new **Who's on what** (customers waiting per owner, oldest first, nobody's on top; replies in 7 days), and `/api/metrics` (`replies_by_person`). FreeScout replies record `waited_min`, and so do Athena's own answers.
+
 ### Every case opens where it lives (round 10)
 
 - **`#12345 ↗` instead of an Athena id.** A FreeScout case shows FreeScout's own number and opens the ticket in FreeScout (`<url>/conversation/<id>`); a Crisp case opens the chat in Crisp's inbox (`app.crisp.chat/website/<website>/inbox/<session>/`); Chatwoot opens its conversation. Athena's `case_…` id stays, smaller, beside it. New tab, `rel="noopener"`, and only real web addresses.

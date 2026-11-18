@@ -595,3 +595,11 @@ a.brief-item:hover { background: var(--bg-hover); }
 
 /* Athena's console pages in the Athena tab (athena-embed.js): the page fills the tab and scrolls inside itself */
 .ath-framed .ath-frame { flex: 1; min-height: 0; width: 100%; border: 0; display: block; background: var(--bg); }
+
+/* round 10: who's on what (Overview) */
+.ov-team { display: flex; flex-wrap: wrap; gap: 16px; padding: 4px 0; }
+.ov-team > .ov-owners { flex: 1 1 260px; margin: 0; padding: 0; list-style: none; }
+.ov-replies { flex: 1 1 320px; margin: 8px 16px; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.ov-replies th, .ov-replies td { padding: 6px 10px; text-align: left; white-space: nowrap; }
+.ov-replies th { color: var(--tx-3); font-weight: 600; }
+.ov-replies td { color: var(--tx-2); border-top: 1px solid var(--line); }

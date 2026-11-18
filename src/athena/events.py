@@ -372,6 +372,7 @@ class Intake:
             s.add(Message(case_id=case.id, direction="outbound", author=name, body="", connector=ev.source,
                           external_id=ext, created_at=at))
             answered = case.waiting_since is None or at >= case.waiting_since
+            waited = round((at - case.waiting_since).total_seconds() / 60, 1) if case.waiting_since and answered else None
             if answered:  # this reply answers what the customer was waiting on
                 case.waiting_since = None
                 case.needs_attention = False
@@ -383,7 +384,7 @@ class Intake:
                     if job.kind in ("followup_1", "followup_2", "auto_close"):
                         job.status = "cancelled"  # the teammate who answered owns what happens next
         self.db.audit(self.org_id, ev.source, "case.replied_in_helpdesk", case_id, event_id=ev.event_id, by=person or name,
-                      at=at.isoformat(), drafts_set_aside=superseded)
+                      name=name, at=at.isoformat(), waited_min=waited, drafts_set_aside=superseded)
         return IngestResult(event_id=ev.event_id, case_id=case_id)
 
     async def _on_status(self, ev: InboundEvent) -> IngestResult:

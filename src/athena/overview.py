@@ -205,7 +205,42 @@ def overview(athena: Athena, principal: Principal, *, product_id: str | None = N
         "hats": [{"key": k, "label": label, "count": hats[k], "width": round(100 * hats[k] / top)} for k, label in HATS if hats[k]],
         "checklist": checklist(athena, principal, proposed=proposed),
         "system": system_status(athena, at),
+        "team": whos_on_what(athena, principal, product.id if product else None, at),
     }
+
+
+def whos_on_what(athena: Athena, principal: Principal, product_id: str | None, at: datetime) -> dict[str, Any]:
+    """Round 10: who has which waiting customers (oldest wait first, nobody's on top), and who replied over the last
+    7 days, how fast (reply_stats.py). Only cases the person may see."""
+    from .events import OPEN_STATUSES
+    from .owner_sla import minutes_words
+    from .reply_stats import by_person, replies
+
+    scope = scope_for(principal)
+    org = athena.config.organization_id
+    with athena.db.session() as s:
+        stmt = scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer",
+                                                     Case.status.in_(OPEN_STATUSES), Case.waiting_since.is_not(None)))
+        if product_id:
+            stmt = stmt.where(Case.product_id == product_id)
+        waiting = list(s.scalars(stmt.limit(2000)))
+        seen = scope.filter_cases(select(Case.id).where(Case.org_id == org, Case.kind == "customer"))
+        if product_id:
+            seen = seen.where(Case.product_id == product_id)
+        visible = set(s.scalars(seen.limit(50000)))
+    owners: dict[str, list[Case]] = {}
+    for c in waiting:
+        owners.setdefault(c.assignee or "", []).append(c)
+    rows = []
+    for who, cs in owners.items():
+        oldest = min(c.waiting_since for c in cs if c.waiting_since)
+        person = athena.identity.get(who) if who else None
+        rows.append({"who": who or None, "name": "Nobody" if not who else ((person.name or person.id) if person else who),
+                     "waiting": len(cs), "oldest_minutes": round((at - oldest).total_seconds() / 60),
+                     "oldest_words": minutes_words((at - oldest).total_seconds() / 60)})
+    rows.sort(key=lambda r: (r["who"] is not None, -r["oldest_minutes"]))
+    return {"owners": rows, "replies": by_person(athena, replies(athena, at - timedelta(days=7), at, case_ids=visible)),
+            "days": 7}
 
 
 def _day_label(local: datetime) -> str:

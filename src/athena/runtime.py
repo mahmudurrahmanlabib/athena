@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from . import ai_connections, freescout_mailboxes, freescout_people, helpdesk_sync, permissions, scope
+from . import ai_connections, freescout_mailboxes, freescout_people, helpdesk_sync, owner_sla, permissions, scope
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
 from .access import Access
 from .accounts import Accounts, DbIdentityProvider
@@ -306,6 +306,11 @@ class Athena:
                 stats["freescout_people"] = fs
         except Exception:
             log.exception("FreeScout access check failed")
+        try:  # round 10: owner-first SLA warnings (features.owner_sla; audit only until policy.sla_warnings_live)
+            if (warned := await owner_sla.tick(self)) is not None:
+                stats["owner_sla"] = warned
+        except Exception:
+            log.exception("owner SLA failed")
         try:  # round 10: once a day, open cases are checked against the helpdesk (reads only)
             if (synced := helpdesk_sync.tick(self)) is not None:
                 stats["helpdesk_sync"] = synced

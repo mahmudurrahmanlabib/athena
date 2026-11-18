@@ -66,7 +66,7 @@
     <section class="card tight fx-note-row" aria-label="Calendar">{{ ui.brand_tile('google-calendar', 32) }}<span class="row-main"><span class="row-title">No calendar yet</span><span class="row-meta">Connect it so your meetings show here and urgent approvals go to someone free.</span></span><a class="btn sm" href="/account/calendar">Connect</a></section>
     {% endif %}
 
-    <div class="ag-needs-head"><h2>Needs you</h2><span class="meta">Most urgent first</span></div>
+    <div class="ag-needs-head"><h2>Needs you</h2><span class="meta">Most urgent first{% if m.replies and m.replies.replies %} · You answered {{ m.replies.replies }} in the last 24 h{% if m.replies.median_words %}, median wait {{ m.replies.median_words }}{% endif %}{% endif %}</span></div>
     {% if not m.needs_you %}
     <div class="ag-clear">
       <span class="tile ok round lg">{{ ui.icon('check', 20, stroke=2.4) }}</span>

@@ -82,6 +82,7 @@ function OverviewBody({ d, where }) {
         <a class="ov-foot" href="#/athena/incidents">All incidents<${Icon} name="arrow-right" size=${14} /></a>
       </section>`}
     </div>
+    ${d.team && (d.team.owners.length || d.team.replies.length) && html`<${TeamNow} team=${d.team} where=${where} />`}
     <${Section} id="ov-recent" title="Recent activity" sub=${`Work on the cases you may see${where}, newest first.`}>
       ${d.recent.length ? html`<ol class="card ath-list ov-recent">${d.recent.map((a) => html`<li key=${a.id}><a class="ath-row" href=${`#/athena/inbox/${encodeURIComponent(a.case_id)}`}>
         <span class=${cx('ov-dot', a.tone)} aria-hidden="true"></span>
@@ -89,6 +90,22 @@ function OverviewBody({ d, where }) {
         <span class="meta"><${When} at=${a.at} /></span></a></li>`)}</ol>`
         : html`<${Empty} icon="history">Nothing has happened on your cases yet${where}.<//>`}
     <//>`;
+}
+
+// Round 10 (overview.whos_on_what): who has which waiting customers, oldest wait first and nobody's on top; and who
+// replied over the last days, with the median wait they answered and how many were inside the target.
+function TeamNow({ team, where }) {
+  return html`<${Section} id="ov-team" title="Who's on what" sub=${`Customers waiting now${where}, and replies in the last ${team.days} days.`}>
+    <div class="card ov-team">
+      <ul class="ath-list ov-owners">${team.owners.length ? team.owners.map((r) => html`<li key=${r.who || 'nobody'} class="ath-row">
+        <div class="ath-row-main"><span class="ath-row-title">${r.name}</span><span class="ath-row-sub">${r.waiting} waiting · oldest ${r.oldest_words}</span></div>
+        ${!r.who && html`<span class="pill warn">Nobody owns these</span>`}</li>`)
+        : html`<li class="ath-row"><span class="ath-row-title">Nobody is waiting on the team</span></li>`}</ul>
+      ${team.replies.length > 0 && html`<table class="ov-replies"><thead><tr><th>Replied</th><th>Replies</th><th>Median wait</th><th>Inside target</th></tr></thead>
+        <tbody>${team.replies.map((r) => html`<tr key=${r.who}><td>${r.name}</td><td>${r.replies}</td><td>${r.median_words || '—'}</td>
+          <td>${r.within_pct == null ? '—' : `${r.within_pct}%`}</td></tr>`)}</tbody></table>`}
+    </div>
+  <//>`;
 }
 
 // Today's quests (goals.quests_for): what to do, from the records. Done comes from the record, not a checkbox.

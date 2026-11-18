@@ -70,6 +70,24 @@
     </section>
   </div>
 
+  {% if o.team and (o.team.owners or o.team.replies) %}
+  <div class="ov-row">
+    <section class="card ov-wide" aria-labelledby="ov-team">
+      <div class="card-head"><h2 id="ov-team">Who's on what</h2><span class="pill muted">Customers waiting now · replies in {{ o.team.days }} days</span></div>
+      <div class="ov-team">
+        <ul class="list">
+          {% for r in o.team.owners %}<li><span class="row"><span class="row-main"><span class="row-title">{{ r.name }}</span><span class="row-meta">{{ r.waiting }} waiting · oldest {{ r.oldest_words }}</span></span>{% if not r.who %}<span class="row-end">{{ ui.pill('Nobody owns these', 'warn') }}</span>{% endif %}</span></li>
+          {% else %}<li><span class="row"><span class="row-main"><span class="row-title">Nobody is waiting on the team</span></span></span></li>{% endfor %}
+        </ul>
+        {% if o.team.replies %}
+        <table class="ov-replies"><thead><tr><th>Replied</th><th>Replies</th><th>Median wait</th><th>Inside target</th></tr></thead><tbody>
+          {% for r in o.team.replies %}<tr><td>{{ r.name }}</td><td>{{ r.replies }}</td><td>{{ r.median_words or '—' }}</td><td>{{ (r.within_pct ~ '%') if r.within_pct is not none else '—' }}</td></tr>{% endfor %}
+        </tbody></table>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+  {% endif %}
   <div class="ov-row">
     {%- set ck = o.checklist %}
     <section class="card ov-third" aria-labelledby="ov-better">

@@ -182,27 +182,36 @@ def _new_cases(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any
 
 
 def _assigned(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    """Customers waiting on a case they own, with no draft pending. Round 10: "waiting" is cases.waiting_since (a reply
+    made in the helpdesk ends it, helpdesk.py), and with features.owner_sla the tone follows the SLA clock (owner_sla.py)."""
+    from .owner_sla import FEATURE, clock
+
     scope = scope_for(p)
     sla = timedelta(minutes=athena.config.policy.first_response_minutes)
     with athena.db.session() as s:
         drafted = select(Draft.case_id).where(Draft.status == "pending", Draft.case_id.is_not(None))
         cases = list(s.scalars(scope.filter_cases(select(Case).where(
             Case.org_id == athena.config.organization_id, Case.assignee == p.id, Case.kind == "customer",
-            Case.status.in_(OPEN_STATUSES), Case.status != "awaiting_customer", Case.last_inbound_at.is_not(None),
-            or_(Case.last_outbound_at.is_(None), Case.last_inbound_at > Case.last_outbound_at),
-            Case.id.not_in(drafted))).order_by(Case.last_inbound_at.desc()).limit(PER_KIND)))
+            Case.status.in_(OPEN_STATUSES), Case.status != "awaiting_customer", Case.waiting_since.is_not(None),
+            Case.id.not_in(drafted))).order_by(Case.waiting_since.desc()).limit(PER_KIND)))
         cids = {c.customer_id for c in cases if c.customer_id}
         customers = {c.id: c for c in s.scalars(select(Customer).where(Customer.id.in_(cids)))} if cids else {}
+    owner_sla = athena.config.feature(FEATURE)
     out = []
     for c in cases:
         cust = customers.get(c.customer_id or "")
         who = (cust.name or cust.email) if cust else "The customer"
-        overdue = c.first_response_at is None and at - c.created_at > sla
-        waited = at - c.last_inbound_at  # type: ignore[operator]
-        tone = "bad" if overdue else "warn" if waited > sla else "info"
-        detail = f"“{(c.title or 'Untitled')[:80]}” · assigned to you · waiting {ago_words(c.last_inbound_at, at)}"
+        timer = clock(athena, c, at) if owner_sla else None
+        if timer is not None:
+            tone = "bad" if timer.percent >= 100 else "warn" if timer.percent >= 50 else "info"
+            waited = timer.words()
+        else:
+            overdue = c.first_response_at is None and at - c.created_at > sla
+            tone = "bad" if overdue else "warn" if at - c.waiting_since > sla else "info"  # type: ignore[operator]
+            waited = f"waiting {ago_words(c.waiting_since, at)}"
+        detail = f"“{(c.title or 'Untitled')[:80]}” · assigned to you · {waited}"
         out.append(_item("assigned", c.id, f"{who} is waiting on your reply", detail, f"/cases/{c.id}",
-                         c.last_inbound_at, tone))  # type: ignore[arg-type]
+                         c.waiting_since, tone))  # type: ignore[arg-type]
         out[-1]["link"] = athena.connectors.case_link(c)  # round 10: the ticket where it lives
     return out
 

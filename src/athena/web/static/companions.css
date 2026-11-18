@@ -165,3 +165,10 @@
 }
 /* light theme (athena.css section 17): logos sit on a softer shadow */
 html[data-theme="light"] .cb-hero .brand-tile { box-shadow: 0 12px 28px -16px rgba(24,24,27,.35); }
+
+/* round 10: who's on what (overview.whos_on_what) */
+.ov-team { display: flex; flex-wrap: wrap; gap: 16px; }
+.ov-team > .list { flex: 1 1 260px; margin: 0; }
+.ov-replies { flex: 1 1 320px; margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.ov-replies th, .ov-replies td { padding: 6px 10px; text-align: left; white-space: nowrap; }
+.ov-replies td { color: var(--tx-2); }

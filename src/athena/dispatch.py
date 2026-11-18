@@ -337,6 +337,7 @@ class Dispatcher:
             await self.notify_team(f"Delivery failed for draft {draft_id} ({kind}): {e}", case=d.case_id, kind="delivery_failed")
             raise DispatchError(str(e)) from e
 
+        waited: float | None = None  # round 10: how long the customer had waited for this answer (reply_stats.py)
         with self.db.session() as s:
             o = s.get(Outbound, out_id)
             o.status, o.provider_ref, o.sent_at, o.error = "sent", str(ref or "")[:300], now(), ""
@@ -352,12 +353,15 @@ class Dispatcher:
                     case.first_response_at = case.first_response_at or now()
                     case.meta = {k: v for k, v in (case.meta or {}).items() if k != "awaiting_approval"}
                 if kind in ANSWER_KINDS:  # round 10: the customer isn't waiting any more, and Athena answered last
+                    if case.waiting_since is not None:
+                        waited = round((now() - case.waiting_since).total_seconds() / 60, 1)
                     case.waiting_since, case.last_reply_by = None, ATHENA
                 if kind == "info_request":
                     case.status = "awaiting_customer"
                 case.last_activity_at = now()
             out = o
-        self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref)
+        self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref,
+                      **({"waited_min": waited} if waited is not None else {}))
         for cb in self.on_sent:
             try:
                 await cb(d)

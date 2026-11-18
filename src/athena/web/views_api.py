@@ -46,7 +46,7 @@ from .. import permissions
 from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident, Knowledge, Product, now
 from ..identity import Principal, sees_all
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, via_name
-from ..overview import KIND_WORDS, LEVEL_WORDS
+from ..overview import KIND_WORDS, LEVEL_WORDS, whos_on_what
 from ..policy import Policy
 from ..scope import scope_for
 from .knowledge import KINDS as KNOWLEDGE_KINDS
@@ -216,6 +216,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             "resolved": {k: st["resolved"][k] for k in ("count", "delta")},
             "goals": goals_on, "quests": quests,
             "recent": recent(p, pid),
+            "team": whos_on_what(athena, p, pid, now()) if scope.cases else None,  # round 10: who has which waiting customers
         }
 
     def incident_json(i: Incident) -> dict[str, Any]:

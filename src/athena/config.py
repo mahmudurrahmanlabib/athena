@@ -104,6 +104,10 @@ class PolicyConfig(BaseModel):
     stall_hours: float = 24
     first_response_minutes: float = 30
     incident_correlation_minutes: float = 30
+    # Round 10, owner-first SLA warnings (owner_sla.py, features.owner_sla):
+    chat_response_minutes: float = 5  # the response target for live chats (Crisp, Chatwoot, Telegram)
+    unassigned_minutes: float = 30  # a customer case nobody owns after this long: the Leads hear
+    sla_warnings_live: bool = False  # off: warnings are only written to the audit log (shadow), nobody is messaged
 
 
 class ProactiveConfig(BaseModel):
@@ -159,6 +163,7 @@ FEATURES: dict[str, str] = {
     "companion_services": "Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors for products (PRD R4)",
     "watched_pages": "Watched pages managed in the console, checked by the built-in webwatch on their own schedules (PRD R4)",
     "webwatch_js": "webwatch pages with render_js: fetched with a headless browser (needs Playwright installed)",
+    "owner_sla": "Round 10 owner-first SLA (owner_sla.py): owners warned at 50% and 80% of the target, the team when it's missed or nobody owns the case; policy.sla_warnings_live off = audit only",
     "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the product and the person allow it (autosend.py)",
 }
 
