@@ -53,7 +53,8 @@ EXACT_VERSION = re.compile(r"v?\d+(\.\d+)*([-+][0-9A-Za-z.-]+)?")
 FLOW = "setup"  # ?flow=setup: the page is a step of the setup or hand-over flow, so it wears the wizard
 
 add_settings_link(SettingsLink("routines", "Routines", "/settings/routines", icon="zap", order=20,
-                               roles=("admin", "lead", "viewer")))
+                               roles=("admin", "lead", "viewer"), section="products",
+                               desc="What Athena does on her own for each product, and its tech watch."))
 
 
 def in_flow(request: Request) -> bool:

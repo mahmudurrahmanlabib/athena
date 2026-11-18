@@ -7,6 +7,9 @@ With the chat app's address known (web.chat_url or $ATHENA_CHAT_URL):
   Athena tab's own views, every other page framed in the Athena tab (`#/athena/<section>?p=<console path>`).
   First-run setup with its token, the OAuth consent pages and anything that isn't a page (API, webhooks, files) stay.
 - console pages may only be framed by the console itself and the chat app (frame-ancestors).
+- a framed page follows the chat app's theme: the frame's address carries `athena_theme=light|dark` (kept in a cookie
+  for the next pages in the frame), and the chat app posts `{type: 'athena:theme', theme}` when it changes (athena.js
+  applies it at once). Outside the frame the console stays dark.
 """
 
 from __future__ import annotations
@@ -26,6 +29,8 @@ PAGES = ("/inbox", "/cases", "/approvals", "/drafts", "/knowledge", "/chat", "/m
          "/projects", "/settings", "/goals", "/watched-pages", "/routines", "/account", "/welcome", "/setup", "/login",
          "/incidents", "/to-post", "/releases")
 KEEP = ("/account/avatar",)  # images and files under a page prefix
+THEME_COOKIE = "athena_theme"
+THEMES = ("light", "dark")
 
 
 def chat_base(config: Any) -> str:
@@ -75,6 +80,12 @@ def chat_hash(path: str, query: str = "") -> str:
     return f"#/athena/{section(path)}?p=" + quote(full, safe="/")
 
 
+def theme_of(request: Request) -> str:
+    """The chat app's theme for a framed page ('light' or 'dark'): the frame's address, else the cookie it left."""
+    asked = request.query_params.get(THEME_COOKIE) or request.cookies.get(THEME_COOKIE, "")
+    return asked if asked in THEMES else "dark"
+
+
 def _page(path: str) -> bool:
     if path.startswith(KEEP):
         return False
@@ -98,6 +109,7 @@ def install(app: FastAPI, athena: Athena) -> None:
         dest = request.headers.get("sec-fetch-dest", "")
         request.state.embed = bool(base) and (dest == "iframe" or request.query_params.get("embed") == "1")
         request.state.chat_origin = origin(base)
+        request.state.theme = theme_of(request) if request.state.embed else "dark"
         if (base and request.method == "GET" and dest == "document" and _page(request.url.path)
                 and not _stays(athena, request)):
             target = base.split("#")[0]
@@ -114,6 +126,9 @@ def install(app: FastAPI, athena: Athena) -> None:
                 response.set_cookie(PROJECT_COOKIE, picked, max_age=365 * 86400, httponly=True, samesite="lax", path="/")
             else:
                 response.delete_cookie(PROJECT_COOKIE, path="/")
+        if request.state.embed and request.query_params.get(THEME_COOKIE) in THEMES:
+            # not HttpOnly: athena.js rewrites it when the chat app's theme changes while a page is open
+            response.set_cookie(THEME_COOKIE, request.state.theme, max_age=365 * 86400, samesite="lax", path="/")
         if "text/html" in response.headers.get("content-type", "") and "frame-ancestors" not in response.headers.get(
                 "content-security-policy", ""):
             allowed = " ".join(x for x in ("'self'", request.state.chat_origin) if x)

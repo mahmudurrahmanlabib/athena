@@ -3,10 +3,11 @@
     title · head (per-page CSS/JS) · body_class · main_class · crumbs (breadcrumb above the page) · content
     nav_extra (more sidebar links) · sidebar (a secondary nav inside the content area: settings_layout.html fills it). -#}
 <!doctype html>
-<html lang="en">
+{%- set theme = request.state.theme if request is defined and request.state is defined and request.state.embed is defined and request.state.embed and request.state.theme is defined else 'dark' %}{#- framed in the chat app: its theme (web/embed.py) #}
+<html lang="en"{% if theme == 'light' %} data-theme="light"{% endif %}>
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0A0910">
+<meta name="color-scheme" content="{{ theme }}"><meta name="theme-color" content="{{ '#FFFFFF' if theme == 'light' else '#0A0910' }}">
 <title>{% block title %}Athena{% endblock %}{% if org %} · {{ org }}{% endif %}</title>
 <link rel="icon" href="/static/owl.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/athena.css?v={{ static_v() }}">
@@ -124,9 +125,11 @@
     <main id="main" class="{% block main_class %}{% endblock %}">
       {% if setup_pending and path != '/setup' and not embed %}{% call ui.callout(tone='warn', title="Athena isn't fully set up yet.") %}<span><a href="/setup">Continue setup</a></span>{% endcall %}{% endif %}
       {% if request.query_params.get('error') %}{{ ui.callout(request.query_params.get('error'), 'bad', role='alert') }}{% endif %}
-      {%- if side_on is defined and side_on %}<div class="with-side"><div class="side-col">{% block sidebar %}{% endblock %}</div><div class="content-col">{% endif %}
+      {%- if side_on is defined and me and me.role == 'viewer' and not (tab is defined and tab in ('users', 'home')) %}{#- a Settings page, read-only for a Viewer (People and the Settings home say it their own way) #}
+      {{ ui.callout("You’re a Viewer: you can see every setting here, but not change any. Ask an Admin or Lead to make a change.", 'info', icon='eye') }}{% endif %}
+      {%- if side_on is defined and side_on %}<div class="with-side"><div class="side-col">{% block sidebar %}{% endblock %}</div><div class="content-col">{% elif side_on is defined %}<div class="content-col">{% endif %}
       {% block content %}{% endblock %}
-      {%- if side_on is defined and side_on %}</div></div>{% endif %}
+      {%- if side_on is defined and side_on %}</div></div>{% elif side_on is defined %}</div>{% endif %}
     </main>
   </div>
 </div>

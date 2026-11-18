@@ -1,4 +1,4 @@
-{#- One person's access, beside the People list (design: AdminPeople's drawer). `d` comes from web/people.py People.drawer().
+{#- One person's own page, under People (design: AdminPeople's drawer, now a page of its own; people.html). `d` comes from web/people.py People.drawer().
     Switches save on change (static/people.js posts them and redraws); without the script each has its own Save button.
     Text cards (name and title, email, chat accounts) have a Save button. The Role card and the account actions open a
     confirmation first (`confirm`, from web/people_roles.py), shown at the top of this panel.
@@ -8,12 +8,11 @@
 {%- set uid = u.id %}
 {%- set first = d.first %}
 {%- set is_self = uid == me.id %}
-<aside class="pp-person card accent" aria-label="{{ u.name or u.email or uid }}, details" data-person data-redraw id="person" data-href="/settings/users/{{ uid }}{{ qs }}"{% if new_password %} data-replace-url="/settings/users/{{ uid }}{{ qs }}"{% endif %}>
-  <a class="pp-back" href="/settings/users{{ qs }}">{{ ui.icon('chevron-left', 16) }}Everyone</a>
+<article class="pp-person" aria-label="{{ u.name or u.email or uid }}, details" data-person data-redraw id="person" data-href="/settings/users/{{ uid }}{{ qs }}"{% if new_password %} data-replace-url="/settings/users/{{ uid }}{{ qs }}"{% endif %}>
   <div class="pp-head">
-    {{ ui.avatar(u, 56) }}
+    {{ ui.avatar(u, 64) }}
     <div class="pp-head-text">
-      <h2>{{ u.name or u.email or uid }}</h2>
+      <h1>{{ u.name or u.email or uid }}</h1>
       <span class="pp-email">{{ u.email or 'No email yet: add one below so they can sign in.' }}</span>
       <span class="pp-photo">{% if 'Gravatar' in d.photo %}{{ ui.brand_tile('gravatar', 16) }}{% endif %}{{ d.photo }}</span>
       <span class="cluster pp-status">{{ ui.pill(d.status.label, d.status.tone, dot=true) }}<span class="meta">{{ d.joined }}</span></span>
@@ -379,4 +378,4 @@
       </div>
     </details>
   </div>
-</aside>
+</article>

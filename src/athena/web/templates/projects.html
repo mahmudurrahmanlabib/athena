@@ -6,7 +6,7 @@
 {% set tab = 'projects' %}
 {% block title %}Products{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
-{% block crumbs %}{% if layout == 'settings_layout.html' %}{{ ui.crumbs([('Settings', none), ('Products', none)]) }}{% endif %}{% endblock %}
+{% block crumbs %}{% if layout == 'settings_layout.html' %}{{ ui.crumbs([('Settings', '/settings'), ('Products', none)]) }}{% endif %}{% endblock %}
 {% block content %}
 <div class="pj-stack fx-container">
   {% call ui.page_head("Products", "Each product Athena supports holds its inboxes, Slack channel, knowledge and the people who work on it.") %}

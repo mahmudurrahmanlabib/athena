@@ -4,7 +4,7 @@
 {% import "_ui.html" as ui %}
 {% block title %}{{ team.name or team.slug }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/people.css?v={{ static_v() }}"><script src="/static/people.js?v={{ static_v() }}" defer></script>{% endblock %}
-{% block crumbs %}{{ ui.crumbs([('Settings', none), ('Teams', '/settings/teams'), (team.name or team.slug, none)]) }}{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Settings', '/settings'), ('Teams', '/settings/teams'), (team.name or team.slug, none)]) }}{% endblock %}
 {% block content %}
 {{ ui.page_head(team.name or team.slug, "Everyone in this team works the products it gives, at the team’s level unless their own is set in People.") }}
 {% if done == 'saved' %}{{ ui.callout("Saved. It’s in the audit log.", 'ok') }}{% endif %}

@@ -17,7 +17,7 @@
 .cb-aside h2 { margin: 0; font-size: 15px; }
 .cb-main .section { margin: 0; }
 .cb-status { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; border-radius: var(--pill); font-size: 13px;
-  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); color: var(--tx-2); }
+  background: rgba(var(--fg),.06); border: 1px solid rgba(var(--fg),.12); color: var(--tx-2); }
 .cb-status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tx-4); }
 .cb-status.ok { background: rgba(52,211,153,.10); border-color: rgba(52,211,153,.25); color: var(--ok-tx); }
 .cb-status.ok .dot { background: var(--ok); }
@@ -28,7 +28,7 @@
 .cb-close:hover { color: var(--tx); text-decoration: none; }
 .frow .mono, .frow code { font-size: 14px; }
 .frow .frow-value { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.frow-ok { color: #9EE6B8; font-family: var(--mono); font-size: 14px; }
+.frow-ok { color: var(--ok-tx); font-family: var(--mono); font-size: 14px; }
 .cb-code { margin: 0; padding: 14px 16px; border-radius: var(--r-input); background: var(--well); border: 1px solid var(--line);
   font: 13px/1.6 var(--mono); color: var(--tx-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .cb-code b { color: var(--lav-3); font-weight: 500; }
@@ -96,11 +96,11 @@
 .ov-bars { display: flex; align-items: flex-end; gap: 6px; height: 140px; padding-top: 8px; }
 .ov-bars > span { flex: 1; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
 .ov-bars > span > i { display: block; width: 100%; min-height: 3px; border-radius: 6px 6px 2px 2px; background: linear-gradient(180deg, #B9A6FF, #6A4FE8); }
-.ov-bars > span.zero > i { background: rgba(255,255,255,.08); }
+.ov-bars > span.zero > i { background: rgba(var(--fg),.08); }
 .ov-axis { display: flex; justify-content: space-between; gap: 6px; font-size: 13px; color: var(--tx-3); }
 .ov-wait { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.ov-wait a { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: var(--r); background: rgba(255,255,255,.04); color: inherit; }
-.ov-wait a:hover { background: rgba(255,255,255,.07); text-decoration: none; }
+.ov-wait a { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: var(--r); background: rgba(var(--fg),.04); color: inherit; }
+.ov-wait a:hover { background: rgba(var(--fg),.07); text-decoration: none; }
 .ov-wait .tile { width: 36px; height: 36px; }
 .ov-wait .row-end { flex-direction: column; align-items: flex-end; gap: 4px; }
 .ov-check { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
@@ -108,12 +108,12 @@
 .ov-check li a, .ov-check li span.done { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--tx-2); }
 .ov-check li span.done { color: var(--tx-3); }
 .ov-check li span.done s { text-decoration-color: var(--tx-4); }
-.ov-check .circle { width: 16px; height: 16px; flex: none; border-radius: 50%; border: 1.5px solid rgba(255,255,255,.3); }
+.ov-check .circle { width: 16px; height: 16px; flex: none; border-radius: 50%; border: 1.5px solid rgba(var(--fg),.3); }
 .ov-check .done svg { color: var(--ok); }
 .ov-hats { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
 .ov-hats li { display: grid; grid-template-columns: 120px minmax(0, 1fr) 32px; gap: 10px; align-items: center; }
 .ov-hats li > span:first-child { color: var(--tx-2); }
-.ov-hats .bar { height: 8px; border-radius: var(--pill); background: rgba(255,255,255,.06); display: block; }
+.ov-hats .bar { height: 8px; border-radius: var(--pill); background: rgba(var(--fg),.06); display: block; }
 .ov-hats .bar > i { display: block; height: 100%; border-radius: var(--pill); background: linear-gradient(90deg, #6A4FE8, #B9A6FF); }
 .ov-hats li > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
 .ov-sys { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; font-size: 14px; color: var(--tx-2); }
@@ -163,3 +163,5 @@
   .cb-modes:has(input[name="mode"][value="builtin"]:checked) .when:not(.builtin),
   .cb-modes:has(input[name="mode"][value="own"]:checked) .when:not(.own) { display: none; }
 }
+/* light theme (athena.css section 17): logos sit on a softer shadow */
+html[data-theme="light"] .cb-hero .brand-tile { box-shadow: 0 12px 28px -16px rgba(24,24,27,.35); }

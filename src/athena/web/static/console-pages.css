@@ -97,7 +97,7 @@
 .cp-wp + .cp-wp { border-top: 1px solid var(--sep); }
 .cp-wp > summary { min-height: 64px; cursor: pointer; list-style: none; }
 .cp-wp > summary::-webkit-details-marker { display: none; }
-.cp-wp > summary:hover { background: rgba(255,255,255,.025); }
+.cp-wp > summary:hover { background: rgba(var(--fg),.025); }
 .cp-wp[open] > summary { background: rgba(124,92,255,.06); }
 .cp-wp[open] .chev { transform: rotate(180deg); }
 .cp-wp-page { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 0; }

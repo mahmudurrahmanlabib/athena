@@ -1,0 +1,28 @@
+{% extends "settings_layout.html" %}{% set tab = 'home' %}
+{#- Settings home (/settings, web/ui.py): every section this person may open, in a few groups, each with one line on
+    what it's for. `groups` is settings_groups(settings_links(...)): [{key, title, desc, fold, links: [{key, label,
+    href, icon, desc, count}]}]. Folded groups (Developer tools) come last, closed. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Settings{% endblock %}
+{% block crumbs %}{% endblock %}
+{% block content %}
+{{ ui.page_head("Settings", "How Athena works for your team: who can sign in, what she works in, and how she runs.") }}
+{%- if me and me.role == 'viewer' %}{{ ui.callout("You’re a Viewer: you can open every setting, but not change any. Ask an Admin or Lead to make a change.", 'info', icon='eye') }}{% endif %}
+{%- macro link_row(l) %}
+<li><a class="row st-link" href="{{ l.href }}">{{ ui.tile(l.icon) }}<span class="row-main"><span class="row-title">{{ l.label }}</span>{% if l.desc %}<span class="row-meta">{{ l.desc }}</span>{% endif %}</span><span class="row-end">{% if l.count is not none %}<span class="st-count">{{ l.count }}</span>{% endif %}{{ ui.icon('chevron-right', 16, cls='st-chev') }}</span></a></li>
+{%- endmacro %}
+<div class="st-groups">
+  {%- for g in groups if not g.fold %}
+  <section class="st-group" aria-labelledby="st-{{ g.key }}">
+    <div class="st-group-head"><h2 id="st-{{ g.key }}">{{ g.title }}</h2>{% if g.desc %}<p>{{ g.desc }}</p>{% endif %}</div>
+    <ul class="list st-list">{% for l in g.links %}{{ link_row(l) }}{% endfor %}</ul>
+  </section>
+  {%- endfor %}
+</div>
+{%- for g in groups if g.fold %}
+<details class="fold st-fold">
+  <summary>{{ ui.tile('code', 'sm') }}<span class="st-fold-text"><b>{{ g.title }}</b>{% if g.desc %}<span>{{ g.desc }}</span>{% endif %}</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+  <ul class="list st-list">{% for l in g.links %}{{ link_row(l) }}{% endfor %}</ul>
+</details>
+{%- endfor %}
+{% endblock %}

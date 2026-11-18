@@ -87,9 +87,9 @@ def test_in_a_frame_the_console_has_no_shell(athena):
         "frame-ancestors 'self' http://localhost:3100")
 
 
-def test_settings_opens_the_first_page_this_person_may(athena):
-    r = signed_in(athena).get("/settings", follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/settings/health"
+def test_settings_opens_the_settings_home(athena):
+    r = signed_in(athena).get("/settings", follow_redirects=False)  # round 9: a page of its own, not a redirect
+    assert r.status_code == 200 and 'href="/settings/health"' in r.text and "Running Athena" in r.text
 
 
 def test_without_the_chat_app_the_console_is_its_own_front_door(tmp_path, monkeypatch):

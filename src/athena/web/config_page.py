@@ -34,7 +34,8 @@ if TYPE_CHECKING:
     from .auth import WebAuth
 
 ICONS.setdefault("sliders", '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>')
-add_settings_link(SettingsLink("config", "Configuration", "/settings/config", icon="sliders", order=75))
+add_settings_link(SettingsLink("config", "Configuration", "/settings/config", icon="sliders", order=75,
+                               section="system", desc="Every athena.yaml setting, changed here."))
 
 SOURCE_TONE = {"dashboard": "info", "environment": "muted", "athena.yaml": "", "setup wizard": "", "default": "muted"}
 ITEM_TITLE = {"models": ("label", "id"), "reviewers": ("name", "id"), "mcp_servers": ("name",), "connectors": ("name", "type")}

@@ -51,10 +51,12 @@ if TYPE_CHECKING:
 MANAGERS = ("admin", "lead", "viewer")  # Admins and Leads change connections; Viewers look (auth.WebAuth.require)
 BASE = "/settings/connections"
 
-add_settings_link(SettingsLink("connections", "Connections", BASE, icon="plug", order=45, roles=MANAGERS))
+add_settings_link(SettingsLink("connections", "Connections", BASE, icon="plug", order=45, roles=MANAGERS,
+                               section="connections", desc="The inboxes, chats and bots Athena works in, under your name."))
 # The raw list stays for people who want every setting and secret name: under "For developers".
 add_settings_link(SettingsLink("connectors", "Connectors (raw list)", "/settings/connectors", icon="code", order=910,
-                               group="developers"))  # admins only, folded away under "Developer tools"
+                               group="developers", desc="Every connector as configured, with its settings and secret names."))
+# admins only, folded away under "Developer tools"
 
 # ----- the catalog -------------------------------------------------------------------------------------------------
 

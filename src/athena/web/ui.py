@@ -7,8 +7,11 @@ Installed once from web/app.py (`ui.install(app, athena, templates, require=...)
 
 Slices add a Settings entry with one call from their own module, e.g.
     from .ui import SettingsLink, add_settings_link
-    add_settings_link(SettingsLink("projects", "Projects", "/settings/projects", icon="layers", order=15))
-The entry shows only when its route exists and the person's role is in `roles`.
+    add_settings_link(SettingsLink("projects", "Products", "/settings/projects", icon="layers", order=15,
+                                   section="products", desc="Each product's inboxes, channels, knowledge and people."))
+The entry shows only when its route exists and the person's role is in `roles`. It is listed on the Settings home
+(/settings, settings_home.html) under its `section` (SETTINGS_SECTIONS; add one with add_settings_section) with its
+`desc`, and in the console's own Settings nav. Without a `section` it sits with its neighbour by `order`.
 """
 
 from __future__ import annotations
@@ -122,6 +125,7 @@ ICONS: dict[str, str] = {
     "tag": '<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><path d="M7.5 7.5h.01"/>',
     "play": '<path d="m6 3 14 9-14 9z"/>',
     "pause": '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>',
+    "sliders": '<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>',
     "qr-code": '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>',
 }
 ICONS["box"] = ICONS["package"]
@@ -166,6 +170,37 @@ class SettingsLink:
     count: Callable[[Any], int | None] | None = None  # (athena) -> a number shown on the right, or None
     when: Callable[[Any], bool] | None = None  # (athena) -> show it? Default: the route exists.
     extra: dict[str, Any] = field(default_factory=dict)
+    section: str = ""  # its group on the Settings home (SETTINGS_SECTIONS); "" = beside its neighbour by order
+    desc: str = ""  # one line under the label on the Settings home
+
+
+@dataclass
+class SettingsSection:
+    key: str
+    title: str
+    desc: str = ""
+    order: int = 100
+    fold: bool = False  # shown folded at the end of the Settings home (Developer tools)
+
+
+SETTINGS_SECTIONS: dict[str, SettingsSection] = {}
+
+
+def add_settings_section(section: SettingsSection) -> None:
+    """Add (or replace, by key) a group on the Settings home."""
+    SETTINGS_SECTIONS[section.key] = section
+
+
+for _section in (
+    SettingsSection("people", "People and access", "Who can sign in, and what each person may do.", order=10),
+    SettingsSection("products", "Products and routines", "What Athena supports, and the work she does on her own.", order=20),
+    SettingsSection("connections", "Connections and services", "Where Athena listens and answers, and the tools beside her.",
+                    order=30),
+    SettingsSection("system", "Running Athena", "Her health, background work, configuration and data.", order=40),
+    SettingsSection("more", "More settings", order=90),
+    SettingsSection("developers", "Developer tools", "References for people building on Athena.", order=100, fold=True),
+):
+    add_settings_section(_section)
 
 
 def _people_count(athena: Any) -> int | None:
@@ -185,17 +220,28 @@ def add_settings_link(link: SettingsLink) -> None:
 
 
 for _link in (
-    SettingsLink("users", "People", "/settings/users", icon="users", order=10, count=_people_count),
-    SettingsLink("teams", "Teams", "/settings/teams", icon="users", order=30, count=_team_count),
-    SettingsLink("access", "Access", "/settings/access", icon="shield", order=40),
-    SettingsLink("connectors", "Connectors", "/settings/connectors", icon="plug", order=50),
-    SettingsLink("services", "Services", "/settings/services", icon="package", order=60),
-    SettingsLink("background", "Background", "/settings/background", icon="moon", order=70),
-    SettingsLink("health", "Health", "/settings/health", icon="activity", order=80),
-    SettingsLink("setup", "Rerun setup", "/setup", icon="refresh", order=999, roles=("admin", "lead")),  # always last
-    SettingsLink("sign-ins", "Sign-ins", "/settings/sign-ins", icon="log-in", order=90),
-    SettingsLink("design", "Design kit", "/settings/design", icon="layers", order=900, group="developers"),
-    SettingsLink("api", "API reference", "/api/docs", icon="code", order=990, group="developers"),
+    SettingsLink("users", "People", "/settings/users", icon="users", order=10, count=_people_count, section="people",
+                 desc="Accounts, roles, and the products each person works."),
+    SettingsLink("teams", "Teams", "/settings/teams", icon="users", order=30, count=_team_count, section="people",
+                 desc="Give many people the same products at once."),
+    SettingsLink("access", "Access", "/settings/access", icon="shield", order=40, section="people",
+                 desc="Who may have an account, password rules, how long a sign-in lasts."),
+    SettingsLink("connectors", "Connectors", "/settings/connectors", icon="plug", order=50, section="connections",
+                 desc="Every connector Athena reads from and answers through."),
+    SettingsLink("services", "Services", "/settings/services", icon="package", order=60, section="connections",
+                 desc="n8n, Uptime Kuma and the other companions next to Athena."),
+    SettingsLink("background", "Background", "/settings/background", icon="moon", order=70, section="system",
+                 desc="Who does Athena's work when nobody is watching."),
+    SettingsLink("health", "Health", "/settings/health", icon="activity", order=80, section="system",
+                 desc="Everything athena doctor checks, in one place."),
+    SettingsLink("setup", "Rerun setup", "/setup", icon="refresh", order=999, roles=("admin", "lead"),  # always last
+                 section="system", desc="Go through the Admin setup steps again."),
+    SettingsLink("sign-ins", "Sign-ins", "/settings/sign-ins", icon="log-in", order=90, section="people",
+                 desc="Every sign-in, sign-out and password change, newest first."),
+    SettingsLink("design", "Design kit", "/settings/design", icon="layers", order=900, group="developers",
+                 desc="Every piece of the console's design, live."),
+    SettingsLink("api", "API reference", "/api/docs", icon="code", order=990, group="developers",
+                 desc="Athena's HTTP API, with every endpoint."),
 ):
     add_settings_link(_link)
 
@@ -223,8 +269,30 @@ def settings_links(request: Request, me: Any, counts: bool = True) -> list[dict[
             except Exception:  # a count is a nicety; never break the page over one
                 count = None
         out.append({"key": link.key, "label": link.label, "href": link.href, "icon": link.icon, "group": link.group,
-                    "count": count, **link.extra})
+                    "count": count, "section": section_of(link), "desc": link.desc, **link.extra})
     return out
+
+
+def section_of(link: SettingsLink) -> str:
+    """The Settings home group a link sits in: its own `section`, else that of the nearest link before it by order
+    (same group), so a page added with only an order lands beside its neighbours. Developer tools stay together."""
+    if link.group == "developers":
+        return "developers"
+    if link.section in SETTINGS_SECTIONS:
+        return link.section
+    before = [x for x in SETTINGS_LINKS.values() if x.group == link.group and x.section in SETTINGS_SECTIONS
+              and x.key != link.key and x.order <= link.order]
+    return max(before, key=lambda x: x.order).section if before else "more"
+
+
+def settings_groups(links: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """settings_links() grouped for the Settings home: each section that has a link, in order, with its links."""
+    groups = []
+    for sec in sorted(SETTINGS_SECTIONS.values(), key=lambda x: (x.fold, x.order, x.title)):
+        mine = [x for x in links if x["section"] == sec.key]
+        if mine:
+            groups.append({"key": sec.key, "title": sec.title, "desc": sec.desc, "fold": sec.fold, "links": mine})
+    return groups
 
 
 def settings_label(tab: str | None) -> str:
@@ -305,24 +373,29 @@ def _static_version() -> str:
     return str(_STATIC_SEEN[1])
 
 
-def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require: Callable[..., Principal]) -> None:
+def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require: Callable[..., Principal],
+            page: Callable[..., Any] | None = None) -> None:
     app.state.athena = athena
     templates.env.globals.update(
         static_v=_static_version, icon_paths=ICONS, brand_tile_info=brands.brand_tile, brand_registry=brands.BRANDS,
         brand_categories=brands.CATEGORIES, gradient_for=gradient_for,
         avatar_info=lambda user, size=36, photo=True: avatar_info(athena, user, size, photo),
         shell_projects=shell_projects, settings_links=settings_links, settings_label=settings_label,
+        settings_groups=settings_groups,
         route_exists=lambda request, path: route_exists(request.app, path), agent_setup_steps=[x for x in AGENT_SETUP_STEPS if x["key"] != "freescout"],
     )
 
     @app.get("/settings", include_in_schema=False)
-    async def settings_home(request: Request, p: Principal = Depends(require)) -> RedirectResponse:
-        """Settings without a page: the first one this person may open (Health for Admins, else whatever comes first)."""
-        links = settings_links(request, p, counts=False)
+    async def settings_home(request: Request, p: Principal = Depends(require)) -> Any:
+        """The Settings home: every section this person may open, in a few groups, each with one line on what it's for
+        (settings_home.html). Without a page renderer (a bare app in tests), the first page instead."""
+        links = settings_links(request, p)
+        if not any(x["group"] == "settings" for x in links):
+            raise HTTPException(403, "your role has no settings to change")
+        if page is not None:
+            return page(request, "settings_home.html", p, groups=settings_groups(links))
         first = next((x["href"] for x in links if x["key"] == "health"), None) or next(
             (x["href"] for x in links if x["group"] == "settings"), None)
-        if first is None:
-            raise HTTPException(403, "your role has no settings to change")
         return RedirectResponse(first, status_code=303)
 
     @app.get("/project", include_in_schema=False)

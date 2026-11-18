@@ -6,7 +6,7 @@
 {% set tab = 'projects' %}
 {% block title %}Learning {{ p.name }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/projects.js?v={{ static_v() }}" defer></script>{% endblock %}
-{% block crumbs %}{{ ui.crumbs(([('Settings', none)] if layout == 'settings_layout.html' else []) + [('Products', '/settings/projects'), (p.name, '/products/' ~ p.id), ('Learning', none)]) }}{% endblock %}
+{% block crumbs %}{{ ui.crumbs(([('Settings', '/settings')] if layout == 'settings_layout.html' else []) + [('Products', '/settings/projects'), (p.name, '/products/' ~ p.id), ('Learning', none)]) }}{% endblock %}
 {% block wizard_top_end %}<span class="wizard-saves">{{ ui.icon('check', 14) }}Running in the background · safe to close</span>{% endblock %}
 {% block content %}
 <div class="pj-stack fx-container">

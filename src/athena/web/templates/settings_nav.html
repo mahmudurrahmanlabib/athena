@@ -1,29 +1,23 @@
-{#- The Settings nav. Entries come from web/ui.py (SETTINGS_LINKS); add one with ui.add_settings_link(SettingsLink(...))
-    from your own module. An entry shows when its route exists and the person's role may open it. -#}
+{#- The console's own Settings nav, beside the page (not in the chat app's frame, where the Settings home lists the same
+    sections). Entries and their groups come from web/ui.py (SETTINGS_LINKS, SETTINGS_SECTIONS); an entry shows when
+    its route exists and the person's role may open it. -#}
 {% import "_ui.html" as ui %}
-{%- set links = settings_links(request, me) %}
-{%- set dev = links|selectattr('group', 'equalto', 'developers')|list %}
+{%- set groups = settings_groups(settings_links(request, me)) %}
 <nav class="subnav" aria-label="Settings">
-  {%- if not (request.state is defined and request.state.embed is defined and request.state.embed) %}
   <a class="subnav-back" href="/">{{ ui.icon('chevron-left', 14) }}Back to console</a>
-  {%- endif %}
-  <span class="eyebrow">Settings</span>
-  {%- set in_tab = request.state is defined and request.state.embed is defined and request.state.embed %}
-  {%- for l in links if l.group == 'settings' and not (in_tab and l.key in ('users', 'projects')) %}
+  <a class="subnav-link" href="/settings"{% if tab is defined and tab == 'home' %} aria-current="page"{% endif %}>{{ ui.tile('grid', 'sm') }}<span class="label">All settings</span></a>
+  {%- for g in groups if not g.fold %}
+  <span class="eyebrow">{{ g.title }}</span>
+  {%- for l in g.links %}
   <a class="subnav-link" href="{{ l.href }}"{% if tab is defined and tab == l.key %} aria-current="page"{% endif %}>{{ ui.tile(l.icon, 'sm') }}<span class="label">{{ l.label }}</span>{% if l.count is not none %}<span class="count">{{ l.count }}</span>{% endif %}</a>
   {%- endfor %}
-  {%- if dev and me and me.role in ('admin', 'lead', 'viewer') %}
-  {%- set dev_open = tab is defined and tab in (dev|map(attribute='key')|list) %}
-  <details class="subnav-dev"{% if dev_open %} open{% endif %}>
-    <summary class="subnav-link">{{ ui.tile('code', 'sm') }}<span class="label">Developer tools</span>{{ ui.icon('chevron-down', 14) }}</summary>
-    {%- for l in dev %}
+  {%- endfor %}
+  {%- for g in groups if g.fold %}
+  <details class="subnav-dev"{% if tab is defined and tab in (g.links|map(attribute='key')|list) %} open{% endif %}>
+    <summary class="subnav-link">{{ ui.tile('code', 'sm') }}<span class="label">{{ g.title }}</span>{{ ui.icon('chevron-down', 14) }}</summary>
+    {%- for l in g.links %}
     <a class="subnav-link" href="{{ l.href }}"{% if tab is defined and tab == l.key %} aria-current="page"{% endif %}>{{ ui.tile(l.icon, 'sm') }}<span class="label">{{ l.label }}</span></a>
     {%- endfor %}
   </details>
-  {%- endif %}
-  {%- if me and me.role == 'viewer' %}
-  <div class="subnav-note" role="note"><b>{{ ui.icon('eye', 14) }}You’re a Viewer</b><span>You can see every setting here, but not change any. Ask an Admin or Lead to make a change.</span></div>
-  {%- elif me and me.role in ('admin', 'lead') %}
-  <div class="subnav-note"><b>{{ ui.icon('lock', 14) }}Only Admins and Leads reset passwords</b><span>There is no reset link and no email. The sign-in page tells people to ask an admin.</span></div>
-  {%- endif %}
+  {%- endfor %}
 </nav>
