@@ -2,13 +2,13 @@
 Admin's checks on People.
 
 Installed from web/app.py when accounts are on. Every POST carries the CSRF token (forms) or is JSON (API).
-The person (Admins, Leads, Support engineers), on Your accounts (/account/ai) and the step /welcome/freescout:
+The person (Admins, Leads, Engineers), on Your accounts (/account/ai) and the step /welcome/freescout:
 - POST /account/freescout             connect: method=password (fs_email, fs_password) or method=cookie (fs_cookie)
 - POST /account/freescout/test        whoami + list_mailboxes as them, then compare with their projects
 - POST /account/freescout/disconnect  forget it
 - GET  /api/me/freescout · POST /api/me/freescout {method, email, password | cookie} · POST /api/me/freescout/test ·
   POST /api/me/freescout/disconnect
-The team (Admins and Operators, Settings → Connections → FreeScout → People's own FreeScout access):
+The team (Admins and Leads; Viewers look, Settings → Connections → FreeScout → People's own FreeScout access):
 - POST /settings/connections/freescout/people          url, token (empty keeps the saved one)
 - POST /settings/connections/freescout/people/test     GET /healthz, then MCP initialize with the token
 - POST /settings/connections/freescout/people/remove   forget the address and token (environment defaults stay)
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 BACKS = ("/account/ai", "/welcome/freescout")
 TEAM = "/settings/connections/freescout"
-MANAGERS = ("admin", "operator")
+MANAGERS = ("admin", "lead", "viewer")  # Admins and Leads change it; Viewers look (auth.WebAuth.require)
 
 
 def card(athena: Athena, p: Principal) -> dict[str, Any]:
@@ -72,13 +72,13 @@ def install(app: FastAPI, athena: Athena, *, require: Callable[..., Principal], 
     def manager(request: Request) -> Principal:
         p = require(request)
         if p.role not in MANAGERS:
-            raise HTTPException(403, "only Admins and Operators manage connections")
+            raise HTTPException(403, "only Admins and Leads manage connections")
         return p
 
     def admin(request: Request) -> Principal:
         p = require(request)
-        if p.role != "admin":
-            raise HTTPException(403, "only Admins check other people's FreeScout access")
+        if p.role not in MANAGERS:
+            raise HTTPException(403, "only Admins and Leads check other people's FreeScout access")
         return p
 
     def done_for(state: str) -> str:

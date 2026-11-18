@@ -18,6 +18,7 @@ import httpx
 from sqlalchemy import or_, select
 
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
+from .identity import READ_ONLY_WORDS, read_only
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
 from .scope import Scope, scope_for
@@ -79,6 +80,10 @@ class Toolbox:
             return ToolOutcome(f"unknown case {tool_input['case_id']}", is_error=True)
         if ctx.origin in READ_ONLY_ORIGINS and tool.level > Level.READ:
             return ToolOutcome(f"{name} isn't available in a {ctx.origin} run, which only reads. Answer from what you have.", is_error=True)
+        if (tool.level > Level.READ or tool.confirm) and ctx.origin not in UNSCOPED_ORIGINS and _viewer(self.athena, ctx):
+            # a Viewer's chat only reads (round 8): nothing changes, no draft is queued, no approval card is shown
+            return ToolOutcome(f"{READ_ONLY_WORDS}, so {name} can't run for them. Answer from what you can read, and "
+                               "tell them an Admin, Lead or Engineer can make the change.", is_error=True)
         summary = None
         if tool.preview is not None:  # who may and what's allowed, before any approval card
             try:
@@ -140,6 +145,12 @@ class Toolbox:
                 if case:
                     case.needs_attention = True
         return out.content[:300]
+
+
+def _viewer(athena: Athena, ctx: ToolContext) -> bool:
+    """Whether the person driving this chat (ctx.operator, else the ACP operator) is a Viewer."""
+    who = ctx.operator or next((r.id for r in athena.config.reviewers if r.acp), None)
+    return bool(who) and read_only(athena.identity.get(who))
 
 
 def _validate(sch: dict[str, Any], data: Any) -> str | None:

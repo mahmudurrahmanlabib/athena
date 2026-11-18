@@ -49,7 +49,7 @@ from ..overview import KIND_WORDS, LEVEL_WORDS
 from ..policy import Policy
 from ..scope import scope_for
 from .knowledge import KINDS as KNOWLEDGE_KINDS
-from .knowledge import LIVE, is_admin, is_lead, knowledge_products, may_read, source_label
+from .knowledge import LIVE, can_assign, is_admin, is_lead, knowledge_products, may_read, source_label
 
 if TYPE_CHECKING:
     from ..runtime import Athena
@@ -290,7 +290,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                                                                          *[str(e) for e in (d.evidence or [])]]))}
             entries = {k.id: k for k in s.scalars(select(Knowledge).where(Knowledge.id.in_(cited)))} if cited else {}
         names = {x.id: x.name or x.slug for x in projects(p)}
-        if p.role == "admin" or scope_for(p).everything:
+        if p.role in ("admin", "lead", "viewer") or scope_for(p).everything:
             names.update({x.id: x.name or x.slug for x in athena.products.all()})
         try:
             scheduled = {x["draft_id"] for x in athena.supervisor.autosend.pending_sends(p.id)} if athena.supervisor else set()
@@ -369,7 +369,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
         scope = scope_for(p)
         admin = is_admin(p)
         if unassigned and not admin:
-            raise HTTPException(403, "only an Admin sees knowledge with no product")
+            raise HTTPException(403, "only Admins, Leads and Viewers see knowledge with no product")
         readable = {x.id: x for x in knowledge_products(athena, p)}
         mine = [x for x in projects(p) if x.id in readable] or list(readable.values())
         wanted = product or project
@@ -428,7 +428,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
         lead = Policy.is_reviewer(p) and is_lead(p)
         products = [{"id": x.id, "name": x.name or x.slug} for x in mine]
         return {"entries": rows, "status": status, "q": q.strip(), "product": project_json(chosen), "project": project_json(chosen),
-                "unassigned": unassigned, "unassigned_count": n_unassigned or 0, "can_assign": admin,
+                "unassigned": unassigned, "unassigned_count": n_unassigned or 0, "can_assign": can_assign(p),
                 "counts": {"verified": counts["verified"], "proposed": counts["proposed"], "needs_review": counts["needs_review"],
                            "open": counts["proposed"] + counts["needs_review"], "all": sum(counts.values())},
                 "can_verify": lead, "can_add": Policy.is_reviewer(p) and bool(mine), "adds_as": "verified" if lead else "proposed",
@@ -493,6 +493,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
         return (choice.label or model) if choice is not None else model
 
     def p_is_admin(r: Principal) -> bool:
-        return person(r).role == "admin"
+        """Admins and Leads change Settings (Background's budget among them)."""
+        return person(r).role in ("admin", "lead")
 
     return router

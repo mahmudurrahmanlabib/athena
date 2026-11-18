@@ -21,12 +21,12 @@ const VIEWS = [
   ['approvals', 'verified', 'Approvals'],
   ['incidents', 'unverified', 'Incidents'],
   ['knowledge', 'knowledge', 'Knowledge'],
-  ['projects', 'layers', 'Products', '/products', ['admin', 'lead', 'operator']],
-  ['people', 'users', 'People', '/settings/users', ['admin']],
+  ['projects', 'layers', 'Products', '/products', ['admin', 'lead', 'viewer']],
+  ['people', 'users', 'People', '/settings/users', ['admin', 'lead', 'viewer']],
   ['goals', 'star', 'Goals', '/goals'],
-  ['watched', 'eye', 'Watched pages', '/watched-pages', ['admin', 'lead', 'operator']],
+  ['watched', 'eye', 'Watched pages', '/watched-pages', ['admin', 'lead', 'viewer']],
   ['usage', 'usage', 'Usage'],
-  ['settings', 'settings', 'Settings', '/settings', ['admin', 'lead', 'operator']],
+  ['settings', 'settings', 'Settings', '/settings', ['admin', 'lead', 'viewer']],
 ];
 const SETUP_VIEW = ['setup', 'list', 'Setup']; // only for those Athena shows setup to (Admins)
 const ALIASES = { cases: 'inbox' };

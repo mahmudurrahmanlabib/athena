@@ -101,7 +101,7 @@ def csrf(c: TestClient) -> str:
 
 def test_config_says_whats_on_and_never_the_key(tmp_path, monkeypatch, eleven):
     athena = build(tmp_path, monkeypatch)
-    with signed_in(athena, role="support_engineer") as c:
+    with signed_in(athena, role="engineer") as c:
         assert c.get("/api/voice/config").json()["speak"] is False
         set_up(athena)
         got = c.get("/api/voice/config")
@@ -125,7 +125,7 @@ def test_signed_in_people_only(tmp_path, monkeypatch, eleven):
 def test_speak_streams_elevenlabs_audio_without_the_markdown(tmp_path, monkeypatch, eleven):
     athena = build(tmp_path, monkeypatch)
     set_up(athena)
-    with signed_in(athena, role="support_engineer") as c:
+    with signed_in(athena, role="engineer") as c:
         reply = "## Fix\nRestart the **queue** worker.\n```bash\nsystemctl restart worker\n```\nSee [the guide](https://docs.example/q)."
         got = c.post("/api/voice/speak", json={"text": reply})
         assert got.status_code == 200 and got.headers["content-type"] == "audio/mpeg"
@@ -165,14 +165,14 @@ def test_long_text_is_read_in_pieces_one_stream_and_capped(tmp_path, monkeypatch
 def test_the_daily_read_aloud_allowance_says_so_in_words(tmp_path, monkeypatch, eleven):
     athena = build(tmp_path, monkeypatch)
     set_up(athena, daily_chars=500)
-    with signed_in(athena, role="support_engineer") as c:
+    with signed_in(athena, role="engineer") as c:
         assert c.post("/api/voice/speak", json={"text": "a" * 300 + "."}).status_code == 200
         over = c.post("/api/voice/speak", json={"text": "b" * 300 + "."})
         assert over.status_code == 429 and over.json()["code"] == "daily_cap"
         assert "today's read-aloud allowance (500 characters; 199 left)" in over.json()["detail"]
         assert "browser's voice" in over.json()["detail"]
         assert len(eleven.tts()) == 1  # the refused one never reached ElevenLabs
-    with signed_in(athena, "bo@example.com", role="support_engineer") as c:  # each person has their own day
+    with signed_in(athena, "bo@example.com", role="engineer") as c:  # each person has their own day
         assert c.post("/api/voice/speak", json={"text": "b" * 300 + "."}).status_code == 200
 
 
@@ -206,7 +206,7 @@ def test_transcribe_returns_the_words_from_json_or_a_file(tmp_path, monkeypatch,
     athena = build(tmp_path, monkeypatch)
     set_up(athena)
     audio = b"\x1aE\xdf\xa3" + b"opus" * 400
-    with signed_in(athena, role="support_engineer") as c:
+    with signed_in(athena, role="engineer") as c:
         got = c.post("/api/voice/transcribe", json={"audio": base64.b64encode(audio).decode(), "mime": "audio/webm;codecs=opus",
                                                      "seconds": 2.4, "language": "en-GB"})
         assert got.status_code == 200 and got.json() == {"text": "Restart the queue worker", "language": "en", "seconds": 2.5}
@@ -278,18 +278,18 @@ def test_admins_save_it_the_key_is_encrypted_and_never_shown(tmp_path, monkeypat
     assert KEY not in json.dumps([d for _, d in audits])
 
 
-def test_only_admins_change_it(tmp_path, monkeypatch, eleven):
+def test_only_admins_and_leads_change_it(tmp_path, monkeypatch, eleven):
     athena = build(tmp_path, monkeypatch)
     set_up(athena)
-    with signed_in(athena, "op@example.com", role="operator") as c:
+    with signed_in(athena, "op@example.com", role="viewer") as c:  # a Viewer sees it, changes nothing
         page = c.get("/settings/connections/voice").text
-        assert "Only Admins change the team&#39;s voice." in page or "Only Admins change the team's voice." in page
+        assert "Only Admins and Leads change the team&#39;s voice." in page or "Only Admins and Leads change the team's voice." in page
         assert 'id="cv-key" name="key"' in page and "disabled" in page.split('id="cv-key"')[1].split(">")[0]
         token = csrf(c)
         for path in ("/settings/connections/voice/chat", "/settings/connections/voice/chat/test", "/settings/connections/voice/chat/forget"):
             assert c.post(path, data={"token": token, "key": "sk_" + "z" * 40, "tts_model": "eleven_flash_v2_5",
                                       "stt_model": "scribe_v2"}, follow_redirects=False).status_code == 403
-    with signed_in(athena, "sam@example.com", role="support_engineer") as c:
+    with signed_in(athena, "sam@example.com", role="engineer") as c:
         assert c.get("/settings/connections/voice").status_code == 403
         assert c.post("/settings/connections/voice/chat", data={"key": "x"}, follow_redirects=False).status_code == 403
     assert cv.settings(athena).key == KEY

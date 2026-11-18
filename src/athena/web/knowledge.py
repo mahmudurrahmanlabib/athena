@@ -35,7 +35,7 @@ from sqlalchemy import false, func, or_, select
 
 from ..db import Knowledge, Product, now
 from ..db_sources import ProductSource, SourcePage
-from ..identity import Principal
+from ..identity import Principal, can_manage, sees_all
 from ..policy import Level
 from ..scope import scope_for
 from ..sources import SourceError
@@ -70,7 +70,13 @@ def is_lead(p: Principal | None) -> bool:
 
 
 def is_admin(p: Principal | None) -> bool:
-    return p is not None and p.role == "admin"
+    """Who sees knowledge with no product (Unassigned): Admins, Leads and Viewers, who see everything (round 8)."""
+    return p is not None and sees_all(p)
+
+
+def can_assign(p: Principal | None) -> bool:
+    """Who moves knowledge into a product: Admins and Leads (a Viewer looks, never changes)."""
+    return p is not None and can_manage(p)
 
 
 def knowledge_products(athena: Athena, p: Principal) -> list[Product]:
@@ -270,7 +276,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     edit=edit, rows=rows, tabs=tabs, counts={"all": n_ver + n_open, "verified": n_ver, "proposed": n_open_all,
                                                              "internal": n_int, "sources": len(source_rows),
                                                              "unassigned": n_unassigned or 0},
-                    products=list(products.values()), kb_product=cur, is_admin=admin, all_products=athena.products.all() if admin else [],
+                    products=list(products.values()), kb_product=cur, is_admin=admin and can_assign(principal), all_products=athena.products.all() if admin else [],
                     is_lead=is_lead(principal), can_act=athena.policy.is_reviewer(principal),
                     kinds=KINDS, write_kinds=WRITE_KINDS, site_kinds=SITE_KINDS, schedules=SCHEDULES, sources=source_rows,
                     mcp_servers=[m.name for m in athena.config.mcp_servers], drafts=drafts, name_of=name_of,
@@ -504,8 +510,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     async def assign_product(entry_id: str, token: str = Form(""), product_id: str = Form(""), p: Principal = Depends(require)) -> Response:
         """An Admin puts an entry in a product: an older entry with no product (Unassigned), or one filed under the wrong one."""
         check_csrf(p, token)
-        if not is_admin(athena.identity.get(p.id) or p):
-            raise HTTPException(403, "only an Admin can move knowledge between products")
+        if not can_assign(athena.identity.get(p.id) or p):
+            raise HTTPException(403, "only an Admin or a Lead can move knowledge between products")
         entry = visible_entry(p, entry_id)
         product = athena.products.get(product_id)
         if product is None:

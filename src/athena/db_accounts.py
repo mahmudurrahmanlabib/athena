@@ -22,7 +22,7 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(100), primary_key=True)
     email: Mapped[str | None] = mapped_column(String(320), unique=True)  # lowercase; None for a copied reviewer without one
     name: Mapped[str] = mapped_column(String(200), default="")
-    role: Mapped[str] = mapped_column(String(32), default="support_engineer")  # identity.ROLES
+    role: Mapped[str] = mapped_column(String(32), default="engineer")  # identity.ROLES
     max_level: Mapped[int] = mapped_column(Integer, default=3)  # highest level they may approve, within their role's cap
     password_hash: Mapped[str | None] = mapped_column(String(300))  # argon2id; None: can't sign in with a password yet
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=True)

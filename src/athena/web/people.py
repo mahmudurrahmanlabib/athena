@@ -1,6 +1,8 @@
 """Settings → People (designs AdminPeople and AdminInvite): invite people, see everyone, change anyone's access.
 
-Admins only. Installed by web/auth.py when `features: {accounts: true}` is on. The routes keep their old addresses
+Admins and Leads (auth.require_admin); Viewers see it all read-only. A Lead never changes an Admin: an Admin's row and
+page are read-only to them and "Admin" isn't in their role pickers (accounts.Accounts.check_actor refuses it anyway).
+Installed by web/auth.py when `features: {accounts: true}` is on. The routes keep their old addresses
 (`/settings/users…`) so links and the nav stay put:
 - GET  /settings/users                 everyone, with filters (all, admins, needs a password, disabled) and search
 - GET  /settings/users/{id}            the same list with one person's access open beside it
@@ -16,11 +18,12 @@ Admins only. Installed by web/auth.py when `features: {accounts: true}` is on. T
 - C4: POST /api/users/{id}/projects {product_ids}, POST /api/users/{id}/inboxes {connectors},
       PUT /api/users/{id}/auto-send-permission {permitted}, and GET /api/users/{id}/access to read them back.
 
-Access model (access.py): an Admin gives each person projects directly; teams are a shortcut and a person works the
-union. Inside their projects a person may be narrowed to some inboxes (connectors); none recorded means every inbox of
-their projects. Per-project approval levels are `product_levels` rows, never above the role's cap. All of it is
-recorded without `team_scope`, and narrows what people see once `team_scope` is on.
-There is no self-service password reset anywhere: only an Admin makes a new temporary password, here.
+Access model (access.py, round 8): Admins, Leads and Viewers see every product. An Admin or Lead gives each Engineer
+products directly; teams are a shortcut and an Engineer works the union. Inside their products an Engineer may be
+narrowed to some inboxes (connectors); none recorded means every inbox of their products. Per-product approval levels
+are `product_levels` rows, never above the role's cap (Engineers and Leads). All of it is recorded without
+`team_scope`, and narrows what people see once `team_scope` is on.
+There is no self-service password reset anywhere: only an Admin or Lead makes a new temporary password, here.
 """
 
 from __future__ import annotations
@@ -41,12 +44,12 @@ from sqlalchemy import select
 
 from .. import access as access_mod
 from ..access import Access
-from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, effective_level, normalize_email, user_row
+from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, NotAllowed, effective_level, normalize_email, role_label, user_row
 from ..connector_store import is_secret
 from ..db import AuditEvent, now
 from ..db_access import ProductLevel, TeamProduct, TeamUser
 from ..freescout_people import available as fs_available
-from ..identity import ROLES, Principal
+from ..identity import ROLES, SEE_ALL_ROLES, Principal, normalize_role, read_only
 from ..products import auto_send_mode
 from ..profile import AUTO_SEND, ProfileError, get_profile, update_profile
 from . import people_roles
@@ -59,33 +62,33 @@ if TYPE_CHECKING:
 
 # ----- words -----------------------------------------------------------------------------------------------------
 
-ROLE_ORDER = ("admin", "lead", "support_engineer", "engineer", "viewer", "operator")  # People: most power first
-INVITE_ROLE_ORDER = ("support_engineer", "lead", "engineer", "viewer", "operator", "admin")  # Invite: the usual first
-ROLE_HINTS = {"admin": "up to L5", "lead": "up to L4", "support_engineer": "up to L3", "engineer": "never approves",
-              "viewer": "read-only", "operator": "no cases"}
+ROLE_ORDER = ROLES  # People: most power first (admin, lead, engineer, viewer)
+INVITE_ROLE_ORDER = ("engineer", "lead", "viewer", "admin")  # Invite: the usual first
+ROLE_HINTS = {"admin": "all access, up to L5", "lead": "all access but Admins, up to L4",
+              "engineer": "their products, up to L3", "viewer": "sees everything, changes nothing"}
 INVITE_NOTES = {
-    "support_engineer": "Approves up to L3 on each project: one customer reply at a time. You can lower it per project "
-                        "later in People.",
-    "lead": "Approves up to L4 on each project, including restarts and production config. You can lower it per project "
-            "later in People.",
-    "viewer": "Reads the work in these inboxes and never approves.",
-    "engineer": "Engineers see only the cases assigned to them or whose engineering issue they own, so there are no "
-                "inboxes to pick.",
-    "operator": "Operators see no cases: they look after the install, connectors, Health and backups.",
-    "admin": "Admins see every project and inbox and approve up to L5. Give this role sparingly.",
+    "engineer": "Works only the products and inboxes you tick, and approves up to L3 there: one customer reply at a "
+                "time. You can lower it per product later in People.",
+    "lead": "Has all access: every product and inbox, People and Settings, and approves up to L4. Can’t change an "
+            "Admin’s account or make anyone an Admin.",
+    "viewer": "Sees everything an Admin sees, every product, People and Settings, but can’t change anything. Never "
+              "approves.",
+    "admin": "Has all access: every product and inbox, People and Settings, and approves up to L5. Give this role "
+             "sparingly.",
 }
 ROLE_NOTES = {
-    "admin": "Approves up to L5 on every project and sees everything.",
-    "engineer": "Never approves. Sees only the cases assigned to them or whose engineering issue they own.",
-    "viewer": "Never approves. Reads the work of their projects but can’t change it.",
-    "operator": "Never approves and sees no cases: the install, connectors, Health and backups.",
+    "admin": "Has all access. Approves up to L5 on every product.",
+    "lead": "Has all access, but can’t override an Admin. Approves up to L4 on every product.",
+    "viewer": "Never approves. Sees everything an Admin sees but can’t change anything.",
 }
 LEVEL_MEANS = ("reading only", "notes and drafts", "templated acks, tickets and team notices", "each customer reply",
                "restarts and production config", "deletes and credential rotation, with a second reviewer")
 AUTO_SEND_WORDS = {"off": "Off", "routine": "Routine replies only", "all": "All my customer replies"}
 PROJECT_AUTO_WORDS = {"off": "none", "routine": "routine replies", "all": "all replies"}
-INBOX_ROLES = frozenset({"support_engineer", "lead", "viewer"})  # roles that work inboxes (Engineers: assigned cases)
-GRID_ROLES = INBOX_ROLES  # roles whose projects and inboxes are picked while inviting
+INBOX_ROLES = frozenset({"engineer"})  # roles given products and inboxes (the others see every one)
+GRID_ROLES = INBOX_ROLES  # roles whose products and inboxes are picked while inviting
+SEE_ALL_WORDS = {"admin": "Admins see every product and inbox", "lead": "Leads see every product and inbox",
+                 "viewer": "Viewers see every product and inbox, read-only"}
 FILTERS = (("all", "All"), ("admins", "Admins"), ("needs", "Needs a password"), ("disabled", "Disabled"))
 NEEDS = frozenset({"invited", "must_change", "expired", "no_password"})
 
@@ -355,7 +358,7 @@ class People:
         return own, teams
 
     def level_on(self, u: User, product_id: str, own: dict[str, int], teams: dict[str, int]) -> tuple[int, str]:
-        cap = ROLE_MAX_LEVEL.get(u.role, 0)
+        cap = ROLE_MAX_LEVEL.get(normalize_role(u.role), 0)
         if product_id in own:
             return min(cap, own[product_id]), "own"
         if product_id in teams:
@@ -366,15 +369,17 @@ class People:
         return set(access_mod.user_projects(self.db, user_id)) | set(self.team_projects(user_id))
 
     def chips(self, u: User, names: dict[str, str]) -> list[str]:
-        if u.role == "admin":
-            return ["All projects"]
+        if normalize_role(u.role) in SEE_ALL_ROLES:
+            return ["Every product"]
         mine = [names[p] for p in sorted(self.project_ids(u.id), key=lambda x: names.get(x, x).lower()) if p in names]
-        return mine or ["No projects"]
+        return mine or ["No products"]
 
     def projects_view(self, u: User, catalog: list[Inbox]) -> dict[str, Any]:
-        """The drawer's "Projects and inboxes": one block per project with its switch, level and inboxes."""
-        role, first = u.role, first_name(u)
+        """The drawer's "Products and inboxes": one block per product with its switch, level and inboxes. Only an
+        Engineer is given products; a Lead sees every product, so their blocks only lower the approval level on one."""
+        role, first = normalize_role(u.role), first_name(u)
         cap = ROLE_MAX_LEVEL.get(role, 0)
+        levels_only = role in SEE_ALL_ROLES
         direct = set(access_mod.user_projects(self.db, u.id))
         via = self.team_projects(u.id)
         stored = set(access_mod.user_inboxes(self.db, u.id))
@@ -383,7 +388,7 @@ class People:
         blocks, n_proj, n_inbox = [], 0, 0
         for p in self.athena.products.all():
             name = p.name or p.slug
-            on = p.id in direct or p.id in via
+            on = levels_only or p.id in direct or p.id in via
             level, source = self.level_on(u, p.id, own, teams)
             inboxes = [{"name": i.name, "label": i.label, "detail": i.detail, "brand": i.brand,
                         "checked": not stored or i.name in stored} for i in catalog if i.product_id == p.id]
@@ -393,15 +398,13 @@ class People:
                 n_inbox += n_on if show_inboxes else 0
             if not on:
                 summary = f"No access. {name} doesn’t appear for {first}."
-            elif role == "engineer":
-                summary = "Assigned cases only"
-            elif role == "operator":
-                summary = "No cases"
+            elif levels_only:
+                summary = f"Every inbox · up to L{level}" if cap else "Every inbox · read-only"
             elif not inboxes:
                 summary = "No inboxes connected yet" + (f" · up to L{level}" if cap else " · read-only")
             else:
                 summary = f"{n_on} of {plural(len(inboxes), 'inbox', 'inboxes')}" + (f" · up to L{level}" if cap else " · read-only")
-            if on and p.id not in direct:
+            if on and not levels_only and p.id not in direct:
                 summary += f" · through {join_names(via[p.id])}"
             if level >= cap:
                 means = f"Approves {LEVEL_MEANS[level]}, the most {article(ROLE_LABELS[role])} {ROLE_LABELS[role]} can."
@@ -409,38 +412,44 @@ class People:
                 means = f"Approves {LEVEL_MEANS[level]}. Anything above waits for someone cleared for it."
             if source == "team":
                 means += " Set by their team; pick a level to give them their own."
-            note = {"engineer": f"Engineers never approve. {first} sees the {name} cases assigned to them, or whose "
-                                f"engineering issue they own.",
-                    "viewer": f"Viewers never approve. {first} can read the work in these inboxes but not change it.",
-                    "operator": "Operators see no cases."}.get(role, "")
-            blocks.append({"id": p.id, "name": name, "product": p, "on": on, "direct": p.id in direct,
-                           "via": via.get(p.id, []), "level": level, "source": source, "cap": cap, "means": means,
+            note = {"viewer": f"Viewers never approve. {first} can read the work in these inboxes but not change it."
+                    }.get(role, "")
+            blocks.append({"id": p.id, "name": name, "product": p, "on": on, "direct": levels_only or p.id in direct,
+                           "via": [] if levels_only else via.get(p.id, []), "level": level, "source": source, "cap": cap,
+                           "means": means,
                            "note": note, "summary": summary, "inboxes": inboxes if show_inboxes else [],
                            "auto_send": auto_send_mode(p.settings)})
         other = [{"name": i.name, "label": i.label, "detail": i.detail, "brand": i.brand,
                   "checked": not stored or i.name in stored} for i in catalog if i.product_id is None] if show_inboxes else []
-        summary = plural(n_proj, "project") + ("" if not show_inboxes else " · " + plural(n_inbox, "inbox", "inboxes"))
+        summary = "Every product" if levels_only else \
+            plural(n_proj, "product") + ("" if not show_inboxes else " · " + plural(n_inbox, "inbox", "inboxes"))
         return {"blocks": blocks, "other": other, "summary": summary, "show_inboxes": show_inboxes, "cap": cap,
-                "restricted": bool(stored)}
+                "restricted": bool(stored), "levels_only": levels_only}
 
     def save_projects(self, u: User, chosen: list[str], ticked: list[str], levels: dict[str, str], *, by: str) -> list[str]:
-        """Apply the drawer's projects form; only what changed is written (and audited). Returns what changed."""
+        """Apply the drawer's products form; only what changed is written (and audited). Returns what changed. A Lead
+        sees every product, so for them only the per-product levels are read."""
         changed: list[str] = []
+        role = normalize_role(u.role)
         known = {p.id for p in self.athena.products.all()}
-        chosen = sorted({c for c in chosen if c})
-        missing = [c for c in chosen if c not in known]
-        if missing:
-            raise AccountError(f"no such project: {', '.join(missing)}")
-        if chosen != access_mod.user_projects(self.db, u.id):
-            self.access.set_user_projects(u.id, chosen, by=by)
-            changed.append("projects")
-        projects = set(chosen) | set(self.team_projects(u.id))
-        if u.role in INBOX_ROLES:
+        if role in SEE_ALL_ROLES:
+            chosen = sorted(known)
+            projects = set(known)
+        else:
+            chosen = sorted({c for c in chosen if c})
+            missing = [c for c in chosen if c not in known]
+            if missing:
+                raise AccountError(f"no such product: {', '.join(missing)}")
+            if chosen != access_mod.user_projects(self.db, u.id):
+                self.access.set_user_projects(u.id, chosen, by=by)
+                changed.append("projects")
+            projects = set(chosen) | set(self.team_projects(u.id))
+        if role in INBOX_ROLES:
             wanted = inbox_selection(projects, ticked, inbox_catalog(self.athena))
             if wanted != access_mod.user_inboxes(self.db, u.id):
                 self.access.set_user_inboxes(u.id, wanted, by=by)
                 changed.append("inboxes")
-        cap = ROLE_MAX_LEVEL.get(u.role, 0)
+        cap = ROLE_MAX_LEVEL.get(role, 0)
         if cap:
             own, teams = self.levels(u.id)
             for pid in sorted(projects):
@@ -452,7 +461,7 @@ class People:
                 except ValueError:
                     raise AccountError("levels go from L0 to L5") from None
                 if not 0 <= level <= cap:
-                    raise AccountError(f"{article(ROLE_LABELS[u.role]).capitalize()} {ROLE_LABELS[u.role]} can approve up to L{cap}")
+                    raise AccountError(f"{article(ROLE_LABELS[role]).capitalize()} {ROLE_LABELS[role]} can approve up to L{cap}")
                 if level != self.level_on(u, pid, own, teams)[0]:
                     self.access.set_level(pid, max_level=level, by=by, user_id=u.id)
                     changed.append(f"level:{pid}")
@@ -513,8 +522,8 @@ class People:
     @staticmethod
     def _history_words(action: str, d: dict[str, Any], u: User, products: dict[str, str]) -> str:
         if action == "user.created":
-            return f"created the account as {article(ROLE_LABELS.get(d.get('role', ''), 'person'))} " \
-                   f"{ROLE_LABELS.get(d.get('role', ''), d.get('role', ''))}"
+            return f"created the account as {article(role_label(d.get('role')) or 'person')} " \
+                   f"{role_label(d.get('role'))}"
         if action == "user.updated":
             keys = set(d.get("changes") or [])
             if "disabled" in keys and "disabled" in d:
@@ -525,14 +534,14 @@ class People:
                 level = d.get("max_level")
                 cap = ROLE_MAX_LEVEL.get(d["role"], 0)
                 tail = f", approving up to L{level}" if cap and level is not None and level != cap else ""
-                return f"{verb} them from {ROLE_LABELS.get(d['from_role'], d['from_role'])} to " \
-                       f"{ROLE_LABELS.get(d['role'], d['role'])}{tail}"
+                return f"{verb} them from {role_label(d['from_role'])} to " \
+                       f"{role_label(d['role'])}{tail}"
             if keys & {"role", "max_level"} and d.get("max_level") is not None and d.get("from_level") is not None:
                 if d["max_level"] == d["from_level"]:
                     return ""
                 return f"set their approval level to L{d['max_level']} (was L{d['from_level']})"
             if "role" in keys and d.get("role"):
-                return f"made them {article(ROLE_LABELS.get(d['role'], d['role']))} {ROLE_LABELS.get(d['role'], d['role'])}"
+                return f"made them {article(role_label(d['role']))} {role_label(d['role'])}"
             words = {"name": "name", "email": "email", "role": "role", "max_level": "approval level", "disabled": "account",
                      "slack_user_id": "Slack id", "mattermost_user_id": "Mattermost id", "telegram_id": "Telegram id",
                      "github_login": "GitHub login"}
@@ -555,10 +564,10 @@ class People:
             return "allowed Athena to send their replies" if d.get("permitted") else "stopped Athena sending their replies"
         if action == "access.user_projects_set":
             ids = d.get("product_ids") or []
-            return "gave them " + join_names([products.get(i, i) for i in ids]) if ids else "took away every project"
+            return "gave them " + join_names([products.get(i, i) for i in ids]) if ids else "took away every product"
         if action == "access.user_inboxes_set":
             conns = d.get("connectors") or []
-            return "narrowed their inboxes to " + join_names(conns) if conns else "gave them every inbox of their projects"
+            return "narrowed their inboxes to " + join_names(conns) if conns else "gave them every inbox of their products"
         if action == "access.product_level_set":
             name = products.get(d.get("product_id", ""), d.get("product_id", ""))
             level = d.get("max_level")
@@ -570,10 +579,11 @@ class People:
         catalog = inbox_catalog(self.athena)
         products = {p.id: p.name or p.slug for p in self.athena.products.all()}
         profile = get_profile(self.db, u.id)
-        role = u.role
+        role = normalize_role(u.role)
         cap = ROLE_MAX_LEVEL.get(role, 0)
         first = first_name(u)
         status = self.status(u, settings)
+        locked = read_only(viewer) or (u.id != viewer.id and not self.accounts.may_change(viewer.id, u))
         if u.source == "athena.yaml":
             joined = "Copied from athena.yaml"
         elif status["key"] == "invited":
@@ -609,8 +619,10 @@ class People:
         return {
             "user": user_row(u), "u": u, "first": first, "status": status, "joined": joined, "photo": photo,
             "role": role, "role_label": ROLE_LABELS.get(role, role), "cap": cap, "is_admin": role == "admin",
-            "role_note": ROLE_NOTES.get(role, f"Approves up to L{cap}. You can set a lower level on each project below."),
-            "role_options": [(r, ROLE_LABELS[r], ROLE_HINTS[r]) for r in ROLE_ORDER],
+            "sees_all": role in SEE_ALL_ROLES, "sees_all_words": SEE_ALL_WORDS.get(role, ""),
+            "locked": locked, "locked_words": self.locked_words(viewer, u) if locked else "",
+            "role_note": ROLE_NOTES.get(role, f"Approves up to L{cap}. You can set a lower level on each product below."),
+            "role_options": [(r, ROLE_LABELS[r], ROLE_HINTS[r]) for r in people_roles.picker_for(self, viewer.id)],
             "projects": self.projects_view(u, catalog),
             "auto": {"can": can_send, "permitted": bool(profile.auto_send_permitted) and can_send, "note": auto_note,
                      "mine": mine, "mine_label": AUTO_SEND_WORDS[mine], "choices": AUTO_SEND_WORDS, "allows": allows,
@@ -627,6 +639,13 @@ class People:
             "signins": [{**e, "when": when(datetime.fromisoformat(e["created_at"].rstrip("Z")), zone)}
                         for e in self.accounts.login_events(user_id=u.id, limit=8)],
         }
+
+    @staticmethod
+    def locked_words(viewer: Principal, u: User) -> str:
+        """Why this person's page is read-only to the one looking at it."""
+        if read_only(viewer):
+            return "You’re a Viewer: you can see everything here, but not change it."
+        return f"{first_name(u)} is an Admin. Leads can’t change an Admin’s account, so this is read-only to you."
 
     def ai_view(self, user_id: str) -> dict[str, Any]:
         """Their own Claude Code or Codex (round 4, ai_connections.py): which they connected and whether it works.
@@ -658,16 +677,21 @@ class People:
         products = {p.id: p.name or p.slug for p in self.athena.products.all()}
         out = []
         admins = [a.id for a in self.accounts.admins()]
+        picker = people_roles.picker_for(self, viewer.id)
         for u in self.accounts.list():
             status = self.status(u, settings)
             yaml = self.accounts.yaml_locked(u)
             last = u.role == "admin" and not u.disabled and admins == [u.id]
-            menu = {"promote": None if yaml else people_roles.PROMOTE_TO.get(u.role),
-                    "demote": None if (yaml or last) else people_roles.DEMOTE_TO.get(u.role),
-                    "disable": not u.disabled and not last and u.id != viewer.id, "enable": u.disabled,
-                    "reset": u.id != viewer.id and bool(u.email), "last": last, "yaml": yaml,
-                    # the list's own controls: a role picker and Delete, for everyone but you and athena.yaml reviewers
-                    "quick": not yaml and u.id != viewer.id, "delete": not yaml and u.id != viewer.id and not last}
+            # a Viewer changes nobody, and a Lead never an Admin: their rows are read-only
+            may = u.id != viewer.id and self.accounts.may_change(viewer.id, u)
+            promote = None if (yaml or not may) else people_roles.PROMOTE_TO.get(u.role)
+            menu = {"promote": promote if promote in picker else None,
+                    "demote": None if (yaml or last or not may) else people_roles.DEMOTE_TO.get(u.role),
+                    "disable": may and not u.disabled and not last, "enable": may and u.disabled,
+                    "reset": may and bool(u.email), "last": last, "yaml": yaml,
+                    # the list's own controls: a role picker and Delete, for everyone but you, athena.yaml reviewers
+                    # and the people you may not change
+                    "quick": may and not yaml, "delete": may and not yaml and not last}
             menu["promote_label"] = ROLE_LABELS.get(menu["promote"] or "", "")
             menu["demote_label"] = ROLE_LABELS.get(menu["demote"] or "", "")
             last = f"Signed in {when(u.last_login_at, zone)}" if u.last_login_at else "Never signed in"
@@ -740,9 +764,9 @@ def invite_people(people: People, form: Any, settings: Any) -> tuple[list[dict[s
             skipped.append({"email": e, "why": f"{e} already has an account. Change their access in People."})
         else:
             fresh = f"role:{e}" not in form
-            role = str(form.get(f"role:{e}") or "support_engineer")
+            role = normalize_role(str(form.get(f"role:{e}") or "engineer"))
             valid.append({"email": e, "name": str(form.get(f"name:{e}") or "").strip() if not fresh else name_from_email(e),
-                          "role": role if role in ROLES else "support_engineer",
+                          "role": role,
                           "projects": [str(x) for x in form.getlist(f"project:{e}")],
                           "inboxes": [str(x) for x in form.getlist(f"inbox:{e}")], "fresh": fresh})
     return valid, skipped
@@ -773,13 +797,11 @@ def invite_cards(people: People, valid: list[dict[str, Any]], catalog: list[Inbo
 
 
 def access_summary(role: str, projects: list[dict[str, Any]]) -> str:
-    if role == "admin":
-        return "Every project"
-    if role in ("engineer", "operator"):
-        return "No inboxes"
+    if role not in GRID_ROLES:
+        return "Every product"
     got = [p for p in projects if p["on"]]
     n = sum(sum(1 for ib in p["inboxes"] if ib["checked"]) for p in got)
-    return join_names([p["name"] for p in got]) + " · " + plural(n, "inbox", "inboxes") if got else "No projects yet"
+    return join_names([p["name"] for p in got]) + " · " + plural(n, "inbox", "inboxes") if got else "No products yet"
 
 
 # ----- routes ----------------------------------------------------------------------------------------------------
@@ -824,9 +846,20 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                         show=kind, q=q, qs=("?" + urlencode(keep)) if keep else "", d=d,
                         selected=user.id if user is not None else None, settings=settings, enforced=people.enforced,
                         done=request.query_params.get("done", ""), level_means=LEVEL_MEANS,
-                        fs_on=fs_available(athena), role_choices=[(r, ROLE_LABELS[r]) for r in people_roles.PICKER], **ctx)
+                        fs_on=fs_available(athena), read_only=read_only(p),
+                        role_choices=[(r, ROLE_LABELS[r], people_roles.ROLE_LINES[r]) for r in people_roles.picker_for(people, p.id)],
+                        **ctx)
         response.status_code = status
         return response
+
+    def guard(p: Principal, u: User) -> None:
+        """A Viewer changes nobody and a Lead never an Admin (accounts.check_actor): 403 before anything is read."""
+        if u.id == p.id:
+            return
+        try:
+            accounts.check_actor(p.id, u)
+        except NotAllowed as e:
+            raise HTTPException(403, str(e)) from None
 
     def answer(request: Request, user_id: str, done: str = "saved", error: str = "", **extra: Any) -> Response:
         """After a change: JSON for the page script, else back to the person (the shell shows ?error=)."""
@@ -850,8 +883,10 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         valid, skipped = invite_people(people, form, settings) if form is not None else ([], [])
         catalog = inbox_catalog(athena)
         cards = invite_cards(people, valid, catalog)
+        allowed = people_roles.picker_for(people, p.id)
         response = page(request, "people_invite.html", p, cards=cards, skipped=skipped, settings=settings, error=error,
-                        products=athena.products.all(), role_options=[(r, ROLE_LABELS[r], ROLE_HINTS[r]) for r in INVITE_ROLE_ORDER],
+                        products=athena.products.all(), read_only=read_only(p),
+                        role_options=[(r, ROLE_LABELS[r], ROLE_HINTS[r]) for r in INVITE_ROLE_ORDER if r in allowed],
                         notes=INVITE_NOTES, grid_roles=GRID_ROLES, hours=settings.temp_password_hours)
         response.status_code = status
         return response
@@ -873,7 +908,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             try:
                 user, temp = accounts.create(email=v["email"], role=v["role"], name=v["name"], by=p.id, source="console")
             except AccountError as e:
-                failed.append({"email": v["email"], "why": str(e)})
+                failed.append({"email": v["email"], "why": str(e)[:1].upper() + str(e)[1:]})
                 continue
             projects: list[str] = []
             if v["role"] in GRID_ROLES:
@@ -883,16 +918,14 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                 inboxes = inbox_selection(set(projects), v["inboxes"], catalog)
                 if inboxes:
                     people.access.set_user_inboxes(user.id, inboxes, by=p.id)
-            if v["role"] == "admin":
-                reach = "Every project"
-            elif v["role"] not in GRID_ROLES:
-                reach = "No inboxes"
+            if v["role"] not in GRID_ROLES:
+                reach = "Every product"
             elif projects:
                 stored = set(access_mod.user_inboxes(athena.db, user.id))
                 n_in = len([i for i in catalog if i.product_id in projects and (not stored or i.name in stored)])
                 reach = join_names([names_of[x] for x in projects]) + " · " + plural(n_in, "inbox", "inboxes")
             else:
-                reach = "No projects yet"
+                reach = "No products yet"
             made.append({"user": user_row(user), "first": first_name(user), "password": temp, "access": reach,
                          "role_label": ROLE_LABELS[user.role]})
         return invited_page(request, p, made, failed)
@@ -931,9 +964,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         try:
             user, temp = accounts.create(by=p.id, source="console", **_user_fields(fields))
         except AccountError as e:
-            return invite_page(request, p, error=str(e), status=422)
+            return invite_page(request, p, error=str(e), status=403 if isinstance(e, NotAllowed) else 422)
         made = [{"user": user_row(user), "first": first_name(user), "password": temp, "role_label": ROLE_LABELS[user.role],
-                 "access": "Every project" if user.role == "admin" else "No projects yet"}]
+                 "access": "No products yet" if user.role in GRID_ROLES else "Every product"}]
         return invited_page(request, p, made, [])
 
     @app.get("/settings/users/{user_id}", response_class=HTMLResponse, include_in_schema=False)
@@ -946,7 +979,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     async def details_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
         """Name and title, email, chat ids and GitHub login: each card posts only its own fields. A role or level
         here is ignored: those change through the Role card and its confirmation."""
-        people.user(user_id)
+        guard(p, people.user(user_id))
         form = {k: v for k, v in (await form_of(request, p)).items() if isinstance(v, str) and k not in ("token", "role", "max_level")}
         title = form.pop("title", None)
         try:
@@ -976,8 +1009,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     @app.post("/settings/users/{user_id}/role", include_in_schema=False)
     async def role_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
-        """Promote, demote or change a role, and the approval level (account and per project), once confirmed."""
+        """Promote, demote or change a role, and the approval level (account and per product), once confirmed."""
         u = people.user(user_id)
+        guard(p, u)
         form = await form_of(request, p)
         try:
             c = people_roles.plan(people, u, p.id, viewer_name(p), form)
@@ -987,9 +1021,11 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                                          "error": "Confirm the change first."}, status_code=409)
                 return no_store(people_page(request, p, user=u, confirm=c))
             changed = [] if c["nothing"] else people_roles.apply(people, u, c, by=p.id)
+        except NotAllowed as e:  # a Lead making someone an Admin
+            raise HTTPException(403, str(e)) from None
         except AccountError as e:
             return answer(request, user_id, error=str(e))
-        if user_id == p.id and c["to"] != "admin":  # they just left People behind
+        if user_id == p.id and c["to"] == "engineer":  # they just left People behind
             if wants_json(request):
                 return JSONResponse({"ok": True, "saved": "Saved", "changed": changed, "go": "/account"})
             return RedirectResponse("/account?done=role", status_code=303)
@@ -1012,9 +1048,10 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     @app.post("/settings/users/{user_id}/projects", include_in_schema=False)
     async def projects_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
         u = people.user(user_id)
+        guard(p, u)
         form = await form_of(request, p)
-        if u.role == "admin":
-            return answer(request, user_id, error="Admins see every project and inbox; there is nothing to assign")
+        if normalize_role(u.role) in ("admin", "viewer"):
+            return answer(request, user_id, error=SEE_ALL_WORDS[normalize_role(u.role)] + "; there is nothing to assign")
         levels = {k[6:]: str(v) for k, v in form.items() if k.startswith("level:")}
         try:
             changed = people.save_projects(u, [str(x) for x in form.getlist("project")], [str(x) for x in form.getlist("inbox")],
@@ -1026,6 +1063,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     @app.post("/settings/users/{user_id}/auto-send", include_in_schema=False)
     async def auto_send_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
         u = people.user(user_id)
+        guard(p, u)
         form = await form_of(request, p)
         try:
             set_permission(u, form.get("permitted") == "on", by=p.id)
@@ -1047,6 +1085,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     @app.post("/settings/users/{user_id}/{verb}", response_class=HTMLResponse, include_in_schema=False)
     async def user_action_form(user_id: str, verb: str, request: Request, p: Principal = Depends(admin)) -> Response:
         u = people.user(user_id)
+        guard(p, u)
         await form_of(request, p)
         try:
             if verb == "reset-password":
@@ -1079,12 +1118,14 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             return answer(request, user_id, error=str(e))
         return answer(request, user_id, verb, reload=True)
 
-    # --- C4: the same, as JSON (Admins) ---
+    # --- C4: the same, as JSON (Admins and Leads; Viewers read) ---
 
-    def need(user_id: str) -> User:
+    def need(user_id: str, p: Principal | None = None) -> User:
         u = accounts.get(user_id)
         if u is None:
             raise HTTPException(404, "no such account")
+        if p is not None:
+            guard(p, u)
         return u
 
     def access_body(u: User) -> dict[str, Any]:
@@ -1104,8 +1145,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     @app.post("/api/users/{user_id}/projects", tags=["users"])
     async def api_user_projects(user_id: str, payload: dict[str, Any], p: Principal = Depends(admin)) -> dict[str, Any]:
-        """{product_ids: [...]}: replace the projects given to this person directly (teams add theirs on top)."""
-        need(user_id)
+        """{product_ids: [...]}: replace the products given to this person directly (teams add theirs on top)."""
+        need(user_id, p)
         ids = payload.get("product_ids")
         if not isinstance(ids, list):
             raise HTTPException(422, "send product_ids as a list")
@@ -1117,8 +1158,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     @app.post("/api/users/{user_id}/inboxes", tags=["users"])
     async def api_user_inboxes(user_id: str, payload: dict[str, Any], p: Principal = Depends(admin)) -> dict[str, Any]:
-        """{connectors: [...]}: the inboxes (connector names) this person works; [] means every inbox of their projects."""
-        need(user_id)
+        """{connectors: [...]}: the inboxes (connector names) this person works; [] means every inbox of their products."""
+        need(user_id, p)
         names_ = payload.get("connectors")
         if not isinstance(names_, list):
             raise HTTPException(422, "send connectors as a list")
@@ -1128,8 +1169,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     @app.put("/api/users/{user_id}/auto-send-permission", tags=["users"])
     async def api_auto_send_permission(user_id: str, payload: dict[str, Any], p: Principal = Depends(admin)) -> dict[str, Any]:
         """{permitted: bool}: whether this person may let Athena send their customer replies (their own choice and the
-        project's allowance still apply)."""
-        u = need(user_id)
+        product's allowance still apply)."""
+        u = need(user_id, p)
         if not isinstance(payload.get("permitted"), bool):
             raise HTTPException(422, "send permitted as true or false")
         try:

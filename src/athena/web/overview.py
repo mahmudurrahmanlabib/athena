@@ -1,11 +1,11 @@
 """The console home by role, the On duty overview, and the Health page's actions (design: OnDuty, Health).
 
 Installed from web/app.py with the inbox page's handler:
-- GET /            Admins, Leads and Operators: the overview (templates/home_overview.html). Support engineers: their
+- GET /            Admins, Leads and Viewers: the overview (templates/home_overview.html). Engineers: their
                    morning at /morning when that page exists, else the inbox. Everyone else: the inbox.
 - GET /inbox       the inbox list (app.py keeps it; templates/inbox.html).
 - GET /api/overview  the overview as JSON (overview.py), for the chat app's admin home.
-- POST /settings/health/run · /settings/health/webhooks · /settings/health/secret-key-copy  (Admins, Operators)
+- POST /settings/health/run · /settings/health/webhooks · /settings/health/secret-key-copy  (Admins, Leads)
 - Settings → Data & retention (web/retention.py).
 """
 
@@ -28,7 +28,7 @@ from .ui import current_project_id, route_exists, shell_projects
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-HEALTH_ROLES = ("admin", "operator")
+HEALTH_ROLES = ("admin", "lead", "viewer")  # Viewers look; auth.WebAuth.require refuses their actions
 
 
 def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], require: Callable[..., Principal],
@@ -40,11 +40,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     @app.get("/", response_class=HTMLResponse)
     async def home(request: Request, r: Principal = Depends(require)) -> Response:
-        """Admins, Leads and Operators get the overview; Support engineers their morning (or the inbox)."""
+        """Admins, Leads and Viewers get the overview; Engineers their morning (or the inbox)."""
         if r.role in OVERVIEW_ROLES:
             data = overview(athena, r, product_id=project_for(request, r))
             return page(request, "home_overview.html", r, o=data, model_available=athena.brain.available)
-        if r.role == "support_engineer" and route_exists(app, "/morning"):
+        if r.role == "engineer" and route_exists(app, "/morning"):
             return RedirectResponse("/morning", status_code=303)
         return await inbox(request, r)
 
@@ -52,7 +52,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     async def api_overview(request: Request, project: str = "", r: Principal = Depends(require)) -> dict[str, Any]:
         """Athena is on duty: today's counts, what waits for you, hats worn, system status. Counted from records."""
         if r.role not in OVERVIEW_ROLES:
-            raise HTTPException(403, "the overview is for Admins, Leads and Operators")
+            raise HTTPException(403, "the overview is for Admins, Leads and Viewers")
         wanted = project or project_for(request, r)
         if wanted and wanted not in {x["id"] for x in shell_projects(request, r)}:
             raise HTTPException(404, "no such product")
@@ -63,7 +63,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     def operator(request: Request) -> Principal:
         p = require(request)
         if p.role not in HEALTH_ROLES:
-            raise HTTPException(403, "only Admins and Operators see Health")
+            raise HTTPException(403, "only Admins, Leads and Viewers see Health")
         return p
 
     async def form_of(request: Request, p: Principal) -> dict[str, str]:
@@ -86,7 +86,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     @app.post("/settings/health/secret-key-copy", include_in_schema=False)
     async def health_key_copy(request: Request, p: Principal = Depends(operator)) -> Response:
-        """An Admin or Operator says they keep a copy of ATHENA_SECRET_KEY outside this server."""
+        """An Admin or Lead says they keep a copy of ATHENA_SECRET_KEY outside this server."""
         await form_of(request, p)
         athena.db.kv_set("health", "secret_key_copy", {"by": p.name or p.id, "at": now().isoformat() + "Z"})
         athena.db.audit(athena.config.organization_id, p.id, "secret_key.copy_confirmed")

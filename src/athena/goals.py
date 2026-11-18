@@ -632,8 +632,8 @@ def set_leaderboard(athena: Athena, product_id: str, on: bool, *, by: str) -> No
 
 def project_people(athena: Athena, product_id: str) -> list[Principal]:
     """Everyone who works this project: the people assigned to it directly (project_members) or through a team that
-    owns it (team_products), Admins included when assigned. When nobody is assigned yet and access isn't per project,
-    everyone with a working role sees every project, so they all count (Admins aren't listed unless assigned)."""
+    owns it (team_products), Admins and Leads included when assigned. When nobody is assigned yet, everyone who may see
+    the product counts (Admins and Leads, who see every product, aren't listed unless assigned; Viewers never)."""
     from .db_access import TeamProduct, TeamUser
     from .db_accounts import ProjectMember
 
@@ -643,22 +643,22 @@ def project_people(athena: Athena, product_id: str) -> list[Principal]:
         assigned |= set(s.scalars(select(TeamUser.user_id).where(TeamUser.team_id.in_(teams))))
     people = []
     for p in athena.identity.all():
-        if p.role in ("operator", "viewer"):
+        if p.role == "viewer":
             continue
         if p.id in assigned:
             people.append(p)
-        elif not assigned and p.role != "admin" and scope_for(p).allows(product_id):
+        elif not assigned and p.role not in ("admin", "lead") and scope_for(p).allows(product_id):
             people.append(p)
     return people
 
 
 def leaderboard(athena: Athena, product_id: str, *, tz: str, at: datetime | None = None) -> list[dict[str, Any]]:
-    """This week's outcome points for the project's support engineers, inside the project only. Leads and admins
-    aren't ranked against the people they lead (audit)."""
+    """This week's outcome points for the product's Engineers, inside the product only. Leads and admins aren't ranked
+    against the people they lead (audit)."""
     start, end, _, _ = window("week", tz, at)
     rows = []
     for p in project_people(athena, product_id):
-        if p.role != "support_engineer":
+        if p.role != "engineer":
             continue
         rows.append({"id": p.id, "name": p.display_name, "points": points_for(athena, p.id, start, end, product_id=product_id)["total"]})
     rows.sort(key=lambda r: (-r["points"], r["name"].lower()))

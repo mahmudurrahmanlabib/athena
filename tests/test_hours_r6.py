@@ -49,7 +49,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     features.pop("hybrid_search", None)  # needs an embeddings endpoint
     a = Athena(make_config(tmp_path, products=["Klasio"], features=features), client=FakeClient([]))
     a.accounts.hasher = FAST  # type: ignore[union-attr]
-    for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "support_engineer", "Sam Rivera")):
+    for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "engineer", "Sam Rivera")):
         user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PW)  # type: ignore[union-attr]
     return a

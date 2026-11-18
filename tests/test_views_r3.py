@@ -26,7 +26,7 @@ from conftest import FakeClient, make_config
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 PW = "correct horse battery staple 9"
-PEOPLE = (("ada@example.com", "admin", "Ada Lovelace", None), ("sam@example.com", "support_engineer", "Sam Rivera", "Klasio"),
+PEOPLE = (("ada@example.com", "admin", "Ada Lovelace", None), ("sam@example.com", "engineer", "Sam Rivera", "Klasio"),
           ("kim@example.com", "lead", "Kim Lee", "Klasio"), ("ops@example.com", "operator", "Oz Park", None),
           ("val@example.com", "viewer", "Val Kerr", "Klasio"), ("eng@example.com", "engineer", "Eli Ng", "Klasio"))
 ENDPOINTS = ("/api/inbox/stats", "/api/me/now", "/api/approvals", "/api/knowledge/list", "/api/usage/month")
@@ -175,11 +175,11 @@ def test_a_support_engineer_sees_only_their_projects_inbox(world):
     assert sam.get(f"/api/inbox/stats?project={pid(athena, 'Klasio')}").status_code == 200
 
 
-def test_an_operator_sees_no_cases(world):
-    athena, _, _ = world
-    ops = signed_in(athena, "ops@example.com")
+def test_an_old_operator_is_a_viewer_who_sees_every_case(world):
+    athena, cases, _ = world
+    ops = signed_in(athena, "ops@example.com")  # round 8: operator → Viewer
     st = ops.get("/api/inbox/stats").json()
-    assert st["can_see_cases"] is False and st["cases"] == []
+    assert st["can_see_cases"] is True and {cases["k_ticket"], cases["d_ticket"]} <= {c["id"] for c in st["cases"]}
 
 
 # ----- overview ------------------------------------------------------------------------------------------------------
@@ -266,12 +266,19 @@ def test_approvals_filter_by_project_and_kind_and_follow_scope(world):
 def test_knowledge_list_counts_filters_and_searches(world):
     """One product's knowledge: the picked one (`product`, or `project`), else the person's first."""
     athena, _, kb = world
-    kim = signed_in(athena, "kim@example.com")  # a lead on Klasio
+    eng = signed_in(athena, "eng@example.com")  # an Engineer on Klasio
+    titles = {e["title"] for e in eng.get("/api/knowledge/list").json()["entries"]}
+    assert "Vendor payouts" not in titles and {"Large CSV imports", "Refund policy"} <= titles  # Dokan's isn't theirs
+    kim = signed_in(athena, "kim@example.com")  # a Lead: every product (round 8)
     d = kim.get("/api/knowledge/list").json()
     titles = {e["title"] for e in d["entries"]}
+    if d["product"]["name"] != "Klasio":  # a Lead's list opens on the first product; this test reads Klasio's
+        d = kim.get(f"/api/knowledge/list?product={pid(athena, 'Klasio')}").json()
+        titles = {e["title"] for e in d["entries"]}
     assert titles == {"Large CSV imports", "Refund policy", "Billing internals"} and d["product"]["name"] == "Klasio"
-    assert d["can_verify"] is True and d["adds_as"] == "verified" and d["can_assign"] is False
-    assert kim.get(f"/api/knowledge/list?product={pid(athena, 'Dokan')}").status_code == 404  # not her product
+    assert d["can_verify"] is True and d["adds_as"] == "verified" and d["can_assign"] is True  # a Lead places Unassigned entries
+    dokan = kim.get(f"/api/knowledge/list?product={pid(athena, 'Dokan')}")
+    assert dokan.status_code == 200 and "Vendor payouts" in {e["title"] for e in dokan.json()["entries"]}  # every product's
     entry = next(e for e in d["entries"] if e["id"] == kb.id)
     assert entry["kind_words"] == "How-to" and entry["status_words"] == "Verified" and entry["product"]["name"] == "Klasio"
     assert entry["project"] == entry["product"]

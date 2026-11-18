@@ -1,7 +1,9 @@
 """Settings → People, round 6: promote, demote or change someone's role, with a confirmation that says exactly what
 changes, and the same confirmation for the other one-person actions (disable, reset password, sign out everywhere,
-turn off two-factor). Admins only, like the rest of People; a role change is an Admin's deliberate click here, never a
-chat tool (skills/athena.md says so).
+turn off two-factor). Admins and Leads, like the rest of People (Viewers read it); a role change is a deliberate click
+here, never a chat tool (skills/athena.md says so). Round 8: four roles (identity.ROLES), and a Lead never overrides an
+Admin: an Admin's role and account are read-only to a Lead, and "Admin" isn't offered to them
+(accounts.Accounts.check_actor refuses it too).
 
 - GET  /settings/users/{id}/role?role=lead[&level=3][&lv:<project>=2]  the person page with the confirmation open.
                                                                          Nothing changes. The People list's "…" menu
@@ -15,8 +17,8 @@ The approval level follows the existing model (accounts.effective_level, access.
 the role's cap unless an Admin picks a lower one, and a person's own `product_levels` row on a project beats it there,
 never above the role's cap. Per-project levels narrow what people approve only with `team_scope` on; the words say so.
 
-Guards: the last enabled Admin is never demoted or disabled (accounts.update refuses too), an Admin demoting
-themselves is warned first, and reviewers listed in athena.yaml are read-only here (their role and level are changed
+Guards: the last enabled Admin is never demoted or disabled (accounts.update refuses too), a Lead never changes an
+Admin or makes anyone one, someone demoting themselves is warned first, and reviewers listed in athena.yaml are read-only here (their role and level are changed
 there; accounts.seed_from_reviewers applies them at start). Every change is audited under the Admin who made it, shows
 in the person's history, and the person sees it in their notifications (notifications._roles). Sessions don't cache a
 role: the console reads the account on every request, so open sessions use the new role from their next click.
@@ -27,47 +29,44 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, effective_level, yaml_locked_words
-from ..identity import ROLES
+from ..identity import ROLES, SEE_ALL_ROLES, normalize_role
 
 if TYPE_CHECKING:
     from ..db_accounts import User
     from .people import People
 
-PICKER = ("admin", "lead", "support_engineer", "engineer", "viewer", "operator")  # most power first
+PICKER = ROLES  # admin, lead, engineer, viewer: most power first
+# One line each, as the user defined them (round 8).
 ROLE_LINES = {
-    "admin": "Everything: every project and inbox, People and Settings.",
-    "lead": "Runs their projects: goals, routines, knowledge, and the riskier approvals.",
-    "support_engineer": "Works their projects’ cases and approves each customer reply.",
-    "engineer": "Sees only the cases assigned to them or whose engineering issue they own.",
-    "viewer": "Reads their projects’ work without changing it.",
-    "operator": "Looks after connections, Health and backups. Sees no cases.",
+    "admin": "Has all access: every product and inbox, People and Settings. Approves up to L5.",
+    "lead": "Has all access, but can’t override an Admin. Approves up to L4.",
+    "engineer": "Works only the products an Admin or Lead gives them. Approves up to L3 there.",
+    "viewer": "Sees everything an Admin sees, but can’t change anything.",
 }
 # What each role may do besides approving, in words that finish "Sam …". Checked against the code that decides:
-# scope (access.py), goals and routines (web/routines.py LEAD_ROLES), knowledge (web/knowledge.py), connections and
-# Health (web/connections.py MANAGERS, web/overview.py HEALTH_ROLES), People and Settings (auth.require_admin).
+# scope (access.py: identity.sees_all), People and Settings (auth.require_admin, accounts.Accounts.check_actor),
+# connections and Health (web/connections.py, web/overview.py: identity.can_manage), goals, routines and knowledge
+# (web/routines.py LEAD_ROLES, web/knowledge.py), Viewers' writes (auth.WebAuth.require, tools.Toolbox.call).
 CAN = {
-    "every_project": "sees every project and inbox",
+    "every_product": "sees every product and inbox",
     "people": "manages People and Settings",
-    "connections": "looks after connections, Health and backups",
-    "goals": "sets goals and routines for their projects",
-    "knowledge": "verifies knowledge",
-    "cases": "works their projects’ cases",
-    "read_only": "reads their projects’ work without changing it",
-    "assigned": "sees only the cases assigned to them or whose engineering issue they own",
-    "no_cases": "sees no cases",
+    "people_not_admins": "manages People and Settings (never an Admin’s account)",
+    "connections": "looks after connections and Health",
+    "goals": "sets goals, routines and knowledge",
+    "admin_pages": "sees the Admin pages (People, Settings, connections, Health)",
+    "assigned": "sees only the products an Admin or Lead gives them",
+    "cases": "works their products’ cases",
+    "read_only": "changes nothing",
 }
 ROLE_CAN = {
-    "admin": ("every_project", "people", "connections", "goals", "knowledge"),
-    "lead": ("cases", "goals", "knowledge"),
-    "support_engineer": ("cases",),
-    "engineer": ("assigned",),
-    "viewer": ("read_only",),
-    "operator": ("no_cases", "connections"),
+    "admin": ("every_product", "people", "connections", "goals"),
+    "lead": ("every_product", "people_not_admins", "connections", "goals"),
+    "engineer": ("assigned", "cases"),
+    "viewer": ("every_product", "admin_pages", "read_only"),
 }
 # The People list's shortcuts: one step up or down the approval ladder.
-PROMOTE_TO = {"viewer": "support_engineer", "engineer": "support_engineer", "operator": "support_engineer",
-              "support_engineer": "lead", "lead": "admin"}
-DEMOTE_TO = {"admin": "lead", "lead": "support_engineer", "support_engineer": "viewer"}
+PROMOTE_TO = {"viewer": "engineer", "engineer": "lead", "lead": "admin"}
+DEMOTE_TO = {"admin": "lead", "lead": "engineer", "engineer": "viewer"}
 VERBS = ("disable", "enable", "reset-password", "sign-out", "reset-2fa", "delete")  # the other confirmations
 
 
@@ -84,7 +83,7 @@ def direction(old: str, new: str) -> str:
     """promote | demote | change: by how much each role may approve (an Admin's L5 down to the roles that never do)."""
     if old == new:
         return "same"
-    a, b = ROLE_MAX_LEVEL.get(old, 0), ROLE_MAX_LEVEL.get(new, 0)
+    a, b = ROLE_MAX_LEVEL.get(normalize_role(old), 0), ROLE_MAX_LEVEL.get(normalize_role(new), 0)
     return "promote" if b > a else "demote" if b < a else "change"
 
 
@@ -116,10 +115,11 @@ def is_last_admin(people: People, u: User) -> bool:
 
 
 def _projects(people: People, u: User, role: str) -> list[tuple[str, str]]:
-    """(id, name) of the projects whose approvals the account works in this role: every project for an Admin, or
-    whenever per-person access isn't on yet (everyone sees everything then); else their own and their teams'."""
+    """(id, name) of the products whose approvals the account works in this role: every product for an Admin, Lead or
+    Viewer, or whenever per-person access isn't on yet (everyone sees everything then); else (an Engineer) their own
+    and their teams'."""
     products = people.athena.products.all()
-    if role == "admin" or not people.enforced:
+    if role in SEE_ALL_ROLES or not people.enforced:
         return [(p.id, p.name or p.slug) for p in products]
     mine = people.project_ids(u.id)
     return [(p.id, p.name or p.slug) for p in products if p.id in mine]
@@ -140,17 +140,17 @@ def levels_on(people: People, u: User, role: str, account_level: int, own: dict[
 
 
 def approvals_words(people: People, u: User, role: str, account_level: int, own: dict[str, int]) -> str:
-    """'approves up to L4 on Klasio and L2 on Dokan', 'approves up to L5 on every project', 'never approves'."""
+    """'approves up to L4 on Klasio and L2 on Dokan', 'approves up to L5 on every product', 'never approves'."""
     if ROLE_MAX_LEVEL.get(role, 0) == 0:
         return "never approves"
     pairs = levels_on(people, u, role, account_level, own)
     if not pairs:
-        return f"approves up to L{account_level} once they have a project (none yet)"
+        return f"approves up to L{account_level} once they have a product (none yet)"
     if not any(level for _, level in pairs):
         return "approves nothing (L0 everywhere)"
-    if role == "admin" or not people.enforced:
+    if role in SEE_ALL_ROLES or not people.enforced:
         if len({level for _, level in pairs}) == 1:
-            return f"approves up to L{pairs[0][1]} on every project"
+            return f"approves up to L{pairs[0][1]} on every product"
     by: dict[int, list[str]] = {}
     for name, level in pairs:
         by.setdefault(level, []).append(name)
@@ -161,15 +161,26 @@ def approvals_words(people: People, u: User, role: str, account_level: int, own:
 # ----- the Role card --------------------------------------------------------------------------------------------
 
 
+def picker_for(people: People, viewer_id: str) -> tuple[str, ...]:
+    """The roles someone may give: all four for an Admin; a Lead never makes anyone an Admin."""
+    actor = people.accounts.get(viewer_id)
+    if actor is not None and normalize_role(actor.role) != "admin":
+        return tuple(r for r in PICKER if r != "admin")
+    return PICKER
+
+
 def role_card(people: People, u: User, viewer_id: str) -> dict[str, Any]:
-    """The person page's Role card: their role in words, what it may do, and the picker."""
-    role = u.role
+    """The person page's Role card: their role in words, what it may do, and the picker (none when the one looking may
+    not change this person: a Viewer, or a Lead looking at an Admin)."""
+    role = normalize_role(u.role)
     level = effective_level(role, u.max_level)
     own, _ = people.levels(u.id)
     last = is_last_admin(people, u)
     yaml = people.accounts.yaml_locked(u)
+    actor = people.accounts.get(viewer_id)
+    locked = (actor is not None and normalize_role(actor.role) == "viewer") or not people.accounts.may_change(viewer_id, u)
     options = []
-    for r in PICKER:
+    for r in picker_for(people, viewer_id):
         way = direction(role, r)
         why = ""
         if last and r != "admin":
@@ -178,14 +189,15 @@ def role_card(people: People, u: User, viewer_id: str) -> dict[str, Any]:
                         "way": way, "verb": VERB_WORDS[way], "current": r == role, "disabled": bool(why), "why": why})
     projects = [{"id": pid, "name": name, "own": own.get(pid)} for pid, name in _projects(people, u, role)] \
         if people.enforced and role != "admin" else []
+    may_promote = PROMOTE_TO.get(role) if not (yaml or locked) else None
     return {
         "role": role, "label": label(role), "a_role": a_role(role), "line": ROLE_LINES.get(role, ""),
         "can": [CAN[k] for k in ROLE_CAN.get(role, ())], "approvals": approvals_words(people, u, role, level, own),
         "level": level, "cap": ROLE_MAX_LEVEL.get(role, 0), "custom_level": level != ROLE_MAX_LEVEL.get(role, 0),
-        "options": options, "projects": projects, "last_admin": last, "yaml": yaml,
+        "options": options, "projects": projects, "last_admin": last, "yaml": yaml, "locked": locked,
         "yaml_words": yaml_locked_words(u.id) if yaml else "", "is_self": u.id == viewer_id,
-        "promote": PROMOTE_TO.get(role) if not yaml else None,
-        "demote": DEMOTE_TO.get(role) if not (yaml or last) else None,
+        "promote": may_promote if may_promote in {o["role"] for o in options} else None,
+        "demote": DEMOTE_TO.get(role) if not (yaml or last or locked) else None,
     }
 
 
@@ -209,11 +221,13 @@ def plan(people: People, u: User, viewer_id: str, viewer_name: str, form: Any) -
     """What saving this role form would change, in words, or an AccountError saying why it can't be done.
     `form` has role, level ("" = the role's default) and lv:<project id> ("keep", "" = their account level, or a level)."""
     new = str(form.get("role") or "").strip()
+    new = normalize_role(new, default="") if new else ""
     if new not in ROLES:
-        raise AccountError("pick one of the six roles: " + ", ".join(label(r) for r in PICKER))
+        raise AccountError("pick one of the four roles: " + ", ".join(label(r) for r in PICKER))
+    people.accounts.check_actor(viewer_id, u, role=new)  # a Lead never changes an Admin or makes one (NotAllowed)
     if people.accounts.yaml_locked(u):
         raise AccountError(yaml_locked_words(u.id))
-    old = u.role
+    old = normalize_role(u.role)
     cap = ROLE_MAX_LEVEL[new]
     first, name = _first(u), u.name or u.email or u.id
     wanted = _int(form.get("level"), "The approval level")
@@ -228,7 +242,7 @@ def plan(people: People, u: User, viewer_id: str, viewer_name: str, form: Any) -
         raise AccountError(f"{first} is the only enabled Admin: make someone else an Admin first, then change "
                            f"{'your' if is_self else 'their'} role")
 
-    # per-project levels: only for roles that approve on chosen projects (an Admin's own rows are cleared)
+    # per-product levels: only for roles that approve (an Admin's own rows are cleared)
     own_before, _ = people.levels(u.id)
     own_after = dict(own_before)
     project_changes: list[tuple[str, int | None]] = []
@@ -267,14 +281,21 @@ def plan(people: People, u: User, viewer_id: str, viewer_name: str, form: Any) -
     cleared = [names.get(pid, pid) for pid, value in project_changes if value is None and new == "admin"]
     warnings = []
     if is_self and (way == "demote" or (old == "admin" and new != "admin")):
-        warnings.append(f"You are demoting yourself. As {a_role(new)} you lose People and Settings as soon as you save, "
-                        f"this page included, and only another Admin can make you an Admin again.")
+        loses = {"lead": "you keep People and Settings but can’t change an Admin’s account",
+                 "viewer": "you still see everything but can’t change anything, this page included",
+                 "engineer": "you lose People and Settings, this page included"}.get(new, "you lose People and Settings")
+        again = "only another Admin can make you an Admin again" if old == "admin" else \
+            f"only an Admin or another Lead can make you {a_role(old)} again"
+        warnings.append(f"You are demoting yourself. As {a_role(new)} {loses} as soon as you save, and {again}.")
     elif is_self and new == old and level < old_level:
-        warnings.append(f"You are lowering your own approval level to L{level}. Only another Admin can raise it again.")
+        who_else = "another Admin" if old == "admin" else "an Admin or another Lead"
+        warnings.append(f"You are lowering your own approval level to L{level}. Only {who_else} can raise it again.")
     if way == "demote" and ROLE_MAX_LEVEL.get(old, 0) > cap and cap:
         warnings.append(f"Drafts already waiting above L{cap} stay waiting for someone cleared for them.")
     if new == "admin" and not is_self:
-        warnings.append(f"{first} will see every project and inbox and can change anyone’s access, yours included.")
+        warnings.append(f"{first} will see every product and inbox and can change anyone’s access, yours included.")
+    elif new == "lead" and old != "lead" and not is_self:
+        warnings.append(f"{first} will see every product and inbox and can change anyone’s access except an Admin’s.")
     if new == old:
         title = f"Change {first}’s approval level?" if not is_self else "Change your approval level?"
         button = "Save the level"
@@ -287,7 +308,7 @@ def plan(people: People, u: User, viewer_id: str, viewer_name: str, form: Any) -
             if not is_self else "Your open sessions use the new role from your next click.",
             f"Recorded in the audit log under {viewer_name}, and in {first}’s history."]
     if cleared:
-        then.insert(0, f"Their own per-project levels ({join(cleared)}) are cleared: Admins approve on every project.")
+        then.insert(0, f"Their own per-product levels ({join(cleared)}) are cleared: Admins approve on every product.")
     hidden = [("role", new), ("level", "" if wanted is None else str(wanted))]
     hidden += [(f"lv:{pid}", "" if value is None else str(value)) for pid, value in project_changes if new != "admin"]
     return {"kind": "role", "user": u, "first": first, "name": name, "from": old, "to": new, "way": way,
@@ -317,6 +338,8 @@ def confirm_other(people: People, u: User, verb: str, viewer_id: str, viewer_nam
     """Disable, enable, reset password, sign out everywhere, turn off two-factor: what happens, or an AccountError."""
     first, name = _first(u), u.name or u.email or u.id
     is_self = u.id == viewer_id
+    if not is_self:
+        people.accounts.check_actor(viewer_id, u)  # a Lead never changes an Admin's account (NotAllowed)
     logged = f"Recorded in the audit log under {viewer_name}, and in {first}’s history."
     base = {"kind": verb, "user": u, "first": first, "name": name, "rows": [], "gains": [], "losses": [], "warnings": [],
             "action": f"/settings/users/{u.id}/{verb}", "hidden": [], "danger": False, "nothing": False}
@@ -376,7 +399,7 @@ def confirm_other(people: People, u: User, verb: str, viewer_id: str, viewer_nam
             raise AccountError(f"{first} is the only enabled Admin: make someone else an Admin first")
         return {**base, "title": f"Delete {name}?", "button": f"Delete {first}", "danger": True,
                 "sentence": f"{first}’s account is removed for good: they are signed out everywhere and can’t sign in again. "
-                            f"Their projects, teams, connected AI and FreeScout sign-ins, calendars and tokens go with it.",
+                            f"Their products, teams, connected AI and FreeScout sign-ins, calendars and tokens go with it.",
                 "then": ["Cases assigned to them become unassigned.",
                          "The audit log keeps what they did, under their name. This can’t be undone; invite them again to "
                          "give them a new account.", f"Recorded in the audit log under {viewer_name}."]}

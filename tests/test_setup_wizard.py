@@ -262,10 +262,10 @@ def test_approval_defaults_athena_yaml_sets_stay_there(tmp_path, monkeypatch):
 def test_invite_many_people_passwords_once_and_apart_from_the_link(admin):
     athena = admin.athena
     r = admin.post("/setup/users", data={"token": admin.csrf, "emails": "sam@example.com, priya@example.com\nnot-an-email",
-                                         "role": "support_engineer"})
+                                         "role": "engineer"})
     assert r.status_code == 200 and "2 accounts created" in r.text and "not-an-email" in r.text and "valid email" in r.text
     sam, priya = athena.accounts.by_email("sam@example.com"), athena.accounts.by_email("priya@example.com")
-    assert sam.must_change_password and priya.role == "support_engineer" and athena.setup.state()["users"] == "done"
+    assert sam.must_change_password and priya.role == "engineer" and athena.setup.state()["users"] == "done"
     passwords = re.findall(r'<code class="secret" id="pw-\d">([^<]+)</code>', r.text)
     assert len(passwords) == 2 and all(r.text.count(pw) == 1 for pw in passwords)
     copies = re.findall(r'data-copy="([^"]*)"', r.text)
@@ -340,7 +340,7 @@ def test_done_page_and_finishing(admin):
 
 def test_setup_pages_are_for_admins(admin):
     athena = admin.athena
-    athena.accounts.create(email="kim@example.com", role="lead", by="ada", password=PW, must_change=False)
+    athena.accounts.create(email="kim@example.com", role="engineer", by="ada", password=PW, must_change=False)
     with TestClient(create_app(athena, run_loop=False)) as lead:
         lead.post("/api/auth/login", json={"email": "kim@example.com", "password": PW})
         for url in ("/setup/brain", "/setup/workspace", "/setup/tools", "/setup/tools/claude", "/setup/install", "/setup/done"):

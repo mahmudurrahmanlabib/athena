@@ -305,3 +305,7 @@ label.pp-proj-head { cursor: pointer; }
   .pp-confirm-actions > * { flex: 1 1 140px; }
   .pp-diff dt { flex-basis: 100%; }
 }
+
+/* Round 8: a person the one looking may not change (a Viewer looking, or a Lead looking at an Admin). The fieldset
+   disables every control inside it without changing the layout. */
+.pp-ro { display: contents; border: 0; margin: 0; padding: 0; min-width: 0; }

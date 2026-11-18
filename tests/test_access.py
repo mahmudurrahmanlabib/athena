@@ -24,15 +24,17 @@ PW = "correct horse battery staple"
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    """Klasio (team K: lead kim, viewer vic) and Dokan (team D: support sam). sam has a personal inbox, `mybox`."""
+    """Klasio (team K: engineer kim, viewer vic) and Dokan (team D: engineer sam). sam has a personal inbox, `mybox`. lou is
+    a Lead, eli an Engineer with no product yet, olga an old "operator" (round 8: a Viewer)."""
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     cfg = make_config(tmp_path, features={"accounts": True, "team_scope": True}, products=["Klasio", "Dokan"])
     cfg.connectors.append(ConnectorConfig(type="fake", name="mybox", owner="sam"))
     athena = Athena(cfg, client=FakeClient([]))
     athena.accounts.hasher = FAST
     people = {}
-    for email, role in (("ada@example.com", "admin"), ("kim@example.com", "lead"), ("vic@example.com", "viewer"),
-                        ("sam@example.com", "support_engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator")):
+    for email, role in (("ada@example.com", "admin"), ("kim@example.com", "engineer"), ("vic@example.com", "viewer"),
+                        ("sam@example.com", "engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator"),
+                        ("lou@example.com", "lead")):
         user, temp = athena.accounts.create(email=email, role=role, by="test")
         athena.accounts.change_password(user.id, temp, PW)
         people[user.id] = user
@@ -62,13 +64,15 @@ def client_for(athena: Athena, who: str) -> TestClient:
     return c
 
 
-VISIBLE = {  # who sees which of the four cases
-    "ada": {"klasio", "dokan", "untriaged", "personal"},
+ALL = {"klasio", "dokan", "untriaged", "personal"}
+VISIBLE = {  # who sees which of the four cases: Admins, Leads and Viewers everything, Engineers their products
+    "ada": ALL,
+    "lou": ALL,
+    "vic": ALL,
+    "olga": ALL,
     "kim": {"klasio", "untriaged"},
-    "vic": {"klasio", "untriaged"},
     "sam": {"dokan", "untriaged", "personal"},
-    "eli": set(),
-    "olga": set(),
+    "eli": {"untriaged"},
 }
 
 
@@ -97,11 +101,12 @@ def test_every_list_and_get_path_is_scoped(world, who):
         approvals = c.get("/approvals").text
         assert all((drafts[n].id in approvals) == (n in want) for n in cases)
         titles = {row["title"] for row in c.get("/api/knowledge", params={"status": "all"}).json()}
-        assert ("Klasio quizzes" in titles) == (who in ("ada", "kim", "vic"))
-        assert ("Dokan vendors" in titles) == (who in ("ada", "sam"))
+        everything = who in ("ada", "lou", "vic", "olga")  # Admins, Leads and Viewers: every product (round 8)
+        assert ("Klasio quizzes" in titles) == (everything or who == "kim")
+        assert ("Dokan vendors" in titles) == (everything or who == "sam")
         assert "General" not in titles, "no product: only Knowledge → Unassigned shows it, to Admins"
         for product, entry in kb.items():
-            readable = who == "ada" or (product == "Klasio" and who in ("kim", "vic")) or (product == "Dokan" and who == "sam")
+            readable = everything or (product == "Klasio" and who == "kim") or (product == "Dokan" and who == "sam")
             assert (entry.id in {h["id"] for h in c.get("/api/knowledge", params={"q": "cache permalinks quiz"}).json()}) == readable
     finally:
         c.__exit__(None, None, None)
@@ -156,26 +161,25 @@ def test_personal_connector_is_private_until_shared(world):
     assert scope_for(athena.identity.get("kim")).allows_case(personal)
 
 
-def test_roles_engineer_operator_viewer(world):
-    athena, cases, _, _ = world
-    with athena.db.session() as s:
-        from athena.db import Case, DevIssue
-
-        s.get(Case, cases["dokan"]).assignee = "eli"
-        s.add(DevIssue(case_id=cases["klasio"], url="https://github.com/x/y/issues/1", owner="eli"))
-    eli = scope_for(athena.identity.get("eli"))
-    assert eli.linked == {cases["dokan"], cases["klasio"]} and not eli.allows(None)
-    assert scope_for(athena.identity.get("olga")).cases is False
+def test_roles_lead_engineer_viewer(world):
+    athena, cases, products, _ = world
+    assert athena.identity.get("olga").role == "viewer"  # an old "operator" is a Viewer now
+    for who in ("lou", "vic", "olga"):  # Leads and Viewers see every product, like Admins
+        assert scope_for(athena.identity.get(who)).everything, who
+    eli = scope_for(athena.identity.get("eli"))  # an Engineer with no product yet: only cases with none
+    assert not eli.everything and eli.allows(None) and not eli.allows(products["klasio"]) and eli.linked is None
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=cases["klasio"])
     vic = client_for(athena, "vic")
     try:
         assert vic.get(f"/api/cases/{cases['klasio']}").status_code == 200  # read-only, but sees it
-        assert vic.post(f"/api/drafts/{d.id}/edit", json={"body": "x"}).status_code == 403
-        assert vic.post(f"/api/drafts/{d.id}/approve", json={"revision": 1}).status_code == 409
-        assert vic.post(f"/api/cases/{cases['klasio']}/work").status_code == 403
-        assert vic.post("/api/knowledge", json={"title": "t", "body": "b", "product": "Klasio"}).status_code == 403
+        for path, body in ((f"/api/drafts/{d.id}/edit", {"body": "x"}), (f"/api/drafts/{d.id}/approve", {"revision": 1}),
+                           (f"/api/cases/{cases['klasio']}/work", None), ("/api/knowledge", {"title": "t", "body": "b", "product": "Klasio"})):
+            r = vic.post(path, json=body)
+            assert r.status_code == 403 and r.json()["detail"] == "Viewers can look but not change anything", path
     finally:
         vic.__exit__(None, None, None)
+    with pytest.raises(DispatchError):  # the gate refuses a Viewer too, whatever the route
+        asyncio.run(athena.dispatcher.approve(d.id, "vic", revision=1))
 
 
 def test_unassigned_cases_can_be_admins_only(world):
@@ -187,7 +191,8 @@ def test_unassigned_cases_can_be_admins_only(world):
     assert scope_for(athena.identity.get("kim")).allows_case(untriaged)
     athena.accounts.update_settings({"unassigned_cases_visible": False}, by="ada")
     assert not scope_for(athena.identity.get("kim")).allows_case(untriaged)
-    assert scope_for(athena.identity.get("ada")).allows_case(untriaged)
+    for who in ("ada", "lou", "vic"):  # those who see every product still see it
+        assert scope_for(athena.identity.get(who)).allows_case(untriaged), who
 
 
 def test_tools_apply_the_operators_scope(world):
@@ -211,10 +216,10 @@ def test_teams_api_is_for_admins_and_me_scope_explains_access(world):
     athena, _, products, teams = world
     kim = client_for(athena, "kim")
     try:
-        assert kim.get("/api/teams").status_code == 403
+        assert kim.get("/api/teams").status_code == 403  # an Engineer
         me = kim.get("/api/me/scope").json()
-        assert me["role"] == "lead" and [t["slug"] for t in me["teams"]] == ["klasio-squad"]
-        assert [p["slug"] for p in me["products"]] == ["klasio"] and me["products"][0]["level"] == 4
+        assert me["role"] == "engineer" and [t["slug"] for t in me["teams"]] == ["klasio-squad"]
+        assert [p["slug"] for p in me["products"]] == ["klasio"] and me["products"][0]["level"] == 3
     finally:
         kim.__exit__(None, None, None)
     ada = client_for(athena, "ada")

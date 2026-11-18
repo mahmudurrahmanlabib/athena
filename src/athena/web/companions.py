@@ -2,16 +2,16 @@
 Designs: ConnectN8n (04f), ConnectKuma (04g), ConnectWatch (04h).
 
 Installed from web/app.py. Each part exists only when its flag is on (companion_services, watched_pages):
-- Services (Admins, Operators): /settings/services lists them; /settings/services/n8n and /settings/services/kuma set
+- Services (Admins, Leads; Viewers look): /settings/services lists them; /settings/services/n8n and /settings/services/kuma set
   each one up (bundled, yours, or off), test the connection, and show how events and alerts reach Athena. Secrets are
   masked. n8n's webhook workflows become Athena tools (features.n8n_tools) with a level each; Leads and Admins change
   those, as in /api/n8n-tools.
-- Watched pages (Admins, Leads, Operators): pages the built-in webwatch checks, check all now, pages proposed from a
+- Watched pages (Admins, Leads; Viewers look): pages the built-in webwatch checks, check all now, pages proposed from a
   project's addresses. With per-team access a Lead manages only their products' pages (and pages with no product). The
   watcher's mode (built-in, your own detector, off) is the Admins'. /watched-pages is a console page (base.html) that
   follows the top bar's project; inside the setup flow (?flow=setup, linked from Uptime Kuma's "Save and continue") the
   same template wears the wizard (Back to connections / Skip / Save and continue to tools). Form errors show in place.
-- Monitors (Admins, Leads, Operators): propose Uptime Kuma monitors for a product, and ask for the chosen ones, which
+- Monitors (Admins, Leads; Viewers look): propose Uptime Kuma monitors for a product, and ask for the chosen ones, which
   becomes an L2 action draft through the dispatcher.
 """
 
@@ -30,7 +30,7 @@ from ..accounts import AccountError
 from ..companions import SPECS, WATCH_MODES, check_service, last_test, proposed_monitors, service_name, set_watch_mode, watch_mode
 from ..connector_store import masked
 from ..db import Case, Event, Incident, Message, Product, now
-from ..identity import Principal
+from ..identity import Principal, can_manage, sees_all
 from ..overview import ago_iso
 from ..scope import scope_for
 from ..secretbox import SecretBoxError
@@ -40,8 +40,9 @@ from .ui import current_project_id, route_exists
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-SERVICE_ROLES = ("admin", "operator")
-WATCH_ROLES = ("admin", "lead", "operator")
+# Round 8: Admins and Leads change services and watched pages; Viewers see them (auth.WebAuth.require refuses their writes).
+SERVICE_ROLES = ("admin", "lead", "viewer")
+WATCH_ROLES = ("admin", "lead", "viewer")
 # Where "Save and continue" goes: the setup flow's order (design: n8n → monitoring → watched pages → tools).
 NEXT = {"n8n": "/settings/services/n8n", "kuma": "/settings/services/kuma", "watch": "/watched-pages?flow=setup",
         "services": "/settings/services"}
@@ -69,11 +70,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     def products_for(p: Principal) -> list[Product]:
         scope = scope_for(p)
-        return [x for x in athena.products.all() if scope.everything or p.role == "operator" or x.id in scope.products]
+        return [x for x in athena.products.all() if scope.everything or sees_all(p) or x.id in scope.products]
 
     def product_ids(p: Principal) -> set[str] | None:
         scope = scope_for(p)
-        return None if scope.everything or p.role == "operator" else set(scope.products)
+        return None if scope.everything or sees_all(p) else set(scope.products)
 
     def own_product(p: Principal, product_id: str | None) -> None:
         ids = product_ids(p)
@@ -354,7 +355,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                                "failing": [r for r in shown if r["enabled"] and r["last_error"]],
                                "changed": sum(1 for r in shown if r["last_changed_at"] and r["last_changed_at"] >= week_ago),
                                "js": [r for r in shown if r["enabled"] and r["render_js"]]},
-                        can_mode=p.role == "admin", in_flow=flow_on, layout="wizard.html" if flow_on else "base.html",
+                        can_mode=can_manage(p), in_flow=flow_on, layout="wizard.html" if flow_on else "base.html",
                         **{"add_error": None, "add_values": {}, "edit_errors": {}, "mode_error": None, **shared(request), **extra})
             resp.status_code = status
             return resp
@@ -414,10 +415,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
         @app.post("/watched-pages/mode", include_in_schema=False, response_model=None)
         async def watched_mode(request: Request, p: Principal = Depends(watcher)) -> Response:
-            """Built-in watcher, your own detector, or off. Admins only: it changes what Athena fetches."""
+            """Built-in watcher, your own detector, or off. Admins and Leads: it changes what Athena fetches."""
             form = await form_of(request, p)
-            if p.role != "admin":
-                raise HTTPException(403, "only Admins change how pages are watched")
+            if not can_manage(p):
+                raise HTTPException(403, "only Admins and Leads change how pages are watched")
             flow_on = form.get("flow") == "setup" or form.get("next") == "tools"
             try:
                 set_watch_mode(athena.db, athena.config.organization_id, form.get("mode", ""), by=p.id)
@@ -526,8 +527,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
 
 def _can_edit_tools(p: Principal) -> bool:
-    """As /api/n8n-tools: Leads and Admins, or anyone cleared for L4."""
-    return p.role in ("admin", "lead") or p.max_level >= 4
+    """As /api/n8n-tools: Leads and Admins."""
+    return can_manage(p)
 
 
 def _tool_name(title: str) -> str:

@@ -18,6 +18,7 @@ from athena.chatsetup import LEARN
 from athena.policy import Level
 from athena.profile import get_profile, update_profile
 from athena.runtime import Athena
+from athena.scope import scope_for
 from athena.tooling import ToolContext
 from athena.tools import _describe_action
 from test_acp import Pipe
@@ -39,7 +40,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a = Athena(make_config(tmp_path, products=["Klasio", "Dokan"], features=dict(FEATURES)), client=FakeClient([]))
     a.accounts.hasher = FAST
     for email, role in (("alex@northwind.example", "admin"), ("priya@northwind.example", "lead"),
-                        ("sam@northwind.example", "support_engineer"), ("vic@northwind.example", "viewer")):
+                        ("sam@northwind.example", "engineer"), ("vic@northwind.example", "viewer")):
         a.accounts.create(email=email, role=role, by="test", name=email.split("@")[0].title())
     for person in ("priya", "sam"):
         a.access.set_user_projects(person, [_pid(a, "klasio")], by="test")
@@ -89,7 +90,8 @@ async def test_a_change_without_a_card_never_happens_and_never_becomes_a_draft(a
 
 
 async def test_a_declined_card_changes_nothing(athena):
-    out, asked = await call(athena, "priya", "set_goal", {"metric": "first_response", "target": 30}, answer="reject")
+    out, asked = await call(athena, "priya", "set_goal", {"project": "Klasio", "metric": "first_response", "target": 30},
+                            answer="reject")
     assert asked == ["Add a First response time goal for Klasio: 30 min or less"]
     assert "declined" in out.content and goals.goals(athena, _pid(athena, "klasio")) == []
 
@@ -97,13 +99,13 @@ async def test_a_declined_card_changes_nothing(athena):
 async def test_changes_ask_even_when_the_policy_would_let_l3_run_on_its_own(athena):
     athena.config.policy.human_approval_from = 4
     athena.config.policy.auto_allowed_up_to = 3
-    out, asked = await call(athena, "priya", "set_goal", {"metric": "first_response", "target": 30})
+    out, asked = await call(athena, "priya", "set_goal", {"project": "Klasio", "metric": "first_response", "target": 30})
     assert asked and not out.is_error
 
 
 async def test_a_viewer_and_someone_below_the_level_are_told_why(athena):
     out, asked = await call(athena, "vic", "set_my_hours", {"start": "10:00"})
-    assert out.is_error and "role doesn't confirm changes" in out.content and asked == []
+    assert out.is_error and "Viewers can look but not change anything" in out.content and asked == []
     out, _ = await call(athena, "junior", "set_my_hours", {"start": "10:00"})  # a reviewer cleared for L2 only
     assert out.is_error and "approve up to L2" in out.content
 
@@ -119,7 +121,7 @@ def test_the_draft_text_leads_with_the_change_in_words(athena):
 
 async def test_a_lead_sets_their_projects_goals_in_the_records_the_goals_page_reads(athena):
     klasio = _pid(athena, "klasio")
-    out, asked = await call(athena, "priya", "set_goal", {"metric": "first_response", "target": 30})
+    out, asked = await call(athena, "priya", "set_goal", {"project": "Klasio", "metric": "first_response", "target": 30})
     assert not out.is_error and asked == ["Add a First response time goal for Klasio: 30 min or less"]
     (goal,) = goals.goals(athena, klasio)
     assert (goal.metric, goal.target, goal.enabled, goal.created_by) == ("first_response", 30, True, "priya")
@@ -128,20 +130,23 @@ async def test_a_lead_sets_their_projects_goals_in_the_records_the_goals_page_re
     assert asked == ["Change Klasio's First response time goal: target from 30 min or less to 20 min or less and turned off"]
     row = goals.goal_rows(athena, klasio, period="week", tz="UTC")[0]
     assert (row["target"], row["enabled"]) == (20, False)
-    out, asked = await call(athena, "priya", "set_goal", {"metric": "first_response", "target": 20, "on": False})
+    out, asked = await call(athena, "priya", "set_goal", {"project": "Klasio", "metric": "first_response", "target": 20,
+                                                          "on": False})
     assert out.is_error and "Nothing to change" in out.content and asked == []
 
 
 async def test_goal_refusals_come_before_the_card(athena):
     for who, args, words in (
             ("sam", {"metric": "csat"}, "Only Admins and Leads change a product's goals"),
-            ("priya", {"project": "Dokan", "metric": "csat"}, "can't find a product called 'Dokan' that you work"),
-            ("priya", {"metric": "sla_rate", "target": 150}, "out of range"),
-            ("priya", {"metric": "csat", "on": False}, "no Customer satisfaction goal to turn off")):
+            ("priya", {"metric": "csat"}, "Which product?"),  # a Lead works every product (round 8): she names one
+            ("priya", {"project": "Klasio", "metric": "sla_rate", "target": 150}, "out of range"),
+            ("priya", {"project": "Klasio", "metric": "csat", "on": False}, "no Customer satisfaction goal to turn off")):
         out, asked = await call(athena, who, "set_goal", args)
         assert out.is_error and words in out.content and asked == [], (who, args, out.content)
-    out, _ = await call(athena, "alex", "set_goal", {"project": "Dokan", "metric": "csat"})  # Admins: every project
+    out, _ = await call(athena, "alex", "set_goal", {"project": "Dokan", "metric": "csat"})  # Admins: every product
     assert not out.is_error and goals.goals(athena, _pid(athena, "dokan"))[0].target == 4.5
+    out, _ = await call(athena, "priya", "set_goal", {"project": "Dokan", "metric": "sla_rate"})  # and Leads
+    assert not out.is_error and {g.metric for g in goals.goals(athena, _pid(athena, "dokan"))} == {"csat", "sla_rate"}
 
 
 # ----- routines ---------------------------------------------------------------------------------------------------------
@@ -149,16 +154,16 @@ async def test_goal_refusals_come_before_the_card(athena):
 
 async def test_a_lead_switches_a_routine_and_its_level(athena):
     klasio = _pid(athena, "klasio")
-    out, asked = await call(athena, "priya", "set_routine", {"routine": "csat", "on": False})
+    out, asked = await call(athena, "priya", "set_routine", {"project": "Klasio", "routine": "csat", "on": False})
     assert asked == ["Turn Satisfaction survey off for Klasio"] and not out.is_error
     assert next(r for r in routines.state(athena, athena.products.get(klasio)) if r["id"] == "csat")["switch_on"] is False
-    out, asked = await call(athena, "priya", "set_routine", {"routine": "followup_24h", "level": 4})
+    out, asked = await call(athena, "priya", "set_routine", {"project": "Klasio", "routine": "followup_24h", "level": 4})
     assert asked[0].startswith("Run 24-hour follow-up for Klasio at L4") and "Last follow-up and close" in asked[0]
     row = next(r for r in athena.levels.table(klasio) if r["action"] == "draft:followup")
     assert (row["override"], row["updated_by"]) == (4, "priya")
-    for args, words in (({"routine": "followup_24h", "level": 2}, "can't go below L3"),
-                        ({"routine": "sla_nudges", "level": 3}, "set in code"),
-                        ({"routine": "stuck_deliveries", "on": False}, "can't be switched off per product")):
+    for args, words in (({"project": "Klasio", "routine": "followup_24h", "level": 2}, "can't go below L3"),
+                        ({"project": "Klasio", "routine": "sla_nudges", "level": 3}, "set in code"),
+                        ({"project": "Klasio", "routine": "stuck_deliveries", "on": False}, "can't be switched off per product")):
         out, asked = await call(athena, "priya", "set_routine", args)
         assert out.is_error and words in out.content and asked == [], args
     out, _ = await call(athena, "sam", "set_routine", {"routine": "csat", "on": True})
@@ -186,16 +191,18 @@ async def test_watching_a_page_and_stopping(athena):
 
 async def test_watched_pages_stay_with_the_people_and_projects_the_console_allows(athena):
     await call(athena, "alex", "watch_page", {"url": "https://dokan.example/status", "project": "Dokan"})
+    listed, _ = await call(athena, "vic", "list_watched_pages", {})  # a Viewer reads them
+    assert "dokan.example/status" in listed.content
+    out, _ = await call(athena, "vic", "stop_watching_page", {"page": "https://dokan.example/status"})
+    assert out.is_error and "Viewers can look but not change anything" in out.content and len(athena.watches.all()) == 1
     out, asked = await call(athena, "priya", "stop_watching_page", {"page": "https://dokan.example/status"})
-    assert out.is_error and "No watched page you can reach" in out.content and asked == []
-    out, _ = await call(athena, "priya", "watch_page", {"url": "https://x.example", "project": "Dokan"})
-    assert out.is_error and "that you work" in out.content
+    assert not out.is_error and athena.watches.all() == []  # a Lead works every product (round 8)
     out, _ = await call(athena, "sam", "watch_page", {"url": "https://x.example"})
-    assert out.is_error and "Admins, Leads and Operators" in out.content
+    assert out.is_error and "Admins and Leads look after watched pages" in out.content
     out, _ = await call(athena, "priya", "watch_page", {"url": "ftp://x.example"})
     assert out.is_error and "Watch an http(s) URL." in out.content
     listed, _ = await call(athena, "sam", "list_watched_pages", {})
-    assert listed.content.startswith("Not allowed: Admins, Leads and Operators")
+    assert listed.content.startswith("Not allowed: Admins and Leads")
 
 
 # ----- projects and people ------------------------------------------------------------------------------------------------
@@ -210,7 +217,8 @@ async def test_a_lead_adds_a_project_and_the_server_starts_learning_it(athena, m
     acme = athena.products.resolve("Acme CRM")
     assert {(s.kind, s.url) for s in athena.sources.list(acme.id)} == {("website", "https://acme.example"),
                                                                       ("docs", "https://docs.acme.example/guide")}
-    assert acme.id in access_mod.user_projects(athena.db, "priya")  # she works what she added
+    assert acme.id not in access_mod.user_projects(athena.db, "priya")  # a Lead sees every product anyway (round 8)
+    assert scope_for(athena.identity.get("priya")).allows(acme.id)
     assert started == [] and "next round" in out.content  # the chat app's own process hands learning to the server
     assert acme.id in athena.db.kv_get(*LEARN)
     assert athena.chatsetup.tick() == 1 and started == [(acme.id, "priya")] and athena.db.kv_get(*LEARN) == {}
@@ -231,8 +239,11 @@ async def test_an_admin_gives_people_projects_in_the_records_people_reads(athena
     assert access_mod.user_projects(athena.db, "sam") == sorted([klasio, dokan])
     await call(athena, "alex", "give_projects", {"person": "Sam", "projects": ["Klasio"], "mode": "remove"})
     assert access_mod.user_projects(athena.db, "sam") == [dokan]
-    for who, args, words in (("priya", {"person": "sam", "projects": ["Klasio"]}, "Only Admins can give people products"),
+    out, asked = await call(athena, "priya", "give_projects", {"person": "sam", "projects": ["Klasio"]})  # a Lead may
+    assert asked == ["Give Sam Klasio (now: Dokan)"] and access_mod.user_projects(athena.db, "sam") == sorted([klasio, dokan])
+    for who, args, words in (("sam", {"person": "sam", "projects": ["Klasio"]}, "Only Admins and Leads can give people products"),
                              ("alex", {"person": "alex", "projects": ["Klasio"]}, "Admins see every product"),
+                             ("priya", {"person": "priya", "projects": ["Klasio"]}, "Leads see every product"),
                              ("alex", {"person": "nobody", "projects": ["Klasio"]}, "Settings → People")):
         out, asked = await call(athena, who, "give_projects", args)
         assert out.is_error and words in out.content and asked == [], args
@@ -240,11 +251,10 @@ async def test_an_admin_gives_people_projects_in_the_records_people_reads(athena
 
 async def test_who_sees_people_and_projects(athena):
     out, _ = await call(athena, "sam", "list_people", {})
-    assert out.content.startswith("Not allowed: Admins and Leads")
-    out, _ = await call(athena, "priya", "list_people", {})
-    assert "Sam" in out.content and "Alex" not in out.content and "Dokan" not in out.content
-    out, _ = await call(athena, "alex", "list_people", {})
-    assert "Vic" in out.content and "every product" in out.content
+    assert out.content.startswith("Not allowed: Admins, Leads and Viewers")
+    for who in ("priya", "vic", "alex"):  # Leads and Viewers see everyone, like Admins (round 8)
+        out, _ = await call(athena, who, "list_people", {})
+        assert "Sam" in out.content and "Alex" in out.content and "Vic" in out.content and "every product" in out.content
     out, _ = await call(athena, "sam", "show_projects", {})
     assert "Klasio" in out.content and "Dokan" not in out.content and "Admins and Leads change goals" in out.content
     out, _ = await call(athena, "priya", "show_projects", {"project": "Klasio"})
@@ -290,7 +300,7 @@ async def test_auto_send_stays_within_what_projects_and_the_admin_allow(athena):
 async def test_my_profile_shows_hours_auto_send_and_quests(athena):
     out, _ = await call(athena, "sam", "show_my_profile", {})
     me = json.loads(out.content)
-    assert me["working_hours"] == "Mon–Fri 09:00–17:30 (UTC)" and me["role"] == "Support engineer"
+    assert me["working_hours"] == "Mon–Fri 09:00–17:30 (UTC)" and me["role"] == "Engineer"
     assert me["hours_by_day"]["Monday"] == "09:00–17:30" and "Saturday" not in me["hours_by_day"]
     assert me["auto_send"]["most_you_may_choose"] == "off" and me["quests_today"] == "Nothing for you today yet."
 
@@ -305,8 +315,8 @@ async def test_an_admin_turns_a_feature_on_through_the_dashboards_override(athen
     assert "features" in athena.config_layer.pending_restart()
     out, asked = await call(athena, "alex", "set_feature", {"feature": "vuln_watch", "on": True})
     assert out.is_error and "already on (it waits for a restart)" in out.content and asked == []
-    out, _ = await call(athena, "priya", "set_feature", {"feature": "risk_flags", "on": True})
-    assert out.is_error and "Only Admins can turn features on or off" in out.content
+    out, _ = await call(athena, "sam", "set_feature", {"feature": "risk_flags", "on": True})
+    assert out.is_error and "Only Admins and Leads can turn features on or off" in out.content
 
 
 async def test_an_admin_changes_a_setting_and_hears_whether_it_needs_a_restart(athena):
@@ -324,7 +334,7 @@ async def test_an_admin_changes_a_setting_and_hears_whether_it_needs_a_restart(a
         out, asked = await call(athena, "alex", "set_config_value", {"path": path, "value": value})
         assert out.is_error and words in out.content and asked == [], path
     out, _ = await call(athena, "sam", "set_config_value", {"path": "policy.stall_hours", "value": "4"})
-    assert out.is_error and "Only Admins" in out.content
+    assert out.is_error and "Only Admins and Leads" in out.content
     out, _ = await call(athena, "sam", "show_features", {})
     assert "vuln_watch" in out.content and "dashboard_changes_allowed" not in out.content
 
@@ -402,7 +412,7 @@ async def test_the_chat_app_can_only_do_what_the_person_may(athena, monkeypatch)
     assert not any(m.get("method") == "session/request_permission" for m in pipe.out)
     failed = [m["params"]["update"] for m in pipe.out if m.get("method") == "session/update"
               and m["params"]["update"].get("status") == "failed"]
-    assert "Only Admins can turn features on or off" in failed[0]["content"][0]["content"]["text"]
+    assert "Only Admins and Leads can turn features on or off" in failed[0]["content"][0]["content"]["text"]
     assert athena.config_layer.effective().features.get("risk_flags") is not True
     rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}],
                                        "_meta": {"athena": {"person": "ghost"}}})

@@ -16,7 +16,7 @@
     <section class="cx-section">
       <div class="spread"><h2 class="mt-0 mb-0">Voice for chat</h2>{{ cx.state_pill(cv.state, cv.words) }}</div>
       <p class="cx-note">Read aloud, voice mode and dictation in the chat use this ElevenLabs voice instead of the browser's. The key stays on this server: the chat app asks Athena, Athena asks ElevenLabs, and no audio is kept. Without it, the chat keeps using the browser's own voices.</p>
-      {% if off %}{{ ui.callout("Only Admins change the team's voice.", 'info') }}{% endif %}
+      {% if off %}{{ ui.callout("Only Admins and Leads change the team's voice.", 'info') }}{% endif %}
       <div class="form-rows">
         <label class="frow" for="cv-key"><span class="frow-label">API key</span>
           <input type="password" id="cv-key" name="key" autocomplete="off" spellcheck="false" aria-describedby="cv-key-h"{% if off %} disabled{% endif %}

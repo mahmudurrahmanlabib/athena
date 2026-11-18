@@ -59,7 +59,7 @@
   <form method="post" action="/settings/teams/unassigned" data-autosave class="pp-box">
     <input type="hidden" name="token" value="{{ csrf }}">
     <div class="pp-line">
-      <span class="pp-line-text"><span id="un-l">Every Lead, Support engineer and Viewer sees them</span><span class="meta">On: someone triages them. Off: only Admins see them until a product is set, so make sure an Admin triages every day.</span></span>
+      <span class="pp-line-text"><span id="un-l">Engineers see them too</span><span class="meta">On: someone triages them. Off: only Admins, Leads and Viewers see them until a product is set, so make sure an Admin or Lead triages every day.</span></span>
       <label class="toggle"><input type="checkbox" role="switch" name="visible" value="on" aria-labelledby="un-l"{% if settings.unassigned_cases_visible %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span></label>
       <button class="sm save-btn">Save</button>
     </div>

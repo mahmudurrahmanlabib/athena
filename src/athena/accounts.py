@@ -25,14 +25,20 @@ from sqlalchemy import func, select
 from . import totp
 from .db import Database, now
 from .db_accounts import LoginEvent, User, UserSession
-from .identity import CHAT_SURFACES, ROLES, Principal
+from .identity import CHAT_SURFACES, READ_ONLY_WORDS, ROLE_ALIASES, ROLES, Principal, normalize_role
 from .secretbox import SecretBox
 
-# The most a role may approve (PRD R15). Roles at 0 are not reviewers at all.
-ROLE_MAX_LEVEL = {"admin": 5, "lead": 4, "support_engineer": 3, "engineer": 0, "operator": 0, "viewer": 0}
+# The most a role may approve (PRD R15, four roles since round 8). Roles at 0 are not reviewers at all.
+ROLE_MAX_LEVEL = {"admin": 5, "lead": 4, "engineer": 3, "viewer": 0}
 REVIEWER_ROLES = frozenset(r for r, cap in ROLE_MAX_LEVEL.items() if cap > 0)
-ROLE_LABELS = {"admin": "Admin", "operator": "Operator", "lead": "Lead", "support_engineer": "Support engineer",
-               "engineer": "Engineer", "viewer": "Viewer"}
+ROLE_LABELS = {"admin": "Admin", "lead": "Lead", "engineer": "Engineer", "viewer": "Viewer"}
+# Old role names still found in the audit log (a person's history says what they were then).
+OLD_ROLE_LABELS = {"support_engineer": "Support engineer", "operator": "Operator"}
+
+
+def role_label(role: str | None) -> str:
+    """A role's name for people, old names included: "Support engineer" in a history from before round 8."""
+    return ROLE_LABELS.get(role or "") or OLD_ROLE_LABELS.get(role or "") or (role or "")
 _EMAIL = re.compile(r"^[^@\s]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$")
 _ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _DOMAIN = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
@@ -54,6 +60,14 @@ class AccountError(Exception):
     """A refusal the person can act on; the message is safe to show."""
 
 
+class NotAllowed(AccountError):
+    """The person asking may not do this (a Lead changing an Admin, a Viewer changing anything): HTTP 403."""
+
+
+LEAD_ADMIN_WORDS = "Leads can't change an Admin's account: ask an Admin"
+LEAD_MAKE_ADMIN_WORDS = "Leads can't make anyone an Admin: ask an Admin"
+
+
 class AccessSettings(BaseModel):
     """Settings → Access. Stored in the database (kv access/settings), changed by Admins."""
 
@@ -66,8 +80,8 @@ class AccessSettings(BaseModel):
     login_max_tries: int = Field(8, ge=3, le=100)
     login_window_minutes: float = Field(10, ge=1, le=24 * 60)
     totp_allowed: bool = True  # people may turn on 2FA for their own account
-    # With per-team access: cases with no product yet are visible to every Lead, Support engineer and Viewer, so someone
-    # triages them. Off: only Admins see them until a product is set.
+    # With per-team access: cases with no product yet are visible to Engineers too, so someone triages them (Admins,
+    # Leads and Viewers see every case anyway). Off: Engineers don't see them until a product is set.
     unassigned_cases_visible: bool = True
     # A temporary password (new account or Admin reset) that hasn't been used to choose a real one stops working after
     # this long; the Admin makes a new one. Admin screens show each one's age.
@@ -116,12 +130,13 @@ def temporary_password() -> str:
 
 def principal_of(u: User) -> Principal:
     tg = int(u.telegram_id) if u.telegram_id and u.telegram_id.lstrip("-").isdigit() else None
-    return Principal(id=u.id, name=u.name, email=u.email, role=u.role, max_level=effective_level(u.role, u.max_level),
+    role = normalize_role(u.role)
+    return Principal(id=u.id, name=u.name, email=u.email, role=role, max_level=effective_level(role, u.max_level),
                      slack_user_id=u.slack_user_id or None, mattermost_user_id=u.mattermost_user_id or None, telegram_id=tg)
 
 
 def effective_level(role: str, max_level: int) -> int:
-    return max(0, min(int(max_level), ROLE_MAX_LEVEL.get(role, 0)))
+    return max(0, min(int(max_level), ROLE_MAX_LEVEL.get(ROLE_ALIASES.get(role, role), 0)))
 
 
 def user_row(u: User) -> dict[str, Any]:
@@ -243,6 +258,8 @@ class Accounts:
         """A new account with a temporary password (made up unless given), which must be changed at first sign-in.
         Returns the account and that password, which is shown once and never stored."""
         email = normalize_email(email)
+        role = ROLE_ALIASES.get(role, role)
+        self.check_actor(by, role=role)
         if not _EMAIL.match(email):
             raise AccountError("enter a valid email address")
         settings = self.settings()
@@ -272,6 +289,12 @@ class Accounts:
         unknown = set(changes) - allowed
         if unknown:
             raise AccountError(f"can't change {', '.join(sorted(unknown))} here")
+        if "role" in changes:
+            changes["role"] = ROLE_ALIASES.get(changes["role"], changes["role"])
+        target = self.get(user_id)
+        if target is None:
+            raise AccountError("no such account")
+        self.check_actor(by, target, role=changes.get("role"))
         with self.db.session() as s:
             u = s.get(User, user_id)
             if u is None:
@@ -318,14 +341,47 @@ class Accounts:
         self.db.audit(self.org_id, by, "user.updated", user_id=user_id, changes=sorted(changes), **extra)
         return self.get(user_id)  # type: ignore[return-value]
 
+    def check_actor(self, by: str | None, target: User | None = None, *, role: str | None = None) -> None:
+        """Whether the account `by` may change `target` (and give it `role`), else NotAllowed. Admins may change anyone.
+        A Lead never overrides an Admin: no change to an Admin's account, and nobody made an Admin. A Viewer or an
+        Engineer changes nobody else's account. Anyone may change their own (a Lead may step down, never up).
+        Athena's own actors (athena.yaml, setup, the CLI) aren't accounts and may."""
+        actor = self.get(by) if by else None
+        if actor is None:
+            return
+        mine = normalize_role(actor.role)
+        if mine == "admin":
+            return
+        new = ROLE_ALIASES.get(role, role) if role is not None else None
+        if target is not None and target.id == actor.id and (new is None or new == mine or (mine == "lead" and new != "admin")):
+            return
+        if mine == "viewer":
+            raise NotAllowed(READ_ONLY_WORDS)
+        if mine != "lead":
+            raise NotAllowed("only Admins and Leads change other people's accounts")
+        if target is not None and normalize_role(target.role) == "admin":
+            raise NotAllowed(LEAD_ADMIN_WORDS)
+        if new == "admin":
+            raise NotAllowed(LEAD_MAKE_ADMIN_WORDS)
+
+    def may_change(self, by: str | None, target: User | None) -> bool:
+        """check_actor as a yes or no, for pages that show or hide a control."""
+        try:
+            self.check_actor(by, target)
+        except NotAllowed:
+            return False
+        return True
+
     def yaml_locked(self, user: User | None) -> bool:
         """A reviewer copied from athena.yaml and still listed there: their role and level are changed there."""
         return user is not None and user.source == "athena.yaml" and user.id in self.yaml_ids
 
     def sign_out_everywhere(self, user_id: str, *, by: str, keep: str | None = None) -> int:
         """End every session the account has (but `keep`, the caller's own). Audited; returns how many ended."""
-        if self.get(user_id) is None:
+        target = self.get(user_id)
+        if target is None:
             raise AccountError("no such account")
+        self.check_actor(by, target)
         n = self.revoke_sessions(user_id, keep=keep)
         self.db.audit(self.org_id, by, "user.signed_out", user_id=user_id, sessions=n)
         return n
@@ -342,6 +398,7 @@ class Accounts:
             raise AccountError("no such account")
         if user_id == by:
             raise AccountError("you can't delete your own account")
+        self.check_actor(by, u)
         if self.yaml_locked(u):
             raise AccountError(f"{user_id} is a reviewer in athena.yaml: remove them there first")
         tables = set(inspect(self.db.engine).get_table_names())
@@ -376,6 +433,10 @@ class Accounts:
     def reset_password(self, user_id: str, *, by: str) -> str:
         """A new temporary password, which must be changed at next sign-in. Ends every session the account has."""
         temp = temporary_password()
+        target = self.get(user_id)
+        if target is None:
+            raise AccountError("no such account")
+        self.check_actor(by, target)
         with self.db.session() as s:
             u = s.get(User, user_id)
             if u is None:
@@ -594,7 +655,13 @@ class Accounts:
         self.db.audit(self.org_id, user_id, "user.totp_enabled", user_id=user_id)
 
     def disable_totp(self, user_id: str, *, by: str, password: str | None = None) -> None:
-        """Turn 2FA off: by the person (with their password), or by an Admin for someone who lost their device."""
+        """Turn 2FA off: by the person (with their password), or by an Admin or Lead for someone who lost their device
+        (a Lead never for an Admin)."""
+        if by != user_id:
+            target = self.get(user_id)
+            if target is None:
+                raise AccountError("no such account")
+            self.check_actor(by, target)
         with self.db.session() as s:
             u = s.get(User, user_id)
             if u is None:
@@ -673,9 +740,10 @@ class Accounts:
 
 
 def _yaml_role(r: Any) -> str:
-    """A reviewer's role in athena.yaml: as written, else from their level."""
-    role = getattr(r, "role", None) or ("admin" if r.max_level >= 5 else "lead" if r.max_level >= 4 else "support_engineer")
-    return role if role in ROLES else "support_engineer"
+    """A reviewer's role in athena.yaml: as written (an old name such as support_engineer or operator is read as its
+    role now: identity.ROLE_ALIASES), else from their level."""
+    role = getattr(r, "role", None) or ("admin" if r.max_level >= 5 else "lead" if r.max_level >= 4 else "engineer")
+    return normalize_role(role)
 
 
 def yaml_locked_words(user_id: str) -> str:

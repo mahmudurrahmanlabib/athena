@@ -140,7 +140,7 @@ def test_people_channels_and_product_steps(tmp_path, monkeypatch):
     c = admin_client(athena)
     try:
         token = csrf_of(c.get("/setup?step=users").text)
-        r = c.post("/setup/users", data={"token": token, "email": "sam@example.com", "name": "Sam", "role": "support_engineer"})
+        r = c.post("/setup/users", data={"token": token, "email": "sam@example.com", "name": "Sam", "role": "engineer"})
         assert r.status_code == 200 and "shown once" in r.text and athena.accounts.by_email("sam@example.com").must_change_password
         c.post("/setup/skip/users", data={"token": token})
         page = c.get("/setup?step=team_channel&type=chat_webhook").text
@@ -202,10 +202,16 @@ def test_health_page_and_api(tmp_path, monkeypatch):
         assert c.post("/settings/health/test/desk", data={"token": token}).status_code == 200
     finally:
         c.__exit__(None, None, None)
-    athena.accounts.create(email="kim@example.com", role="lead", by="ada", password=PW, must_change=False)
-    with TestClient(create_app(athena, run_loop=False)) as lead:
-        lead.post("/api/auth/login", json={"email": "kim@example.com", "password": PW})
-        assert lead.get("/settings/health").status_code == 403 and lead.get("/api/health/details").status_code == 403
+    athena.accounts.create(email="kim@example.com", role="engineer", by="ada", password=PW, must_change=False)
+    with TestClient(create_app(athena, run_loop=False)) as eng:  # Engineers have no Health (round 8)
+        eng.post("/api/auth/login", json={"email": "kim@example.com", "password": PW})
+        assert eng.get("/settings/health").status_code == 403 and eng.get("/api/health/details").status_code == 403
+    athena.accounts.create(email="vee@example.com", role="viewer", by="ada", password=PW, must_change=False)
+    with TestClient(create_app(athena, run_loop=False)) as viewer:  # Viewers look, never act
+        viewer.post("/api/auth/login", json={"email": "vee@example.com", "password": PW})
+        assert viewer.get("/settings/health").status_code == 200
+        r = viewer.post("/settings/health/test/desk", data={"token": csrf_of(viewer.get("/settings/health").text)})
+        assert r.status_code == 403 and r.json()["detail"] == "Viewers can look but not change anything"
 
 
 def ctx(tmp_path) -> ConnectorContext:

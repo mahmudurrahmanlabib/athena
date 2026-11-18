@@ -21,7 +21,7 @@ from athena.web.ui import PROJECT_COOKIE
 from conftest import FakeClient, make_config
 
 PW = "correct horse battery staple"
-PEOPLE = {"alex": "admin", "priya": "lead", "sam": "support_engineer", "nadia": "support_engineer", "olu": "operator"}
+PEOPLE = {"alex": "admin", "priya": "lead", "sam": "engineer", "nadia": "engineer", "olu": "viewer"}
 SHELL = 'aria-label="Main"'  # the console's sidebar nav
 WIZARD = "wizard-foot"
 
@@ -131,11 +131,12 @@ def test_settings_routines_is_for_admins_and_leads(athena, alex):
     assert alex.get("/settings/routines").status_code == 200
     with _client(athena, "priya") as c:
         html = c.get("/settings/routines").text
-        assert "Routines" in html and "Klasio" in html and "Dokan" not in html.split("<main")[1]  # only her project
-    for name in ("sam", "olu"):
-        with _client(athena, name) as c:
-            assert c.get("/settings/routines").status_code == 403
-            assert c.get("/settings/routines/klasio/tech-watch").status_code in (403, 404)
+        assert "Routines" in html and "Klasio" in html and "Dokan" in html.split("<main")[1]  # a Lead: every product
+    with _client(athena, "olu") as c:
+        assert c.get("/settings/routines").status_code == 200  # a Viewer looks (round 8)
+    with _client(athena, "sam") as c:
+        assert c.get("/settings/routines").status_code == 403
+        assert c.get("/settings/routines/klasio/tech-watch").status_code in (403, 404)
     from athena.web.ui import SETTINGS_LINKS
 
     assert SETTINGS_LINKS["routines"].href == "/settings/routines"
@@ -305,11 +306,15 @@ def test_the_watch_mode_is_the_admins(athena, alex):
     r = alex.post("/watched-pages/mode", data={"token": token, "mode": "builtin", "flow": "setup", "next": "tools"},
                   follow_redirects=False)
     assert r.headers["location"].startswith("/setup/tools") and watch_mode(athena.db) == "builtin"
-    for name in ("priya", "olu"):
-        with _client(athena, name) as c:
-            html = c.get("/watched-pages").text
-            assert 'name="mode" value="own"' not in html and "Set by an admin" in html
-            assert c.post("/watched-pages/mode", data={"token": _token(html), "mode": "off"}).status_code == 403
+    with _client(athena, "olu") as c:  # a Viewer sees it, can't change it
+        html = c.get("/watched-pages").text
+        assert 'name="mode" value="own"' not in html and "Set by an admin" in html
+        assert c.post("/watched-pages/mode", data={"token": _token(html), "mode": "off"}).status_code == 403
+    with _client(athena, "priya") as c:  # a Lead can (round 8)
+        html = c.get("/watched-pages").text
+        assert 'name="mode" value="own"' in html
+        c.post("/watched-pages/mode", data={"token": _token(html), "mode": "own"})
+        assert watch_mode(athena.db) == "own"
     with _client(athena, "sam") as c:
         assert c.get("/watched-pages").status_code == 403
 

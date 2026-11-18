@@ -28,7 +28,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     a = Athena(make_config(tmp_path, features={"accounts": True, "product_onboarding": True}), client=FakeClient([]))
     a.accounts.hasher = FAST  # type: ignore[union-attr]
-    for email, role, name in (("nadia@example.com", "lead", "Nadia Karim"), ("sam@example.com", "support_engineer", "Sam Rivera"),
+    for email, role, name in (("nadia@example.com", "lead", "Nadia Karim"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("vic@example.com", "viewer", "Vic Viewer")):
         user, temp = a.accounts.create(email=email, role=role, name=name, by="test")
         a.accounts.change_password(user.id, temp, GOOD)

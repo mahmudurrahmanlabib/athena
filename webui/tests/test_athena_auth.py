@@ -27,8 +27,8 @@ async def fake_athena(aiohttp_server):
     def body_for(email: str) -> dict:
         u = users[email]
         return {"signed_in": True, "must_change_password": u["must_change"], "expires_at": "2099-01-01T00:00:00Z",
-                "user": {"id": email.split("@")[0], "email": email, "name": u["name"], "role": "support_engineer",
-                         "role_label": "Support engineer", "max_level": 3, "reviewer": True, "totp_enabled": bool(u["otp"])}}
+                "user": {"id": email.split("@")[0], "email": email, "name": u["name"], "role": "engineer",
+                         "role_label": "Engineer", "max_level": 3, "reviewer": True, "totp_enabled": bool(u["otp"])}}
 
     def who(request: web.Request) -> str | None:
         auth = request.headers.get("Authorization", "")

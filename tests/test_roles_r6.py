@@ -1,10 +1,10 @@
 """Round 6: per-person edits on Settings → People, mainly promotion and demotion (web/people_roles.py).
 
-Covers: the Role card (current role in words, the six roles with their levels, Promote/Demote/Change), the confirmation
+Covers: the Role card (current role in words, the four roles with their levels, Promote/Demote/Change), the confirmation
 that says exactly what changes before anything is saved, approval levels (the role's default, a lower account level,
 a level per project), the last-Admin guards (demote, disable), demoting yourself, athena.yaml reviewers read-only (and
 applied at start), audit + history + the person's notification, open sessions using the new role on their next
-request, CSRF, non-Admins refused, the other small cards (name and title, email, sign out everywhere, the account
+request, CSRF, Engineers refused (round 8: Leads manage People too, never an Admin: tests/test_roles_r8.py), the other small cards (name and title, email, sign out everywhere, the account
 actions' confirmations), the People list's "…" menu, and that no chat tool changes roles.
 """
 
@@ -45,7 +45,7 @@ def _athena(tmp_path, monkeypatch, **features) -> Athena:
                                   ConnectorConfig(type="fake", name="dokan-mail", product="dokan")])
     a = Athena(cfg, client=FakeClient([]))
     a.accounts.hasher = FAST
-    for email, role, name in (("ada@example.com", "admin", "Ada Lovelace"), ("sam@example.com", "support_engineer", "Sam Rivera"),
+    for email, role, name in (("ada@example.com", "admin", "Ada Lovelace"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("kim@example.com", "lead", "Kim Park"), ("vic@example.com", "viewer", "Vic Stone")):
         user, temp = a.accounts.create(email=email, role=role, name=name, by="test")
         a.accounts.change_password(user.id, temp, PW)
@@ -100,15 +100,16 @@ def _only_ada_is_admin(athena: Athena) -> None:
 # ----- the Role card and its confirmation ----------------------------------------------------------------------------
 
 
-def test_role_card_says_the_role_in_words_and_offers_all_six(athena, ada):
+def test_role_card_says_the_role_in_words_and_offers_all_four(athena, ada):
     page = ada.get("/settings/users/sam").text
-    assert 'id="pp-role-h">Role<' in page and "Works their projects’ cases and approves each customer reply." in page
-    # one dropdown with all six roles, the current one picked; Save posts it straight away (confirm=yes)
-    card = page[page.index('id="pp-role-h"'):page.index("projects and inboxes") if "projects and inboxes" in page else None]
-    for role, label in (("admin", "Admin"), ("lead", "Lead"), ("support_engineer", "Support engineer"),
-                        ("engineer", "Engineer"), ("viewer", "Viewer"), ("operator", "Operator")):
+    line = "Works only the products an Admin or Lead gives them. Approves up to L3 there."
+    assert 'id="pp-role-h">Role<' in page and line in page
+    # one dropdown with the four roles, the current one picked; Save posts it straight away (confirm=yes)
+    card = page[page.index('id="pp-role-h"'):page.index("Products and inboxes")]
+    for role, label in (("admin", "Admin"), ("lead", "Lead"), ("engineer", "Engineer"), ("viewer", "Viewer")):
         assert re.search(rf'<option value="{role}" data-line="[^"]+"( selected)?>{label}</option>', card), label
-    assert '<option value="support_engineer" data-line="Works their projects’ cases and approves each customer reply." selected>' in card
+    assert card.count("<option") == 4
+    assert f'<option value="engineer" data-line="{line}" selected>' in card
     assert 'action="/settings/users/sam/role" data-quick-role' in page and 'name="confirm" value="yes"' in card
 
 
@@ -118,60 +119,61 @@ def test_promote_shows_exactly_what_changes_then_saves(athena, ada):
     assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
     text = page.text
     assert "Promote Sam Rivera to Lead?" in text
-    assert ("Sam becomes a Lead: approves up to L4 on Klasio, works their projects’ cases, sets goals and routines for "
-            "their projects and verifies knowledge.") in text
-    assert "Support engineer" in text and "Approves up to L3 on Klasio" in text and "Approves up to L4 on Klasio" in text
-    assert "<b>Now also</b> sets goals and routines for their projects; verifies knowledge." in text
+    assert ("Sam becomes a Lead: approves up to L4 on every product, sees every product and inbox, manages People and "
+            "Settings (never an Admin’s account), looks after connections and Health and sets goals, routines and "
+            "knowledge.") in text
+    assert "Engineer" in text and "Approves up to L3 on Klasio" in text and "Approves up to L4 on every product" in text
+    assert ("<b>Now also</b> sees every product and inbox; manages People and Settings (never an Admin’s account); looks "
+            "after connections and Health; sets goals, routines and knowledge.") in text
+    assert "Sam will see every product and inbox and can change anyone’s access except an Admin’s." in text
     assert "Sam gets a notification." in text and "Recorded in the audit log under Ada Lovelace" in text
     assert ">Promote Sam</button>" in text and 'name="confirm" value="yes"' in text
-    assert _role(athena, "sam") == ("support_engineer", 3)  # looking changes nothing
+    assert _role(athena, "sam") == ("engineer", 3)  # looking changes nothing
     token = _token(ada)
     r = ada.post("/settings/users/sam/role", data={"token": token, "role": "lead", "level": "", "confirm": "yes"},
                  follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/settings/users/sam?done=role"
     assert _role(athena, "sam") == ("lead", 4) and scope_for(athena.identity.get("sam")).level_for(klasio) == 4
     last = _audit(athena, "user.updated")[-1]
-    assert last.actor == "ada" and last.detail["from_role"] == "support_engineer" and last.detail["role"] == "lead"
+    assert last.actor == "ada" and last.detail["from_role"] == "engineer" and last.detail["role"] == "lead"
     assert last.detail["from_level"] == 3 and last.detail["max_level"] == 4
-    assert "promoted them from Support engineer to Lead" in ada.get("/settings/users/sam").text
+    assert "promoted them from Engineer to Lead" in ada.get("/settings/users/sam").text
 
 
 def test_demote_and_change_each_way(athena, ada):
     token = _token(ada)
-    text = ada.get("/settings/users/kim/role?role=support_engineer").text
-    assert "Demote Kim Park to Support engineer?" in text and ">Demote Kim</button>" in text and "pp-confirm danger" in text
-    assert "<b>No longer</b> sets goals and routines for their projects; verifies knowledge." in text
+    text = ada.get("/settings/users/kim/role?role=engineer").text
+    assert "Demote Kim Park to Engineer?" in text and ">Demote Kim</button>" in text and "pp-confirm danger" in text
+    assert ("<b>No longer</b> sees every product and inbox; manages People and Settings (never an Admin’s account); "
+            "looks after connections and Health; sets goals, routines and knowledge.") in text
     assert "Drafts already waiting above L3 stay waiting for someone cleared for them." in text
-    ada.post("/settings/users/kim/role", data={"token": token, "role": "support_engineer", "confirm": "yes"})
-    assert _role(athena, "kim") == ("support_engineer", 3)
+    ada.post("/settings/users/kim/role", data={"token": token, "role": "engineer", "confirm": "yes"})
+    assert _role(athena, "kim") == ("engineer", 3)
     # to a role that never approves
     text = ada.get("/settings/users/kim/role?role=viewer").text
-    assert "Kim becomes a Viewer: never approves and reads their projects’ work without changing it." in text
-    assert "<b>No longer</b> approves anything; works their projects’ cases." in text
+    assert ("Kim becomes a Viewer: never approves, sees every product and inbox, sees the Admin pages (People, Settings, "
+            "connections, Health) and changes nothing.") in text
+    assert ("<b>No longer</b> approves anything; sees only the products an Admin or Lead gives them; works their "
+            "products’ cases.") in text
     ada.post("/settings/users/kim/role", data={"token": token, "role": "viewer", "confirm": "yes"})
     assert _role(athena, "kim") == ("viewer", 0)
-    # sideways: neither approves, so it's a change
-    text = ada.get("/settings/users/vic/role?role=operator").text
-    assert "Make Vic Stone an Operator?" in text and ">Change Vic</button>" in text
-    ada.post("/settings/users/vic/role", data={"token": token, "role": "operator", "confirm": "yes"})
-    assert _role(athena, "vic") == ("operator", 0)
     # and back up the ladder
     ada.post("/settings/users/vic/role", data={"token": token, "role": "admin", "confirm": "yes"})
     assert _role(athena, "vic") == ("admin", 5)
     history = ada.get("/settings/users/kim").text
-    assert "demoted them from Lead to Support engineer" in history and "demoted them from Support engineer to Viewer" in history
-    assert "moved them from Viewer to Operator" in ada.get("/settings/users/vic").text
+    assert "demoted them from Lead to Engineer" in history and "demoted them from Engineer to Viewer" in history
+    assert "promoted them from Viewer to Admin" in ada.get("/settings/users/vic").text
 
 
 def test_without_confirm_nothing_changes(athena, ada):
     token = _token(ada)
     r = ada.post("/settings/users/sam/role", data={"token": token, "role": "lead"})
-    assert r.status_code == 200 and "Promote Sam Rivera to Lead?" in r.text and _role(athena, "sam")[0] == "support_engineer"
+    assert r.status_code == 200 and "Promote Sam Rivera to Lead?" in r.text and _role(athena, "sam")[0] == "engineer"
     r = ada.post("/settings/users/sam/role", headers=FETCH, data={"token": token, "role": "lead"})
     assert r.status_code == 409 and r.json()["confirm"]["button"] == "Promote Sam"
-    assert _role(athena, "sam")[0] == "support_engineer"
+    assert _role(athena, "sam")[0] == "engineer"
     # the same role and level again: nothing to save, and the button says so
-    text = ada.get("/settings/users/sam/role?role=support_engineer").text
+    text = ada.get("/settings/users/sam/role?role=engineer").text
     assert "Nothing would change" in text and "disabled>Save the level</button>" in text
 
 
@@ -183,11 +185,11 @@ def test_levels_default_from_the_role_with_an_override_within_it(athena, ada):
     klasio, dokan = _pid(athena, "klasio"), _pid(athena, "dokan")
     # a lower account level for a new Lead
     text = ada.get("/settings/users/sam/role?role=lead&level=2").text
-    assert "Sam becomes a Lead: approves up to L2 on Klasio" in text
+    assert "Sam becomes a Lead: approves up to L2 on every product" in text
     ada.post("/settings/users/sam/role", data={"token": token, "role": "lead", "level": "2", "confirm": "yes"})
     assert _role(athena, "sam") == ("lead", 2)
     # above what the role allows is refused, whatever the form says
-    r = ada.post("/settings/users/vic/role", headers=FETCH, data={"token": token, "role": "support_engineer", "level": "4",
+    r = ada.post("/settings/users/vic/role", headers=FETCH, data={"token": token, "role": "engineer", "level": "4",
                                                                   "confirm": "yes"})
     assert r.status_code == 422 and "approves at most L3" in r.json()["error"] and _role(athena, "vic")[0] == "viewer"
     r = ada.post("/settings/users/vic/role", headers=FETCH, data={"token": token, "role": "viewer", "level": "1", "confirm": "yes"})
@@ -200,13 +202,13 @@ def test_levels_default_from_the_role_with_an_override_within_it(athena, ada):
     assert kim.level_for(klasio) == 4 and kim.level_for(dokan) == 2
     assert "set their approvals on Dokan to L2" in ada.get("/settings/users/kim").text
     # a demotion lowers a project's own level to the new role's most; "" goes back to the account level
-    ada.post("/settings/users/kim/role", data={"token": token, "role": "support_engineer", f"lv:{klasio}": "4",
+    ada.post("/settings/users/kim/role", data={"token": token, "role": "engineer", f"lv:{klasio}": "4",
                                                f"lv:{dokan}": "", "confirm": "yes"})
     kim = scope_for(athena.identity.get("kim"))
     assert kim.level_for(klasio) == 3 and kim.level_for(dokan) == 3
     # an Admin approves on every project: their own per-project rows go
     text = ada.get("/settings/users/kim/role?role=admin").text
-    assert "Their own per-project levels (Klasio) are cleared" in text and "approves up to L5 on every project" in text
+    assert "Their own per-product levels (Klasio) are cleared" in text and "approves up to L5 on every product" in text
     ada.post("/settings/users/kim/role", data={"token": token, "role": "admin", "confirm": "yes"})
     with athena.db.session() as s:
         assert not list(s.scalars(select(ProductLevel).where(ProductLevel.subject == "user:kim")))
@@ -218,7 +220,7 @@ def test_without_team_scope_levels_apply_everywhere_and_say_so(tmp_path, monkeyp
     c = _client(athena)
     try:
         text = c.get("/settings/users/sam/role?role=lead").text
-        assert "Sam becomes a Lead: approves up to L4 on every project" in text
+        assert "Sam becomes a Lead: approves up to L4 on every product" in text
         assert 'name="lv:' not in c.get("/settings/users/sam").text  # per-project levels aren't applied yet
     finally:
         c.__exit__(None, None, None)
@@ -240,9 +242,9 @@ def test_the_last_enabled_admin_is_never_demoted_or_disabled(athena, ada):
     r = ada.post("/settings/users/ada/disable", headers=FETCH, data={"token": token})
     assert r.status_code == 422 and not athena.accounts.get("ada").disabled
     with pytest.raises(AccountError, match="last Admin"):  # the API and the CLI go through the same check
-        athena.accounts.update("ada", by="kim", role="lead")
+        athena.accounts.update("ada", by="cli", role="lead")
     with pytest.raises(AccountError, match="last Admin"):
-        athena.accounts.update("ada", by="kim", disabled=True)
+        athena.accounts.update("ada", by="cli", disabled=True)
     listing = ada.get("/settings/users").text
     assert 'action="/settings/users/ada/role"' not in listing and "/settings/users/ada/delete" not in listing  # yourself
     assert "/settings/users/ada/disable" not in listing
@@ -257,16 +259,23 @@ def test_the_last_enabled_admin_is_never_demoted_or_disabled(athena, ada):
 def test_an_admin_demoting_themselves_is_warned_first(athena, ada):
     token = _token(ada)
     page = ada.get("/settings/users/ada").text
-    assert "This is you. If you pick another role you lose People and Settings as soon as you save." in page
+    assert "This is you. Only another Admin can make you an Admin again if you pick another role." in page
     text = ada.get("/settings/users/ada/role?role=lead").text
     assert "Demote yourself to Lead?" in text and "You are demoting yourself." in text and ">Demote myself</button>" in text
+    assert "As a Lead you keep People and Settings but can’t change an Admin’s account" in text
     assert "only another Admin can make you an Admin again" in text
     r = ada.post("/settings/users/ada/role", data={"token": token, "role": "lead", "confirm": "yes"}, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/account?done=role"
+    assert r.status_code == 303 and r.headers["location"] == "/settings/users/ada?done=role"  # a Lead keeps People
     assert _role(athena, "ada") == ("lead", 4)
-    assert ada.get("/settings/users").status_code == 403  # the very next request knows
+    assert ada.get("/settings/users").status_code == 200
     assert "demoted themselves from Admin to Lead" in people_mod.People(athena).history(
         athena.accounts.get("ada"), {"ada": "Ada Lovelace"}, {}, people_mod.ZoneInfo("UTC"))[0]["text"]
+    # down to Engineer: People goes as soon as it is saved
+    text = ada.get("/settings/users/ada/role?role=engineer").text
+    assert "As an Engineer you lose People and Settings, this page included" in text
+    r = ada.post("/settings/users/ada/role", data={"token": token, "role": "engineer", "confirm": "yes"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/account?done=role"
+    assert ada.get("/settings/users").status_code == 403  # the very next request knows
 
 
 def test_athena_yaml_reviewers_are_read_only_here(athena, ada):
@@ -280,16 +289,16 @@ def test_athena_yaml_reviewers_are_read_only_here(athena, ada):
     r = ada.post("/settings/users/agent/role", headers=FETCH, data={"token": token, "role": "lead", "confirm": "yes"})
     assert r.status_code == 422 and "come from athena.yaml" in r.json()["error"]
     assert ada.patch("/api/users/agent", json={"role": "lead"}).status_code == 422
-    assert _role(athena, "agent") == ("support_engineer", 3)
+    assert _role(athena, "agent") == ("engineer", 3)
     listing = ada.get("/settings/users").text
     assert 'action="/settings/users/agent/role"' not in listing and "/settings/users/agent/delete" not in listing
     # what isn't in athena.yaml stays the database's: projects, and the account switch
     ada.post("/settings/users/agent/disable", data={"token": token})
     assert athena.accounts.get("agent").disabled
     # and a change in athena.yaml applies at the next start
-    athena.config.reviewer("lead").role = "support_engineer"
+    athena.config.reviewer("lead").role = "support_engineer"  # an old name in athena.yaml still loads (round 8)
     athena.accounts.seed_from_reviewers(athena.config.reviewers)
-    assert _role(athena, "lead") == ("support_engineer", 3)
+    assert _role(athena, "lead") == ("engineer", 3)
     assert _audit(athena, "user.updated")[-1].actor == "athena.yaml"
 
 
@@ -297,7 +306,7 @@ def test_athena_yaml_never_demotes_the_last_admin(athena):
     athena.accounts.update("cto", by="test", disabled=True)
     with athena.db.session() as s:
         s.get(User, "ada").role = "lead"
-    athena.config.reviewer("sec").max_level = 3  # sec would become a Support engineer
+    athena.config.reviewer("sec").max_level = 3  # sec would become an Engineer
     athena.accounts.seed_from_reviewers(athena.config.reviewers)
     assert _role(athena, "sec") == ("admin", 5)
 
@@ -310,7 +319,7 @@ def test_the_person_is_notified_and_sees_it_in_their_bell(athena, ada):
     ada.post("/settings/users/sam/role", data={"token": token, "role": "lead", "confirm": "yes"})
     items = [i for i in notes.for_principal(athena, athena.identity.get("sam")) if i["kind"] == "role"]
     assert len(items) == 1 and items[0]["title"] == "You’re now a Lead" and items[0]["tone"] == "ok"
-    assert items[0]["detail"] == "Ada Lovelace promoted you from Support engineer to Lead. You approve up to L4."
+    assert items[0]["detail"] == "Ada Lovelace promoted you from Engineer to Lead. You approve up to L4."
     assert items[0]["href"] == "/account" and items[0]["unread"]
     ada.post("/settings/users/sam/role", data={"token": token, "role": "lead", "level": "2", "confirm": "yes"})
     titles = [i["title"] for i in notes.for_principal(athena, athena.identity.get("sam")) if i["kind"] == "role"]
@@ -332,35 +341,37 @@ def test_open_sessions_use_the_new_role_on_their_next_request(athena, ada):
     kim = _client(athena, "kim")
     try:
         assert kim.get("/api/auth/session").json()["user"]["role"] == "lead"
+        assert kim.get("/settings/users").status_code == 200  # Leads manage People too (round 8)
+        ada.post("/settings/users/kim/role", data={"token": token, "role": "engineer", "confirm": "yes"})
+        assert kim.get("/api/auth/session").json()["user"]["role"] == "engineer"  # same session, no sign-in again
         assert kim.get("/settings/users").status_code == 403
-        ada.post("/settings/users/kim/role", data={"token": token, "role": "admin", "confirm": "yes"})
-        assert kim.get("/api/auth/session").json()["user"]["role"] == "admin"  # same session, no sign-in again
-        assert kim.get("/settings/users").status_code == 200
         ada.post("/settings/users/kim/role", data={"token": token, "role": "viewer", "confirm": "yes"})
         user = kim.get("/api/auth/session").json()["user"]
         assert user["role"] == "viewer" and user["max_level"] == 0 and user["reviewer"] is False
-        assert kim.get("/settings/users").status_code == 403
+        assert kim.get("/settings/users").status_code == 200  # Viewers look
+        r = kim.post("/settings/users/sam/disable", data={"token": _token(kim, "/account")})
+        assert r.status_code == 403 and r.json()["detail"] == "Viewers can look but not change anything"
     finally:
         kim.__exit__(None, None, None)
 
 
-def test_csrf_and_non_admins_are_refused(athena, ada):
+def test_csrf_and_engineers_are_refused(athena, ada):
     r = ada.post("/settings/users/sam/role", data={"token": "forged", "role": "lead", "confirm": "yes"})
-    assert r.status_code == 403 and _role(athena, "sam")[0] == "support_engineer"
+    assert r.status_code == 403 and _role(athena, "sam")[0] == "engineer"
     assert ada.post("/settings/users/sam/sign-out", data={"token": "forged"}).status_code == 403
-    kim = _client(athena, "kim")
+    sam = _client(athena, "sam")
     try:
-        token = _token(kim, "/account")
-        for path in ("/settings/users/sam/role?role=lead", "/settings/users/sam/disable", "/settings/users/sam/sign-out",
-                     "/settings/users/sam/reset-password"):
-            assert kim.get(path).status_code == 403, path
-        for path in ("/settings/users/sam/role", "/settings/users/sam/sign-out", "/settings/users/sam/disable",
-                     "/settings/users/kim/role"):
-            assert kim.post(path, data={"token": token, "role": "admin", "confirm": "yes"}).status_code == 403, path
-        assert kim.patch("/api/users/kim", json={"role": "admin"}).status_code == 403
+        token = _token(sam, "/account")
+        for path in ("/settings/users/kim/role?role=lead", "/settings/users/kim/disable", "/settings/users/kim/sign-out",
+                     "/settings/users/kim/reset-password", "/settings/users"):
+            assert sam.get(path).status_code == 403, path
+        for path in ("/settings/users/kim/role", "/settings/users/kim/sign-out", "/settings/users/kim/disable",
+                     "/settings/users/sam/role"):
+            assert sam.post(path, data={"token": token, "role": "admin", "confirm": "yes"}).status_code == 403, path
+        assert sam.patch("/api/users/sam", json={"role": "admin"}).status_code == 403
     finally:
-        kim.__exit__(None, None, None)
-    assert _role(athena, "sam")[0] == "support_engineer" and _role(athena, "kim")[0] == "lead"
+        sam.__exit__(None, None, None)
+    assert _role(athena, "sam")[0] == "engineer" and _role(athena, "kim")[0] == "lead"
 
 
 # ----- the other cards -----------------------------------------------------------------------------------------------
@@ -383,7 +394,7 @@ def test_name_title_and_email_cards(athena, ada):
     assert r.status_code == 422
     # a role sneaked into a details form is ignored: roles change through the Role card only
     ada.post("/settings/users/sam", data={"token": token, "name": "Sam Rivera", "role": "admin", "max_level": "5"})
-    assert _role(athena, "sam")[0] == "support_engineer"
+    assert _role(athena, "sam")[0] == "engineer"
     history = ada.get("/settings/users/sam").text
     assert "changed their title" in history and "changed email" in history
 
@@ -435,14 +446,14 @@ def test_account_actions_open_their_confirmation(athena, ada):
 
 def test_people_list_changes_a_role_in_one_step(athena, ada):
     listing = ada.get("/settings/users").text
-    assert 'aria-label="Role for Sam Rivera" data-current="support_engineer"' in listing
+    assert 'aria-label="Role for Sam Rivera" data-current="engineer"' in listing
     assert 'action="/settings/users/kim/role" data-quick-role' in listing and 'name="next" value="list"' in listing
     assert 'href="/settings/users/sam/delete"' in listing and 'aria-label="Delete Sam Rivera"' in listing
     assert 'action="/settings/users/ada/role"' not in listing and "/settings/users/ada/delete" not in listing  # yourself
-    r = ada.post("/settings/users/kim/role", data={"token": _token(ada), "role": "support_engineer", "confirm": "yes",
+    r = ada.post("/settings/users/kim/role", data={"token": _token(ada), "role": "engineer", "confirm": "yes",
                                                    "next": "list"}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/settings/users?done=role&who=Kim%20Park"
-    assert _role(athena, "kim")[0] == "support_engineer"
+    assert _role(athena, "kim")[0] == "engineer"
     assert "Saved Kim Park’s role." in ada.get(r.headers["location"]).text
     # the older confirmation page still works for links people kept
     text = ada.get("/settings/users/kim/role?role=viewer").text
@@ -474,7 +485,7 @@ def test_an_admin_deletes_an_account_for_good(athena, ada):
     assert r.status_code == 422 and "athena.yaml" in r.json()["error"]
     with pytest.raises(AccountError, match="last Admin"):
         _only_ada_is_admin(athena)
-        athena.accounts.delete("ada", by="kim")
+        athena.accounts.delete("ada", by="cli")  # a Lead (kim) is refused before that: tests/test_roles_r8.py
 
 
 def test_role_changes_stay_out_of_chat(athena):

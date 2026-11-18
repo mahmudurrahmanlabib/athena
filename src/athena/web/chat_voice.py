@@ -7,7 +7,7 @@ JSON for signed-in people (the chat app calls these through its bridge, /api/ath
                               long text read in pieces). 409 not set up · 429 today's allowance used · 502 ElevenLabs
 - POST /api/voice/transcribe  {audio: base64, mime, seconds, language} as JSON, or multipart with a `file` → {text,
                               language, seconds}. Same refusals.
-Settings → Connections → Voice, "Voice for chat" (Admins change it; Operators see it):
+Settings → Connections → Voice, "Voice for chat" (Admins and Leads change it; Viewers see it):
 - POST /settings/connections/voice/chat         save the key, voice, models, switches and daily allowances
 - POST /settings/connections/voice/chat/test    test the key end to end
 - POST /settings/connections/voice/chat/forget  forget the saved key (ELEVENLABS_API_KEY, if set, takes over)
@@ -58,7 +58,7 @@ def page_context(athena: Athena, p: Principal) -> dict[str, Any]:
             "voice_id": cfg.voice_id, "voice_name": cfg.voice_name, "voices": voices, "voices_error": listed.get("error"),
             "tts_model": cfg.tts_model, "stt_model": cfg.stt_model, "tts_models": cv.TTS_MODELS, "stt_models": cv.STT_MODELS,
             "speak": cfg.speak, "dictation": cfg.dictation, "daily_chars": cfg.daily_chars,
-            "daily_minutes": cfg.daily_seconds // 60, "can_edit": p.role == "admin", "test": test, "month": cv.month(athena),
+            "daily_minutes": cfg.daily_seconds // 60, "can_edit": p.role in ("admin", "lead"), "test": test, "month": cv.month(athena),
             "updated_at": cfg.updated_at, "saved_key": cfg.key_from == "settings"}
 
 

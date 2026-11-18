@@ -484,7 +484,7 @@ class TeamDesk:
                 out.append(Quest(f"followup:{job.id}", "followup", f"Follow-up on {case.id} \"{case.title[:80]}\" goes out today",
                                  job.id, f"{base}/cases/{case.id}"))
             background = getattr(self.athena, "background", None)
-            waiting = background.waiting() if background is not None and who.role != "operator" else []
+            waiting = background.waiting() if background is not None and who.role != "viewer" else []
             if waiting:  # Settings → Background is waiting for engineers: the cases Athena didn't work itself (PRD R17)
                 for c in s.scalars(scope.filter_cases(select(Case).where(Case.id.in_(waiting))).limit(MAX_QUESTS)):
                     out.append(Quest(f"work:{c.id}", "work", f"Work {c.id} \"{c.title[:80]}\" in your Claude (Athena is waiting)", c.id,

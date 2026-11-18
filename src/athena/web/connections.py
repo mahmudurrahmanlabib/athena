@@ -14,7 +14,7 @@ ConnectGitHub, ConnectCommunity, ConnectVoice).
   Mattermost, Telegram, Discord, Chatwoot, Crisp, Email and monitoring webhooks.
 - `/settings/connectors` (the raw list) stays, under "For developers" in the Settings nav.
 
-Admins and Operators (the roles that manage connectors). Saving needs `features: {connector_store: true}`; without it
+Admins and Leads (the roles that manage connectors; Viewers look). Saving needs `features: {connector_store: true}`; without it
 the pages say how to turn it on and show what athena.yaml configures.
 """
 
@@ -48,7 +48,7 @@ from .ui import SettingsLink, add_settings_link
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-MANAGERS = ("admin", "operator")
+MANAGERS = ("admin", "lead", "viewer")  # Admins and Leads change connections; Viewers look (auth.WebAuth.require)
 BASE = "/settings/connections"
 
 add_settings_link(SettingsLink("connections", "Connections", BASE, icon="plug", order=45, roles=MANAGERS))
@@ -271,7 +271,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     def manager(request: Request) -> Principal:
         p = require(request)
         if p.role not in MANAGERS:
-            raise HTTPException(403, "only Admins and Operators manage connections")
+            raise HTTPException(403, "only Admins and Leads manage connections")
         return p
 
     # ----- what is connected -----------------------------------------------------------------------------------------
@@ -376,7 +376,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 "team_ready": team, "customer_ready": customer, "other": other, "total": len(CATALOG),
                 "store_on": athena.connector_store is not None, "key_source": athena.secret_box.source,
                 "health_href": first_route(request.app, ("/settings/health",)),
-                "raw_href": first_route(request.app, ("/settings/connectors",)) if p.role == "admin" else None}
+                "raw_href": first_route(request.app, ("/settings/connectors",)) if p.role in MANAGERS else None}
 
     # ----- one kind: its connectors, the one this page edits ------------------------------------------------------
 

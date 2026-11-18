@@ -44,7 +44,7 @@ from .autosend_api import autosend_router
 from .chat import WebChat
 from .feedback_api import feedback_public_router, feedback_router
 from .flags_api import flags_router
-from .knowledge import is_admin, is_lead, may_read
+from .knowledge import can_assign, is_lead, may_read
 from .techwatch_api import techwatch_router
 from .views_api import views_router
 
@@ -96,9 +96,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         return auth.require(request)
 
     def acting(r: Reviewer) -> None:
-        """Changing cases, drafts and knowledge is for reviewer roles; Operators, Engineers and Viewers only look."""
+        """Changing cases, drafts and knowledge is for reviewer roles (Admins, Leads, Engineers); Viewers only look."""
         if not athena.policy.is_reviewer(r):
-            raise HTTPException(403, "your role can view this but not change it")
+            raise HTTPException(403, "Viewers can look but not change anything")
 
     def visible_case(r: Reviewer, case_id: str) -> None:
         """Another team's case (PRD R18) is "not found", the same as a case that doesn't exist."""
@@ -408,8 +408,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     @app.post("/api/knowledge/{entry_id}/product")
     async def api_knowledge_product(entry_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         """An Admin puts an entry in a product: an older entry with no product, or one filed under the wrong one."""
-        if not is_admin(athena.identity.get(r.id) or r):
-            raise HTTPException(403, "only an Admin can move knowledge between products")
+        if not can_assign(athena.identity.get(r.id) or r):
+            raise HTTPException(403, "only an Admin or a Lead can move knowledge between products")
         visible_knowledge(r, entry_id)
         found = athena.products.find(str(payload.get("product_id") or payload.get("product") or ""))
         if found is None:

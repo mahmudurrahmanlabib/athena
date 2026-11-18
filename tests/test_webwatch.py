@@ -172,32 +172,35 @@ def test_default_watches_come_from_product_sources(tmp_path):
     assert athena.watches.add_product_defaults(product.id, by="lead") == []  # already watched
 
 
-def test_watched_pages_api_roles_and_team_scope(tmp_path, monkeypatch):
+def test_watched_pages_api_roles(tmp_path, monkeypatch):
+    """Admins and Leads look after watched pages on every product, Viewers read them, Engineers don't (round 8)."""
     from argon2 import PasswordHasher
 
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     athena, _, _ = make(tmp_path, features={"watched_pages": True, "accounts": True, "team_scope": True}, products=["Klasio", "Dokan"])
     athena.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
     ids = {p.slug: p.id for p in athena.products.all()}
-    for email, role in (("kim@example.com", "lead"), ("sam@example.com", "support_engineer")):
+    for email, role in (("kim@example.com", "lead"), ("sam@example.com", "engineer"), ("vic@example.com", "viewer")):
         user, temp = athena.accounts.create(email=email, role=role, by="test")
         athena.accounts.change_password(user.id, temp, "correct horse battery staple")
     team = athena.access.create_team("Klasio", by="test")
-    athena.access.set_members(team.id, ["kim"], by="test")
+    athena.access.set_members(team.id, ["kim", "sam"], by="test")
     athena.access.set_products(team.id, [ids["klasio"]], by="test")
     athena.watches.add(by="test", url="https://dokan.example.com/changelog", product_id=ids["dokan"])
     with TestClient(create_app(athena, run_loop=False)) as c:
         c.post("/api/auth/login", json={"email": "sam@example.com", "password": "correct horse battery staple"})
         assert c.get("/api/watched-pages").status_code == 403
+        c.post("/api/auth/login", json={"email": "vic@example.com", "password": "correct horse battery staple"})
+        assert [w["url"] for w in c.get("/api/watched-pages").json()] == ["https://dokan.example.com/changelog"]
+        assert c.post("/api/watched-pages", json={"url": "https://x.example.com", "product_id": ids["dokan"]}).status_code == 403
         c.post("/api/auth/login", json={"email": "kim@example.com", "password": "correct horse battery staple"})
-        assert c.get("/api/watched-pages").json() == []  # Dokan's page isn't Kim's
-        assert c.post("/api/watched-pages", json={"url": "https://x.example.com", "product_id": ids["dokan"]}).status_code == 404
+        assert [w["url"] for w in c.get("/api/watched-pages").json()] == ["https://dokan.example.com/changelog"]  # every product
         r = c.post("/api/watched-pages", json={"url": "https://klasio.example.com/changelog", "product_id": ids["klasio"], "css": "main"})
         assert r.status_code == 201
         assert c.post("/api/watched-pages", json={"url": "https://y.example.com", "source": "product"}).status_code == 422
         assert c.patch(f"/api/watched-pages/{r.json()['id']}", json={"every_minutes": 15}).json()["every_minutes"] == 15
         page = c.get("/watched-pages")
-        assert page.status_code == 200 and "klasio.example.com/changelog" in page.text and "dokan.example.com" not in page.text
+        assert page.status_code == 200 and "klasio.example.com/changelog" in page.text and "dokan.example.com" in page.text
         assert c.delete(f"/api/watched-pages/{r.json()['id']}").status_code == 200
 
 

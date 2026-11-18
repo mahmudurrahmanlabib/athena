@@ -19,7 +19,7 @@ The key encrypts secrets Athena stores in its database, such as two-factor seeds
 
 ## The first Admin
 
-Reviewers already in athena.yaml are copied in at startup. They keep their id, level, chat ids and API token, so approvals, the audit log and the Agent WebUI dashboard bridge keep working. A reviewer at L5 becomes an Admin, L4 a Lead, and the rest Support engineers. From then on the database is the source of truth: editing a reviewer in athena.yaml no longer changes their account.
+Reviewers already in athena.yaml are copied in at startup. They keep their id, level, chat ids and API token, so approvals, the audit log and the Agent WebUI dashboard bridge keep working. A reviewer at L5 becomes an Admin, L4 a Lead, and the rest Engineers (unless their `role` says otherwise). From then on the database is the source of truth: editing a reviewer in athena.yaml no longer changes their account.
 
 A copied reviewer has no email or password yet. Create a real Admin from the server:
 
@@ -39,26 +39,29 @@ There is no self-service password reset anywhere: no reset link, no email. The s
 
 ## Roles
 
-| Role | Approves | Notes |
+Four roles. Access is divided by product.
+
+| Role | Approves | Sees and does |
 | --- | --- | --- |
-| Admin | up to L5 | Settings → People and Access, everything else |
-| Operator | never | the install, connectors, Health, backups |
-| Lead | up to L4 | |
-| Support engineer | up to L3 | |
-| Engineer | never | |
-| Viewer | never | read-only |
+| Admin | up to L5 | all access: every product and inbox, People, Settings, connections, Health |
+| Lead | up to L4 | all access too, but never overrides an Admin: can't change an Admin's role or account (disable, delete, reset password, turn off 2FA, sign out, edit) and can't make anyone an Admin. Leads manage Leads, Engineers and Viewers |
+| Engineer | up to L3 | only the products (and inboxes) an Admin or Lead gave them, and those products' cases |
+| Viewer | never | sees everything an Admin sees, People and Settings included, and changes nothing |
 
 An account's own level can be lower than its role allows, never higher.
+
+**Viewers change nothing.** Every write (POST, PUT, PATCH, DELETE on the console and `/api/`) is refused with 403 "Viewers can look but not change anything", except signing in and out, changing their own password, two-factor setup, chatting with Athena (where every tool that would change something is refused) and marking their own notifications seen.
+
+**Old role names** (before round 8) still load: in athena.yaml, the CLI and the API, `support_engineer` means Engineer and `operator` means Viewer. Migration 1003 converted existing accounts: Support engineers became Engineers (keeping their products, inboxes and levels), Engineers stayed Engineers (now working the products they are given, up to L3), Operators became Viewers.
 
 ## Teams and per-product access
 
 With `features: {accounts: true, team_scope: true}`, **access is per person** (PRD R18). Projects are products.
 
-- An Admin gives each person projects in **Settings → People**, and may narrow them to some inboxes of those projects (none picked means every inbox). **Teams** (Settings → Teams) are a shortcut for giving many people the same projects; a person works the union of their own and their teams' projects.
-- People see the cases, customers, knowledge, metrics and approvals of their projects. Admins see everything.
+- An Admin or Lead gives each Engineer products in **Settings → People**, and may narrow them to some inboxes of those products (none picked means every inbox). **Teams** (Settings → Teams) are a shortcut for giving many people the same products; an Engineer works the union of their own and their teams' products.
+- Engineers see the cases, customers, knowledge, metrics and approvals of their products. Admins, Leads and Viewers see everything.
 - Without `team_scope` these assignments are still recorded (and used for project switchers and people's mornings), but everyone sees every project's cases.
-- Cases with no product yet are visible to every Lead, Support engineer and Viewer, so someone triages them. To keep them for Admins only, turn off `unassigned_cases_visible` in Settings → Access.
-- **Engineers** see only the cases assigned to them or whose engineering issue they own (their account id or GitHub login). **Operators** see no cases. **Viewers** see their teams' work but can't change it.
+- Cases with no product yet are visible to Engineers too, so someone triages them. To keep them from Engineers, turn off `unassigned_cases_visible` in Settings → Access.
 - **Scope is enforced in the queries and in the gate**, not only hidden in the UI:
   - the JSON API and the console
   - the dispatcher: approve, reject and edit, and again when a send executes
@@ -122,14 +125,14 @@ Every other `/api/*` route accepts the session cookie, a Bearer session token, o
 
 ```
 athena users list
-athena users add sam@example.com --role support_engineer
+athena users add sam@example.com --role engineer
 athena users reset-password sam@example.com
 athena users enable sam
 ```
 
 ## Connector secrets kept in Athena
 
-With `features: {connector_store: true}` (and `accounts`), Admins and Operators can add connectors through `/api/connectors` instead of athena.yaml. The setup wizard and **Test connection** build on this.
+With `features: {connector_store: true}` (and `accounts`), Admins and Leads can add connectors through `/api/connectors` instead of athena.yaml. The setup wizard and **Test connection** build on this.
 
 - **What counts as a secret:** tokens, passwords, keys, webhook secrets, and an MCP server's `env` and `headers`. They are encrypted with `ATHENA_SECRET_KEY` and stored apart from the other settings.
 - **Never shown in full:** the API and Settings → Connectors show `••••last4`. To keep a secret when you update a connector, send that masked value back, or leave the key out. `remove` drops a setting.
@@ -146,5 +149,5 @@ With `features: {accounts: true, setup_ui: true}` (and `connector_store` for add
 - **The first Admin.** Until an Admin who can sign in exists, `/setup` asks for a one-time setup token. Athena prints the link with the token in its log at startup, and `athena setup-token` prints a fresh one. The token works once.
 - **What athena.yaml sets stays there.** The wizard's model, organization, time zone and approval steps only fill in what athena.yaml leaves out. The model's API key is encrypted with the server key, and both apply right away and again at every start.
 - **Test connection.** Every connector can run one cheap, read-only call that proves its settings work (`POST /api/connectors/{name}/test`). Telegram checks the bot and its team chats, Slack and Mattermost the bot and channel, FreeScout and Chatwoot the key and mailboxes or inboxes, Crisp the website, GitHub that the token can open issues, email IMAP and SMTP sign-in, and feeds and watched pages that they answer. Inbound-only webhooks say where to point the sender. Incoming chat webhooks can only be checked by posting, so that needs `{"send": true}`.
-- **The Health page** (Settings → Health, `GET /api/health/details`, for Admins and Operators) shows `athena doctor`'s checks, model access, every connector's last poll and last test, MCP servers, feature flags, and whether `public_url` reaches Athena from outside.
+- **The Health page** (Settings → Health, `GET /api/health/details`, for Admins and Leads; Viewers see it) shows `athena doctor`'s checks, model access, every connector's last poll and last test, MCP servers, feature flags, and whether `public_url` reaches Athena from outside.
 

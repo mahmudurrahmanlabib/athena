@@ -21,7 +21,7 @@ from conftest import FakeClient, make_config, message_event
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 PW = "correct horse battery staple"
-ROLES = ("admin", "lead", "support_engineer", "engineer", "operator", "viewer")
+ROLES = ("admin", "lead", "engineer", "viewer")
 SKIP = re.compile(r"^/(api/|webhooks/|voice/|oauth/|mcp|feedback/|healthz|static/|logout|login|setup/install$|chat$)")
 
 
@@ -56,7 +56,7 @@ def test_every_page_opens_for_every_role(tmp_path, monkeypatch, everything):
     with athena.db.session() as s:
         case_id = s.scalars(select(Case.id)).first()
     pages += [f"/products/{klasio.id}", f"/products/{klasio.id}/learning", f"/products/{klasio.id}/review",
-              f"/cases/{case_id}", "/settings/users/support_engineer", "/settings/users/admin", "/routines/klasio",
+              f"/cases/{case_id}", "/settings/users/engineer", "/settings/users/admin", "/routines/klasio",
               "/routines/klasio/tech-watch", "/routines/klasio/goals", "/settings/connections/mattermost",
               "/settings/connections/crisp", "/settings/connections/email", "/settings/connections/telegram",
               # round 2, console pages: the console context and the setup flow's wizard context of the same pages

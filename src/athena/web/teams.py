@@ -85,12 +85,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     def who_sees(unassigned: bool) -> list[tuple[str, str]]:
         extra = ", plus cases with no product yet" if unassigned else ""
-        return [("Admin", "Everything, on every product."),
-                ("Lead", f"Their products{extra}. Approves up to L4."),
-                ("Support engineer", f"Their products{extra}. Approves up to L3."),
-                ("Viewer", f"Their products’ work{extra}, read-only."),
-                ("Engineer", "Only cases assigned to them, or whose engineering issue they own (account or GitHub login)."),
-                ("Operator", "No cases. The install, connectors, Health and backups.")]
+        return [("Admin", "Everything, on every product. Approves up to L5."),
+                ("Lead", "Everything, on every product, but never an Admin’s account. Approves up to L4."),
+                ("Engineer", f"Only the products given to them or their teams{extra}. Approves up to L3."),
+                ("Viewer", "Everything, on every product, read-only.")]
 
     @app.get("/settings/teams", response_class=HTMLResponse, include_in_schema=False)
     async def teams_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
@@ -110,7 +108,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     @app.post("/settings/teams/unassigned", include_in_schema=False)
     async def unassigned_form(request: Request, p: Principal = Depends(admin)) -> Response:
-        """Cases with no project yet: visible to every Lead, Support engineer and Viewer (so someone triages), or Admins only."""
+        """Cases with no product yet: visible to Engineers too (so someone triages), or only to those who see every product."""
         form = await form_of(request, p)
         accounts.update_settings({"unassigned_cases_visible": (form.get("visible") or [""])[-1] == "on"}, by=p.id)
         if wants_json(request):

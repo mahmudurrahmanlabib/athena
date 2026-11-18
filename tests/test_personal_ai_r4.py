@@ -74,7 +74,7 @@ def athena(tmp_path, monkeypatch, clis) -> Athena:
     a = Athena(make_config(tmp_path, features={"accounts": True}), client=FakeClient([]))
     a.accounts.hasher = FAST  # type: ignore[union-attr]
     ids = {}
-    for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "support_engineer", "Sam Rivera"),
+    for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("priya@example.com", "lead", "Priya Shah")):
         user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
@@ -507,7 +507,8 @@ def test_each_person_sees_only_their_own_and_admins_see_state_not_secrets(athena
     asyncio.run(ai.connect_claude(athena, sam, SAM_TOKEN))
     priya = signed_in(athena, "priya@example.com")
     assert priya.get("/api/me/ai").json()["connected"] == []  # Sam's isn't Priya's
-    assert priya.get(f"/settings/users/{sam}").status_code == 403
+    page = priya.get(f"/settings/users/{sam}")  # a Lead sees People (round 8): the state, never the token
+    assert page.status_code == 200 and "Connected with Sam’s own account" in page.text and SAM_TOKEN not in page.text
     priya.__exit__(None, None, None)
     alex = signed_in(athena, "alex@example.com")
     text = alex.get(f"/settings/users/{sam}").text

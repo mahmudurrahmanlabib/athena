@@ -2,10 +2,10 @@
 
 Without per-team access (`features: {team_scope: true}`, PRD R18) one organization's people see everything, so a Scope
 allows all. With it, access.py installs a resolver here and a Scope narrows to:
-- the products the person's teams own (Admins: everything), plus cases with no product yet when Settings → Access
-  says everyone triages those;
+- for an Engineer, the products given to them or their teams, plus cases with no product yet when Settings → Access
+  says everyone triages those (Admins, Leads and Viewers: everything);
 - never a personal connector's cases unless it is theirs or shared with one of their teams;
-- for Engineers, only cases assigned to them or with an engineering issue they own; Operators see no cases;
+- `linked` and `cases` narrow further (only some case ids, or no cases); no role uses them since round 8;
 - a case from a helpdesk mailbox (FreeScout, freescout_mailboxes.py) follows its mailbox instead of its product: only the
   mailboxes the person may open (`mailboxes`); one whose mailbox isn't known yet, only its project's people. Never
   "everyone who triages cases with no project".
@@ -28,12 +28,12 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class Scope:
     principal: Principal | None
-    everything: bool = True  # no narrowing at all (Admins, or per-team access off)
+    everything: bool = True  # no narrowing at all (Admins, Leads, Viewers, or per-team access off)
     products: frozenset[str] = frozenset()  # products.id
     product_names: frozenset[str] = frozenset()  # their slugs and names (knowledge used them before it kept product ids)
     unassigned: bool = True  # cases with no product yet
     cases: bool = True  # may see cases at all
-    linked: frozenset[str] | None = None  # Engineers: only these case ids
+    linked: frozenset[str] | None = None  # only these case ids (unused by the four roles)
     hidden_connectors: frozenset[str] = frozenset()  # other people's personal connectors
     levels: dict[str, int] = field(default_factory=dict)  # product id -> highest level they may approve there
     inboxes: frozenset[str] | None = None  # connectors they work; None: every inbox of their products
@@ -46,7 +46,7 @@ class Scope:
         if self.everything:
             return True
         if not self.cases or self.linked is not None:
-            return False  # Operators see no cases; Engineers see linked cases only (allows_case)
+            return False  # no cases at all, or linked cases only (allows_case)
         return product_id in self.products if product_id else self.unassigned
 
     def allows_case(self, case: Any) -> bool:

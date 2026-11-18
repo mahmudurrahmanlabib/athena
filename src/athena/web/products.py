@@ -35,6 +35,7 @@ from ..accounts import ROLE_LABELS, AccountError
 from ..config import Reviewer
 from ..db import Case, Knowledge, Product, now
 from ..dispatch import DispatchError
+from ..identity import can_manage, read_only
 from ..onboarding import ACK_FIELDS, FEATURE, source_rows, start_from
 from ..policy import Level
 from ..products import AUTO_SEND_MODES, auto_send_mode, slugify
@@ -122,7 +123,7 @@ def brief_sections(brief: str) -> list[dict[str, Any]]:
 
 def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer], page: Callable[..., HTMLResponse],
              check_csrf: Callable[[Reviewer, str], None]) -> None:
-    add_settings_link(SettingsLink("projects", "Products", "/settings/projects", icon="layers", order=15, roles=("admin", "lead"),
+    add_settings_link(SettingsLink("projects", "Products", "/settings/projects", icon="layers", order=15, roles=("admin", "lead", "viewer"),
                                    count=lambda a: len(a.products.all())))
 
     def on() -> bool:
@@ -143,13 +144,13 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
     def is_lead(r: Reviewer) -> bool:
         pr = principal(r)
-        return pr.role == "admin" or pr.max_level >= Level.PRIVILEGED
+        return can_manage(pr) or (pr.max_level >= Level.PRIVILEGED and not read_only(pr))
 
     def is_admin(r: Reviewer) -> bool:
-        """People, inboxes and the auto-send allowance are an Admin's. Without accounts (reviewers in athena.yaml) the
-        L5 reviewers stand in for Admins."""
+        """People, inboxes and the auto-send allowance are an Admin's and a Lead's. Without accounts (reviewers in
+        athena.yaml) the L5 reviewers stand in for Admins."""
         pr = principal(r)
-        return pr.role == "admin" or (athena.accounts is None and pr.max_level >= Level.RESTRICTED)
+        return can_manage(pr) or (athena.accounts is None and pr.max_level >= Level.RESTRICTED and not read_only(pr))
 
     def lead(r: Reviewer) -> None:
         if not is_lead(r):
@@ -157,7 +158,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
     def admin(r: Reviewer) -> None:
         if not is_admin(r):
-            raise HTTPException(403, "only Admins can change who works a product, its inboxes or what Athena may send")
+            raise HTTPException(403, "only Admins and Leads can change who works a product, its inboxes or what Athena may send")
 
     def entry_counts() -> dict[str, int]:
         with athena.db.session() as s:
@@ -327,11 +328,11 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         def works_on_something(x: dict[str, Any]) -> bool:
             return bool(access_mod.projects_for(athena.db, x["user"], team_scope=athena.access is not None))
 
-        # by default, someone whose view shows something: a support engineer with projects, then anyone with projects
+        # by default, someone whose view shows something: an Engineer with products, then anyone with products
         pick = next((x for x in candidates if x["id"] == who), None) or next(
-            (x for x in candidates if x["role"] == "support_engineer" and works_on_something(x)), None) or next(
+            (x for x in candidates if x["role"] == "engineer" and works_on_something(x)), None) or next(
             (x for x in candidates if works_on_something(x)), None) or next(
-            (x for x in candidates if x["role"] == "support_engineer"), None) or (candidates[0] if candidates else None)
+            (x for x in candidates if x["role"] == "engineer"), None) or (candidates[0] if candidates else None)
         if pick is None:
             return None
         pr = pick["user"]
@@ -871,7 +872,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         except LogoError as e:
             notices.append(f"Logo: {e}")
 
-        # who works it, and its inboxes (an Admin's call)
+        # who works it, and its inboxes (an Admin's or Lead's call)
         if is_admin(r):
             wanted = set(lists["members"])
             for t in teams():
@@ -884,7 +885,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             except AccountError as e:
                 notices.append(str(e))
         elif athena.access is not None and r.id not in access_mod.project_members(athena.db, product_id):
-            # a Lead who adds a product works it (with per-project access on, they'd otherwise not see it)
+            # anyone else cleared for L4 who adds a product works it (with per-product access on, they'd otherwise not see it)
             access_mod.set_user_projects(athena.db, r.id, [*access_mod.user_projects(athena.db, r.id), product_id], by=r.id,
                                          org_id=athena.config.organization_id)
 

@@ -1,7 +1,9 @@
 {#- One person's access, beside the People list (design: AdminPeople's drawer). `d` comes from web/people.py People.drawer().
     Switches save on change (static/people.js posts them and redraws); without the script each has its own Save button.
     Text cards (name and title, email, chat accounts) have a Save button. The Role card and the account actions open a
-    confirmation first (`confirm`, from web/people_roles.py), shown at the top of this panel. -#}
+    confirmation first (`confirm`, from web/people_roles.py), shown at the top of this panel.
+    `d.locked`: the one looking may not change this person (a Viewer, or a Lead looking at an Admin): every control is
+    disabled or left out, and the server refuses the change anyway. -#}
 {%- set u = d.user %}
 {%- set uid = u.id %}
 {%- set first = d.first %}
@@ -43,7 +45,11 @@
   </section>
   {%- endif %}
 
+  {%- if d.locked %}
+  {{ ui.callout(d.locked_words, 'info', icon='lock') }}
+  {%- else %}
   <p class="pp-audit">{{ ui.icon('history', 16) }}<span>Switches save as you click, a role when you press Save; Delete, Disable and password resets ask first. Everything is recorded in the audit log and in {{ first }}’s history below.</span></p>
+  {%- endif %}
 
   {#- ---------- role (round 6: promote, demote, change) ---------- #}
   {%- set rc = d.rolecard %}
@@ -52,6 +58,8 @@
     {%- if rc.yaml %}
     <div class="pp-box"><div class="pp-line pp-stack pp-role-now"><span class="pp-role-title"><b>{{ rc.label }}</b></span><span class="pp-role-desc">{{ rc.line }}</span></div></div>
     {% call ui.callout(tone='info', icon='lock') %}<span>{{ first }} is a reviewer in athena.yaml, so their role is read-only here. Change it in athena.yaml under <code>reviewers</code> (id <code>{{ uid }}</code>), or in <a href="/settings/config?s=reviewers">Settings → Configuration → Reviewers</a>.</span>{% endcall %}
+    {%- elif rc.locked %}
+    <div class="pp-box"><div class="pp-line pp-stack pp-role-now"><span class="pp-role-title"><b>{{ rc.label }}</b></span><span class="pp-role-desc">{{ rc.line }}</span></div></div>
     {%- else %}
     <div class="pp-box">
       <form class="pp-line pp-role-quick" method="post" action="/settings/users/{{ uid }}/role" data-quick-role>
@@ -66,19 +74,23 @@
     {%- if rc.last_admin %}
     <p class="pp-note">{{ ui.icon('shield', 14) }} {{ 'You are' if rc.is_self else first ~ ' is' }} the only enabled Admin. Make someone else an Admin first.</p>
     {%- elif rc.is_self %}
-    <p class="pp-note">{{ ui.icon('alert-triangle', 14) }} This is you. If you pick another role you lose People and Settings as soon as you save.</p>
+    <p class="pp-note">{{ ui.icon('alert-triangle', 14) }} This is you. {% if rc.role == 'admin' %}Only another Admin can make you an Admin again if you pick another role.{% else %}As an Engineer you would lose People and Settings as soon as you save.{% endif %}</p>
     {%- endif %}
     {%- endif %}
   </section>
 
-  {#- ---------- projects and inboxes ---------- #}
-  {% if d.is_admin %}
-  {{ ui.callout("Admins see every project and inbox, so there is nothing to assign. " ~ first ~ " " ~ rc.approvals ~ ".", 'info', icon='shield') }}
+  {%- if d.locked %}<fieldset class="pp-ro" disabled>{% endif %}
+  {#- ---------- products and inboxes: only Engineers are given products ---------- #}
+  {% if d.sees_all and not d.projects.levels_only %}
+  {{ ui.callout(d.sees_all_words ~ ", so there is nothing to assign. " ~ first ~ " " ~ rc.approvals ~ ".", 'info', icon='shield' if d.is_admin else 'eye') }}
   {% else %}
   <section class="pp-group" aria-labelledby="pp-proj-h">
-    <div class="pp-group-head"><h3 id="pp-proj-h">Projects and inboxes</h3><span class="meta">{{ d.projects.summary }}</span></div>
+    <div class="pp-group-head"><h3 id="pp-proj-h">{{ 'Approvals per product' if d.projects.levels_only else 'Products and inboxes' }}</h3><span class="meta">{{ d.projects.summary }}</span></div>
+    {%- if d.projects.levels_only %}
+    <p class="pp-note">{{ ui.icon('eye', 14) }} {{ d.sees_all_words }}, so there is nothing to assign. Pick a lower level on a product if {{ first }} shouldn’t approve that much there.</p>
+    {%- endif %}
     {% if not d.projects.blocks %}
-    {{ ui.empty("No projects yet", "Add a project first; then give it to people here.", "package", "/projects/new" if route_exists(request, "/projects/new") else none, "Add a project") }}
+    {{ ui.empty("No products yet", "Add a product first; then give it to people here.", "package", "/projects/new" if route_exists(request, "/projects/new") else none, "Add a product") }}
     {% else %}
     <form method="post" action="/settings/users/{{ uid }}/projects" data-autosave class="pp-projects">
       <input type="hidden" name="token" value="{{ csrf }}">
@@ -88,7 +100,9 @@
         <div class="pp-proj-head">
           {{ ui.project_tile(b.product, 30) }}
           <span class="pp-proj-text"><span class="pp-proj-name">{{ b.name }}</span><span class="pp-proj-sub">{{ b.summary }}</span></span>
+          {%- if not d.projects.levels_only %}
           <label class="toggle"><input type="checkbox" role="switch" name="project" value="{{ b.id }}"{% if b.on %} checked{% endif %}{% if team_only %} disabled{% endif %} aria-label="Give {{ first }} access to {{ b.name }}" data-proj-switch="{{ b.id }}"><span class="toggle-track" aria-hidden="true"></span></label>
+          {%- endif %}
         </div>
         <div class="pp-proj-body" data-proj-body="{{ b.id }}"{% if not b.on %} hidden{% endif %}>
           {%- if d.cap %}
@@ -116,7 +130,7 @@
       {%- endfor %}
       {%- if d.projects.other %}
       <div class="pp-proj on">
-        <div class="pp-proj-head"><span class="tile">{{ ui.icon('inbox', 16) }}</span><span class="pp-proj-text"><span class="pp-proj-name">Inboxes not tied to a project</span><span class="pp-proj-sub">Cases from these have no project until Athena or someone sets one.</span></span></div>
+        <div class="pp-proj-head"><span class="tile">{{ ui.icon('inbox', 16) }}</span><span class="pp-proj-text"><span class="pp-proj-name">Inboxes not tied to a product</span><span class="pp-proj-sub">Cases from these have no product until Athena or someone sets one.</span></span></div>
         <div class="pp-proj-body">
           {%- for ib in d.projects.other %}
           <label class="pp-inbox">{{ ui.brand_tile(ib.brand, 28) }}<span class="pp-inbox-text"><span>{{ ib.label }}</span><span class="meta">{{ ib.detail }}</span></span><input type="checkbox" name="inbox" value="{{ ib.name }}"{% if ib.checked %} checked{% endif %} aria-label="{{ ib.label }} ({{ ib.name }})"></label>
@@ -124,7 +138,7 @@
         </div>
       </div>
       {%- endif %}
-      <button class="sm save-btn">Save projects and inboxes</button>
+      <button class="sm save-btn">{{ 'Save levels' if d.projects.levels_only else 'Save products and inboxes' }}</button>
     </form>
     {% endif %}
   </section>
@@ -138,11 +152,11 @@
       <form method="post" action="/settings/users/{{ uid }}/access" data-autosave class="stack">
         <input type="hidden" name="token" value="{{ csrf }}">
         <div class="checks">{% for t in d.teams %}<label class="check"><input type="checkbox" name="teams" value="{{ t.id }}"{% if t.on %} checked{% endif %}> {{ t.name }}</label>{% endfor %}</div>
-        <p class="meta mb-0">A team gives its projects to everyone in it, on top of the projects you give {{ first }} above.</p>
+        <p class="meta mb-0">{% if d.sees_all %}{{ first }} sees every product anyway; a team’s own approval levels still apply to {{ first }}.{% else %}A team gives its products to everyone in it, on top of the products you give {{ first }} above.{% endif %}</p>
         <div><button class="sm save-btn">Save teams</button></div>
       </form>
       {%- else %}
-      <p class="mb-0">No teams yet. <a href="/settings/teams">Make one</a> to give many people the same projects at once.</p>
+      <p class="mb-0">No teams yet. <a href="/settings/teams">Make one</a> to give many people the same products at once.</p>
       {%- endif %}
     </div>
   </section>
@@ -162,7 +176,7 @@
         <span class="meta">{{ first }}’s own choice right now. Only {{ first }} can change it.</span>
         <div class="seg pp-readonly" role="img" aria-label="{{ first }} chose: {{ d.auto.mine_label }}">{% for k, label in d.auto.choices.items() %}<span{% if k == d.auto.mine %} class="on"{% endif %}>{{ label }}</span>{% endfor %}</div>
         {%- if d.auto.allows %}
-        <span class="meta">What their projects allow: {% for a in d.auto.allows %}{{ a.name }} · {{ a.mode }}{% if not loop.last %}, {% endif %}{% endfor %}. Athena sends the lesser of that and {{ first }}’s choice.</span>
+        <span class="meta">What their products allow: {% for a in d.auto.allows %}{{ a.name }} · {{ a.mode }}{% if not loop.last %}, {% endif %}{% endfor %}. Athena sends the lesser of that and {{ first }}’s choice.</span>
         {%- endif %}
       </div>
       {%- endif %}
@@ -171,7 +185,7 @@
     </form>
     {%- if not d.auto.feature %}
     <p class="pp-note">Auto-send is off for this whole install, so nothing goes out on its own yet.</p>
-    {% call ui.dev_details() %}<span>Turn it on in athena.yaml: <code>features: {auto_send: true}</code>. Each project’s allowance is in its settings (<code>auto_send: off | routine | all</code>).</span>{% endcall %}
+    {% call ui.dev_details() %}<span>Turn it on in athena.yaml: <code>features: {auto_send: true}</code>. Each product’s allowance is in its settings (<code>auto_send: off | routine | all</code>).</span>{% endcall %}
     {%- endif %}
   </section>
   {% endif %}
@@ -242,6 +256,8 @@
     </form>
   </section>
 
+  {%- if d.locked %}</fieldset>{% endif %}
+
   {#- ---------- account: each action opens its confirmation first ---------- #}
   {% if is_self %}
   {% call ui.callout(tone='info', icon='user') %}<span>This is you. Change your own password and two-factor sign-in in <a href="/account">Your account</a>. If you lose them, another Admin resets them for you.</span>{% endcall %}
@@ -249,6 +265,11 @@
   <section class="pp-group" aria-labelledby="pp-acct-h">
     <h3 id="pp-acct-h">Account</h3>
     <div class="pp-box">
+      {%- if d.locked %}
+      <div class="pp-line"><span class="pp-line-text"><span>Password</span><span class="meta">{{ d.password.text }}</span></span></div>
+      <div class="pp-line"><span class="pp-line-text"><span>Two-factor sign-in</span><span class="meta">{{ 'On, with an authenticator app.' if u.totp_enabled else 'Not set up.' }}</span></span></div>
+      <div class="pp-line"><span class="pp-line-text"><span>{{ 'Account is disabled' if u.disabled else 'Account is on' }}</span><span class="meta">{% if d.sessions %}{{ d.sessions }} open session{{ '' if d.sessions == 1 else 's' }}.{% else %}No open sessions.{% endif %}</span></span></div>
+      {%- else %}
       {%- if not is_self %}
       <div class="pp-line" data-pw-line>
         <span class="pp-line-text"><span>Password</span><span class="meta{% if d.password.expired %} warn-text{% endif %}">{{ d.password.text }}</span></span>
@@ -296,6 +317,7 @@
       </div>
       {%- endif %}
       {%- endif %}
+      {%- endif %}
     </div>
   </section>
 
@@ -309,7 +331,7 @@
         {{ ui.pill(a.words, {'connected': 'ok', 'problem': 'warn', 'pending': 'warn'}.get(a.state, 'muted'), dot=true) }}
       </div>
       {%- else %}
-      <div class="pp-line"><span class="pp-line-text"><span>None connected</span><span class="meta">{% if d.ai.allowed %}{{ first }}’s chats use the team’s AI. {{ first }} can connect their own {{ d.ai.allowed_names }} in Connect your AI.{% else %}Personal AI is turned off for the team (Settings → Background → Team AI).{% endif %}</span></span></div>
+      <div class="pp-line"><span class="pp-line-text"><span>None connected</span><span class="meta">{% if d.ai.allowed %}{{ first }} can’t chat with Athena until they connect their own {{ d.ai.allowed_names }} in Connect your AI.{% else %}Personal AI is turned off for the team (Settings → Background → Team AI), so nobody can chat with Athena.{% endif %}</span></span></div>
       {%- endfor %}
     </div>
     <p class="pp-note">Only {{ first }} can connect or disconnect these. Athena never shows anyone the token, and background work never uses it.</p>
@@ -329,14 +351,14 @@
         </span>
         {{ ui.pill({'none': 'Not connected', 'problem': 'Problem', 'checking': 'Not checked'}.get(d.fs.state, 'Connected' if d.fs.tone == 'ok' else 'Missing access'), {'ok': 'ok', 'bad': 'warn'}.get(d.fs.tone, 'muted'), dot=true) }}
       </div>
-      {%- if d.fs.state != 'none' %}
+      {%- if d.fs.state != 'none' and not read_only %}
       <div class="pp-line">
         <span class="pp-line-text"><span class="meta">Signs in as {{ first }} through the team’s freescout-mcp and lists their mailboxes. It never changes anything.</span></span>
         <form method="post" action="/settings/freescout-access/check/{{ uid }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('refresh', 14) }}Check again</button></form>
       </div>
       {%- endif %}
     </div>
-    <p class="pp-note">Only {{ first }} can connect or disconnect it. Athena never shows anyone the password or cookie. Projects’ mailboxes come from Settings → Connections → FreeScout.</p>
+    <p class="pp-note">Only {{ first }} can connect or disconnect it. Athena never shows anyone the password or cookie. Products’ mailboxes come from Settings → Connections → FreeScout.</p>
   </section>
   {%- endif %}
 

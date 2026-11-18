@@ -1,6 +1,7 @@
 {% extends "settings_layout.html" %}{% set tab = 'users' %}
 {#- Settings → People → Invite people, step 1 (design: AdminInvite). The form carries everything: pasted emails become
-    chips and a card each (role, name, projects and inboxes); "Add" re-reads the list, "Create" makes the accounts.
+    chips and a card each (role, name, and for an Engineer their products and inboxes); "Add" re-reads the list,
+    "Create" makes the accounts. A Lead isn't offered "Admin".
     Context from web/people.py: cards, skipped, settings, error, role_options, notes, grid_roles, hours. -#}
 {% import "_ui.html" as ui %}
 {% block title %}Invite people{% endblock %}
@@ -20,6 +21,7 @@
     </div>
   </div>
   {% if error %}{{ ui.callout(error, 'bad', role='alert') }}{% endif %}
+  {%- if read_only %}{{ ui.callout("You’re a Viewer: you can look at this page, but only Admins and Leads invite people.", 'info', icon='eye') }}{% endif %}
 
   <form method="post" action="/settings/users/invite" class="pp-invite-form" data-invite>
     <input type="hidden" name="token" value="{{ csrf }}">
@@ -46,14 +48,14 @@
     </section>
 
     <section class="pp-sec" aria-labelledby="ra-h">
-      <div class="section-head"><h2 id="ra-h" class="eyebrow">Role and access for each person</h2><span class="meta">People see only the projects and inboxes you tick.</span></div>
+      <div class="section-head"><h2 id="ra-h" class="eyebrow">Role and access for each person</h2><span class="meta">Engineers see only the products and inboxes you tick; Admins, Leads and Viewers see every product.</span></div>
       {%- for c in cards %}
       <details class="pp-card" data-card{% if c.open %} open{% endif %}>
         <summary>
           {{ ui.avatar({'id': c.email, 'name': c.name or c.email}, 40, photo=false) }}
           <span class="pp-card-who"><span class="pp-name">{{ c.name or c.email }}</span><span class="meta">{{ c.email }}</span></span>
           <span class="pp-card-role" data-role-label>{{ role_options|selectattr(0, 'equalto', c.role)|map(attribute=1)|first }}</span>
-          <span class="pp-card-sum{% if c.summary == 'No projects yet' %} warn-text{% endif %}" data-summary>{{ c.summary }}</span>
+          <span class="pp-card-sum{% if c.summary == 'No products yet' %} warn-text{% endif %}" data-summary>{{ c.summary }}</span>
           {{ ui.icon('chevron-down', 16, cls='chev') }}
         </summary>
         <div class="pp-card-body">
@@ -78,11 +80,11 @@
               {%- endfor %}
             </div>
             {%- else %}
-            <p class="pp-note">No projects yet. Give {{ c.name or 'them' }} projects in People once you’ve added one.</p>
+            <p class="pp-note">No products yet. Give {{ c.name or 'them' }} products in People once you’ve added one.</p>
             {%- endfor %}
             {%- if c.other %}
             <div class="pp-proj on">
-              <div class="pp-proj-head"><span class="tile">{{ ui.icon('inbox', 16) }}</span><span class="pp-proj-text"><span class="pp-proj-name">Not tied to a project</span><span class="pp-proj-sub">Cases with no project yet</span></span></div>
+              <div class="pp-proj-head"><span class="tile">{{ ui.icon('inbox', 16) }}</span><span class="pp-proj-text"><span class="pp-proj-name">Not tied to a product</span><span class="pp-proj-sub">Cases with no product yet</span></span></div>
               {%- for ib in c.other %}
               <label class="pp-inbox">{{ ui.brand_tile(ib.brand, 28) }}<span class="pp-inbox-text"><span>{{ ib.label }}</span><span class="meta">{{ ib.detail }}</span></span><input type="checkbox" name="inbox:{{ c.email }}" value="{{ ib.name }}"{% if ib.checked %} checked{% endif %} aria-label="{{ ib.label }} ({{ ib.name }}) for {{ c.name or c.email }}"></label>
               {%- endfor %}
@@ -100,7 +102,7 @@
       <a class="btn" href="/settings/users">Cancel</a>
       <div class="cluster">
         <span class="meta">{% if skipped %}{{ skipped|map(attribute='email')|join(', ') }} will be skipped. {% endif %}Next, each temporary password, shown once.</span>
-        <button class="primary" name="action" value="create"{% if not cards %} disabled{% endif %}>{% if cards %}Create {{ cards|length }} account{{ 's' if cards|length != 1 }}{% else %}Create accounts{% endif %}{{ ui.icon('arrow-right', 16) }}</button>
+        <button class="primary" name="action" value="create"{% if not cards or read_only %} disabled{% endif %}>{% if cards %}Create {{ cards|length }} account{{ 's' if cards|length != 1 }}{% else %}Create accounts{% endif %}{{ ui.icon('arrow-right', 16) }}</button>
       </div>
     </div>
   </form>

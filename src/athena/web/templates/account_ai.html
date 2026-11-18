@@ -17,8 +17,8 @@
 {% endcall %}
 
 {%- if error %}{{ ui.callout(error, 'bad', role='alert') }}
-{%- elif done == 'fs-connected' %}{{ ui.callout("FreeScout is connected, and your account sees every mailbox of your projects.", 'ok', role='status') }}
-{%- elif done == 'fs-missing' %}{{ ui.callout("FreeScout is connected, but your account can’t see every mailbox of your projects. The FreeScout card says which.", 'warn', role='status') }}
+{%- elif done == 'fs-connected' %}{{ ui.callout("FreeScout is connected, and your account sees every mailbox of your products.", 'ok', role='status') }}
+{%- elif done == 'fs-missing' %}{{ ui.callout("FreeScout is connected, but your account can’t see every mailbox of your products. The FreeScout card says which.", 'warn', role='status') }}
 {%- elif done == 'fs-problem' %}{{ ui.callout("Saved, but FreeScout didn’t accept it. The FreeScout card says what went wrong.", 'warn', role='status') }}
 {%- elif done == 'fs-removed' %}{{ ui.callout("Disconnected. Athena deleted your FreeScout sign-in.", 'ok', role='status') }}
 {%- elif done == 'claude-code' %}{{ ui.callout("Claude Code is connected and answered a test. Your chats can use it now.", 'ok', role='status') }}

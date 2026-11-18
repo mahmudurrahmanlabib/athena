@@ -25,7 +25,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     features.pop("hybrid_search", None)
     a = Athena(make_config(tmp_path, features=features, products=["Klasio"]), client=FakeClient([]))
     a.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
-    for role in ("admin", "operator", "support_engineer"):
+    for role in ("admin", "viewer", "engineer"):
         user, temp = a.accounts.create(email=f"{role}@example.com", role=role, by="test", name=role.title())
         a.accounts.change_password(user.id, temp, PW)
     return a
@@ -69,8 +69,11 @@ def test_developer_tools_are_for_admins_and_folded(athena):
     settings_part = labels[:labels.index("Developer tools")]
     assert settings_part[-1] == "Rerun setup"
     assert "/api/docs" in admin
-    op = client(athena, "operator")
-    page = op.get("/settings/health").text
-    assert "Developer tools" not in page and "Design kit" not in page and "/api/docs" not in page
-    assert op.get("/settings/connectors").status_code == 403 and op.get("/settings/design").status_code == 403
-    assert op.get("/setup/install").status_code in (403, 404)
+    viewer = client(athena, "viewer")  # a Viewer sees what an Admin sees, changes nothing (round 8)
+    page = viewer.get("/settings/health").text
+    assert "Developer tools" in page and "/api/docs" in page and "You’re a Viewer" in page
+    assert viewer.get("/settings/connectors").status_code == 200 and viewer.get("/settings/design").status_code == 200
+    eng = client(athena, "engineer")  # an Engineer: no Settings at all
+    assert eng.get("/settings/health").status_code == 403
+    assert eng.get("/settings/connectors").status_code == 403 and eng.get("/settings/design").status_code == 403
+    assert eng.get("/setup/install").status_code in (403, 404)

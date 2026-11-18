@@ -1,17 +1,18 @@
 """Per-product and per-team access (PRD R18), behind `features: {team_scope: true}` (which needs `accounts`).
 
-- Teams own products. A person sees the products their teams own; Admins see everything.
-- Roles (PRD R15): Operators see no cases; Engineers see only cases assigned to them or whose engineering issue they
-  own; Viewers see their teams' work read-only. Leads and Support engineers work their teams' cases.
+- Teams own products. An Engineer sees the products their teams own and the ones given to them directly; Admins,
+  Leads and Viewers see every product (Viewers read-only).
+- Roles (PRD R15, four since round 8, identity.ROLES): Admin and Lead work everything, Viewer reads everything,
+  Engineer works the products (and inboxes) an Admin or Lead assigned them.
 - Personal connectors: a connector with `owner: <user id>` (and optionally `shared_with_team: <team slug or id>`) is
   private to its owner (and Admins) unless shared. Its cases follow it.
 - Per-product levels: `product_levels` rows give a person or a team a different approval level on one product, within
   their role's cap.
 - Helpdesk mailboxes: a FreeScout case follows its mailbox, not its product (freescout_mailboxes.py, installed as
   `mailbox_rule`): the mailboxes the person's own FreeScout lists, else the ones mapped to their projects.
-- Projects are products. An Admin assigns each person projects directly (`project_members`); teams are a shortcut
-  for assigning many people at once, and a person sees the union. An Admin may also narrow a person to some inboxes
-  (`inbox_members`, connectors by name); with none they work every inbox of their projects.
+- Projects are products. An Admin or Lead assigns each Engineer products directly (`project_members`); teams are a
+  shortcut for assigning many people at once, and a person sees the union. An Admin or Lead may also narrow an Engineer
+  to some inboxes (`inbox_members`, connectors by name); with none they work every inbox of their products.
   The assignment functions below work without `team_scope` too, so Settings → People can record them; they only
   narrow what people see once `team_scope` is on.
 
@@ -24,13 +25,14 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from .accounts import ROLE_MAX_LEVEL, AccountError, Accounts
-from .db import Case, Database, DevIssue, Product
+from .db import Database, Product
 from .db_access import ProductLevel, Team, TeamProduct, TeamUser
 from .db_accounts import InboxMember, ProjectMember
+from .identity import sees_all
 from .scope import Scope
 
 if TYPE_CHECKING:
@@ -112,7 +114,10 @@ class Access:
             return list(s.scalars(select(Team).where(Team.id.in_(ids)).order_by(Team.name))) if ids else []
 
     def set_members(self, team_id: str, user_ids: list[str], *, by: str) -> None:
-        self._replace(TeamUser, team_id, "user_id", self._known_users(user_ids))
+        known = self._known_users(user_ids)
+        for uid in set(known) ^ set(self.members(team_id)):  # a team's levels apply to its members: a Lead never moves an Admin
+            self._may(by, uid)
+        self._replace(TeamUser, team_id, "user_id", known)
         self.db.audit(self.org_id, by, "team.members_set", team_id=team_id, users=sorted(set(user_ids)))
 
     def set_products(self, team_id: str, product_ids: list[str], *, by: str) -> None:
@@ -126,6 +131,7 @@ class Access:
 
     def set_user_teams(self, user_id: str, team_ids: list[str], *, by: str) -> None:
         """Which teams one person is in (Settings → Users)."""
+        self._may(by, user_id)
         with self.db.session() as s:
             known = set(s.scalars(select(Team.id).where(Team.id.in_(team_ids)))) if team_ids else set()
             unknown = set(team_ids) - known
@@ -144,6 +150,12 @@ class Access:
             for v in dict.fromkeys(values):
                 s.add(model(team_id=team_id, **{column: v}))
 
+    def _may(self, by: str, user_id: str) -> None:
+        """A Lead never changes an Admin's access, a Viewer nobody's (accounts.Accounts.check_actor, NotAllowed)."""
+        target = self.accounts.get(user_id)
+        if target is not None and target.id != by:
+            self.accounts.check_actor(by, target)
+
     def _known_users(self, user_ids: list[str]) -> list[str]:
         missing = [u for u in user_ids if self.accounts.get(u) is None]
         if missing:
@@ -160,6 +172,8 @@ class Access:
         if max_level is not None and not 0 <= int(max_level) <= 5:
             raise AccountError("levels go from L0 to L5")
         subject = f"user:{user_id}" if user_id else f"team:{team_id}"
+        if user_id:
+            self._may(by, user_id)
         with self.db.session() as s:
             if s.get(Product, product_id) is None:
                 raise AccountError("no such product")
@@ -197,12 +211,14 @@ class Access:
     # ----- projects and inboxes per person -------------------------------------------------
 
     def set_user_projects(self, user_id: str, product_ids: list[str], *, by: str) -> None:
+        self._may(by, user_id)
         set_user_projects(self.db, user_id, product_ids, by=by, org_id=self.org_id)
 
     def user_projects(self, user_id: str) -> list[str]:
         return user_projects(self.db, user_id)
 
     def set_user_inboxes(self, user_id: str, connectors: list[str], *, by: str) -> None:
+        self._may(by, user_id)
         set_user_inboxes(self.db, user_id, connectors, by=by, org_id=self.org_id)
 
     def user_inboxes(self, user_id: str) -> list[str]:
@@ -214,33 +230,27 @@ class Access:
     def scope(self, principal: Principal | None) -> Scope:
         if principal is None:
             return Scope(None, everything=False, cases=False)
-        user = self.accounts.get(principal.id)
         team_ids = {t.id for t in self.teams_of(principal.id)}
-        hidden = frozenset(name for name, (owner, shared) in self.connector_access().items()
-                           if owner != principal.id and (shared is None or shared not in team_ids))
+        everything = sees_all(principal)  # Admins, Leads and Viewers: every product and inbox, personal connectors too
         with self.db.session() as s:
-            if principal.role == "admin":
+            if everything:
                 product_ids = set(s.scalars(select(Product.id)))
             else:
                 product_ids = set(s.scalars(select(TeamProduct.product_id).where(TeamProduct.team_id.in_(team_ids)))) if team_ids else set()
                 product_ids |= set(s.scalars(select(ProjectMember.product_id).where(ProjectMember.user_id == principal.id)))
+            levels = self._levels(s, principal, product_ids, team_ids)
+            if everything:
+                return Scope(principal, everything=True, levels=levels)
             inboxes = frozenset(s.scalars(select(InboxMember.connector).where(InboxMember.user_id == principal.id)))
             names: set[str] = set()
             for p in s.scalars(select(Product).where(Product.id.in_(product_ids))) if product_ids else []:
                 names.update(n for n in (p.slug, p.name, (p.name or "").lower()) if n)
-            levels = self._levels(s, principal, product_ids, team_ids)
-            linked: frozenset[str] | None = None
-            if principal.role == "engineer":
-                owners = [principal.id, *([user.github_login] if user and user.github_login else [])]
-                linked = frozenset(s.scalars(select(Case.id).where(or_(
-                    Case.assignee == principal.id, Case.id.in_(select(DevIssue.case_id).where(DevIssue.owner.in_(owners)))))))
-        if principal.role == "admin":  # everything, personal connectors included
-            return Scope(principal, everything=True, levels=levels)
+        hidden = frozenset(name for name, (owner, shared) in self.connector_access().items()
+                           if owner != principal.id and (shared is None or shared not in team_ids))
         settings = self.accounts.settings()
         mailboxes, mailbox_connectors = self.mailbox_rule(principal, product_ids) if self.mailbox_rule else (None, frozenset())
         return Scope(principal, everything=False, products=frozenset(product_ids), product_names=frozenset(names),
-                     unassigned=settings.unassigned_cases_visible and principal.role in ("lead", "support_engineer", "viewer"),
-                     cases=principal.role != "operator", linked=linked, hidden_connectors=hidden, levels=levels,
+                     unassigned=settings.unassigned_cases_visible, hidden_connectors=hidden, levels=levels,
                      inboxes=inboxes or None, mailboxes=mailboxes, mailbox_connectors=mailbox_connectors)
 
     @staticmethod
@@ -269,13 +279,13 @@ def user_projects(db: Database, user_id: str) -> list[str]:
 
 
 def set_user_projects(db: Database, user_id: str, product_ids: list[str], *, by: str, org_id: str = "default") -> None:
-    """Replace a person's directly assigned projects. Unknown product ids are refused."""
+    """Replace a person's directly assigned products. Unknown product ids are refused."""
     wanted = sorted(set(product_ids))
     with db.session() as s:
         known = set(s.scalars(select(Product.id).where(Product.id.in_(wanted)))) if wanted else set()
         missing = [p for p in wanted if p not in known]
         if missing:
-            raise AccountError(f"no such project: {', '.join(missing)}")
+            raise AccountError(f"no such product: {', '.join(missing)}")
         s.execute(delete(ProjectMember).where(ProjectMember.user_id == user_id))
         for pid in wanted:
             s.add(ProjectMember(product_id=pid, user_id=user_id, added_by=by))
@@ -307,14 +317,14 @@ def project_members(db: Database, product_id: str) -> list[str]:
 
 
 def projects_for(db: Database, principal: Principal | None, *, team_scope: bool) -> list[Product]:
-    """The projects (products) a person works, for project switchers and their morning. Admins: all. Others: their
-    direct and team projects. Without team_scope, someone with no assignment yet sees every project, as they see
-    every case."""
+    """The products a person works, for product switchers and their morning. Admins, Leads and Viewers: all.
+    Engineers: their direct and team products. Without team_scope, someone with no assignment yet sees every product,
+    as they see every case."""
     if principal is None:
         return []
     with db.session() as s:
         everything = list(s.scalars(select(Product).order_by(Product.name)))
-        if principal.role == "admin":
+        if sees_all(principal):
             return everything
         team_ids = list(s.scalars(select(TeamUser.team_id).where(TeamUser.user_id == principal.id)))
         mine = set(s.scalars(select(ProjectMember.product_id).where(ProjectMember.user_id == principal.id)))

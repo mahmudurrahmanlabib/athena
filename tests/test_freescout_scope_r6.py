@@ -130,8 +130,8 @@ def fake(monkeypatch) -> FakeFreeScout:
 
 
 def build(tmp_path, monkeypatch, *, store: bool = False, **settings: Any) -> Athena:
-    """Klasio and Dokan. alex Admin; sam Support engineer on Klasio (connects his own FreeScout in some tests); tom
-    Support engineer on Klasio without FreeScout; kim Lead on Dokan without FreeScout."""
+    """Klasio and Dokan. alex Admin; sam Engineer on Klasio (connects his own FreeScout in some tests); tom Engineer on
+    Klasio without FreeScout; kim Engineer on Dokan without FreeScout; lou a Lead (every product, round 8)."""
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     features = {"accounts": True, "team_scope": True, **({"connector_store": True} if store else {})}
     connectors = [] if store else [ConnectorConfig(type="freescout", name="freescout", **{
@@ -139,8 +139,8 @@ def build(tmp_path, monkeypatch, *, store: bool = False, **settings: Any) -> Ath
     athena = Athena(make_config(tmp_path, features=features, products=["Klasio", "Dokan"], connectors=connectors),
                     client=FakeClient([]))
     athena.accounts.hasher = FAST
-    for email, role in (("alex@example.com", "admin"), ("sam@example.com", "support_engineer"),
-                        ("tom@example.com", "support_engineer"), ("kim@example.com", "lead")):
+    for email, role in (("alex@example.com", "admin"), ("sam@example.com", "engineer"),
+                        ("tom@example.com", "engineer"), ("kim@example.com", "engineer"), ("lou@example.com", "lead")):
         user, temp = athena.accounts.create(email=email, role=role, by="test")
         athena.accounts.change_password(user.id, temp, PW)
     ids = {p.slug: p.id for p in athena.products.all()}
@@ -283,6 +283,7 @@ ALL = {"fs:klasio-box", "fs:dokan-box", "fs:billing-box", "fs:partners-box", "fs
        "desk:none", "desk:klasio"}
 MATRIX = {
     "alex": ALL,  # Admin
+    "lou": ALL,  # a Lead sees every product, like an Admin (round 8)
     # sam's own FreeScout opens Dokan desk and Billing, not Klasio desk: FreeScout decides, even against his project.
     "sam": {"fs:dokan-box", "fs:billing-box", "fs:unknown-klasio", "desk:none", "desk:klasio"},
     "tom": {"fs:klasio-box", "fs:unknown-klasio", "desk:none", "desk:klasio"},  # no FreeScout: his project's mailbox
@@ -317,7 +318,7 @@ def test_the_visibility_matrix(tmp_path, monkeypatch, fake):
     # sam's sign-in stops working: he falls back to his projects' mailboxes until a check works again.
     connect_own_freescout(athena, "sam", [2, 3], status="problem")
     assert visible(athena, "sam", cases)[1] == MATRIX["tom"]
-    # Leads of no project, and anyone else: an unmapped mailbox stays with Admins.
+    # Engineers of no product: an unmapped mailbox stays with Admins and Leads.
     athena.access.set_user_projects("kim", [], by="alex")
     assert visible(athena, "kim", cases)[1] == {"desk:none"}
 

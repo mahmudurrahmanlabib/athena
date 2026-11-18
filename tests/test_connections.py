@@ -175,7 +175,7 @@ def test_who_may_open_connections(tmp_path, monkeypatch):
     athena = build(tmp_path, monkeypatch)
     person(athena, "ada@example.com")
     person(athena, "oli@example.com", "operator", "Oli Operator")
-    person(athena, "sam@example.com", "support_engineer", "Sam Rivera")
+    person(athena, "sam@example.com", "engineer", "Sam Rivera")
     with signed_in(athena, "oli@example.com") as c:
         assert c.get("/settings/connections").status_code == 200
         assert c.get("/settings/connections/slack").status_code == 200
@@ -264,7 +264,7 @@ def test_athena_yaml_connectors_are_shown_read_only(tmp_path, monkeypatch):
 def test_slack_bot_setup_channels_people_and_projects(tmp_path, monkeypatch, remote):
     slack_api(remote)
     athena = build(tmp_path, monkeypatch, slack_bot=True)
-    person(athena, "sam@example.com", "support_engineer", "Sam Rivera")
+    person(athena, "sam@example.com", "engineer", "Sam Rivera")
     with signed_in(athena) as c:
         first = c.get("/settings/connections/slack").text
         assert "Connect your Slack bot" in first and "channels:read" in first and "/webhooks/slack" in first
