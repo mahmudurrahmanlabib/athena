@@ -1,6 +1,6 @@
 // The Athena tab's records: the Inbox (tickets, live chats and queries, with the week's numbers and the open cases),
 // a case, incidents and knowledge. Athena-specific (this fork). Customer messages are untrusted and stay plain text;
-// links leave the page only when they are http(s). The Inbox and Knowledge follow the sidebar's project.
+// links leave the page only when they are http(s). The Inbox follows the sidebar's project; Knowledge, the picked product.
 import { html, useState, useStore, cx, navigate, toast } from './lib.js';
 import { Icon } from './icons.js';
 import { confirm } from './ui.js';
@@ -353,27 +353,42 @@ export function IncidentDetail({ id }) {
 }
 
 // --- knowledge: what Athena cites; proposed entries wait for a lead ---
+// One knowledge base per product: the view shows the product picked for Athena (the store's athenaProject, set by the
+// app's product picker; this view only reads it) and adds to it. Admins also get Unassigned: older entries with no
+// product, each with a product to pick.
 const KNOWLEDGE_TABS = [['all', 'All'], ['verified', 'Verified'], ['proposed', 'Proposed'], ['needs_review', 'Needs review']];
 const KINDS = [['faq', 'FAQ'], ['procedure', 'How-to'], ['known_issue', 'Known issue'], ['limit', 'Limit'], ['policy', 'Policy'], ['doc', 'Document']];
+
+// The product picked for Athena, read from the store: the saved pick, else the person's first product.
+function usePickedProduct() {
+  const { products, current } = useStore((s) => ({ products: s.athenaProjects, current: s.athenaProject }));
+  const list = Array.isArray(products) ? products : [];
+  return { ready: products !== undefined, products: list, product: list.find((p) => p.id === current) || list[0] || null };
+}
 
 export function Knowledge() {
   const route = useStore((s) => s.route);
   const query = route.query || {};
-  const scope = useProjectScope();
+  const picked = usePickedProduct();
+  const unassigned = query.unassigned === '1';
   const status = KNOWLEDGE_TABS.some(([id]) => id === query.status) ? query.status : 'all';
   const q = (query.q || '').trim();
-  const params = [status !== 'all' && `status=${status}`, scope.param, q && `q=${encodeURIComponent(q)}`].filter(Boolean).join('&');
-  const list = useAthena(scope.ready ? `knowledge/list${params ? `?${params}` : ''}` : null);
+  const params = [status !== 'all' && `status=${status}`, unassigned ? 'unassigned=1' : picked.product && `product=${encodeURIComponent(picked.product.id)}`,
+    q && `q=${encodeURIComponent(q)}`].filter(Boolean).join('&');
+  const list = useAthena(picked.ready ? `knowledge/list${params ? `?${params}` : ''}` : null);
   const d = list.data;
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState(q);
   const go = (patch) => withQuery('#/athena/knowledge', query, patch);
-  const scopeWords = scope.project ? ` in ${scope.project.name} and every project` : '';
+  const product = unassigned ? null : d?.product || picked.product;
+  const scopeWords = product ? ` in ${product.name}` : '';
+  const lead = unassigned ? 'Older entries that belong to no product. Athena doesn’t search or cite them until you pick a product for each.'
+    : `What Athena cites in its answers${product ? ` about ${product.name}` : ''}. Each product has its own knowledge. Athena proposes entries from resolved cases and changed pages; a lead verifies them.`;
   return html`
-    <${Title} title="Knowledge" lead="What Athena cites in its answers. It proposes entries from resolved cases and changed pages; a lead verifies them."
-      action=${html`<${ProjectScope} scope=${scope} base="#/athena/knowledge" />
-        ${d?.can_add && !adding && html`<button class="btn" onClick=${() => setAdding(true)}><${Icon} name="plus" />Add knowledge</button>`}`} />
-    ${adding && d && html`<${AddKnowledge} scope=${scope} lead=${d.can_verify} onClose=${() => setAdding(false)} onAdded=${list.reload} />`}
+    <${Title} title="Knowledge" lead=${lead}
+      action=${html`${product && html`<span class="ath-scope" title="Knowledge of the product picked for Athena"><span class="k">Product</span>${product.name}</span>`}
+        ${d?.can_add && !adding && !unassigned && html`<button class="btn" onClick=${() => setAdding(true)}><${Icon} name="plus" />Add knowledge</button>`}`} />
+    ${adding && d && html`<${AddKnowledge} products=${d.products || []} current=${product?.id || ''} lead=${d.can_verify} onClose=${() => setAdding(false)} onAdded=${list.reload} />`}
     <div class="ath-filters">
       <form class="ath-search" role="search" onSubmit=${(e) => { e.preventDefault(); go({ q: draft.trim() }); }}>
         <${Icon} name="search" /><label class="sr" for="ath-kb-q">Search knowledge</label>
@@ -381,23 +396,31 @@ export function Knowledge() {
           onInput=${(e) => { setDraft(e.target.value); if (!e.target.value && q) go({ q: '' }); }} />
         <button class="btn btn-sm" type="submit" disabled=${!draft.trim()}>Search</button></form>
       <div class="ath-chips" role="group" aria-label="Which entries">${KNOWLEDGE_TABS.map(([id, name]) => html`<button key=${id}
-        class=${cx('chip', status === id && 'on')} aria-pressed=${status === id} onClick=${() => go({ status: id === 'all' ? '' : id })}>
-        ${name}${d && html`<span class="meta">${num(d.counts[id] ?? 0)}</span>`}</button>`)}</div>
+        class=${cx('chip', !unassigned && status === id && 'on')} aria-pressed=${!unassigned && status === id} onClick=${() => go({ status: id === 'all' ? '' : id, unassigned: '' })}>
+        ${name}${d && !unassigned && html`<span class="meta">${num(d.counts[id] ?? 0)}</span>`}</button>`)}
+        ${d?.can_assign && (d.unassigned_count > 0 || unassigned) && html`<button class=${cx('chip', unassigned && 'on')} aria-pressed=${unassigned}
+          title="Admins only: entries with no product" onClick=${() => go({ unassigned: unassigned ? '' : '1', status: '' })}>
+          Unassigned<span class="meta">${num(d.unassigned_count)}</span></button>`}</div>
     </div>
     ${!d && list.error ? html`<${Failure} error=${list.error} what="the knowledge" onRetry=${list.reload} />` : html`
       <${Stale} error=${d && list.error} />
-      ${!d ? html`<${Skeleton} rows=${3} />` : d.entries.length === 0
-        ? html`<${Empty} icon="knowledge">${q ? html`Nothing matches “${q}”${status !== 'all' ? ' here' : ''}.${status !== 'all' ? html` <a href=${hrefWith('#/athena/knowledge', query, { status: '' })}>Search everything</a>` : ''}`
+      ${!d ? (picked.ready && !picked.product && !unassigned ? html`<${Empty} icon="knowledge">Knowledge belongs to a product, and you have none yet. An Admin gives you one.<//>` : html`<${Skeleton} rows=${3} />`)
+        : d.entries.length === 0
+        ? html`<${Empty} icon="knowledge">${q ? html`Nothing matches “${q}”${status !== 'all' ? ' here' : scopeWords}.${status !== 'all' ? html` <a href=${hrefWith('#/athena/knowledge', query, { status: '' })}>Search everything${scopeWords}</a>` : ''}`
+          : unassigned ? 'Every entry belongs to a product.'
+          : !product ? 'Knowledge belongs to a product, and you have none yet. An Admin gives you one.'
           : status === 'proposed' || status === 'needs_review' ? `Nothing is waiting to be verified${scopeWords}.`
           : status === 'verified' ? `No verified entries yet${scopeWords}.` : `No knowledge yet${scopeWords}. Add an entry, or let Athena propose them from resolved cases.`}<//>`
-        : html`<p class="meta ath-count" role="status">${q ? `${d.entries.length} ${d.entries.length === 1 ? 'entry matches' : 'entries match'} “${q}”` : `${d.entries.length} ${d.entries.length === 1 ? 'entry' : 'entries'}${scopeWords}`}</p>
-          <div class="ath-stack">${d.entries.map((k) => html`<${KnowledgeCard} key=${k.id} k=${k} lead=${d.can_verify} onChanged=${list.reload} />`)}</div>`}`}`;
+        : html`<p class="meta ath-count" role="status">${q ? `${d.entries.length} ${d.entries.length === 1 ? 'entry matches' : 'entries match'} “${q}”` : `${d.entries.length} ${d.entries.length === 1 ? 'entry' : 'entries'}${unassigned ? ' with no product' : scopeWords}`}</p>
+          <div class="ath-stack">${d.entries.map((k) => html`<${KnowledgeCard} key=${k.id} k=${k} lead=${d.can_verify} onChanged=${list.reload}
+            assignTo=${unassigned && d.can_assign ? d.all_products || [] : null} />`)}</div>`}`}`;
 }
 
-function KnowledgeCard({ k, lead, onChanged }) {
+function KnowledgeCard({ k, lead, onChanged, assignTo }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [target, setTarget] = useState('');
   const long = (k.body || '').length > 420 || (k.body || '').split('\n').length > 7;
   const setStatus = async (status) => {
     setBusy(status);
@@ -409,6 +432,18 @@ function KnowledgeCard({ k, lead, onChanged }) {
     } catch (e) { if (e.status !== 401) setError(e.message); }
     finally { setBusy(''); }
   };
+  const assign = async (e) => {
+    e.preventDefault();
+    setBusy('assign');
+    setError('');
+    try {
+      const done = await ath(`knowledge/${encodeURIComponent(k.id)}/product`, { method: 'POST', body: { product_id: target } });
+      toast(`Moved “${k.title}” to ${done?.product || 'that product'}.`);
+      onChanged();
+    } catch (err) { if (err.status !== 401) setError(err.message); }
+    finally { setBusy(''); }
+  };
+  const where = k.product || k.project;
   const waiting = k.status === 'proposed' || k.status === 'needs_review';
   const actions = long || waiting || (k.status === 'verified' && lead);
   const id = `kb-${k.id}`;
@@ -417,12 +452,17 @@ function KnowledgeCard({ k, lead, onChanged }) {
       <${Pill} value=${k.status} title=${k.status_words} />${k.internal && html`<span class="pill warn" title="Helps the team; never quoted to customers">Internal</span>`}
       <span class="badge">${k.kind_words || label(k.kind)}</span></div>
     <div class="ath-row-sub">
-      <span>${k.project ? k.project.name : 'Every project'}${k.version ? ` ${k.version}` : ''}</span>
+      <span>${where ? where.name : `No product${k.was ? ` (was labelled “${k.was}”)` : ''}`}${k.version ? ` ${k.version}` : ''}</span>
       ${k.source_url ? html`<a href=${k.source_url} target="_blank" rel="noopener noreferrer" class="ath-ellipsis">${k.source_words}</a>` : html`<span class="ath-ellipsis">${k.source_words}</span>`}
       <span>Updated <${When} at=${k.updated_at || k.created_at} /></span>
       ${(k.case_ids || []).map((c) => html`<a key=${c} href=${caseHref(c)}>${c}</a>`)}<span class="tn">${k.id}</span></div>
     <${Text} class=${cx('ath-kb-body', long && !open && 'ath-clamp')}>${k.body}<//>
     ${error && html`<div class="nt err" role="alert"><${Icon} name="error" /><div><b>Couldn’t change it</b><p>${error}</p></div></div>`}
+    ${assignTo && html`<form class="ath-line ath-wrap" onSubmit=${assign}>
+      <label class="sr" for=${`assign-${k.id}`}>Product for ${k.title || 'this entry'}</label>
+      <select id=${`assign-${k.id}`} class="sel" value=${target} onChange=${(e) => setTarget(e.target.value)} required>
+        <option value="">Pick a product…</option>${assignTo.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}</select>
+      <button type="submit" class="btn btn-p btn-sm" disabled=${!target || !!busy}>${busy === 'assign' ? 'Moving…' : 'Move to product'}</button></form>`}
     ${actions && html`<div class="ath-line ath-wrap">
       ${long && html`<button class="btn btn-g btn-sm" aria-expanded=${open} onClick=${() => setOpen(!open)}>${open ? 'Show less' : 'Show all'}</button>`}
       <span class="ath-grow"></span>
@@ -437,10 +477,11 @@ function KnowledgeCard({ k, lead, onChanged }) {
   </article>`;
 }
 
-function AddKnowledge({ scope, lead, onClose, onAdded }) {
+// Every entry belongs to one product: the picked one to start with.
+function AddKnowledge({ products, current, lead, onClose, onAdded }) {
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState('faq');
-  const [project, setProject] = useState(scope.project?.id || '');
+  const [product, setProduct] = useState(current || products[0]?.id || '');
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -448,10 +489,10 @@ function AddKnowledge({ scope, lead, onClose, onAdded }) {
     e.preventDefault();
     setBusy(true);
     setError('');
-    const product = scope.projects.find((p) => p.id === project);
+    const name = products.find((p) => p.id === product)?.name || 'the product';
     try {
-      const made = await ath('knowledge', { method: 'POST', body: { title: title.trim(), body, kind, ...(product ? { product: product.name } : {}) } });
-      toast(made?.status === 'proposed' ? `Proposed “${title.trim()}”. A lead verifies it before Athena cites it.` : `Added “${title.trim()}”. Athena can cite it now.`);
+      const made = await ath('knowledge', { method: 'POST', body: { title: title.trim(), body, kind, product_id: product } });
+      toast(made?.status === 'proposed' ? `Proposed “${title.trim()}” for ${name}. A lead verifies it before Athena cites it.` : `Added “${title.trim()}” to ${name}. Athena can cite it now.`);
       onAdded();
       onClose();
     } catch (err) { if (err.status !== 401) setError(err.message); }
@@ -459,23 +500,22 @@ function AddKnowledge({ scope, lead, onClose, onAdded }) {
   };
   return html`<form class="card ath-pad ath-form" aria-labelledby="ath-add-h" onSubmit=${save} onKeyDown=${(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
     <div><h2 id="ath-add-h" class="h2">Add knowledge</h2>
-      <p class="sub">${lead ? 'You’re a lead, so it’s verified and Athena can cite it right away.' : 'It’s saved as proposed. A lead verifies it before Athena cites it.'}</p></div>
+      <p class="sub">${lead ? 'You’re a lead, so it’s verified and Athena can cite it right away.' : 'It’s saved as proposed. A lead verifies it before Athena cites it.'} Athena never uses it on another product’s cases or chats.</p></div>
     <div class="f"><label for="ath-add-title">Title</label>
       <input id="ath-add-title" class="inp" value=${title} onInput=${(e) => setTitle(e.target.value)} autofocus required /></div>
     <div class="ath-form-row two">
       <div class="f"><label for="ath-add-kind">Kind</label>
         <select id="ath-add-kind" class="sel" value=${kind} onChange=${(e) => setKind(e.target.value)}>
           ${KINDS.map(([x, name]) => html`<option key=${x} value=${x}>${name}</option>`)}</select></div>
-      <div class="f"><label for="ath-add-project">Project</label>
-        <select id="ath-add-project" class="sel" value=${project} onChange=${(e) => setProject(e.target.value)}>
-          ${scope.projects.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
-          <option value="">Every project</option></select></div>
+      <div class="f"><label for="ath-add-product">Product</label>
+        <select id="ath-add-product" class="sel" value=${product} onChange=${(e) => setProduct(e.target.value)} required>
+          ${products.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}</select></div>
     </div>
     <div class="f"><label for="ath-add-body">Text</label>
       <textarea id="ath-add-body" class="inp ath-area" rows="8" value=${body} onInput=${(e) => setBody(e.target.value)} required></textarea>
       <small>Athena searches this and cites it by its id in its answers.</small></div>
     ${error && html`<div class="nt err" role="alert"><${Icon} name="error" /><div><b>Couldn’t add it</b><p>${error}</p></div></div>`}
     <div class="ath-line"><span class="ath-grow"></span><button type="button" class="btn btn-g" onClick=${onClose}>Cancel</button>
-      <button type="submit" class="btn btn-p" disabled=${busy || !title.trim() || !body.trim()}>${busy ? 'Saving…' : lead ? 'Add knowledge' : 'Propose it'}</button></div>
+      <button type="submit" class="btn btn-p" disabled=${busy || !product || !title.trim() || !body.trim()}>${busy ? 'Saving…' : lead ? 'Add knowledge' : 'Propose it'}</button></div>
   </form>`;
 }

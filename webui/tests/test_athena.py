@@ -115,6 +115,16 @@ async def test_posts_send_the_json_body_and_keep_athenas_status(settings_for, cl
     assert missing.status == 404 and await missing.json() == {"detail": "Not Found"}
 
 
+async def test_an_admin_places_knowledge_in_a_product_through_the_bridge(settings_for, client_for, fake_athena):
+    """Knowledge is per product: the Knowledge view's Unassigned list moves an entry with POST knowledge/{id}/product."""
+    client = await client_for(athena_settings(settings_for, fake_athena))
+    moved = await client.post("/api/athena/knowledge/kb_1/product", json={"product_id": "prd_1"})
+    assert moved.status == 404 and fake_athena.seen[-1]["path"] == "/api/knowledge/kb_1/product"  # this fake Athena has no such route
+    assert fake_athena.seen[-1]["body"] == {"product_id": "prd_1"}
+    before = len(fake_athena.seen)
+    assert (await client.get("/api/athena/knowledge/kb_1/product")).status == 404 and len(fake_athena.seen) == before
+
+
 async def test_the_home_and_setup_paths_pass_through(settings_for, client_for, fake_athena):
     client = await client_for(athena_settings(settings_for, fake_athena))
     projects = await client.get("/api/athena/me/projects")

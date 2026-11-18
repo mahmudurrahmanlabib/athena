@@ -89,8 +89,8 @@ def test_counts_come_from_records(athena):
         quick.first_response_at = quick.created_at + timedelta(minutes=5)
         late.first_response_at = late.created_at + timedelta(minutes=90)  # answered, but after the 30-minute SLA
     draft = athena.dispatcher.create_draft(kind="reply", body="Restored from last night's backup.", case_id=first)
-    athena.knowledge.add("Backups", "Run nightly at 02:00.", status="verified", created_by="lead")
-    athena.knowledge.add("Restores", "Use the panel.", status="proposed", created_by="athena")
+    athena.knowledge.add("Backups", "Run nightly at 02:00.", status="verified", created_by="lead", product="Klasio")
+    athena.knowledge.add("Restores", "Use the panel.", status="proposed", created_by="athena", product="Dokan")
 
     o = overview(athena, lead)
     st = o["stats"]

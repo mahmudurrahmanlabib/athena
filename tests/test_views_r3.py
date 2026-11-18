@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from athena.access import set_user_projects
 from athena.config import FEATURES, ConnectorConfig
-from athena.db import AgentRun, Case, Incident, now
+from athena.db import AgentRun, Case, Incident, Knowledge, now
 from athena.db_accounts import User
 from athena.db_goals import Goal
 from athena.events import InboundEvent
@@ -97,8 +97,9 @@ def world(tmp_path):
                               product="Klasio", product_id=pid(athena, "Klasio"), status="verified", created_by="kim")
     athena.knowledge.add("Vendor payouts", "Dokan pays vendors on Fridays.", kind="faq", product="Dokan",
                          product_id=pid(athena, "Dokan"), status="proposed")
-    athena.knowledge.add("Refund policy", "Refunds within 30 days.", kind="policy", status="verified", created_by="ada")
-    internal = athena.knowledge.add("Billing internals", "Ledger notes.", kind="note", status="proposed", visibility="internal")
+    athena.knowledge.add("Refund policy", "Refunds within 30 days.", kind="policy", status="verified", created_by="ada", product="Klasio")
+    internal = athena.knowledge.add("Billing internals", "Ledger notes.", kind="note", status="proposed", visibility="internal",
+                                    product="Klasio")
     athena.dispatcher.create_draft(kind="reply", case_id=cases["k_ticket"], body=f"Hi Priya, use the CLI importer. [{kb.id}] [{internal.id}]",
                                    evidence=["https://logs.example.com/run/1", "import took 120 s"], internal_summary="Matches the procedure.")
     athena.dispatcher.create_draft(kind="followup", case_id=cases["d_ticket"], body="Checking in on your payout.")
@@ -263,27 +264,56 @@ def test_approvals_filter_by_project_and_kind_and_follow_scope(world):
 
 
 def test_knowledge_list_counts_filters_and_searches(world):
+    """One product's knowledge: the picked one (`product`, or `project`), else the person's first."""
     athena, _, kb = world
     kim = signed_in(athena, "kim@example.com")  # a lead on Klasio
     d = kim.get("/api/knowledge/list").json()
     titles = {e["title"] for e in d["entries"]}
-    assert "Vendor payouts" not in titles and {"Large CSV imports", "Refund policy"} <= titles  # Dokan's isn't hers
-    assert d["can_verify"] is True and d["adds_as"] == "verified"
+    assert titles == {"Large CSV imports", "Refund policy", "Billing internals"} and d["product"]["name"] == "Klasio"
+    assert d["can_verify"] is True and d["adds_as"] == "verified" and d["can_assign"] is False
+    assert kim.get(f"/api/knowledge/list?product={pid(athena, 'Dokan')}").status_code == 404  # not her product
     entry = next(e for e in d["entries"] if e["id"] == kb.id)
-    assert entry["kind_words"] == "How-to" and entry["status_words"] == "Verified" and entry["project"]["name"] == "Klasio"
+    assert entry["kind_words"] == "How-to" and entry["status_words"] == "Verified" and entry["product"]["name"] == "Klasio"
+    assert entry["project"] == entry["product"]
     assert entry["source_words"].startswith("Written by")
     ada = signed_in(athena, "ada@example.com")
-    everything = ada.get("/api/knowledge/list").json()
-    assert everything["counts"]["verified"] == 2 and everything["counts"]["proposed"] == 2 and everything["counts"]["all"] == 4
+    klasio = ada.get(f"/api/knowledge/list?product={pid(athena, 'Klasio')}").json()
+    assert klasio["counts"]["verified"] == 2 and klasio["counts"]["proposed"] == 1 and klasio["counts"]["all"] == 3
     dokan = ada.get(f"/api/knowledge/list?project={pid(athena, 'Dokan')}").json()
-    assert {e["title"] for e in dokan["entries"]} == {"Vendor payouts", "Refund policy", "Billing internals"}
-    proposed = ada.get("/api/knowledge/list?status=proposed").json()
+    assert {e["title"] for e in dokan["entries"]} == {"Vendor payouts"}
+    assert {e["title"] for e in ada.get("/api/knowledge/list?product=dokan").json()["entries"]} == {"Vendor payouts"}  # a slug
+    proposed = ada.get(f"/api/knowledge/list?status=proposed&product={pid(athena, 'Klasio')}").json()
     assert {e["status"] for e in proposed["entries"]} == {"proposed"}
-    found = ada.get("/api/knowledge/list?q=importer").json()
+    found = ada.get(f"/api/knowledge/list?q=importer&product={pid(athena, 'Klasio')}").json()
     assert [e["id"] for e in found["entries"]] == [kb.id]
-    by_id = ada.get(f"/api/knowledge/list?q={kb.id}&status=proposed").json()
-    assert [e["id"] for e in by_id["entries"]] == [kb.id]  # an id from a draft's sources finds the entry
+    assert ada.get(f"/api/knowledge/list?q=importer&product={pid(athena, 'Dokan')}").json()["entries"] == []
+    by_id = ada.get(f"/api/knowledge/list?q={kb.id}&status=proposed&product={pid(athena, 'Dokan')}").json()
+    assert [e["id"] for e in by_id["entries"]] == [kb.id]  # an id from a draft's sources finds the entry, in any of their products
     assert ada.get("/api/knowledge/list?status=bogus").status_code == 422
+
+
+def test_admins_place_knowledge_with_no_product(world):
+    """Older entries with no product show only to Admins (unassigned=1), who pick a product for each."""
+    athena, _, _ = world
+    with athena.db.session() as s:
+        old = Knowledge(org_id="test", title="Old refund note", body="Refunds by hand.", status="verified", product="klasio-old")
+        s.add(old)
+    ada, kim = signed_in(athena, "ada@example.com"), signed_in(athena, "kim@example.com")
+    assert all(e["id"] != old.id for e in kim.get("/api/knowledge/list").json()["entries"])
+    assert kim.get("/api/knowledge/list?unassigned=1").status_code == 403
+    kim_view = kim.get("/api/knowledge/list").json()
+    assert kim_view["unassigned_count"] == 0 and kim_view["all_products"] == []
+    listing = ada.get("/api/knowledge/list").json()
+    assert listing["unassigned_count"] == 1 and listing["can_assign"] is True and len(listing["all_products"]) == 2
+    assert all(e["id"] != old.id for e in listing["entries"])
+    lost = ada.get("/api/knowledge/list?unassigned=1").json()
+    assert [(e["id"], e["product"], e["was"]) for e in lost["entries"]] == [(old.id, None, "klasio-old")]
+    assert kim.post(f"/api/knowledge/{old.id}/product", json={"product_id": pid(athena, "Klasio")}).status_code == 403
+    assert ada.post(f"/api/knowledge/{old.id}/product", json={}).status_code == 422
+    moved = ada.post(f"/api/knowledge/{old.id}/product", json={"product_id": pid(athena, "Klasio")}).json()
+    assert moved == {"id": old.id, "product_id": pid(athena, "Klasio"), "product": "Klasio"}
+    assert any(e["id"] == old.id for e in kim.get("/api/knowledge/list").json()["entries"])
+    assert ada.get("/api/knowledge/list").json()["unassigned_count"] == 0
 
 
 def test_only_a_lead_verifies_and_a_support_engineer_proposes(world):
@@ -291,8 +321,12 @@ def test_only_a_lead_verifies_and_a_support_engineer_proposes(world):
     sam = signed_in(athena, "sam@example.com")
     listing = sam.get(f"/api/knowledge/list?project={pid(athena, 'Klasio')}").json()
     assert listing["can_verify"] is False and listing["adds_as"] == "proposed" and listing["can_add"] is True
-    added = sam.post("/api/knowledge", json={"title": "Export to CSV", "body": "Use Reports → Export.", "kind": "faq", "product": "Klasio"})
-    assert added.json()["status"] == "proposed"
+    refused = sam.post("/api/knowledge", json={"title": "Export to CSV", "body": "Use Reports → Export.", "kind": "faq"})
+    assert refused.status_code == 422 and "belongs to a product" in refused.json()["detail"]
+    assert sam.post("/api/knowledge", json={"title": "x", "body": "y", "product": "Dokan"}).status_code == 403  # not his product
+    added = sam.post("/api/knowledge", json={"title": "Export to CSV", "body": "Use Reports → Export.", "kind": "faq",
+                                             "product_id": pid(athena, "Klasio")})
+    assert added.json()["status"] == "proposed" and added.json()["product"] == "Klasio"
     entry = added.json()["id"]
     assert sam.post(f"/api/knowledge/{entry}/status", json={"status": "verified"}).status_code == 403
     kim = signed_in(athena, "kim@example.com")

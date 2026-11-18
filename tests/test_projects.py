@@ -300,6 +300,7 @@ def test_entries_athena_proposed_are_verified_rejected_or_undone(tmp_path):
     p = athena.products.resolve("klasio")
     entry = athena.knowledge.add("Refund window", "Refunds within 14 days.", kind="faq", source="onboarding:klasio", product="Klasio",
                                  product_id=p.id, status="proposed", created_by="athena:onboarding")
+    athena.products.sync(["Other"])
     other = athena.knowledge.add("Elsewhere", "Not this product.", kind="faq", product="Other", status="proposed")
     with TestClient(create_app(athena, run_loop=False)) as c:
         csrf = token(c.get(f"/products/{p.id}", auth=("lead", "lead-token")).text)

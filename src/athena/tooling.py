@@ -20,6 +20,9 @@ class ToolContext:
     operator: str | None = None  # the reviewer answering permission prompts; default: the one marked `acp: true`
     run_id: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    # The product (products.id) a chat is about, when the chat app says so: knowledge tools read and write that product's
+    # knowledge only. A case's own product wins over it.
+    product_id: str | None = None
 
 
 @dataclass

@@ -308,7 +308,9 @@ def _routine(db: Database, draft: Draft, case: Case, config: Config) -> tuple[st
             why = "internal"
         elif k.customer_id not in (None, case.customer_id):
             why = "another customer's"
-        elif k.product_id is not None and k.product_id != case.product_id:
+        elif k.product_id is None:
+            why = "in no product yet"
+        elif case.product_id and k.product_id != case.product_id:
             why = "another product's"
         else:
             continue

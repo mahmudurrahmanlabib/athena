@@ -75,6 +75,8 @@ class CliProvider(Provider):
             env["ATHENA_RUN_ID"] = req.ctx.run_id
         if req.ctx.operator:  # whose chat this is, so the MCP tools apply their scope (PRD R18)
             env["ATHENA_OPERATOR"] = req.ctx.operator
+        if req.ctx.product_id:  # the product the chat is about: its knowledge only
+            env["ATHENA_PRODUCT_ID"] = req.ctx.product_id
         return sys.executable, ["-m", "athena", "mcp-serve"], env
 
     def prompt(self, req: RunRequest) -> str:

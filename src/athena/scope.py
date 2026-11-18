@@ -30,7 +30,7 @@ class Scope:
     principal: Principal | None
     everything: bool = True  # no narrowing at all (Admins, or per-team access off)
     products: frozenset[str] = frozenset()  # products.id
-    product_names: frozenset[str] = frozenset()  # their slugs and names, for knowledge (which names products as text)
+    product_names: frozenset[str] = frozenset()  # their slugs and names (knowledge used them before it kept product ids)
     unassigned: bool = True  # cases with no product yet
     cases: bool = True  # may see cases at all
     linked: frozenset[str] | None = None  # Engineers: only these case ids
@@ -102,20 +102,24 @@ class Scope:
                          and_(Case.mailbox_id.is_(None), Case.product_id.in_(sorted(self.products))) if self.products else false())
         return query.where(or_(and_(not_(from_mailbox), by_product), and_(from_mailbox, by_mailbox)))
 
+    def knowledge_products(self) -> frozenset[str] | None:
+        """The products whose knowledge this principal reads (products.id; None: every product). Knowledge is per
+        product: Engineers and Operators read their products' knowledge too, though they see fewer cases or none."""
+        return None if self.everything else self.products
+
     def filter_knowledge(self, query: Any) -> Any:
-        """Narrow a SELECT over `knowledge`: org-wide entries (no product) and their products' entries."""
-        if self.everything:
-            return query
-        from .db import Knowledge
+        """Narrow a SELECT over `knowledge` to their products' entries. Entries with no product (older ones, until an
+        Admin places them) are left out for everyone: only Knowledge → Unassigned lists them, and only to Admins."""
+        from .knowledge import product_clause
 
-        if not self.cases or self.linked is not None:
-            return query.where(Knowledge.product.is_(None))
-        return query.where(or_(Knowledge.product.is_(None), Knowledge.product.in_(sorted(self.product_names))))
+        return query.where(product_clause(products=self.knowledge_products()))
 
-    def allows_knowledge(self, product: str | None) -> bool:
-        if self.everything or not product:
-            return True
-        return self.cases and self.linked is None and product in self.product_names
+    def allows_knowledge(self, product_id: str | None) -> bool:
+        """Whether they may read an entry of this product (products.id). An entry with no product: nobody but an Admin,
+        who checks that separately (Knowledge → Unassigned)."""
+        if not product_id:
+            return False
+        return self.everything or product_id in self.products
 
     def level_for(self, product_id: str | None) -> int:
         """The highest level this principal may approve on a product: a per-product override, else their own."""

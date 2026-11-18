@@ -77,8 +77,11 @@ def test_every_list_and_get_path_is_scoped(world, who):
     athena, cases, _, _ = world
     drafts = {name: athena.dispatcher.create_draft(kind="reply", body=f"About {name}", case_id=cid) for name, cid in cases.items()}
     kb = {"Klasio": athena.knowledge.add("Klasio quizzes", "Reset the quiz cache.", product="Klasio", status="verified"),
-          "Dokan": athena.knowledge.add("Dokan vendors", "Re-save permalinks.", product="Dokan", status="verified"),
-          None: athena.knowledge.add("General", "Clear the browser cache.", status="verified")}
+          "Dokan": athena.knowledge.add("Dokan vendors", "Re-save permalinks.", product="Dokan", status="verified")}
+    from athena.db import Knowledge
+
+    with athena.db.session() as s:  # an older entry with no product
+        s.add(Knowledge(org_id="test", title="General", body="Clear the browser cache.", status="verified"))
     want = VISIBLE[who]
     c = client_for(athena, who)
     try:
@@ -94,11 +97,12 @@ def test_every_list_and_get_path_is_scoped(world, who):
         approvals = c.get("/approvals").text
         assert all((drafts[n].id in approvals) == (n in want) for n in cases)
         titles = {row["title"] for row in c.get("/api/knowledge", params={"status": "all"}).json()}
-        sees_products = who in ("ada", "kim", "vic", "sam")
         assert ("Klasio quizzes" in titles) == (who in ("ada", "kim", "vic"))
         assert ("Dokan vendors" in titles) == (who in ("ada", "sam"))
-        assert ("General" in titles) == (sees_products or who in ("eli", "olga"))
-        assert kb[None]
+        assert "General" not in titles, "no product: only Knowledge → Unassigned shows it, to Admins"
+        for product, entry in kb.items():
+            readable = who == "ada" or (product == "Klasio" and who in ("kim", "vic")) or (product == "Dokan" and who == "sam")
+            assert (entry.id in {h["id"] for h in c.get("/api/knowledge", params={"q": "cache permalinks quiz"}).json()}) == readable
     finally:
         c.__exit__(None, None, None)
 
@@ -169,7 +173,7 @@ def test_roles_engineer_operator_viewer(world):
         assert vic.post(f"/api/drafts/{d.id}/edit", json={"body": "x"}).status_code == 403
         assert vic.post(f"/api/drafts/{d.id}/approve", json={"revision": 1}).status_code == 409
         assert vic.post(f"/api/cases/{cases['klasio']}/work").status_code == 403
-        assert vic.post("/api/knowledge", json={"title": "t", "body": "b"}).status_code == 403
+        assert vic.post("/api/knowledge", json={"title": "t", "body": "b", "product": "Klasio"}).status_code == 403
     finally:
         vic.__exit__(None, None, None)
 

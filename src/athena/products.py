@@ -50,6 +50,43 @@ class ProductStore:
         with self.db.session() as s:
             return s.scalars(select(Product).where(Product.slug == slug)).first()
 
+    def find(self, value: str | None) -> Product | None:
+        """The product an id, slug or name refers to (knowledge takes any of them), or None."""
+        if not value or not str(value).strip():
+            return None
+        value = str(value).strip()
+        with self.db.session() as s:
+            found = s.get(Product, value)
+            if found is not None:
+                return found
+            rows = list(s.scalars(select(Product)))
+        return product_named(rows, value)
+
+
+def product_for_repo(db: Database, repo: str) -> Product | None:
+    """The product whose github_repo source is `repo` (owner/name), or None."""
+    from .db_sources import ProductSource
+
+    if not repo:
+        return None
+    with db.session() as s:
+        for src in s.scalars(select(ProductSource).where(ProductSource.kind == "github_repo")):
+            if src.url and src.url.rstrip("/").removesuffix(".git").lower().endswith("/" + repo.lower()):
+                return s.get(Product, src.product_id)
+    return None
+
+
+def product_named(products: list[Product], value: str) -> Product | None:
+    """The product among `products` whose id, slug or name is `value` (names match ignoring case), or None."""
+    value = value.strip()
+    slug, lower = slugify(value), value.lower()
+    for match in (lambda p: p.id == value, lambda p: p.slug == value, lambda p: p.slug == slug,
+                  lambda p: (p.name or "").strip().lower() == lower):
+        found = next((p for p in products if match(p)), None)
+        if found is not None:
+            return found
+    return None
+
 
 AUTO_SEND_MODES = ("off", "routine", "all")
 

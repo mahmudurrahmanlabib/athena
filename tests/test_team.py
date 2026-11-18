@@ -182,7 +182,7 @@ async def test_briefing_quests_nudges_and_handoff_respect_hours(tmp_path):
     case_id = (await athena.ingest(message_event())).case_id
     d1 = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Fixed it", case_id=case_id))
     with athena.db.session() as s:
-        s.add(Knowledge(org_id="test", title="Backups run at 02:00", body="...", status="proposed"))
+        s.add(Knowledge(org_id="test", title="Backups run at 02:00", body="...", status="proposed", product_id=_product(athena)))
     posted = lambda: [p for p in fake.of("chat.postMessage") if p["channel"] == "DULEAD"]  # noqa: E731
     start = len(posted())
 
@@ -226,7 +226,7 @@ async def test_quest_buttons_count_only_real_work(tmp_path):
     case_id = (await athena.ingest(message_event())).case_id
     d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Fixed it", case_id=case_id))
     with athena.db.session() as s:
-        s.add(Knowledge(org_id="test", title="Proposed fact", body="...", status="proposed"))
+        s.add(Knowledge(org_id="test", title="Proposed fact", body="...", status="proposed", product_id=_product(athena)))
     await athena.team.tick(at=dhaka(9, 30))
     with athena.db.session() as s:
         quests = {q.kind: q for q in s.scalars(select(QuestLog).where(QuestLog.principal_id == "lead"))}
@@ -271,3 +271,9 @@ def test_parsers():
         parse_days("funday")
     with pytest.raises(ValueError):
         parse_time("25:00")
+
+
+def _product(athena) -> str:
+    """Knowledge belongs to a product: the one these tests' entries go in."""
+    athena.products.sync(["Hosting"])
+    return athena.products.find("Hosting").id

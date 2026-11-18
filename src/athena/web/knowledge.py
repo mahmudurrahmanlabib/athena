@@ -1,7 +1,12 @@
 """Knowledge (redesign, `everyday` slice): write, upload, add sources, review, edit with history. Not all chat-based.
 
+Per product: the knowledge base is one per product. The page shows the product picked in the switcher (the only one, when
+the person has one); with "all products" picked it asks for one. Everything added goes in a product: the form's, which
+starts at the picked one. Older entries with no product show only to Admins, under Unassigned, each with a product to
+pick (POST /knowledge/{id}/product); nothing else shows or searches them.
+
 Who may do what
-- Anyone who can see the console reads and searches (scope: their projects' entries and org-wide ones).
+- Anyone who can see the console reads and searches (scope: their products' entries).
 - Reviewer roles (Admin, Lead, Support engineer) add knowledge. A lead (Admin, Lead, or anyone cleared for L4) saves
   straight to verified; everyone else proposes, and a lead verifies before Athena relies on it.
 - Editing keeps the entry's id, so replies that cite it keep working; every text is kept as a version
@@ -12,7 +17,8 @@ Who may do what
 
 Routes: GET /knowledge · POST /knowledge/entries · /knowledge/upload · /knowledge/sources ·
 /knowledge/sources/{id}/{sync|approve} · /knowledge/{id}/edit · /knowledge/{id}/status/{verified|rejected|deprecated} ·
-/knowledge/changes/{id}/{apply|reject} · /ui/knowledge/{id}/{verb} (the older form, kept) · GET /api/knowledge/{id}/versions.
+/knowledge/changes/{id}/{apply|reject} · /knowledge/{id}/product (Admins) · /ui/knowledge/{id}/{verb} (the older form, kept) ·
+GET /api/knowledge/{id}/versions.
 """
 
 from __future__ import annotations
@@ -25,7 +31,7 @@ from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlalchemy import func, or_, select
+from sqlalchemy import false, func, or_, select
 
 from ..db import Knowledge, Product, now
 from ..db_sources import ProductSource, SourcePage
@@ -43,6 +49,7 @@ KINDS = {"faq": "FAQ", "procedure": "How-to", "known_issue": "Known issue", "lim
 WRITE_KINDS = ("faq", "procedure", "known_issue", "limit", "note")
 LIVE = ("verified", "proposed", "needs_review")
 TABS = (("all", "All"), ("verified", "Verified"), ("proposed", "Proposed"), ("internal", "Internal"), ("sources", "Sources"))
+UNASSIGNED = ("unassigned", "Unassigned")  # Admins only: older entries with no product
 SITE_KINDS = (("docs", "Docs"), ("website", "Website"), ("changelog", "Changelog"), ("status", "Status page"), ("pricing", "Pricing page"))
 SCHEDULES = (("nightly", "Every night"), ("hourly", "Every hour"), ("weekly", "Every week"), ("manual", "Only when someone asks"))
 PAGE_SIZE = 100
@@ -60,6 +67,25 @@ def reads_like_instructions(text: str) -> bool:
 
 def is_lead(p: Principal | None) -> bool:
     return p is not None and (p.role in ("admin", "lead") or p.max_level >= Level.PRIVILEGED)
+
+
+def is_admin(p: Principal | None) -> bool:
+    return p is not None and p.role == "admin"
+
+
+def knowledge_products(athena: Athena, p: Principal) -> list[Product]:
+    """The products whose knowledge this person reads and adds to (their scope; Admins and team_scope off: all)."""
+    allowed = scope_for(p).knowledge_products()
+    return [x for x in athena.products.all() if allowed is None or x.id in allowed]
+
+
+def may_read(p: Principal, entry: Knowledge | None) -> bool:
+    """An entry of one of their products; an entry with no product only for an Admin (Unassigned)."""
+    if entry is None:
+        return False
+    if not entry.product_id:
+        return is_admin(p)
+    return scope_for(p).allows_knowledge(entry.product_id)
 
 
 def ago(at: Any) -> str:
@@ -117,33 +143,22 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         return (person.name or person.id) if person else pid
 
     def visible_products(p: Principal) -> list[Product]:
-        scope = scope_for(athena.identity.get(p.id) or p)
-        return [x for x in athena.products.all() if scope.allows(x.id)]
-
-    def product_of(entry: Knowledge, products: dict[str, Product]) -> Product | None:
-        if entry.product_id and entry.product_id in products:
-            return products[entry.product_id]
-        if entry.product:
-            for x in products.values():
-                if entry.product in (x.slug, x.name):
-                    return x
-        return None
+        return knowledge_products(athena, athena.identity.get(p.id) or p)
 
     def visible_entry(p: Principal, entry_id: str) -> Knowledge:
         with athena.db.session() as s:
             k = s.get(Knowledge, entry_id)
-        if k is None or k.org_id != org or not scope_for(athena.identity.get(p.id) or p).allows_knowledge(k.product):
+        if k is None or k.org_id != org or not may_read(athena.identity.get(p.id) or p, k):
             raise HTTPException(404, "no such knowledge entry")
         return k
 
-    def form_product(p: Principal, product_id: str | None, *, required: bool = False) -> Product | None:
+    def form_product(p: Principal, product_id: str | None) -> Product:
+        """The product picked in a form: every entry, upload and source belongs to one of the person's products."""
         if not product_id:
-            if required:
-                raise ValueError("pick the project it belongs to")
-            return None
+            raise ValueError("pick the product it belongs to")
         found = next((x for x in visible_products(p) if x.id == product_id), None)
         if found is None:
-            raise ValueError("pick one of your projects")
+            raise ValueError("pick one of your products")
         return found
 
     def back(**params: Any) -> str:
@@ -163,17 +178,26 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         principal = athena.identity.get(p.id) or p
         scope = scope_for(principal)
         products = {x.id: x for x in visible_products(p)}
+        admin = is_admin(principal)
         current = ui.current_project_id(request)
-        current = current if current in products else ""
+        if current not in products:  # "all products" (or one they lost): the only one they have, else they pick
+            current = next(iter(products)) if len(products) == 1 else ""
         cur = products.get(current)
-        tab = tab if tab in dict(TABS) else "all"
+        with athena.db.session() as s:
+            n_unassigned = s.scalar(select(func.count(Knowledge.id)).where(
+                Knowledge.org_id == org, Knowledge.product_id.is_(None), Knowledge.status.in_(LIVE))) if admin else 0
+        tabs = TABS + ((UNASSIGNED,) if admin and (n_unassigned or tab == UNASSIGNED[0]) else ())
+        tab = tab if tab in dict(tabs) else "all"
+        unassigned = tab == UNASSIGNED[0]
 
         def scoped(stmt: Any) -> Any:
+            """The picked product's entries (in the person's scope); nothing until a product is picked."""
             stmt = scope.filter_knowledge(stmt.where(Knowledge.org_id == org))
-            if cur is not None:
-                stmt = stmt.where(or_(Knowledge.product_id == cur.id, Knowledge.product.in_([n for n in (cur.slug, cur.name) if n]),
-                                      Knowledge.product.is_(None) & Knowledge.product_id.is_(None)))
-            return stmt
+            return stmt.where(Knowledge.product_id == cur.id) if cur is not None else stmt.where(false())
+
+        def listed(stmt: Any) -> Any:
+            """What the list shows: the picked product's entries, or (Unassigned, Admins) older entries with no product."""
+            return stmt.where(Knowledge.org_id == org, Knowledge.product_id.is_(None)) if unassigned else scoped(stmt)
 
         pending = store.pending_changes()
         pending_ids = {c.knowledge_id for c in pending}
@@ -181,7 +205,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             counts = {(st, vis or "public"): n for st, vis, n in s.execute(scoped(
                 select(Knowledge.status, Knowledge.visibility, func.count())).where(Knowledge.status.in_(LIVE))
                 .group_by(Knowledge.status, Knowledge.visibility))}
-            stmt = scoped(select(Knowledge)).where(Knowledge.status.in_(LIVE))
+            stmt = listed(select(Knowledge)).where(Knowledge.status.in_(LIVE))
             if tab == "verified":
                 stmt = stmt.where(Knowledge.status == "verified")
             elif tab == "proposed":
@@ -189,11 +213,16 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             elif tab == "internal":
                 stmt = stmt.where(Knowledge.visibility == "internal")
             hits: list[dict[str, Any]] = []
-            if q.strip() and tab != "sources":
+            if q.strip() and unassigned:  # search leaves these out, so match their words here
+                terms = re.findall(r"\w{2,}", q)[:6]
+                if terms:
+                    stmt = stmt.where(or_(*[Knowledge.title.ilike(f"%{t}%") | Knowledge.body.ilike(f"%{t}%") for t in terms]))
+                entries = list(s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(PAGE_SIZE)))
+            elif q.strip() and tab != "sources" and cur is not None:
                 if athena.hybrid.enabled:
-                    hits = await athena.hybrid.search(q, include_proposed=True, limit=50)
+                    hits = await athena.hybrid.search(q, product_id=cur.id, include_proposed=True, limit=50)
                 else:
-                    hits = store.search(q, include_proposed=True, limit=50)
+                    hits = store.search(q, product_id=cur.id, include_proposed=True, limit=50)
                 ids = [h["id"] for h in hits]
                 rows = {k.id: k for k in s.scalars(stmt.where(Knowledge.id.in_(ids)))} if ids else {}
                 entries = [rows[i] for i in ids if i in rows]
@@ -217,7 +246,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         for e in entries:
             vs = versions.get(e.id, [])
             live = next((v for v in vs if v.state == "live"), None)
-            product = product_of(e, products)
+            product = products.get(e.product_id or "")
             rows.append({
                 "e": e, "kind": KINDS.get(e.kind, e.kind.replace("_", " ").capitalize()), "internal": e.visibility == "internal",
                 "source": source_label(e.source or "", e.created_by or "", name_of), "updated": ago(e.updated_at),
@@ -225,9 +254,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 "history": [v for v in vs if v.state in ("live", "past")], "changes": changes.get(e.id, []),
                 "mine_pending": any(c.changed_by == p.id for c in changes.get(e.id, [])), "matched": matched.get(e.id),
                 "instructions": reads_like_instructions(e.title + "\n" + e.body), "locked": e.kind == "note",
+                "was": (e.product or "").strip() if not e.product_id else "",
             })
 
-        source_rows = sources_view(products)
+        source_rows = sources_view({cur.id: cur} if cur is not None else {})
         drafts = internal_drafts(principal)
 
         def kb_url(t: str | None = None, panel_: str | None = None, edit_: str | None = None, anchor: str | None = None,
@@ -237,9 +267,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 (f"#{anchor}" if anchor else "")
 
         return page(request, "knowledge.html", p, kb_url=kb_url, q=q, tab=tab, panel=panel if panel in ("write", "upload", "source") else "",
-                    edit=edit, rows=rows, tabs=TABS, counts={"all": n_ver + n_open, "verified": n_ver, "proposed": n_open_all,
-                                                             "internal": n_int, "sources": len(source_rows)},
-                    products=list(products.values()), kb_project=cur, is_lead=is_lead(principal), can_act=athena.policy.is_reviewer(principal),
+                    edit=edit, rows=rows, tabs=tabs, counts={"all": n_ver + n_open, "verified": n_ver, "proposed": n_open_all,
+                                                             "internal": n_int, "sources": len(source_rows),
+                                                             "unassigned": n_unassigned or 0},
+                    products=list(products.values()), kb_product=cur, is_admin=admin, all_products=athena.products.all() if admin else [],
+                    is_lead=is_lead(principal), can_act=athena.policy.is_reviewer(principal),
                     kinds=KINDS, write_kinds=WRITE_KINDS, site_kinds=SITE_KINDS, schedules=SCHEDULES, sources=source_rows,
                     mcp_servers=[m.name for m in athena.config.mcp_servers], drafts=drafts, name_of=name_of,
                     hybrid={"flag": athena.config.feature("hybrid_search"), "on": athena.hybrid.enabled},
@@ -325,13 +357,12 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             visibility = "internal" if kind == "note" or form.get("visibility") == "internal" else "public"
             status = "verified" if is_lead(p) else "proposed"
             entry = store.add(title[:500], body, kind=kind, source=str(form.get("source") or "").strip()[:500],
-                              product=product.name if product else None, product_id=product.id if product else None,
-                              status=status, created_by=p.id, visibility=visibility)
+                              product_id=product.id, status=status, created_by=p.id, visibility=visibility)
         except ValueError as e:
             return RedirectResponse(back(panel="write", error=str(e)) + "#panel", status_code=303)
-        athena.db.audit(org, p.id, "knowledge.written", knowledge_id=entry.id, status=status, visibility=visibility)
-        msg = (f"Saved “{title}” as {entry.id}. It's verified, so Athena can cite it now." if status == "verified"
-               else f"Proposed “{title}” as {entry.id}. A lead verifies it before Athena relies on it.")
+        athena.db.audit(org, p.id, "knowledge.written", knowledge_id=entry.id, status=status, visibility=visibility, product_id=product.id)
+        msg = (f"Saved “{title}” to {product.name} as {entry.id}. It's verified, so Athena can cite it now." if status == "verified"
+               else f"Proposed “{title}” for {product.name} as {entry.id}. A lead verifies it before Athena relies on it.")
         return RedirectResponse(back(done=msg), status_code=303)
 
     @app.post("/knowledge/upload")
@@ -344,8 +375,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         try:
             if not files:
                 raise ValueError("choose at least one file first")
-            product = form_product(p, str(form.get("product_id") or ""), required=True)
-            assert product is not None
+            product = form_product(p, str(form.get("product_id") or ""))
             made = []
             for f in files:
                 if not is_lead(p) and _upload_exists(athena, product.id, f.filename or ""):
@@ -369,8 +399,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         how = str(form.get("how") or "web")
         schedule = str(form.get("schedule") or "nightly")
         try:
-            product = form_product(p, str(form.get("product_id") or ""), required=True)
-            assert product is not None
+            product = form_product(p, str(form.get("product_id") or ""))
             if schedule not in dict(SCHEDULES):
                 raise ValueError("pick how often Athena reads it")
             settings: dict[str, Any] = {}
@@ -470,6 +499,21 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                "rejected": f"Rejected “{title}”. It's kept in history, not deleted.",
                "deprecated": f"Deprecated “{title}”. Athena stops using it; history keeps it."}[verb]
         return RedirectResponse(back(done=msg), status_code=303)
+
+    @app.post("/knowledge/{entry_id}/product")
+    async def assign_product(entry_id: str, token: str = Form(""), product_id: str = Form(""), p: Principal = Depends(require)) -> Response:
+        """An Admin puts an entry in a product: an older entry with no product (Unassigned), or one filed under the wrong one."""
+        check_csrf(p, token)
+        if not is_admin(athena.identity.get(p.id) or p):
+            raise HTTPException(403, "only an Admin can move knowledge between products")
+        entry = visible_entry(p, entry_id)
+        product = athena.products.get(product_id)
+        if product is None:
+            return RedirectResponse(back(tab=UNASSIGNED[0], error="pick the product it belongs to") + f"#e-{entry_id}", status_code=303)
+        store.assign(entry_id, product.id, p.id)
+        return RedirectResponse(back(tab=UNASSIGNED[0] if not entry.product_id else None,
+                                     done=f"Moved “{entry.title}” to {product.name}. Athena uses it for {product.name} from now on."),
+                                status_code=303)
 
     @app.post("/knowledge/changes/{change_id}/{verb}")
     async def decide_change(change_id: str, verb: str, token: str = Form(""), p: Principal = Depends(require)) -> Response:

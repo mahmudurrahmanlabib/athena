@@ -62,13 +62,13 @@ def setup(tmp_path: Any, **features: bool) -> tuple[Athena, GitHubAPI]:
 
 
 async def resolved_case(athena: Athena, n: int, *, category: str = "zoom sync", cause: str = "Zoom token expired",
-                        cite: bool = False) -> str:
+                        cite: str | None = None) -> str:
     ev = message_event(f"Zoom classes vanish ({n}), write to me at user{n}@example.com", thread=f"t{n}", key=f"m{n}", product="Klasio")
     cid = (await athena.ingest(ev)).case_id
     with athena.db.session() as s:
         s.get(Case, cid).category = category
     athena.supervisor.resolve(cid, root_cause=cause, resolution="Reconnect Zoom under Settings > Integrations." +
-                              (" See kb_0123456789ab." if cite else ""), evidence=["customer confirmed"], actor="lead")
+                              (f" See {cite}." if cite else ""), evidence=["customer confirmed"], actor="lead")
     return cid
 
 
@@ -77,8 +77,12 @@ async def resolved_case(athena: Athena, n: int, *, category: str = "zoom sync", 
 
 async def test_three_uncited_cases_open_a_docs_gap_with_a_draft(tmp_path):
     athena, _ = setup(tmp_path)
-    ids = [await resolved_case(athena, n) for n in range(3)]
-    await resolved_case(athena, 9, cite=True)  # this one used a knowledge entry: not part of the gap
+    athena.products.sync(["Dokan"])
+    klasio_kb = athena.knowledge.add("Zoom reconnect", "Reconnect Zoom.", status="verified", product="Klasio")
+    dokan_kb = athena.knowledge.add("Dokan Zoom", "Not Klasio.", status="verified", product="Dokan")
+    ids = [await resolved_case(athena, n) for n in range(2)]
+    ids.append(await resolved_case(athena, 2, cite=dokan_kb.id))  # another product's knowledge doesn't cover a Klasio case
+    await resolved_case(athena, 9, cite=klasio_kb.id)  # this one used Klasio's knowledge: not part of the gap
     opened = athena.docs_gaps.scan()
     assert len(opened) == 1  # same cases by category and by cause: one gap
     with athena.db.session() as s:
@@ -164,7 +168,8 @@ async def test_a_release_is_matched_to_cases_and_known_issues(tmp_path):
 async def test_follow_ups_wait_for_deploy_and_the_checklist_fills_itself(tmp_path):
     athena, _ = setup(tmp_path)
     a, b = await open_case(athena, 1, "12"), await open_case(athena, 2, "14")
-    known = athena.knowledge.add("Zoom sync breaks", "https://github.com/acme/klasio/issues/12", kind="known_issue", status="verified")
+    known = athena.knowledge.add("Zoom sync breaks", "https://github.com/acme/klasio/issues/12", kind="known_issue", status="verified",
+                                 product="Klasio")
     rel = await publish(athena)
     drafts = await athena.releases.mark_deployed(rel.id, by="lead")
     assert {d.case_id for d in drafts} == {a, b} and all(d.kind == "followup" and d.required_level == 3 and d.status == "pending"

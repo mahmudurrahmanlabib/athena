@@ -112,7 +112,7 @@ async def test_answers_approved_three_times_become_a_saved_reply(tmp_path):
     assert len(ids) == 1
     with athena.db.session() as s:
         k = s.get(Knowledge, ids[0])
-    assert (k.kind, k.status, k.product) == ("saved_reply", "proposed", "Klasio") and len(k.case_ids) == 3 and "Priya" not in k.body
+    assert (k.kind, k.status, k.product_id) == ("saved_reply", "proposed", athena.products.resolve("klasio").id) and len(k.case_ids) == 3 and "Priya" not in k.body
     assert athena.learning.saved_reply_scan() == []  # not proposed twice
 
     # an edit that swaps in the saved reply is tagged so
