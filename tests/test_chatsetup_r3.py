@@ -12,7 +12,7 @@ import pytest
 from argon2 import PasswordHasher
 
 from athena import access as access_mod
-from athena import goals, routines
+from athena import ai_connections, goals, routines
 from athena.acp.server import AcpServer
 from athena.chatsetup import LEARN
 from athena.policy import Level
@@ -352,6 +352,13 @@ async def test_setup_steps_admins_mark_the_wizard_everyone_their_own(athena):
 # ----- Athena's chat app: `athena acp`, with the person who wrote each message -------------------------------------------
 
 
+def _scripted_own_ai(athena, monkeypatch):
+    """Round 8: a person's chat in the chat app runs only on their own Claude Code or Codex. These tests are about
+    whose access and confirmation a chat has, not which AI thinks, so the person's own AI is the scripted model here."""
+    monkeypatch.setattr(athena.brain, "_personal", lambda mid: athena.brain.provider)
+    monkeypatch.setattr(ai_connections, "run_env", lambda athena, user_id, provider: {})
+
+
 async def _acp(athena):
     pipe = Pipe()
     task = asyncio.create_task(AcpServer(athena, pipe.read_line, pipe.write).serve())
@@ -362,7 +369,8 @@ async def _acp(athena):
     return pipe, task, sid
 
 
-async def test_the_chat_app_asks_the_person_who_wrote_with_the_change_in_words(athena):
+async def test_the_chat_app_asks_the_person_who_wrote_with_the_change_in_words(athena, monkeypatch):
+    _scripted_own_ai(athena, monkeypatch)
     athena.brain.provider._client = FakeClient([
         response(tool_block("set_my_hours", {"start": "08:00"}, "call_1")),
         response(text_block("Your day now starts at 08:00.")),
@@ -381,7 +389,8 @@ async def test_the_chat_app_asks_the_person_who_wrote_with_the_change_in_words(a
     task.cancel()
 
 
-async def test_the_chat_app_can_only_do_what_the_person_may(athena):
+async def test_the_chat_app_can_only_do_what_the_person_may(athena, monkeypatch):
+    _scripted_own_ai(athena, monkeypatch)
     athena.brain.provider._client = FakeClient([
         response(tool_block("set_feature", {"feature": "risk_flags", "on": True}, "call_2")),
         response(text_block("Only an Admin can do that.")),

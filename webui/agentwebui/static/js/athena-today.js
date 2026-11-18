@@ -4,14 +4,15 @@
 // needs you" (most urgent first, each with a one-line reason and Ask Athena); then a compact "Finish setting up"
 // (Admins) or "Finish your setup" (everyone else, while their own steps are open). Everything comes from Athena's
 // GET /api/me/morning (its `glance`, `needs_you` and `my_setup`): numbers are never guessed, and a part Athena doesn't
-// answer is left out. It follows the sidebar's project, reloads every minute and when a chat reply finishes.
-// Athena-specific (this fork).
-import { html, useState, useEffect, useRef, store, useStore, cx, local } from './lib.js';
+// answer is left out. It follows the one product selection (athena-product.js; "All products" too), reloads every
+// minute and when a chat reply finishes. Athena-specific (this fork).
+import { html, useState, useEffect, useRef, store, useStore, cx } from './lib.js';
 import { Icon } from './icons.js';
 import { ath, label } from './athena-kit.js';
 import { useSetup, counts, startSetupChat, stepHref } from './athena-setup.js';
 import { pageHref } from './athena-embed.js';
-import { isAdmin, athenaAgent, startAthenaChat, itemLink, ProjectLogo, Meetings, AutoSend } from './athena-home.js';
+import { isAdmin, athenaAgent, startAthenaChat, itemLink, Meetings, AutoSend } from './athena-home.js';
+import { ProductLogo, ProductPicker, showAllProducts } from './athena-product.js';
 
 const EVERY = 60000;
 const REFRESH = 'awl:athena-refresh';
@@ -35,7 +36,7 @@ export function onReplyFinished(fn, delay = 1500) {
 }
 
 // One Athena path, kept fresh. A failed reload keeps what is on screen. A new path keeps the old answer until the new
-// one arrives, so switching projects doesn't flash empty tiles.
+// one arrives, so switching products doesn't flash empty tiles.
 export function useLive(path, every = EVERY) {
   const [state, setState] = useState({ data: null, error: null, path: null });
   const run = useRef(null);
@@ -116,19 +117,17 @@ const ask = (text, project, title) => startAthenaChat(text, { project, title: ti
 
 // --- the home's sections ---
 
-const SCOPE_KEY = 'athenaHomeScope';
-
 export function AthenaHomeSections({ project, temporary, starters }) {
-  const { products, current, admin, agent } = useStore((s) => ({ products: s.athenaProjects, current: s.athenaProject,
-    admin: isAdmin(s.athenaUser), agent: !!athenaAgent(s.config) }));
-  const [scope, setScopeState] = useState(() => local.get(SCOPE_KEY, 'project'));
-  const setScope = (next) => { setScopeState(next); local.set(SCOPE_KEY, next); };
+  const { products, current, allOn, admin, agent } = useStore((s) => ({ products: s.athenaProjects, current: s.athenaProject,
+    allOn: !!s.athenaAll, admin: isAdmin(s.athenaUser), agent: !!athenaAgent(s.config) }));
   const several = (products?.length || 0) > 1;
-  const product = several && scope !== 'all' ? products.find((p) => p.id === current) || null : null;
+  const product = several && !allOn ? products.find((p) => p.id === current) || null : null;
   const morning = useLive(temporary ? null : product ? `me/morning?project=${encodeURIComponent(product.id)}` : 'me/morning');
   const m = morning.data && typeof morning.data === 'object' && !Array.isArray(morning.data) ? morning.data : null;
-  // The person's own Claude Code or Codex (Athena's GET /api/me/ai): an older Athena without it leaves this out.
+  // The person's own Claude Code or Codex (Athena's GET /api/me/ai): an older Athena without it leaves this out. The
+  // composer reads it too (store.athenaAi): which of them a new chat starts on, and whether each is connected.
   const ai = useLive(temporary ? null : 'me/ai', EVERY * 5).data;
+  useEffect(() => { if (ai && Array.isArray(ai.connected)) store.set({ athenaAi: ai }); }, [ai]);
   const noAi = !!ai && Array.isArray(ai.allowed) && ai.allowed.length > 0 && Array.isArray(ai.connected) && ai.connected.length === 0;
   const aiInMySetup = !admin && (m?.my_setup?.steps || []).some((st) => st.key === 'claude' && !st.state);
   // Round 5: their own FreeScout (the morning's `my_freescout`, null when the team hasn't set it up): missing, or needing
@@ -151,7 +150,7 @@ export function AthenaHomeSections({ project, temporary, starters }) {
         : loading ? html`<div class="glance" aria-busy="true" aria-label="Loading your day">${Array.from({ length: 8 }, (_, i) => html`<span key=${i} class="glance-tile skel"></span>`)}</div>` : null}
       ${starters}
     </div>
-    ${m && html`<${NeedsYou} m=${m} project=${project} agent=${agent} product=${product} several=${several} scope=${scope} onScope=${setScope} />`}
+    ${m && html`<${NeedsYou} m=${m} project=${project} agent=${agent} product=${product} several=${several} />`}
     ${admin ? html`<${AdminSetup} agent=${agent} />` : m?.my_setup && html`<${MySetup} setup=${m.my_setup} project=${project} agent=${agent} fs=${fs} />`}
     ${((noAi && !aiInMySetup) || fsRow) && html`<${ConnectMine} ai=${noAi && !aiInMySetup} fs=${fsRow} />`}
     ${m?.meetings?.length > 0 && html`<${Meetings} meetings=${m.meetings} />`}
@@ -208,7 +207,7 @@ const SHOWN = 5;
 const minutes = (m) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${Math.round(m % 60)} min` : ''}` : `${Math.round(m)} min`);
 const KIND_WORDS = { case: 'Case', draft: 'Draft', incident: 'Incident', approval: 'Approval', knowledge: 'Knowledge' };
 
-function NeedsYou({ m, project, agent, product, several, scope, onScope }) {
+function NeedsYou({ m, project, agent, product, several }) {
   const items = Array.isArray(m.needs_you) ? m.needs_you : [];
   const total = Number.isFinite(m.needs_you_total) ? m.needs_you_total : items.length;
   const elsewhere = product && Number.isFinite(m.needs_you_all) ? Math.max(0, m.needs_you_all - total) : 0;
@@ -220,10 +219,7 @@ function NeedsYou({ m, project, agent, product, several, scope, onScope }) {
     <div class="today-head">
       <span class="ath-line"><h2 id="needs-h">What needs you</h2>${total > 0 && html`<span class="ncount">${total}</span>`}
         ${est > 0 && html`<span class="m">about ${minutes(est)}</span>`}</span>
-      ${several && html`<div class="seg today-scope" role="radiogroup" aria-label="Show work from">
-        ${[['project', product?.name || 'This project'], ['all', 'All projects']].map(([id, name]) => html`<button key=${id} role="radio"
-          aria-checked=${String((scope === 'all' ? 'all' : 'project') === id)} class=${(scope === 'all' ? 'all' : 'project') === id ? 'on' : ''}
-          onClick=${() => onScope(id)}>${name}</button>`)}</div>`}
+      ${several && html`<${ProductPicker} all />`}
     </div>
     ${shown.length === 0 ? html`<div class="card needs-empty"><${Icon} name="success" size=${18} />
         <span>${product ? `Nothing needs you on ${product.name} right now.` : 'Nothing needs you right now.'} Athena tells you here when something does.</span></div>`
@@ -233,7 +229,7 @@ function NeedsYou({ m, project, agent, product, several, scope, onScope }) {
         const main = html`<span class=${cx('num', i === 0 && 'first')}>${i + 1}</span>
           <span class="body"><span class="t">${item.title || KIND_WORDS[item.kind] || 'Something needs you'}</span>
             <span class="s">${item.timer && html`<span class=${cx('pill', item.tone || 'ac')}>${item.timer}</span>`}
-              ${p && html`<span class="proj"><${ProjectLogo} project=${p} size=${16} />${p.name}</span>`}
+              ${p && html`<span class="proj"><${ProductLogo} project=${p} size=${16} />${p.name}</span>`}
               <span class="why">${item.why || ''}</span></span></span>`;
         return html`<li key=${`${item.kind}:${item.id}:${i}`}>
           ${link ? html`<a class="needs-main" href=${link.href} target=${link.external ? '_blank' : undefined} rel=${link.external ? 'noopener' : undefined}>${main}</a>`
@@ -245,7 +241,7 @@ function NeedsYou({ m, project, agent, product, several, scope, onScope }) {
     ${(total > shown.length || elsewhere > 0) && html`<p class="needs-more">
       ${total > shown.length && html`<a href="#/athena/inbox?attention=1">${plural(total - shown.length, 'more thing', 'more things')} in the Inbox</a>`}
       ${total > shown.length && elsewhere > 0 && html`<span aria-hidden="true"> · </span>`}
-      ${elsewhere > 0 && html`<button class="linkish" onClick=${() => onScope('all')}>${plural(elsewhere, 'more needs', 'more need')} you in other projects</button>`}
+      ${elsewhere > 0 && html`<button class="linkish" onClick=${() => showAllProducts(true)}>${plural(elsewhere, 'more needs', 'more need')} you in other products</button>`}
     </p>`}
     ${done.length > 0 && html`<p class="needs-done"><${Icon} name="success" size=${14} />
       <span><b>Athena already did${m.since_label ? `, ${m.since_label[0].toLowerCase()}${m.since_label.slice(1)}` : ''}:</b>${' '}${done.slice(0, 4).map((d) => d.title).join(' · ')}${done.length > 4 ? ` · and ${done.length - 4} more` : ''}</span></p>`}
@@ -301,7 +297,7 @@ function ConnectMine({ ai, fs }) {
   ].filter(Boolean);
   const lede = ai && fs ? 'Your own AI and your own FreeScout: each works only as you, in your chats.'
     : ai ? 'Chat with Athena on your own Claude or ChatGPT plan. It runs only your chats; background work stays on the team’s AI.'
-      : 'Athena checks your FreeScout account sees your projects’ mailboxes, and works FreeScout as you in your chats.';
+      : 'Athena checks your FreeScout account sees your products’ mailboxes, and works FreeScout as you in your chats.';
   return html`<section class="card setup-mine" aria-labelledby="setup-ai-h">
     <div class="setup-mini-top">
       <span class="ico ac"><${Icon} name=${ai ? 'sparkle' : 'person'} size=${16} /></span>
@@ -327,7 +323,7 @@ function MySetup({ setup, project, agent, fs }) {
         <p>${done} of ${steps.length} done. Each step takes a minute, here in chat or on its page. Skipped steps stay open for later.</p></div>
     </div>
     <ul class="setup-steps">${steps.map((st) => {
-      // Their FreeScout is connected but can't see a project's mailbox, or its sign-in stopped working: say so here.
+      // Their FreeScout is connected but can't see a product's mailbox, or its sign-in stopped working: say so here.
       const attention = st.key === 'freescout' && st.state === 'done' && fsAttention;
       if (attention) st = { ...st, state: '', sub: fs.access_words || fs.words || st.sub, attention: true };
       const open = !st.state;

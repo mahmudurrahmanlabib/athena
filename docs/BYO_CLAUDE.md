@@ -13,7 +13,7 @@ Open **Connect your AI**: in the chat app, the account menu (bottom left) → Co
 
 - **Claude Code:** on your own computer run `claude setup-token` (it needs Claude Code there and a Claude Pro or Max plan), sign in, and paste the token it prints (it starts with `sk-ant-oat`). Athena tests it with one tiny message.
 - **Codex:** press **Sign in with ChatGPT**, open the link Athena shows, enter the one-time code, and come back: the page notices. Or fold open **Use an OpenAI API key instead**.
-- **Use for my chats:** Claude Code, Codex or the team's AI. In any chat you can still pick another model from the model menu ("Claude Code (your account)", "Codex (your account)").
+- **Use for my chats:** Claude Code or Codex: which one new chats start on (the first one you connect is chosen for you). Chats in the chat app run only on your own AI, never on the team's; its model menu lists just **Claude Code** and **Codex**, and marks the one you haven't connected.
 - **Test** and **Disconnect** are on each card. Disconnect deletes your token and your folder for it.
 
 What's stored: your Claude Code token (and an OpenAI key, if you use one), encrypted with the server key; Codex's own sign-in file in your private folder on the server (`<data_dir>/ai/<you>/codex`, mode 700). Nobody sees your token again, not even you, and Admins see only whether it's connected and working. An Admin chooses which of the two people may connect (Settings → Background → Team AI); turning one off stops it being used at once.

@@ -150,7 +150,6 @@ function Appearance() {
 
 const PROVIDER_TYPES = [
   { id: 'openai', label: 'OpenAI-compatible', sub: 'Any server with the OpenAI API', name: 'OpenAI', url: 'https://api.openai.com/v1', key: 'OPENAI_API_KEY', hint: 'Create one at platform.openai.com/api-keys.' },
-  { id: 'openrouter', label: 'OpenRouter', sub: 'Hundreds of models, one key', name: 'OpenRouter', url: 'https://openrouter.ai/api/v1', key: 'OPENROUTER_API_KEY', hint: 'Create one at openrouter.ai/keys.' },
   { id: 'anthropic', label: 'Anthropic', sub: 'Claude through its OpenAI-compatible API', name: 'Anthropic', url: 'https://api.anthropic.com/v1', key: 'ANTHROPIC_API_KEY', hint: 'List the models you want in MODELS.', models: 'claude-sonnet-5-5,claude-haiku-5-5' },
   { id: 'ollama', label: 'Ollama', sub: 'Models on your own machine', name: 'Ollama', url: 'http://127.0.0.1:11434/v1', key: '', hint: 'Start it with ollama serve. No key needed.' },
 ];
@@ -343,9 +342,9 @@ function ChatSettings() {
           aria-checked=${prefs.startPage === id} class=${prefs.startPage === id ? 'on' : ''} onClick=${() => setChatPrefs({ startPage: id })}>${label}</button>`)}</div></div>
     </section>
     <section class="card add-card" aria-labelledby="h-reset">
-      <div><h2 id="h-reset" class="h2">Back to the default session</h2><p class="sub">Forget everything this browser remembers: appearance, these chat settings, voice, each agent’s last model, favorites and the default model. Your chats and projects stay on the server.</p></div>
+      <div><h2 id="h-reset" class="h2">Back to the default session</h2><p class="sub">Forget everything this browser remembers: appearance, these chat settings, voice, each agent’s last model, favorites and the default model. Your chats and products stay on the server.</p></div>
       <div><button class="btn btn-dq" onClick=${() => confirm({ title: 'Reset this browser?', danger: true, action: 'Reset everything',
-        body: 'Every preference on this browser goes back to its default. Chats and projects are kept.', onConfirm: () => { resetEverything(); setDraft(''); toast('Back to the defaults.'); } })}>
+        body: 'Every preference on this browser goes back to its default. Chats and products are kept.', onConfirm: () => { resetEverything(); setDraft(''); toast('Back to the defaults.'); } })}>
         <${Icon} name="refresh" />Reset to defaults</button></div>
     </section>
   <//>`;

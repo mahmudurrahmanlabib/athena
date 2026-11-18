@@ -1,13 +1,13 @@
 {#- Settings → Background: the team's AI (optional). Each person connects their own Claude Code or Codex in Connect
     your AI; this is only for work that belongs to nobody (overnight triage, drafts for unassigned cases, learning a
-    product) and for people who haven't connected their own. Saved as the console's override of athena.yaml
+    product). People's chats in the chat app never use it (round 8). Saved as the console's override of athena.yaml
     (config_layer.py), its key in the .env beside it. Context from web/setup_routes.py team_ai(). -#}
 {% import "_ui.html" as ui %}
 {%- set team = ta_cards|rejectattr('personal')|list %}
 {%- set personal = ta_cards|selectattr('personal')|list %}
 <section class="card team-ai" id="team-ai" aria-labelledby="team-ai-head">
   <div class="card-head"><h2 id="team-ai-head">Team AI</h2>{{ ui.pill('Optional', 'muted') }}</div>
-  <p class="note team-ai-lede">Each person connects their own Claude Code or Codex for their own chats. A team AI only does the work that belongs to nobody, and answers people who haven't connected one. Without it, that work waits for a person.</p>
+  <p class="note team-ai-lede">Each person connects their own Claude Code or Codex, and their chats run only on it. A team AI only does the work that belongs to nobody. Without it, that work waits for a person.</p>
   {% if not ta_dashboard_on %}
   {% call ui.callout(tone='warn', title='Console changes to athena.yaml are off') %}<span>Turn on “Overrides athena.yaml” in <a href="/settings/config">Settings → Configuration</a> to change it here.</span>{% endcall %}
   {% endif %}

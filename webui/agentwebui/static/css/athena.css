@@ -155,9 +155,6 @@ a.ath-row:hover { background: var(--bg-hover); }
 
 /* ----- the views (redesign round 3, slice "views"): Inbox, Overview, Approvals, Knowledge, Usage ----- */
 .ath-title-side { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.ath-scope { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); font-size: 13px; font-weight: 500; color: var(--tx); }
-.ath-scope .k { color: var(--tx-3); font-weight: 400; }
-.ath-scope-sel { min-width: 180px; }
 .ath-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ath-chips .chip .meta, .ib-chips .chip .meta { margin-left: 2px; color: inherit; opacity: .75; }
 .ath-count { margin: -8px 0 -10px; }
@@ -351,9 +348,9 @@ a.ov-card:hover { border-color: var(--line-2); background: var(--bg-elev); }
 }
 @media (max-width: 760px) {
   .ath-title-side { width: 100%; }
-  .ath-title-side .ath-scope-sel { flex: 1 1 auto; }
+  .ath-title-side .prod-pick { flex: 1 1 auto; }
+  .ath-title-side .prod-chip { max-width: none; }
   .ath-title-side .btn { height: 40px; }
-  .ath-scope { height: 40px; }
   .ath-count { margin: -6px 0 -8px; }
   .ath-kvgrid { grid-template-columns: minmax(0, 1fr); }
   .ath-form-row.two { grid-template-columns: minmax(0, 1fr); }
@@ -394,7 +391,7 @@ a.ov-card:hover { border-color: var(--line-2); background: var(--bg-elev); }
   .ath-cannot { height: 40px; }
 }
 
-/* ----- Athena in the chat: the owl, the project switcher, the home, setup (athena-home.js, athena-setup.js) ----- */
+/* ----- Athena in the chat: the owl, the product switcher, the home, setup (athena-home.js, athena-setup.js) ----- */
 
 /* the mini owl on its tile, drawn from the theme */
 .owl-tile { display: inline-flex; align-items: center; justify-content: center; flex: none; overflow: hidden;
@@ -411,7 +408,7 @@ a.ov-card:hover { border-color: var(--line-2); background: var(--bg-elev); }
 .setup-count { font-size: 11.5px; font-weight: 500; color: var(--tx-3); font-variant-numeric: tabular-nums; }
 .setup-count.warn { color: var(--warn); }
 
-/* projects: logos, the sidebar's switcher and its menu */
+/* products: logos, the one product picker (athena-product.js) in the sidebar and as a chip, and its menu */
 .proj-logo { display: block; flex: none; object-fit: cover; }
 .proj-logo.letter { display: inline-grid; place-items: center; background: var(--ac-soft); color: var(--ac-tx); font-weight: 600; line-height: 1; }
 .proj-switch { margin-top: 6px; }
@@ -429,6 +426,16 @@ a.ov-card:hover { border-color: var(--line-2); background: var(--bg-elev); }
 .proj-opt-t .s { font-size: 12.5px; color: var(--tx-3); }
 .proj-note { border-top: 1px solid var(--line); margin: 6px 2px 0; padding: 8px 6px 4px; font-size: 12.5px; color: var(--tx-3); }
 .proj-note a { color: var(--ac-tx); }
+.proj-logo.prod-all { display: inline-grid; place-items: center; background: var(--bg-active); color: var(--tx-2); }
+.prod-pick { display: inline-flex; min-width: 0; max-width: 100%; }
+.prod-chip { display: inline-flex; align-items: center; gap: 7px; height: 32px; max-width: 260px; padding: 0 10px 0 7px; border-radius: 999px;
+  border: 1px solid var(--line-2); background: transparent; color: var(--tx); font: inherit; font-size: 13px; font-weight: 500;
+  cursor: pointer; white-space: nowrap; }
+.prod-chip:hover, .prod-chip.open { background: var(--bg-hover); }
+.prod-chip .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.prod-chip > .i { flex: none; color: var(--tx-3); }
+.prod-chip.still { cursor: default; padding-right: 12px; }
+.prod-chip.still:hover { background: transparent; }
 .proj-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 999px; background: var(--bg-active);
   color: var(--tx); font-size: 12.5px; font-weight: 500; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account img.avatar { object-fit: cover; background: var(--bg-active); }
@@ -568,6 +575,7 @@ a.brief-item:hover { background: var(--bg-hover); }
   .setup-row .go, .setup-next .btn { min-height: 36px; display: inline-flex; align-items: center; }
   .chat-setup-head { min-height: 44px; }
   .proj-btn { min-height: 48px; }
+  .prod-chip { height: 40px; }
   .meet-list .when { width: 84px; }
   .send-round { width: 40px; height: 40px; }
   .ath-row-side .btn-sm, .setup-ask .chip { height: 40px; }

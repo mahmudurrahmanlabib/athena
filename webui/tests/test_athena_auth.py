@@ -361,6 +361,29 @@ async def test_a_message_to_athena_names_the_product_its_project_stands_for(sett
     assert metas == ['meta:{"athena":{"person":"sam","product":"prd_k"}}']
 
 
+async def test_athenas_sessions_open_as_the_persons_chat(settings_for, client_for, fake_athena, monkeypatch, tmp_path):
+    """Round 8: a session with Athena opens naming the person (ACP `_meta` on session/new), so her model menu lists
+    only their own Claude Code and Codex, for a chat and for the options a new chat shows. Other agents hear nothing."""
+    from .conftest import events
+
+    monkeypatch.setenv("FAKE_MODE", "echo")
+    log = tmp_path / "methods.log"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    url = str(fake_athena.make_url("")).rstrip("/")
+    base = settings_for(athena_url=url, auth_mode="athena")
+    agents = (*base.agents, config.Agent("athena", "Athena", base.agents[0].command, base.agents[0].cwd))
+    client = await client_for(base.__class__(**{**base.__dict__, "agents": agents}))
+    await sign_in(client)
+    for target in ("agent:athena", "agent:fake"):
+        chat = await (await client.post("/api/chats", json={"target": target})).json()
+        await events(await client.post(f"/api/chats/{chat['id']}/messages", json={"text": "hi"}))
+    for agent in ("athena", "fake"):
+        assert (await client.get(f"/api/agents/{agent}/options?refresh=1")).status == 200
+    lines = log.read_text().split()
+    assert lines.count("session/new") == 4
+    assert [line for line in lines if line.startswith("newmeta:")] == ['newmeta:{"athena":{"person":"sam"}}'] * 2
+
+
 async def test_a_public_host_is_protected_by_athena_sign_in(settings_for, client_for, fake_athena):
     url = str(fake_athena.make_url("")).rstrip("/")
     client = await client_for(settings_for(athena_url=url, auth_mode="athena"))

@@ -62,19 +62,19 @@ STEP_INTRO = {
     "product": ("1 min, then she learns", "Its website and docs. Athena writes a cited brief and asks before taking over."),
 }
 # The Connect AI step, in this order. Personal ones each person connects with their own account (ai_connections.py,
-# Connect your AI); the Admin only says whether people may. The rest are the team's AI: background work and anyone
-# who hasn't connected their own; one of them, or none.
+# Connect your AI); the Admin only says whether people may. The rest are the team's AI: background work (and Slack or
+# Mattermost answers for people who haven't connected their own; chats in the chat app never use it); one, or none.
 PROVIDER_CARDS = (
     {"id": "claude-code", "name": "Claude Code", "brands": ("claude-code",), "badge": "Each person's own", "personal": True,
      "desc": "Everyone connects their own Claude plan. It runs only their own chats, never anyone else's work."},
     {"id": "codex", "name": "Codex", "brands": ("codex",), "badge": "Each person's own", "personal": True,
      "desc": "Everyone signs in with their own ChatGPT plan or OpenAI key. It runs only their own chats."},
     {"id": "openrouter", "name": "OpenRouter", "brands": ("openrouter",), "badge": "Team key",
-     "desc": "Many models behind one team key, for background work and for anyone who hasn't connected their own."},
+     "desc": "Many models behind one team key, for Athena's background work. People's chats use their own AI."},
     {"id": "openai", "name": "Local or compatible", "brands": ("ollama", "vllm"), "badge": "Private",
      "desc": "Ollama, vLLM or any OpenAI-compatible endpoint. With a local model, nothing leaves your network."},
     {"id": "anthropic", "name": "Anthropic API", "brands": ("anthropic",), "badge": "Team key",
-     "desc": "Claude on your organization's API key, for background work and for anyone without their own."},
+     "desc": "Claude on your organization's API key, for Athena's background work. People's chats use their own AI."},
     {"id": "none", "name": "Supervisor only", "brands": (), "badge": "",
      "desc": "No team AI. SLAs, follow-ups and alerts keep running; people chat with their own AI."},
 )

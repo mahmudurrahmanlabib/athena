@@ -1,6 +1,6 @@
 // Sidebar (Main, Home, Sidebar states and Organize chats boards), the 56px rail when collapsed, and the drawer on
-// small screens. With Athena (ATHENA_URL) it carries the owl, the person's project switcher, the Athena tab with
-// what needs them, and their Athena projects as the chat's projects (athena-home.js).
+// small screens. With Athena (ATHENA_URL) it carries the owl, the person's product switcher (the one product
+// selection, athena-product.js), the Athena tab with what needs them, and their products as the chat's products.
 import { pageHref } from './athena-embed.js';
 import { html, useState, useRef, useEffect, store, useStore, cx, dayGroup, navigate, mod, api, toast, local } from './lib.js';
 import { Icon } from './icons.js';
@@ -10,7 +10,7 @@ import { Menu, MenuItem, MenuSep, confirm, useToggle } from './ui.js';
 import { renameChat, deleteChat, openPalette, openPicker, toggleSidebar, newChat, pinChat, archiveChat, cloneChat, exportChat } from './actions.js';
 import { startInProject } from './projects.js';
 import { OwlMark, consoleHref } from './athena-kit.js';
-import { ProjectSwitcher, ProjectLogo, pickProject, chatProjectFor, linkedTo } from './athena-home.js';
+import { ProductPicker, ProductLogo, pickProduct, chatProjectFor, linkedTo } from './athena-product.js';
 
 export function Sidebar({ drawer = false }) {
   const { chats, route, config, live, projects, athenaProjects, athenaProject, needs } = useStore((s) => ({ chats: s.chats, route: s.route,
@@ -24,7 +24,7 @@ export function Sidebar({ drawer = false }) {
   const archived = chats.filter((c) => c.archived);
   const pinned = active.filter((c) => c.pinned);
   const projectIds = new Set(projects.map((p) => p.id));
-  // Athena's projects come first, each with the chat project linked to it; a chat project linked to a product this
+  // Athena's products come first, each with the chat project linked to it; a chat project linked to a product this
   // person can't see is left out, and so are its chats.
   const athenaRows = (athenaProjects || []).map((product) => ({ product, chatProject: linkedTo(product, projects) }));
   const mine = new Set(athenaRows.map((r) => r.chatProject?.id).filter(Boolean));
@@ -51,7 +51,7 @@ export function Sidebar({ drawer = false }) {
         ? html`<button class="ib" aria-label="Close menu" onClick=${close}><${Icon} name="close" /></button>`
         : html`<button class="ib" aria-label="Collapse sidebar" title=${`Collapse sidebar  ${mod}\\`} onClick=${toggleSidebar}><${Icon} name="panel" /></button>`}
     </div>
-    ${config?.athena?.enabled && html`<${ProjectSwitcher} onPicked=${(p) => setOpen((o) => ({ ...o, [`athena:${p.id}`]: true }))} />`}
+    ${config?.athena?.enabled && html`<${ProductPicker} variant="side" onPicked=${(p) => p && setOpen((o) => ({ ...o, [`athena:${p.id}`]: true }))} />`}
     <div class="side-group" style="margin-top: 6px">
       <button class=${cx('nav', route.name === 'home' && 'on')} style="color: var(--tx)" aria-current=${route.name === 'home' ? 'page' : undefined}
         onClick=${() => { close(); newChat(undefined, { project: null }); }}><${Icon} name="new-chat" /><span class="t">New chat</span><span class="kbd">${mod}N</span></button>
@@ -62,7 +62,7 @@ export function Sidebar({ drawer = false }) {
         <${OwlMark} size=${18} /><span class="t">Athena</span>${needs > 0 && html`<span class="ncount" aria-label=${`${needs} need${needs === 1 ? 's' : ''} you`}>${needs}</span>`}</button>`}
       ${config?.roots?.length > 0 && html`<button class=${cx('nav', route.name === 'files' && 'on')} onClick=${() => go('#/files')}><${Icon} name="folder" /><span class="t">Files</span></button>`}
       <button class="nav" onClick=${() => { close(); openPicker({ tab: 'agents' }); }}><${Icon} name="agent" /><span class="t">Agents</span>${agents.length > 0 && html`<span class="count">${agents.length}</span>`}</button>
-      <button class="nav" onClick=${() => { close(); store.set({ overlay: { type: 'project' } }); }}><${Icon} name="layers" /><span class="t">New project</span></button>
+      <button class="nav" onClick=${() => { close(); store.set({ overlay: { type: 'project' } }); }}><${Icon} name="layers" /><span class="t">New product</span></button>
     </div>
     <div class="side-list">
       ${drawer && agents.length > 0 && html`<div class="lbl">Agents</div>
@@ -74,15 +74,15 @@ export function Sidebar({ drawer = false }) {
           <button class="btn btn-g btn-sm" style="height: 22px; padding: 0 6px" onClick=${() => setShowArchived(false)}>Done</button></div>
         ${archived.length === 0 && html`<div class="side-empty"><${Icon} name="archive" size=${18} />Nothing archived.</div>`}
         ${archived.map(row)}` : html`
-        ${athenaRows.length + ownProjects.length > 0 && html`<div class="lbl">Projects</div>`}
+        ${athenaRows.length + ownProjects.length > 0 && html`<div class="lbl">Products</div>`}
         ${athenaRows.map(({ product, chatProject }) => {
           const key = `athena:${product.id}`;
           const inside = chatProject ? active.filter((c) => c.project_id === chatProject.id && !c.pinned) : [];
           const shown = open[key] ?? product.id === athenaProject;
           return html`<div key=${key}>
             <${AthenaProjectRow} product=${product} current=${product.id === athenaProject} open=${shown} count=${inside.length}
-              onToggle=${() => { if (product.id !== athenaProject) pickProject(product); toggleProject(key, shown); }}
-              onNew=${async () => { close(); const p = await chatProjectFor(product).catch(() => null); if (p) { pickProject(product); startInProject(p); } }} />
+              onToggle=${() => { if (product.id !== athenaProject) pickProduct(product); toggleProject(key, shown); }}
+              onNew=${async () => { close(); const p = await chatProjectFor(product).catch(() => null); if (p) { pickProduct(product); startInProject(p); } }} />
             ${shown && html`<div class="side-nest">${inside.map(row)}${!inside.length && html`<div class="side-empty" style="padding: 6px 10px; align-items: flex-start">No chats yet.</div>`}</div>`}
           </div>`;
         })}
@@ -110,15 +110,15 @@ function ProjectRow({ project, open, count, onToggle, onNew }) {
       <${Icon} name="chevron-right" size=${14} class="chev" style=${open ? 'transform: rotate(90deg)' : ''} />
       <${Icon} name="layers" size=${15} /><span class="t">${project.name}</span>${count > 0 && html`<span class="count">${count}</span>`}</button>
     <button class="row-more" ref=${menu.ref} aria-label=${`Actions for ${project.name}`} aria-haspopup="menu" onClick=${menu.toggle}><${Icon} name="more" size=${14} /></button>
-    ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Project actions" width=${210}>
-      <${MenuItem} icon="new-chat" onClick=${onNew}>New chat in project<//>
+    ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Product actions" width=${210}>
+      <${MenuItem} icon="new-chat" onClick=${onNew}>New chat in product<//>
       ${project.folder && store.get().config?.roots?.length > 0 && html`<${MenuItem} icon="folder-open" onClick=${() => navigate(`#/files?path=${encodeURIComponent(project.folder)}`)}>Open its folder<//>`}
-      <${MenuItem} icon="edit" onClick=${() => store.set({ overlay: { type: 'project', project } })}>Edit project…<//>
+      <${MenuItem} icon="edit" onClick=${() => store.set({ overlay: { type: 'project', project } })}>Edit product…<//>
     <//>`}
   </div>`;
 }
 
-// An Athena project in the sidebar: its logo, its chats here, and a new chat in it. The project itself is Athena's,
+// An Athena product in the sidebar: its logo, its chats here, and a new chat in it. The product itself is Athena's,
 // so it's changed in the console, not here.
 function AthenaProjectRow({ product, current, open, count, onToggle, onNew }) {
   const menu = useToggle();
@@ -126,11 +126,11 @@ function AthenaProjectRow({ product, current, open, count, onToggle, onNew }) {
   return html`<div class=${cx('row-wrap', menu.open && 'menu-open')}>
     <button class=${cx('nav', current && 'on')} aria-expanded=${open} aria-current=${current ? 'true' : undefined} onClick=${onToggle} title=${product.name}>
       <${Icon} name="chevron-right" size=${14} class="chev" style=${open ? 'transform: rotate(90deg)' : ''} />
-      <${ProjectLogo} project=${product} size=${20} /><span class="t">${product.name}</span>${count > 0 && html`<span class="count">${count}</span>`}</button>
+      <${ProductLogo} project=${product} size=${20} /><span class="t">${product.name}</span>${count > 0 && html`<span class="count">${count}</span>`}</button>
     <button class="row-more" ref=${menu.ref} aria-label=${`Actions for ${product.name}`} aria-haspopup="menu" onClick=${menu.toggle}><${Icon} name="more" size=${14} /></button>
-    ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Project actions" width=${220}>
-      <${MenuItem} icon="new-chat" onClick=${onNew}>New chat in project<//>
-      ${page && html`<${MenuItem} icon="layers" onClick=${() => { store.set({ drawer: false }); navigate(page); }}>Project settings<//>`}
+    ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Product actions" width=${220}>
+      <${MenuItem} icon="new-chat" onClick=${onNew}>New chat in product<//>
+      ${page && html`<${MenuItem} icon="layers" onClick=${() => { store.set({ drawer: false }); navigate(page); }}>Product settings<//>`}
     <//>`}
   </div>`;
 }
@@ -169,7 +169,7 @@ function ChatRow({ chat, on, live, go }) {
     ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Chat actions" width=${210}>
       <${MenuItem} icon="edit" onClick=${() => setRenaming(true)}>Rename<//>
       <${MenuItem} icon="pin" onClick=${() => pinChat(chat.id, !chat.pinned)}>${chat.pinned ? 'Unpin' : 'Pin'}<//>
-      <${MenuItem} icon="layers" onClick=${() => store.set({ overlay: { type: 'move', chat } })}>Move to project…<//>
+      <${MenuItem} icon="layers" onClick=${() => store.set({ overlay: { type: 'move', chat } })}>Move to product…<//>
       <${MenuItem} icon="clone" onClick=${() => cloneChat(chat.id)}>Clone<//>
       <${MenuItem} icon="export" onClick=${() => exportChat(chat.id, 'md')}>Export as Markdown<//>
       <${MenuItem} icon="archive" onClick=${() => archiveChat(chat.id, !chat.archived)}>${chat.archived ? 'Unarchive' : 'Archive'}<//>

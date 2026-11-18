@@ -22,8 +22,8 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from athena import ai_connections, notifications
 from athena import freescout_people as fsp
-from athena import notifications
 from athena.access import set_user_projects
 from athena.agent_setup import step_state
 from athena.config import ConnectorConfig
@@ -192,6 +192,10 @@ def athena(tmp_path, monkeypatch, fake) -> Athena:
     a = Athena(make_config(tmp_path, features={"accounts": True}, products=["Klasio", "Dokan"],
                            connectors=[ConnectorConfig(type="fake", name="desk"), intake]), client=FakeClient([]))
     a.accounts.hasher = FAST  # type: ignore[union-attr]
+    # Round 8: a person's chat in the chat app (origin "acp") runs only on their own Claude Code or Codex. These tests
+    # are about whose FreeScout the tools use, not which AI thinks, so a person's own AI is the scripted model here.
+    monkeypatch.setattr(a.brain, "_personal", lambda mid: a.brain.provider)
+    monkeypatch.setattr(ai_connections, "run_env", lambda athena, user_id, provider: {})
     a.db.kv_set("connections", "freescout:freescout", {"mailboxes": {"1": "Support", "2": "Billing"}})
     ids = {}
     for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "support_engineer", "Sam Rivera"),

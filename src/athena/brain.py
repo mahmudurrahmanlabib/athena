@@ -43,6 +43,7 @@ class Brain:
 
     The proactive loop always uses the team's models. Chat clients may pick another one per conversation; a person's
     own AI runs only with that person's sign-in (`run_env`, which only Athena.ask passes), never for background work.
+    A person's chat in the chat app offers only their own AI (`menu(personal=True, team=False)`, acp/server.py).
     """
 
     def __init__(self, config: Config, toolbox: Toolbox, db: Any, client: Any | None = None):
@@ -106,10 +107,11 @@ class Brain:
             return personal_ai.label_for(personal_ai.provider_of(mid) or "")
         return self.choices[mid].label or self.describe(mid)
 
-    def menu(self, *, personal: bool = False) -> list[dict[str, Any]]:
-        """Every model, for chat clients and the dashboard; then each person's own AI an Admin allows (`personal`)."""
+    def menu(self, *, personal: bool = False, team: bool = True) -> list[dict[str, Any]]:
+        """The team's models (`team`), for chat clients and the dashboard; then each person's own AI an Admin allows
+        (`personal`)."""
         out = []
-        for mid, m in self.choices.items():
+        for mid, m in self.choices.items() if team else ():
             p = self.provider_for(mid)
             out.append({"id": mid, "label": self.label(mid), "provider": m.provider, "name": p.model,
                         "available": p.available, "reason": p.unavailable_reason, "default": mid == self.default_id,

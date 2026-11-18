@@ -1,10 +1,12 @@
-{#- Connect your AI: one card per personal AI an Admin allows (Claude Code first, then Codex), then "Use for my chats".
-    Used by /account/ai (account_ai.html) and the support agent's onboarding step /welcome/claude. Context: `ai` from
-    web/personal_ai.py view(), `back` (the page forms return to), csrf. Tokens are never shown back, not even in part. -#}
+{#- Connect your AI: one card per personal AI an Admin allows (Claude Code first, then Codex), then "Use for my chats"
+    (which of the two new chats start on). Round 8: a person's chats run only on their own AI, so there is no team choice.
+    Used by /account/ai (account_ai.html) and the support agent's onboarding step /welcome/claude.
+    Context: `ai` from web/personal_ai.py view(), `back` (the page forms return to), csrf. Tokens are never shown back,
+    not even in part. -#}
 {%- set pill_for = {'connected': ('Connected', 'ok'), 'problem': ('Problem', 'bad'), 'pending': ('Signing in', 'warn'),
                     'none': ('Not connected', 'muted'), 'off': ('Turned off', 'muted')} %}
 {%- if not ai.cards %}
-{% call ui.empty("Personal AI is turned off for this team", "An Admin decides whether people may connect their own Claude Code or Codex. Your chats use the team's AI: " ~ ai.team.label ~ ".", 'sparkles') %}{% endcall %}
+{% call ui.empty("Personal AI is turned off for this team", "Chats with Athena run on your own Claude Code or Codex, and an Admin decides which of them people may connect. Ask an Admin to turn one on.", 'sparkles') %}{% endcall %}
 {%- else %}
 <section class="ev-section pa-cards" aria-labelledby="pa-yours">
   <div class="ev-lead"><h2 id="pa-yours" class="ev-h2">Your AI</h2><span>Connect one or both, each with your own account. Athena uses it for your chats only.</span></div>
@@ -32,7 +34,7 @@
       {%- if c.state != 'off' %}
       <form method="post" action="/account/ai/{{ c.provider }}/test"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="sm">{{ ui.icon('refresh', 14) }}Test</button></form>
       {%- endif %}
-      <form method="post" action="/account/ai/{{ c.provider }}/disconnect" data-confirm="Disconnect {{ c.name }}? Athena deletes your sign-in for it, and your chats use the team’s AI."><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="sm danger">Disconnect</button></form>
+      <form method="post" action="/account/ai/{{ c.provider }}/disconnect" data-confirm="Disconnect {{ c.name }}? Athena deletes your sign-in for it, and your chats can’t use it until you connect it again."><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="sm danger">Disconnect</button></form>
       {%- if c.state != 'off' %}<span class="meta">Test sends one tiny message with your account.</span>{% endif %}
     </div>
     {%- endif %}
@@ -90,8 +92,9 @@
   {%- endfor %}
 </section>
 
+{%- if ai.use_options|length > 1 %}
 <section class="ev-section" id="ai-use" aria-labelledby="pa-use">
-  <div class="ev-lead"><h2 id="pa-use" class="ev-h2">Use for my chats</h2><span>{% if ai.team.none %}There’s no team AI here (supervisor only): connect your own to chat with Athena.{% else %}Team AI: {{ ai.team.label }}.{% endif %} You can still pick another model in any chat.</span></div>
+  <div class="ev-lead"><h2 id="pa-use" class="ev-h2">Use for my chats</h2><span>Which of your own AI new chats start on. You can switch in any chat’s model menu.</span></div>
   <form class="card pa-use" method="post" action="/account/ai/use" data-ai-use>
     <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
     {{ ui.seg('use', ai.use_options, value=ai.use, label='Use for my chats') }}
@@ -99,6 +102,7 @@
     {%- if ai.need_connect %}<p class="meta mb-0">Connect one first to choose it.</p>{% endif %}
   </form>
 </section>
+{%- endif %}
 {%- endif %}
 
 <div class="pa-notes">

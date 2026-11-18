@@ -112,8 +112,8 @@ async def test_acp_groups_models_by_provider(tmp_path):
     pipe, task, _, _ = await _start(Athena(cfg, client=FakeClient([])))
     new = next(m for m in pipe.out if "result" in m and "sessionId" in m["result"])
     groups = new["result"]["configOptions"][0]["options"]
-    assert [g["group"] for g in groups] == ["Anthropic API", "OpenRouter", "Claude account", "Your own AI"]
-    assert [o["value"] for o in groups[3]["options"]] == ["personal:claude-code", "personal:codex"]
+    # An editor's session (no person): the team's models only. A person's own AI is only ever in their own chat.
+    assert [g["group"] for g in groups] == ["Anthropic API", "OpenRouter", "Claude account"]
     luna = groups[1]["options"][0]
     assert luna["value"] == "luna" and "unavailable" in luna["description"]
     task.cancel()

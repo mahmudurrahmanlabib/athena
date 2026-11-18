@@ -1,6 +1,7 @@
 // New chat home (Home board): greeting, the big composer, starters and recent chats. A temporary chat starts here too.
 // With Athena (ATHENA_URL), the home is Athena's: the owl, Athena's commands as starters, and around the composer the
-// person's day: tiny overviews, what needs them, and what's left of setup (athena-today.js); the bell is Athena's.
+// person's day: tiny overviews, what needs them, and what's left of setup (athena-today.js); the bell is Athena's. A
+// new chat starts in the selected product (athena-product.js) and on the person's own AI (athena-pick.js).
 import { html, useState, useEffect, store, useStore, greeting, ago, navigate, basename, cx, local } from './lib.js';
 import { Icon } from './icons.js';
 import { Logo, targetLogo } from './logos.js';
@@ -10,6 +11,8 @@ import { defaultTarget, describeTarget, openPalette } from './actions.js';
 import { AthenaHero, AthenaStarters, athenaAgent } from './athena-home.js';
 import { AthenaHomeSections } from './athena-today.js';
 import { AthenaBell } from './athena-bell.js';
+import { newChatProject, isOwnAi } from './athena-pick.js';
+import { ATHENA_AGENT } from './athena-kit.js';
 
 const STARTERS = [
   ['pencil', 'Write', 'Help me write '],
@@ -20,13 +23,18 @@ const STARTERS = [
 ];
 
 export function Home() {
-  const { config, chats, draftTarget, draftTemporary, draftProject, draftCwd, projects } = useStore((s) => ({ config: s.config, chats: s.chats,
-    draftTarget: s.draftTarget, draftTemporary: s.draftTemporary, draftProject: s.draftProject, draftCwd: s.draftCwd, projects: s.projects }));
+  const { config, chats, draftTarget, draftTemporary, draftProject, draftCwd, projects, products, selected, ai } = useStore((s) => ({
+    config: s.config, chats: s.chats, draftTarget: s.draftTarget, draftTemporary: s.draftTemporary, draftProject: s.draftProject,
+    draftCwd: s.draftCwd, projects: s.projects, products: s.config?.athena?.enabled ? s.athenaProjects : null,
+    selected: s.athenaProject, ai: s.athenaAi }));
   const [target, setTarget] = useState(() => draftTarget || defaultTarget());
   const info = describeTarget(target, config);
   const [cwd, setCwd] = useState(draftCwd || info?.agent?.cwd || config?.workspace || '');
   const [agentConfig, setAgentConfig] = useState(() => (info?.agent ? startingConfig(info.agent.id) : null));
-  const [project, setProject] = useState(draftProject || null);
+  const [draft, setProject] = useState(draftProject || null);
+  // With Athena's products, the selected product's chat project (unless the person started this chat in one of their
+  // own projects from the sidebar); without, whatever the chip says.
+  const project = newChatProject({ draft, chatProjects: projects, products, selected });
   const temporary = !!draftTemporary;
   const chosen = projects.find((p) => p.id === project);
   useEffect(() => { if (draftTarget) setTarget(draftTarget); }, [draftTarget]);
@@ -38,7 +46,12 @@ export function Home() {
     store.set({ draftCwd: null });
   }, [target]);
   useEffect(() => { if (!target && config) setTarget(defaultTarget()); }, [config]);
-  // A project brings its folder and its default agent or model.
+  // Athena's own AI arrived after this draft was set up (or the draft still names a team model): start on theirs.
+  useEffect(() => {
+    if (!ai || info?.agent?.id !== ATHENA_AGENT) return;
+    setAgentConfig((c) => (isOwnAi(c?.model) ? c : startingConfig(ATHENA_AGENT)));
+  }, [ai]);
+  // A product (a chat project) brings its folder and its default agent or model.
   const pickProject = (id) => {
     setProject(id);
     store.set({ draftProject: id });
@@ -51,7 +64,7 @@ export function Home() {
   const name = config?.user_name;
   const brand = config?.brand || {};
   const athena = !!config?.athena?.enabled;
-  // In an Athena project, its own chats; elsewhere the latest ones.
+  // In an Athena product, its own chats; elsewhere the latest ones.
   const recent = chats.filter((c) => !c.archived && (!athena || !chosen?.config?.athena_product || c.project_id === chosen.id)).slice(0, 3);
   const starter = ([, , text]) => (text
     ? () => window.dispatchEvent(new CustomEvent('awl:prefill', { detail: text }))

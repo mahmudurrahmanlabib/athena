@@ -133,7 +133,8 @@ async def test_disconnect_forgets_the_token_and_the_folder(athena, tmp_path):
     await ai.connect_claude(athena, sam, SAM_TOKEN)
     assert ai.disconnect(athena, sam, "claude-code", by=sam)
     assert ai.get(athena.db, sam, "claude-code") is None and not (tmp_path / "ai" / sam / "claude").exists()
-    assert ai.preferred(athena, sam) == "team" and ai.stored_preference(athena.db, sam) == "team"
+    assert ai.preferred(athena, sam) is None and ai.stored_preference(athena.db, sam) is None  # nothing left to use
+    assert ai.own_model(athena, sam) == "personal:claude-code"  # a chat still says how to connect it, never the team's
     assert not ai.disconnect(athena, sam, "claude-code", by=sam)
 
 
@@ -208,16 +209,20 @@ async def test_allowed_is_honoured_for_connecting_using_and_choosing(athena):
         await ai.connect_claude(athena, sam, SAM_TOKEN)
     with pytest.raises(ai.PersonalAIError, match="turned off Claude Code"):
         ai.run_env(athena, sam, "claude-code")  # the existing connection stops being used at once
-    assert ai.preferred(athena, sam) == "team" and ai.connected(athena.db, sam) == []
+    assert ai.preferred(athena, sam) is None and ai.connected(athena.db, sam) == []
+    assert ai.own_model(athena, sam) == "personal:codex"  # the one an Admin still allows
     with pytest.raises(ai.ConnectError):
         ai.set_preferred(athena, sam, "claude-code", by=sam)
     assert [e["state"] for e in ai.status_for(athena, sam)] == ["off", "none"]  # still listed, so Sam can remove it
     assert [m["id"] for m in athena.brain.menu(personal=True) if m["personal"]] == ["personal:codex"]
     assert not athena.brain.knows("personal:claude-code") and athena.brain.knows("personal:codex")
-    with pytest.raises(ai.PersonalAIError, match="turned off Claude Code"):
+    with pytest.raises(ai.PersonalAIError, match="turned off Claude Code") as e:
         await athena.ask("hi", operator=sam, model_id="personal:claude-code")
+    assert "Pick your Codex in the model menu" in str(e.value) and "team's AI" not in str(e.value)
     athena.brain.provider._client = FakeClient([response(text_block("Team AI here."))])
-    assert (await athena.ask("hi", operator=sam)).text == "Team AI here."  # back on the team's AI
+    assert (await athena.ask("hi", operator=sam)).text == "Team AI here."  # Slack, the terminal: the team's AI
+    with pytest.raises(ai.PersonalAIError, match="haven't connected Codex"):  # the chat app: never the team's AI
+        await athena.ask("hi", operator=sam, origin="acp")
 
 
 # ----- whose plan a run uses ------------------------------------------------------------------------------------------------
@@ -301,24 +306,27 @@ async def test_no_team_ai_says_so_and_how_to_connect(tmp_path, monkeypatch, clis
 # ----- chat surfaces ------------------------------------------------------------------------------------------------------
 
 
+def _said(pipe) -> list[str]:
+    return [m["params"]["update"]["content"]["text"] for m in pipe.out if m.get("method") == "session/update"
+            and m["params"]["update"].get("sessionUpdate") == "agent_message_chunk"]
+
+
 async def test_acp_offers_your_own_ai_and_settles_on_the_persons_choice(athena):
     sam = athena.ids["sam"]
     await ai.connect_claude(athena, sam, SAM_TOKEN)
-    pipe, task, _, sid = await _start(athena)
+    pipe, task, _, sid = await _start(athena)  # opened without a person: an editor's session, the team's models
     menu = next(m for m in pipe.out if "result" in m and "sessionId" in m["result"])["result"]["configOptions"][0]
-    own = next(g for g in menu["options"] if g["group"] == "Your own AI")
-    assert [(o["value"], o["name"]) for o in own["options"]] == [("personal:claude-code", "Claude Code (your account)"),
-                                                                 ("personal:codex", "Codex (your account)")]
-    assert menu["currentValue"] == "default"
+    assert menu["currentValue"] == "default" and not any(o["value"].startswith("personal:") for o in menu["options"])
     rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}],
                                        "_meta": {"athena": {"person": sam}}})
     await pipe.wait_for(lambda m: m.get("id") == rid, timeout=30)
-    said = "".join(m["params"]["update"]["content"]["text"] for m in pipe.out
-                   if m.get("method") == "session/update" and m["params"]["update"].get("sessionUpdate") == "agent_message_chunk")
+    said = "".join(_said(pipe))
     assert "token ending" in said and SAM_TOKEN[-8:] in said
     update = next(m for m in pipe.out if m.get("method") == "session/update"
                   and m["params"]["update"].get("sessionUpdate") == "config_option_update")
-    assert update["params"]["update"]["configOptions"][0]["currentValue"] == "personal:claude-code"
+    own = update["params"]["update"]["configOptions"][0]  # a person's chat now: only their own AI
+    assert own["currentValue"] == "personal:claude-code"
+    assert [(o["value"], o["name"]) for o in own["options"]] == [("personal:claude-code", "Claude Code"), ("personal:codex", "Codex")]
     # Codex isn't connected: picking it gets one friendly line, not an error.
     rid = pipe.send("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "personal:codex"})
     await pipe.wait_for(lambda m: m.get("id") == rid)
@@ -326,13 +334,73 @@ async def test_acp_offers_your_own_ai_and_settles_on_the_persons_choice(athena):
                                        "_meta": {"athena": {"person": sam}}})
     done = await pipe.wait_for(lambda m: m.get("id") == rid, timeout=30)
     assert done["result"]["stopReason"] == "end_turn"
-    last = [m for m in pipe.out if m.get("method") == "session/update"
-            and m["params"]["update"].get("sessionUpdate") == "agent_message_chunk"][-1]
-    assert last["params"]["update"]["content"]["text"].startswith("You haven't connected Codex yet.")
+    assert _said(pipe)[-1].startswith("You haven't connected Codex yet.")
     ai.set_allowed(athena.db, ["claude-code"], by="alex", org_id="test")
     rid = pipe.send("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "personal:codex"})
-    assert "unknown model" in (await pipe.wait_for(lambda m: m.get("id") == rid))["error"]["message"]
+    assert "An Admin turned off Codex" in (await pipe.wait_for(lambda m: m.get("id") == rid))["error"]["message"]
     task.cancel()
+
+
+async def test_a_persons_chat_lists_only_their_own_ai_and_never_runs_on_the_team(athena, clis):
+    """Round 8: the chat app names the person on session/new; the menu is Claude Code and Codex, nothing else."""
+    sam = athena.ids["sam"]
+    await ai.connect_codex_api_key(athena, sam, OPENAI_KEY)  # only Codex: their chats start on it
+    athena.brain.provider._client = FakeClient([response(text_block("Team AI here."))] * 3)
+    pipe, task, _, _ = await _start(athena)
+    rid = pipe.send("session/new", {"cwd": "/tmp", "mcpServers": [], "_meta": {"athena": {"person": sam}}})
+    new = (await pipe.wait_for(lambda m: m.get("id") == rid))["result"]
+    sid, menu = new["sessionId"], new["configOptions"][0]
+    assert menu["currentValue"] == "personal:codex"
+    assert [o["value"] for o in menu["options"]] == ["personal:claude-code", "personal:codex"]
+    assert [o["name"] for o in menu["options"]] == ["Claude Code", "Codex"]  # no "(your account)", no groups
+    assert "OpenRouter" not in json.dumps(menu) and "Your own ChatGPT plan" in menu["options"][1]["description"]
+    # A team model (an old chat set to "sonnet", or the default) is refused in words, never quietly used.
+    for team in ("default", "sonnet"):
+        rid = pipe.send("session/set_config_option", {"sessionId": sid, "configId": "model", "value": team})
+        err = (await pipe.wait_for(lambda m, rid=rid: m.get("id") == rid))["error"]["message"]
+        assert ("team's AI" in err and "your own Claude Code or Codex" in err) if team == "default" else "unknown model" in err
+    rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}],
+                                       "_meta": {"athena": {"person": sam}}})
+    await pipe.wait_for(lambda m: m.get("id") == rid, timeout=30)
+    assert _said(pipe)[-1] == f"Hello from Codex in {sam}'s folder"
+    # Claude Code isn't connected: it stays in the menu, and a chat on it says how to connect it.
+    rid = pipe.send("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "personal:claude-code"})
+    await pipe.wait_for(lambda m: m.get("id") == rid)
+    rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}],
+                                       "_meta": {"athena": {"person": sam}}})
+    await pipe.wait_for(lambda m: m.get("id") == rid, timeout=30)
+    assert _said(pipe)[-1] == f"You haven't connected Claude Code yet. Connect your Claude Code in [Connect your AI]({ai.CHAT_LINK})."
+    assert "Team AI here." not in _said(pipe)
+    task.cancel()
+
+
+async def test_an_old_session_on_a_team_model_moves_to_the_persons_own_ai(athena, clis):
+    sam = athena.ids["sam"]
+    await ai.connect_claude(athena, sam, SAM_TOKEN)
+    athena.brain.provider._client = FakeClient([response(text_block("Team AI here."))])
+    pipe, task, _, sid = await _start(athena)  # an older chat app: no person until the prompt
+    rid = pipe.send("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "default"})
+    await pipe.wait_for(lambda m: m.get("id") == rid)
+    rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}],
+                                       "_meta": {"athena": {"person": sam}}})
+    await pipe.wait_for(lambda m: m.get("id") == rid, timeout=30)
+    assert _said(pipe)[-1] == f"Hello from Claude Code, token ending {SAM_TOKEN[-8:]}"
+    with athena.db.session() as s:
+        assert "personal:claude-code" in set(s.scalars(select(AgentRun.model)))
+    task.cancel()
+
+
+async def test_an_old_team_choice_falls_back_to_the_persons_own_ai(athena, clis):
+    sam = athena.ids["sam"]
+    athena.db.kv_set("ai.preferred", sam, "team")  # "Use for my chats: Team AI", saved before round 8
+    assert ai.stored_preference(athena.db, sam) is None and ai.preferred(athena, sam) is None
+    await ai.connect_codex_api_key(athena, sam, OPENAI_KEY)
+    assert ai.preferred(athena, sam) == "codex" and ai.stored_preference(athena.db, sam) == "codex"
+    assert ai.chat_model(athena, sam, "default", origin="acp") == "personal:codex"  # a team pick never runs in the chat app
+    assert ai.chat_model(athena, sam, "personal:claude-code", origin="acp") == "personal:claude-code"
+    assert ai.chat_model(athena, None, None, origin="acp") is None  # an editor's session: the team's
+    with pytest.raises(ai.ConnectError, match="Pick Claude Code or Codex"):
+        ai.set_preferred(athena, sam, "team", by=sam)
 
 
 async def test_an_editor_without_a_person_never_runs_anyones_plan(athena, clis):
@@ -379,8 +447,11 @@ def test_the_page_connects_tests_and_disconnects_and_never_shows_the_token(athen
     assert 'name="use" value="claude-code" checked' in text
     r = client.post("/account/ai/claude-code/test", data={"token": t}, follow_redirects=False)
     assert r.headers["location"].startswith("/account/ai?done=claude-code-tested")
+    assert "Team AI" not in text and 'value="team"' not in text  # round 8: chats run only on your own AI
     r = client.post("/account/ai/use", data={"token": t, "use": "team"}, follow_redirects=False)
-    assert r.headers["location"] == "/account/ai?done=use#ai-use" and ai.preferred(athena, athena.ids["sam"]) == "team"
+    assert "error=Pick%20Claude%20Code%20or%20Codex" in r.headers["location"]
+    assert ai.preferred(athena, athena.ids["sam"]) == "claude-code"
+    assert client.post("/api/me/ai/use", json={"use": "team"}).status_code == 422
     r = client.post("/account/ai/use", data={"token": t, "use": "codex"}, follow_redirects=False)
     assert "error=Connect%20Codex%20first" in r.headers["location"]
     r = client.post("/account/ai/claude", data={"token": t, "claude_token": "nope", "back": "/welcome/claude"}, follow_redirects=False)

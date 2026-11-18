@@ -1,30 +1,32 @@
-// Athena on the chat's home and in its sidebar (ATHENA_URL, usually with AUTH_MODE=athena): the person's projects
-// (Athena's products, from me/projects) as chat projects, the hero and Athena's commands as starters, and the parts of
-// the person's day that athena-today.js puts around the composer (meetings, "Athena sends my replies"). Every number
-// comes from Athena. A part Athena doesn't answer (an older Athena says 404) is left out rather than guessed.
-// Athena-specific (this fork).
+// Athena on the chat's home and in its sidebar (ATHENA_URL, usually with AUTH_MODE=athena): the person's products
+// (Athena's products, from me/projects; each one a chat project here, athena-product.js), the hero and Athena's
+// commands as starters, and the parts of the person's day that athena-today.js puts around the composer (meetings,
+// "Athena sends my replies"). Every number comes from Athena. A part Athena doesn't answer (an older Athena says 404)
+// is left out rather than guessed. Athena-specific (this fork).
 import { pageHref } from './athena-embed.js';
-import { html, useState, store, useStore, cx, api, local, toast } from './lib.js';
+import { html, useState, store, useStore, cx, toast } from './lib.js';
 import { Icon } from './icons.js';
-import { Menu, useToggle } from './ui.js';
-import { send, loadProjects } from './actions.js';
+import { send } from './actions.js';
 import { startingConfig } from './composer.js';
-import { ath, label, webUrl, consoleHref, epoch, firstName, ATHENA_AGENT, OwlMark } from './athena-kit.js';
+import { ath, label, webUrl, epoch, firstName, ATHENA_AGENT, OwlMark } from './athena-kit.js';
+import { selectionFor, chatProjectFor, followOpenChats } from './athena-product.js';
 
 export const isAdmin = (user) => user?.role === 'admin';
 export const athenaAgent = (config = store.get().config) => config?.agents?.find((a) => a.id === ATHENA_AGENT) || null;
 
 // --- loading: once after sign-in, again when the home shows newer numbers ---
 
-// The person's projects and profile, and the count beside the Athena tab. A missing route leaves its part out.
+// The person's products, profile and own AI (me/ai: their Claude Code or Codex, which their chats run on), and the
+// count beside the Athena tab. A missing route leaves its part out.
 export async function loadAthena() {
   const get = (path) => ath(path).catch(() => null);
-  const [projects, me] = await Promise.all([get('me/projects'), get('me/profile')]);
+  const [projects, me, ai] = await Promise.all([get('me/projects'), get('me/profile'), get('me/ai')]);
   const list = Array.isArray(projects) ? projects.filter((p) => p && p.id != null && p.name) : null;
-  const saved = local.get('athenaProject', null);
-  const current = list?.find((p) => p.id === saved) || list?.[0] || null;
+  const selection = selectionFor(list);
   store.set({ athenaProjects: list, athenaMe: me && typeof me === 'object' && !Array.isArray(me) ? me : null,
-    athenaProject: current?.id ?? null });
+    athenaAi: ai && Array.isArray(ai.connected) ? ai : null, ...selection });
+  followOpenChats();
+  const current = list?.find((p) => p.id === selection.athenaProject);
   if (current) chatProjectFor(current).then((p) => p && store.set({ draftProject: store.get().draftProject ?? p.id })).catch(() => {});
   const morning = await get('me/morning');
   if (Number.isFinite(morning?.needs_you_all)) store.set({ athenaNeeds: morning.needs_you_all });
@@ -33,86 +35,6 @@ export async function loadAthena() {
     const drafts = await get('drafts');
     if (Array.isArray(drafts)) store.set({ athenaNeeds: drafts.length });
   }
-}
-
-// --- projects: each Athena project has a chat project, so its chats stay together in the sidebar ---
-// The link is the chat project's config.athena_product. The chat project carries no instructions: Athena reads a
-// slash command (/inbox, /briefing) only when it starts the first message, and instructions would come before it.
-const linking = new Map();
-export const linkedTo = (product, projects = store.get().projects) => projects.find((c) => c.config?.athena_product === product.id) || null;
-
-// A chat project with the product's name that isn't linked to anything yet (made by hand before Athena had the
-// project) becomes the linked one, with its chats and instructions, instead of a second project with the same name.
-const sameName = (product, projects = store.get().projects) => projects.find((c) => !c.config?.athena_product
-  && String(c.name || '').trim().toLowerCase() === String(product.name || '').trim().toLowerCase()) || null;
-
-export function chatProjectFor(product) {
-  const found = linkedTo(product);
-  if (found) return Promise.resolve(found);
-  if (!linking.has(product.id)) {
-    const agent = athenaAgent();
-    const mine = sameName(product);
-    linking.set(product.id, (mine
-      ? api(`/api/projects/${mine.id}`, { method: 'PATCH', body: { config: { ...(mine.config || {}), athena_product: product.id },
-        ...(!mine.target && agent ? { target: `agent:${ATHENA_AGENT}` } : {}) } })
-      : api('/api/projects', { method: 'POST', body: { name: product.name, target: agent ? `agent:${ATHENA_AGENT}` : '',
-        config: { athena_product: product.id } } }))
-      .then(async (made) => { await loadProjects(); return made; })
-      .finally(() => linking.delete(product.id)));
-  }
-  return linking.get(product.id);
-}
-
-// Working in a project: the sidebar opens it, and new chats from the home start in it.
-export async function pickProject(product) {
-  local.set('athenaProject', product.id);
-  store.set({ athenaProject: product.id });
-  try {
-    const chatProject = await chatProjectFor(product);
-    if (chatProject && store.get().athenaProject === product.id) store.set({ draftProject: chatProject.id });
-    return chatProject;
-  } catch (e) {
-    return null;
-  }
-}
-
-// A project's logo: an http(s) address, or a path on the console (ATHENA_CONSOLE_URL); else its first letter.
-export function ProjectLogo({ project, size = 20 }) {
-  const [broken, setBroken] = useState(false);
-  const logo = project?.logo ? String(project.logo) : '';
-  const src = !broken && logo ? webUrl(logo) || (logo.startsWith('/') ? consoleHref(logo) : null) : null;
-  const box = `width: ${size}px; height: ${size}px; border-radius: ${Math.round(size * 0.23)}px;`;
-  if (src) return html`<img class="proj-logo" src=${src} alt="" width=${size} height=${size} style=${box} onError=${() => setBroken(true)} />`;
-  return html`<span class="proj-logo letter" aria-hidden="true" style=${`${box} font-size: ${Math.round(size * 0.52)}px`}>
-    ${(project?.name || '?').trim().slice(0, 1).toUpperCase()}</span>`;
-}
-
-// The sidebar's project switcher: the projects an Admin gave this person (Admins see every project).
-export function ProjectSwitcher({ onPicked }) {
-  const { projects, current, admin } = useStore((s) => ({ projects: s.athenaProjects, current: s.athenaProject, admin: isAdmin(s.athenaUser) }));
-  const menu = useToggle();
-  if (!projects?.length) return null;
-  const cur = projects.find((p) => p.id === current) || projects[0];
-  const add = admin && pageHref('/projects/new');
-  return html`<div class="proj-switch">
-    <button class="proj-btn" ref=${menu.ref} aria-haspopup="menu" aria-expanded=${menu.open} onClick=${menu.toggle}>
-      <${ProjectLogo} project=${cur} size=${24} />
-      <span class="proj-name"><span class="k">Project</span><span class="v">${cur.name}</span></span>
-      <${Icon} name="chevrons-v" size=${15} />
-    </button>
-    ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Your projects" width=${248}>
-      <div class="mh">Your projects</div>
-      ${projects.map((p) => html`<button key=${p.id} class="mi proj-opt" role="menuitemradio" aria-checked=${String(p.id === cur.id)} data-close="1"
-          onClick=${() => { pickProject(p); onPicked?.(p); }}>
-        <${ProjectLogo} project=${p} size=${24} />
-        <span class="proj-opt-t"><span>${p.name}</span>${p.needs_you > 0 && html`<span class="s">${p.needs_you} need${p.needs_you === 1 ? 's' : ''} you</span>`}</span>
-        ${p.id === cur.id && html`<${Icon} name="check" style="color: var(--ac-tx)" />`}
-      </button>`)}
-      <div class="proj-note">${admin
-        ? html`Projects are Athena’s products.${add && html` <a href=${add}>Add one</a>`}`
-        : 'Your admin chooses your projects and inboxes.'}</div>
-    <//>`}
-  </div>`;
 }
 
 // --- the hero, the starters and what's below the composer ---
@@ -195,7 +117,7 @@ export function Meetings({ meetings }) {
   </section>`;
 }
 
-// "Athena sends my replies": the person's own choice, never more than their projects allow, and only once an Admin
+// "Athena sends my replies": the person's own choice, never more than their products allow, and only once an Admin
 // has allowed it for them. Sends wait 60 seconds and can be cancelled; risky work always waits for a person.
 const MODES = [
   ['off', 'Off', 'Off', 'Every reply waits for you.'],
@@ -225,12 +147,12 @@ export function AutoSend({ auto, projects, onSaved }) {
     } finally { setBusy(''); }
   };
   const why = !auto.permitted ? 'Your admin hasn’t allowed Athena to send replies for you yet.'
-    : most === 0 ? 'None of your projects lets Athena send replies yet.' : 'Allowed by your admin.';
+    : most === 0 ? 'None of your products lets Athena send replies yet.' : 'Allowed by your admin.';
   return html`<div class="auto">
     <div class="auto-line">
       <${Icon} name="send" size=${16} />
       <span>Athena sends my replies: <b>${short(effective)}</b></span>
-      ${RANK[mine] > RANK[effective] && html`<span class="m">(you chose ${short(mine).toLowerCase()}; your projects allow less)</span>`}
+      ${RANK[mine] > RANK[effective] && html`<span class="m">(you chose ${short(mine).toLowerCase()}; your products allow less)</span>`}
       <span class="m">· logged under your name, 60 s to undo</span>
       <button class="btn btn-g btn-sm auto-toggle" aria-expanded=${open} onClick=${() => setOpen(!open)}>${open ? 'Done' : 'Change'}</button>
     </div>

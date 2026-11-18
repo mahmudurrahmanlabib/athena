@@ -95,25 +95,35 @@ def setup(app: web.Application, settings: Settings) -> None:
 
 async def prompt_meta(request: web.Request, chat: dict) -> dict | None:
     """For a message to Athena herself (`athena acp`), as ACP `_meta`: with AUTH_MODE=athena, who sent it, so Athena
-    acts with that person's access and asks them, not her operator, to confirm a change (Athena already said who the
-    session belongs to: athena_auth.session_of, cached); and the Athena product the chat's project stands for
-    (config.athena_product), so she uses that product's knowledge only. None for any other agent."""
+    acts with that person's access, runs on their own Claude Code or Codex and asks them, not her operator, to confirm
+    a change (Athena already said who the session belongs to: athena_auth.session_of, cached); and the Athena product
+    the chat's project stands for (config.athena_product), so she uses that product's knowledge only. None for any
+    other agent."""
     bridge = request.app[BRIDGE]
-    if chat.get("kind") != "agent" or chat.get("target") not in bridge.agents:
+    target = str(chat.get("target") or "")
+    if chat.get("kind") != "agent" or target not in bridge.agents:
         return None
-    meta: dict[str, str] = {}
-    if bridge.per_person:
-        from .athena_auth import session_of, token_of
-
-        session = await session_of(request, token_of(request))
-        person = ((session or {}).get("user") or {}).get("id")
-        if not person:
-            return None
-        meta["person"] = str(person)
+    person = await person_meta(request, target)
+    if bridge.per_person and person is None:
+        return None  # signed in per person, but no person: say nothing
+    meta: dict[str, str] = dict((person or {}).get("athena") or {})
     product = _chat_product(request, chat)
     if product:
         meta["product"] = product
     return {"athena": meta} if meta else None
+
+
+async def person_meta(request: web.Request, agent_id: str) -> dict | None:
+    """Who is chatting, for any request to an Athena agent: also sent when a session opens (session/new), so Athena
+    knows the chat is that person's and offers only their own Claude Code or Codex in its model menu."""
+    bridge = request.app[BRIDGE]
+    if not bridge.per_person or agent_id not in bridge.agents:
+        return None
+    from .athena_auth import session_of, token_of
+
+    session = await session_of(request, token_of(request))
+    person = ((session or {}).get("user") or {}).get("id")
+    return {"athena": {"person": str(person)}} if person else None
 
 
 def _chat_product(request: web.Request, chat: dict) -> str | None:

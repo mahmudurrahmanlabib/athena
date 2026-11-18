@@ -328,8 +328,9 @@ class AgentProcess:
                 await proc.wait()
         self.sessions.clear()
 
-    async def open(self, cwd: str, session_id: str = "") -> tuple[str, Session, bool]:
-        """The chat's session: still open, reloaded, or new. The flag is True when earlier context was lost."""
+    async def open(self, cwd: str, session_id: str = "", meta: dict[str, Any] | None = None) -> tuple[str, Session, bool]:
+        """The chat's session: still open, reloaded, or new. The flag is True when earlier context was lost. `meta`
+        goes along as session/new's (and session/load's) ACP `_meta`: who the chat is for, for Athena."""
         if self.stale and not self.busy:
             log.info("restarting agent %s for its new settings", self.spec.id)
             await self.stop()
@@ -338,7 +339,7 @@ class AgentProcess:
         self.last_used = time.monotonic()
         if session_id in self.sessions:
             return session_id, self.sessions[session_id], False
-        params = {"cwd": cwd, "mcpServers": []}
+        params: dict[str, Any] = {"cwd": cwd, "mcpServers": [], **({"_meta": meta} if meta else {})}
         if session_id and self.capabilities.get("loadSession"):
             session = Session(cwd, self.spec.models)
             session.loading = True  # the agent replays the history as updates; the chat already has it

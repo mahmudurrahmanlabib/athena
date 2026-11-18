@@ -1,8 +1,13 @@
 """Each person connects their own AI (Claude Code with their Claude plan, Codex with their ChatGPT plan).
 
 An Admin decides which of these people may connect (Settings → Background → Team AI). The team's own AI (OpenRouter, a local model,
-the Anthropic API, or none: supervisor only) is separate: it runs background work and answers people who haven't
-connected one. A person's connection only ever runs that person's own chats; background work never uses it.
+the Anthropic API, or none: supervisor only) is separate: it runs background work. A person's connection only ever
+runs that person's own chats; background work never uses it.
+
+Round 8: a person's chats in the chat app (ACP naming the signed-in person: CHAT_ORIGINS) run only on their own
+Claude Code or Codex, never on the team's AI. A chat set to a team model before ("sonnet") runs on their own AI
+instead. Elsewhere (Slack and Mattermost, the console's /api/chat, the terminal) their own AI is used when they
+connected one, else the team's.
 
 What is stored where (one row per person and AI in `ai_connections`, migrations/0801):
 - Claude Code: the long-lived token the person made with `claude setup-token` on their own computer (Claude Pro or
@@ -13,7 +18,8 @@ What is stored where (one row per person and AI in `ai_connections`, migrations/
   auth.json there, mode 600, and refreshes it). "Sign in with ChatGPT" runs `codex login --device-auth` there and shows
   the person the link and the one-time code; "Use an OpenAI API key" pipes the key to `codex login --with-api-key`,
   and the key is also kept encrypted in the row so a lost auth.json can be made again.
-- Which one the person's chats use (`preferred`): claude-code, codex or team, in the key-value store.
+- Which one the person's chats use (`preferred`): claude-code or codex, in the key-value store. An older "team" row
+  reads as unset: their chats use the one they connected (Claude Code first).
 
 Tokens are never shown back, not even in part. Turning a provider off (`set_allowed`) stops every connection to it
 from being used at once; the rows stay until their person disconnects.
@@ -51,12 +57,14 @@ log = logging.getLogger("athena.ai_connections")
 # Connected by each person, with their own account. In the order the Connect AI step shows them.
 PERSONAL: tuple[str, ...] = ("claude-code", "codex")
 PERSONAL_LABELS = {"claude-code": "Claude Code", "codex": "Codex"}
+PLANS = {"claude-code": "Your own Claude Pro or Max plan", "codex": "Your own ChatGPT plan or OpenAI API key"}
 _NS, _KEY = "ai", "allowed"
 _PREF_NS = "ai.preferred"
 
 PREFIX = "personal:"  # a person's own AI in the chat's model menu: personal:claude-code, personal:codex
-TEAM = "team"
-CHOICES = (*PERSONAL, TEAM)  # what "Use for my chats" can be
+TEAM = "team"  # "Use for my chats: Team AI" before round 8; a stored "team" now reads as unset
+CHOICES = PERSONAL  # what "Use for my chats" can be: chats run only on the person's own AI
+CHAT_ORIGINS = ("acp",)  # the chat app (ACP, naming the signed-in person): a person's chats run on their own AI only
 PAGE = "/account/ai"  # the console page; inside the chat app it's CHAT_LINK
 CHAT_LINK = "#/athena/settings?p=/account/ai"
 CLAUDE_TOKEN_PREFIX = "sk-ant-oat"
@@ -136,8 +144,8 @@ def provider_of(model_id: str | None) -> str | None:
 
 
 def label_for(provider: str) -> str:
-    """How the chat's model menu names it."""
-    return f"{PERSONAL_LABELS[provider]} (your account)"
+    """How the chat's model menu names it: just "Claude Code" or "Codex" (the menu only lists the person's own)."""
+    return PERSONAL_LABELS[provider]
 
 
 def connect_line(provider: str | None = None) -> str:
@@ -291,26 +299,34 @@ def status_for(athena: Athena, user_id: str) -> list[dict[str, Any]]:
 
 
 def stored_preference(db: Database, user_id: str) -> str | None:
+    """Claude Code or Codex, as the person chose it; a "team" row from before round 8 reads as None."""
     value = db.kv_get(_PREF_NS, user_id)
     return value if value in CHOICES else None
 
 
-def preferred(athena: Athena, user_id: str) -> str:
-    """What the person's chats use: their chosen personal AI while it's allowed and connected, else the team's AI."""
+def preferred(athena: Athena, user_id: str) -> str | None:
+    """Which of their own AI the person's chats use: the one they chose while it's allowed and connected, else the
+    first they connected (Claude Code, then Codex), else None (nothing connected)."""
+    usable = connected(athena.db, user_id)
     choice = stored_preference(athena.db, user_id)
-    if choice in PERSONAL and choice in connected(athena.db, user_id):
+    if choice in usable:
         return choice
-    return TEAM
+    return usable[0] if usable else None
+
+
+def own_model(athena: Athena, user_id: str) -> str:
+    """The model a person's chat runs on when nothing else is picked: their own AI (preferred), else the first an
+    Admin allows, so the chat says how to connect it (run_env)."""
+    return model_id_for(preferred(athena, user_id) or next(iter(allowed(athena.db)), PERSONAL[0]))
 
 
 def set_preferred(athena: Athena, user_id: str, choice: str, *, by: str) -> str:
     if choice not in CHOICES:
-        raise ConnectError("Pick Claude Code, Codex or the team's AI.")
-    if choice in PERSONAL:
-        if choice not in allowed(athena.db):
-            raise ConnectError(f"An Admin turned off {PERSONAL_LABELS[choice]} for this team.")
-        if choice not in connected(athena.db, user_id):
-            raise ConnectError(f"Connect {PERSONAL_LABELS[choice]} first.")
+        raise ConnectError("Pick Claude Code or Codex. Your chats run only on your own AI.")
+    if choice not in allowed(athena.db):
+        raise ConnectError(f"An Admin turned off {PERSONAL_LABELS[choice]} for this team.")
+    if choice not in connected(athena.db, user_id):
+        raise ConnectError(f"Connect {PERSONAL_LABELS[choice]} first.")
     athena.db.kv_set(_PREF_NS, user_id, choice)
     athena.db.audit(athena.config.organization_id, by, "ai.preferred", choice=choice, user_id=user_id)
     return choice
@@ -322,24 +338,30 @@ def _prefer_if_unset(athena: Athena, user_id: str, provider: str) -> None:
         athena.db.kv_set(_PREF_NS, user_id, provider)
 
 
-def chat_model(athena: Athena, person: str | None, model_id: str | None) -> str | None:
-    """The model a person's chat runs on: the one they picked, else their own AI when they chose it for their chats,
-    else None (the team's AI). Never raises; for_chat says what's wrong."""
+def chat_model(athena: Athena, person: str | None, model_id: str | None, *, origin: str = "cli") -> str | None:
+    """The model a person's chat runs on. Never raises; for_chat says what's wrong.
+
+    In the chat (`origin` in CHAT_ORIGINS, with a person): only their own AI. The one they picked when it is theirs,
+    else own_model; a team model they had picked before ("sonnet") runs on their own AI instead, never on the team's
+    key. Anywhere else: the one picked, else their own AI when they connected one, else None (the team's AI)."""
+    if person and origin in CHAT_ORIGINS:
+        return model_id if is_personal(model_id) else own_model(athena, person)
     if model_id:
         return model_id
     if person:
         choice = preferred(athena, person)
-        if choice in PERSONAL:
+        if choice is not None:
             return model_id_for(choice)
     return None
 
 
-def for_chat(athena: Athena, person: str | None, model_id: str | None) -> tuple[str | None, dict[str, str | None] | None]:
+def for_chat(athena: Athena, person: str | None, model_id: str | None, *,
+             origin: str = "cli") -> tuple[str | None, dict[str, str | None] | None]:
     """(model id, run env) for one of a person's chat turns. The env is set only for their own AI.
 
     Raises PersonalAIError with one friendly line when their pick can't run: not connected, turned off by an Admin, or
     no team AI at all (supervisor only)."""
-    mid = chat_model(athena, person, model_id)
+    mid = chat_model(athena, person, model_id, origin=origin)
     provider = provider_of(mid)
     if provider is not None:
         if not person:
@@ -366,9 +388,12 @@ def run_env(athena: Athena, user_id: str, provider: str) -> dict[str, str | None
     if provider not in PERSONAL:
         raise ValueError(f"not a personal AI: {provider}")
     name = PERSONAL_LABELS[provider]
-    if provider not in allowed(athena.db):
-        raise PersonalAIError(f"An Admin turned off {name} for this team, so I can't use yours. Pick the team's AI, "
-                              f"or ask an Admin. Your other choices are in [Connect your AI]({CHAT_LINK}).")
+    ok = allowed(athena.db)
+    if provider not in ok:
+        other = next((PERSONAL_LABELS[p] for p in ok if p != provider), None)
+        instead = f"Pick your {other} in the model menu, or ask an Admin. " if other else "Ask an Admin to turn it back on. "
+        raise PersonalAIError(f"An Admin turned off {name} for this team, so I can't use yours. {instead}"
+                              f"Your AI is in [Connect your AI]({CHAT_LINK}).")
     row = get(athena.db, user_id, provider)
     if row is None or row.status == "pending":
         raise PersonalAIError(f"You haven't connected {name} yet. {connect_line(provider)}")
@@ -490,8 +515,8 @@ def disconnect(athena: Athena, user_id: str, provider: str, *, by: str | None = 
     folder = home(athena.config, user_id, provider)
     if folder.exists():
         shutil.rmtree(folder, ignore_errors=True)
-    if stored_preference(athena.db, user_id) == provider:
-        athena.db.kv_set(_PREF_NS, user_id, TEAM)
+    if stored_preference(athena.db, user_id) == provider:  # their chats move to the other one they connected, if any
+        athena.db.kv_set(_PREF_NS, user_id, next((p for p in connected(athena.db, user_id) if p != provider), None))
     if had:
         athena.db.audit(athena.config.organization_id, by or user_id, "ai.disconnected", provider=provider, user_id=user_id)
     return had

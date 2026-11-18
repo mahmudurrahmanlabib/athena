@@ -26,7 +26,6 @@ a.glance-tile:hover, button.glance-tile:hover { border-color: var(--line-2); bac
 .today-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 34px; }
 .today-head h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 .today-head .m { font-size: 13px; color: var(--tx-3); font-variant-numeric: tabular-nums; }
-.today-scope button { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; line-height: 28px; }
 
 /* what needs you, most urgent first */
 .needs { display: flex; flex-direction: column; gap: 10px; }
