@@ -64,7 +64,7 @@
 
   <section class="card cx-section" id="gh_projects"><h2>Each product's repository and issue level</h2>
     {% if gh_projects %}
-    <form method="post" action="/settings/connections/github/gh_projects" class="form">
+    <form method="post" action="/settings/connections/github/projects" class="form">
       <input type="hidden" name="token" value="{{ csrf }}">
       <div class="list">
         {%- for x in gh_projects %}

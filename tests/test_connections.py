@@ -445,6 +445,10 @@ def test_github_token_repos_projects_and_levels(tmp_path, monkeypatch, remote):
         assert product(athena, "klasio").settings["issue_level"] == 2
         page = c.get("/settings/connections/github").text
         assert 'value="acme/klasio-cloud"' in page and "Athena files confirmed defects on her own" in page
+        # the page's own Save posts to the route above, and the redirect lands on its section
+        assert 'action="/settings/connections/github/projects"' in page and 'id="gh_projects"' in page
+        r = c.post("/settings/connections/github/projects", data={"token": token}, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].endswith("#gh_projects")
         c.post("/settings/connections/github/projects", data={"token": token, f"repo_{klasio.id}": "acme/klasio-next",
                                                               f"level_{klasio.id}": "3"})
         assert 'value="acme/klasio-next"' in c.get("/settings/connections/github").text

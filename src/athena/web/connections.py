@@ -882,7 +882,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     athena.sources.add(product.id, kind="github_repo", url=f"https://github.com/{repo}", actor=p.id)
                 except SourceError as e:
                     return back(f"{BASE}/github", error=str(e))
-        return back(f"{BASE}/github", done="projects", anchor="#projects")
+        return back(f"{BASE}/github", done="projects", anchor="#gh_projects")
 
     # ----- Community and marketplaces ----------------------------------------------------------------------------------
 
