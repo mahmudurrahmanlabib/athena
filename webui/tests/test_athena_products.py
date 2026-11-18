@@ -116,7 +116,9 @@ def test_new_product_opens_athenas_add_a_product_for_admins_and_leads_only():
     her Add a product page, for an Admin or a Lead, and is hidden from everyone else. It never makes a chat folder."""
     product = (JS / "athena-product.js").read_text()
     assert "['admin', 'lead'].includes(s.athenaUser?.role)" in product and "navigate(pageHref('/projects/new'))" in product
-    for name in ("sidebar.js", "composer.js", "palette.js", "projects.js"):
+    sidebar = (JS / "sidebar.js").read_text()
+    assert "New product" not in sidebar, "the sidebar has no New product under Agents (the product picker's Add a product is the way)"
+    for name in ("composer.js", "palette.js", "projects.js"):
         src = (JS / name).read_text()
         assert "canAddProduct" in src and "addProduct(" in src, name
         assert "overlay: { type: 'project' } })}>New product" not in src and "label: 'New product', icon: 'layers', run: () => store.set" not in src, name
