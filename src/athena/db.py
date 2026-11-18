@@ -83,6 +83,13 @@ class Case(Base):
     last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_outbound_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_activity_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    # Round 10 (migrations/1101_helpdesk_state.py): what the helpdesk knows, without its text (helpdesk.py).
+    # waiting_since: when the customer started waiting on the team; empty while nobody is waiting.
+    waiting_since: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+    # last_reply_by: who replied last: an account id, else the teammate's helpdesk name, or "athena".
+    last_reply_by: Mapped[str | None] = mapped_column(String(200))
+    # external_number: the number the helpdesk shows people (FreeScout's #12345); thread_ref is its id.
+    external_number: Mapped[str | None] = mapped_column(String(40))
     meta: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 

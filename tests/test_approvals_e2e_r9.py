@@ -9,7 +9,6 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from athena.web.app import create_app
-
 from test_freescout_scope_r6 import PW, build, cases_by_ref, fake, poll, project  # noqa: F401  (fake is a fixture)
 
 VIEWER = "val@example.com"

@@ -178,6 +178,18 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
              "bad" if bad else ("ok" if (poll or test) else "muted"), poll=poll_text, test=test_text, connector=c["name"],
              brand=_brand(c["type"]), webhook_url=c.get("webhook_url"))
 
+    # Round 10: the daily check that Athena's record matches the helpdesk (helpdesk_sync.py)
+    from .helpdesk_sync import last_run as helpdesk_last_run
+
+    if (synced := helpdesk_last_run(athena)) is not None:
+        if synced.get("ok"):
+            words = (f"Checked {synced.get('checked', 0)} open conversations · {synced.get('changed', 0)} corrected"
+                     + (f" · {synced['errors']} couldn't be read" if synced.get("errors") else ""))
+            _row(g, "Daily helpdesk check", "Athena's record against FreeScout", "OK", "ok", poll=words,
+                 test=ago_iso(synced.get("at"), at))
+        else:
+            _check(g, "warn", f"The daily helpdesk check failed: {synced.get('error')}")
+
     # MCP servers
     g = groups["mcp"]
     for m in collected.get("mcp_servers", []):

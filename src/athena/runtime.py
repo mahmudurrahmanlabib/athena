@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from . import ai_connections, freescout_mailboxes, freescout_people, permissions, scope
+from . import ai_connections, freescout_mailboxes, freescout_people, helpdesk_sync, permissions, scope
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
 from .access import Access
 from .accounts import Accounts, DbIdentityProvider
@@ -257,7 +257,8 @@ class Athena:
             self.db.kv_set("connector_poll", conn.name, {"at": now().isoformat() + "Z", "ok": True, "events": len(events)})
             for ev in events:
                 result = await self.ingest(ev)
-                count += 0 if result.deduped else 1
+                # a status report (round 10, helpdesk.py) is bookkeeping, not something new that came in
+                count += 0 if result.deduped or ev.event_type == "case.status.changed" else 1
         return count
 
     # ----- the proactive tick -----------------------------------------------------
@@ -305,6 +306,11 @@ class Athena:
                 stats["freescout_people"] = fs
         except Exception:
             log.exception("FreeScout access check failed")
+        try:  # round 10: once a day, open cases are checked against the helpdesk (reads only)
+            if (synced := helpdesk_sync.tick(self)) is not None:
+                stats["helpdesk_sync"] = synced
+        except Exception:
+            log.exception("helpdesk sync failed")
         stats["started"] = await self._dispatch_work()
         try:  # Settings → Data & retention: keep periods, applied once a day
             if (kept := Retention(self).tick()) is not None:

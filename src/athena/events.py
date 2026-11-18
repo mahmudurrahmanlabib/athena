@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
+from .helpdesk import display_name, parse_time, person_for, status_after
 from .products import ProductStore, product_for_repo
 
 if TYPE_CHECKING:
@@ -97,6 +98,9 @@ class Intake:
             "web.changed": self._on_web_change,
             "release.published": self._on_release,
             "dev.issue.updated": self._on_dev_issue,
+            # Round 10 (helpdesk.py): what happened in the helpdesk, without its text. Neither opens a case.
+            "case.reply.sent": self._on_team_reply,
+            "case.status.changed": self._on_status,
         }.get(ev.event_type, self._on_generic)
         result = claimed if claimed is not None else await handler(ev)
         if result.case_id:
@@ -170,10 +174,18 @@ class Intake:
                     product = ProductStore(self.db).resolve(p["product"])
                     if product is not None:
                         case.product_id, case.product = product.id, case.product or product.name
+            # Round 10: the helpdesk's own time for the message when it gives one, so replies sort around it truly.
+            written = min(parse_time(p.get("at")) or now(), now())
             s.add(Message(case_id=case.id, direction="inbound", author=(customer.name or customer.email) if customer else "customer",
-                          body=body, connector=ev.source, external_id=p.get("external_message_id")))
+                          body=body, connector=ev.source, external_id=p.get("external_message_id"), created_at=written))
             case.last_inbound_at = case.last_activity_at = now()
             case.needs_attention = True
+            # The customer waits from their first message after the team's last reply (helpdesk.py).
+            if case.kind == "customer" and case.waiting_since is None and (
+                    case.last_outbound_at is None or written > case.last_outbound_at):
+                case.waiting_since = written
+            if p.get("number") not in (None, ""):
+                case.external_number = str(p["number"])[:40]
             case_id = case.id
             if not created:
                 # The customer spoke; anything scheduled or drafted before now may no longer fit.
@@ -318,6 +330,108 @@ class Intake:
                                       body=f"Engineering issue {issue.url} is now '{issue.state}'."))
                     case_ids.append(issue.case_id)
         return IngestResult(event_id=ev.event_id, case_id=case_ids[0] if case_ids else None)
+
+    # ----- the helpdesk's own record: team replies and status (round 10, helpdesk.py) --------------------------------
+
+    def _helpdesk_case(self, s: Any, ev: InboundEvent) -> Case | None:
+        """The case a helpdesk conversation belongs to, or None. These events never open one: a conversation Athena
+        doesn't have (old history, a mailbox not brought in) is none of its business."""
+        thread_ref = ev.payload.get("thread_ref")
+        if ev.case_id:
+            return s.get(Case, ev.case_id)
+        if not thread_ref:
+            return None
+        return s.scalars(select(Case).where(Case.org_id == self.org_id, Case.source == ev.source,
+                                            Case.thread_ref == str(thread_ref)).order_by(Case.created_at.desc())).first()
+
+    async def _on_team_reply(self, ev: InboundEvent) -> IngestResult:
+        """A teammate replied in the helpdesk. Recorded without its text: who, when, and that the customer isn't waiting
+        any more. Athena's own drafts for what was just answered are set aside, so the customer never gets two answers."""
+        p = ev.payload
+        ext = str(p.get("external_message_id") or "").strip() or None
+        at = parse_time(p.get("at")) or now()
+        by = p.get("by") if isinstance(p.get("by"), dict) else {}
+        identity = getattr(self.dispatcher, "identity", None)
+        person = person_for(self.db, identity, ev.source, by)
+        name = display_name(self.db, ev.source, by)
+        superseded: list[str] = []
+        with self.db.session() as s:
+            case = self._helpdesk_case(s, ev)
+            if case is None:
+                return IngestResult(event_id=ev.event_id)
+            if ext and s.scalars(select(Message.id).where(Message.case_id == case.id, Message.external_id == ext)).first():
+                return IngestResult(event_id=ev.event_id, case_id=case.id)  # Athena sent it, or it's recorded already
+            case_id = case.id
+            # A reply made before Athena first saw the conversation counts from then (no negative response times).
+            counted = max(at, case.created_at) if case.created_at else at
+            if case.first_response_at is None:
+                case.first_response_at = counted
+            case.last_outbound_at = max(filter(None, (case.last_outbound_at, at)))
+            case.last_activity_at = max(filter(None, (case.last_activity_at, at)))
+            case.last_reply_by = (person or name)[:200]
+            s.add(Message(case_id=case.id, direction="outbound", author=name, body="", connector=ev.source,
+                          external_id=ext, created_at=at))
+            answered = case.waiting_since is None or at >= case.waiting_since
+            if answered:  # this reply answers what the customer was waiting on
+                case.waiting_since = None
+                case.needs_attention = False
+                for d in s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.status == "pending",
+                                                       Draft.kind.in_(CUSTOMER_FACING_KINDS))):
+                    d.status = "superseded"
+                    superseded.append(d.id)
+                for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case.id, ScheduledJob.status == "pending")):
+                    if job.kind in ("followup_1", "followup_2", "auto_close"):
+                        job.status = "cancelled"  # the teammate who answered owns what happens next
+        self.db.audit(self.org_id, ev.source, "case.replied_in_helpdesk", case_id, event_id=ev.event_id, by=person or name,
+                      at=at.isoformat(), drafts_set_aside=superseded)
+        return IngestResult(event_id=ev.event_id, case_id=case_id)
+
+    async def _on_status(self, ev: InboundEvent) -> IngestResult:
+        """The helpdesk changed the conversation's status, owner or number. The helpdesk is the record (D1): closed there
+        is closed here, its assignee is the case's owner when Athena knows that person."""
+        p = ev.payload
+        status = str(p.get("status") or "").strip().lower()
+        identity = getattr(self.dispatcher, "identity", None)
+        assignee_known = "assignee" in p
+        assignee = person_for(self.db, identity, ev.source, p["assignee"]) if isinstance(p.get("assignee"), dict) else None
+        changes: dict[str, Any] = {}
+        with self.db.session() as s:
+            case = self._helpdesk_case(s, ev)
+            if case is None:
+                return IngestResult(event_id=ev.event_id)
+            case_id = case.id
+            if p.get("number") not in (None, "") and case.external_number != str(p["number"]):
+                case.external_number = changes["number"] = str(p["number"])[:40]
+            target = status_after(case.status, status)
+            if target == "closed":
+                case.status = changes["status"] = "closed"
+                case.closed_at = parse_time(p.get("closed_at")) or now()
+                case.waiting_since, case.needs_attention = None, False
+                for d in s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.status == "pending",
+                                                       Draft.kind.in_(CUSTOMER_FACING_KINDS))):
+                    d.status = "superseded"
+                for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case.id, ScheduledJob.status == "pending")):
+                    job.status = "cancelled"
+            elif target == "investigating":
+                case.status, case.resolved_at, case.closed_at = "investigating", None, None
+                changes["status"] = "investigating"
+            elif target is not None:
+                case.status = changes["status"] = target
+            if "waiting_since" in p and case.status != "closed":
+                waiting = parse_time(p.get("waiting_since"))
+                if waiting != case.waiting_since:
+                    case.waiting_since = waiting
+                    changes["waiting_since"] = waiting.isoformat() if waiting else None
+            if assignee is not None and case.assignee != assignee:
+                case.assignee = changes["assignee"] = assignee
+            elif assignee_known and p.get("assignee") is None and case.assignee is not None:
+                case.assignee = None  # unassigned in the helpdesk
+                changes["assignee"] = None
+            if changes:
+                case.last_activity_at = now()
+        if changes:
+            self.db.audit(self.org_id, ev.source, "case.status_from_helpdesk", case_id, event_id=ev.event_id, **changes)
+        return IngestResult(event_id=ev.event_id, case_id=case_id)
 
     async def _on_generic(self, ev: InboundEvent) -> IngestResult:
         p = ev.payload

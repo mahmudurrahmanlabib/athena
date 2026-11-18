@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Athena sees what the team does in FreeScout (round 10)
+
+- **Replies made in FreeScout are recorded, without their text.** A teammate's reply comes in as `case.reply.sent`: who and when, nothing of what they wrote (Athena keeps state, FreeScout keeps the conversation). It sets the case's first response, ends the customer's wait, and puts the reply to the Athena person behind that FreeScout user (their own FreeScout connection, else their email; FreeScout's user list is read once a day for this). Notes, status lines and unsent drafts don't count.
+- **Status and owner follow FreeScout.** `case.status.changed` reports the status, assignee, `#number` and since when the customer waits: closed there closes the case here (and sets aside Athena's pending drafts), pending there is *awaiting customer* here, active again reopens it, and FreeScout's assignee becomes the case's owner when Athena knows them. Polls now page through pending and closed conversations too, read only when Athena already has their case, so old history never comes in.
+- **New case fields:** `waiting_since` (empty while nobody waits), `last_reply_by` (an account id, the teammate's FreeScout name, or `athena`) and `external_number` (FreeScout's #number). Migration 1101 starts open cases waiting since the customer's last message.
+- **The customer is never answered twice.** A reply in FreeScout sets Athena's pending drafts for that message aside; right before sending, Athena checks its own record and FreeScout itself (one read) and refuses a draft a teammate already answered (`dispatch.skipped_already_answered`); auto-send holds it (`answered_in_helpdesk`).
+- **`athena sync helpdesk [--open|--all] [--dry-run] [--limit N]`** records what Athena missed (team replies, status, owner, waiting time) for each case, reading FreeScout only; `--dry-run` says what would change and writes nothing. The same check runs once a day for up to 300 open cases; Health → Connectors shows its last result.
+- The webhook reports every new thread of a conversation, not only the newest, whatever FreeScout event called it. Checks and the 30-day baseline: `docs/build/R10-CHECKS.md`.
+
 ### Console pages follow the chat app's theme; People and Settings tidied
 
 - **Light and dark in the Athena tab.** Products, People, Settings, Goals, Watched pages and the Setup steps framed in the chat app now use its theme instead of always being dark, and switch at once when you change it (Settings · Appearance, or your device for System). Light, Paper and a light Custom theme are light; Dark, Graphite, Terminal and High contrast are dark. The frame's address carries `athena_theme=light|dark`, a cookie keeps it for the next pages, and the chat app posts `athena:theme` when it changes. The console has a complete light palette (the chat app's own values), outside the frame it stays dark, and the sign-in pages stay white.

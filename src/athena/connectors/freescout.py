@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import re
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
+
 from ..config import McpServerConfig
+from ..db import Case
 from ..events import InboundEvent
 from ..tooling import Tool, ToolContext, schema
 from .base import Connector, Delivery, register
@@ -25,6 +31,10 @@ MAX_READS = 60  # conversations read (one request each) per poll, across mailbox
 BACKFILL = 20  # older cases whose mailbox is looked up per poll
 PACE = 0.25  # seconds between two requests to FreeScout (setting pace_seconds)
 NAMES_EVERY = 600  # seconds between two reads of the mailbox list
+USERS_EVERY = 86400  # seconds between two reads of FreeScout's user list (who replied, round 10)
+STATE_KEEP = 5000  # conversations whose last reported status is remembered (cursor conv_state)
+OPEN_STATUS = "active"
+ALL_STATUSES = "active,pending,closed"  # FreeScout's status filter takes several, comma separated
 
 
 def _num(value: Any) -> tuple[int, str]:
@@ -48,6 +58,108 @@ def _text(html: str | None) -> str:
     return re.sub(r"\n{3,}", "\n\n", _TAGS.sub("", (html or "").replace("<br>", "\n").replace("</p>", "\n"))).strip()
 
 
+# ----- round 10: what happened in a conversation, without its text (helpdesk.py) ---------------------------------------
+
+
+@dataclass
+class Turn:
+    """One thread of a conversation, as far as the record goes: who wrote it and when."""
+
+    id: int
+    who: str  # customer | team | other (a note, a status line, a draft)
+    at: str | None
+    by: dict[str, Any]
+
+
+def rest_turns(conv: dict[str, Any]) -> list[Turn]:
+    """The API module's threads: a customer message, a published reply by a user (a teammate, or Athena posting as
+    its FreeScout user), or anything else (notes, line items, drafts), oldest first."""
+    out = []
+    for t in sorted((conv.get("_embedded") or {}).get("threads", []), key=lambda t: int(t["id"])):
+        made_by = t.get("createdBy") or {}
+        if t.get("type") == "customer":
+            who = "customer"
+        elif t.get("type") == "message" and (t.get("state") or "published") == "published" and made_by.get("type", "user") == "user":
+            who = "team"
+        else:
+            who = "other"
+        name = " ".join(filter(None, [made_by.get("firstName"), made_by.get("lastName")])).strip()
+        out.append(Turn(int(t["id"]), who, t.get("createdAt"), {
+            "external_user_id": str(made_by["id"]) if made_by.get("id") is not None else None,
+            "name": name or None, "email": made_by.get("email")}))
+    return out
+
+
+def mcp_turns(conv: dict[str, Any]) -> list[Turn]:
+    """freescout-mcp's threads (`thread_id`, `type` customer|message|note|draft|lineitem, `author.kind`, `date`)."""
+    out = []
+    for t in sorted((t for t in conv.get("threads", []) if t.get("thread_id")), key=lambda t: int(t["thread_id"])):
+        author = t.get("author") or {}
+        if t.get("type") == "customer":
+            who = "customer"
+        elif t.get("type") == "message" and author.get("kind", "user") == "user":
+            who = "team"
+        else:
+            who = "other"
+        out.append(Turn(int(t["thread_id"]), who, t.get("date") or t.get("created"), {
+            "external_user_id": str(author["id"]) if author.get("id") is not None else None,
+            "name": author.get("name"), "email": author.get("email")}))
+    return out
+
+
+def waiting_since(turns: list[Turn]) -> str | None:
+    """When the customer started waiting: their first message after the team's last reply, or None."""
+    waiting = None
+    for t in turns:
+        if t.who == "team":
+            waiting = None
+        elif t.who == "customer" and waiting is None:
+            waiting = t.at
+    return waiting
+
+
+def reply_events(source: str, thread_ref: str, turns: list[Turn], after: int = 0) -> list[InboundEvent]:
+    """`case.reply.sent` for each team reply newer than `after`. Never the text (D1)."""
+    return [InboundEvent(event_type="case.reply.sent", source=source, idempotency_key=f"reply:{t.id}",
+                         payload={"thread_ref": thread_ref, "external_message_id": str(t.id), "at": t.at, "by": t.by})
+            for t in turns if t.who == "team" and t.id > after]
+
+
+def status_event(source: str, conv: dict[str, Any], turns: list[Turn], state: dict[str, str] | None) -> InboundEvent | None:
+    """`case.status.changed` when the conversation's status, owner, number or waiting time differs from what was last
+    reported (`state`: conversation id -> fingerprint, updated here). None when nothing changed."""
+    assignee = conv.get("assignee")
+    if isinstance(assignee, dict) and assignee.get("id") is not None:
+        who = {"external_user_id": str(assignee["id"]), "email": assignee.get("email"),
+               "name": " ".join(filter(None, [assignee.get("firstName"), assignee.get("lastName")])).strip()
+               or assignee.get("name") or None}
+    elif assignee not in (None, "", 0) and not isinstance(assignee, dict):
+        who = {"external_user_id": str(assignee), "name": None, "email": None}
+    else:
+        who = None
+    payload = {"thread_ref": str(conv["id"]), "status": conv.get("status"), "assignee": who,
+               "closed_at": conv.get("closedAt"), "waiting_since": waiting_since(turns), "number": conv.get("number")}
+    mark = hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    cid = str(conv["id"])
+    if state is not None:
+        if state.get(cid) == mark:
+            return None
+        state.pop(cid, None)  # re-insert at the end: the newest are kept when the cursor is trimmed
+        state[cid] = mark
+    return InboundEvent(event_type="case.status.changed", source=source, idempotency_key=f"status:{cid}:{mark}",
+                        payload=payload)
+
+
+def keep_recent(state: dict[str, str]) -> dict[str, str]:
+    return dict(list(state.items())[-STATE_KEEP:]) if len(state) > STATE_KEEP else state
+
+
+def answered_after_customer(turns: list[Turn], own: set[str]) -> dict[str, Any] | None:
+    """A teammate's reply after the customer's last message, that Athena didn't post itself: the customer is answered."""
+    last_customer = max((t.id for t in turns if t.who == "customer"), default=0)
+    return next((t.by for t in turns if t.who == "team" and t.id > last_customer and str(t.id) not in own), None)
+
+
 @register
 class FreeScout(Connector):
     type = "freescout"
@@ -65,40 +177,56 @@ class FreeScout(Connector):
 
     async def poll(self) -> list[InboundEvent]:
         """New customer messages from the mailboxes this connector brings in (included_mailboxes), one mailbox at a
-        time with its own cursor; then the mailbox of a few older cases that don't have one yet (backfill)."""
+        time with its own cursor; then the mailbox of a few older cases that don't have one yet (backfill).
+
+        Round 10: also what the team did in those conversations (replies made in FreeScout, status, assignee), as
+        events without text (helpdesk.py). Conversations that aren't open are read only when Athena already has a case
+        for them, so closed history is never brought in."""
         names = await self.mailbox_names()
+        await self.users()
         wanted = included_mailboxes(self.settings)
         boxes: list[str | None] = list(wanted) if wanted is not None else (sorted(names, key=_num) or [None])
         state: dict[str, Any] = self.cursor("mailboxes", {}) or {}
         seen: dict[str, int] = self.cursor("last_thread", {}) or {}
+        reported: dict[str, str] = self.cursor("conv_state", {}) or {}
         found: dict[str, tuple[str, str]] = {}  # conversation id -> (mailbox id, name), for record()
         budget = [int(self.setting("max_reads", MAX_READS))]
+        known = self.known_conversations()
         events: list[InboundEvent] = []
         for mailbox in boxes:
-            events += await self._poll_mailbox(mailbox, names, state, seen, found, budget)
+            events += await self._poll_mailbox(mailbox, names, state, seen, found, budget, known, reported)
             if budget[0] <= 0:
                 break
         self.save_cursor("mailboxes", state)
         self.save_cursor("last_thread", seen)
+        self.save_cursor("conv_state", keep_recent(reported))
         from ..freescout_mailboxes import record
 
         record(self.ctx.db, self.name, found, self.setting("mailbox_products") or {})
         await self.backfill(names)
         return events
 
+    def known_conversations(self) -> set[str]:
+        """The FreeScout conversation ids Athena has a case for."""
+        with self.ctx.db.session() as s:
+            return {str(r) for r in s.scalars(select(Case.thread_ref).where(Case.source == self.name, Case.thread_ref.is_not(None)))}
+
     async def _poll_mailbox(self, mailbox: str | None, names: dict[str, str], state: dict[str, Any], seen: dict[str, int],
-                            found: dict[str, tuple[str, str]], budget: list[int]) -> list[InboundEvent]:
+                            found: dict[str, tuple[str, str]], budget: list[int], known: set[str] | None = None,
+                            reported: dict[str, str] | None = None) -> list[InboundEvent]:
         """One mailbox (None: all of them, when FreeScout won't list mailboxes). Its first poll reads its most recently
         updated active conversations, as before; later polls page through what changed since, oldest first, so a poll
-        that stops early (MAX_PAGES, MAX_READS) carries on from there next time."""
+        that stops early (MAX_PAGES, MAX_READS) carries on from there next time. Those later polls include pending and
+        closed conversations, read only when Athena has a case for them (round 10)."""
         key = mailbox or "*"
+        known = known if known is not None else set()
         mark: dict[str, Any] = state.get(key) or {}
         since, at_since = mark.get("since"), set(mark.get("ids") or [])
-        params: dict[str, Any] = {"status": "active", "sortField": "updatedAt"}
+        params: dict[str, Any] = {"status": OPEN_STATUS, "sortField": "updatedAt"}
         if mailbox:
             params["mailboxId"] = mailbox
         if since:
-            params.update(sortOrder="asc", updatedSince=since, pageSize=PAGE_SIZE)
+            params.update(status=ALL_STATUSES, sortOrder="asc", updatedSince=since, pageSize=PAGE_SIZE)
             pages = int(self.setting("max_pages", MAX_PAGES))
         else:
             params.update(sortOrder="desc", pageSize=FIRST_POLL)
@@ -117,17 +245,15 @@ class FreeScout(Connector):
                     found[cid] = (box, names.get(box) or f"Mailbox {box}")
                 if since and updated and (updated < since or (updated == since and cid in at_since)):
                     continue  # read at an earlier poll (updatedSince includes its own second)
-                if budget[0] <= 0:
-                    break
-                budget[0] -= 1
-                await self.pace()
-                detail = await self.http.get(f"{self.base}/api/conversations/{cid}", params={"embed": "threads"}, headers=self.headers)
-                detail.raise_for_status()
-                conv_full = detail.json()
-                events += self._customer_threads(conv_full, after=seen.get(cid, 0), names=names)
-                threads = (conv_full.get("_embedded") or {}).get("threads", [])
-                if threads:
-                    seen[cid] = max(int(t["id"]) for t in threads)
+                is_open = (conv.get("status") or OPEN_STATUS) == OPEN_STATUS
+                if is_open or cid in known:
+                    if budget[0] <= 0:
+                        break
+                    budget[0] -= 1
+                    await self.pace()
+                    detail = await self.http.get(f"{self.base}/api/conversations/{cid}", params={"embed": "threads"}, headers=self.headers)
+                    detail.raise_for_status()
+                    events += self.conversation_events(detail.json(), seen, reported, names=names, customers=is_open or cid in known)
                 if updated and (newest is None or updated > newest):
                     newest, newest_ids = updated, {cid}
                 elif updated and updated == newest:
@@ -142,6 +268,22 @@ class FreeScout(Connector):
         if newest:
             state[key] = {"since": newest, "ids": sorted(newest_ids)}
         return events
+
+    def conversation_events(self, conv: dict[str, Any], seen: dict[str, int], reported: dict[str, str] | None,
+                            *, names: dict[str, str] | None = None, customers: bool = True) -> list[InboundEvent]:
+        """Everything new in one conversation read with its threads: customer messages (as before), the team's replies
+        and its status (round 10), in that order. Moves the conversation's `seen` mark to its newest thread."""
+        cid = str(conv["id"])
+        after = seen.get(cid, 0)
+        turns = rest_turns(conv)
+        out = self._customer_threads(conv, after=after, names=names) if customers else []
+        out += reply_events(self.name, cid, turns, after)
+        out.sort(key=lambda e: int(e.payload["external_message_id"]))  # in the order they happened
+        if (status := status_event(self.name, conv, turns, reported)) is not None:
+            out.append(status)
+        if turns:
+            seen[cid] = max(t.id for t in turns)
+        return out
 
     async def backfill(self, names: dict[str, str] | None = None) -> int:
         """Cases from before mailboxes were recorded: look up a few conversations per poll (BACKFILL, paced) and record
@@ -210,6 +352,34 @@ class FreeScout(Connector):
             self.ctx.db.kv_set("connections", key, {**found, "mailboxes": names, "mailboxes_at": time.time()})
         return names
 
+    async def users(self, *, fresh: bool = False) -> dict[str, dict[str, str]]:
+        """FreeScout's users ({id: {"name", "email"}}), read once a day and kept beside the mailbox list, so a reply made
+        in FreeScout is put to the right person before anyone connects their own FreeScout (helpdesk.person_for)."""
+        key = f"freescout:{self.name}"
+        found = dict(self.ctx.db.kv_get("connections", key) or {})
+        if not fresh and found.get("users") and time.time() - float(found.get("users_at") or 0) < USERS_EVERY:
+            return dict(found["users"])
+        out: dict[str, dict[str, str]] = {}
+        try:
+            for page in range(1, 21):
+                r = await self.http.get(f"{self.base}/api/users", params={"page": page, "pageSize": PAGE_SIZE},
+                                        headers=self.headers, timeout=10)
+                r.raise_for_status()
+                data = r.json() or {}
+                rows = (data.get("_embedded") or {}).get("users", [])
+                for u in rows:
+                    if u.get("id") is not None:
+                        name = " ".join(filter(None, [u.get("firstName"), u.get("lastName")])).strip()
+                        out[str(u["id"])] = {"name": name, "email": str(u.get("email") or "").lower()}
+                total = int((data.get("page") or {}).get("totalPages") or 0)
+                if len(rows) < PAGE_SIZE or not total or page >= total:
+                    break
+        except Exception:  # noqa: BLE001 - the list is a convenience: keep what we knew
+            return dict(found.get("users") or {})
+        if out:
+            self.ctx.db.kv_set("connections", key, {**found, "users": out, "users_at": time.time()})
+        return out
+
     def _customer_threads(self, conv: dict[str, Any], after: int = 0, names: dict[str, str] | None = None) -> list[InboundEvent]:
         out = []
         customer = conv.get("customer") or {}
@@ -226,7 +396,7 @@ class FreeScout(Connector):
                 event_type="case.message.received", source=self.name, idempotency_key=f"thread:{t['id']}",
                 payload={
                     "thread_ref": str(conv["id"]), "subject": conv.get("subject"), "body": _text(t.get("body")),
-                    "external_message_id": str(t["id"]),
+                    "external_message_id": str(t["id"]), "at": t.get("createdAt"), "number": conv.get("number"),
                     "customer": {"name": " ".join(filter(None, [customer.get("firstName"), customer.get("lastName")])),
                                  "email": customer.get("email"), "external_id": customer.get("id")},
                     **({"product": product} if product else {}),
@@ -236,6 +406,9 @@ class FreeScout(Connector):
         return out
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
+        """FreeScout's webhooks (convo.customer.reply.created, convo.agent.reply.created, convo.status, convo.assigned,
+        ...). Whatever the event, the conversation is read with its threads and everything new in it is reported, the
+        same way a poll does; a closed conversation only when Athena already has its case."""
         secret = self.setting("webhook_secret")
         if secret and not hmac.compare_digest(headers.get("x-athena-secret", ""), secret):
             raise PermissionError("bad webhook secret")
@@ -250,9 +423,45 @@ class FreeScout(Connector):
         wanted = included_mailboxes(self.settings)
         if wanted is not None and str(conv.get("mailboxId") or "") not in wanted:
             return []  # a mailbox this connector doesn't bring in (Settings → Connections → FreeScout)
-        threads = (conv.get("_embedded") or {}).get("threads", [])
-        latest = [max(threads, key=lambda t: int(t["id"]))] if threads else []
-        return self._customer_threads({**conv, "_embedded": {"threads": latest}})
+        cid = str(conv["id"])
+        is_open = (conv.get("status") or OPEN_STATUS) == OPEN_STATUS
+        if not is_open and cid not in self.known_conversations():
+            return []
+        seen: dict[str, int] = self.cursor("last_thread", {}) or {}
+        reported: dict[str, str] = self.cursor("conv_state", {}) or {}
+        out = self.conversation_events(conv, seen, reported)
+        self.save_cursor("last_thread", seen)
+        self.save_cursor("conv_state", keep_recent(reported))
+        return out
+
+    async def answered_since(self, thread_ref: str, created: datetime, own: set[str]) -> str | None:
+        """Right before Athena sends (dispatch.py): has a teammate replied in FreeScout after the customer's last
+        message? Returns who, or None. One read of the conversation."""
+        r = await self.http.get(f"{self.base}/api/conversations/{thread_ref}", params={"embed": "threads"}, headers=self.headers)
+        r.raise_for_status()
+        by = answered_after_customer(rest_turns(r.json() or {}), own)
+        if by is None:
+            return None
+        from ..helpdesk import display_name
+
+        return display_name(self.ctx.db, self.name, by)
+
+    async def read_conversation(self, thread_ref: str) -> dict[str, Any] | None:
+        """One conversation with its threads, for `athena sync helpdesk` (helpdesk_sync.py); None if FreeScout no longer
+        has it."""
+        r = await self.http.get(f"{self.base}/api/conversations/{thread_ref}", params={"embed": "threads"}, headers=self.headers)
+        if r.status_code in (404, 410):
+            return None
+        r.raise_for_status()
+        return r.json()
+
+    def sync_events(self, conv: dict[str, Any]) -> list[InboundEvent]:
+        """For a sync: every team reply and the status, never the customer's messages (those came in already)."""
+        turns = rest_turns(conv)
+        out = reply_events(self.name, str(conv["id"]), turns)
+        if (status := status_event(self.name, conv, turns, None)) is not None:
+            out.append(status)
+        return out
 
     async def deliver(self, d: Delivery) -> str:
         if not d.thread_ref:
@@ -335,6 +544,7 @@ class FreeScoutMcp(Connector):
         events: list[InboundEvent] = []
         seen: dict[str, int] = self.cursor("last_thread", {}) or {}
         counts: dict[str, int] = self.cursor("thread_count", {}) or {}
+        reported: dict[str, str] = self.cursor("conv_state", {}) or {}
         found: dict[str, tuple[str, str]] = {}  # conversation id -> (mailbox id, name): recorded on their cases
         for mailbox_id in mailboxes:
             box = (str(mailbox_id), names.get(str(mailbox_id)) or f"Mailbox {mailbox_id}")
@@ -347,7 +557,13 @@ class FreeScoutMcp(Connector):
                     if row.get("status") != "active" or (count is not None and counts.get(cid) == count):
                         continue
                     conv = await self.call("get_conversation", {"id": row["id"]})
-                    events += self._customer_threads(conv, after=seen.get(cid, 0), mailbox=box)
+                    turns = mcp_turns(conv)
+                    found_events = self._customer_threads(conv, after=seen.get(cid, 0), mailbox=box)
+                    found_events += reply_events(self.name, cid, turns, seen.get(cid, 0))  # round 10, no text
+                    found_events.sort(key=lambda e: int(e.payload["external_message_id"]))
+                    events += found_events
+                    if (status := status_event(self.name, {**conv, "id": cid}, turns, reported)) is not None:
+                        events.append(status)
                     ids = [t["thread_id"] for t in conv.get("threads", []) if t.get("thread_id")]
                     if ids:
                         seen[cid] = max(ids)
@@ -355,10 +571,31 @@ class FreeScoutMcp(Connector):
                         counts[cid] = count
         self.save_cursor("last_thread", seen)
         self.save_cursor("thread_count", counts)
+        self.save_cursor("conv_state", keep_recent(reported))
         from ..freescout_mailboxes import record
 
         record(self.ctx.db, self.name, found, self.setting("mailbox_products") or {})
         return events
+
+    async def read_conversation(self, thread_ref: str) -> dict[str, Any] | None:
+        """One conversation with its threads, for `athena sync helpdesk` (helpdesk_sync.py)."""
+        conv = await self.call("get_conversation", {"id": int(thread_ref), "max_body_chars": 1})
+        return {**conv, "id": str(conv.get("id") or thread_ref)} if conv else None
+
+    def sync_events(self, conv: dict[str, Any]) -> list[InboundEvent]:
+        """For a sync: every team reply and the status, never the customer's messages (those came in already)."""
+        turns = mcp_turns(conv)
+        out = reply_events(self.name, str(conv["id"]), turns)
+        if (status := status_event(self.name, conv, turns, None)) is not None:
+            out.append(status)
+        return out
+
+    async def answered_since(self, thread_ref: str, created: datetime, own: set[str]) -> str | None:
+        """Right before Athena saves its reply as a draft (dispatch.py): has a teammate replied after the customer's
+        last message? Returns who, or None."""
+        conv = await self.call("get_conversation", {"id": int(thread_ref), "max_body_chars": 1})
+        by = answered_after_customer(mcp_turns(conv or {}), own)
+        return None if by is None else str(by.get("name") or "a teammate")
 
     def _customer_threads(self, conv: dict[str, Any], after: int = 0, mailbox: tuple[str, str] | None = None) -> list[InboundEvent]:
         out = []
@@ -371,7 +608,7 @@ class FreeScoutMcp(Connector):
                 event_type="case.message.received", source=self.name, idempotency_key=f"thread:{t['thread_id']}",
                 payload={
                     "thread_ref": str(conv["id"]), "subject": conv.get("subject"), "body": t.get("body") or "",
-                    "external_message_id": str(t["thread_id"]),
+                    "external_message_id": str(t["thread_id"]), "at": t.get("date"), "number": conv.get("number"),
                     "customer": {"name": customer.get("name") or "", "email": customer.get("email"), "external_id": customer.get("id")},
                     **({"product": product} if product else {}),
                     **({"mailbox": {"id": mailbox[0], "name": mailbox[1]}} if mailbox else {}),

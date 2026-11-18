@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from . import routines
 from .connectors.base import ConnectorSet, Delivery
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
+from .helpdesk import ATHENA, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
 from .scope import Scope, scope_for
@@ -26,6 +27,9 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.dispatch")
 
 CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "community_reply", "survey")
+# Customer messages that answer what the customer is waiting on (round 10, helpdesk.py): sending one ends the wait, and
+# one is never sent once a teammate has answered in the helpdesk. An acknowledgment or a survey answers nothing.
+ANSWER_KINDS = ("reply", "info_request", "resolution", "community_reply")
 # Customer messages that are meant for a closed case (a review invite goes out when a case closes).
 AFTER_CLOSE_KINDS = ("review_invite",)
 # What a team notice is about, so chat connectors can route it and DMs can filter it (notify_team(kind=...)).
@@ -250,7 +254,41 @@ class Dispatcher:
 
     # ----- delivery ---------------------------------------------------------------
 
+    async def _already_answered(self, draft_id: str) -> str | None:
+        """Round 10: has a teammate answered in the helpdesk since this draft was written? Checked in Athena's record
+        (replies the connector already reported) and, when the connector can, in the helpdesk itself right now, since
+        the last poll may be a minute old. Returns who answered, or None."""
+        with self.db.session() as s:
+            d = s.get(Draft, draft_id)
+            if d is None or d.kind not in ANSWER_KINDS or not d.case_id:
+                return None
+            case = s.get(Case, d.case_id)
+            if case is None:
+                return None
+            if (seen := team_answered(s, case.id, d.created_at)) is not None:
+                return seen.author or "a teammate"
+            thread_ref, connector_name, created = case.thread_ref, d.connector, d.created_at
+            own = {str(r) for r in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).where(
+                Draft.case_id == case.id, Outbound.provider_ref.is_not(None)))}
+        conn = self.connectors.get(connector_name) if connector_name else None
+        check = getattr(conn, "answered_since", None)
+        if not thread_ref or check is None:
+            return None
+        try:
+            return await check(thread_ref, created, own)
+        except Exception:  # noqa: BLE001 - the helpdesk didn't answer; the send goes ahead as it always did
+            log.warning("could not check %s for a newer reply before sending draft %s", connector_name, draft_id, exc_info=True)
+            return None
+
     async def execute(self, draft_id: str, *, actor: str = "athena") -> Outbound:
+        if (who := await self._already_answered(draft_id)) is not None:
+            with self.db.session() as s:
+                d = s.get(Draft, draft_id)
+                if d is not None and d.status in ("pending", "approved"):
+                    d.status = "superseded"
+                case_id = d.case_id if d is not None else None
+            self.db.audit(self.org_id, actor, "dispatch.skipped_already_answered", case_id, draft_id=draft_id, by=who)
+            raise DispatchError(f"{who} already answered this in the helpdesk, so this draft was not sent")
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
             if d is None:
@@ -313,6 +351,8 @@ class Dispatcher:
                     case.last_outbound_at = now()
                     case.first_response_at = case.first_response_at or now()
                     case.meta = {k: v for k, v in (case.meta or {}).items() if k != "awaiting_approval"}
+                if kind in ANSWER_KINDS:  # round 10: the customer isn't waiting any more, and Athena answered last
+                    case.waiting_since, case.last_reply_by = None, ATHENA
                 if kind == "info_request":
                     case.status = "awaiting_customer"
                 case.last_activity_at = now()

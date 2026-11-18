@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -286,6 +287,28 @@ def cmd_product_import(args: argparse.Namespace) -> None:
         print(f"{raw}: {entry.id} ({entry.visibility})")
 
 
+def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
+    """Round 10: record what Athena missed in the helpdesk (team replies, status, owner), reading only."""
+    from .helpdesk_sync import sync
+
+    async def go() -> None:
+        athena = _athena(args)
+        try:
+            result = await sync(athena, open_only=not args.all, dry_run=args.dry_run, limit=args.limit)
+        finally:
+            for conn in athena.connectors.all():
+                with contextlib.suppress(Exception):
+                    await conn.stop()
+        verb = "Would change" if args.dry_run else "Changed"
+        for change in result.cases:
+            print(change.line())
+        print(f"{verb} {result.changed} of {result.checked} cases"
+              + (f"; {result.gone} no longer in the helpdesk" if result.gone else "")
+              + (f"; {result.errors} couldn't be read" if result.errors else "") + ".")
+
+    asyncio.run(go())
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
 
     cfg = load_config(args.config)
@@ -480,6 +503,15 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("paths", nargs="+")
     k.add_argument("--public", action="store_true", help="customer-quotable rather than internal")
     k.set_defaults(fn=cmd_product_import)
+
+    p = sub.add_parser("sync", help="bring Athena's record in line with another system")
+    sync_sub = p.add_subparsers(dest="sync_command", required=True)
+    k = sync_sub.add_parser("helpdesk", help="record replies, status and owners made in FreeScout (reads only)")
+    k.add_argument("--open", dest="all", action="store_false", default=False, help="open cases only (the default)")
+    k.add_argument("--all", dest="all", action="store_true", help="every case, closed ones too")
+    k.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
+    k.add_argument("--limit", type=int, default=None, help="at most this many conversations")
+    k.set_defaults(fn=cmd_sync_helpdesk)
 
     p = sub.add_parser("doctor", help="check configuration, credentials, connectors")
     p.set_defaults(fn=cmd_doctor)

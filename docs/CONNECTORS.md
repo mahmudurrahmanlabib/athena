@@ -25,6 +25,8 @@ raw list.
 | `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders` |
 
 Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
+
+**What Athena keeps from FreeScout (round 10).** Customer messages come in as before. The team's replies come in as `case.reply.sent` with who and when but never the text, and the conversation's status, assignee, `#number` and waiting time as `case.status.changed`. A poll after the first one pages through active, pending and closed conversations (`status=active,pending,closed`) but reads a non-active one only when Athena already has its case. The webhook accepts any FreeScout event (`convo.customer.reply.created`, `convo.agent.reply.created`, `convo.status`, `convo.assigned`, ...): it reads the conversation and reports everything new. Before sending a reply, Athena reads the conversation once more and doesn't send if a teammate already answered. `athena sync helpdesk` (and a daily pass over open cases) records anything a poll missed.
 | `crisp` | webhook `message:send`, plus a catch-up poll with `crisp_history` | operator messages | `website_id`, `identifier`, `key`, `webhook_secret`, `poll_seconds` (300), `catchup_hours` (24) |
 | `chatwoot` | webhook `message_created` (signed) | agent messages on the conversation's channel | `url`, `account_id`, `api_token`, `webhook_secret`, `inbox_ids` |
 | `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |

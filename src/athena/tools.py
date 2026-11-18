@@ -19,6 +19,7 @@ from sqlalchemy import or_, select
 
 from . import permissions
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
+from .helpdesk import is_team_reply
 from .identity import read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
@@ -258,6 +259,10 @@ def _case_row(athena: Athena, case_id: str) -> Case | None:
         return s.get(Case, case_id)
 
 
+# A teammate's reply made in the helpdesk is recorded without its text (round 10, helpdesk.py).
+TEAM_REPLY_NOTE = "[A teammate replied in the helpdesk. Athena keeps no copy of the text: read the conversation with its tool.]"
+
+
 def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[str, Any]:
     with athena.db.session() as s:
         case = s.get(Case, case_id)
@@ -277,12 +282,13 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
             "root_cause": case.root_cause, "resolution": case.resolution, "created_at": _iso(case.created_at),
             "first_response_at": _iso(case.first_response_at), "resolved_at": _iso(case.resolved_at),
             "last_inbound_at": _iso(case.last_inbound_at), "last_outbound_at": _iso(case.last_outbound_at),
-            "meta": case.meta,
+            "waiting_since": _iso(case.waiting_since), "last_reply_by": case.last_reply_by,
+            "number": case.external_number, "meta": case.meta,
         },
         "customer": {"id": customer.id, "name": customer.name, "email": customer.email, "meta": customer.meta} if customer else None,
         "messages_newest_first": [
             {"direction": m.direction, "author": m.author, "at": _iso(m.created_at), "untrusted": m.direction == "inbound",
-             "body": redact(m.body)[:6000]}
+             "body": TEAM_REPLY_NOTE if is_team_reply(m) else redact(m.body)[:6000]}
             for m in msgs
         ],
         "open_drafts": [{"id": d.id, "kind": d.kind, "revision": d.revision, "status": d.status, "level": d.required_level,

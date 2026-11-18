@@ -55,6 +55,7 @@ from .db import Case, Customer, Database, Draft, Knowledge, Message, Product, no
 from .db_autosend import AutoSend
 from .db_flags import CaseFlag
 from .dispatch import DispatchError
+from .helpdesk import team_answered
 from .knowledge import KnowledgeStore
 from .policy import Level, Policy
 from .products import auto_send_mode
@@ -83,6 +84,7 @@ REASONS = {
     "level": "Only L3 customer replies go out on their own.",
     "not_pending": "The draft isn't waiting for approval any more.",
     "case_closed": "The case is closed.",
+    "answered_in_helpdesk": "A teammate already answered the customer in the helpdesk.",
     "no_person": "The case has no assignee to send it for.",
     "project_off": "The product doesn't allow auto-send.",
     "not_permitted": "An admin hasn't allowed auto-send for this person.",
@@ -203,6 +205,9 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
         return _no("not_pending", f"It is {draft.status}.")
     if case.status == "closed":
         return _no("case_closed")
+    with db.session() as s:  # round 10: a teammate answered in the helpdesk after the customer's last message
+        if team_answered(s, case.id, draft.created_at) is not None:
+            return _no("answered_in_helpdesk")
     person = identity.get(case.assignee) if case.assignee else None
     if person is None:
         return _no("no_person")
