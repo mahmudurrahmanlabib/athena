@@ -12,7 +12,7 @@
   {%- for l in links if l.group == 'settings' and not (in_tab and l.key in ('users', 'projects')) %}
   <a class="subnav-link" href="{{ l.href }}"{% if tab is defined and tab == l.key %} aria-current="page"{% endif %}>{{ ui.tile(l.icon, 'sm') }}<span class="label">{{ l.label }}</span>{% if l.count is not none %}<span class="count">{{ l.count }}</span>{% endif %}</a>
   {%- endfor %}
-  {%- if dev and me and me.role in ('admin', 'lead', 'viewer') %}
+  {%- if dev and me and can(me, 'see_all') %}
   {%- set dev_open = tab is defined and tab in (dev|map(attribute='key')|list) %}
   <details class="subnav-dev"{% if dev_open %} open{% endif %}>
     <summary class="subnav-link">{{ ui.tile('code', 'sm') }}<span class="label">Developer tools</span>{{ ui.icon('chevron-down', 14) }}</summary>
@@ -21,9 +21,9 @@
     {%- endfor %}
   </details>
   {%- endif %}
-  {%- if me and me.role == 'viewer' %}
-  <div class="subnav-note" role="note"><b>{{ ui.icon('eye', 14) }}You’re a Viewer</b><span>You can see every setting here, but not change any. Ask an Admin or Lead to make a change.</span></div>
-  {%- elif me and me.role in ('admin', 'lead') %}
+  {%- if me and me.role != 'admin' and not can(me, 'change') %}
+  <div class="subnav-note" role="note"><b>{{ ui.icon('eye', 14) }}You’re a {{ me.role|capitalize }}</b><span>You can see every setting here, but not change any. Ask an Admin or Lead to make a change.</span></div>
+  {%- elif me and can(me, 'people') %}
   <div class="subnav-note"><b>{{ ui.icon('lock', 14) }}Only Admins and Leads reset passwords</b><span>There is no reset link and no email. The sign-in page tells people to ask an admin.</span></div>
   {%- endif %}
 </nav>

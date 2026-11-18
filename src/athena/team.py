@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from . import permissions
 from .connectors.chat_bot import Button, ChatBot, ChatMessage, Field, Row, private
 from .db import Approval, Case, Draft, Knowledge, QuestLog, ScheduledJob, TeamMember, now
 from .events import OPEN_STATUSES
@@ -484,7 +485,7 @@ class TeamDesk:
                 out.append(Quest(f"followup:{job.id}", "followup", f"Follow-up on {case.id} \"{case.title[:80]}\" goes out today",
                                  job.id, f"{base}/cases/{case.id}"))
             background = getattr(self.athena, "background", None)
-            waiting = background.waiting() if background is not None and who.role != "viewer" else []
+            waiting = background.waiting() if background is not None and permissions.allows(who, "work_cases") else []
             if waiting:  # Settings → Background is waiting for engineers: the cases Athena didn't work itself (PRD R17)
                 for c in s.scalars(scope.filter_cases(select(Case).where(Case.id.in_(waiting))).limit(MAX_QUESTS)):
                     out.append(Quest(f"work:{c.id}", "work", f"Work {c.id} \"{c.title[:80]}\" in your Claude (Athena is waiting)", c.id,
@@ -498,7 +499,7 @@ class TeamDesk:
     @staticmethod
     def _mine(who: Principal) -> Any:
         """Cases that are someone's to answer: assigned to them, and for leads also the unassigned ones."""
-        if who.role in ("lead", "admin"):
+        if permissions.triages_unassigned(who):
             return or_(Case.assignee == who.id, Case.assignee.is_(None))
         return Case.assignee == who.id
 

@@ -37,6 +37,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from sqlalchemy import select
 
+from . import permissions
 from .db import Case, new_id, now
 from .db_mcp import OAuthClient, OAuthCode, OAuthRequest
 from .db_mcp import OAuthToken as TokenRow
@@ -286,9 +287,9 @@ def tools_for(p: Principal) -> list[str]:
     """Which tools a person gets: Viewers only read; everyone else also notes and drafts issues; reviewers (Admins,
     Leads, Engineers) also draft replies and approve."""
     names = list(READ_TOOLS)
-    if not read_only(p):
+    if not read_only(p) and not permissions.lacks(p, "chat_tools"):  # Settings → Roles & permissions
         names += WRITE_TOOLS
-    if p.role not in NOT_REVIEWERS:
+    if p.role not in NOT_REVIEWERS:  # a live view: "Approves customer replies"
         names += REVIEWER_TOOLS
     return names
 

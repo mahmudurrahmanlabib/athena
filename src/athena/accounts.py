@@ -22,15 +22,17 @@ from argon2.exceptions import InvalidHashError, VerificationError
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 
-from . import totp
+from . import permissions, totp
 from .db import Database, now
 from .db_accounts import LoginEvent, User, UserSession
-from .identity import CHAT_SURFACES, READ_ONLY_WORDS, ROLE_ALIASES, ROLES, Principal, normalize_role
+from .identity import CHAT_SURFACES, ROLE_ALIASES, ROLES, Principal, normalize_role, read_only, read_only_words
 from .secretbox import SecretBox
 
-# The most a role may approve (PRD R15, four roles since round 8). Roles at 0 are not reviewers at all.
-ROLE_MAX_LEVEL = {"admin": 5, "lead": 4, "engineer": 3, "viewer": 0}
-REVIEWER_ROLES = frozenset(r for r, cap in ROLE_MAX_LEVEL.items() if cap > 0)
+# The most a role may approve (PRD R15, four roles since round 8), as configured in Settings → Roles & permissions
+# (round 9; defaults Admin 5, Lead 4, Engineer 3, Viewer 0): a live mapping, so every `ROLE_MAX_LEVEL[role]` reads the
+# configuration in force. Roles at 0 are not reviewers at all.
+ROLE_MAX_LEVEL = permissions.Caps()
+REVIEWER_ROLES = permissions.RolesWith("approve")
 ROLE_LABELS = {"admin": "Admin", "lead": "Lead", "engineer": "Engineer", "viewer": "Viewer"}
 # Old role names still found in the audit log (a person's history says what they were then).
 OLD_ROLE_LABELS = {"support_engineer": "Support engineer", "operator": "Operator"}
@@ -343,26 +345,35 @@ class Accounts:
 
     def check_actor(self, by: str | None, target: User | None = None, *, role: str | None = None) -> None:
         """Whether the account `by` may change `target` (and give it `role`), else NotAllowed. Admins may change anyone.
-        A Lead never overrides an Admin: no change to an Admin's account, and nobody made an Admin. A Viewer or an
-        Engineer changes nobody else's account. Anyone may change their own (a Lead may step down, never up).
-        Athena's own actors (athena.yaml, setup, the CLI) aren't accounts and may."""
+        Otherwise it takes "Manages People" (Settings → Roles & permissions; Leads by default), and whatever that says,
+        nobody but an Admin changes an Admin's account, makes anyone an Admin, changes someone above their own role or
+        gives a role above their own. Anyone may change their own account, never their role upward (someone who
+        manages People may step down). Athena's own actors (athena.yaml, setup, the CLI) aren't accounts and may."""
         actor = self.get(by) if by else None
         if actor is None:
             return
         mine = normalize_role(actor.role)
         if mine == "admin":
             return
-        new = ROLE_ALIASES.get(role, role) if role is not None else None
-        if target is not None and target.id == actor.id and (new is None or new == mine or (mine == "lead" and new != "admin")):
+        new = normalize_role(role, default=role) if role is not None else None
+        rank = permissions.RANK
+        manages = permissions.allows(mine, "people")
+        if target is not None and target.id == actor.id and (
+                new is None or new == mine or (manages and new in rank and rank[new] < rank[mine])):
             return
-        if mine == "viewer":
-            raise NotAllowed(READ_ONLY_WORDS)
-        if mine != "lead":
-            raise NotAllowed("only Admins and Leads change other people's accounts")
+        if read_only(mine):
+            raise NotAllowed(read_only_words(mine))
+        if not manages:
+            raise NotAllowed(f"only {permissions.holders_words('people')} change other people's accounts")
+        label = ROLE_LABELS.get(mine, mine)
         if target is not None and normalize_role(target.role) == "admin":
-            raise NotAllowed(LEAD_ADMIN_WORDS)
+            raise NotAllowed(LEAD_ADMIN_WORDS if mine == "lead" else f"{label}s can't change an Admin's account: ask an Admin")
         if new == "admin":
-            raise NotAllowed(LEAD_MAKE_ADMIN_WORDS)
+            raise NotAllowed(LEAD_MAKE_ADMIN_WORDS if mine == "lead" else f"{label}s can't make anyone an Admin: ask an Admin")
+        if target is not None and rank.get(normalize_role(target.role), 0) > rank[mine]:
+            raise NotAllowed(f"{label}s can't change the account of someone above their own role: ask an Admin")
+        if new is not None and rank.get(new, 0) > rank[mine]:
+            raise NotAllowed(f"{label}s can't give a role above their own: ask an Admin")
 
     def may_change(self, by: str | None, target: User | None) -> bool:
         """check_actor as a yes or no, for pages that show or hide a control."""

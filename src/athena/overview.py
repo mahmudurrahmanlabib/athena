@@ -18,14 +18,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, select
 
+from . import permissions
 from .db import AgentRun, Case, Customer, Draft, Incident, Knowledge, Message, now
+from .identity import SEE_ALL_ROLES
 from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
     from .identity import Principal
     from .runtime import Athena
 
-OVERVIEW_ROLES = ("admin", "lead", "viewer")  # the roles that see every product (identity.SEE_ALL_ROLES)
+OVERVIEW_ROLES = SEE_ALL_ROLES  # the roles that see every product (a live view of Settings → Roles & permissions)
 LEVEL_WORDS = {0: "Runs on its own", 1: "Runs on its own", 2: "Runs by policy", 3: "Needs one approval",
                4: "Needs an L4 reviewer", 5: "Needs two people"}
 KIND_WORDS = {"reply": "Reply", "followup": "Follow-up", "ack": "Acknowledgment", "community_reply": "Community reply",
@@ -291,7 +293,7 @@ def checklist(athena: Athena, principal: Principal, *, proposed: int | None = No
     """What would make Athena better, each item from real state. Admins and Leads see setup items; others see what's
     theirs."""
     items: list[dict[str, Any]] = []
-    admin = principal.role in ("admin", "lead")
+    admin = permissions.allows(principal, "settings")  # setup items: who changes Settings (Admins and Leads by default)
     if proposed is None:
         with athena.db.session() as s:
             proposed = s.scalar(scope_for(principal).filter_knowledge(select(func.count()).select_from(Knowledge)

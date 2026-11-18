@@ -9,11 +9,13 @@ import * as records from './athena-records.js';
 import { AthenaFrame } from './athena-embed.js';
 import { AthenaBell } from './athena-bell.js';
 import { SetupTab, useSetup, counts } from './athena-setup.js';
+import { seesView } from './athena-can.js';
 
 const { CaseDetail, CaseRow, Incidents, IncidentDetail, IncidentRow, Knowledge } = records;
 const InboxView = records.Inbox || records.Cases;
 
-// The Athena tab: [id, icon, name, console page (embedded views), roles that see it (all when absent)].
+// The Athena tab: [id, icon, name, console page (embedded views)]. Who sees which: athena-can.js (VIEW_NEEDS), from the
+// permissions Athena sends with the session (Settings → Roles & permissions), never from the role's name.
 // Native views read Athena's API; embedded ones show the console's own page without its shell (athena-embed.js).
 const VIEWS = [
   ['overview', 'gauge', 'Overview'],
@@ -21,22 +23,22 @@ const VIEWS = [
   ['approvals', 'verified', 'Approvals'],
   ['incidents', 'unverified', 'Incidents'],
   ['knowledge', 'knowledge', 'Knowledge'],
-  ['projects', 'layers', 'Products', '/products', ['admin', 'lead', 'viewer']],
-  ['people', 'users', 'People', '/settings/users', ['admin', 'lead', 'viewer']],
+  ['projects', 'layers', 'Products', '/products'],
+  ['people', 'users', 'People', '/settings/users'],
   ['goals', 'star', 'Goals', '/goals'],
-  ['watched', 'eye', 'Watched pages', '/watched-pages', ['admin', 'lead', 'viewer']],
+  ['watched', 'eye', 'Watched pages', '/watched-pages'],
   ['usage', 'usage', 'Usage'],
-  ['settings', 'settings', 'Settings', '/settings', ['admin', 'lead', 'viewer']],
+  ['settings', 'settings', 'Settings', '/settings'],
 ];
 const SETUP_VIEW = ['setup', 'list', 'Setup']; // only for those Athena shows setup to (Admins)
 const ALIASES = { cases: 'inbox' };
 
 export function AthenaScreen() {
-  const { route, enabled, pending, role, frameTitle } = useStore((s) => ({ route: s.route, enabled: !!s.config?.athena?.enabled,
-    pending: s.athenaPending, role: s.athenaUser?.role || '', frameTitle: s.athenaFrameTitle }));
+  const { route, enabled, pending, user, frameTitle } = useStore((s) => ({ route: s.route, enabled: !!s.config?.athena?.enabled,
+    pending: s.athenaPending, user: s.athenaUser, frameTitle: s.athenaFrameTitle }));
   const scroller = useRef(null);
   const setup = useSetup({ off: !enabled });
-  const mine = VIEWS.filter((v) => !v[4] || !role || v[4].includes(role));
+  const mine = VIEWS.filter((v) => seesView(user, v[0]));
   const views = setup.data || route.view === 'setup' ? [...mine, SETUP_VIEW] : mine;
   const asked = ALIASES[route.view] || route.view;
   const view = views.find(([id]) => id === asked) || VIEWS.find(([id]) => id === asked) || VIEWS[0];

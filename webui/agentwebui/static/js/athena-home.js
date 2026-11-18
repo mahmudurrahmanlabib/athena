@@ -10,8 +10,10 @@ import { send } from './actions.js';
 import { startingConfig } from './composer.js';
 import { ath, label, webUrl, epoch, firstName, ATHENA_AGENT, OwlMark } from './athena-kit.js';
 import { selectionFor, chatProjectFor, followOpenChats } from './athena-product.js';
+import { looksAfterAthena, triagesUnassigned } from './athena-can.js';
 
-export const isAdmin = (user) => user?.role === 'admin' || user?.role === 'lead'; // Leads can do all an Admin can
+// Who looks after Athena's setup: who changes Settings (Admins and Leads by default; Settings → Roles & permissions).
+export const isAdmin = (user) => looksAfterAthena(user);
 export const athenaAgent = (config = store.get().config) => config?.agents?.find((a) => a.id === ATHENA_AGENT) || null;
 
 // --- loading: once after sign-in, again when the home shows newer numbers ---
@@ -65,7 +67,7 @@ export function startAthenaChat(text, { project, title } = {}) {
 
 // The chips under the composer: Athena's own commands (athena.commands) and the questions people ask most.
 export function AthenaStarters({ project }) {
-  const { config, admin } = useStore((s) => ({ config: s.config, admin: isAdmin(s.athenaUser) }));
+  const { config, admin } = useStore((s) => ({ config: s.config, admin: triagesUnassigned(s.athenaUser) }));
   if (!athenaAgent(config)) return null;
   const prefill = (text) => {
     store.set({ draftTarget: `agent:${ATHENA_AGENT}` });

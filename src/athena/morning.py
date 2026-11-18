@@ -41,6 +41,7 @@ from sqlalchemy import func, or_, select
 
 from .db import Case, Customer, Draft, Incident, Knowledge, Product, QuestLog, ScheduledJob, now
 from .events import OPEN_STATUSES
+from .permissions import triages_unassigned
 from .policy import Policy
 from .products import auto_send_mode
 from .profile import AUTO_SEND, DAYS, Hours, Profile, effective_auto_send
@@ -249,7 +250,7 @@ def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) 
 
         # cases that need a person's own words
         mine = Case.assignee == principal.id
-        if principal.role in ("lead", "admin"):
+        if triages_unassigned(principal):  # Admins and Leads by default
             mine = or_(mine, Case.assignee.is_(None))
         waiting = set(athena.background.waiting()) if getattr(athena, "background", None) is not None and reviewer else set()
         stmt = scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES)))

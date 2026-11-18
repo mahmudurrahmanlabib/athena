@@ -104,7 +104,7 @@
 
     {%- set sys = o.system %}
     <section class="card ov-third" aria-labelledby="ov-sys">
-      <div class="card-head"><h2 id="ov-sys">System status</h2>{% if me.role in ('admin', 'lead', 'viewer') and route_exists(request, '/settings/health') %}<a href="/settings/health">Health</a>{% endif %}</div>
+      <div class="card-head"><h2 id="ov-sys">System status</h2>{% if (can(me, 'see_all') or can(me, 'connections')) and route_exists(request, '/settings/health') %}<a href="/settings/health">Health</a>{% endif %}</div>
       <span class="ov-headline{{ ' bad' if not sys.ok }}">{{ ui.icon('check-circle' if sys.ok else 'alert-triangle', 16) }}{{ sys.headline }}</span>
       <ul class="ov-sys">
         {% for r in sys.rows %}

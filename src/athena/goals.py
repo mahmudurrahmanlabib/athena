@@ -28,10 +28,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from . import permissions
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Knowledge, Outbound, QuestLog, ScheduledJob, TeamMember, now
 from .db_feedback import CsatResponse
 from .db_goals import Goal
 from .events import OPEN_STATUSES
+from .permissions import triages_unassigned
 from .scope import scope_for
 
 if TYPE_CHECKING:
@@ -422,7 +424,7 @@ def badges(athena: Athena, person: str) -> list[dict[str, Any]]:
 
 def _mine(who: Principal) -> Any:
     """Cases that are someone's to answer: assigned to them, and for leads and admins also the unassigned ones."""
-    if who.role in ("lead", "admin"):
+    if triages_unassigned(who):
         return or_(Case.assignee == who.id, Case.assignee.is_(None))
     return Case.assignee == who.id
 
@@ -643,11 +645,11 @@ def project_people(athena: Athena, product_id: str) -> list[Principal]:
         assigned |= set(s.scalars(select(TeamUser.user_id).where(TeamUser.team_id.in_(teams))))
     people = []
     for p in athena.identity.all():
-        if p.role == "viewer":
+        if not permissions.allows(p, "work_cases"):  # Viewers by default: they don't work cases
             continue
         if p.id in assigned:
             people.append(p)
-        elif not assigned and p.role not in ("admin", "lead") and scope_for(p).allows(product_id):
+        elif not assigned and not triages_unassigned(p) and scope_for(p).allows(product_id):
             people.append(p)
     return people
 

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from .. import health
+from .. import health, permissions
 from ..db import now
 from ..health_report import run_all
 from ..identity import Principal
@@ -28,7 +28,9 @@ from .ui import current_project_id, route_exists, shell_projects
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-HEALTH_ROLES = ("admin", "lead", "viewer")  # Viewers look; auth.WebAuth.require refuses their actions
+# Health: those who see every product look (Viewers by default; auth.WebAuth.require refuses their actions), those who
+# manage connections, services and Health act (permissions.AREAS). A live view of Settings → Roles & permissions.
+HEALTH_ROLES = permissions.RolesWith("connections", readers=True)
 
 
 def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], require: Callable[..., Principal],
@@ -44,7 +46,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if r.role in OVERVIEW_ROLES:
             data = overview(athena, r, product_id=project_for(request, r))
             return page(request, "home_overview.html", r, o=data, model_available=athena.brain.available)
-        if r.role == "engineer" and route_exists(app, "/morning"):
+        if permissions.allows(r, "work_cases") and route_exists(app, "/morning"):
             return RedirectResponse("/morning", status_code=303)
         return await inbox(request, r)
 
@@ -52,7 +54,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     async def api_overview(request: Request, project: str = "", r: Principal = Depends(require)) -> dict[str, Any]:
         """Athena is on duty: today's counts, what waits for you, hats worn, system status. Counted from records."""
         if r.role not in OVERVIEW_ROLES:
-            raise HTTPException(403, "the overview is for Admins, Leads and Viewers")
+            raise HTTPException(403, f"the overview is for {permissions.holders_words('see_all')}")
         wanted = project or project_for(request, r)
         if wanted and wanted not in {x["id"] for x in shell_projects(request, r)}:
             raise HTTPException(404, "no such product")
@@ -63,7 +65,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     def operator(request: Request) -> Principal:
         p = require(request)
         if p.role not in HEALTH_ROLES:
-            raise HTTPException(403, "only Admins, Leads and Viewers see Health")
+            raise HTTPException(403, f"only {permissions.holders_words('see_all')} see Health")
         return p
 
     async def form_of(request: Request, p: Principal) -> dict[str, str]:

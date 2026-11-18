@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response, Streamin
 from starlette.background import BackgroundTask
 
 from .. import chat_voice as cv
+from .. import permissions
 from .ui import ICONS
 
 if TYPE_CHECKING:
@@ -58,7 +59,7 @@ def page_context(athena: Athena, p: Principal) -> dict[str, Any]:
             "voice_id": cfg.voice_id, "voice_name": cfg.voice_name, "voices": voices, "voices_error": listed.get("error"),
             "tts_model": cfg.tts_model, "stt_model": cfg.stt_model, "tts_models": cv.TTS_MODELS, "stt_models": cv.STT_MODELS,
             "speak": cfg.speak, "dictation": cfg.dictation, "daily_chars": cfg.daily_chars,
-            "daily_minutes": cfg.daily_seconds // 60, "can_edit": p.role in ("admin", "lead"), "test": test, "month": cv.month(athena),
+            "daily_minutes": cfg.daily_seconds // 60, "can_edit": permissions.allows(p, "connections"), "test": test, "month": cv.month(athena),
             "updated_at": cfg.updated_at, "saved_key": cfg.key_from == "settings"}
 
 

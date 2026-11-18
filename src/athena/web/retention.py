@@ -12,8 +12,9 @@ from urllib.parse import quote
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from .. import permissions
 from ..accounts import AccountError
-from ..identity import Principal, sees_all
+from ..identity import Principal
 from ..retention import CHOICES, SOURCES, Retention, choice_label
 from .ui import SettingsLink, add_settings_link
 
@@ -30,8 +31,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     def admin(request: Request) -> Principal:
         p = require(request)  # Admins and Leads manage it; Viewers look (auth.WebAuth.require refuses their writes)
-        if not sees_all(p):
-            raise HTTPException(403, "only Admins and Leads manage data and retention")
+        if not permissions.opens(p, "/settings/retention"):  # who sees every product, or changes Settings
+            raise HTTPException(403, f"only {permissions.holders_words('settings')} manage data and retention")
         return p
 
     async def form_of(request: Request, p: Principal) -> dict[str, str]:

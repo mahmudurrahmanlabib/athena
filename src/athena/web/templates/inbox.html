@@ -57,7 +57,7 @@
         <h2 class="ib-label">Waiting for you</h2>
         <a class="ib-more" href="/approvals" aria-label="Open approvals">{{ ui.icon('chevron-right', 18) }}</a>
       </div>
-      <div class="ib-value"><b>{{ w.count }}</b><span class="ib-delta">{% if w.count %}oldest waits {{ w.oldest_words }}{% elif me.role == 'viewer' %}Viewers read drafts but don't approve them{% else %}Nothing waits for your approval{% endif %}</span></div>
+      <div class="ib-value"><b>{{ w.count }}</b><span class="ib-delta">{% if w.count %}oldest waits {{ w.oldest_words }}{% elif not can(me, 'approve') %}{{ me.role|capitalize }}s read drafts but don't approve them{% else %}Nothing waits for your approval{% endif %}</span></div>
       {{ figures.waiting }}
       <ul class="ib-legend">{% for b in w.buckets %}<li><i class="k{{ loop.index }}" aria-hidden="true"></i>{{ b.count }} <span>{{ b.label|lower }}</span></li>{% endfor %}</ul>
     </div>

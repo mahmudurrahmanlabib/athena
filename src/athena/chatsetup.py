@@ -35,13 +35,14 @@ from urllib.parse import urlparse
 from sqlalchemy.exc import IntegrityError
 
 from . import goals as goals_mod
+from . import permissions
 from . import routines as routines_mod
 from .accounts import ROLE_LABELS, AccountError
 from .automation.levels import LevelError
 from .config import FEATURES
 from .config_layer import LIVE, ConfigError, Form, parse_path, parse_value, raw_get, spec_for
 from .db import Product, now
-from .identity import can_manage, normalize_role, sees_all
+from .identity import normalize_role, sees_all
 from .policy import Level
 from .products import auto_send_mode, slugify
 from .profile import AUTO_SEND, DAY_NAMES, DAYS, Profile, ProfileError, get_profile, mark_onboarding, update_profile
@@ -174,19 +175,18 @@ class ChatSetup:
 
     @staticmethod
     def manager(p: Principal, what: str) -> None:
-        from .web.routines import can_manage
-
-        if not can_manage(p):
-            raise Refusal(f"Only Admins and Leads change a product's {what}. You can see them with show_projects; "
-                          "ask your Lead to change them.")
+        """Goals and routines: "Sets goals, routines and watched pages" (Settings → Roles & permissions)."""
+        if not permissions.allows(p, "goals"):
+            raise Refusal(f"Only {permissions.holders_words('goals')} change a product's {what}. You can see them with "
+                          "show_projects; ask your Lead to change them.")
 
     @staticmethod
-    def admin(p: Principal, what: str, *, leads: bool = True) -> None:
-        """Admins (and Leads, who can do everything an Admin can but change an Admin's account)."""
-        if p.role == "admin" or (leads and can_manage(p)):
+    def admin(p: Principal, what: str, *, perm: str | None = "people") -> None:
+        """Admins, and whoever holds `perm` (Settings → Roles & permissions: Leads by default). perm=None: Admins only."""
+        if p.role == "admin" or (perm and permissions.allows(p, perm)):
             return
-        who = "Admins and Leads" if leads else "Admins"
-        raise Refusal(f"Only {who} can {what}. Ask {'an Admin or Lead' if leads else 'an Admin'}, or see Settings in "
+        who = permissions.holders_words(perm) if perm else "Admins"
+        raise Refusal(f"Only {who} can {what}. Ask {'an Admin or Lead' if perm else 'an Admin'}, or see Settings in "
                       "the Athena tab.")
 
     def watches(self, p: Principal) -> tuple[Any, set[str] | None]:
@@ -196,8 +196,9 @@ class ChatSetup:
         store = getattr(self.athena, "watches", None)
         if store is None:
             raise Refusal("Watched pages are off for this Athena (features.watched_pages). An Admin can turn them on.")
-        if p.role not in WATCH_ROLES:
-            raise Refusal("Admins and Leads look after watched pages. Ask your Lead to watch a page for you.")
+        if p.role not in WATCH_ROLES:  # a live view: who sees every product or sets watched pages
+            raise Refusal(f"{permissions.holders_words('goals')} look after watched pages. Ask your Lead to watch a page "
+                          "for you.")
         scope = scope_for(p)
         return store, None if scope.everything or sees_all(p) else set(scope.products)
 
@@ -230,10 +231,8 @@ class ChatSetup:
         return {"projects": out, "you_can_change": self._can(p)}
 
     def _can(self, p: Principal) -> str:
-        from .web.routines import can_manage
-
-        return ("goals and routines of these products" if can_manage(p)
-                else "nothing here: Admins and Leads change goals and routines")
+        return ("goals and routines of these products" if permissions.allows(p, "goals")
+                else f"nothing here: {permissions.holders_words('goals')} change goals and routines")
 
     def project_detail(self, p: Principal, x: Product) -> dict[str, Any]:
         from .projects import project_state
@@ -285,7 +284,8 @@ class ChatSetup:
 
         p = self.person(ctx)
         if not sees_all(p):
-            raise Refusal("Admins, Leads and Viewers see who works which product. Your own products are in show_projects.")
+            raise Refusal(f"{permissions.holders_words('see_all')} see who works which product. Your own products are in "
+                          "show_projects.")
         names = {x.id: x.name or x.slug for x in self.athena.products.all()}
         accounts = getattr(self.athena, "accounts", None)
         if accounts is None:
@@ -548,8 +548,8 @@ class ChatSetup:
 
     def plan_project(self, i: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
         p = self.person(ctx)
-        if not can_manage(p):  # web/products.py is_lead
-            raise Refusal("Admins and Leads add products. Ask your Lead or an Admin.")
+        if not permissions.allows(p, "products"):  # web/products.py is_lead
+            raise Refusal(f"{permissions.holders_words('products')} add products. Ask your Lead or an Admin.")
         if not self.athena.config.feature("product_onboarding"):
             raise Refusal("Learning products is off for this Athena (features.product_onboarding). An Admin can turn "
                           "it on.")
@@ -834,7 +834,7 @@ class ChatSetup:
     # ----- feature flags and settings (Admins) ------------------------------------------------------------------------
 
     def _layer(self, p: Principal, what: str) -> Any:
-        self.admin(p, what)
+        self.admin(p, what, perm="settings")
         layer = self.athena.config_layer
         if not layer.enabled():
             raise Refusal("Changes from the dashboard are off: turn on “Overrides athena.yaml” in Settings → "
@@ -956,7 +956,7 @@ class ChatSetup:
         setup = getattr(self.athena, "setup", None)
         if setup is None:
             raise Refusal("The setup wizard is off for this Athena (features.setup_ui).")
-        self.admin(p, "mark the setup wizard's steps", leads=False)
+        self.admin(p, "mark the setup wizard's steps", perm=None)
         title, parts = wizard[step] if step in wizard else (labels[step], (step,))
         state = setup.state()
         todo = [x for x in parts if state.get(x) != "done"]

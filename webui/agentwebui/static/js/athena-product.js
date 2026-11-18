@@ -13,12 +13,15 @@ import { Menu, useToggle } from './ui.js';
 import { loadProjects } from './actions.js';
 import { webUrl, consoleHref, ATHENA_AGENT } from './athena-kit.js';
 import { currentProduct, productOfChat } from './athena-pick.js';
+import { can } from './athena-can.js';
 
 const SAVED = 'athenaProject'; // the selected product's id
 
 // "New product": with Athena on, a product is one of Athena's (her Add a product page), and only an Admin or a Lead
 // adds one, so nobody else sees the button. Without Athena it is the chat app's own folder dialog, as upstream.
-export const canAddProduct = (s = store.get()) => !s.config?.athena?.enabled || ['admin', 'lead'].includes(s.athenaUser?.role);
+// "Adds and edits products" (Settings → Roles & permissions; Admins and Leads by default, and for an older Athena that
+// sends no permissions: athena-can.js).
+export const canAddProduct = (s = store.get()) => !s.config?.athena?.enabled || can(s.athenaUser, 'products');
 export function addProduct(overlay = {}) {
   if (!store.get().config?.athena?.enabled) return store.set({ overlay: { type: 'project', ...overlay } });
   store.set({ overlay: null, drawer: false });
@@ -122,7 +125,7 @@ const AllMark = ({ size }) => html`<span class="proj-logo prod-all" aria-hidden=
 // `all` offers "All products" (views and "What needs you"). With one product the chip only shows it.
 export function ProductPicker({ variant = 'chip', all = false, onPicked, up }) {
   const { products, current, allOn, admin } = useStore((s) => ({ products: s.athenaProjects, current: s.athenaProject,
-    allOn: !!s.athenaAll, admin: s.athenaUser?.role === 'admin' }));
+    allOn: !!s.athenaAll, admin: can(s.athenaUser, 'products') }));
   const menu = useToggle();
   if (!products?.length) return null;
   const cur = currentProduct(products, current);

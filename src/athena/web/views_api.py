@@ -42,14 +42,15 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import false, func, or_, select
 
+from .. import permissions
 from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident, Knowledge, Product, now
-from ..identity import Principal
+from ..identity import Principal, sees_all
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, via_name
 from ..overview import KIND_WORDS, LEVEL_WORDS
 from ..policy import Policy
 from ..scope import scope_for
 from .knowledge import KINDS as KNOWLEDGE_KINDS
-from .knowledge import LIVE, can_assign, is_admin, is_lead, knowledge_products, may_read, source_label
+from .knowledge import LIVE, can_assign, is_admin, is_lead, knowledge_products, may_propose, may_read, source_label
 
 if TYPE_CHECKING:
     from ..runtime import Athena
@@ -290,7 +291,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                                                                          *[str(e) for e in (d.evidence or [])]]))}
             entries = {k.id: k for k in s.scalars(select(Knowledge).where(Knowledge.id.in_(cited)))} if cited else {}
         names = {x.id: x.name or x.slug for x in projects(p)}
-        if p.role in ("admin", "lead", "viewer") or scope_for(p).everything:
+        if sees_all(p) or scope_for(p).everything:
             names.update({x.id: x.name or x.slug for x in athena.products.all()})
         try:
             scheduled = {x["draft_id"] for x in athena.supervisor.autosend.pending_sends(p.id)} if athena.supervisor else set()
@@ -425,13 +426,13 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                          "product": where, "project": where, "was": (k.product or "").strip() if not k.product_id else "",
                          "version": k.version, "by": name_of(k.created_by), "created_at": _iso(k.created_at),
                          "updated_at": _iso(k.updated_at), "case_ids": k.case_ids or [], "matched_by": matched.get(k.id)})
-        lead = Policy.is_reviewer(p) and is_lead(p)
+        lead = is_lead(p)
         products = [{"id": x.id, "name": x.name or x.slug} for x in mine]
         return {"entries": rows, "status": status, "q": q.strip(), "product": project_json(chosen), "project": project_json(chosen),
                 "unassigned": unassigned, "unassigned_count": n_unassigned or 0, "can_assign": can_assign(p),
                 "counts": {"verified": counts["verified"], "proposed": counts["proposed"], "needs_review": counts["needs_review"],
                            "open": counts["proposed"] + counts["needs_review"], "all": sum(counts.values())},
-                "can_verify": lead, "can_add": Policy.is_reviewer(p) and bool(mine), "adds_as": "verified" if lead else "proposed",
+                "can_verify": lead, "can_add": may_propose(p) and bool(mine), "adds_as": "verified" if lead else "proposed",
                 "products": products, "projects": products,
                 "all_products": [{"id": x.id, "name": x.name or x.slug} for x in everything.values()] if admin else []}
 
@@ -493,7 +494,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
         return (choice.label or model) if choice is not None else model
 
     def p_is_admin(r: Principal) -> bool:
-        """Admins and Leads change Settings (Background's budget among them)."""
-        return person(r).role in ("admin", "lead")
+        """Who changes Settings (Background's budget among them): "Changes Settings and Configuration"."""
+        return permissions.allows(person(r), "settings")
 
     return router

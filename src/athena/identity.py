@@ -10,24 +10,29 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from .permissions import RolesWith, allows
+
 if TYPE_CHECKING:
     from .config import Config, Reviewer
 
-# The four roles (round 8). Access is divided by product:
-# - admin:    everything, every product and inbox; People, Settings, connections, Health; approves up to L5.
+# The four roles (round 8). Access is divided by product. What each may do is configurable since round 9 (Settings →
+# Roles & permissions, permissions.py); the defaults are:
+# - admin:    everything, every product and inbox; People, Settings, connections, Health; approves up to L5. Fixed.
 # - lead:     everything an Admin can (every product, People, Settings, connections, goals, routines, knowledge),
 #             approves up to L4, but never overrides an Admin: can't change, disable, delete or sign out an Admin's
 #             account, and can't make anyone an Admin (accounts.Accounts.check_actor).
 # - engineer: only the products (and inboxes) an Admin or Lead assigned them; works their cases, approves up to L3 there.
 # - viewer:   sees everything an Admin sees, changes nothing (web/auth.py refuses every write; tools.py every tool
 #             that changes anything).
+# Ask permissions.allows(person, "<permission>") (or the helpers below), never a role name.
 ROLES = ("admin", "lead", "engineer", "viewer")
 # The six role names from before round 8, still accepted wherever a role is read (athena.yaml reviewers, the CLI, a
 # database not migrated yet): what each one is now. Migration 1003 rewrites the users table the same way.
 ROLE_ALIASES = {"support_engineer": "engineer", "operator": "viewer"}
-MANAGE_ROLES = frozenset({"admin", "lead"})  # may change People, Settings, connections, goals, routines, knowledge
-SEE_ALL_ROLES = frozenset({"admin", "lead", "viewer"})  # see every product and case, and the Admin pages
-READ_ONLY_ROLES = frozenset({"viewer"})  # see, never change
+# Live views of the configuration: `role in SEE_ALL_ROLES` follows Settings → Roles & permissions.
+MANAGE_ROLES = RolesWith("people")  # may change People (and, by default, Settings, connections, goals, routines…)
+SEE_ALL_ROLES = RolesWith("see_all")  # see every product and case, and the Admin pages
+READ_ONLY_ROLES = RolesWith("change", holding=False)  # see, never change
 READ_ONLY_WORDS = "Viewers can look but not change anything"
 CHAT_SURFACES = ("slack", "mattermost", "telegram")
 
@@ -40,18 +45,26 @@ def normalize_role(role: str | None, default: str = "engineer") -> str:
 
 
 def can_manage(p: object | None) -> bool:
-    """Admins and Leads: they change settings, people and connections (a Lead never an Admin's account)."""
-    return getattr(p, "role", None) in MANAGE_ROLES
+    """Whether they manage People (by default Admins and Leads; a Lead never an Admin's account). Prefer
+    permissions.allows(p, "<the permission the check is about>")."""
+    return allows(p, "people")
 
 
 def sees_all(p: object | None) -> bool:
-    """Admins, Leads and Viewers: every product and case, and the Admin pages (Viewers read-only)."""
-    return getattr(p, "role", None) in SEE_ALL_ROLES
+    """Every product and case, and the Admin pages (by default Admins, Leads and Viewers; Viewers read-only)."""
+    return allows(p, "see_all")
 
 
 def read_only(p: object | None) -> bool:
-    """Viewers: they see everything and change nothing."""
-    return getattr(p, "role", None) in READ_ONLY_ROLES
+    """They see and change nothing (by default Viewers). Someone without a known role isn't read-only here."""
+    role = getattr(p, "role", None) if not isinstance(p, str) else p
+    return normalize_role(role, default="") in ("lead", "engineer", "viewer") and not allows(p, "change")
+
+
+def read_only_words(p: object | None) -> str:
+    """Why a change is refused to someone read-only: "Viewers can look but not change anything"."""
+    role = normalize_role(getattr(p, "role", None) if not isinstance(p, str) else p, default="viewer")
+    return READ_ONLY_WORDS if role == "viewer" else f"{role.capitalize()}s can look but not change anything"
 
 
 @dataclass(frozen=True)

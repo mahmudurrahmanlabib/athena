@@ -17,8 +17,9 @@ from urllib.parse import urlparse
 import httpx
 from sqlalchemy import or_, select
 
+from . import permissions
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
-from .identity import READ_ONLY_WORDS, read_only
+from .identity import read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
 from .scope import Scope, scope_for
@@ -80,10 +81,10 @@ class Toolbox:
             return ToolOutcome(f"unknown case {tool_input['case_id']}", is_error=True)
         if ctx.origin in READ_ONLY_ORIGINS and tool.level > Level.READ:
             return ToolOutcome(f"{name} isn't available in a {ctx.origin} run, which only reads. Answer from what you have.", is_error=True)
-        if (tool.level > Level.READ or tool.confirm) and ctx.origin not in UNSCOPED_ORIGINS and _viewer(self.athena, ctx):
-            # a Viewer's chat only reads (round 8): nothing changes, no draft is queued, no approval card is shown
-            return ToolOutcome(f"{READ_ONLY_WORDS}, so {name} can't run for them. Answer from what you can read, and "
-                               "tell them an Admin, Lead or Engineer can make the change.", is_error=True)
+        if (tool.level > Level.READ or tool.confirm) and ctx.origin not in UNSCOPED_ORIGINS:
+            refusal = _chat_refusal(self.athena, ctx, name, case=bool(tool_input.get("case_id")))
+            if refusal:  # a read-only person's chat only reads (round 8): nothing changes, no draft, no approval card
+                return ToolOutcome(refusal, is_error=True)
         summary = None
         if tool.preview is not None:  # who may and what's allowed, before any approval card
             try:
@@ -147,10 +148,24 @@ class Toolbox:
         return out.content[:300]
 
 
-def _viewer(athena: Athena, ctx: ToolContext) -> bool:
-    """Whether the person driving this chat (ctx.operator, else the ACP operator) is a Viewer."""
+def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: bool) -> str | None:
+    """Why the person driving this chat (ctx.operator, else the ACP operator) may not run a tool that changes something,
+    or None: read-only people (Viewers by default), people whose role doesn't chat with tools that change things, and,
+    for a tool on a case, people whose role doesn't work cases (Settings → Roles & permissions)."""
     who = ctx.operator or next((r.id for r in athena.config.reviewers if r.acp), None)
-    return bool(who) and read_only(athena.identity.get(who))
+    p = athena.identity.get(who) if who else None
+    if p is None:
+        return None
+    if read_only(p):
+        return (f"{read_only_words(p)}, so {name} can't run for them. Answer from what you can read, and tell them "
+                f"{permissions.holders_words('change').replace(' and ', ' or ')} can make the change.")
+    if permissions.lacks(p, "chat_tools"):
+        return (f"{p.role.capitalize()}s don't make changes from chat here, so {name} can't run for them. Answer from what "
+                "you can read, and tell them to make the change in the Athena tab or ask an Admin.")
+    if case and permissions.lacks(p, "work_cases"):
+        return (f"{p.role.capitalize()}s don't work cases here, so {name} can't run for them. Answer from what you can "
+                f"read, and tell them {permissions.holders_words('work_cases').replace(' and ', ' or ')} can do it.")
+    return None
 
 
 def _validate(sch: dict[str, Any], data: Any) -> str | None:
@@ -191,7 +206,7 @@ def _no_card(operator: Any, level: int, *, interactive: bool) -> str:
         return ("I can't show a confirmation card in this conversation, so I haven't changed anything. Make the change in "
                 "the Athena tab, or ask in Athena's chat app with a model that shows approval cards (Claude Code and "
                 "Codex run their own tools, so they can't).")
-    if getattr(operator, "role", None) in NOT_REVIEWERS:
+    if getattr(operator, "role", None) in NOT_REVIEWERS:  # a live view: "Approves customer replies" is off for them
         return ("Your role doesn't confirm changes in chat, so I haven't changed anything. Make the change in the Athena "
                 "tab, or ask an Admin.")
     return (f"Changes from chat need someone who may approve L{level}; you may approve up to L{operator.max_level}. "

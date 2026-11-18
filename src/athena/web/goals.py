@@ -22,7 +22,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 
-from .. import goals
+from .. import goals, permissions
 from ..db import TeamMember
 from ..identity import Principal, sees_all
 from .routines import (
@@ -50,7 +50,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
 
     def manager(p: Principal) -> None:
         if not can_manage(p):
-            raise HTTPException(403, "only an admin or a lead can change a product's goals")
+            raise HTTPException(403, f"only {permissions.holders_words('goals')} can change a product's goals")
 
     def url(product: Product, flow_on: bool = False, **params: str) -> str:
         return with_query(page_url(product, "goals", flow_on), **{k: v for k, v in params.items() if v})

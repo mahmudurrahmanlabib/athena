@@ -28,6 +28,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 
 from .. import freescout_people as fsp
+from .. import permissions
 
 if TYPE_CHECKING:
     from ..identity import Principal
@@ -35,12 +36,14 @@ if TYPE_CHECKING:
 
 BACKS = ("/account/ai", "/welcome/freescout")
 TEAM = "/settings/connections/freescout"
-MANAGERS = ("admin", "lead", "viewer")  # Admins and Leads change it; Viewers look (auth.WebAuth.require)
+# Those who see every product look (Viewers by default; auth.WebAuth.require refuses their changes), those who manage
+# connections change it. A live view of Settings → Roles & permissions.
+MANAGERS = permissions.RolesWith("connections", readers=True)
 
 
 def card(athena: Athena, p: Principal) -> dict[str, Any]:
     """Context for templates/_freescout_card.html."""
-    return {**fsp.me(athena, p), "team_ready": fsp.server(athena).ready, "roles_ok": p.role in fsp.ROLES}
+    return {**fsp.me(athena, p), "team_ready": fsp.server(athena).ready, "roles_ok": p.role in fsp.ROLES}  # a live view (freescout_people.ROLES)
 
 
 def install(app: FastAPI, athena: Athena, *, require: Callable[..., Principal], check_csrf: Callable[[Any, str], None]) -> None:
@@ -72,13 +75,13 @@ def install(app: FastAPI, athena: Athena, *, require: Callable[..., Principal], 
     def manager(request: Request) -> Principal:
         p = require(request)
         if p.role not in MANAGERS:
-            raise HTTPException(403, "only Admins and Leads manage connections")
+            raise HTTPException(403, f"only {permissions.holders_words('connections')} manage connections")
         return p
 
     def admin(request: Request) -> Principal:
         p = require(request)
         if p.role not in MANAGERS:
-            raise HTTPException(403, "only Admins and Leads check other people's FreeScout access")
+            raise HTTPException(403, f"only {permissions.holders_words('connections')} check other people's FreeScout access")
         return p
 
     def done_for(state: str) -> str:

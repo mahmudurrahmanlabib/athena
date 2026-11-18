@@ -31,11 +31,12 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .. import access as access_mod
+from .. import permissions
 from ..accounts import ROLE_LABELS, AccountError
 from ..config import Reviewer
 from ..db import Case, Knowledge, Product, now
 from ..dispatch import DispatchError
-from ..identity import can_manage, read_only
+from ..identity import read_only
 from ..onboarding import ACK_FIELDS, FEATURE, source_rows, start_from
 from ..policy import Level
 from ..products import AUTO_SEND_MODES, auto_send_mode, slugify
@@ -143,14 +144,18 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         return p
 
     def is_lead(r: Reviewer) -> bool:
+        """A product's sources and settings: "Adds and edits products" (Settings → Roles & permissions; Admins and
+        Leads by default). Without accounts (reviewers in athena.yaml) the L4 reviewers stand in for Leads."""
         pr = principal(r)
-        return can_manage(pr) or (pr.max_level >= Level.PRIVILEGED and not read_only(pr))
+        return permissions.allows(pr, "products") or (athena.accounts is None and pr.max_level >= Level.PRIVILEGED
+                                                      and not read_only(pr))
 
     def is_admin(r: Reviewer) -> bool:
-        """People, inboxes and the auto-send allowance are an Admin's and a Lead's. Without accounts (reviewers in
-        athena.yaml) the L5 reviewers stand in for Admins."""
+        """Who works a product, its inboxes and its auto-send allowance: "Adds and edits products" too. Without accounts
+        (reviewers in athena.yaml) the L5 reviewers stand in for Admins."""
         pr = principal(r)
-        return can_manage(pr) or (athena.accounts is None and pr.max_level >= Level.RESTRICTED and not read_only(pr))
+        return permissions.allows(pr, "products") or (athena.accounts is None and pr.max_level >= Level.RESTRICTED
+                                                      and not read_only(pr))
 
     def lead(r: Reviewer) -> None:
         if not is_lead(r):
