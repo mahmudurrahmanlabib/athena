@@ -10,7 +10,7 @@
 {% set v = values %}
 {% block title %}{{ 'First product' if setup else 'Add a product' }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/projects.js?v={{ static_v() }}" defer></script>{% endblock %}
-{% block crumbs %}{{ ui.crumbs([('Settings', none), ('Projects', '/settings/projects'), ('Add a product', none)]) }}{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Settings', none), ('Products', '/settings/projects'), ('Add a product', none)]) }}{% endblock %}
 {% macro checked(name, value) %}{% if value in (v.get(name) or []) %} checked{% endif %}{% endmacro %}
 {% set src_icons = {'website': 'globe', 'docs': 'book', 'status': 'activity', 'pricing': 'tag', 'changelog': 'history'} %}
 {% block content %}
@@ -45,11 +45,11 @@
             <img class="fx-logo-preview" alt="Logo preview" width="72" height="72" hidden data-logo-preview>
           </div>
           <div class="fx-identity-fields">
-            {{ ui.field("Product name · its project gets the same name", "name", v.get('name', ''), required=true, autocomplete='off', placeholder='Klasio', attrs='maxlength="200" data-name') }}
+            {{ ui.field("Product name", "name", v.get('name', ''), required=true, autocomplete='off', placeholder='Klasio', attrs='maxlength="200" data-name') }}
             {{ ui.field("One line about the product", "description", v.get('description', ''), placeholder="What it is and who it's for", attrs='maxlength="500"') }}
           </div>
         </div>
-        <p class="hint-line">{{ ui.icon('eye', 16) }}<span>People see this logo everywhere in Athena: projects, switchers, learning.</span></p>
+        <p class="hint-line">{{ ui.icon('eye', 16) }}<span>People see this logo everywhere in Athena: products, switchers, learning.</span></p>
 
         {%- set mode = v.get('logo_mode') or 'upload' %}
         <fieldset class="fx-logo" data-logo>
@@ -126,7 +126,7 @@
       <section class="card pj-form-card" aria-labelledby="h-from">
         <div class="fx-card-head">
           {{ ui.tile('copy', 'accent') }}
-          <div class="fx-card-head-text"><h2 id="h-from" class="pj-h">Start from another project's settings</h2><p class="pj-sub">Athena copies what you tick into her proposal and adjusts it to what she reads. You approve the result.</p></div>
+          <div class="fx-card-head-text"><h2 id="h-from" class="pj-h">Start from another product's settings</h2><p class="pj-sub">Athena copies what you tick into her proposal and adjusts it to what she reads. You approve the result.</p></div>
           <div class="fx-card-head-end">
             <label class="sr-only" for="f-from">Start from</label>
             <select id="f-from" name="start_from" data-start-from>
@@ -148,7 +148,7 @@
 
       {% if is_admin %}
       <section class="fx-block" aria-labelledby="h-inboxes">
-        <div class="fx-block-head fx-block-head-row"><h2 id="h-inboxes" class="pj-h">Inboxes</h2><span class="pj-meta">Connected and not in a project yet</span></div>
+        <div class="fx-block-head fx-block-head-row"><h2 id="h-inboxes" class="pj-h">Inboxes</h2><span class="pj-meta">Connected and not in a product yet</span></div>
         <ul class="list fx-checklist">
           {% for i in free_inboxes %}
           <li><label class="row"><input type="checkbox" name="inboxes" value="{{ i.name }}"{% if i.name in (v.get('inboxes') or []) %} checked{% endif %}>{% if i.brand %}{{ ui.brand_tile(i.brand, 32) }}{% else %}{{ ui.tile('inbox') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }} · {{ i.name }}</span><span class="row-meta">{{ i.where or ('turned off' if not i.enabled else 'connected') }}</span></span></label></li>
@@ -159,7 +159,7 @@
       </section>
 
       <section class="fx-block" aria-labelledby="h-people">
-        <div class="fx-block-head fx-block-head-row"><h2 id="h-people" class="pj-h">Who gets this project</h2><span class="pj-meta">Admins, including you, see every project</span></div>
+        <div class="fx-block-head fx-block-head-row"><h2 id="h-people" class="pj-h">Who gets this product</h2><span class="pj-meta">Admins, including you, see every product</span></div>
         {% if people %}
         <div class="fx-people" role="group" aria-labelledby="h-people">
           {% for x in people %}
@@ -172,13 +172,13 @@
           <span class="pj-meta" aria-hidden="true">·</span>{% endif %}
           <span class="pj-meta">Levels follow each role. Change them in <a href="{{ people_href }}">People</a>.</span>
         </div>
-        {% else %}<p class="pj-muted">Nobody but Admins yet. <a href="{{ people_href }}">Invite people</a>, then give them this project.</p>{% endif %}
+        {% else %}<p class="pj-muted">Nobody but Admins yet. <a href="{{ people_href }}">Invite people</a>, then give them this product.</p>{% endif %}
       </section>
       {% endif %}
 
       <section class="card tight fx-channel" aria-labelledby="h-channel">
         {{ ui.brand_tile('slack', 36) }}
-        <div class="fx-channel-text"><h2 id="h-channel" class="pj-h">Team chat channel</h2><p class="pj-sub">Where Athena posts about this project. Empty uses your team channel.</p></div>
+        <div class="fx-channel-text"><h2 id="h-channel" class="pj-h">Team chat channel</h2><p class="pj-sub">Where Athena posts about this product. Empty uses your team channel.</p></div>
         <div class="fx-channel-input">
           <label class="sr-only" for="f-channel">Channel</label>
           <input type="text" id="f-channel" name="slack_channel" value="{{ v.get('slack_channel', '') }}" placeholder="#klasio-support" list="pj-channels" autocomplete="off" data-channel>
@@ -214,7 +214,7 @@
       {% else %}
       <section class="card">
         {{ ui.tile('layers', 'accent') }}
-        <h2 class="pj-h fx-rail-title">Your other projects keep running</h2>
+        <h2 class="pj-h fx-rail-title">Your other products keep running</h2>
         <p class="pj-sub">Learning happens in the background. Queues, response targets, follow-ups and alerts carry on as normal; the supervisor never waits on a crawl.</p>
         {% if others %}
         <ul class="list fx-rail-list">
@@ -224,7 +224,7 @@
       </section>
       <section class="card violet">
         <h2 class="pj-h fx-rail-title">{{ ui.icon('shield-check', 18) }} Nothing goes live yet</h2>
-        <p class="pj-sub">The new project's settings change only after a Lead or Admin approves them in step 3. Learning usually takes 5–15 minutes, and you can close this page.</p>
+        <p class="pj-sub">The new product's settings change only after a Lead or Admin approves them in step 3. Learning usually takes 5–15 minutes, and you can close this page.</p>
       </section>
       {% endif %}
     </aside>

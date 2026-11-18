@@ -231,7 +231,7 @@ class ChatBot(Connector):
     def count_line(self, case: dict[str, Any], kind: str | None) -> str:
         """A counts-only notice for a shared channel: what is waiting, for which project, and where to look."""
         what = COUNT_WORDS.get(kind or "", "1 case needs attention")
-        project = case.get("product") or "no project yet"
+        project = case.get("product") or "no product yet"
         return f"{what} · {project}. Details stay in the console, not in this shared channel."
 
     # ----- identity ------------------------------------------------------------------------

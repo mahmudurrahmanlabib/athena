@@ -37,7 +37,7 @@
         <label class="frow" for="f-poll"><span class="frow-label">Check releases</span><select id="f-poll" name="poll_seconds"{% if read_only %} disabled{% endif %}>{% for secs, label in poll_choices %}<option value="{{ secs }}"{% if (settings.get('poll_seconds') or 900) == secs %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
         <label class="frow" for="f-oauth"><span class="frow-label">OAuth client ID</span><input type="text" id="f-oauth" name="oauth_client_id" value="{{ settings.get('oauth_client_id', '') }}" placeholder="Optional: lets engineers sign in with GitHub"{% if read_only %} disabled{% endif %}></label>
       </div>
-      <p>A project's own repository (below) wins over "Issues go to". New releases become knowledge and a release case; ones that already exist are skipped on the first check.</p>
+      <p>A product's own repository (below) wins over "Issues go to". New releases become knowledge and a release case; ones that already exist are skipped on the first check.</p>
     </section>
     {% if not read_only %}<div class="cluster"><button class="primary">{{ 'Save and test' if conn else 'Connect GitHub' }}</button></div>{% endif %}
   </form>
@@ -62,7 +62,7 @@
     {% endif %}
   </section>
 
-  <section class="card cx-section" id="gh_projects"><h2>Each project's repository and issue level</h2>
+  <section class="card cx-section" id="gh_projects"><h2>Each product's repository and issue level</h2>
     {% if gh_projects %}
     <form method="post" action="/settings/connections/github/gh_projects" class="form">
       <input type="hidden" name="token" value="{{ csrf }}">
@@ -78,11 +78,11 @@
         </div>
         {%- endfor %}
       </div>
-      <p class="cx-note">Either way, drafts run the duplicate search and the scrubber first. New gh_projects start at "A person approves" {{ ui.tag('L3') }}; filing automatically is {{ ui.tag('L2') }}.</p>
-      <div class="cluster"><button>Save gh_projects</button></div>
+      <p class="cx-note">Either way, drafts run the duplicate search and the scrubber first. New products start at "A person approves" {{ ui.tag('L3') }}; filing automatically is {{ ui.tag('L2') }}.</p>
+      <div class="cluster"><button>Save products</button></div>
     </form>
     {% else %}
-    {{ ui.empty('No gh_projects yet', 'Each product Athena supports is a project. Add one to give it its own repository.', 'layers') }}
+    {{ ui.empty('No products yet', 'Add a product to give it its own repository.', 'layers') }}
     {% endif %}
   </section>
 </div>
@@ -98,7 +98,7 @@
   {{ cx.test_card([conn] if conn else [], '/settings/connections/github?auth=' ~ auth, csrf) }}
   {% call ui.dev_details() %}
   <span>Connector <code>{{ cname }}</code>, type <code>github</code>. Settings: <code>repo</code>, <code>release_repos</code>, <code>labels</code>, <code>poll_seconds</code>, <code>oauth_client_id</code>; secrets <code>token</code> or <code>app_id</code> + <code>installation_id</code> + <code>private_key</code>, and <code>webhook_secret</code>.</span>
-  <span>A project's repository is its <code>github_repo</code> source; its issue level is the product setting <code>issue_level</code> (3 or 2).</span>
+  <span>A product's repository is its <code>github_repo</code> source; its issue level is the product setting <code>issue_level</code> (3 or 2).</span>
   {% endcall %}
 </aside>
 </div>

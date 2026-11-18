@@ -159,7 +159,7 @@ FEATURES: dict[str, str] = {
     "companion_services": "Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors for products (PRD R4)",
     "watched_pages": "Watched pages managed in the console, checked by the built-in webwatch on their own schedules (PRD R4)",
     "webwatch_js": "webwatch pages with render_js: fetched with a headless browser (needs Playwright installed)",
-    "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the project and the person allow it (autosend.py)",
+    "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the product and the person allow it (autosend.py)",
 }
 
 

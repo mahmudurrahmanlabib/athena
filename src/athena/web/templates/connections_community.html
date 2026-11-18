@@ -64,7 +64,7 @@
       <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="add">
       <div class="form-rows">
         <label class="frow" for="f-listing"><span class="frow-label">Listing URL</span><input type="text" id="f-listing" name="url" placeholder="https://appsumo.com/products/your-product/" inputmode="url" required></label>
-        <label class="frow" for="f-listing-product"><span class="frow-label">Project</span><select id="f-listing-product" name="product"><option value="">None</option>{% for p in products %}<option value="{{ p.id }}">{{ p.name or p.slug }}</option>{% endfor %}</select></label>
+        <label class="frow" for="f-listing-product"><span class="frow-label">Product</span><select id="f-listing-product" name="product"><option value="">None</option>{% for p in products %}<option value="{{ p.id }}">{{ p.name or p.slug }}</option>{% endfor %}</select></label>
         <label class="frow" for="f-listing-pages"><span class="frow-label">Pages to read</span><select id="f-listing-pages" name="pages">{% for n in range(1, 6) %}<option value="{{ n }}"{% if n == 2 %} selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
         <label class="frow" for="f-listing-poll"><span class="frow-label">Check</span><select id="f-listing-poll" name="poll_seconds">{% for secs, label in poll_choices %}<option value="{{ secs }}"{% if ((market_row or {}).get('settings') or {}).get('poll_seconds', 900) == secs %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
       </div>

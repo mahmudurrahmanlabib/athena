@@ -245,7 +245,7 @@ def test_routines_page_shows_real_state_and_saves_switches(athena, client):
     html = r.text
     assert "What Athena does on her own" in html and "First-response SLA nudges" in html
     assert "Off for this Athena" in html  # e.g. the tech watch, whose flag is off
-    assert "can&#39;t be switched off per project" in html or "can't be switched off per project" in html
+    assert "can&#39;t be switched off per product" in html or "can't be switched off per product" in html
     assert "Athena&#39;s routines" in html or "Athena's routines" in html
     token = _token(client, "/routines/klasio?flow=setup", LEAD)
     shown = [r.id for r in routines.ROUTINES]

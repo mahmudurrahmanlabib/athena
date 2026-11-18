@@ -41,15 +41,15 @@
   <div class="cp-section-head">
     <h2 id="w-pages">Pages{% if focus %} · {{ focus.name or focus.slug }}{% endif %}</h2>
     {% if not in_flow and products|length > 1 %}
-    <nav class="seg cp-projects" aria-label="Filter by project">
-      <a href="/project?next=/watched-pages"{% if not focus %} aria-current="true"{% endif %}>{{ ui.icon('layers', 16) }}All projects</a>
+    <nav class="seg cp-projects" aria-label="Filter by product">
+      <a href="/project?next=/watched-pages"{% if not focus %} aria-current="true"{% endif %}>{{ ui.icon('layers', 16) }}All products</a>
       {% for x in products %}<a href="/project?to={{ x.id|urlencode }}&amp;next=/watched-pages"{% if focus and focus.id == x.id %} aria-current="true"{% endif %}>{{ ui.project_tile(x, 18) }}{{ x.name or x.slug }}</a>{% endfor %}
     </nav>
     {% endif %}
   </div>
   {% if pages %}
   <div class="list cp-wp-list" role="list">
-    <div class="cp-wp-head" aria-hidden="true"><span>Page</span><span>Project</span><span>Status</span><span>Last checked</span><span>Last change</span><span></span></div>
+    <div class="cp-wp-head" aria-hidden="true"><span>Page</span><span>Product</span><span>Status</span><span>Last checked</span><span>Last change</span><span></span></div>
     {% for p in pages %}
     {% set e = edit_errors.get(p.id) %}
     {% set v = e['values'] if e else p %}
@@ -57,7 +57,7 @@
     <details class="cp-wp{{ '' if p.enabled else ' off' }}" id="wp-{{ p.id }}" role="listitem"{% if e %} open{% endif %}>
       <summary>
         <span class="cp-wp-page"><span class="row-title">{{ p.label or p.url }}{% if p.render_js %} {{ ui.tag('JS', 'muted') }}{% endif %}</span><span class="row-meta cp-url">{{ p.url }}</span></span>
-        <span class="cp-wp-cell" data-label="Project">{{ p.project or 'No project' }}</span>
+        <span class="cp-wp-cell" data-label="Product">{{ p.project or 'No product' }}</span>
         <span class="cp-wp-cell" data-label="Status">{% if mode != 'builtin' %}{{ ui.pill('Not fetched', 'muted') }}{% elif p.state == 'paused' %}{{ ui.pill('Paused', 'muted') }}{% elif p.state == 'bad' %}{{ ui.pill("Can't be read", 'bad', dot=true) }}{% elif p.state == 'ok' %}{{ ui.pill('Watching', 'ok', dot=true) }}{% else %}{{ ui.pill('Not checked yet', 'info') }}{% endif %}</span>
         <span class="cp-wp-cell" data-label="Last checked">{{ p.checked_ago or 'Not yet' }}</span>
         <span class="cp-wp-cell" data-label="Last change">{{ p.changed_ago or 'None seen' }}</span>
@@ -90,9 +90,9 @@
     {% endfor %}
   </div>
   {% elif all_count %}
-  {{ ui.empty("No pages watched for " ~ (focus.name or focus.slug), "Other projects' pages are watched. Add one for this project below, or let Athena propose them from its addresses.", "eye-watch") }}
+  {{ ui.empty("No pages watched for " ~ (focus.name or focus.slug), "Other products' pages are watched. Add one for this product below, or let Athena propose them from its addresses.", "eye-watch") }}
   {% else %}
-  {{ ui.empty("No pages watched yet", "Add a pricing, changelog, docs or status page, or let Athena propose them from a project's addresses.", "eye-watch") }}
+  {{ ui.empty("No pages watched yet", "Add a pricing, changelog, docs or status page, or let Athena propose them from a product's addresses.", "eye-watch") }}
   {% endif %}
 </section>
 
@@ -108,7 +108,7 @@
       <div class="cp-grid-3">
         {{ ui.field("Label", "label", a.get('label', ''), placeholder="Changelog", id="wp-new-label") }}
         {% set chosen = a.get('product_id', focus.id if focus else '') %}
-        <div class="field"><label class="field-label" for="wp-new-product">Project</label><select id="wp-new-product" name="product_id"><option value="">No project</option>{% for x in products %}<option value="{{ x.id }}"{% if chosen == x.id %} selected{% endif %}>{{ x.name or x.slug }}</option>{% endfor %}</select></div>
+        <div class="field"><label class="field-label" for="wp-new-product">Product</label><select id="wp-new-product" name="product_id"><option value="">No product</option>{% for x in products %}<option value="{{ x.id }}"{% if chosen == x.id %} selected{% endif %}>{{ x.name or x.slug }}</option>{% endfor %}</select></div>
         {{ ui.field("Check every (minutes)", "every_minutes", a.get('every_minutes', 60), type="number", id="wp-new-every", attrs='min="5" max="10080"', error=ae.get('every_minutes')) }}
       </div>
       {% set adv = ae.get('css') or ae.get('region_regex') or ae.get('ignore_regex') or ae.get('min_changed_chars') %}
@@ -128,12 +128,12 @@
   </section>
 
   <section class="card cp-card" id="propose" aria-labelledby="w-propose">
-    <h2 id="w-propose">{{ ui.icon('sparkles', 16) }} Propose pages from a project</h2>
-    <p class="muted mb-0">Athena reads a project's changelog, status, pricing, docs and website addresses and proposes the ones not watched yet. You pick which to watch.</p>
+    <h2 id="w-propose">{{ ui.icon('sparkles', 16) }} Propose pages from a product</h2>
+    <p class="muted mb-0">Athena reads a product's changelog, status, pricing, docs and website addresses and proposes the ones not watched yet. You pick which to watch.</p>
     {% if products %}
     <form method="get" action="/watched-pages#propose" class="cp-inline-form">
       {% if in_flow %}<input type="hidden" name="flow" value="setup">{% endif %}
-      <label class="sr-only" for="wp-from">Project</label>
+      <label class="sr-only" for="wp-from">Product</label>
       <select id="wp-from" name="propose">{% for x in products %}<option value="{{ x.id }}"{% if (proposal and proposal.product.id == x.id) or (not proposal and focus and focus.id == x.id) %} selected{% endif %}>{{ x.name or x.slug }}</option>{% endfor %}</select>
       <button>Propose pages</button>
     </form>
@@ -150,11 +150,11 @@
       <div class="cp-form-foot"><span class="muted small">Proposed for {{ proposal.product.name or proposal.product.slug }}</span><button class="primary">Watch the chosen pages</button></div>
     </form>
     {% else %}
-    {{ ui.callout("Nothing new to propose for " ~ (proposal.product.name or proposal.product.slug) ~ ": its changelog, status, pricing and docs addresses are watched already, or it has none on record yet. Add them on the project, or watch a page by URL.", 'info') }}
+    {{ ui.callout("Nothing new to propose for " ~ (proposal.product.name or proposal.product.slug) ~ ": its changelog, status, pricing and docs addresses are watched already, or it has none on record yet. Add them on the product, or watch a page by URL.", 'info') }}
     {% endif %}
     {% endif %}
     {% else %}
-    <p class="muted mb-0">No projects yet. Watch pages by URL for now.</p>
+    <p class="muted mb-0">No products yet. Watch pages by URL for now.</p>
     {% endif %}
   </section>
 </div>
@@ -223,12 +223,12 @@
         ('Docs correction', 'A step, a limit or a screenshot fixed', 'Proposes a knowledge update for review.'),
         ('Breaking change', 'An API or behaviour change', 'Tells the team and finds the open cases it affects.'),
         ('Pricing', 'Prices, plan limits, discounts', 'Tells the customer-facing team.'),
-        ('Security advisory', 'From you or a vendor you use', 'Assesses impact on your projects and customers, and treats it as urgent.'),
+        ('Security advisory', 'From you or a vendor you use', 'Assesses impact on your products and customers, and treats it as urgent.'),
         ('Status', 'A status page component changes', 'Correlated with open incidents.')] %}
       <div class="row"><span class="row-main"><span class="row-title">{{ name }} <span class="note">· {{ ex }}</span></span><span class="row-meta">{{ does }}</span></span></div>
       {% endfor %}
     </div>
-    <p class="mb-0">Each change becomes one case with the URL, the label and the difference (the same difference seen twice is deduped), with a short impact note: what changed, who it affects, what the team should do. A page that's also a project's knowledge source is re-crawled the moment it changes, and an unreadable page (a 403, a timeout, a missing region) shows here instead of failing quietly. Team notices go out by your policy.</p>
+    <p class="mb-0">Each change becomes one case with the URL, the label and the difference (the same difference seen twice is deduped), with a short impact note: what changed, who it affects, what the team should do. A page that's also a product's knowledge source is re-crawled the moment it changes, and an unreadable page (a 403, a timeout, a missing region) shows here instead of failing quietly. Team notices go out by your policy.</p>
   </div>
 </details>
 

@@ -301,7 +301,7 @@ def add_goal(athena: Athena, product_id: str, metric: str, target: Any = None, *
     if m.feature and not athena.config.feature(m.feature):
         raise GoalError(f"{m.name} needs features.{m.feature} in athena.yaml")
     if athena.products.get(product_id) is None:
-        raise GoalError("unknown project")
+        raise GoalError("unknown product")
     default = athena.config.policy.first_response_minutes if metric == "first_response" else m.default
     value = _target(m, target if target not in (None, "") else default)
     try:
@@ -310,7 +310,7 @@ def add_goal(athena: Athena, product_id: str, metric: str, target: Any = None, *
                         created_by=by, updated_by=by)
             s.add(goal)
     except IntegrityError:
-        raise GoalError(f"{m.name} is already a goal for this project") from None
+        raise GoalError(f"{m.name} is already a goal for this product") from None
     athena.db.audit(athena.config.organization_id, by, "goal.added", product_id=product_id, metric=metric, target=value)
     return goal
 

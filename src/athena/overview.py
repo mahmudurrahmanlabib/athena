@@ -236,10 +236,10 @@ def _scope_line(athena: Athena, products: list[Any], product: Any, scope: Scope)
         inboxes = sorted({c.name for c in athena.connectors.with_capability("deliver")})
         return f"{product.name or product.slug} only." + (f" Inboxes: {', '.join(inboxes)}." if inboxes else "")
     if not products:
-        return "No projects yet. Athena works every inbox until you add one."
+        return "No products yet. Athena works every inbox until you add one."
     if len(products) == 1:
         return f"Today across {products[0].name or products[0].slug}."
-    return f"Today across your {len(products)} projects."
+    return f"Today across your {len(products)} products."
 
 
 def _by_hour(times: list[datetime], zone: ZoneInfo, since: datetime, at: datetime) -> dict[str, Any]:
@@ -308,7 +308,7 @@ def checklist(athena: Athena, principal: Principal, *, proposed: int | None = No
                       "label": "A team channel is connected" if team else "Connect a team channel"})
         has_products = bool(athena.products.all())
         items.append({"key": "project", "done": has_products, "href": "/products",
-                      "label": "Your first project is set up" if has_products else "Add your first project"})
+                      "label": "Your first product is set up" if has_products else "Add your first product"})
         accounts = getattr(athena, "accounts", None)
         if accounts is not None:
             users = accounts.list(include_disabled=False)

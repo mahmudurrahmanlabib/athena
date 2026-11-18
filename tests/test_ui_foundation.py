@@ -139,7 +139,7 @@ def test_shell_for_an_admin(athena, client):
     page = client.get("/").text
     assert 'href="/static/owl.svg"' in page and 'aria-label="Main"' in page and "Sign out" in page
     assert 'href="/settings/users"' in page and "Your account" in page and "Ada Lovelace" in page
-    assert "All projects" in page and "Klasio" in page and "Dokan" in page
+    assert "All products" in page and "Klasio" in page and "Dokan" in page
     klasio = next(p for p in athena.products.all() if p.slug == "klasio")
     r = client.get(f"/project?to={klasio.id}&next=/approvals", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/approvals" and ui.PROJECT_COOKIE in r.headers["set-cookie"]

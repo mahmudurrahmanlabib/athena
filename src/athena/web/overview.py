@@ -55,7 +55,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(403, "the overview is for Admins, Leads and Operators")
         wanted = project or project_for(request, r)
         if wanted and wanted not in {x["id"] for x in shell_projects(request, r)}:
-            raise HTTPException(404, "no such project")
+            raise HTTPException(404, "no such product")
         return overview(athena, r, product_id=wanted or None)
 
     # ----- Health page actions (the page itself is web/setup_routes.py's, behind features.setup_ui) -------------------

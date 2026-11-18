@@ -110,7 +110,7 @@ ROUTINES: tuple[Routine, ...] = (
             "Nudges the team when a linked engineering issue misses its next update, then checks again a day later.",
             2, "Daily per issue", notice="dev_overdue"),
     Routine("ack", "follow", "Instant acknowledgment",
-            "A templated \"we've got it\" the moment a new case arrives. Cases whose project isn't known yet always get "
+            "A templated \"we've got it\" the moment a new case arrives. Cases whose product isn't known yet always get "
             "it while it's on for this Athena.",
             2, "When a case opens", config_on=lambda c: c.policy.auto_acknowledge, config_key="policy.auto_acknowledge"),
     Routine("stuck_deliveries", "follow", "Unconfirmed sends",
@@ -119,7 +119,7 @@ ROUTINES: tuple[Routine, ...] = (
             notice="delivery_unknown"),
     # ----- knowledge -----
     Routine("source_sync", "knowledge", "Re-sync product sources",
-            "Re-reads the project's docs and internal KB on each source's schedule. Entries that depended on a changed page "
+            "Re-reads the product's docs and internal KB on each source's schedule. Entries that depended on a changed page "
             "go back for review.", 0, "Each source's schedule", feature="product_onboarding", notice="notice"),
     Routine("docs_gaps", "knowledge", "Docs-gap drafts",
             "Opens an internal case when the same question keeps coming back with no docs to cite. Athena drafts the docs "
@@ -133,7 +133,7 @@ ROUTINES: tuple[Routine, ...] = (
     # ----- customers (feedback/) -----
     Routine("csat", "customers", "Satisfaction survey",
             lambda c: f"One 1-5 question after each resolution with evidence. A {c.feedback.csat.low_score} or lower opens "
-                      "a recovery task for the project lead.",
+                      "a recovery task for the product lead.",
             2, lambda c: f"{_hours(c.feedback.csat.delay_hours)} after the fix", feature="csat_survey",
             product_setting="feedback.csat"),
     Routine("voc", "customers", "Voice of the customer",
@@ -146,14 +146,14 @@ ROUTINES: tuple[Routine, ...] = (
             3, "When a case closes", feature="review_prompts", product_setting="feedback.reviews", notice="review_prompt"),
     # ----- risk -----
     Routine("risk_flags", "risk", "VIP and risk flags",
-            "Refund, churn, legal and anger signals become internal badges routed to the project lead or on-call.",
+            "Refund, churn, legal and anger signals become internal badges routed to the product lead or on-call.",
             1, "Every tick", feature="risk_flags",
-            fixed="Auto-send and approvals rely on these flags to hold risky replies, so they can't be switched off per project.",
+            fixed="Auto-send and approvals rely on these flags to hold risky replies, so they can't be switched off per product.",
             notice="risk_flag"),
     Routine("incident_linking", "risk", "Incident linking",
             lambda c: f"Groups monitor alerts and the cases that arrive within {c.policy.incident_correlation_minutes:g} minutes "
                       "of them into one incident.",
-            1, "When an alert arrives", fixed="Outages aren't tied to one project, so incidents are linked for every project."),
+            1, "When an alert arrives", fixed="Outages aren't tied to one product, so incidents are linked for every product."),
     # ----- team -----
     Routine("handoff", "team", "Shift handoff note",
             "What waits, what is at risk, and what Athena does until the next person starts.",
@@ -164,13 +164,13 @@ ROUTINES: tuple[Routine, ...] = (
             "New and resolved cases, pending approvals and urgent work, posted to the team channel.",
             2, _briefing_schedule, config_on=lambda c: c.proactive.daily_briefing_hour is not None,
             config_key="proactive.daily_briefing_hour",
-            fixed="One briefing covers every project. Set its hour, or turn it off, in athena.yaml.", notice="briefing"),
+            fixed="One briefing covers every product. Set its hour, or turn it off, in athena.yaml.", notice="briefing"),
     # ----- watching -----
     Routine("tech_watch", "watch", "Tech and vulnerability watch",
-            "Checks the project's stack against advisory databases once a day, opens a case for what applies and posts a digest.",
+            "Checks the product's stack against advisory databases once a day, opens a case for what applies and posts a digest.",
             1, "Daily", feature="vuln_watch", notice="tech_digest"),
     Routine("page_watch", "watch", "Page watch",
-            "Checks the project's watched pages (changelogs, pricing, status) on their own schedules and opens a case when "
+            "Checks the product's watched pages (changelogs, pricing, status) on their own schedules and opens a case when "
             "one changes.", 1, "Each page's schedule", feature="watched_pages"),
 )
 
@@ -257,7 +257,7 @@ def set_switches(athena: Athena, product_id: str, changes: dict[str, bool], *, b
     """Switch routines on or off for one project. Validates every change before saving any. Audited."""
     product = athena.products.get(product_id)
     if product is None:
-        raise RoutineError(f"unknown project {product_id}")
+        raise RoutineError(f"unknown product {product_id}")
     for rid, value in changes.items():
         r = BY_ID.get(rid)
         if r is None:
@@ -265,7 +265,7 @@ def set_switches(athena: Athena, product_id: str, changes: dict[str, bool], *, b
         if not isinstance(value, bool):
             raise RoutineError(f"{rid}: say true or false")
         if r.fixed and value is False:
-            raise RoutineError(f"{r.name} can't be switched off per project: {r.fixed}")
+            raise RoutineError(f"{r.name} can't be switched off per product: {r.fixed}")
         if r.feature and not athena.config.feature(r.feature) and value is True:
             raise RoutineError(f"{r.name} is off for this Athena; turn on features.{r.feature} in athena.yaml first")
     kv_changes = {k: v for k, v in changes.items() if not BY_ID[k].fixed and not BY_ID[k].product_setting}

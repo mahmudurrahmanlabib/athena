@@ -9,7 +9,7 @@
 {% block content %}
 <div class="wizard-head">
   <h1>Hand Athena your first product</h1>
-  <p class="lede">Give her what you'd give a new hire: the website, the docs and your internal notes. She learns it, writes a brief she can back up with sources, and asks before she takes over. Each product becomes a project with the same name.</p>
+  <p class="lede">Give her what you'd give a new hire: the website, the docs and your internal notes. She learns it, writes a brief she can back up with sources, and asks before she takes over.</p>
 </div>
 <div class="setup-split">
   <div class="setup-col">
@@ -35,7 +35,7 @@
       <input type="hidden" name="token" value="{{ csrf }}">
       {{ ui.section_head('Add a product' if products else 'Product', id='product-head') }}
       <div class="form-rows">
-        <div class="frow"><label class="frow-label" for="p-name">Product name</label><input type="text" id="p-name" name="name" required placeholder="its project gets the same name"></div>
+        <div class="frow"><label class="frow-label" for="p-name">Product name</label><input type="text" id="p-name" name="name" required placeholder="Klasio"></div>
         <div class="frow"><label class="frow-label" for="p-website">Website</label><input type="url" id="p-website" name="website" placeholder="https://example.com" class="mono"></div>
         <div class="frow"><label class="frow-label" for="p-docs">Docs</label><input type="url" id="p-docs" name="docs" placeholder="https://docs.example.com" class="mono"></div>
       </div>

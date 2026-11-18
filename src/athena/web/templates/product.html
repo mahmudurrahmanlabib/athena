@@ -7,7 +7,7 @@
 {% set access_back = '/products/' ~ p.id %}
 {% block title %}{{ p.name }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/projects.js?v={{ static_v() }}" defer></script>{% endblock %}
-{% block crumbs %}{{ ui.crumbs(([('Settings', none)] if is_lead else []) + [('Projects', '/settings/projects' if is_lead else '/products'), (p.name, none)]) }}{% endblock %}
+{% block crumbs %}{{ ui.crumbs(([('Settings', none)] if is_lead else []) + [('Products', '/settings/projects' if is_lead else '/products'), (p.name, none)]) }}{% endblock %}
 {% block content %}
 {%- set o = p.onboarding %}
 <div class="pj-stack fx-container">
@@ -48,7 +48,7 @@
           <input type="text" id="f-about" name="description" value="{{ p.description or '' }}" maxlength="500" placeholder="What it is and who it's for">
           <button>Save</button>
         </div>
-        <p class="field-hint">People see it under the name on Projects and in the switcher. The name stays {{ p.name }}, so Athena keeps matching cases to it.</p>
+        <p class="field-hint">People see it under the name on Products and in the switcher. The name stays {{ p.name }}, so Athena keeps matching cases to it.</p>
       </form>
       {% endif %}
       <section class="pj-stack" style="gap:8px" aria-labelledby="sources-h">
@@ -128,7 +128,7 @@
     <aside class="fx-split-rail">
       <section class="card pj-form-card" aria-labelledby="logo-h">
         <h2 id="logo-h" class="pj-h">Logo</h2>
-        <div class="pj-head" style="align-items:center">{{ ui.project_tile(product, 64) }}<span class="pj-meta">{% if p.settings.logo %}{% if p.settings.logo_source and p.settings.logo_source != 'upload' %}From <a href="{{ p.settings.logo_source }}" rel="noopener noreferrer" target="_blank">{{ p.settings.logo_source.split('/')[2] if '//' in p.settings.logo_source else p.settings.logo_source }}</a>{% else %}Uploaded{% endif %}{% else %}No logo: projects show its letter{% endif %}</span></div>
+        <div class="pj-head" style="align-items:center">{{ ui.project_tile(product, 64) }}<span class="pj-meta">{% if p.settings.logo %}{% if p.settings.logo_source and p.settings.logo_source != 'upload' %}From <a href="{{ p.settings.logo_source }}" rel="noopener noreferrer" target="_blank">{{ p.settings.logo_source.split('/')[2] if '//' in p.settings.logo_source else p.settings.logo_source }}</a>{% else %}Uploaded{% endif %}{% else %}No logo: the product shows its letter{% endif %}</span></div>
         {% if is_lead %}
         <form method="post" action="/products/{{ p.id }}/logo" enctype="multipart/form-data" class="fx-rail-form" data-project-form>
           <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="upload">

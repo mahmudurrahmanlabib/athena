@@ -567,10 +567,10 @@ def access_words(access: dict[str, Any] | None, *, mine: bool = False) -> str:
     if not access:
         return ""
     if access["ok"] is None:
-        return ("No FreeScout mailbox is mapped to your projects yet." if mine
-                else "No FreeScout mailbox is mapped to their projects yet")
+        return ("No FreeScout mailbox is mapped to your products yet." if mine
+                else "No FreeScout mailbox is mapped to their products yet")
     if access["ok"]:
-        return "Sees every mailbox of your projects." if mine else "All their projects’ mailboxes"
+        return "Sees every mailbox of your products." if mine else "All their products’ mailboxes"
     return ("No access to " if not mine else "Your FreeScout can’t see ") + _missing_words(access["missing"])
 
 
@@ -672,7 +672,7 @@ def notifications(athena: Athena, p: Principal, at: datetime) -> list[dict[str, 
         else:
             title = (f"You lost FreeScout access to {missing}" if mine else f"{name} lost FreeScout access to {missing}")
             detail = ("Ask a FreeScout admin to give your account those mailboxes again." if mine
-                      else "Their FreeScout account no longer sees mailboxes of projects they work in Athena.")
+                      else "Their FreeScout account no longer sees mailboxes of products they work in Athena.")
         out.append({"kind": "freescout", "id": row.user_id, "title": title, "detail": detail,
                     "href": f"{PAGE}#freescout" if mine else f"/settings/users/{row.user_id}", "at": row.lost_at,
                     "tone": "bad" if row.status == "problem" else "warn"})

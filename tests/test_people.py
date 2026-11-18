@@ -394,7 +394,7 @@ def test_c4_projects_inboxes_and_auto_send_permission(athena, ada):
 def test_teams_page_is_a_shortcut_with_who_sees_what(athena, ada):
     klasio = _pid(athena, "klasio")
     page = ada.get("/settings/teams").text
-    assert "A team is a shortcut for giving many people the same projects." in page and "No teams yet" in page
+    assert "A team is a shortcut for giving many people the same products." in page and "No teams yet" in page
     assert "Nobody works Dokan, Klasio yet" in page and "Who sees what" in page and "How access is enforced" in page
     team = ada.post("/api/teams", json={"name": "Klasio crew", "members": ["sam", "kim"], "products": [klasio]}).json()
     athena.access.set_level(klasio, max_level=2, by="ada", team_id=team["id"])
@@ -413,7 +413,7 @@ def test_unassigned_cases_toggle_and_user_teams_answer_json(athena, ada):
     token = _token(ada, "/settings/teams")
     r = ada.post("/settings/teams/unassigned", data={"token": token}, headers=FETCH)
     assert r.json()["ok"] and athena.accounts.settings().unassigned_cases_visible is False
-    assert "plus cases with no project yet" not in ada.get("/settings/teams").text
+    assert "plus cases with no product yet" not in ada.get("/settings/teams").text
     r = ada.post("/settings/teams/unassigned", data={"token": token, "visible": "on"}, follow_redirects=False)
     assert r.status_code == 303 and athena.accounts.settings().unassigned_cases_visible is True
     team = athena.access.create_team("Night owls", by="ada")

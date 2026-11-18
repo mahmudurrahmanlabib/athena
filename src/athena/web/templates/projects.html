@@ -4,25 +4,25 @@
 {% import "_ui.html" as ui %}
 {% import "projects_macros.html" as pj %}
 {% set tab = 'projects' %}
-{% block title %}Projects{% endblock %}
+{% block title %}Products{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
-{% block crumbs %}{% if layout == 'settings_layout.html' %}{{ ui.crumbs([('Settings', none), ('Projects', none)]) }}{% endif %}{% endblock %}
+{% block crumbs %}{% if layout == 'settings_layout.html' %}{{ ui.crumbs([('Settings', none), ('Products', none)]) }}{% endif %}{% endblock %}
 {% block content %}
 <div class="pj-stack fx-container">
-  {% call ui.page_head("Projects", "One project per product, named after it. A project holds that product's inboxes, Slack channel, knowledge and the people who work on it.") %}
+  {% call ui.page_head("Products", "Each product Athena supports holds its inboxes, Slack channel, knowledge and the people who work on it.") %}
     {% if is_lead and learning_on %}<a class="btn primary" href="/projects/new">{{ ui.icon('plus', 16) }}Add a product</a>{% endif %}
   {% endcall %}
 
   {% if notice %}{{ ui.callout(notice, 'ok', role='status') }}{% endif %}
   {% if not learning_on %}
-    {% call ui.callout(tone='info', title='Learning products is off') %}<span>Projects still work for access, inboxes and channels. To add products and let Athena learn them from their sites and docs, turn on product onboarding.</span>{% endcall %}
+    {% call ui.callout(tone='info', title='Learning products is off') %}<span>Products still work for access, inboxes and channels. To add products and let Athena learn them from their sites and docs, turn on product onboarding.</span>{% endcall %}
     {% call ui.dev_details() %}<p class="pj-muted">In <code>athena.yaml</code>: <code>features: {product_onboarding: true}</code>, then restart Athena.</p>{% endcall %}
   {% endif %}
 
-  <div class="pj-note" role="note">{{ ui.tile('layers', 'accent') }}<span>Projects follow your products. Add a product and its project appears; people only see the projects you give them.</span></div>
+  <div class="pj-note" role="note">{{ ui.tile('layers', 'accent') }}<span>Add a product and it appears here; people only see the products you give them.</span></div>
 
   {% if cards %}
-  <section class="pj-grid" aria-label="Your projects">
+  <section class="pj-grid" aria-label="Your products">
     {% for c in cards %}
     <article class="card pj-card" aria-labelledby="pj-{{ c.id }}">
       <div class="pj-head">
@@ -70,9 +70,9 @@
     {% endfor %}
   </section>
   {% else %}
-    {% if all_count %}{{ ui.empty("No projects of yours yet", "An Admin gives each person their projects in People. The ones you're given show here.", "layers") }}
-    {% elif is_lead and learning_on %}{{ ui.empty("No projects yet", "Add your first product with the button above. Athena reads its site and docs, writes a brief with sources, and asks before she takes it over.", "layers") }}
-    {% else %}{{ ui.empty("No projects yet", "Projects appear here once an Admin adds a product.", "layers") }}{% endif %}
+    {% if all_count %}{{ ui.empty("No products of yours yet", "An Admin gives each person their products in People. The ones you're given show here.", "layers") }}
+    {% elif is_lead and learning_on %}{{ ui.empty("No products yet", "Add your first product with the button above. Athena reads its site and docs, writes a brief with sources, and asks before she takes it over.", "layers") }}
+    {% else %}{{ ui.empty("No products yet", "Products appear here once an Admin adds one.", "layers") }}{% endif %}
   {% endif %}
 
   {% if reach %}
@@ -81,19 +81,19 @@
     <div class="pj-reach">
       <div class="pj-reach-text">
         <div class="pj-head" style="align-items:center">{{ ui.avatar(who.user, 40) }}<span class="pj-head-text"><h2 id="reach-h">What {{ who.name.split(' ')[0] }} sees</h2><span class="pj-meta">{{ who.name }} · {{ who.role_label }}</span></span></div>
-        <p class="pj-muted">{% if reach.projects %}{{ who.name.split(' ')[0] }} has {{ reach.projects|length }} {{ 'project' if reach.projects|length == 1 else 'projects' }}. The switcher at the top of the console changes what they work on: the queue, the inboxes, and the knowledge Athena cites.{% else %}{{ who.name.split(' ')[0] }} has no project yet, so they see no cases.{% endif %}</p>
+        <p class="pj-muted">{% if reach.projects %}{{ who.name.split(' ')[0] }} has {{ reach.projects|length }} {{ 'product' if reach.projects|length == 1 else 'products' }}. The switcher at the top of the console changes what they work on: the queue, the inboxes, and the knowledge Athena cites.{% else %}{{ who.name.split(' ')[0] }} has no product yet, so they see no cases.{% endif %}</p>
         <ul class="pj-bullets">
-          <li>{{ ui.icon('check', 14) }}<span>{% if reach.inboxes %}Only the {{ reach.inboxes|length }} {{ 'inbox' if reach.inboxes|length == 1 else 'inboxes' }} ticked for them in People: {{ reach.inboxes|join(', ') }}{% else %}Every inbox of their projects{% endif %}</span></li>
-          <li>{{ ui.icon('check', 14) }}<span>Their approval level can differ per project</span></li>
-          {% if reach.team_scope %}<li>{{ ui.icon('check', 14) }}<span>Anything outside their projects reads as not found, even in search</span></li>
-          {% else %}<li>{{ ui.icon('info', 14) }}<span>Per-project access is off, so for now everyone sees every case. Turn on <code>team_scope</code> to narrow it.</span></li>{% endif %}
+          <li>{{ ui.icon('check', 14) }}<span>{% if reach.inboxes %}Only the {{ reach.inboxes|length }} {{ 'inbox' if reach.inboxes|length == 1 else 'inboxes' }} ticked for them in People: {{ reach.inboxes|join(', ') }}{% else %}Every inbox of their products{% endif %}</span></li>
+          <li>{{ ui.icon('check', 14) }}<span>Their approval level can differ per product</span></li>
+          {% if reach.team_scope %}<li>{{ ui.icon('check', 14) }}<span>Anything outside their products reads as not found, even in search</span></li>
+          {% else %}<li>{{ ui.icon('info', 14) }}<span>Per-product access is off, so for now everyone sees every case. Turn on <code>team_scope</code> to narrow it.</span></li>{% endif %}
         </ul>
         <form method="get" action="">
           <label class="sr-only" for="reach-as">Show what someone else sees</label>
           <select id="reach-as" name="as">{% for x in reach.people %}<option value="{{ x.id }}"{% if x.id == who.id %} selected{% endif %}>{{ x.name }} · {{ x.role_label }}</option>{% endfor %}</select>
           <button>Show</button>
         </form>
-        <p class="pj-meta mb-0"><a href="{{ '/settings/people' if route_exists(request, '/settings/people') else '/settings/users' }}">Change their projects in People</a></p>
+        <p class="pj-meta mb-0"><a href="{{ '/settings/people' if route_exists(request, '/settings/people') else '/settings/users' }}">Change their products in People</a></p>
       </div>
       <div class="pj-reach-list">
         {% if reach.projects %}
@@ -102,14 +102,14 @@
           <li class="row">{{ ui.project_tile(x, 28) }}<span class="row-main"><span class="row-title">{{ x.name }}</span></span><span class="row-end">{% if x.level %}{{ ui.tag('approves up to L' ~ x.level) }}{% else %}{{ ui.tag('no approvals', 'muted') }}{% endif %}</span></li>
           {% endfor %}
         </ul>
-        {% else %}{{ ui.empty("No projects", "Give them projects in People.", "layers") }}{% endif %}
+        {% else %}{{ ui.empty("No products", "Give them products in People.", "layers") }}{% endif %}
       </div>
     </div>
   </section>
   {% endif %}
 
   {% call ui.dev_details() %}
-    <p class="pj-muted">Each project is a product record. Its settings keys: <code>logo</code> (served at <code>/products/{id}/logo</code>), <code>auto_send</code> (off | routine | all), <code>slack_channel</code>, <code>brand_guidelines_url</code>. Change them with <code>PUT /api/products/{id}/project</code>; list with <code>GET /api/products</code>. Who can see what: <code>GET /api/me/scope</code>.</p>
+    <p class="pj-muted">A product's settings keys: <code>logo</code> (served at <code>/products/{id}/logo</code>), <code>auto_send</code> (off | routine | all), <code>slack_channel</code>, <code>brand_guidelines_url</code>. Change them with <code>PUT /api/products/{id}/project</code>; list with <code>GET /api/products</code>. Who can see what: <code>GET /api/me/scope</code>.</p>
   {% endcall %}
 </div>
 {% endblock %}

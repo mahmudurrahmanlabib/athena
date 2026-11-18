@@ -62,7 +62,7 @@ def test_add_a_product_keeps_name_and_line_together_and_the_footer_after_the_for
     pair = html[html.index('class="fx-identity-fields"'):]
     pair = pair[:pair.index("</div>\n        </div>")]
     assert 'name="name"' in pair and 'name="description"' in pair  # stacked in one column, same width
-    assert 'class="fx-split-rail"' in html and "Your other projects keep running" in html and "Nothing goes live yet" in html
+    assert 'class="fx-split-rail"' in html and "Your other products keep running" in html and "Nothing goes live yet" in html
     assert 'class="fx-form-foot"' in html and "pj-foot" not in html  # not sticky over the cards any more
     # every text input has a type, so it gets the one input style (the channel was the browser's grey box)
     assert not re.findall(r"<input(?![^>]*\btype=)[^>]*>", html)
@@ -126,7 +126,7 @@ def test_what_someone_sees_opens_on_a_person_with_projects(athena):
     set_user_projects(athena.db, user_id(athena, "sam@example.com"), [k.id], by="test")
     c = signed_in(athena, "ada")
     html = c.get("/settings/projects").text
-    assert "What Sam sees" in html and "Change their projects in People" in html
+    assert "What Sam sees" in html and "Change their products in People" in html
     assert 'class="pj-grid"' in html and "fx-card-state" in html  # the pill sits under the name in every card
     c.__exit__(None, None, None)
 
@@ -134,7 +134,7 @@ def test_what_someone_sees_opens_on_a_person_with_projects(athena):
 def test_a_lead_without_projects_is_told_why_the_list_is_empty(athena):
     c = signed_in(athena, "nadia")
     html = c.get("/products").text
-    assert "No projects of yours yet" in html and "An Admin gives each person their projects in People" in html
+    assert "No products of yours yet" in html and "An Admin gives each person their products in People" in html
     c.__exit__(None, None, None)
 
 

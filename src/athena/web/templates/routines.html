@@ -29,14 +29,14 @@
 {% if in_flow %}
 {{ ui.page_head("What Athena does on her own", "She doesn't wait to be asked. These routines keep every " ~ project_name ~ " case moving and tell the right person early. Switch off anything you'd rather do by hand.", kicker="Proactive work · " ~ project_name) }}
 {% else %}
-{{ ui.page_head("Routines", "What Athena does on her own, per project. She doesn't wait to be asked: these keep every case moving and tell the right person early. Switch off anything you'd rather do by hand.") }}
+{{ ui.page_head("Routines", "What Athena does on her own, per product. She doesn't wait to be asked: these keep every case moving and tell the right person early. Switch off anything you'd rather do by hand.") }}
 {% endif %}
 {% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done'), 'ok', role='status') }}{% endif %}
 
 {% if not in_flow %}
-<section class="card cp-project" aria-label="Project">
+<section class="card cp-project" aria-label="Product">
   {% if choices|length > 1 %}
-  <nav class="seg cp-projects" aria-label="Project">
+  <nav class="seg cp-projects" aria-label="Product">
     {% for x in choices %}<a href="/settings/routines?project={{ x.slug|urlencode }}"{% if x.id == product.id %} aria-current="true"{% endif %}>{{ ui.project_tile(x, 18) }}{{ x.name or x.slug }}</a>{% endfor %}
   </nav>
   {% endif %}
@@ -93,7 +93,7 @@
             {% if r.code %}<span>{{ ui.icon('code', 14) }}Needs no model</span>{% endif %}
             {% if r.last_run is not none %}<span class="rt-last">{{ ui.icon('history', 14) }}{{ ('Last ran ' ~ r.last_run) if r.last_run else 'Not run yet' }}</span>{% endif %}
           </span>
-          {% if r.fixed %}<span class="rt-why">{{ r.fixed }}</span>{% elif not r.feature_on %}<span class="rt-why">Turn it on for this Athena with <code>features: {{ '{' }}{{ r.feature }}: true{{ '}' }}</code> in athena.yaml.</span>{% elif not r.config_on %}<span class="rt-why">Off for every project: <code>{{ r.config_key }}</code> in athena.yaml.</span>{% endif %}
+          {% if r.fixed %}<span class="rt-why">{{ r.fixed }}</span>{% elif not r.feature_on %}<span class="rt-why">Turn it on for this Athena with <code>features: {{ '{' }}{{ r.feature }}: true{{ '}' }}</code> in athena.yaml.</span>{% elif not r.config_on %}<span class="rt-why">Off for every product: <code>{{ r.config_key }}</code> in athena.yaml.</span>{% endif %}
         </span>
       </li>
       {% endfor %}
@@ -126,7 +126,7 @@
     {% if posts %}
     <ul class="rt-posts">
       {% for x in posts %}<li>{{ ui.brand_tile(x.brand, 28) }}<span><b>{{ x.channel }}</b><span>{{ x.what }}</span></span></li>{% endfor %}
-      {% if lead %}<li>{{ ui.avatar(lead, 28) }}<span><b>{{ lead.display_name }}, project lead</b><span>Review tasks, risk flags and low satisfaction scores</span></span></li>{% endif %}
+      {% if lead %}<li>{{ ui.avatar(lead, 28) }}<span><b>{{ lead.display_name }}, product lead</b><span>Review tasks, risk flags and low satisfaction scores</span></span></li>{% endif %}
     </ul>
     {% else %}
     {% set connections = '/settings/connections' if route_exists(request, '/settings/connections') else '/settings/connectors' %}
@@ -135,7 +135,7 @@
   </section>
 </div>
 {% call ui.dev_details() %}
-<p><code>GET /api/routines/{{ product.slug }}</code> lists every routine with its state; <code>PUT</code> the same path with <code>{"stalled": false}</code> switches one (admins and leads). Switches live in the database (kv <code>routines/{{ product.id }}</code>); satisfaction surveys and review invites use the project's <code>feedback.csat</code> and <code>feedback.reviews</code> settings. "Last ran" comes from the records each routine leaves; routines that keep none show no time.</p>
+<p><code>GET /api/routines/{{ product.slug }}</code> lists every routine with its state; <code>PUT</code> the same path with <code>{"stalled": false}</code> switches one (admins and leads). Switches live in the database (kv <code>routines/{{ product.id }}</code>); satisfaction surveys and review invites use the product's <code>feedback.csat</code> and <code>feedback.reviews</code> settings. "Last ran" comes from the records each routine leaves; routines that keep none show no time.</p>
 {% endcall %}
 </div>
 {% endblock %}

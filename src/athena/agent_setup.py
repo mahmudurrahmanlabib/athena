@@ -382,7 +382,7 @@ def hello_text(athena: Athena, principal: Principal, profile: Profile, *, level:
     lines = [f"Hi {esc(first)}, I'm Athena. You're linked as <@{principal.slack_user_id}>, so the Approve buttons I send you "
              "will work for you." if principal.slack_user_id else f"Hi {esc(first)}, I'm Athena.",
              "Here's what " + (esc(who["creator"]["name"]) if who["creator"] else "your admin") + " set up and what you told me:",
-             f"• **Projects:** {esc(who['project_names'] or 'none yet')}"]
+             f"• **Products:** {esc(who['project_names'] or 'none yet')}"]
     if who["inbox_count"]:
         lines.append(f"• **Inboxes:** {who['inbox_count']}")
     lines += [f"• **Hours:** {esc(week['workdays'])} ({esc(profile.timezone)})",

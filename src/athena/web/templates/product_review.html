@@ -11,7 +11,7 @@
 {%- set model_name = start.product.name if start else '' %}
 {% block title %}Review {{ p.name }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
-{% block crumbs %}{{ ui.crumbs(([('Settings', none)] if layout == 'settings_layout.html' else []) + [('Projects', '/settings/projects'), (p.name, '/products/' ~ p.id), ('Review', none)]) }}{% endblock %}
+{% block crumbs %}{{ ui.crumbs(([('Settings', none)] if layout == 'settings_layout.html' else []) + [('Products', '/settings/projects'), (p.name, '/products/' ~ p.id), ('Review', none)]) }}{% endblock %}
 {% block content %}
 <div class="pj-stack fx-container">
   {% if setup %}<div class="wizard-head"><span class="kicker">Step 6 of 6 · Review &amp; hand over</span></div>{% endif %}
@@ -24,7 +24,7 @@
 
   {% if not proposal %}
     {% if running %}{{ ui.empty("Athena is still learning", "The review is ready when she's done.", "sparkles", "/products/" ~ p.id ~ "/learning" ~ q, "See what she's learning") }}
-    {% elif state.key == 'live' %}{{ ui.empty(p.name ~ " is live", "Its settings were approved. To change them, run learning again from the project page.", "check-circle", "/products/" ~ p.id, "Open the project") }}
+    {% elif state.key == 'live' %}{{ ui.empty(p.name ~ " is live", "Its settings were approved. To change them, run learning again from the product page.", "check-circle", "/products/" ~ p.id, "Open the product") }}
     {% else %}{{ ui.empty("Nothing to review yet", "Start learning and Athena will bring a brief and proposed settings here.", "inbox", "/products/" ~ p.id ~ "/learning" ~ q, "Go to learning") }}{% endif %}
   {% else %}
 
@@ -114,7 +114,7 @@
           <div class="pj-setting">
             <div class="pj-setting-head"><b>First reply to every new conversation</b><span class="cluster" style="display:flex;gap:6px">{{ pj.origin(o.ack.origin, model_name) }}{{ ui.tag('L2') }}</span></div>
             <p class="pj-quote">{{ settings.acknowledgment_template }}</p>
-            <p class="pj-meta">{% if auto_ack %}Sent automatically: it's templated, so it doesn't wait for a person.{% else %}Off for every project: a person sends the first reply.{% endif %}</p>
+            <p class="pj-meta">{% if auto_ack %}Sent automatically: it's templated, so it doesn't wait for a person.{% else %}Off for every product: a person sends the first reply.{% endif %}</p>
           </div>
         </div>
 
@@ -152,7 +152,7 @@
       <section class="card pj-form-card">
         <h2 class="pj-h">When you approve</h2>
         <ul class="pj-tl">
-          <li>{{ ui.icon('check-circle', 16) }}<span><b>Right away</b> · {{ p.name }} goes live in Projects, with its logo</span></li>
+          <li>{{ ui.icon('check-circle', 16) }}<span><b>Right away</b> · {{ p.name }} goes live in Products, with its logo</span></li>
           <li>{{ ui.icon('check-circle', 16) }}<span><b>Right away</b> · Athena tells the team she owns it{% if settings.routing.channel %}, and its case threads go to {{ settings.routing.channel }}{% endif %}</span></li>
           <li>{{ ui.icon('check-circle', 16) }}<span><b>Right away</b> · it's in the switcher of everyone in Access</span></li>
           <li>{{ ui.icon('shield', 16) }}<span><b>Always</b> · replies to customers wait for a person unless you allow more; L4 and above always do</span></li>

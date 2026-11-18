@@ -31,7 +31,7 @@
 <div class="cp-page">
 {% call ui.page_head("Goals and daily quests", "Set what good looks like. Athena measures it from records she already keeps and turns each day's real work into a short list of quests. Outcomes count, never volume.", kicker="Team · " ~ project_name) %}
   {% if picker %}
-  <nav class="seg cp-projects" aria-label="Project">
+  <nav class="seg cp-projects" aria-label="Product">
     {% for x in choices %}<a href="/goals?project={{ x.slug|urlencode }}"{% if x.id == product.id %} aria-current="true"{% endif %}>{{ ui.project_tile(x, 18) }}{{ x.name or x.slug }}</a>{% endfor %}
   </nav>
   {% endif %}
@@ -65,7 +65,7 @@
     </div>
     <div class="gl-who">
       {% if person %}{{ ui.avatar(person, 40) }}<span><b>{{ person.display_name }}</b><span class="muted">{{ person.role|replace('_', ' ')|capitalize }} · from their own cases</span></span>
-      {% else %}{{ ui.project_tile(product, 40) }}<span><b>{{ project_name }} team</b><span class="muted">{% if team_count %}{{ team_count }} {{ 'person works' if team_count == 1 else 'people work' }} this project{% else %}Nobody is assigned to this project yet{% endif %}</span></span>{% endif %}
+      {% else %}{{ ui.project_tile(product, 40) }}<span><b>{{ project_name }} team</b><span class="muted">{% if team_count %}{{ team_count }} {{ 'person works' if team_count == 1 else 'people work' }} this product{% else %}Nobody is assigned to this product yet{% endif %}</span></span>{% endif %}
       <span class="gl-period">{{ ui.icon('calendar', 14) }}{{ period_label }}</span>
     </div>
     {% if rows %}
@@ -126,7 +126,7 @@
       {% if not in_flow %}<div class="card-foot"><span>You can change targets and add goals later.</span><button class="primary">Save goals</button></div>{% endif %}
     </form>
     {% else %}
-    {{ ui.empty('No goals yet', "An admin or lead sets this project's goals. Your quests below still come from today's work.", 'target') }}
+    {{ ui.empty('No goals yet', "An admin or lead sets this product's goals. Your quests below still come from today's work.", 'target') }}
     {% endif %}
   </section>
 
@@ -191,7 +191,7 @@
   {% if board %}
   <ol class="list gl-board">{% for r in board %}<li class="row"><span class="gl-rank">{{ r.rank }}</span>{{ ui.avatar({'id': r.id, 'name': r.name}, 32) }}<span class="row-main"><span class="row-title">{{ r.name }}</span></span><span class="row-end"><b>{{ r.points }}</b> pts</span></li>{% endfor %}</ol>
   {% elif lead or on_project %}
-  {{ ui.empty('No support engineers on this project yet', 'The board ranks support engineers who work ' ~ project_name ~ '.', 'users') }}
+  {{ ui.empty('No support engineers on this product yet', 'The board ranks support engineers who work ' ~ project_name ~ '.', 'users') }}
   {% else %}
   <p class="muted">Only {{ project_name }}'s team sees this board.</p>
   {% endif %}
@@ -199,7 +199,7 @@
   <p class="card-foot">Only people on {{ project_name }} see it. Leads and admins aren't ranked against the people they lead, and there is no company-wide board.</p>
 </section>
 {% call ui.dev_details() %}
-<p>Goals live in the <code>goals</code> table, one per metric and project. <code>GET /api/goals/{{ product.slug }}?period=week</code> returns them measured; <code>GET /api/me/quests</code> returns today's quests (also on the morning page), and <code>POST /api/me/quests/{id}/snooze|unsnooze|done</code> acts on one. Quests share the <code>quest_log</code> rows of the Slack briefing.</p>
+<p>Goals live in the <code>goals</code> table, one per metric and product. <code>GET /api/goals/{{ product.slug }}?period=week</code> returns them measured; <code>GET /api/me/quests</code> returns today's quests (also on the morning page), and <code>POST /api/me/quests/{id}/snooze|unsnooze|done</code> acts on one. Quests share the <code>quest_log</code> rows of the Slack briefing.</p>
 {% endcall %}
 </div>
 {% endblock %}

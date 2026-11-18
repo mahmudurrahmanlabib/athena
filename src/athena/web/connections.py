@@ -240,7 +240,7 @@ settings:
 """
 
 POLL_CHOICES = ((300, "Every 5 minutes"), (900, "Every 15 minutes"), (1800, "Every 30 minutes"), (3600, "Every hour"))
-DONE = {"saved": "Saved.", "tested": "Tested. The result is below.", "projects": "Project settings saved.",
+DONE = {"saved": "Saved.", "tested": "Tested. The result is below.", "projects": "Product settings saved.",
         "feed": "Feeds saved.", "listing": "Listings saved.", "tools": "Voice settings saved.",
         "chat_saved": "Voice for chat saved.", "chat_tested": "Tested. The result is below.",
         "chat_picked": "Saved. Athena started you on the account's first ready-made voice; choose another any time.",
@@ -474,7 +474,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         with athena.db.session() as s:
             row = s.get(Product, product_id)
             if row is None:
-                raise HTTPException(404, "no such project")
+                raise HTTPException(404, "no such product")
             merged = dict(row.settings or {})
             for k, v in changes.items():
                 if v in (None, ""):

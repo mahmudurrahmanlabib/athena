@@ -5,7 +5,7 @@
 {% block title %}Teams{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/people.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/people.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block content %}
-{% call ui.page_head("Teams", "A team is a shortcut for giving many people the same projects. Everyone in a team works the projects it gives, on top of the ones you give each person in People. Admins see everything.") %}
+{% call ui.page_head("Teams", "A team is a shortcut for giving many people the same products. Everyone in a team works the products it gives, on top of the ones you give each person in People. Admins see everything.") %}
 <form class="pp-new-team" method="post" action="/settings/teams">
   <input type="hidden" name="token" value="{{ csrf }}">
   <label class="sr-only" for="new-team">New team name</label>
@@ -14,7 +14,7 @@
 </form>
 {% endcall %}
 
-{% if done == 'deleted' %}{{ ui.callout("Team deleted. Its people keep the projects you gave them directly in People.", 'ok') }}{% endif %}
+{% if done == 'deleted' %}{{ ui.callout("Team deleted. Its people keep the products you gave them directly in People.", 'ok') }}{% endif %}
 {% if unworked %}
 {% call ui.callout(tone='warn', title='Nobody works ' ~ (unworked|map(attribute='name')|join(', ')) ~ ' yet') %}<span>Only Admins see that work. Give it to a team here, or to people in <a href="/settings/users">People</a>.</span>{% endcall %}
 {% endif %}
@@ -28,7 +28,7 @@
       <span class="pp-team-name"><b>{{ t.name or t.slug }}</b><span class="mono">{{ t.slug }}</span></span>
       <a class="btn icon sm" href="/settings/teams/{{ t.id }}" aria-label="Edit {{ t.name or t.slug }}">{{ ui.icon('edit', 16) }}</a>
     </div>
-    <div class="pp-gives"><span>Gives</span>{% for x in c.gives %}<span class="pp-proj-chip">{{ ui.project_tile(x, 22) }}{{ x.name or x.slug }}</span>{% else %}<span>no projects yet</span>{% endfor %}</div>
+    <div class="pp-gives"><span>Gives</span>{% for x in c.gives %}<span class="pp-proj-chip">{{ ui.project_tile(x, 22) }}{{ x.name or x.slug }}</span>{% else %}<span>no products yet</span>{% endfor %}</div>
     <ul class="pp-members" aria-label="People in {{ t.name or t.slug }}">
       {%- for u in c.members %}
       <li>{{ ui.avatar(u, 28) }}<span>{{ u.name or u.email or u.id }}</span><span class="meta">{{ labels.get(u.role, u.role) }}{% if u.disabled %} · disabled{% endif %}</span></li>
@@ -41,8 +41,8 @@
 </section>
 <section class="pp-team-how" aria-label="How teams work">
     <b>{{ ui.icon('users', 16) }}{% if cards %}Teams are a shortcut{% else %}No teams yet{% endif %}</b>
-    <p>Each person’s projects, inboxes and approval levels live in <a href="/settings/users">People</a>. A team adds the projects it gives to everyone in it, and a level set on the person beats the team’s.</p>
-    <p>Deleting a team takes away only the projects it gave. Nothing else is deleted.</p>
+    <p>Each person’s products, inboxes and approval levels live in <a href="/settings/users">People</a>. A team adds the products it gives to everyone in it, and a level set on the person beats the team’s.</p>
+    <p>Deleting a team takes away only the products it gave. Nothing else is deleted.</p>
 </section>
 
 <section class="pp-group pp-who" aria-labelledby="who-h" data-redraw id="pp-who">
@@ -55,11 +55,11 @@
 </section>
 
 <section class="pp-group pp-who" aria-labelledby="un-h">
-  <div class="pp-group-head"><h2 class="eyebrow" id="un-h">Cases with no project yet</h2><span class="pp-saved" data-saved role="status" aria-live="polite">{% if done == 'saved' %}Saved{% endif %}</span></div>
+  <div class="pp-group-head"><h2 class="eyebrow" id="un-h">Cases with no product yet</h2><span class="pp-saved" data-saved role="status" aria-live="polite">{% if done == 'saved' %}Saved{% endif %}</span></div>
   <form method="post" action="/settings/teams/unassigned" data-autosave class="pp-box">
     <input type="hidden" name="token" value="{{ csrf }}">
     <div class="pp-line">
-      <span class="pp-line-text"><span id="un-l">Every Lead, Support engineer and Viewer sees them</span><span class="meta">On: someone triages them. Off: only Admins see them until a project is set, so make sure an Admin triages every day.</span></span>
+      <span class="pp-line-text"><span id="un-l">Every Lead, Support engineer and Viewer sees them</span><span class="meta">On: someone triages them. Off: only Admins see them until a product is set, so make sure an Admin triages every day.</span></span>
       <label class="toggle"><input type="checkbox" role="switch" name="visible" value="on" aria-labelledby="un-l"{% if settings.unassigned_cases_visible %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span></label>
       <button class="sm save-btn">Save</button>
     </div>
@@ -98,12 +98,12 @@
     <summary>{{ ui.icon('shield-check', 16) }}<span>How access is enforced</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
     <div class="fold-body">
       <p class="mb-0">The same rule runs in the database queries and in the approval gate, everywhere a person reaches Athena: the console and the JSON API; approve, reject and edit, and again at the moment a send goes out; and Athena’s tools when a person drives them (web chat, ACP, and MCP from their own Claude).</p>
-      <p class="mb-0">A case or draft outside someone’s projects reads as “not found”, the same as a case that doesn’t exist, so nothing leaks. If someone loses access after approving a draft, their approval no longer counts.</p>
+      <p class="mb-0">A case or draft outside someone’s products reads as “not found”, the same as a case that doesn’t exist, so nothing leaks. If someone loses access after approving a draft, their approval no longer counts.</p>
     </div>
   </details>
   {% call ui.dev_details() %}
   <span>What the signed-in person can see and approve: <code>GET /api/me/scope</code>. Teams: <code>/api/teams</code>, <code>PUT /api/users/{id}/teams</code>, <code>/api/product-levels</code>. One person: <code>GET /api/users/{id}/access</code>, <code>POST /api/users/{id}/projects</code>, <code>POST /api/users/{id}/inboxes</code>.</span>
-  <span>Personal connectors in athena.yaml: <code>owner: &lt;account id&gt;</code> and <code>shared_with_team: &lt;team slug&gt;</code>. Cases with no project: <code>unassigned_cases_visible</code> in <code>/api/access</code>.</span>
+  <span>Personal connectors in athena.yaml: <code>owner: &lt;account id&gt;</code> and <code>shared_with_team: &lt;team slug&gt;</code>. Cases with no product: <code>unassigned_cases_visible</code> in <code>/api/access</code>.</span>
   {% endcall %}
 </div>
 {% endblock %}

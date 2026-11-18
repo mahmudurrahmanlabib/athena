@@ -106,7 +106,7 @@ def projects_for_page(athena: Athena, p: Principal) -> list[Product]:
 def resolve_product(athena: Athena, slug: str, p: Principal) -> Product:
     product = athena.products.resolve(slug) or athena.products.get(slug)
     if product is None or not scope_for(athena.identity.get(p.id) or p).allows(product.id):
-        raise HTTPException(404, f"unknown project {slug}")
+        raise HTTPException(404, f"unknown product {slug}")
     return product
 
 
@@ -209,7 +209,7 @@ def where_they_post(athena: Athena, product: Product, rows: list[dict[str, Any]]
     slack_channel = (product.settings or {}).get("slack_channel")
     if slack_channel:
         out.insert(0, {"brand": "slack", "channel": str(slack_channel),
-                       "what": f"{product.name or product.slug}'s own channel, set on the project", "connector": ""})
+                       "what": f"{product.name or product.slug}'s own channel, set on the product", "connector": ""})
     return out
 
 
@@ -218,7 +218,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
 
     def manager(p: Principal) -> None:
         if not can_manage(p):
-            raise HTTPException(403, "only an admin or a lead can change a project's routines")
+            raise HTTPException(403, "only an admin or a lead can change a product's routines")
 
     def back(url: str, error: str | None = None, done: str | None = None) -> RedirectResponse:
         return RedirectResponse(with_query(url, error=error) if error else with_query(url, done=done), status_code=303)
@@ -475,7 +475,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         product = resolve_product(athena, slug, p)
         form = await form_of(request, p)
         if not athena.techwatch.settings(product).get("repos"):
-            return back(tw_url(product, form), error="Add the project's repository first")
+            return back(tw_url(product, form), error="Add the product's repository first")
         async with httpx.AsyncClient(timeout=30.0, transport=athena.techwatch.transport,
                                      headers={"User-Agent": "Athena-Support/0.1"}) as http:
             errors = await athena.techwatch.refresh_stack(product, http)

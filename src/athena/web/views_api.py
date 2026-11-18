@@ -102,7 +102,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             return None
         found = next((x for x in projects(p) if project in (x.id, x.slug)), None)
         if found is None:
-            raise HTTPException(404, "no such project")
+            raise HTTPException(404, "no such product")
         return found
 
     def project_json(product: Product | None) -> dict[str, Any] | None:
@@ -304,7 +304,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
         by_project: dict[str, dict[str, Any]] = {}
         for x in rows:
             key = (x["project"] or {}).get("id") or ""
-            by_project.setdefault(key, {"id": key or None, "name": (x["project"] or {}).get("name") or "No project", "count": 0})["count"] += 1
+            by_project.setdefault(key, {"id": key or None, "name": (x["project"] or {}).get("name") or "No product", "count": 0})["count"] += 1
         shown = [x for x in in_project if not kind or x["kind"] == kind]
         return {"drafts": shown, "total": len(rows), "kinds": sorted(kinds.values(), key=lambda k: -k["count"]),
                 "projects": sorted(by_project.values(), key=lambda k: (k["id"] is None, k["name"])),

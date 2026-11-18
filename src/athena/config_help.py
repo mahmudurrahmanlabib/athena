@@ -102,7 +102,7 @@ LABELS: dict[str, str] = {
 HELP: dict[str, str] = {
     "organization_id": "Keeps this install's records apart in a shared database. Change it only on a fresh install.",
     "organization_name": "The company Athena works for. Empty: she names no company.",
-    "products": "Products Athena supports. Projects added in the console join these.",
+    "products": "Products Athena supports. Products added in the console join these.",
     "data_dir": "Where the SQLite database, uploads and keys live.",
     "database_url": "PostgreSQL instead of SQLite in the data folder, e.g. postgresql+psycopg://…",
     "timezone": "For briefings, shifts and reports, e.g. Asia/Dhaka or Europe/Berlin.",

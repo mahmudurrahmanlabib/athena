@@ -85,7 +85,7 @@ def test_profile_page_shows_every_choice_and_the_shell_links_to_it(client, athen
     html = client.get("/account/profile").text
     for words in ("Your profile", "Nothing here is set once", "Where your photo comes from", "From Gravatar (sam@example.com)",
                   "Gravatar profile URL", "Upload a photo", "About you", "Managed by your admin", "Everything you set up can be changed",
-                  "Mon–Fri 09:00–17:30 · briefing at 08:45", "Athena sends my replies: Off", "Projects you can see",
+                  "Mon–Fri 09:00–17:30 · briefing at 08:45", "Athena sends my replies: Off", "Products you can see",
                   'href="/account/hours"', 'href="/account/calendar"', 'href="/account#password"'):
         assert words in html, words
     assert 'href="/account/profile"' in client.get("/").text, "the avatar menu links to Your profile"
@@ -137,7 +137,7 @@ def test_auto_send_choice_is_capped_by_the_admin_and_the_projects(client, athena
     assert choose("routine").status_code == 422, "no project allows it yet"
     klasio = product(athena, "Klasio", auto_send="routine")
     set_user_projects(athena.db, sam.id, [klasio.id], by="test")
-    assert choose("all").json()["error"].startswith("your projects allow at most")
+    assert choose("all").json()["error"].startswith("your products allow at most")
     assert choose("routine").json()["ok"] is True and get_profile(athena.db, sam.id).auto_send == "routine"
     html = client.get("/account/profile").text
     assert "Athena sends my replies: Routine only" in html and "Allowed by your admin" in html
@@ -151,7 +151,7 @@ def test_projects_you_can_see_with_their_inboxes(client, athena, sam):
     klasio, dokan = product(athena, "Klasio"), product(athena, "Dokan")
     set_user_projects(athena.db, sam.id, [klasio.id, dokan.id], by="test")
     html = client.get("/account/profile").text
-    assert "Klasio" in html and "Dokan" in html and "Every inbox of this project" in html
+    assert "Klasio" in html and "Dokan" in html and "Every inbox of this product" in html
     set_user_inboxes(athena.db, sam.id, ["desk"], by="test")
     assert "Inboxes: desk" in client.get("/account/profile").text
 

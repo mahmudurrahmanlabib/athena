@@ -274,7 +274,7 @@ async def test_connect_with_email_and_password_checks_who_they_are_and_their_mai
     card = await connect_sam(athena)
     assert card["state"] == "connected" and card["words"] == "Signed in as Sam Rivera · Support, Billing"
     assert card["user"] == {"id": 7, "name": "Sam Rivera", "email": "sam@fs.example", "role": "User"}
-    assert card["access"]["ok"] is True and card["access_words"] == "Sees every mailbox of your projects."
+    assert card["access"]["ok"] is True and card["access_words"] == "Sees every mailbox of your products."
     assert [(m["mailbox"], m["project"]) for m in card["access"]["mailboxes"]] == [("Support", "Klasio"), ("Billing", "Dokan")] or \
         sorted((m["mailbox"], m["project"]) for m in card["access"]["mailboxes"]) == [("Billing", "Dokan"), ("Support", "Klasio")]
     assert fake.emails_of("whoami") == ["sam@fs.example"] and fake.emails_of("list_mailboxes") == ["sam@fs.example"]
@@ -297,7 +297,7 @@ async def test_cookie_sign_in_and_the_access_comparison_names_the_missing_mailbo
     assert fsp.summary(athena, athena.ids["priya"])["line"] == "✗ No access to Billing (Dokan)"
     assert fsp.summary(athena, athena.ids["sam"])["line"] == "Not connected"
     await connect_sam(athena)
-    assert fsp.summary(athena, athena.ids["sam"])["line"] == "✓ All their projects’ mailboxes"
+    assert fsp.summary(athena, athena.ids["sam"])["line"] == "✓ All their products’ mailboxes"
     with pytest.raises(fsp.ConnectError, match="cookie"):
         await fsp.connect(athena, principal(athena, "priya"), method="cookie", cookie="hello")
     with pytest.raises(fsp.ConnectError, match="control character"):
@@ -507,7 +507,7 @@ def test_the_card_connects_tests_and_disconnects_and_never_shows_the_password(at
     assert r.status_code == 303 and r.headers["location"] == "/account/ai?done=fs-connected#freescout"
     page = client.get("/account/ai").text
     assert "Signed in as Sam Rivera · Support, Billing" in page and SAM_FS_PASSWORD not in page
-    assert "Sees every mailbox of your projects." in page
+    assert "Sees every mailbox of your products." in page
     body = client.get("/api/me/freescout").json()
     assert body["state"] == "connected" and SAM_FS_PASSWORD not in json.dumps(body)
     r = client.post("/account/freescout/test", data={"token": t}, follow_redirects=False)

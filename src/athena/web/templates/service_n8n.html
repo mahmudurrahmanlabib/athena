@@ -25,7 +25,7 @@
     {% if url %}<input type="hidden" name="url" value="{{ url }}">{% else %}{{ ui.field("Webhook URL", "url", type="url", required=true, placeholder="https://n8n.example.com/webhook/licence-lookup", id="wf-new-url") }}{% endif %}
     {{ ui.field("Tool name", "name", name, required=true, hint="Becomes n8n_<name>: lowercase, digits and _", id="wf-name-" ~ (name or 'new')) }}
     <div class="field"><label class="field-label" for="wf-level-{{ name or 'new' }}">Level</label><select id="wf-level-{{ name or 'new' }}" name="level">{% for n, what, who in levels %}<option value="{{ n }}"{% if n == 3 %} selected{% endif %}>L{{ n }} · {{ who }}</option>{% endfor %}</select></div>
-    <div class="field"><label class="field-label" for="wf-product-{{ name or 'new' }}">Project</label><select id="wf-product-{{ name or 'new' }}" name="product"><option value="">Every project</option>{% for x in products %}<option value="{{ x.id }}">{{ x.name or x.slug }}</option>{% endfor %}</select></div>
+    <div class="field"><label class="field-label" for="wf-product-{{ name or 'new' }}">Product</label><select id="wf-product-{{ name or 'new' }}" name="product"><option value="">Every product</option>{% for x in products %}<option value="{{ x.id }}">{{ x.name or x.slug }}</option>{% endfor %}</select></div>
   </div>
   {{ ui.field("What it does, for Athena", "description", description, type="textarea", required=true, hint="Say what the workflow does and when to use it.", id="wf-desc-" ~ (name or 'new')) }}
   <label class="check"><input type="checkbox" name="changes_customer_data"> It changes customer data (a refund, a licence, a trial): L4 at least</label>
@@ -112,7 +112,7 @@
         <input type="hidden" name="token" value="{{ csrf }}">
         <div class="cb-workflow-head">
           <span class="row-main"><span class="row-title">{{ t.description[:60] }}{% if t.description|length > 60 %}…{% endif %} {{ ui.tag(t.tool, 'muted', mono=true) }}</span>
-            <span class="row-meta">POST {{ t.url }}{% if t.product_id %} · {{ names.get(t.product_id, 'one project') }} only{% endif %}</span></span>
+            <span class="row-meta">POST {{ t.url }}{% if t.product_id %} · {{ names.get(t.product_id, 'one product') }} only{% endif %}</span></span>
           {% if t.changes_customer_data %}{{ ui.pill('Changes customer data', 'bad') }}{% elif t.level == 0 %}{{ ui.pill('Read-only', 'ok') }}{% endif %}
           {{ ui.toggle('enabled', checked=t.enabled, aria_label='Offer ' ~ t.tool ~ ' to Athena', disabled=not can_edit_tools) }}
         </div>
@@ -197,7 +197,7 @@
     <ul class="cb-levels">
       <li>{{ ui.icon('lock', 16) }}<span><b>No secrets in URLs.</b> A workflow that needs a token gets a header name and the environment variable that holds it.</span></li>
       <li>{{ ui.icon('clock', 16) }}<span><b>Timeout, 30 seconds by default.</b> A slow workflow fails the call and leaves a note.</span></li>
-      <li>{{ ui.icon('layers', 16) }}<span><b>Scoped to a project.</b> A project's workflows are offered only on its cases.</span></li>
+      <li>{{ ui.icon('layers', 16) }}<span><b>Scoped to a product.</b> A product's workflows are offered only on its cases.</span></li>
     </ul>
   </div>
 </aside>

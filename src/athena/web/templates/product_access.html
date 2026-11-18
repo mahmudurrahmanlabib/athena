@@ -9,7 +9,7 @@
 {%- set candidates = people|rejectattr('role', 'equalto', 'admin')|list %}
 <section class="card pj-form-card fx-access" id="access" aria-labelledby="access-h">
   <div class="card-head" style="margin:0">
-    <div><h2 id="access-h" class="pj-h">Access</h2><p class="pj-sub">Who gets the {{ p.name }} project, which inboxes it brings, and what Athena may send on her own.</p></div>
+    <div><h2 id="access-h" class="pj-h">Access</h2><p class="pj-sub">Who gets {{ p.name }}, which inboxes it brings, and what Athena may send on her own.</p></div>
     <a href="{{ people_href }}">Change roles in People</a>
   </div>
   {% if is_admin %}
@@ -18,21 +18,21 @@
     <div class="pj-stack" style="gap:8px">
       <h3 class="eyebrow">People</h3>
       {% if candidates %}<div class="fx-people" role="group" aria-label="People">{% for x in candidates %}{{ pj.person_pick(x, 'members', x.id in member_ids) }}{% endfor %}</div>
-      {% else %}<p class="pj-muted">Nobody but Admins yet. Admins see every project.</p>{% endif %}
+      {% else %}<p class="pj-muted">Nobody but Admins yet. Admins see every product.</p>{% endif %}
       {%- set owners = [] %}{% for t in teams if p.id in t.products %}{% set _ = owners.append(t.name) %}{% endfor %}
-      {% if owners %}<p class="pj-meta">Teams that own this project add their people too: {{ owners|join(', ') }} (Settings → Teams).</p>{% endif %}
-      <p class="pj-meta">Admins see every project. Not listed? They won't see {{ p.name }}{% if teams_on is defined and teams_on %}, even in search{% endif %}.</p>
+      {% if owners %}<p class="pj-meta">Teams that own this product add their people too: {{ owners|join(', ') }} (Settings → Teams).</p>{% endif %}
+      <p class="pj-meta">Admins see every product. Not listed? They won't see {{ p.name }}{% if teams_on is defined and teams_on %}, even in search{% endif %}.</p>
     </div>
     <div class="pj-stack" style="gap:8px">
       <h3 class="eyebrow">Inboxes</h3>
       {%- set offer = inboxes|selectattr('product_id', 'none')|list + attached %}
       {% if offer %}<ul class="list fx-checklist">{% for i in offer|sort(attribute='name') %}{{ pj.inbox_pick(i, i.product_id == p.id) }}{% endfor %}</ul>
-      {% else %}<p class="pj-muted">No free inbox. Inboxes in other projects stay there.</p>{% endif %}
+      {% else %}<p class="pj-muted">No free inbox. Inboxes in other products stay there.</p>{% endif %}
       <p class="pj-meta">Each person connects their own Crisp operator account during their setup.</p>
     </div>
     <div class="fx-channel fx-channel-flat">
       {{ ui.brand_tile('slack', 32) }}
-      <div class="fx-channel-text"><label class="pj-h" for="f-ch-{{ p.id }}">Team chat channel</label><p class="pj-sub">A channel you already have, for this project's threads and notices.</p></div>
+      <div class="fx-channel-text"><label class="pj-h" for="f-ch-{{ p.id }}">Team chat channel</label><p class="pj-sub">A channel you already have, for this product's threads and notices.</p></div>
       <div class="fx-channel-input">
         <input type="text" id="f-ch-{{ p.id }}" name="slack_channel" value="{{ (p.settings or {}).get('slack_channel', '') }}" placeholder="#{{ p.slug }}-support" list="pj-channels-access" autocomplete="off">
         <datalist id="pj-channels-access">{% for ch in channels %}<option value="{{ ch }}">{% endfor %}</datalist>
@@ -43,7 +43,7 @@
       <div class="choices cols">
         {% for key in ('off', 'routine', 'all') %}{{ ui.choice('auto_send', key, auto_send_labels[key][0], auto_send_labels[key][1], checked=mode == key) }}{% endfor %}
       </div>
-      <p class="pj-meta">The most this project allows. Each person still opts in for themselves and can't go past it. A send waits 60 seconds and can be cancelled; refunds, security, flagged customers and L4+ always wait for a person.{% if not features.get('auto_send') %} Auto-send is off for this whole install right now (<code>features: {auto_send: true}</code>).{% endif %}</p>
+      <p class="pj-meta">The most this product allows. Each person still opts in for themselves and can't go past it. A send waits 60 seconds and can be cancelled; refunds, security, flagged customers and L4+ always wait for a person.{% if not features.get('auto_send') %} Auto-send is off for this whole install right now (<code>features: {auto_send: true}</code>).{% endif %}</p>
     </fieldset>
     <div class="actions"><button class="primary">Save access</button><span class="pj-meta">Changes save right away and are recorded in the audit log.</span></div>
   </form>

@@ -4,7 +4,7 @@
 
 organization_id: default
 # organization_name: Your Company   # the setup wizard asks; customer messages sign off as "Support Team" until set
-# products: [your-product]         # or add them any time in the console (Projects → Add a product)
+# products: [your-product]         # or add them any time in the console (Products → Add a product)
 timezone: Asia/Dhaka
 data_dir: ./data
 # database_url: postgresql+psycopg://athena:${POSTGRES_PASSWORD}@db:5432/athena   # default: SQLite in data_dir

@@ -182,7 +182,7 @@
             {%- endfor %}
           </div>
           {% if send.names|length > 1 %}
-          <p class="field-hint">What that means per project: {% for pid, mode in send.effective.items() %}{{ send.names[pid] }} {{ (send_options|selectattr(0, 'equalto', mode)|first)[2]|lower }}{% if not loop.last %} · {% endif %}{% endfor %}.</p>
+          <p class="field-hint">What that means per product: {% for pid, mode in send.effective.items() %}{{ send.names[pid] }} {{ (send_options|selectattr(0, 'equalto', mode)|first)[2]|lower }}{% if not loop.last %} · {% endif %}{% endfor %}.</p>
           {% endif %}
           <div class="ev-form-foot" data-save-button><button class="primary sm">Save</button></div>
         </form>
@@ -192,7 +192,7 @@
   </div>
 
   <div id="projects" class="ev-group">
-    <div class="spread"><h3 class="eyebrow">Projects you can see</h3><span class="meta cluster">{{ ui.icon('lock', 14) }}Ask your admin to change</span></div>
+    <div class="spread"><h3 class="eyebrow">Products you can see</h3><span class="meta cluster">{{ ui.icon('lock', 14) }}Ask your admin to change</span></div>
     {% if my_projects %}
     <div class="list">
       {%- for row in my_projects %}
@@ -200,14 +200,14 @@
       <div class="row">
         {{ ui.project_tile(row.product, 32) }}
         <span class="row-main"><span class="row-title">{{ row.product.name or row.product.slug }}</span>
-          <span class="row-meta">{% if row.all_inboxes %}Every inbox of this project{% elif names %}Inboxes: {{ names|join(', ') }}{% else %}None of your inboxes{% endif %}</span></span>
+          <span class="row-meta">{% if row.all_inboxes %}Every inbox of this product{% elif names %}Inboxes: {{ names|join(', ') }}{% else %}None of your inboxes{% endif %}</span></span>
         <span class="row-end ev-tiles">{% for ib in row.inboxes %}{{ ui.brand_tile(ib.type, 24, alt=ib.name) }}{% endfor %}</span>
       </div>
       {%- endfor %}
     </div>
-    <p class="section-foot">{{ creator or 'Your admin' }} chose these projects, their inboxes and your approval levels. Switch between projects from the project menu; to add or remove one, ask an admin.</p>
+    <p class="section-foot">{{ creator or 'Your admin' }} chose these products, their inboxes and your approval levels. Switch between products from the product menu; to add or remove one, ask an admin.</p>
     {% else %}
-    {{ ui.empty("No projects yet", "An admin assigns you projects and their inboxes.", "layers") }}
+    {{ ui.empty("No products yet", "An admin assigns you products and their inboxes.", "layers") }}
     {% endif %}
   </div>
 </section>

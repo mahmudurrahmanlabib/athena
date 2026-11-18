@@ -160,13 +160,13 @@ class ChatSetup:
         if not wanted:
             if len(mine) == 1:
                 return mine[0]
-            raise Refusal(f"Which project? Yours: {_names(mine)}.")
+            raise Refusal(f"Which product? Yours: {_names(mine)}.")
         found = self.athena.products.resolve(wanted) or self.athena.products.get(wanted)
         if found is None:
             low = wanted.lower()
             found = next((x for x in mine if (x.name or "").lower() == low or x.slug == slugify(wanted)), None)
         if found is None or found.id not in {x.id for x in mine}:
-            raise Refusal(f"I can't find a project called '{wanted}' that you work. Yours: {_names(mine)}.")
+            raise Refusal(f"I can't find a product called '{wanted}' that you work. Yours: {_names(mine)}.")
         return found
 
     @staticmethod
@@ -174,7 +174,7 @@ class ChatSetup:
         from .web.routines import can_manage
 
         if not can_manage(p):
-            raise Refusal(f"Only Admins and Leads change a project's {what}. You can see them with show_projects; "
+            raise Refusal(f"Only Admins and Leads change a product's {what}. You can see them with show_projects; "
                           "ask your Lead to change them.")
 
     @staticmethod
@@ -219,13 +219,13 @@ class ChatSetup:
                                   f"{'' if g.enabled else ' (off)'}" for g in gs if g.metric in goals_mod.METRICS],
                         "routines_on": f"{sum(1 for r in rows if r['on'])} of {len(rows)}"})
         if not out:
-            return "You don't work any projects yet. An Admin assigns them in Settings → People."
+            return "You don't work any products yet. An Admin assigns them in Settings → People."
         return {"projects": out, "you_can_change": self._can(p)}
 
     def _can(self, p: Principal) -> str:
         from .web.routines import can_manage
 
-        return ("goals and routines of these projects" if can_manage(p)
+        return ("goals and routines of these products" if can_manage(p)
                 else "nothing here: Admins and Leads change goals and routines")
 
     def project_detail(self, p: Principal, x: Product) -> dict[str, Any]:
@@ -266,7 +266,7 @@ class ChatSetup:
         names = {x.id: x.name or x.slug for x in self.athena.products.all()}
         rows = [w for w in store.all(product_ids=ids) if only is None or w.product_id == only]
         if not rows:
-            return "No watched pages yet." if only is None else "No watched pages for that project yet."
+            return "No watched pages yet." if only is None else "No watched pages for that product yet."
         return [{"id": w.id, "label": w.label or w.url, "url": w.url, "project": names.get(w.product_id or "", "none"),
                  "checked": _every(int(w.every_minutes or 60)), "on": bool(w.enabled),
                  "last_checked": w.last_checked_at.isoformat(timespec="minutes") if w.last_checked_at else None,
@@ -278,7 +278,7 @@ class ChatSetup:
 
         p = self.person(ctx)
         if p.role not in ("admin", "lead"):
-            raise Refusal("Admins and Leads see who works which project. Your own projects are in show_projects.")
+            raise Refusal("Admins and Leads see who works which product. Your own products are in show_projects.")
         names = {x.id: x.name or x.slug for x in self.athena.products.all()}
         accounts = getattr(self.athena, "accounts", None)
         if accounts is None:
@@ -293,7 +293,7 @@ class ChatSetup:
             people = [x for x in self.athena.identity.all() if x.id in ids or x.id == p.id]
         out = []
         for x in people:
-            works = ["every project"] if x.role == "admin" else sorted(
+            works = ["every product"] if x.role == "admin" else sorted(
                 names[pr.id] for pr in access_mod.projects_for(self.athena.db, x, team_scope=team_scope) if pr.id in allowed)
             out.append({"name": x.display_name, "email": x.email, "role": ROLE_LABELS.get(x.role, x.role), "projects": works})
         return out
@@ -414,7 +414,7 @@ class ChatSetup:
         parts: list[str] = []
         if on is not None:
             if r.fixed and not on:
-                raise Refusal(f"{r.name} can't be switched off per project: {r.fixed}")
+                raise Refusal(f"{r.name} can't be switched off per product: {r.fixed}")
             if r.feature and not self.athena.config.feature(r.feature) and on:
                 raise Refusal(f"{r.name} is off for this Athena (features.{r.feature}). An Admin can turn it on first.")
             if bool(on) != row["switch_on"]:
@@ -423,9 +423,9 @@ class ChatSetup:
         if level is not None:
             if kind is None:
                 raise Refusal(f"{r.name} always runs at L{row['level']} ({routines_mod.GATE_WORDS.get(row['level'], '')}); "
-                              "that level is set in code, not per project.")
+                              "that level is set in code, not per product.")
             if not self.athena.levels.enabled:
-                raise Refusal("Per-project levels are off for this Athena (features.product_levels). An Admin can turn "
+                raise Refusal("Per-product levels are off for this Athena (features.product_levels). An Admin can turn "
                               "them on.")
             action = f"draft:{kind}"
             default = self.athena.levels.catalog()[action]
@@ -433,7 +433,7 @@ class ChatSetup:
             if not Level.READ <= int(level) <= Level.RESTRICTED:
                 raise Refusal("A level is 0 to 5.")
             if int(level) < floor:
-                raise Refusal(f"{r.name} can't go below L{floor} for a project: what needs a person by default always "
+                raise Refusal(f"{r.name} can't go below L{floor} for a product: what needs a person by default always "
                               "does.")
             current = self.athena.levels.for_draft(kind, x.id, row["level"])
             if int(level) != current:
@@ -484,7 +484,7 @@ class ChatSetup:
             product = self.project(p, i["project"]) if p.role != "operator" else (
                 self.athena.products.resolve(i["project"]) or self.athena.products.get(i["project"]))
             if product is None or (ids is not None and product.id not in ids):
-                raise Refusal(f"I can't find a project called '{i['project']}' that you work.")
+                raise Refusal(f"I can't find a product called '{i['project']}' that you work.")
         fields: dict[str, Any] = {}
         if i.get("label"):
             fields["label"] = str(i["label"]).strip()[:200]
@@ -499,7 +499,7 @@ class ChatSetup:
         existing = next((w for w in store.all() if w.url == clean["url"]), None)
         if existing is not None:
             if ids is not None and existing.product_id and existing.product_id not in ids:
-                raise Refusal("That page is already watched for a project you don't work.")
+                raise Refusal("That page is already watched for a product you don't work.")
             changes = {k: v for k, v in clean.items() if k != "url" and getattr(existing, k) != v}
             if not existing.enabled:
                 changes["enabled"] = True
@@ -547,18 +547,18 @@ class ChatSetup:
     def plan_project(self, i: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
         p = self.person(ctx)
         if not (p.role == "admin" or p.max_level >= Level.PRIVILEGED):  # web/products.py is_lead
-            raise Refusal("Admins and Leads add projects. Ask your Lead or an Admin.")
+            raise Refusal("Admins and Leads add products. Ask your Lead or an Admin.")
         if not self.athena.config.feature("product_onboarding"):
-            raise Refusal("Learning projects is off for this Athena (features.product_onboarding). An Admin can turn "
+            raise Refusal("Learning products is off for this Athena (features.product_onboarding). An Admin can turn "
                           "it on.")
         name = " ".join(str(i["name"]).split())[:200]
         if not slugify(name):
-            raise Refusal("Give the project a name.")
+            raise Refusal("Give the product a name.")
         existing = self.athena.products.resolve(name)
         if existing is not None and (existing.onboarded_at is not None or self.athena.sources.list(existing.id)
                                      or self.athena.onboarding.status(existing.id)):
-            raise Refusal(f"There's already a project called {existing.name}. Add sources to it from its page in "
-                          "Projects.")
+            raise Refusal(f"There's already a product called {existing.name}. Add sources to it from its page in "
+                          "Products.")
         sources = []
         for kind, schedule in SOURCES:
             url = str(i.get(kind) or "").strip()
@@ -574,7 +574,7 @@ class ChatSetup:
             raise Refusal("Give me at least one address to learn it from: its website, docs, status page, changelog or "
                           "pricing page.")
         where = ", ".join(urlparse(u).hostname + (urlparse(u).path.rstrip("/") or "") for _, u, _ in sources)
-        summary = f"Add the project {name}" + (f" and start learning it from {where}" if learn else
+        summary = f"Add the product {name}" + (f" and start learning it from {where}" if learn else
                                                (f" with its sources {where}" if sources else ""))
         return summary, {"p": p, "name": name, "existing": existing, "sources": sources, "learn": learn}
 
@@ -599,7 +599,7 @@ class ChatSetup:
                     s.flush()
                     product_id = row.id
             except IntegrityError:
-                raise Refusal(f"There's already a project called {name}.") from None
+                raise Refusal(f"There's already a product called {name}.") from None
         athena.db.audit(self.org, p.id, "product.created", product_id=product_id, name=name, via="chat")
         notes = []
         from .sources import SourceError
@@ -618,7 +618,7 @@ class ChatSetup:
             said += " " + self.learn(product_id, by=p.id, here=ctx.origin == "web")
         if notes:
             said += " Some sources weren't added: " + "; ".join(notes)
-        return said + " It's under Projects in the Athena tab."
+        return said + " It's under Products in the Athena tab."
 
     def learn(self, product_id: str, *, by: str, here: bool) -> str:
         """Start learning a project: now, in the server itself; from anywhere else, on the server's next round."""
@@ -652,7 +652,7 @@ class ChatSetup:
         return started
 
     def _who(self, ref: str) -> Any:
-        accounts = self.account("Projects per person")
+        accounts = self.account("Products per person")
         wanted = ref.strip().lower()
         people = accounts.list(include_disabled=False)
         hit = [u for u in people if wanted in (u.id.lower(), (u.email or "").lower())]
@@ -670,26 +670,26 @@ class ChatSetup:
         from . import access as access_mod
 
         p = self.person(ctx)
-        self.admin(p, "give people projects")
+        self.admin(p, "give people products")
         user = self._who(str(i["person"]))
         who = user.name or user.email or user.id
         if user.role == "admin":
-            raise Refusal(f"{who} is an Admin, and Admins see every project already.")
+            raise Refusal(f"{who} is an Admin, and Admins see every product already.")
         wanted = [self.project(p, ref) for ref in i["projects"]]
         if not wanted:
-            raise Refusal("Name the projects.")
+            raise Refusal("Name the products.")
         current = access_mod.user_projects(self.athena.db, user.id)
         ids = {x.id for x in wanted}
         mode = i.get("mode") or "add"
         after = (sorted(set(current) | ids) if mode == "add" else sorted(set(current) - ids) if mode == "remove"
                  else sorted(ids))
         if after == sorted(current):
-            raise Refusal(f"{who}'s projects are already like that. Nothing to change.")
+            raise Refusal(f"{who}'s products are already like that. Nothing to change.")
         names = {x.id: x.name or x.slug for x in self.athena.products.all()}
         listed = " and ".join(names[x.id] for x in wanted)
         now_text = ", ".join(names.get(c, c) for c in current) or "none"
-        verb = {"add": f"Give {who} {listed}", "remove": f"Take {listed} off {who}'s projects",
-                "set": f"Set {who}'s projects to {listed}"}[mode]
+        verb = {"add": f"Give {who} {listed}", "remove": f"Take {listed} off {who}'s products",
+                "set": f"Set {who}'s products to {listed}"}[mode]
         return f"{verb} (now: {now_text})", {"p": p, "user": user, "after": after}
 
     async def give_projects(self, i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -700,7 +700,7 @@ class ChatSetup:
             access_mod.set_user_projects(self.athena.db, plan["user"].id, plan["after"], by=plan["p"].id, org_id=self.org)
         except AccountError as e:
             raise Refusal(str(e)) from None
-        return (f"Done: {summary[0].lower()}{summary[1:]}. Teams can add more projects; Settings → People shows "
+        return (f"Done: {summary[0].lower()}{summary[1:]}. Teams can add more products; Settings → People shows "
                 "everything they work.")
 
     # ----- your own profile ------------------------------------------------------------------------------------------
@@ -809,8 +809,8 @@ class ChatSetup:
             raise Refusal("Your Admin hasn't allowed Athena to send replies for you, so every reply waits for you. "
                           "Ask an Admin (Settings → People).")
         if AUTO_SEND.index(mode) > AUTO_SEND.index(state["ceiling"]):
-            raise Refusal(f"Your projects allow at most: {SEND_WORDS[state['ceiling']]}. An Admin sets what each "
-                          "project allows.")
+            raise Refusal(f"Your products allow at most: {SEND_WORDS[state['ceiling']]}. An Admin sets what each "
+                          "product allows.")
         if mode == prof.auto_send:
             raise Refusal(f"Auto-send is already {SEND_WORDS[mode]}. Nothing to change.")
         if mode == "off":
@@ -977,7 +977,7 @@ class ChatSetup:
 
     def tools(self) -> list[Tool]:
         S = {"type": "string"}
-        project = {"type": "string", "description": "Project name or slug. Optional when you work one project."}
+        project = {"type": "string", "description": "Product name or slug. Optional when you work one product."}
 
         def read(fn: Callable[[dict[str, Any], ToolContext], Any]) -> Any:
             async def handler(i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -997,25 +997,25 @@ class ChatSetup:
 
         days = {"type": "array", "items": S}
         return [
-            look("show_projects", "The projects you work, with their goals, routines and learning state. Name a "
-                 "project for its detail: each goal's target and progress this week, metrics not set yet, and every "
+            look("show_projects", "The products you work, with their goals, routines and learning state. Name a "
+                 "product for its detail: each goal's target and progress this week, metrics not set yet, and every "
                  "routine with its level and whether it can be switched.", {"project": project}, self.show_projects),
             look("list_watched_pages", "Watched pages (changelogs, pricing, status pages Athena checks for changes), "
-                 "optionally for one project. Admins, Leads and Operators.", {"project": project}, self.list_watched_pages),
-            look("list_people", "Who works which project. Admins see everyone; Leads see the people on their projects.",
+                 "optionally for one product. Admins, Leads and Operators.", {"project": project}, self.list_watched_pages),
+            look("list_people", "Who works which product. Admins see everyone; Leads see the people on their products.",
                  {}, self.list_people),
-            look("show_my_profile", "Your own working hours, time zone, auto-send choice (and what your projects allow), "
+            look("show_my_profile", "Your own working hours, time zone, auto-send choice (and what your products allow), "
                  "and today's quests.", {}, self.show_my_profile),
             look("show_setup_checklist", "What's set up and what's left: the setup wizard's steps (Admins), your own "
                  "first-day steps, and what would make Athena better.", {}, self.show_setup_checklist),
             look("show_features", "Which features are on for this Athena; for Admins also whether settings can be "
                  "changed from the dashboard and what waits for a restart.", {}, self.show_features),
-            change("set_goal", "Add a goal to a project, change its target, or turn it on or off. Admins and Leads. "
+            change("set_goal", "Add a goal to a product, change its target, or turn it on or off. Admins and Leads. "
                    "Targets: minutes for first_response, hours for resolution, percent for sla_rate and reopen_rate, "
                    "1-5 for csat, a weekly count for knowledge_verified and issues_verified.",
                    {"project": project, "metric": {"type": "string", "enum": list(goals_mod.METRICS)},
                     "target": {"type": "number"}, "on": {"type": "boolean"}}, ["metric"], self.plan_goal, self.set_goal),
-            change("set_routine", "Turn one of a project's routines on or off, or set the level its drafts wait at "
+            change("set_routine", "Turn one of a product's routines on or off, or set the level its drafts wait at "
                    "(follow-ups, acknowledgments, surveys, review invites). Admins and Leads. show_projects lists them.",
                    {"project": project, "routine": {"type": "string", "enum": list(routines_mod.BY_ID)},
                     "on": {"type": "boolean"}, "level": {"type": "integer", "description": "0-5; it can't go below "
@@ -1029,13 +1029,13 @@ class ChatSetup:
             change("stop_watching_page", "Stop watching a page. Admins, Leads and Operators.",
                    {"page": {"type": "string", "description": "The page's URL, label or id"}}, ["page"],
                    self.plan_unwatch, self.stop_watching_page, kind="delete"),
-            change("add_project", "Add a project (a product Athena supports) from its name and addresses, and start "
+            change("add_project", "Add a product Athena supports from its name and addresses, and start "
                    "learning it. Admins and Leads.",
                    {"name": S, "website": S, "docs": S, "status": S, "changelog": S, "pricing": S,
                     "description": {"type": "string", "description": "One line about the product"},
                     "learn": {"type": "boolean", "description": "Start learning now (default true)"}},
                    ["name"], self.plan_project, self.add_project),
-            change("give_projects", "Give a person projects to work, take projects away, or set their list. Admins only. "
+            change("give_projects", "Give a person products to work, take products away, or set their list. Admins only. "
                    "It never creates accounts: an Admin does that in Settings → People.",
                    {"person": {"type": "string", "description": "Their name or email"},
                     "projects": {"type": "array", "items": S},
@@ -1068,7 +1068,7 @@ class ChatSetup:
                                 "for you); true turns them back on"}},
                    [], self.plan_hours, self.set_my_hours),
             change("set_my_auto_send", "Choose whether Athena sends your customer replies for you: off, routine (verified, "
-                   "cited answers only) or all. Never more than your projects and your Admin allow. Only for yourself.",
+                   "cited answers only) or all. Never more than your products and your Admin allow. Only for yourself.",
                    {"mode": {"type": "string", "enum": list(AUTO_SEND)}}, ["mode"], self.plan_send, self.set_my_auto_send),
             change("set_feature", "Turn a feature on or off for this Athena (needs a restart). Admins only.",
                    {"feature": {"type": "string", "enum": list(FEATURES)}, "on": {"type": "boolean"}},

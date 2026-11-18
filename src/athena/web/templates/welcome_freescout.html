@@ -9,12 +9,12 @@
 {%- set done = request.query_params.get('done', '') %}
 <div class="wizard-head">
   <h1>Connect your FreeScout</h1>
-  <p class="lede">Sign in with your own FreeScout account. Athena checks it sees the mailboxes of {% if projects %}{{ projects|join(', ') }}{% else %}your projects{% endif %}, and in your chats it reads and works conversations as you.</p>
+  <p class="lede">Sign in with your own FreeScout account. Athena checks it sees the mailboxes of {% if projects %}{{ projects|join(', ') }}{% else %}your products{% endif %}, and in your chats it reads and works conversations as you.</p>
 </div>
 
 {%- if error %}{{ ui.callout(error, 'bad', role='alert') }}
-{%- elif done == 'fs-connected' %}{{ ui.callout("Connected. Your FreeScout account sees every mailbox of your projects.", 'ok', role='status') }}
-{%- elif done == 'fs-missing' %}{{ ui.callout("Connected, but your account can’t see every mailbox of your projects. The card says which.", 'warn', role='status') }}
+{%- elif done == 'fs-connected' %}{{ ui.callout("Connected. Your FreeScout account sees every mailbox of your products.", 'ok', role='status') }}
+{%- elif done == 'fs-missing' %}{{ ui.callout("Connected, but your account can’t see every mailbox of your products. The card says which.", 'warn', role='status') }}
 {%- elif done == 'fs-problem' %}{{ ui.callout("Saved, but FreeScout didn’t accept it. The card says what went wrong.", 'warn', role='status') }}
 {%- elif done == 'fs-removed' %}{{ ui.callout("Disconnected. Athena deleted your FreeScout sign-in.", 'ok', role='status') }}{% endif %}
 

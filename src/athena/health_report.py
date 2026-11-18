@@ -128,7 +128,7 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
         access = getattr(athena, "access", None)
         if access is not None:
             teams = access.teams()
-            _row(g, f"{len(teams)} team{'s' if len(teams) != 1 else ''}", "Teams are a shortcut for giving many people projects",
+            _row(g, f"{len(teams)} team{'s' if len(teams) != 1 else ''}", "Teams are a shortcut for giving many people products",
                  href="/settings/teams", href_label="Teams")
     else:
         reviewers = cfg.reviewers

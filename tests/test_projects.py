@@ -208,7 +208,7 @@ def test_add_a_product_learns_it_and_goes_live(tmp_path):
     with TestClient(create_app(athena, run_loop=False)) as c:
         form = c.get("/projects/new", auth=("lead", "lead-token"))
         assert form.status_code == 200 and "Public sources" in form.text and "Internal knowledge" in form.text
-        assert "Start from another project" not in form.text  # Klasio has no settings to copy yet
+        assert "Start from another product" not in form.text  # Klasio has no settings to copy yet
         csrf = token(form.text)
         bad = c.post("/projects/new", auth=("lead", "lead-token"), data={"token": csrf, "name": "Acme Mobile", "src_docs": "ftp://x"})
         assert bad.status_code == 400 and "isn&#39;t a web address" in bad.text
@@ -414,7 +414,7 @@ def test_setup_step_six_uses_the_same_flow(tmp_path, monkeypatch):
                     data={"token": token(review.text), "draft_id": draft.id, "revision": str(draft.revision)})
         assert go.status_code == 303 and go.headers["location"].startswith("/setup")
         again = c.post("/projects/new", data={"token": token(review.text), "name": "Klasio"})
-        assert again.status_code == 400 and "already a project called Klasio" in again.text
+        assert again.status_code == 400 and "already a product called Klasio" in again.text
 
 
 # ----- logos ----------------------------------------------------------------------------------------------------------
@@ -496,9 +496,9 @@ def test_admins_choose_who_works_a_project_its_inboxes_and_what_athena_may_send(
         assert "Routine answers" in listing.text and "#klasio-support" in listing.text and "Crisp chat" in listing.text
         assert "What " in listing.text and " sees" in listing.text
         sees = c.get(f"/settings/projects?as={sam}").text
-        assert "What Sam sees" in sees and "Sam has 1 project" in sees and "approves up to L3" in sees
+        assert "What Sam sees" in sees and "Sam has 1 product" in sees and "approves up to L3" in sees
         reach = c.get(f"/settings/projects?as={nadia}")
-        assert "What Nadia sees" in reach.text and "has no project yet" in reach.text
+        assert "What Nadia sees" in reach.text and "has no product yet" in reach.text
 
         # the C5 API
         api = c.put(f"/api/products/{p.id}/project", json={"auto_send": "all", "brand_guidelines_url": "https://klasio.com/brand"})
@@ -530,7 +530,7 @@ def test_adding_a_product_assigns_people_teams_and_inboxes(tmp_path, monkeypatch
     with TestClient(create_app(athena, run_loop=False)) as c:
         login(c, "ada")
         form = c.get("/projects/new")
-        assert "Who gets this project" in form.text and "Mobile crew" in form.text and "mobile-chat" in form.text
+        assert "Who gets this product" in form.text and "Mobile crew" in form.text and "mobile-chat" in form.text
         r = c.post("/projects/new", follow_redirects=False,
                    data={"token": token(form.text), "name": "Acme Mobile", "src_website": SITE + "/brand", "members": [sam],
                          "teams": [team.id], "inboxes": ["mobile-chat"]})
@@ -542,7 +542,7 @@ def test_adding_a_product_assigns_people_teams_and_inboxes(tmp_path, monkeypatch
     with TestClient(create_app(athena, run_loop=False)) as c:
         login(c, "nadia")  # a Lead adding a product works it herself
         form = c.get("/projects/new")
-        assert "Who gets this project" not in form.text
+        assert "Who gets this product" not in form.text
         c.post("/projects/new", data={"token": token(form.text), "name": "Dokan"})
         p = athena.products.resolve("Dokan")
         wait(c, athena, p.id)
@@ -574,7 +574,7 @@ async def test_a_new_project_can_start_from_another_projects_settings(tmp_path):
         review = c.get(f"/products/{new.id}/review", auth=("lead", "lead-token")).text
         assert "Started from Klasio" in review and "Copied from Klasio" in review and "Changed" in review
         form = c.get("/projects/new", auth=("lead", "lead-token")).text
-        assert "Start from another project" in form and "First reply: sev1 in 5 min" in form
+        assert "Start from another product" in form and "First reply: sev1 in 5 min" in form
 
 
 def test_projects_api_still_works_without_the_new_fields(tmp_path):

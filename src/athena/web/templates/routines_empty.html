@@ -7,11 +7,11 @@
 {% block head %}<link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
 {% block content %}
 {% set goals_page = empty_of is defined and empty_of == 'goals' %}
-{% if not in_flow %}{{ ui.page_head('Goals and daily quests' if goals_page else 'Routines', "What good looks like for each project, and each person's quests for today." if goals_page else "What Athena does on her own for each project, and its tech watch.") }}{% endif %}
+{% if not in_flow %}{{ ui.page_head('Goals and daily quests' if goals_page else 'Routines', "What good looks like for each product, and each person's quests for today." if goals_page else "What Athena does on her own for each product, and its tech watch.") }}{% endif %}
 {% set add = '/projects/new' if route_exists(request, '/projects/new') else ('/products' if route_exists(request, '/products') else none) %}
 {% if me.role in ('admin', 'lead') %}
-{{ ui.empty('No projects yet', "Athena's routines, tech watch and goals are set per project. Add a project first, or ask an admin to give you one.", 'package', add, 'Add a project' if add else none) }}
+{{ ui.empty('No products yet', "Athena's routines, tech watch and goals are set per product. Add a product first, or ask an admin to give you one.", 'package', add, 'Add a product' if add else none) }}
 {% else %}
-{{ ui.empty('No projects yet', "Goals and quests are counted per project. Ask an admin to give you the projects you work on.", 'package') }}
+{{ ui.empty('No products yet', "Goals and quests are counted per product. Ask an admin to give you the products you work on.", 'package') }}
 {% endif %}
 {% endblock %}

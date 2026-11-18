@@ -84,7 +84,7 @@ REASONS = {
     "not_pending": "The draft isn't waiting for approval any more.",
     "case_closed": "The case is closed.",
     "no_person": "The case has no assignee to send it for.",
-    "project_off": "The project doesn't allow auto-send.",
+    "project_off": "The product doesn't allow auto-send.",
     "not_permitted": "An admin hasn't allowed auto-send for this person.",
     "person_off": "This person hasn't turned on auto-send.",
     "may_not_approve": "This person couldn't approve the reply themselves.",

@@ -134,8 +134,8 @@ async def test_a_lead_sets_their_projects_goals_in_the_records_the_goals_page_re
 
 async def test_goal_refusals_come_before_the_card(athena):
     for who, args, words in (
-            ("sam", {"metric": "csat"}, "Only Admins and Leads change a project's goals"),
-            ("priya", {"project": "Dokan", "metric": "csat"}, "can't find a project called 'Dokan' that you work"),
+            ("sam", {"metric": "csat"}, "Only Admins and Leads change a product's goals"),
+            ("priya", {"project": "Dokan", "metric": "csat"}, "can't find a product called 'Dokan' that you work"),
             ("priya", {"metric": "sla_rate", "target": 150}, "out of range"),
             ("priya", {"metric": "csat", "on": False}, "no Customer satisfaction goal to turn off")):
         out, asked = await call(athena, who, "set_goal", args)
@@ -158,7 +158,7 @@ async def test_a_lead_switches_a_routine_and_its_level(athena):
     assert (row["override"], row["updated_by"]) == (4, "priya")
     for args, words in (({"routine": "followup_24h", "level": 2}, "can't go below L3"),
                         ({"routine": "sla_nudges", "level": 3}, "set in code"),
-                        ({"routine": "stuck_deliveries", "on": False}, "can't be switched off per project")):
+                        ({"routine": "stuck_deliveries", "on": False}, "can't be switched off per product")):
         out, asked = await call(athena, "priya", "set_routine", args)
         assert out.is_error and words in out.content and asked == [], args
     out, _ = await call(athena, "sam", "set_routine", {"routine": "csat", "on": True})
@@ -206,7 +206,7 @@ async def test_a_lead_adds_a_project_and_the_server_starts_learning_it(athena, m
     monkeypatch.setattr(athena.onboarding, "start", lambda pid, *, actor, **kw: started.append((pid, actor)))
     out, asked = await call(athena, "priya", "add_project", {"name": "Acme  CRM", "website": "https://acme.example",
                                                              "docs": "https://docs.acme.example/guide"}, origin="acp")
-    assert asked == ["Add the project Acme CRM and start learning it from acme.example, docs.acme.example/guide"]
+    assert asked == ["Add the product Acme CRM and start learning it from acme.example, docs.acme.example/guide"]
     acme = athena.products.resolve("Acme CRM")
     assert {(s.kind, s.url) for s in athena.sources.list(acme.id)} == {("website", "https://acme.example"),
                                                                       ("docs", "https://docs.acme.example/guide")}
@@ -216,8 +216,8 @@ async def test_a_lead_adds_a_project_and_the_server_starts_learning_it(athena, m
     assert athena.chatsetup.tick() == 1 and started == [(acme.id, "priya")] and athena.db.kv_get(*LEARN) == {}
     out, _ = await call(athena, "alex", "add_project", {"name": "Nimbus", "status": "https://status.nimbus.example"})
     assert started[-1] == (athena.products.resolve("Nimbus").id, "alex")  # the console's own chat starts it at once
-    for who, args, words in (("sam", {"name": "X", "website": "https://x.example"}, "Admins and Leads add projects"),
-                             ("priya", {"name": "Acme CRM", "website": "https://a.example"}, "already a project"),
+    for who, args, words in (("sam", {"name": "X", "website": "https://x.example"}, "Admins and Leads add products"),
+                             ("priya", {"name": "Acme CRM", "website": "https://a.example"}, "already a product"),
                              ("priya", {"name": "Y"}, "at least one address"),
                              ("priya", {"name": "Y", "website": "acme"}, "isn't a web address")):
         out, asked = await call(athena, who, "add_project", args)
@@ -231,8 +231,8 @@ async def test_an_admin_gives_people_projects_in_the_records_people_reads(athena
     assert access_mod.user_projects(athena.db, "sam") == sorted([klasio, dokan])
     await call(athena, "alex", "give_projects", {"person": "Sam", "projects": ["Klasio"], "mode": "remove"})
     assert access_mod.user_projects(athena.db, "sam") == [dokan]
-    for who, args, words in (("priya", {"person": "sam", "projects": ["Klasio"]}, "Only Admins can give people projects"),
-                             ("alex", {"person": "alex", "projects": ["Klasio"]}, "Admins see every project"),
+    for who, args, words in (("priya", {"person": "sam", "projects": ["Klasio"]}, "Only Admins can give people products"),
+                             ("alex", {"person": "alex", "projects": ["Klasio"]}, "Admins see every product"),
                              ("alex", {"person": "nobody", "projects": ["Klasio"]}, "Settings → People")):
         out, asked = await call(athena, who, "give_projects", args)
         assert out.is_error and words in out.content and asked == [], args
@@ -244,7 +244,7 @@ async def test_who_sees_people_and_projects(athena):
     out, _ = await call(athena, "priya", "list_people", {})
     assert "Sam" in out.content and "Alex" not in out.content and "Dokan" not in out.content
     out, _ = await call(athena, "alex", "list_people", {})
-    assert "Vic" in out.content and "every project" in out.content
+    assert "Vic" in out.content and "every product" in out.content
     out, _ = await call(athena, "sam", "show_projects", {})
     assert "Klasio" in out.content and "Dokan" not in out.content and "Admins and Leads change goals" in out.content
     out, _ = await call(athena, "priya", "show_projects", {"project": "Klasio"})
@@ -271,7 +271,7 @@ async def test_a_person_sets_their_own_hours(athena):
 async def test_auto_send_stays_within_what_projects_and_the_admin_allow(athena):
     klasio = _pid(athena, "klasio")
     out, asked = await call(athena, "sam", "set_my_auto_send", {"mode": "routine"})
-    assert out.is_error and "Your projects allow at most: every reply waits for you" in out.content and asked == []
+    assert out.is_error and "Your products allow at most: every reply waits for you" in out.content and asked == []
     with athena.db.session() as s:
         from athena.db import Product
 

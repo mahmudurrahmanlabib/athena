@@ -13,7 +13,7 @@
       {%- elif t %}{{ ui.pill('Test failed', 'bad', dot=true) }}
       {%- else %}{{ ui.pill('Not tested', 'warn', dot=true) }}{% endif %}
     </div>
-    <p>New tickets keep coming in through the connection above. This is separate: each support agent signs in with their own FreeScout account through your team’s freescout-mcp server, so Athena checks they can see their projects’ mailboxes and works FreeScout as them in their chats.</p>
+    <p>New tickets keep coming in through the connection above. This is separate: each support agent signs in with their own FreeScout account through your team’s freescout-mcp server, so Athena checks they can see their products’ mailboxes and works FreeScout as them in their chats.</p>
     {%- if people_done == 'people-saved' %}{{ ui.callout("Saved, and freescout-mcp answered. People can connect their FreeScout in Your accounts now.", 'ok', role='status') }}
     {%- elif people_done == 'people-tested' %}{{ ui.callout("freescout-mcp answered and accepted the access token.", 'ok', role='status') }}
     {%- elif people_done == 'people-test-failed' %}{{ ui.callout(t.words or "The test didn’t work.", 'bad', role='status') }}

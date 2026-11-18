@@ -112,7 +112,7 @@
       {% if release_sources %}
       <ul class="list">{% for s in release_sources %}{{ ui.row(s.name, s.desc, href=s.href, brand=s.brand) }}{% endfor %}</ul>
       {% else %}
-      <p class="muted">None yet. Releases come from the project's GitHub repository when release follow-ups are on; changelog and status pages come from Page watch.</p>
+      <p class="muted">None yet. Releases come from the product's GitHub repository when release follow-ups are on; changelog and status pages come from Page watch.</p>
       {% endif %}
       <div class="actions"><button class="sm">Save sources</button></div>
       <p class="muted small">Duplicates across sources merge by CVE. Feed text is untrusted: quoted on the case, never followed.</p>
@@ -132,7 +132,7 @@
       <div class="field"><label class="field-label" for="tw-owner">Security owner</label>
         <select id="tw-owner" name="security_owner"><option value="">Nobody yet</option>{% for x in people %}<option value="{{ x.id }}"{% if owner and owner.id == x.id %} selected{% endif %}>{{ x.display_name }}</option>{% endfor %}</select>
       </div>
-      <div class="field"><span class="field-label">Daily run <small class="muted">(every project, {{ tz }})</small></span>
+      <div class="field"><span class="field-label">Daily run <small class="muted">(every product, {{ tz }})</small></span>
         <div class="seg" role="radiogroup" aria-label="Daily run">{% for h in hours %}<label><input type="radio" name="run_hour" value="{{ h }}"{% if h == run_hour %} checked{% endif %}><span>{{ '%02d:00'|format(h) }}</span></label>{% endfor %}</div>
       </div>
       <div class="actions"><button class="sm">Save</button></div>
@@ -182,7 +182,7 @@
 </section>
 {% if in_flow %}<form id="start-form" method="post" action="/routines/{{ product.slug }}/tech-watch/start" hidden>{{ fl() }}</form>{% endif %}
 {% call ui.dev_details() %}
-<p>The install-wide settings are under <code>techwatch:</code> in athena.yaml (<code>sources</code>, <code>feeds</code>, <code>github_connector</code>, <code>nvd_api_key_env</code>, <code>weekly_report_weekday</code>). This page saves the project's stack and watch settings on the product, and the run hour in kv <code>techwatch/run_hour</code>. API: <code>GET/PUT /api/techwatch/products/{{ product.slug }}</code>, <code>POST /api/techwatch/run</code>.</p>
+<p>The install-wide settings are under <code>techwatch:</code> in athena.yaml (<code>sources</code>, <code>feeds</code>, <code>github_connector</code>, <code>nvd_api_key_env</code>, <code>weekly_report_weekday</code>). This page saves the product's stack and watch settings on the product, and the run hour in kv <code>techwatch/run_hour</code>. API: <code>GET/PUT /api/techwatch/products/{{ product.slug }}</code>, <code>POST /api/techwatch/run</code>.</p>
 {% endcall %}
 </div>
 {% endblock %}

@@ -184,7 +184,7 @@ def test_tech_watch_forms_stay_in_settings(athena, alex):
 
 def test_goals_follow_the_project_switcher(athena, alex):
     html = alex.get("/goals").text  # "All projects": the picker shows inline
-    assert 'aria-label="Project"' in html and "/goals?project=klasio" in html and "/goals?project=dokan" in html
+    assert 'aria-label="Product"' in html and "/goals?project=klasio" in html and "/goals?project=dokan" in html
     alex.cookies.set(PROJECT_COOKIE, _pid(athena, "klasio"))
     html = alex.get("/goals").text
     assert "Team · Klasio" in html and "/goals?project=dokan" not in html  # follows the switcher, no picker
@@ -195,14 +195,14 @@ def test_goals_follow_the_project_switcher(athena, alex):
 
 def test_goals_count_the_people_on_the_project(athena, alex):
     alex.cookies.set(PROJECT_COOKIE, _pid(athena, "klasio"))
-    assert "2 people work this project" in alex.get("/goals").text  # Sam and Priya, directly
+    assert "2 people work this product" in alex.get("/goals").text  # Sam and Priya, directly
     team = athena.access.create_team("Klasio crew", by="test")
     athena.access.set_members(team.id, [_uid(athena, "nadia")], by="test")
     athena.access.set_products(team.id, [_pid(athena, "klasio")], by="test")
     people = {p.id for p in goals.project_people(athena, _pid(athena, "klasio"))}
     assert people == {_uid(athena, n) for n in ("sam", "priya", "nadia")}  # members and team members, no unassigned admin
-    assert "3 people work this project" in alex.get("/goals").text
-    assert "Nobody is assigned to this project yet" in alex.get("/goals?project=dokan").text
+    assert "3 people work this product" in alex.get("/goals").text
+    assert "Nobody is assigned to this product yet" in alex.get("/goals?project=dokan").text
 
 
 def test_goals_say_where_your_own_quests_are(athena, alex):

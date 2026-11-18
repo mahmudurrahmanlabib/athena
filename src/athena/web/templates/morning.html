@@ -32,8 +32,8 @@
 {% endif %}
 
 {% if m.projects|length > 1 %}
-<nav class="seg ag-projects" aria-label="Project">
-  <a href="/project?next=/morning"{% if not m.project_id %} aria-current="page"{% endif %}>{{ ui.icon('layers', 16) }}All projects <span class="ag-count{% if not m.project_id %} on{% endif %}">{{ m.needs_you_all }}</span></a>
+<nav class="seg ag-projects" aria-label="Product">
+  <a href="/project?next=/morning"{% if not m.project_id %} aria-current="page"{% endif %}>{{ ui.icon('layers', 16) }}All products <span class="ag-count{% if not m.project_id %} on{% endif %}">{{ m.needs_you_all }}</span></a>
   {% for pr in m.projects %}<a href="/project?to={{ pr.id|urlencode }}&amp;next=/morning"{% if pr.id == m.project_id %} aria-current="page"{% endif %}>{{ ui.project_tile(pr, 20) }}{{ pr.name }} <span class="ag-count{% if pr.id == m.project_id %} on{% elif not pr.needs_you %} clear{% endif %}">{{ pr.needs_you }}</span></a>{% endfor %}
 </nav>
 {% endif %}
@@ -122,7 +122,7 @@
       <div class="ag-card-head">
         <h2 id="send-h">Athena sends my replies</h2>
         {% if not a.permitted %}{{ ui.pill("Not allowed by your admin", 'muted') }}
-        {% elif a.ceiling == 'off' %}{{ ui.pill("Not allowed on your projects", 'muted') }}
+        {% elif a.ceiling == 'off' %}{{ ui.pill("Not allowed on your products", 'muted') }}
         {% else %}{{ ui.pill("Allowed by your admin", 'ok', dot=true) }}{% endif %}
       </div>
       <p class="muted">Let Athena send customer replies for you instead of waiting for your Approve.</p>
@@ -139,7 +139,7 @@
         {%- set drafts = m.needs_you|selectattr('kind', 'equalto', 'draft')|list|length %}
         {%- if not a.feature_on %}{% if a.mine != 'off' %}Saved. It takes effect when your admin turns on auto-send for this server; until then every reply waits for you.{% else %}Auto-send isn't on for this server yet, so every reply waits for you.{% endif %}
         {%- elif a.effective == 'off' %}{% if drafts %}{{ drafts }} draft{{ 's are' if drafts != 1 else ' is' }} waiting for your Approve.{% else %}Every reply waits for your Approve.{% endif %}
-        {%- elif a.effective == 'routine' %}Replies that cite only verified knowledge, with no refunds or promises, go out on their own 60 seconds after Athena writes them.{% if a.mine == 'all' %} Your projects allow routine replies only.{% endif %}
+        {%- elif a.effective == 'routine' %}Replies that cite only verified knowledge, with no refunds or promises, go out on their own 60 seconds after Athena writes them.{% if a.mine == 'all' %} Your products allow routine replies only.{% endif %}
         {%- else %}The replies Athena drafts for your customers go out 60 seconds after she writes them, unless one is risky.{% endif %}
       </span></p>
       {% if pending_sends %}

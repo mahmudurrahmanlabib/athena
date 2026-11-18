@@ -84,11 +84,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         return out
 
     def who_sees(unassigned: bool) -> list[tuple[str, str]]:
-        extra = ", plus cases with no project yet" if unassigned else ""
-        return [("Admin", "Everything, on every project."),
-                ("Lead", f"Their projects{extra}. Approves up to L4."),
-                ("Support engineer", f"Their projects{extra}. Approves up to L3."),
-                ("Viewer", f"Their projects’ work{extra}, read-only."),
+        extra = ", plus cases with no product yet" if unassigned else ""
+        return [("Admin", "Everything, on every product."),
+                ("Lead", f"Their products{extra}. Approves up to L4."),
+                ("Support engineer", f"Their products{extra}. Approves up to L3."),
+                ("Viewer", f"Their products’ work{extra}, read-only."),
                 ("Engineer", "Only cases assigned to them, or whose engineering issue they own (account or GitHub login)."),
                 ("Operator", "No cases. The install, connectors, Health and backups.")]
 

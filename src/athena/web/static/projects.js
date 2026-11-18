@@ -138,7 +138,7 @@
         usedInput.setAttribute('data-preview', current.preview);
         showLogo(current.preview);
         this.textContent = 'Undo';
-        status.textContent = 'In use. Athena keeps the page link with the project.';
+        status.textContent = 'In use. Athena keeps the page link with the product.';
       });
     }
 

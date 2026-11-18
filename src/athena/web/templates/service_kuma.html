@@ -105,14 +105,14 @@
 
   <section class="section" id="monitors" aria-labelledby="kuma-monitors">
     {% call ui.section_head("Monitors Athena proposes" ~ (" for " ~ (chosen.name or chosen.slug) if chosen else ""), id="kuma-monitors") %}
-      {% if products|length > 1 %}<form method="get" action="/settings/services/kuma#monitors" class="cluster"><label class="sr-only" for="kuma-product">Project</label><select id="kuma-product" name="product">{% for x in products %}<option value="{{ x.id }}"{% if chosen and x.id == chosen.id %} selected{% endif %}>{{ x.name or x.slug }}</option>{% endfor %}</select><button class="sm">Show</button></form>{% endif %}
+      {% if products|length > 1 %}<form method="get" action="/settings/services/kuma#monitors" class="cluster"><label class="sr-only" for="kuma-product">Product</label><select id="kuma-product" name="product">{% for x in products %}<option value="{{ x.id }}"{% if chosen and x.id == chosen.id %} selected{% endif %}>{{ x.name or x.slug }}</option>{% endfor %}</select><button class="sm">Show</button></form>{% endif %}
     {% endcall %}
     {% if svc.mode == 'off' %}
-    {% call ui.empty("Connect a Kuma first", "With Kuma connected, Athena proposes monitors for each project's website, docs and status pages for you to approve.", "activity") %}{% endcall %}
+    {% call ui.empty("Connect a Kuma first", "With Kuma connected, Athena proposes monitors for each product's website, docs and status pages for you to approve.", "activity") %}{% endcall %}
     {% elif not chosen %}
-    {{ ui.empty("No projects yet", "Athena proposes monitors from each project's website, docs and status page. Add a project first.", "layers", "/products" if route_exists(request, '/products') else none, "Projects") }}
+    {{ ui.empty("No products yet", "Athena proposes monitors from each product's website, docs and status page. Add a product first.", "layers", "/products" if route_exists(request, '/products') else none, "Products") }}
     {% elif not monitors %}
-    {{ ui.empty("Nothing to propose for " ~ (chosen.name or chosen.slug), "The project has no website, docs, app or status address yet. Add them on the project, and they show here.", "globe", ("/products/" ~ chosen.id) if route_exists(request, '/products') else none, "Open the project") }}
+    {{ ui.empty("Nothing to propose for " ~ (chosen.name or chosen.slug), "The product has no website, docs, app or status address yet. Add them on the product, and they show here.", "globe", ("/products/" ~ chosen.id) if route_exists(request, '/products') else none, "Open the product") }}
     {% else %}
     <form method="post" action="/settings/services/kuma/monitors" class="stack">
       <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="product_id" value="{{ chosen.id }}">

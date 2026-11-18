@@ -66,7 +66,7 @@ CLIENTS: list[dict[str, Any]] = [
 
 TOOL_WORDS = {
     "my_queue": ("Your queue", "What to work on next: your cases, SLA risks, drafts to review and today's quests."),
-    "get_case": ("Cases and knowledge, your projects only", "Another team's case comes back as unknown."),
+    "get_case": ("Cases and knowledge, your products only", "Another team's case comes back as unknown."),
     "draft_reply": ("Drafts that still need approval", "Claude can draft replies and notes in your name. Every reply waits "
                     "for a reviewer's Approve in Athena."),
     "approve_draft": ("Approve as you, up to your level", "Every call passes the L0–L5 gate under your name. You approve up "
@@ -169,7 +169,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return _back("/morning", "Your admin hasn't allowed Athena to send replies for you. Every reply waits for you.")
         if AUTO_SEND.index(mode) > AUTO_SEND.index(state["ceiling"]):
             most = {"off": "no automatic sending", "routine": "routine replies only"}.get(state["ceiling"], state["ceiling"])
-            return _back("/morning", f"Your projects allow {most}, so that's the most you can choose.")
+            return _back("/morning", f"Your products allow {most}, so that's the most you can choose.")
         update_profile(athena.db, p.id, by=p.id, org_id=org, auto_send=mode)
         return RedirectResponse("/morning?done=auto-send#send-h", status_code=303)
 

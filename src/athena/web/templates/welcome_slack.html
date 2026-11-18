@@ -59,7 +59,7 @@
       {% if not hello_on %}
       <p class="muted mb-0">Briefings and nudges in Slack are off on this server, so Athena won't message you first. Once linked, approval buttons in Slack still work for you.</p>
       {% elif member %}
-      <p class="mb-0">You said hello{% if member.opted_in_at %} on {{ member.opted_in_at.strftime('%-d %b at %H:%M') }} (UTC){% endif %}. Athena confirmed your projects and hours{% if member.dm_channel %} in your DM{% endif %}.</p>
+      <p class="mb-0">You said hello{% if member.opted_in_at %} on {{ member.opted_in_at.strftime('%-d %b at %H:%M') }} (UTC){% endif %}. Athena confirmed your products and hours{% if member.dm_channel %} in your DM{% endif %}.</p>
       {% if member.dm_channel %}<a class="btn sm" href="https://slack.com/app_redirect?channel={{ member.dm_channel|urlencode }}" target="_blank" rel="noopener">{{ ui.icon('external-link', 16) }}Open in Slack</a>{% endif %}
       {% elif linked_id %}
       <div class="ag-linkbox">
@@ -102,7 +102,7 @@
           <p>Hi {{ first_name }}, I'm Athena. You're linked{% if link and link.name %} as @{{ link.name }}{% endif %}, so the Approve buttons I send you will work for you.</p>
           <p>Here's what {% if who and who.creator %}{{ who.creator.name }}{% else %}your admin{% endif %} set up and what you told me:</p>
           <dl class="ag-dl">
-            <div><dt>Projects</dt><dd>{{ who.project_names or 'None yet' }}</dd></div>
+            <div><dt>Products</dt><dd>{{ who.project_names or 'None yet' }}</dd></div>
             {% if who.inbox_count %}<div><dt>Inboxes</dt><dd>{{ who.inbox_count }}</dd></div>{% endif %}
             <div><dt>Hours</dt><dd>{{ week.text }}</dd></div>
             <div><dt>Each week</dt><dd>{{ week.line }}</dd></div>

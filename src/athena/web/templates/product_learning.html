@@ -6,7 +6,7 @@
 {% set tab = 'projects' %}
 {% block title %}Learning {{ p.name }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/projects.js?v={{ static_v() }}" defer></script>{% endblock %}
-{% block crumbs %}{{ ui.crumbs(([('Settings', none)] if layout == 'settings_layout.html' else []) + [('Projects', '/settings/projects'), (p.name, '/products/' ~ p.id), ('Learning', none)]) }}{% endblock %}
+{% block crumbs %}{{ ui.crumbs(([('Settings', none)] if layout == 'settings_layout.html' else []) + [('Products', '/settings/projects'), (p.name, '/products/' ~ p.id), ('Learning', none)]) }}{% endblock %}
 {% block wizard_top_end %}<span class="wizard-saves">{{ ui.icon('check', 14) }}Running in the background · safe to close</span>{% endblock %}
 {% block content %}
 <div class="pj-stack fx-container">
@@ -22,11 +22,11 @@
   <section class="card violet fx-safe" aria-labelledby="safe-h">
     <div class="fx-safe-text">
       <h2 id="safe-h" class="pj-h fx-rail-title">{{ ui.icon('shield-check', 18) }} Safe to leave</h2>
-      <p class="pj-sub">When she's done, the review waits in Approvals and on Projects{% if p.settings.slack_channel %}, and Athena posts in {{ p.settings.slack_channel }} that it's ready{% else %}, and Athena tells the team it's ready{% endif %}. Nothing about {{ p.name }} changes until you approve the handover.</p>
+      <p class="pj-sub">When she's done, the review waits in Approvals and on Products{% if p.settings.slack_channel %}, and Athena posts in {{ p.settings.slack_channel }} that it's ready{% else %}, and Athena tells the team it's ready{% endif %}. Nothing about {{ p.name }} changes until you approve the handover.</p>
     </div>
     {% if not setup and others %}
     <div class="fx-safe-list">
-      <span class="eyebrow">Your other projects · running normally</span>
+      <span class="eyebrow">Your other products · running normally</span>
       <ul class="list">
         {% for o in others %}<li class="row">{{ ui.project_tile(o, 28) }}<span class="row-main"><span class="row-title">{{ o.name }}</span><span class="row-meta fx-state {{ o.state.tone }}"><span class="dot" aria-hidden="true"></span>{{ o.state.label }} · {{ o.today }} new {{ 'case' if o.today == 1 else 'cases' }} today</span></span></li>{% endfor %}
       </ul>
@@ -35,7 +35,7 @@
   </section>
 
   <div class="fx-form-foot">
-    <a class="btn" href="{{ '/setup' if setup else '/settings/projects' }}">{{ 'Back to setup' if setup else 'Back to Projects' }}</a>
+    <a class="btn" href="{{ '/setup' if setup else '/settings/projects' }}">{{ 'Back to setup' if setup else 'Back to Products' }}</a>
     <div class="fx-form-foot-end">
       {% if proposal %}<a class="btn primary" href="/products/{{ p.id }}/review{{ '?setup=1' if setup else '' }}">Review the handover{{ ui.icon('arrow-right', 16) }}</a>
       {% else %}<span class="btn primary" aria-disabled="true" title="Ready when Athena has finished">Review the handover{{ ui.icon('arrow-right', 16) }}</span>{% endif %}

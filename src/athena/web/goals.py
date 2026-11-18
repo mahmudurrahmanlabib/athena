@@ -50,7 +50,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
 
     def manager(p: Principal) -> None:
         if not can_manage(p):
-            raise HTTPException(403, "only an admin or a lead can change a project's goals")
+            raise HTTPException(403, "only an admin or a lead can change a product's goals")
 
     def url(product: Product, flow_on: bool = False, **params: str) -> str:
         return with_query(page_url(product, "goals", flow_on), **{k: v for k, v in params.items() if v})
@@ -240,7 +240,7 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         if period not in goals.PERIODS:
             raise HTTPException(400, f"period is one of {', '.join(goals.PERIODS)}")
         if person and person != p.id and not can_manage(p):
-            raise HTTPException(403, "you can see the project's numbers and your own")
+            raise HTTPException(403, "you can see the product's numbers and your own")
         tz = goals.person_timezone(athena, p.id)
         start, end, label, _ = goals.window(period, tz)
         return {"product": product.slug, "period": period, "label": label, "person": person,

@@ -6,7 +6,7 @@
 {% block head %}<link rel="stylesheet" href="/static/people.css?v={{ static_v() }}"><script src="/static/people.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Settings', none), ('Teams', '/settings/teams'), (team.name or team.slug, none)]) }}{% endblock %}
 {% block content %}
-{{ ui.page_head(team.name or team.slug, "Everyone in this team works the projects it gives, at the team’s level unless their own is set in People.") }}
+{{ ui.page_head(team.name or team.slug, "Everyone in this team works the products it gives, at the team’s level unless their own is set in People.") }}
 {% if done == 'saved' %}{{ ui.callout("Saved. It’s in the audit log.", 'ok') }}{% endif %}
 {%- set owned = team.products|map(attribute='id')|list %}
 <form method="post" action="/settings/teams/{{ team.id }}" class="stack">
@@ -27,7 +27,7 @@
   </section>
 
   <section class="pp-group" aria-labelledby="gives-h">
-    <h2 class="eyebrow" id="gives-h">Projects it gives</h2>
+    <h2 class="eyebrow" id="gives-h">Products it gives</h2>
     {%- if products %}
     <div class="pp-pick-list">
       {%- for x in products %}
@@ -41,9 +41,9 @@
       </div>
       {%- endfor %}
     </div>
-    <p class="pp-note">A level here applies to this team’s people on that project, never above their role (a Support engineer stops at L3). A level set on the person in People wins.</p>
+    <p class="pp-note">A level here applies to this team’s people on that product, never above their role (a Support engineer stops at L3). A level set on the person in People wins.</p>
     {%- else %}
-    {{ ui.empty("No projects yet", "Add a project, then give it to this team.", "package", "/projects/new" if route_exists(request, "/projects/new") else none, "Add a project") }}
+    {{ ui.empty("No products yet", "Add a product, then give it to this team.", "package", "/projects/new" if route_exists(request, "/projects/new") else none, "Add a product") }}
     {%- endif %}
   </section>
 
@@ -61,9 +61,9 @@
 </section>
 {%- endif %}
 
-<form method="post" action="/settings/teams/{{ team.id }}" class="actions" style="margin-top:28px" data-confirm="Delete {{ team.name or team.slug }}? Its people lose the projects it gave them; nothing else is deleted.">
+<form method="post" action="/settings/teams/{{ team.id }}" class="actions" style="margin-top:28px" data-confirm="Delete {{ team.name or team.slug }}? Its people lose the products it gave them; nothing else is deleted.">
   <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="delete" value="1">
   <button class="danger">{{ ui.icon('trash', 16) }}Delete team</button>
-  <span class="note">Its people lose the projects it gave them. Projects you gave them directly stay. Nothing else is deleted.</span>
+  <span class="note">Its people lose the products it gave them. Products you gave them directly stay. Nothing else is deleted.</span>
 </form>
 {% endblock %}

@@ -122,7 +122,7 @@ def brief_sections(brief: str) -> list[dict[str, Any]]:
 
 def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer], page: Callable[..., HTMLResponse],
              check_csrf: Callable[[Reviewer, str], None]) -> None:
-    add_settings_link(SettingsLink("projects", "Projects", "/settings/projects", icon="layers", order=15, roles=("admin", "lead"),
+    add_settings_link(SettingsLink("projects", "Products", "/settings/projects", icon="layers", order=15, roles=("admin", "lead"),
                                    count=lambda a: len(a.products.all())))
 
     def on() -> bool:
@@ -157,7 +157,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
     def admin(r: Reviewer) -> None:
         if not is_admin(r):
-            raise HTTPException(403, "only Admins can change who works a project, its inboxes or what Athena may send")
+            raise HTTPException(403, "only Admins can change who works a product, its inboxes or what Athena may send")
 
     def entry_counts() -> dict[str, int]:
         with athena.db.session() as s:
@@ -663,7 +663,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             if action == "remove":
                 remove_logo(athena.config.data_dir, (p.settings or {}).get("logo"))
                 set_settings(p, r.id, logo=None, logo_source=None)
-                return go(back, notice="Logo removed. The project shows its letter.")
+                return go(back, notice="Logo removed. The product shows its letter.")
             if action == "find":
                 page_url = str(form.get("brand_guidelines_url") or (p.settings or {}).get("brand_guidelines_url") or "").strip()
                 found = await find_logo(athena, page_url, skip=int(str(form.get("skip") or "0") or 0))
@@ -693,7 +693,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
     @app.get("/settings/projects", response_class=HTMLResponse)
     async def settings_projects(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         if not is_lead(r):
-            raise HTTPException(403, "Settings → Projects is for Admins and Leads")
+            raise HTTPException(403, "Settings → Products is for Admins and Leads")
         return list_page(request, r, "settings_layout.html")
 
     @app.get("/products", response_class=HTMLResponse, dependencies=[Depends(enabled)])
@@ -746,7 +746,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         existing = athena.products.resolve(name)
         if existing is not None and (existing.onboarded_at is not None or athena.sources.list(existing.id)
                                      or athena.onboarding.status(existing.id)):
-            return again(f"There's already a project called {existing.name}. Open it from Projects to add sources.")
+            return again(f"There's already a product called {existing.name}. Open it from Products to add sources.")
 
         # what Athena will read, checked before anything is created
         public: list[tuple[str, str, str]] = []
@@ -826,7 +826,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                     s.flush()
                     product_id = row.id
             except IntegrityError:
-                return again(f"There's already a project called {name}.")
+                return again(f"There's already a product called {name}.")
         product = athena.products.get(product_id)
         assert product is not None
         athena.db.audit(athena.config.organization_id, r.id, "product.created", product_id=product_id, name=name, via="console")
@@ -865,7 +865,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             elif logo_mode == "brand" and brand_url:
                 found = await find_logo(athena, brand_url)
                 if found is None:
-                    notices.append(f"No usable logo on {host(brand_url)}; upload one on the project page.")
+                    notices.append(f"No usable logo on {host(brand_url)}; upload one on the product page.")
                 else:
                     set_settings(product, r.id, logo=save_logo(athena.config.data_dir, product_id, found.data), logo_source=found.image_url)
         except LogoError as e:

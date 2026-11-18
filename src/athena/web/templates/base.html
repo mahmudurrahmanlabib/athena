@@ -31,7 +31,7 @@
   {{ navlink('/inbox', 'Inbox', 'inbox', path == '/inbox' or path.startswith('/cases/') or (path == '/' and not overview_home)) }}
   {{ navlink('/approvals', 'Approvals', 'check-circle', path.startswith('/approvals') or path.startswith('/drafts/'), badge=pending_count or none) }}
   {{ navlink('/knowledge', 'Knowledge', 'book', path.startswith('/knowledge')) }}
-  {% if features and features.get('product_onboarding') %}{{ navlink('/products', 'Projects', 'package', path.startswith('/products') or path.startswith('/projects/')) }}{% endif %}
+  {% if features and features.get('product_onboarding') %}{{ navlink('/products', 'Products', 'package', path.startswith('/products') or path.startswith('/projects/')) }}{% endif %}
   {% if features and features.get('marketplace') %}{{ navlink('/to-post', 'To post', 'send', path.startswith('/to-post')) }}{% endif %}
   {% if features and features.get('release_followups') %}{{ navlink('/releases', 'Releases', 'git-branch', path.startswith('/releases')) }}{% endif %}
   {% if accounts and is_admin %}{{ navlink('/settings/users', 'People', 'users', path.startswith('/settings/users')) }}{% endif %}
@@ -75,15 +75,15 @@
       {%- set current = projects|selectattr('current')|first %}
       {%- if projects|length > 5 %}
       <details class="menu">
-        <summary class="btn">{% if current %}{{ ui.project_tile(current, 20) }}{{ current.name }}{% else %}{{ ui.icon('layers', 16) }}All projects{% endif %}{{ ui.icon('chevron-down', 16) }}</summary>
+        <summary class="btn">{% if current %}{{ ui.project_tile(current, 20) }}{{ current.name }}{% else %}{{ ui.icon('layers', 16) }}All products{% endif %}{{ ui.icon('chevron-down', 16) }}</summary>
         <div class="menu-pop" style="left:0;right:auto">
-          <a href="/project?next={{ here|urlencode }}"{% if not current %} aria-current="true"{% endif %}>{{ ui.icon('layers', 16) }}All projects</a>
+          <a href="/project?next={{ here|urlencode }}"{% if not current %} aria-current="true"{% endif %}>{{ ui.icon('layers', 16) }}All products</a>
           {% for p in projects %}<a href="/project?to={{ p.id|urlencode }}&amp;next={{ here|urlencode }}"{% if p.current %} aria-current="true"{% endif %}>{{ ui.project_tile(p, 20) }}{{ p.name }}</a>{% endfor %}
         </div>
       </details>
       {%- else %}
-      <nav class="projects" aria-label="Project">
-        <a href="/project?next={{ here|urlencode }}"{% if not current %} aria-current="true"{% endif %}>{{ ui.icon('layers', 16) }}All projects</a>
+      <nav class="projects" aria-label="Product">
+        <a href="/project?next={{ here|urlencode }}"{% if not current %} aria-current="true"{% endif %}>{{ ui.icon('layers', 16) }}All products</a>
         {% for p in projects %}<a href="/project?to={{ p.id|urlencode }}&amp;next={{ here|urlencode }}"{% if p.current %} aria-current="true"{% endif %}>{{ ui.project_tile(p, 20) }}{{ p.name }}</a>{% endfor %}
       </nav>
       {%- endif %}

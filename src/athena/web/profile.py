@@ -168,8 +168,8 @@ def auto_send_state(athena: Athena, principal: Principal, profile: Profile) -> d
     if not permitted:
         why = "Your admin hasn't allowed Athena to send replies for you. Every reply waits for you."
     elif best == "off":
-        why = ("None of your projects lets Athena send on her own yet. An admin allows it per project."
-               if products else "You have no projects yet. An admin assigns them.")
+        why = ("None of your products lets Athena send on her own yet. An admin allows it per product."
+               if products else "You have no products yet. An admin assigns them.")
     elif not feature:
         why = "Auto-send is turned off for this Athena, so every reply waits for a person until an admin turns it on."
     else:
@@ -379,7 +379,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if mode != "off" and not state["permitted"]:
             raise ProfileError("your admin hasn't allowed Athena to send replies for you")
         if AUTO_SEND.index(mode) > AUTO_SEND.index(state["ceiling"]):
-            raise ProfileError(f"your projects allow at most “{dict((k, s) for k, _, s, _ in SEND)[state['ceiling']]}”")
+            raise ProfileError(f"your products allow at most “{dict((k, s) for k, _, s, _ in SEND)[state['ceiling']]}”")
         update_profile(athena.db, p.id, by=p.id, org_id=org, auto_send=mode)
 
     # ----- the photo ------------------------------------------------------------------------------------------------------

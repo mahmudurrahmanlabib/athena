@@ -68,7 +68,7 @@
           {%- endif %}</label>
           {% endfor %}
         </div>
-        <label class="toggle"><input type="checkbox" role="switch" name="shared_counts" value="on" form="slack-form"{% if (s.get('shared_counts') if conn else true) %} checked{% endif %}{% if read_only %} disabled{% endif %}><span class="toggle-track" aria-hidden="true"></span><span class="toggle-text"><span>Shared channels get counts, not case details</span><small>A case's title, text and approval card go only to its project's own channel (step 5). The shared team channel says what is waiting and links to the console.</small></span></label>
+        <label class="toggle"><input type="checkbox" role="switch" name="shared_counts" value="on" form="slack-form"{% if (s.get('shared_counts') if conn else true) %} checked{% endif %}{% if read_only %} disabled{% endif %}><span class="toggle-track" aria-hidden="true"></span><span class="toggle-text"><span>Shared channels get counts, not case details</span><small>A case's title, text and approval card go only to its product's own channel (step 5). The shared team channel says what is waiting and links to the console.</small></span></label>
         <p class="cx-note">Then type <code>/invite @Athena</code> in each channel.</p>
         {% if not read_only %}<div class="cluster"><button class="primary" form="slack-form">{{ 'Save and test' if conn else 'Connect Slack' }}</button></div>{% endif %}
       </div>
@@ -95,8 +95,8 @@
     <li class="cx-step" id="projects">
       <span class="cx-step-num">5</span>
       <div class="cx-step-body">
-        <b>Give each project its own channel</b>
-        <p>Case threads and approval cards for a project go to its channel. Projects without one use the team channel{% if s.get('shared_counts') %}, which then only gets counts{% endif %}. Make sure everyone in a project's channel works on that project.</p>
+        <b>Give each product its own channel</b>
+        <p>Case threads and approval cards for a product go to its channel. Products without one use the team channel{% if s.get('shared_counts') %}, which then only gets counts{% endif %}. Make sure everyone in a product's channel works on that product.</p>
         {% if products %}
         <form method="post" action="/settings/connections/slack/projects" class="form">
           <input type="hidden" name="token" value="{{ csrf }}">
@@ -120,10 +120,10 @@
             </div>
             {%- endfor %}
           </div>
-          <div class="cluster"><button>Save project channels</button></div>
+          <div class="cluster"><button>Save product channels</button></div>
         </form>
         {% else %}
-        {{ ui.empty('No projects yet', 'Each product Athena supports is a project. Add one and give it a channel here.', 'layers') }}
+        {{ ui.empty('No products yet', 'Add a product and give it a channel here.', 'layers') }}
         {% endif %}
       </div>
     </li>
@@ -164,7 +164,7 @@
   {% endif %}
   {% call ui.dev_details() %}
   <span>Slack sends events, buttons and <code>/athena</code> to <code>{{ public_url }}/webhooks/{{ cname }}</code>; every request must carry a valid signature and be under 5 minutes old.</span>
-  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'slack' if mode == 'bot' else 'chat_webhook' }}</code>. Settings: <code>channel</code>, <code>alert_channel</code>, <code>shared_counts</code>; a project's channel is its product setting <code>slack_channel</code>{% if mode == 'bot' and not routing_on %}; <code>routes:</code> in athena.yaml also need <code>features.chat_routing</code>{% endif %}.</span>
+  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'slack' if mode == 'bot' else 'chat_webhook' }}</code>. Settings: <code>channel</code>, <code>alert_channel</code>, <code>shared_counts</code>; a product's channel is its setting <code>slack_channel</code>{% if mode == 'bot' and not routing_on %}; <code>routes:</code> in athena.yaml also need <code>features.chat_routing</code>{% endif %}.</span>
   {% endcall %}
 </aside>
 </div>

@@ -242,7 +242,7 @@ def test_auto_send_choice_is_capped_by_the_projects_and_the_admin(tmp_path):
     client = signed_in(athena)
     t = client.get("/morning").text.split('name="token" value="')[1].split('"')[0]
     page = client.get("/morning").text
-    assert "Not allowed on your projects" in page
+    assert "Not allowed on your products" in page
     r = client.post("/morning/auto-send", data={"token": t, "auto_send": "routine"}, follow_redirects=False)
     assert "error=" in r.headers["location"] and get_profile(athena.db, "sam").auto_send == "off"
     with athena.db.session() as s:
