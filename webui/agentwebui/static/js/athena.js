@@ -29,6 +29,7 @@ const VIEWS = [
   ['watched', 'eye', 'Watched pages', '/watched-pages'],
   ['usage', 'usage', 'Usage'],
   ['settings', 'settings', 'Settings', '/settings'],
+  ['guide', 'info', 'How it works'], // How Athena works, for everyone (athena-guide.js)
 ];
 const SETUP_VIEW = ['setup', 'list', 'Setup']; // only for those Athena shows setup to (Admins)
 const ALIASES = { cases: 'inbox' };
@@ -58,6 +59,7 @@ export function AthenaScreen() {
     : view[0] === 'knowledge' ? html`<${Knowledge} />`
     : view[0] === 'usage' ? html`<${UsageStatus} />`
     : view[0] === 'setup' ? html`<${SetupTab} />`
+    : view[0] === 'guide' ? html`<${Guide} />`
     : html`<${Overview} />`;
   return html`<div class=${cx('ath', framed && 'ath-framed')}>
     <${Header} view=${view} id=${detail ? route.id : ''} sub=${framed && route.query?.p ? frameTitle : ''} />
@@ -94,3 +96,4 @@ function Header({ view, id, sub }) {
 
 // Overview, Approvals and Usage & status are in athena-views.js (an import declaration is hoisted, so it can sit here).
 import { Overview, Approvals, UsageStatus } from './athena-views.js';
+import { Guide } from './athena-guide.js';

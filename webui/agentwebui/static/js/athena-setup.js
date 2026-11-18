@@ -163,6 +163,7 @@ export function SetupTab() {
       <p class="lead">What’s done, what’s left, and what Athena is connected to. Every step after the first can be skipped and revisited.</p></div>
       <div class="ath-actions">
         ${healthPage && html`<a class="btn" href=${healthPage}><${Icon} name="gauge" size=${15} />Health checks</a>`}
+        <a class="btn" href="#/athena/guide?s=products-and-mailboxes"><${Icon} name="info" size=${15} />Setup guide</a>
         ${agent && !s.complete && html`<button class="btn btn-p" onClick=${toAsk}><${Icon} name="sparkle" size=${15} />Ask Athena to finish</button>`}
       </div></div>
     <${Stale} error=${setup.error} />

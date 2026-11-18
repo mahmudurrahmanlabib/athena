@@ -263,7 +263,8 @@ function AdminSetup({ agent }) {
       <span class="ico ac"><${Icon} name="list" size=${16} /></span>
       <div class="setup-mini-t">
         <div class="ath-line ath-wrap"><h2 id="setup-mini-h">Finish setting up</h2><span class="badge">Admins</span></div>
-        <p>${c.done} of ${c.total} done${c.skipped ? `, ${c.skipped} skipped` : ''}${next ? html` · Next: <a href=${stepHref(next)}>${next.label || label(next.id)}</a>` : ''}</p>
+        <p>${c.done} of ${c.total} done${c.skipped ? `, ${c.skipped} skipped` : ''}${next ? html` · Next: <a href=${stepHref(next)}>${next.label || label(next.id)}</a>` : ''}
+          · <a href="#/athena/guide?s=products-and-mailboxes">Setup guide</a></p>
       </div>
       <div class="setup-mini-acts">
         ${agent && left.length > 0 && html`<button class="btn btn-sm" onClick=${() => startSetupChat(text)}><${Icon} name="chat" size=${14} />Do it in chat</button>`}
@@ -301,7 +302,7 @@ function ConnectMine({ ai, fs }) {
   return html`<section class="card setup-mine" aria-labelledby="setup-ai-h">
     <div class="setup-mini-top">
       <span class="ico ac"><${Icon} name=${ai ? 'sparkle' : 'person'} size=${16} /></span>
-      <div class="setup-mini-t"><h2 id="setup-ai-h">Finish your setup</h2><p>${lede}</p></div>
+      <div class="setup-mini-t"><h2 id="setup-ai-h">Finish your setup</h2><p>${lede} <a href="#/athena/guide?s=connect-your-ai-and-freescout">How it works</a></p></div>
     </div>
     <ul class="setup-steps" style="grid-template-columns: 1fr">${rows.map((r, i) => html`<li key=${r.key} class=${cx(i === 0 && 'next')}>
       <span class=${cx('st-mark', r.todo ? 'todo' : 'skipped')} style="width: 20px; height: 20px" aria-label=${r.todo ? 'To do' : 'Needs attention'}>${r.todo ? null : html`<${Icon} name="arrow-right" size=${12} />`}</span>
@@ -320,7 +321,8 @@ function MySetup({ setup, project, agent, fs }) {
     <div class="setup-mini-top">
       <span class="ico ac"><${Icon} name="person" size=${16} /></span>
       <div class="setup-mini-t"><h2 id="setup-mine-h">Finish your setup</h2>
-        <p>${done} of ${steps.length} done. Each step takes a minute, here in chat or on its page. Skipped steps stay open for later.</p></div>
+        <p>${done} of ${steps.length} done. Each step takes a minute, here in chat or on its page. Skipped steps stay open for later.
+          New here? <a href="#/athena/guide?s=your-first-day">How Athena works</a></p></div>
     </div>
     <ul class="setup-steps">${steps.map((st) => {
       // Their FreeScout is connected but can't see a product's mailbox, or its sign-in stopped working: say so here.

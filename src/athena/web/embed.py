@@ -15,7 +15,7 @@ import os
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, quote, urlparse
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 
 if TYPE_CHECKING:
@@ -71,6 +71,9 @@ def chat_hash(path: str, query: str = "") -> str:
         return "#/athena/knowledge"
     if path == "/incidents":
         return "#/athena/incidents"
+    if path == "/guide":  # How Athena works lives only in the chat app
+        part = (q.get("s") or [""])[0].strip()
+        return "#/athena/guide" + ("?s=" + quote(part, safe="") if part else "")
     full = path + (f"?{query}" if query else "")
     return f"#/athena/{section(path)}?p=" + quote(full, safe="/")
 
@@ -92,6 +95,16 @@ def _stays(athena: Athena, request: Request) -> bool:
 
 
 def install(app: FastAPI, athena: Athena) -> None:
+    @app.get("/guide", include_in_schema=False)
+    async def _guide(request: Request) -> Response:
+        """How Athena works (the chat app's #/athena/guide): the console's first-day pages link here."""
+        base = chat_base(athena.config)
+        if not base:
+            raise HTTPException(404, "How Athena works is in the chat app; set web.chat_url to its address")
+        target = base.split("#")[0]
+        target = target if target.endswith("/") else target + "/"
+        return RedirectResponse(target + chat_hash("/guide", request.url.query), status_code=303)
+
     @app.middleware("http")
     async def _chat_front_door(request: Request, call_next: Any) -> Response:
         base = chat_base(athena.config)

@@ -233,6 +233,7 @@ document.addEventListener('change', function (event) {
     if (p === '/approvals' || p.indexOf('/drafts/') === 0) return '#/athena/approvals';
     if (p === '/knowledge' && !q.toString()) return '#/athena/knowledge';
     if (p === '/incidents') return '#/athena/incidents';
+    if (p === '/guide') return '#/athena/guide' + (q.get('s') ? '?s=' + encodeURIComponent(q.get('s')) : '');
     return '';
   }
   document.addEventListener('click', function (e) {
