@@ -141,6 +141,9 @@ async def test_a_chat_product_reaches_the_tools_only_when_the_person_may_see_it(
         return SimpleNamespace(text="ok", messages=[], queued_drafts=[])
 
     monkeypatch.setattr(athena.brain, "run", fake_run)
+    # a chat app chat runs on the person's own AI (round 8); which AI thinks doesn't matter here, the product does
+    from athena import ai_connections
+    monkeypatch.setattr(ai_connections, "for_chat", lambda athena, operator, model_id, origin=None: (model_id, None))
     await athena.ask("hi", operator=user.id, product_id=pid(athena, "Klasio"), origin="acp")
     await athena.ask("hi", operator=user.id, product_id=pid(athena, "Dokan"), origin="acp")
     await athena.ask("hi", operator=user.id, product_id="prd_nope", origin="acp")
