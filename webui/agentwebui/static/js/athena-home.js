@@ -10,6 +10,7 @@ import { send } from './actions.js';
 import { startingConfig } from './composer.js';
 import { ath, label, webUrl, epoch, firstName, ATHENA_AGENT, OwlMark } from './athena-kit.js';
 import { selectionFor, chatProjectFor, followOpenChats } from './athena-product.js';
+import { loadProductFolders } from './files.js';
 
 export const isAdmin = (user) => user?.role === 'admin' || user?.role === 'lead'; // Leads can do all an Admin can
 export const athenaAgent = (config = store.get().config) => config?.agents?.find((a) => a.id === ATHENA_AGENT) || null;
@@ -26,6 +27,7 @@ export async function loadAthena() {
   store.set({ athenaProjects: list, athenaMe: me && typeof me === 'object' && !Array.isArray(me) ? me : null,
     athenaAi: ai && Array.isArray(ai.connected) ? ai : null, ...selection });
   followOpenChats();
+  loadProductFolders(); // each product's folder (product_folders.py), made as the list above came through
   const current = list?.find((p) => p.id === selection.athenaProject);
   if (current) chatProjectFor(current).then((p) => p && store.set({ draftProject: store.get().draftProject ?? p.id })).catch(() => {});
   const morning = await get('me/morning');

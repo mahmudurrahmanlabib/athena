@@ -2,9 +2,11 @@
 
 `webui/` is [HackersHostel/AgentWebUI](https://github.com/HackersHostel/AgentWebUI) (MIT, see `LICENSE`) with
 Athena's changes on top: the Athena sign-in screens, `AUTH_MODE=athena` with one sign-in for the console
-(`agentwebui/athena_auth.py`), the Athena dashboard and its bridge to Athena's API (`agentwebui/athena.py`), and
-Athena's home, projects and setup (`static/js/athena-*.js`, `static/css/athena*.css`, `static/brand/athena-*`).
-Upstream files touched only to call into those: `static/js/{main,home,sidebar,chat,states,logos}.js`.
+(`agentwebui/athena_auth.py`), the Athena dashboard and its bridge to Athena's API (`agentwebui/athena.py`), a
+folder for each Athena product (`agentwebui/product_folders.py`, `PRODUCTS_DIR`), and Athena's home, projects and
+setup (`static/js/athena-*.js`, `static/css/athena*.css`, `static/brand/athena-*`).
+Upstream files touched only to call into those: `static/js/{main,home,sidebar,chat,states,logos,files}.js`,
+`agentwebui/{server,config,store,workspace}.py`.
 
 It was the separate repository `mahmudurrahmanlabib/athena-webui` (branch `athena-dashboard`, last commit
 a3a39a4) until 2026-11-13, when it moved here so Athena and its UI ship from one repository. That repository

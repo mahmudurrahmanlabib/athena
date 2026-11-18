@@ -1,12 +1,15 @@
 // Files and Git (Workspace, Workspace panels and Workspace states boards): browse the folders .env shares
 // (FILES_ROOTS), view and edit a file, upload, search, go to file, and run git on the server. Also the file and
 // folder picker the composer, the agent's folder button and "Save to workspace" use.
+// With Athena, each of her products has a folder (PRODUCTS_DIR, product_folders.py): shown first, by the product's
+// name and logo, and only the products the person works on (the server decides; Viewers only look).
 import { html, useState, useEffect, useRef, useMemo, store, useStore, cx, api, toast, navigate, basename, dirname, within, size, ago,
   readBase64, rawUrl, isImage } from './lib.js';
 import { Icon } from './icons.js';
 import { Dialog, Menu, MenuItem, MenuSep, confirm, useToggle } from './ui.js';
 import { Diff, Markdown } from './messages.js';
 import { newChat } from './actions.js';
+import { ProductLogo } from './athena-product.js';
 
 const q = (path) => encodeURIComponent(path);
 const isText = (e) => !/\.(png|jpe?g|gif|webp|avif|bmp|ico|pdf|zip|gz|tar|tgz|7z|rar|mp3|wav|ogg|mp4|mov|webm|woff2?|ttf|otf|exe|bin|so|dylib|class|jar|sqlite|db)$/i.test(e);
@@ -15,9 +18,27 @@ const ICONS = { md: 'file-text', txt: 'file-text', py: 'workspace', js: 'workspa
 const iconFor = (entry) => (entry.dir ? 'folder' : ICONS[entry.name.split('.').pop().toLowerCase()] || 'file');
 const STATUS = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R', untracked: 'U', conflict: '!' };
 
+// The folders of the products this person works on, and where they all are: { base, products, read_only }.
+export async function loadProductFolders() {
+  if (!store.get().config?.product_folders) return null;
+  try {
+    const found = await api('/api/fs/products');
+    store.set({ productFolders: found });
+    return found;
+  } catch { return null; }
+}
+
+// A folder's name on screen: a product's folder by the product's name, the folder that holds them all as Products.
+function folderLabel(path, folders) {
+  if (!folders?.base) return null;
+  if (path === folders.base) return 'Products';
+  return folders.products.find((p) => p.path === path)?.name || null;
+}
+
 export function FilesScreen() {
   const route = useStore((s) => s.route);
   const config = useStore((s) => s.config);
+  const folders = useStore((s) => s.productFolders);
   const roots = config?.roots || [];
   const [listing, setListing] = useState(null);
   const [error, setError] = useState('');
@@ -43,6 +64,7 @@ export function FilesScreen() {
     catch (e) { toast(e.message); }
   };
   useEffect(() => { load(); loadGit(); }, [folder]);
+  useEffect(() => { loadProductFolders(); }, []);
   useEffect(() => { if (route.file) open(route.file); else setFile(null); }, [route.file]);
   useEffect(() => {
     const onKey = (e) => {
@@ -94,9 +116,12 @@ export function FilesScreen() {
   if (root) {
     crumbs.push([root.name, root.path]);
     let at = root.path.replace(/\/+$/, '');
-    for (const part of folder.slice(root.path.length).split('/').filter(Boolean)) { at = `${at}/${part}`; crumbs.push([part, at]); }
+    for (const part of folder.slice(root.path.length).split('/').filter(Boolean)) { at = `${at}/${part}`; crumbs.push([folderLabel(at, folders) || part, at]); }
   }
   const dirty = file && file.text != null && file.text !== file.saved;
+  // A Viewer only looks; and the folder that holds the products' folders takes none of its own.
+  const readOnly = !!listing?.read_only;
+  const locked = readOnly || (!!folders?.base && listing?.path === folders.base);
   const changes = Object.fromEntries((git?.changes || []).map((c) => [c.path, c.status]));
   return html`<${FilesFrame}>
     <div class="fm-bar">
@@ -107,7 +132,7 @@ export function FilesScreen() {
       </nav>
       <span style="flex: 1"></span>
       <button class="btn btn-g hide-sm" onClick=${() => setFinder(true)} title="Go to file  ⌘P"><${Icon} name="search" />Go to file</button>
-      <${FolderMenu} onNewFile=${() => create(false)} onNewFolder=${() => create(true)} onUpload=${() => upload.current?.click()} onRefresh=${refresh}
+      <${FolderMenu} locked=${locked} onNewFile=${() => create(false)} onNewFolder=${() => create(true)} onUpload=${() => upload.current?.click()} onRefresh=${refresh}
         onAgent=${() => askAgent(listing?.path)} />
       <button class=${cx('ib', panel === 'search' && 'on')} aria-label="Search in files" title="Search in files" onClick=${() => setPanel(panel === 'search' ? null : 'search')}><${Icon} name="list" /></button>
       <button class=${cx('ib', panel === 'git' && 'on')} aria-label="Git" title="Git" onClick=${() => setPanel(panel === 'git' ? null : 'git')}><${Icon} name="branch" /></button>
@@ -116,10 +141,11 @@ export function FilesScreen() {
     <div class="fm-body">
       <div class=${cx('fm-list', file && 'has-file')}>
         ${error && html`<div class="nt err" style="margin: 12px"><${Icon} name="error" /><div><b>${error}</b></div></div>`}
+        ${readOnly && html`<div class="nt" style="margin: 12px"><${Icon} name="locked" /><div><b>You can look, not change</b><p>Viewers see every product’s files but don’t change them.</p></div></div>`}
         ${listing && listing.parent && html`<button class="fm-row" onClick=${() => go(listing.parent)}><${Icon} name="chevron-left" size=${15} /><span class="t">..</span></button>`}
         ${listing && listing.entries.length === 0 && html`<div class="side-empty"><${Icon} name="folder" size=${18} />This folder is empty.</div>`}
         ${listing && listing.entries.map((entry) => html`<${EntryRow} key=${entry.path} entry=${entry} on=${file?.path === entry.path} status=${changes[entry.path]}
-          onOpen=${() => (entry.dir ? go(entry.path) : view(entry.path))} onChange=${refresh} />`)}
+          locked=${readOnly || !!entry.product} onOpen=${() => (entry.dir ? go(entry.path) : view(entry.path))} onChange=${refresh} />`)}
       </div>
       ${file && html`<div class="fm-view">
         <div class="fm-view-head">
@@ -127,13 +153,13 @@ export function FilesScreen() {
           <${Icon} name=${file.diff ? 'branch' : 'file'} style="color: var(--tx-3)" /><span class="mono g" title=${file.path}>${basename(file.path)}${dirty ? ' •' : ''}</span>
           ${file.diff && html`<span class="pill">${file.diff.status}</span>`}
           <span style="flex: 1"></span>
-          ${file.text != null && !file.diff && html`<button class="btn btn-sm" disabled=${!dirty} onClick=${save}><${Icon} name="save" size=${14} />Save</button>`}
+          ${file.text != null && !file.diff && !readOnly && html`<button class="btn btn-sm" disabled=${!dirty} onClick=${save}><${Icon} name="save" size=${14} />Save</button>`}
           <a class="btn btn-g btn-sm" href=${rawUrl(file.path, true)} download=${basename(file.path)} aria-label="Download"><${Icon} name="download" size=${14} /></a>
           <button class="ib" aria-label="Close file" onClick=${() => (dirty && !window.confirm('Discard your unsaved changes?') ? null : go(folder))}><${Icon} name="close" /></button>
         </div>
-        <${FileView} file=${file} onEdit=${(text) => setFile({ ...file, text })} onSave=${save} />
+        <${FileView} file=${file} readOnly=${readOnly} onEdit=${(text) => setFile({ ...file, text })} onSave=${save} />
       </div>`}
-      ${panel === 'git' && html`<${GitPanel} git=${git} folder=${listing?.path || folder} onChange=${refresh} onDiff=${showDiff} onClose=${() => setPanel(null)} />`}
+      ${panel === 'git' && html`<${GitPanel} git=${git} folder=${listing?.path || folder} readOnly=${locked} onChange=${refresh} onDiff=${showDiff} onClose=${() => setPanel(null)} />`}
       ${panel === 'search' && html`<${SearchPanel} folder=${listing?.path || folder} onOpen=${view} onClose=${() => setPanel(null)} />`}
     </div>
     ${finder && html`<${GoToFile} folder=${listing?.path || folder} onOpen=${(p) => { setFinder(false); view(p); }} onClose=${() => setFinder(false)} />`}
@@ -160,15 +186,26 @@ function FilesFrame({ children }) {
 
 function Roots({ roots, onOpen }) {
   const [cloning, setCloning] = useState(null);
+  const products = useStore((s) => s.productFolders?.products) || [];
+  const group = 'display: flex; flex-direction: column; gap: 10px';
   return html`<div class="settings-page" style="max-width: 760px">
     <div><h1>Files</h1><p class="lead">The folders this server shares. Agents work in them too, and Git runs with the server’s own sign-in.</p></div>
+    ${products.length > 0 && html`<section style=${group} aria-label="Products"><div class="cap">Products</div>
+      <div class="card">${products.map((p, i) => html`<div key=${p.id}>${i > 0 && html`<div class="hr"></div>`}
+        <div class="prov-row">
+          <${ProductLogo} project=${p} size=${40} />
+          <div style="flex: 1; min-width: 0"><div class="prov-name">${p.name}${!p.exists && html`<span class="pill warn">Missing</span>`}</div>
+            <div class="prov-sub">Its files, and where its chats work · <span class="mono">${p.path}</span></div></div>
+          <button class="btn" onClick=${() => onOpen(p.path)} disabled=${!p.exists}>Open</button>
+        </div></div>`)}</div></section>`}
+    <section style=${group} aria-label="Folders">${products.length > 0 && html`<div class="cap">Folders</div>`}
     <div class="card">${roots.map((r, i) => html`<div key=${r.path}>${i > 0 && html`<div class="hr"></div>`}
       <div class="prov-row">
         <span class="prov-logo" style="display: grid; place-items: center; background: var(--bg-active); color: var(--tx-2)"><${Icon} name="folder" /></span>
         <div style="flex: 1; min-width: 0"><div class="prov-name">${r.name}${!r.exists && html`<span class="pill warn">Missing</span>`}</div><div class="prov-sub mono">${r.path}</div></div>
         <button class="btn btn-g" onClick=${() => setCloning(r.path)} disabled=${!r.exists}>Clone a repository here</button>
         <button class="btn" onClick=${() => onOpen(r.path)} disabled=${!r.exists}>Open</button>
-      </div></div>`)}</div>
+      </div></div>`)}</div></section>
     ${cloning && html`<${CloneDialog} into=${cloning} onClose=${() => setCloning(null)} onDone=${(e) => onOpen(e.path)} />`}
   </div>`;
 }
@@ -191,20 +228,20 @@ function CloneDialog({ into, onClose, onDone }) {
   <//>`;
 }
 
-function FolderMenu({ onNewFile, onNewFolder, onUpload, onRefresh, onAgent }) {
+function FolderMenu({ locked, onNewFile, onNewFolder, onUpload, onRefresh, onAgent }) {
   const menu = useToggle();
   return html`<button class="btn" ref=${menu.ref} aria-haspopup="menu" aria-expanded=${menu.open} onClick=${menu.toggle}><${Icon} name="plus" />New</button>
     ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="New" width=${230} align="end">
-      <${MenuItem} icon="file-plus" onClick=${onNewFile}>New file<//>
-      <${MenuItem} icon="folder-plus" onClick=${onNewFolder}>New folder<//>
-      <${MenuItem} icon="upload" onClick=${onUpload}>Upload files<//>
-      <${MenuSep} />
+      ${!locked && html`<${MenuItem} icon="file-plus" onClick=${onNewFile}>New file<//>
+        <${MenuItem} icon="folder-plus" onClick=${onNewFolder}>New folder<//>
+        <${MenuItem} icon="upload" onClick=${onUpload}>Upload files<//>
+        <${MenuSep} />`}
       <${MenuItem} icon="agent" onClick=${onAgent}>New agent chat in this folder<//>
       <${MenuItem} icon="refresh" onClick=${onRefresh}>Refresh<//>
     <//>`}`;
 }
 
-function EntryRow({ entry, on, status, onOpen, onChange }) {
+function EntryRow({ entry, on, status, locked, onOpen, onChange }) {
   const menu = useToggle();
   const rename = async () => {
     const name = window.prompt('New name', entry.name);
@@ -217,8 +254,10 @@ function EntryRow({ entry, on, status, onOpen, onChange }) {
     onConfirm: async () => { try { await api('/api/fs/delete', { method: 'POST', body: { path: entry.path } }); onChange(); } catch (e) { toast(e.message); } } });
   return html`<div class=${cx('row-wrap', menu.open && 'menu-open')}>
     <button class=${cx('fm-row', on && 'on')} onClick=${onOpen} title=${entry.path}>
-      <${Icon} name=${iconFor(entry)} size=${15} style=${entry.dir ? 'color: var(--ac-tx)' : 'color: var(--tx-3)'} />
-      <span class="t">${entry.name}</span>
+      ${entry.product ? html`<${ProductLogo} project=${entry.product} size=${18} />`
+        : html`<${Icon} name=${entry.products ? 'layers' : iconFor(entry)} size=${15} style=${entry.dir ? 'color: var(--ac-tx)' : 'color: var(--tx-3)'} />`}
+      <span class="t">${entry.product?.name || (entry.products ? 'Products' : entry.name)}</span>
+      ${entry.product && entry.product.name !== entry.name && html`<span class="meta mono hide-sm">${entry.name}</span>`}
       ${status && html`<span class=${cx('git-st', status)} title=${status}>${STATUS[status]}</span>`}
       <span class="meta hide-sm">${entry.dir ? '' : size(entry.size)}</span>
       <span class="meta hide-sm" style="width: 84px; text-align: right">${entry.mtime ? ago(entry.mtime) : ''}</span>
@@ -227,14 +266,14 @@ function EntryRow({ entry, on, status, onOpen, onChange }) {
     ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="File actions" width=${220} align="end">
       ${entry.dir ? html`<${MenuItem} icon="agent" onClick=${() => askAgent(entry.path)}>New agent chat here<//>`
         : html`<a class="mi" role="menuitem" data-close="1" href=${rawUrl(entry.path, true)} download=${entry.name}><${Icon} name="download" />Download</a>`}
-      <${MenuItem} icon="edit" onClick=${rename}>Rename…<//>
-      <${MenuSep} />
-      <${MenuItem} icon="delete" danger onClick=${remove}>Delete…<//>
+      ${!locked && html`<${MenuItem} icon="edit" onClick=${rename}>Rename…<//>
+        <${MenuSep} />
+        <${MenuItem} icon="delete" danger onClick=${remove}>Delete…<//>`}
     <//>`}
   </div>`;
 }
 
-function FileView({ file, onEdit, onSave }) {
+function FileView({ file, readOnly, onEdit, onSave }) {
   const [mode, setMode] = useState('edit');
   const area = useRef(null);
   if (file.diff) {
@@ -265,13 +304,13 @@ function FileView({ file, onEdit, onSave }) {
     ${markdown && mode === 'preview' ? html`<div class="fm-scroll" style="padding: 20px 24px"><${Markdown} text=${file.text} /></div>`
       : html`<div class="fm-code"><div class="fm-gutter" aria-hidden="true">${Array.from({ length: Math.min(lines, 20000) }, (_, i) => i + 1).join('\n')}</div>
         <label class="sr" for="fm-text">Contents of ${basename(file.path)}</label>
-        <textarea id="fm-text" ref=${area} class="bare mono" spellcheck="false" value=${file.text} onInput=${(e) => onEdit(e.target.value)} onKeyDown=${onKey}
+        <textarea id="fm-text" ref=${area} class="bare mono" spellcheck="false" readOnly=${readOnly} value=${file.text} onInput=${(e) => onEdit(e.target.value)} onKeyDown=${onKey}
           onScroll=${(e) => { const g = e.target.previousElementSibling?.previousElementSibling; if (g) g.scrollTop = e.target.scrollTop; }}></textarea></div>`}
-    <div class="fm-status"><span>${info.mime.split('/').pop()}</span><span>UTF-8</span><span>${lines} lines</span><span style="margin-left: auto">${file.text !== file.saved ? 'Unsaved · ⌘S saves' : 'Saved'}</span></div>
+    <div class="fm-status"><span>${info.mime.split('/').pop()}</span><span>UTF-8</span><span>${lines} lines</span><span style="margin-left: auto">${readOnly ? 'Read only' : file.text !== file.saved ? 'Unsaved · ⌘S saves' : 'Saved'}</span></div>
   </div>`;
 }
 
-function GitPanel({ git, folder, onChange, onDiff, onClose }) {
+function GitPanel({ git, folder, readOnly, onChange, onDiff, onClose }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState('');
   const [log, setLog] = useState([]);
@@ -289,7 +328,7 @@ function GitPanel({ git, folder, onChange, onDiff, onClose }) {
   if (!git.repo) {
     return html`<aside class="inspector fm-panel" aria-label="Git"><div class="insp-head"><span class="h2">Git</span><span style="flex: 1"></span><button class="ib" aria-label="Close" onClick=${onClose}><${Icon} name="close" /></button></div>
       <div class="insp-body"><p class="sub" style="margin: 0">This folder isn’t a Git repository.</p>
-        <button class="btn" disabled=${!!busy} onClick=${() => run('init', () => api('/api/git/init', { method: 'POST', body: { path: folder } }), 'Started a repository.')}><${Icon} name="branch" />Start a repository here</button></div></aside>`;
+        ${!readOnly && html`<button class="btn" disabled=${!!busy} onClick=${() => run('init', () => api('/api/git/init', { method: 'POST', body: { path: folder } }), 'Started a repository.')}><${Icon} name="branch" />Start a repository here</button>`}</div></aside>`;
   }
   const openBranches = async () => { branchMenu.toggle(); try { setBranches(await api(`/api/git/branches?path=${q(git.root)}`)); } catch (e) { toast(e.message); } };
   const switchTo = (branch, create) => run('switch', () => api('/api/git/switch', { method: 'POST', body: { path: git.root, branch, create } }), `On ${branch}.`);
@@ -299,8 +338,8 @@ function GitPanel({ git, folder, onChange, onDiff, onClose }) {
     <div class="insp-head">
       <button class="ab" ref=${branchMenu.ref} aria-haspopup="menu" onClick=${openBranches}><${Icon} name="branch" size=${14} />${git.branch || 'detached'}<${Icon} name="chevron-down" size=${13} /></button>
       <span style="flex: 1"></span>
-      <button class="ib" aria-label="Pull" title=${`Pull${git.behind ? ` (${git.behind} behind)` : ''}`} disabled=${!!busy} onClick=${() => sync('pull')}><${Icon} name="arrow-down" /></button>
-      <button class="ib" aria-label="Push" title=${`Push${git.ahead ? ` (${git.ahead} ahead)` : ''}`} disabled=${!!busy} onClick=${() => sync('push')}><${Icon} name="arrow-up" /></button>
+      ${!readOnly && html`<button class="ib" aria-label="Pull" title=${`Pull${git.behind ? ` (${git.behind} behind)` : ''}`} disabled=${!!busy} onClick=${() => sync('pull')}><${Icon} name="arrow-down" /></button>
+      <button class="ib" aria-label="Push" title=${`Push${git.ahead ? ` (${git.ahead} ahead)` : ''}`} disabled=${!!busy} onClick=${() => sync('push')}><${Icon} name="arrow-up" /></button>`}
       <button class="ib" aria-label="Close" onClick=${onClose}><${Icon} name="close" /></button>
     </div>
     ${branchMenu.open && html`<${Menu} anchor=${branchMenu.ref} onClose=${branchMenu.close} label="Branches" width=${260}>
@@ -320,7 +359,7 @@ function GitPanel({ git, folder, onChange, onDiff, onClose }) {
         ${git.changes.map((c) => html`<button key=${c.path} class="fm-row" onClick=${() => onDiff(c.path)} title=${c.rel}>
           <span class=${cx('git-st', c.status)}>${STATUS[c.status]}</span><span class="t mono" style="font-size: 12.5px">${c.rel}</span></button>`)}
       </div>
-      ${git.changes.length > 0 && html`<div class="f">
+      ${git.changes.length > 0 && !readOnly && html`<div class="f">
         <label for="commit-msg">Commit message</label>
         <textarea id="commit-msg" class="inp" rows="3" style="height: auto; padding: 8px 12px; resize: vertical" value=${message} onInput=${(e) => setMessage(e.target.value)}
           placeholder="Describe the change" onKeyDown=${(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && message.trim()) commit(); }}></textarea>
@@ -396,6 +435,8 @@ function GoToFile({ folder, onOpen, onClose }) {
 export function FilePicker({ mode = 'files', start, title, onPick, onClose, name: initialName = '', content }) {
   const config = useStore((s) => s.config);
   const roots = config?.roots || [];
+  const products = useStore((s) => s.productFolders?.products) || [];
+  useEffect(() => { loadProductFolders(); }, []);
   const startAt = start && roots.some((r) => within(start, r.path)) ? start : '';
   const [at, setAt] = useState(startAt);
   const [listing, setListing] = useState(null);
@@ -436,14 +477,16 @@ export function FilePicker({ mode = 'files', start, title, onPick, onClose, name
       <p class="mono" title=${at} style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left">\u200e${at || 'Shared folders'}</p></div></div>
     <div class="db" style="padding-top: 12px">
       <div class="picker-files">
+        ${!at && products.map((p) => html`<button key=${p.path} class="fm-row" onClick=${() => setAt(p.path)} disabled=${!p.exists}><${ProductLogo} project=${p} size=${18} /><span class="t">${p.name}</span><span class="meta">Product</span></button>`)}
         ${!at && roots.map((r) => html`<button key=${r.path} class="fm-row" onClick=${() => setAt(r.path)} disabled=${!r.exists}><${Icon} name="folder" size=${15} style="color: var(--ac-tx)" /><span class="t">${r.name}</span><span class="meta mono">${r.path}</span></button>`)}
         ${at && html`<button class="fm-row" onClick=${() => setAt(listing?.parent || '')}><${Icon} name="chevron-left" size=${15} /><span class="t">${listing?.parent ? '..' : 'Shared folders'}</span></button>`}
         ${listing && listing.entries.filter((e) => e.dir || mode !== 'folder').map((entry) => {
+          const shown = entry.product?.name || entry.name;
           const on = picked.some((p) => p.path === entry.path);
           return html`<button key=${entry.path} class=${cx('fm-row', on && 'on')} role=${!entry.dir && mode === 'files' ? 'checkbox' : undefined} aria-checked=${!entry.dir && mode === 'files' ? on : undefined}
             onClick=${() => (entry.dir ? setAt(entry.path) : mode === 'files' ? toggle(entry) : mode === 'save' ? setName(entry.name) : null)}>
             ${!entry.dir && mode === 'files' ? html`<span class=${cx('cb', on && 'on')}>${on && html`<${Icon} name="check" />`}</span>` : html`<${Icon} name=${iconFor(entry)} size=${15} style=${entry.dir ? 'color: var(--ac-tx)' : 'color: var(--tx-3)'} />`}
-            <span class="t">${entry.name}</span><span class="meta">${entry.dir ? '' : size(entry.size)}</span>
+            <span class="t">${shown}</span><span class="meta">${entry.dir ? '' : size(entry.size)}</span>
             ${entry.dir && html`<${Icon} name="chevron-right" size=${14} style="color: var(--tx-3)" />`}</button>`;
         })}
         ${listing && !listing.entries.length && html`<div class="side-empty" style="padding: 24px">Empty folder.</div>`}

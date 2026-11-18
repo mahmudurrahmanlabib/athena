@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import hashlib
 import hmac
 import json
@@ -19,7 +20,7 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from . import __version__, athena, athena_auth, workspace
+from . import __version__, athena, athena_auth, product_folders, workspace
 from .acp import AgentError, AgentProcess, Agents, Session, choices_of, restrict_models
 from .config import Settings, is_loopback
 from .providers import ProviderError, Providers
@@ -116,6 +117,7 @@ def create_app(settings: Settings) -> web.Application:
         web.patch("/api/projects/{id}", save_project),
         web.delete("/api/projects/{id}", delete_project),
         web.get("/api/fs/roots", fs_roots),
+        web.get("/api/fs/products", fs_products),
         web.get("/api/fs/list", fs_list),
         web.get("/api/fs/read", fs_read),
         web.get("/api/fs/raw", fs_raw),
@@ -140,6 +142,7 @@ def create_app(settings: Settings) -> web.Application:
     ])
     athena.setup(app, settings)
     athena_auth.setup(app, settings)  # AUTH_MODE=athena
+    product_folders.setup(app, settings)  # a folder for each of Athena's products (PRODUCTS_DIR)
     return app
 
 
@@ -426,6 +429,7 @@ async def config(request: web.Request) -> web.Response:
         "lock_model": settings.lock_model,
         "lock_folder": settings.lock_folder,
         "athena": athena.client_config(settings),
+        "product_folders": bool(settings.products_dir),  # each of Athena's products has a folder (product_folders.py)
         "version": __version__,
     })
 
@@ -502,11 +506,18 @@ async def create_chat(request: web.Request) -> web.Response:
             return _error(422, f"unknown agent {target!r}")
         chosen = None if settings.lock_folder else body.get("cwd") or (project and project["folder"])
         cwd = os.path.expanduser(str(chosen or agent.cwd))
+        if own := _product_home(request.app, project):  # Athena: a product's chats work in its folder
+            if not _within(cwd, own):
+                cwd = own
+            if product_folders.near(settings, Path(own)):
+                with contextlib.suppress(OSError):
+                    Path(own).mkdir(parents=True, exist_ok=True)
         if not os.path.isdir(cwd):
             return _error(422, f"{cwd} is not a folder")
         cwd = str(Path(cwd).resolve())
         if not settings.allowed(cwd):
             return _error(403, f"{cwd} is outside the folders this server shares (FILES_ROOTS)")
+        await _may(request, cwd)
         raw = body.get("config")
         chat_config = {str(k): v for k, v in raw.items() if isinstance(v, (str, bool))} if isinstance(raw, dict) else {}
         if settings.lock_model:
@@ -519,6 +530,20 @@ async def create_chat(request: web.Request) -> web.Response:
     chat = (request.app[TEMP] if temporary else store).create_chat(
         kind, target, cwd, str(body.get("title") or "")[:200], chat_config, project_id, "t" if temporary else "")
     return web.json_response(_live(request.app, chat), status=201)
+
+
+def _product_home(app: web.Application, project: dict[str, Any] | None) -> str:
+    """Athena: the folder a product's chats work in, when the chat project stands for one of Athena's products
+    (config.athena_product): the project's folder, else the product's own (product_folders.py). "" otherwise."""
+    if not project or not (project.get("config") or {}).get("athena_product"):
+        return ""
+    folder = project["folder"] or product_folders.folder_of(app[STORE], project)
+    return str(Path(os.path.expanduser(folder)).resolve()) if folder else ""
+
+
+def _within(path: str, folder: str) -> bool:
+    resolved, top = Path(path).resolve(), Path(folder).resolve()
+    return resolved == top or top in resolved.parents
 
 
 def _is_model_option(options: list[dict[str, Any]] | None, option_id: str) -> bool:
@@ -641,13 +666,17 @@ async def send_message(request: web.Request) -> web.StreamResponse:
         if chat["kind"] == "agent":
             return _error(422, "an agent remembers the conversation, so its messages can't be edited")
         parent = edited["parent"]
+    fresh = [f for f in files if (request.app[STORE].get_file(f["id"]) or {}).get("chat_id") == ""]
     request.app[STORE].claim_files([f["id"] for f in files], chat["id"])
+    land = await _landing(request, chat)
+    for file in fresh if land else []:  # Athena: what's attached in a product's chat lands in its folder too
+        _land(request.app, land, file["name"], _blob(request.app, file["id"]))  # type: ignore[arg-type]
     user = store.add_message(chat["id"], "user", text, meta={"files": files} if files else None, parent=parent)
     user = next((m for m in store.messages(chat["id"]) if m["id"] == user["id"]), user)  # with its versions
     if not chat["title"]:
         store.update_chat(chat["id"], title=(text.splitlines()[0] if text else files[0]["name"])[:60])
     meta = await athena.prompt_meta(request, chat)  # Athena hears who wrote it (AUTH_MODE=athena)
-    return await _stream(request, _start(request.app, chat, user, user, acp_meta=meta))
+    return await _stream(request, _start(request.app, chat, user, user, acp_meta=meta, land=land))
 
 
 async def retry_reply(request: web.Request) -> web.StreamResponse:
@@ -662,7 +691,7 @@ async def retry_reply(request: web.Request) -> web.StreamResponse:
         return _error(422, "there is no message to answer")
     store.update_chat(chat["id"], touch=False, leaf=last["id"])
     meta = await athena.prompt_meta(request, chat)
-    return await _stream(request, _start(request.app, chat, last, None, acp_meta=meta))
+    return await _stream(request, _start(request.app, chat, last, None, acp_meta=meta, land=await _landing(request, chat)))
 
 
 async def show_version(request: web.Request) -> web.Response:
@@ -677,8 +706,14 @@ async def show_version(request: web.Request) -> web.Response:
 
 
 def _start(app: web.Application, chat: dict[str, Any], message: dict[str, Any], user: dict[str, Any] | None,
-           acp_meta: dict[str, Any] | None = None) -> Turn:
-    turn = Turn(chat["id"], save=lambda name, mime, data: _save_blob(app, chat["id"], name, mime, data, "agent"))
+           acp_meta: dict[str, Any] | None = None, land: Path | None = None) -> Turn:
+    def save(name: str, mime: str, data: bytes) -> dict[str, Any]:
+        file = _save_blob(app, chat["id"], name, mime, data, "agent")
+        if land is not None:  # Athena: what the agent sends in a product's chat lands in its folder too
+            _land(app, land, file["name"], _blob(app, file["id"]))
+        return file
+
+    turn = Turn(chat["id"], save=save)
     if user:
         turn.emit("user", message=user)
     if not chat["id"].startswith("t"):
@@ -792,6 +827,29 @@ async def answer_permission(request: web.Request) -> web.Response:
 
 
 # --- files people attach and agents send back ---
+async def _landing(request: web.Request, chat: dict[str, Any]) -> Path | None:
+    """Athena: where files attached or sent in a product's chat land as well: the product's folder (or the folder in it
+    the chat works in), when that is in the product folders (PRODUCTS_DIR) and this person may change it. None for any
+    other chat, and for a temporary one."""
+    if chat["id"].startswith("t") or not chat.get("project_id"):
+        return None
+    home = _product_home(request.app, request.app[STORE].get_project(chat["project_id"]))
+    if not home:
+        return None
+    path = Path(chat["cwd"] if chat["kind"] == "agent" and chat["cwd"] and _within(chat["cwd"], home) else home).resolve()
+    found = await product_folders.access(request)
+    if found.top(path) is None or found.refusal(path, write=True, inside=True) or not path.is_dir():
+        return None
+    return path
+
+
+def _land(app: web.Application, folder: Path, name: str, blob: Path) -> None:
+    try:
+        workspace.write_bytes(app[SETTINGS], str(folder), name, blob.read_bytes())  # never over another file
+    except (workspace.WorkspaceError, OSError) as exc:
+        log.warning("couldn't put %s in %s: %s", name, folder, exc)
+
+
 def _blob(app: web.Application, file_id: str) -> Path:
     return app[SETTINGS].data_dir / "files" / file_id
 
@@ -824,6 +882,7 @@ async def upload_file(request: web.Request) -> web.Response:
     settings = request.app[SETTINGS]
     if body.get("path"):
         source = workspace.resolve(settings, str(body["path"]))
+        await _may(request, str(source))
         if not source.is_file():
             return _error(404, "no such file")
         if source.stat().st_size > settings.upload_mb * 1024 * 1024:
@@ -867,6 +926,7 @@ async def chat_local_file(request: web.Request) -> web.StreamResponse:
     inside = chat["cwd"] and (path == Path(chat["cwd"]) or Path(chat["cwd"]) in path.parents)
     if not inside and not request.app[SETTINGS].allowed(str(path)):
         return _error(403, "that file is outside this chat's folder")
+    await _may(request, str(path))
     if not path.is_file():
         return _error(404, "no such file")
     return _send_file(path, path.name, mimetypes.guess_type(path.name)[0] or "application/octet-stream",
@@ -882,7 +942,8 @@ async def save_project(request: web.Request) -> web.Response:
     settings = request.app[SETTINGS]
     store = request.app[STORE]
     project_id = request.match_info.get("id")
-    if project_id and store.get_project(project_id) is None:
+    existing = store.get_project(project_id) if project_id else None
+    if project_id and existing is None:
         return _error(404, "no such product")
     body = await _body(request)
     fields: dict[str, Any] = {}
@@ -899,6 +960,7 @@ async def save_project(request: web.Request) -> web.Response:
                 return _error(422, f"{folder} is not a folder")
             if not settings.allowed(folder):
                 return _error(403, f"{folder} is outside the folders this server shares (FILES_ROOTS)")
+            await _may(request, folder)
         fields["folder"] = folder
     if "target" in body:
         fields["target"] = str(body.get("target") or "")[:200]
@@ -906,6 +968,10 @@ async def save_project(request: web.Request) -> web.Response:
         fields["instructions"] = str(body.get("instructions") or "")[:8000]
     if "config" in body:
         fields["config"] = body["config"] if isinstance(body["config"], dict) else {}
+    # Athena: the chat project of one of Athena's products takes the product's folder when it has none of its own.
+    after = {**(existing or {"folder": "", "config": {}}), **fields}
+    if not after["folder"] and (home := product_folders.folder_of(store, after)):
+        fields["folder"] = home
     project = store.save_project(project_id, **fields)
     return web.json_response(project, status=200 if project_id else 201)
 
@@ -921,19 +987,69 @@ def _q(request: web.Request, key: str = "path") -> str:
     return request.query.get(key, "")
 
 
+async def _may(request: web.Request, raw: str, *, write: bool = False, inside: bool = False) -> None:
+    """Athena: refuse a path in the product folders (PRODUCTS_DIR) that this person may not open, or not change
+    (`inside`: what's in it). Elsewhere it changes nothing: FILES_ROOTS decide, as before."""
+    if not raw:
+        return
+    path = Path(os.path.expanduser(raw)).resolve()
+    if product_folders.near(request.app[SETTINGS], path):
+        why = (await product_folders.access(request)).refusal(path, write=write, inside=inside)
+        if why:
+            raise workspace.WorkspaceError(403, why)
+
+
+async def _git_change(request: web.Request, raw: str) -> None:
+    """Athena: a Git change (commit, switch, pull) in a repository that holds the product folders touches every
+    product's files, so only someone who may change them all makes one there."""
+    await _may(request, raw, write=True, inside=True)
+    settings = request.app[SETTINGS]
+    root = await workspace.repo_root(settings, raw) if raw else None
+    if root is not None and product_folders.holds(settings, root) and not (await product_folders.access(request)).everything:
+        raise workspace.WorkspaceError(403, "This Git repository holds every product’s folder, so only an Admin or a Lead "
+                                            "changes it. Start a repository in your product’s folder instead.")
+
+
 async def fs_roots(request: web.Request) -> web.Response:
     return web.json_response(workspace.roots(request.app[SETTINGS]))
 
 
+async def fs_products(request: web.Request) -> web.Response:
+    return web.json_response(await product_folders.listed(request))
+
+
 async def fs_list(request: web.Request) -> web.Response:
-    return web.json_response(workspace.list_dir(request.app[SETTINGS], _q(request), bool(request.query.get("hidden"))))
+    """A folder's entries. Athena: in the product folders, only the person's products, each shown by its name."""
+    settings = request.app[SETTINGS]
+    await _may(request, _q(request))
+    listing = workspace.list_dir(settings, _q(request), bool(request.query.get("hidden")))
+    folder, base = Path(listing["path"]), product_folders.base_of(settings)
+    if base is not None and (folder == base or base in folder.parents):
+        found = await product_folders.access(request)
+        names = {Path(r["path"]): r for r in request.app[STORE].product_folders()}
+        if folder == base:
+            listing["entries"] = [{**e, "product": _product_label(names.get(Path(e["path"])))}
+                                  for e in listing["entries"] if not found.hidden(Path(e["path"]))]
+        else:
+            listing["product"] = _product_label(names.get(found.top(folder)))  # type: ignore[arg-type]
+        listing["read_only"] = found.read_only
+    for entry in listing["entries"]:
+        if base is not None and Path(entry["path"]) == base:
+            entry["products"] = True  # the folder that holds every product's folder
+    return web.json_response(listing)
+
+
+def _product_label(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    return {"id": row["product_id"], "name": row["name"], "logo": row["logo"] or None} if row else None
 
 
 async def fs_read(request: web.Request) -> web.Response:
+    await _may(request, _q(request))
     return web.json_response(workspace.read_file(request.app[SETTINGS], _q(request)))
 
 
 async def fs_raw(request: web.Request) -> web.StreamResponse:
+    await _may(request, _q(request))
     path = workspace.resolve(request.app[SETTINGS], _q(request))
     if not path.is_file():
         return _error(404, "no such file")
@@ -943,12 +1059,14 @@ async def fs_raw(request: web.Request) -> web.StreamResponse:
 
 async def fs_write(request: web.Request) -> web.Response:
     body = await _body(request)
+    await _may(request, str(body.get("path") or ""), write=True)
     return web.json_response(workspace.write_file(request.app[SETTINGS], str(body.get("path") or ""),
                                                   str(body.get("content") or ""), bool(body.get("create"))))
 
 
 async def fs_upload(request: web.Request) -> web.Response:
     body = await _body(request)
+    await _may(request, str(body.get("folder") or ""), write=True, inside=True)
     data = _decode(body, request.app[SETTINGS].upload_mb)
     return web.json_response(workspace.write_bytes(request.app[SETTINGS], str(body.get("folder") or ""),
                                                    str(body.get("name") or ""), data), status=201)
@@ -956,74 +1074,111 @@ async def fs_upload(request: web.Request) -> web.Response:
 
 async def fs_mkdir(request: web.Request) -> web.Response:
     body = await _body(request)
+    await _may(request, str(body.get("path") or ""), write=True)
     return web.json_response(workspace.make_dir(request.app[SETTINGS], str(body.get("path") or "")), status=201)
 
 
 async def fs_rename(request: web.Request) -> web.Response:
     body = await _body(request)
+    await _may(request, str(body.get("path") or ""), write=True)
+    await _may(request, str(body.get("to") or ""), write=True)
     return web.json_response(workspace.rename(request.app[SETTINGS], str(body.get("path") or ""),
                                               str(body.get("to") or "")))
 
 
 async def fs_delete(request: web.Request) -> web.Response:
-    workspace.delete(request.app[SETTINGS], str((await _body(request)).get("path") or ""))
+    path = str((await _body(request)).get("path") or "")
+    await _may(request, path, write=True)
+    workspace.delete(request.app[SETTINGS], path)
     return web.Response(status=204)
 
 
+async def _skip(request: web.Request) -> Any:
+    """Athena: what a search from this folder leaves out (what's in the folders of products this person doesn't
+    work on, or links there)."""
+    await _may(request, _q(request))
+    return await product_folders.hider(request)
+
+
 async def fs_find(request: web.Request) -> web.Response:
-    return web.json_response(workspace.find_files(request.app[SETTINGS], _q(request), _q(request, "q")[:200]))
+    skip = await _skip(request)
+    return web.json_response(workspace.find_files(request.app[SETTINGS], _q(request), _q(request, "q")[:200], skip=skip))
 
 
 async def fs_grep(request: web.Request) -> web.Response:
     query = _q(request, "q")[:200]
     if not query:
         return _error(422, "type something to search for")
+    skip = await _skip(request)
     return web.json_response(await asyncio.to_thread(
         workspace.grep, request.app[SETTINGS], _q(request), query, bool(request.query.get("regex")),
-        bool(request.query.get("case")), _q(request, "include")[:200]))
+        bool(request.query.get("case")), _q(request, "include")[:200], skip=skip))
 
 
 async def git_status(request: web.Request) -> web.Response:
-    return web.json_response(await workspace.status(request.app[SETTINGS], _q(request)))
+    await _may(request, _q(request))
+    info = await workspace.status(request.app[SETTINGS], _q(request))
+    if info["repo"] and (hide := await product_folders.hider(request)):
+        info["changes"] = [c for c in info["changes"] if not hide(Path(c["path"]))]
+    return web.json_response(info)
 
 
 async def git_diff(request: web.Request) -> web.Response:
-    return web.json_response(await workspace.diff(request.app[SETTINGS], _q(request), _q(request, "file")))
+    await _may(request, _q(request))
+    await _may(request, _q(request, "file"))
+    info = await workspace.diff(request.app[SETTINGS], _q(request), _q(request, "file"))
+    if hide := await product_folders.hider(request):
+        info["files"] = [f for f in info["files"] if not hide(Path(f["path"]))]
+    return web.json_response(info)
 
 
 async def git_log(request: web.Request) -> web.Response:
+    await _may(request, _q(request))
+    settings = request.app[SETTINGS]
+    root = await workspace.repo_root(settings, _q(request)) if _q(request) else None
+    if root is not None and product_folders.holds(settings, root) and await product_folders.hider(request):
+        return web.json_response([])  # Athena: the history of a repository that holds products they don't work on
     return web.json_response(await workspace.log(request.app[SETTINGS], _q(request)))
 
 
 async def git_branches(request: web.Request) -> web.Response:
+    await _may(request, _q(request))
     return web.json_response(await workspace.branches(request.app[SETTINGS], _q(request)))
 
 
 async def git_commit(request: web.Request) -> web.Response:
     body = await _body(request)
     files = body.get("files") if isinstance(body.get("files"), list) else None
+    await _git_change(request, str(body.get("path") or ""))
+    for file in files or []:
+        await _may(request, str(file), write=True)
     return web.json_response(await workspace.commit(request.app[SETTINGS], str(body.get("path") or ""),
                                                     str(body.get("message") or ""), [str(f) for f in files or []]))
 
 
 async def git_switch(request: web.Request) -> web.Response:
     body = await _body(request)
+    await _git_change(request, str(body.get("path") or ""))
     return web.json_response(await workspace.switch(request.app[SETTINGS], str(body.get("path") or ""),
                                                     str(body.get("branch") or ""), bool(body.get("create"))))
 
 
 async def git_sync(request: web.Request) -> web.Response:
     body = await _body(request)
+    await _git_change(request, str(body.get("path") or ""))
     return web.json_response(await workspace.sync(request.app[SETTINGS], str(body.get("path") or ""),
                                                   str(body.get("action") or "")))
 
 
 async def git_init(request: web.Request) -> web.Response:
-    return web.json_response(await workspace.init(request.app[SETTINGS], str((await _body(request)).get("path") or "")))
+    path = str((await _body(request)).get("path") or "")
+    await _may(request, path, write=True, inside=True)
+    return web.json_response(await workspace.init(request.app[SETTINGS], path))
 
 
 async def git_clone(request: web.Request) -> web.Response:
     body = await _body(request)
+    await _may(request, str(body.get("into") or ""), write=True, inside=True)
     return web.json_response(await workspace.clone(request.app[SETTINGS], str(body.get("url") or "").strip(),
                                                    str(body.get("into") or "")), status=201)
 

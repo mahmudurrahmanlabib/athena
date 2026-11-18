@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -236,6 +237,13 @@ async def forward(request: web.Request) -> web.StreamResponse:
         return web.Response(status=status, headers=NO_STORE)
     if kind != "application/json":
         return _error(502, f"Athena answered {status} without JSON")
+    if path == "me/projects" and request.method == "GET" and status == 200:
+        from . import product_folders
+
+        try:  # each product on the person's list gets its folder (product_folders.py)
+            product_folders.remember(request.app, authorization, json.loads(data))
+        except (ValueError, OSError) as exc:
+            log.warning("couldn't make the product folders: %s", exc)
     return web.Response(body=data, status=status, content_type="application/json", headers=NO_STORE)
 
 

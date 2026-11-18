@@ -7,7 +7,8 @@ Agents:  AGENT_<ID>_COMMAND (an ACP agent's command line), AGENT_<ID>_NAME, AGEN
 Files:   FILES_ROOTS (folders the file manager may open and agents may work in; else WORKSPACE_DIR and agent folders)
 Athena:  ATHENA_URL, ATHENA_REVIEWER, ATHENA_REVIEWER_TOKEN (the dashboard's bridge to Athena's reviewer API),
          AUTH_MODE=athena (people sign in with their own Athena accounts; see athena_auth.py), ATHENA_CONSOLE_URL,
-         ATHENA_CONSOLE_COOKIE (Athena's console on this same host: one sign-in for both)
+         ATHENA_CONSOLE_COOKIE (Athena's console on this same host: one sign-in for both),
+         PRODUCTS_DIR (a folder per Athena product; default <WORKSPACE_DIR>/products, `off` for none; product_folders.py)
 A value may name another variable as ${NAME}, so keys can stay in the shell environment.
 """
 from __future__ import annotations
@@ -81,6 +82,7 @@ class Settings:
     auth_mode: str = "password"  # password: PASSWORD (and LOGIN_EMAIL); athena: each person's Athena account
     athena_console_url: str = ""  # where the account menu's "Open console" goes, in athena mode
     athena_console_cookie: str = ""  # athena mode, console on this host: also set Athena's own session cookie (athena_session)
+    products_dir: str = ""  # where each Athena product gets its folder (product_folders.py); "" for none
 
     @property
     def protected(self) -> bool:
@@ -95,18 +97,24 @@ class Settings:
 
     @property
     def roots(self) -> tuple[str, ...]:
-        """Where the file manager may look and agents may work: FILES_ROOTS, or the folders .env already names."""
-        if self.files_roots:
-            return self.files_roots
-        found: list[str] = []
-        for folder in (self.workspace, *(a.cwd for a in self.agents)):
-            if folder and folder not in found:
-                found.append(folder)
+        """Where the file manager may look and agents may work: FILES_ROOTS, or the folders .env already names. The
+        products' folders (PRODUCTS_DIR) are always among them."""
+        found: list[str] = list(self.files_roots)
+        if not found:
+            for folder in (self.workspace, *(a.cwd for a in self.agents)):
+                if folder and folder not in found:
+                    found.append(folder)
+        if self.products_dir and not any(_inside(self.products_dir, root) for root in found):
+            found.append(self.products_dir)
         return tuple(found)
 
     def allowed(self, path: str) -> bool:
-        resolved = Path(path).resolve()
-        return any(resolved == Path(root).resolve() or Path(root).resolve() in resolved.parents for root in self.roots)
+        return any(_inside(path, root) for root in self.roots)
+
+
+def _inside(path: str, root: str) -> bool:
+    resolved, top = Path(path).resolve(), Path(root).resolve()
+    return resolved == top or top in resolved.parents
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -171,6 +179,12 @@ def load(env_file: Path | None = None, environ: dict[str, str] | None = None) ->
         raise ConfigError(f"not a number: {exc}") from None
     roots = tuple(str(Path(os.path.expanduser(r.strip())).resolve())
                   for r in env.get("FILES_ROOTS", "").split(",") if r.strip())
+    athena_url = env.get("ATHENA_URL", "").strip().rstrip("/")
+    products_dir = env.get("PRODUCTS_DIR", "").strip()
+    if not athena_url or products_dir.lower() in ("off", "none", "false", "no", "0"):
+        products_dir = ""  # no Athena, no products
+    else:  # each of Athena's products in a folder of its own, inside the workspace unless PRODUCTS_DIR says
+        products_dir = str(Path(os.path.expanduser(products_dir or str(Path(workspace) / "products"))).resolve())
     settings = Settings(
         host=env.get("HOST", "127.0.0.1"), port=port, data_dir=Path(env.get("DATA_DIR", "data")),
         password=env.get("PASSWORD", ""), login_email=env.get("LOGIN_EMAIL", "").strip().lower(), user_name=env.get("USER_NAME", "").strip()[:60],
@@ -185,7 +199,7 @@ def load(env_file: Path | None = None, environ: dict[str, str] | None = None) ->
         embed_secret=env.get("EMBED_SECRET", "").strip(),
         frame_ancestors=tuple(env.get("FRAME_ANCESTORS", "").split()),
         lock_model=_yes(env.get("LOCK_MODEL", "")), lock_folder=_yes(env.get("LOCK_FOLDER", "")),
-        athena_url=env.get("ATHENA_URL", "").strip().rstrip("/"),
+        athena_url=athena_url, products_dir=products_dir,
         athena_reviewer=env.get("ATHENA_REVIEWER", "").strip() or "lead",
         athena_reviewer_token=env.get("ATHENA_REVIEWER_TOKEN", "").strip(),
         auth_mode=env.get("AUTH_MODE", "").strip().lower() or "password",
