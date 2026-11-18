@@ -1,4 +1,10 @@
-"""Shared memory: sourced, versioned, tenant-scoped knowledge with a review gate.
+"""Shared memory: sourced, versioned, tenant-scoped knowledge with a review gate, one knowledge base per product.
+
+Products: every entry belongs to exactly one product (knowledge.product_id). add() refuses an entry without one, so each
+way in (the console, the API, `athena kb add`, chat tools, learning, onboarding and source syncs) names the product: the
+case's or the chat's, the source's, else the one picked in the UI. search() reads one product's entries (a case or chat
+about a product) or those of the products someone may see (Scope.knowledge_products), never an entry with no product:
+those older entries wait under Knowledge → Unassigned until an Admin places them (assign()).
 
 Versions (knowledge_versions, db_everyday.py): every edit and every re-synced page keeps the entry's id and records the
 text it replaced, so replies that cite an entry keep resolving and anyone can see what changed and who changed it.
@@ -9,14 +15,17 @@ the current text stays live.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from typing import Any
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import false, or_, select, text
 
-from .db import Database, Knowledge, now
+from .db import Database, Knowledge, Product, now
 from .db_everyday import KnowledgeVersion
+from .products import product_named
 
 VISIBILITIES = ("public", "internal")
+NO_PRODUCT = "Every knowledge entry belongs to a product. Pick the product it's about first."
 
 _FTS_TOKEN = re.compile(r"[A-Za-z0-9_]{2,}")
 _WORD = re.compile(r"\w+")
@@ -24,10 +33,39 @@ _WORD = re.compile(r"\w+")
 INTERNAL_QUOTE_WORDS = 12
 
 
+class KnowledgeError(ValueError):
+    """Knowledge that can't be saved as asked, in words for the person (no product, an unknown one)."""
+
+
+def product_clause(product_id: str | None = None, products: Collection[str] | None = None) -> Any:
+    """Which entries a read covers: one product's (`product_id`), else those of `products` (ids; None: every product).
+    Never an entry with no product."""
+    if product_id:
+        return Knowledge.product_id == product_id
+    if products is not None:
+        return Knowledge.product_id.in_(sorted(products)) if products else false()
+    return Knowledge.product_id.is_not(None)
+
+
 class KnowledgeStore:
     def __init__(self, db: Database, org_id: str):
         self.db = db
         self.org_id = org_id
+
+    def product_for(self, product_id: str | None = None, product: str | None = None) -> Product:
+        """The product an entry goes in: `product_id`, else `product` (an id, slug or name). Raises KnowledgeError."""
+        with self.db.session() as s:
+            if product_id:
+                found = s.get(Product, product_id)
+                if found is None:
+                    raise KnowledgeError(f"there's no product {product_id}. Pick one of your products.")
+                return found
+            if product and str(product).strip():
+                found = s.get(Product, str(product).strip()) or product_named(list(s.scalars(select(Product))), str(product))
+                if found is None:
+                    raise KnowledgeError(f"there's no product called “{str(product).strip()[:100]}”. Pick one of your products.")
+                return found
+        raise KnowledgeError(NO_PRODUCT)
 
     def add(
         self,
@@ -46,13 +84,16 @@ class KnowledgeStore:
         visibility: str = "public",
         derived_from: list[str] | None = None,
     ) -> Knowledge:
+        """A new entry in one product: `product_id`, or `product` (its id, slug or name). Without one it raises
+        KnowledgeError (NO_PRODUCT): each caller derives the product from the case, chat, source or UI, or asks."""
         if visibility not in VISIBILITIES:
             raise ValueError(f"visibility must be one of {', '.join(VISIBILITIES)}")
+        owner = self.product_for(product_id, product)
         with self.db.session() as s:
             entry = Knowledge(
-                org_id=self.org_id, title=title, body=body, kind=kind, source=source, product=product,
+                org_id=self.org_id, title=title, body=body, kind=kind, source=source, product=None,
                 version=version, status=status, customer_id=customer_id, case_ids=case_ids or [], created_by=created_by,
-                product_id=product_id, visibility=visibility, derived_from=derived_from or [],
+                product_id=owner.id, visibility=visibility, derived_from=derived_from or [],
             )
             s.add(entry)
             s.flush()
@@ -199,17 +240,37 @@ class KnowledgeStore:
         self.db.audit(self.org_id, actor, f"knowledge.{status}", knowledge_id=entry_id)
         return entry
 
+    def assign(self, entry_id: str, product_id: str, actor: str) -> Knowledge | None:
+        """Put an entry in a product (an older entry without one, or one filed under the wrong product). Its open
+        review tasks move with it."""
+        from .db_sources import KnowledgeReview
+
+        product = self.product_for(product_id)
+        with self.db.session() as s:
+            entry = s.get(Knowledge, entry_id)
+            if not entry or entry.org_id != self.org_id:
+                return None
+            was = entry.product_id
+            entry.product_id, entry.updated_at = product.id, now()
+            for review in s.scalars(select(KnowledgeReview).where(KnowledgeReview.knowledge_id == entry_id, KnowledgeReview.status == "open")):
+                review.product_id = product.id
+        self.db.audit(self.org_id, actor, "knowledge.assigned", knowledge_id=entry_id, product_id=product.id, was=was)
+        return entry
+
     def search(
         self,
         query: str,
         *,
-        product: str | None = None,
+        product_id: str | None = None,
+        products: Collection[str] | None = None,
         customer_id: str | None = None,
         include_proposed: bool = False,
         limit: int = 6,
         audience: str = "team",
     ) -> list[dict[str, Any]]:
-        """Org-wide entries plus, when given, that one customer's entries. Never another customer's.
+        """One product's entries (`product_id`: the case or chat is about it), else those of `products` (the ids someone
+        may see; None: every product). Never an entry with no product. Entries for everyone plus, when given, that one
+        customer's entries. Never another customer's.
 
         audience="customer" is for anything read out or shown to a customer as-is (voice): internal entries are left out.
         The team sees them, marked internal, and must not quote them to customers.
@@ -218,15 +279,14 @@ class KnowledgeStore:
         statuses = ["verified", "proposed", "needs_review"] if include_proposed else ["verified"]
         with self.db.session() as s:
             ids = self._fts_ids(s, query, limit * 4) if self.db.is_sqlite else None
-            stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.status.in_(statuses))
+            stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.status.in_(statuses),
+                                           product_clause(product_id, products))
             if customer_id:
                 stmt = stmt.where(or_(Knowledge.customer_id.is_(None), Knowledge.customer_id == customer_id))
             else:
                 stmt = stmt.where(Knowledge.customer_id.is_(None))
             if audience == "customer":
                 stmt = stmt.where(or_(Knowledge.visibility.is_(None), Knowledge.visibility != "internal"))
-            if product:
-                stmt = stmt.where(or_(Knowledge.product.is_(None), Knowledge.product == product))
             if ids is not None:
                 if not ids:
                     return []
@@ -237,7 +297,8 @@ class KnowledgeStore:
                 if terms:
                     stmt = stmt.where(or_(*[Knowledge.body.ilike(f"%{t}%") | Knowledge.title.ilike(f"%{t}%") for t in terms]))
                 ordered = list(s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(limit)))
-            return [_as_citation(k) for k in ordered[:limit]]
+            names = product_names(s, ordered[:limit])
+            return [_as_citation(k, names) for k in ordered[:limit]]
 
     def _fts_ids(self, s: Any, query: str, limit: int) -> list[str]:
         terms = _FTS_TOKEN.findall(query)
@@ -259,9 +320,17 @@ class KnowledgeStore:
             )
 
 
-def _as_citation(k: Knowledge) -> dict[str, Any]:
+def product_names(s: Any, entries: list[Knowledge]) -> dict[str, str]:
+    """products.id -> name, for the products these entries belong to."""
+    ids = {k.product_id for k in entries if k.product_id}
+    return {p.id: p.name or p.slug for p in s.scalars(select(Product).where(Product.id.in_(sorted(ids))))} if ids else {}
+
+
+def _as_citation(k: Knowledge, names: dict[str, str] | None = None) -> dict[str, Any]:
+    product = (names or {}).get(k.product_id or "")
     if k.visibility == "internal":
-        return {"id": k.id, "title": k.title, "kind": k.kind, "status": k.status, "product": k.product, "version": k.version,
+        return {"id": k.id, "title": k.title, "kind": k.kind, "status": k.status, "product_id": k.product_id, "product": product,
+                "version": k.version,
                 "source": k.source, "updated_at": k.updated_at.isoformat(timespec="minutes"), "visibility": "internal",
                 "note": "INTERNAL: use it to understand the problem; never quote or paraphrase it closely to a customer.",
                 "excerpt": k.body[:1500]}
@@ -270,7 +339,8 @@ def _as_citation(k: Knowledge) -> dict[str, Any]:
         "title": k.title,
         "kind": k.kind,
         "status": k.status,
-        "product": k.product,
+        "product_id": k.product_id,
+        "product": product,
         "version": k.version,
         "source": k.source,
         "updated_at": k.updated_at.isoformat(timespec="minutes"),

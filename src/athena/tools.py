@@ -203,6 +203,30 @@ def tool_scope(athena: Athena, ctx: ToolContext) -> Scope:
     return scope_for(athena.identity.get(who) if who else None)
 
 
+def knowledge_product(athena: Athena, ctx: ToolContext, asked: str | None = None, *,
+                      case_id: str | None = None) -> tuple[str | None, frozenset[str] | None]:
+    """Whose knowledge a tool reads or writes: (product id, None) when one product is known, else (None, the products
+    the person may see; None: every product). The case's product decides when it has one, then the chat's
+    (ctx.product_id); a product the model names (`asked`) only narrows within what the person may see."""
+    scope = tool_scope(athena, ctx)
+    with athena.db.session() as s:
+        case = s.get(Case, case_id or ctx.case_id) if (case_id or ctx.case_id) else None
+        if case is not None and not scope.allows_case(case):
+            raise ValueError(f"unknown case {case_id or ctx.case_id}")  # another team's case is no way into its product
+        if case is not None and case.product_id:
+            return case.product_id, None
+    allowed = scope.knowledge_products()
+    if ctx.product_id and (allowed is None or ctx.product_id in allowed):
+        return ctx.product_id, None
+    if asked:
+        found = athena.products.find(asked)
+        if found is None or (allowed is not None and found.id not in allowed):
+            names = ", ".join(p.name or p.slug for p in athena.products.all() if allowed is None or p.id in allowed)
+            raise ValueError(f"there's no product “{asked[:80]}” you can see. Products: {names or 'none yet'}.")
+        return found.id, None
+    return None, allowed
+
+
 def _case_row(athena: Athena, case_id: str) -> Case | None:
     with athena.db.session() as s:
         return s.get(Case, case_id)
@@ -370,14 +394,18 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             with db.session() as s:
                 case = s.get(Case, ctx.case_id)
                 customer_id = case.customer_id if case else None
-        args = {"product": i.get("product"), "customer_id": customer_id, "include_proposed": bool(i.get("include_proposed"))}
+        # Per product: a case's or chat's product only; else the products this person may see (never another's).
+        product_id, products = knowledge_product(athena, ctx, i.get("product"))
+        args = {"product_id": product_id, "products": products, "customer_id": customer_id,
+                "include_proposed": bool(i.get("include_proposed"))}
         if athena.hybrid.enabled:  # full-text plus vectors (PostgreSQL with pgvector)
             hits = await athena.hybrid.search(i["query"], **args)
         else:
             hits = athena.knowledge.search(i["query"], **args)
-        scope = tool_scope(athena, ctx)
-        hits = [h for h in hits if scope.allows_knowledge(h.get("product"))]
-        return hits or "No knowledge entries matched. Say so rather than guessing."
+        if hits:
+            return hits
+        product = athena.products.get(product_id)
+        return f"No knowledge entries matched{f' in {product.name}' if product else ''}. Say so rather than guessing."
 
     async def list_incidents(i: dict[str, Any], ctx: ToolContext) -> Any:
         with db.session() as s:
@@ -454,12 +482,23 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         return "Resolved. Customer cases get two scheduled follow-ups; other cases are closed."
 
     async def propose_knowledge(i: dict[str, Any], ctx: ToolContext) -> Any:
+        case_id = i.get("case_id") or ctx.case_id
+        product_id, products = knowledge_product(athena, ctx, i.get("product"), case_id=case_id)
+        if product_id is None:  # no case or chat product, and none named: the only one there is, else ask
+            mine = [p for p in athena.products.all() if products is None or p.id in products]
+            if len(mine) != 1:
+                names = ", ".join(p.name or p.slug for p in mine)
+                raise ValueError("every knowledge entry belongs to a product: say which one in `product`"
+                                 + (f" ({names})." if names else ". There are no products yet: an Admin adds one first."))
+            product_id = mine[0].id
         entry = athena.knowledge.add(
-            i["title"], i["body"], kind=i.get("kind") or "resolution", product=i.get("product"), version=i.get("version"),
-            source=i.get("source") or (f"case:{ctx.case_id}" if ctx.case_id else "athena"), status="proposed",
-            case_ids=[c for c in [i.get("case_id") or ctx.case_id] if c], created_by=ctx.actor,
+            i["title"], i["body"], kind=i.get("kind") or "resolution", product_id=product_id, version=i.get("version"),
+            source=i.get("source") or (f"case:{case_id}" if case_id else "athena"), status="proposed",
+            case_ids=[c for c in [case_id] if c], created_by=ctx.actor,
         )
-        return f"Proposed knowledge {entry.id}. A reviewer verifies it before it becomes authoritative."
+        product = athena.products.get(product_id)
+        return (f"Proposed knowledge {entry.id} for {product.name if product else product_id}. "
+                "A reviewer verifies it before it becomes authoritative.")
 
     async def link_dev_issue(i: dict[str, Any], ctx: ToolContext) -> Any:
         with db.session() as s:
@@ -536,8 +575,11 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
              schema({"case_id": S}, ["case_id"]), get_case, Level.READ, "read"),
         Tool("search_cases", "Search resolved and closed cases for similar past problems and their verified fixes.",
              schema({"query": S}, ["query"]), search_cases, Level.READ, "search"),
-        Tool("search_knowledge", "Search verified product knowledge (docs, procedures, known issues, releases). Cite entry ids you rely on.",
-             schema({"query": S, "product": S, "include_proposed": {"type": "boolean", "description": "Also return unverified proposals, clearly labelled."}}, ["query"]),
+        Tool("search_knowledge", "Search verified product knowledge (docs, procedures, known issues, releases). Each product has its own "
+             "knowledge: on a case, or in a chat about a product, you get that product's only. Cite entry ids you rely on.",
+             schema({"query": S, "product": {"type": "string", "description": "A product's name or slug, to narrow a search that isn't "
+                                                                                 "about one case or product already."},
+                     "include_proposed": {"type": "boolean", "description": "Also return unverified proposals, clearly labelled."}}, ["query"]),
              search_knowledge, Level.READ, "search"),
         Tool("list_incidents", "List infrastructure incidents (unresolved by default).",
              schema({"status": {"type": "string", "enum": ["open", "recovering", "resolved"]}}), list_incidents, Level.READ, "read"),
@@ -568,9 +610,11 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         Tool("resolve_case", "Mark a case resolved without a customer message (internal, web-change, release cases, or when the customer was already told).",
              schema({"case_id": S, "root_cause": S, "resolution": S, "evidence": evidence}, ["case_id", "root_cause", "resolution", "evidence"]),
              resolve_case, Level.TEMPLATED, "edit"),
-        Tool("propose_knowledge", "Propose a knowledge entry (verified fix, procedure, known issue). Stays 'proposed' until a reviewer verifies it.",
+        Tool("propose_knowledge", "Propose a knowledge entry (verified fix, procedure, known issue) for one product. Stays 'proposed' until "
+             "a reviewer verifies it. On a case it goes in the case's product; in a chat about a product, in that one.",
              schema({"title": S, "body": S, "kind": {"type": "string", "enum": ["procedure", "known_issue", "resolution", "doc"]},
-                     "product": S, "version": S, "source": S, "case_id": S}, ["title", "body"]),
+                     "product": {"type": "string", "description": "The product's name or slug, when there's no case or chat product."},
+                     "version": S, "source": S, "case_id": S}, ["title", "body"]),
              propose_knowledge, Level.DIAGNOSE, "edit"),
         Tool("escalate_to_engineering", "Open a structured engineering issue for a case (search for duplicates first).",
              schema({"case_id": S, "title": S, "body": {"type": "string", "description": "Impact, reproduction, sanitized evidence, expected vs actual."},

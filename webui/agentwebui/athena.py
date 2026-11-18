@@ -50,6 +50,9 @@ ALLOWED["GET"] = re.compile(ALLOWED["GET"].pattern
 ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern
                              + r"|voice/speak"  # {text} → audio/mpeg, passed on as it arrives (see _stream)
                              + r"|voice/transcribe")  # {audio (base64), mime, seconds, language} → {text}
+# Knowledge per product (round 8): an Admin puts an older entry with no product into one.
+ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern
+                             + rf"|knowledge/{_ID}/product")  # {product_id} → the entry now belongs to that product
 STREAMED = re.compile(r"voice/speak")  # answers that may be audio: streamed, not read whole
 # A reading streams for as long as it takes to say; only a stall (no bytes for this long) ends it.
 STREAM_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=45)
@@ -91,17 +94,37 @@ def setup(app: web.Application, settings: Settings) -> None:
 
 
 async def prompt_meta(request: web.Request, chat: dict) -> dict | None:
-    """For a message to Athena herself (`athena acp`) with AUTH_MODE=athena: who sent it, as ACP `_meta`, so Athena
-    acts with that person's access and asks them, not her operator, to confirm a change. Athena already said who the
-    session belongs to (athena_auth.session_of, cached); None for any other agent or sign-in mode."""
+    """For a message to Athena herself (`athena acp`), as ACP `_meta`: with AUTH_MODE=athena, who sent it, so Athena
+    acts with that person's access and asks them, not her operator, to confirm a change (Athena already said who the
+    session belongs to: athena_auth.session_of, cached); and the Athena product the chat's project stands for
+    (config.athena_product), so she uses that product's knowledge only. None for any other agent."""
     bridge = request.app[BRIDGE]
-    if not bridge.per_person or chat.get("kind") != "agent" or chat.get("target") not in bridge.agents:
+    if chat.get("kind") != "agent" or chat.get("target") not in bridge.agents:
         return None
-    from .athena_auth import session_of, token_of
+    meta: dict[str, str] = {}
+    if bridge.per_person:
+        from .athena_auth import session_of, token_of
 
-    session = await session_of(request, token_of(request))
-    person = ((session or {}).get("user") or {}).get("id")
-    return {"athena": {"person": str(person)}} if person else None
+        session = await session_of(request, token_of(request))
+        person = ((session or {}).get("user") or {}).get("id")
+        if not person:
+            return None
+        meta["person"] = str(person)
+    product = _chat_product(request, chat)
+    if product:
+        meta["product"] = product
+    return {"athena": meta} if meta else None
+
+
+def _chat_product(request: web.Request, chat: dict) -> str | None:
+    """The Athena product (products.id) linked to the chat's project, if any."""
+    if not chat.get("project_id"):
+        return None
+    from .server import STORE
+
+    project = request.app[STORE].get_project(chat["project_id"])
+    product = ((project or {}).get("config") or {}).get("athena_product")
+    return str(product) if isinstance(product, str) and product.strip() else None
 
 
 def client_config(settings: Settings) -> dict[str, bool]:

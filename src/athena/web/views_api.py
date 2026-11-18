@@ -19,9 +19,14 @@ only offers the person's own.
                                                   this person may approve it. A project also shows the drafts that belong to
                                                   no project (org-wide, or an unassigned case). Approve, edit and reject stay
                                                   POST /api/drafts/{id}/{approve|edit|reject}.
-    GET /api/knowledge/list?status=&project=&q=   knowledge with counts per status (verified, proposed, needs review) and
-                                                  what the person may do. status: all (default) | open | verified | proposed |
-                                                  needs_review. Verify and reject stay POST /api/knowledge/{id}/status.
+    GET /api/knowledge/list?status=&product=&q=   one product's knowledge (`product`, or `project`: the chat app's picked
+                                                  product; without either, the person's first) with counts per status
+                                                  (verified, proposed, needs review) and what the person may do. status: all
+                                                  (default) | open | verified | proposed | needs_review. `unassigned=1`
+                                                  (Admins): older entries with no product instead. A kb id as `q` finds
+                                                  that entry in any of the person's products. Verify and reject stay
+                                                  POST /api/knowledge/{id}/status; an Admin places an entry in a product
+                                                  with POST /api/knowledge/{id}/product.
     GET /api/usage/month                          this month's model usage (per day, per model) and the background budget.
 
 Installed from web/app.py with one line: app.include_router(views_router(athena, reviewer)).
@@ -35,7 +40,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import false, func, or_, select
 
 from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident, Knowledge, Product, now
 from ..identity import Principal
@@ -44,7 +49,7 @@ from ..overview import KIND_WORDS, LEVEL_WORDS
 from ..policy import Policy
 from ..scope import scope_for
 from .knowledge import KINDS as KNOWLEDGE_KINDS
-from .knowledge import LIVE, is_lead, source_label
+from .knowledge import LIVE, is_admin, is_lead, knowledge_products, may_read, source_label
 
 if TYPE_CHECKING:
     from ..runtime import Athena
@@ -354,38 +359,51 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
     # ----- knowledge -----------------------------------------------------------------------------------------------
 
     @router.get("/api/knowledge/list")
-    async def api_knowledge_list(status: str = "all", project: str = "", q: str = "",
+    async def api_knowledge_list(status: str = "all", product: str = "", project: str = "", q: str = "", unassigned: bool = False,
                                  r: Principal = Depends(reviewer)) -> dict[str, Any]:
-        """Knowledge in the person's scope (and project, with the entries every project shares), newest first or by
-        relevance to `q`, with counts per status and what this person may do."""
+        """One product's knowledge (each product has its own), newest first or by relevance to `q`, with counts per
+        status and what this person may do. `unassigned` (Admins): the older entries with no product, to place."""
         if status not in KNOWLEDGE_STATUSES:
             raise HTTPException(422, f"status is one of {', '.join(KNOWLEDGE_STATUSES)}")
         p = person(r)
-        product = project_of(p, project)
         scope = scope_for(p)
-        mine = {x.id: x for x in projects(p)}
+        admin = is_admin(p)
+        if unassigned and not admin:
+            raise HTTPException(403, "only an Admin sees knowledge with no product")
+        readable = {x.id: x for x in knowledge_products(athena, p)}
+        mine = [x for x in projects(p) if x.id in readable] or list(readable.values())
+        wanted = product or project
+        chosen = None if unassigned else (next((x for x in readable.values() if wanted in (x.id, x.slug)), None) if wanted
+                                           else (mine[0] if mine else None))
+        if wanted and chosen is None and not unassigned:
+            raise HTTPException(404, "no such product")
 
         def scoped(stmt: Any) -> Any:
+            if unassigned:
+                return stmt.where(Knowledge.org_id == org, Knowledge.product_id.is_(None))
             stmt = scope.filter_knowledge(stmt.where(Knowledge.org_id == org))
-            if product is not None:
-                stmt = stmt.where(or_(Knowledge.product_id == product.id,
-                                      Knowledge.product.in_([n for n in (product.slug, product.name) if n]),
-                                      Knowledge.product.is_(None) & Knowledge.product_id.is_(None)))
-            return stmt
+            return stmt.where(Knowledge.product_id == chosen.id) if chosen is not None else stmt.where(false())
 
         with athena.db.session() as s:
             counts = dict.fromkeys(LIVE, 0)
             counts.update(dict(s.execute(scoped(select(Knowledge.status, func.count())).where(Knowledge.status.in_(LIVE))
                                          .group_by(Knowledge.status)).all()))
+            n_unassigned = s.scalar(select(func.count(Knowledge.id)).where(
+                Knowledge.org_id == org, Knowledge.product_id.is_(None), Knowledge.status.in_(LIVE))) if admin else 0
             stmt = scoped(select(Knowledge)).where(Knowledge.status.in_(KNOWLEDGE_STATUSES[status]))
             matched: dict[str, Any] = {}
-            if KB_ID.fullmatch(q.strip()):  # a cited entry's id (Approvals' sources link here), whatever its status
-                entries = list(s.scalars(scoped(select(Knowledge)).where(Knowledge.id == q.strip())))
-            elif q.strip():
+            if KB_ID.fullmatch(q.strip()):  # a cited entry's id (Approvals' sources link here), whatever its product or status
+                entries = [k for k in s.scalars(select(Knowledge).where(Knowledge.org_id == org, Knowledge.id == q.strip()))
+                           if may_read(p, k)]
+            elif q.strip() and unassigned:  # search leaves these out: match their words
+                terms = re.findall(r"\w{2,}", q)[:6]
+                stmt = stmt.where(or_(*[Knowledge.title.ilike(f"%{t}%") | Knowledge.body.ilike(f"%{t}%") for t in terms])) if terms else stmt
+                entries = list(s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(100)))
+            elif q.strip() and chosen is not None:
                 if athena.hybrid.enabled:
-                    hits = await athena.hybrid.search(q, include_proposed=True, limit=50)
+                    hits = await athena.hybrid.search(q, product_id=chosen.id, include_proposed=True, limit=50)
                 else:
-                    hits = athena.knowledge.search(q, include_proposed=True, limit=50)
+                    hits = athena.knowledge.search(q, product_id=chosen.id, include_proposed=True, limit=50)
                 ids = [h["id"] for h in hits]
                 matched = {h["id"]: h.get("matched_by") for h in hits}
                 found = {k.id: k for k in s.scalars(stmt.where(Knowledge.id.in_(ids)))} if ids else {}
@@ -394,31 +412,28 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                 entries = list(s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(100)))
         everything = {x.id: x for x in athena.products.all()}
 
-        def product_for(k: Knowledge) -> Product | None:
-            if k.product_id and k.product_id in everything:
-                return everything[k.product_id]
-            if k.product:
-                return next((x for x in everything.values() if k.product in (x.slug, x.name)), None)
-            return None
-
         rows = []
         for k in entries:
-            prod = product_for(k)
+            prod = everything.get(k.product_id or "")
+            where = {"id": prod.id, "name": prod.name or prod.slug} if prod else None
             rows.append({"id": k.id, "title": k.title or "Untitled", "body": k.body, "kind": k.kind,
                          "kind_words": KNOWLEDGE_KINDS.get(k.kind, k.kind.replace("_", " ").capitalize()),
                          "status": k.status, "status_words": STATUS_WORDS.get(k.status, k.status.capitalize()),
                          "internal": k.visibility == "internal", "source": k.source or "",
                          "source_words": source_label(k.source or "", k.created_by or "", name_of),
                          "source_url": k.source if URL.match(k.source or "") else None,
-                         "project": {"id": prod.id, "name": prod.name or prod.slug} if prod else None,
+                         "product": where, "project": where, "was": (k.product or "").strip() if not k.product_id else "",
                          "version": k.version, "by": name_of(k.created_by), "created_at": _iso(k.created_at),
                          "updated_at": _iso(k.updated_at), "case_ids": k.case_ids or [], "matched_by": matched.get(k.id)})
         lead = Policy.is_reviewer(p) and is_lead(p)
-        return {"entries": rows, "status": status, "q": q.strip(), "project": project_json(product),
+        products = [{"id": x.id, "name": x.name or x.slug} for x in mine]
+        return {"entries": rows, "status": status, "q": q.strip(), "product": project_json(chosen), "project": project_json(chosen),
+                "unassigned": unassigned, "unassigned_count": n_unassigned or 0, "can_assign": admin,
                 "counts": {"verified": counts["verified"], "proposed": counts["proposed"], "needs_review": counts["needs_review"],
                            "open": counts["proposed"] + counts["needs_review"], "all": sum(counts.values())},
-                "can_verify": lead, "can_add": Policy.is_reviewer(p), "adds_as": "verified" if lead else "proposed",
-                "projects": [{"id": x.id, "name": x.name or x.slug} for x in mine.values()]}
+                "can_verify": lead, "can_add": Policy.is_reviewer(p) and bool(mine), "adds_as": "verified" if lead else "proposed",
+                "products": products, "projects": products,
+                "all_products": [{"id": x.id, "name": x.name or x.slug} for x in everything.values()] if admin else []}
 
     # ----- usage ---------------------------------------------------------------------------------------------------
 

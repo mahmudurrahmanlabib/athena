@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
-from .products import ProductStore
+from .products import ProductStore, product_for_repo
 
 if TYPE_CHECKING:
     from .config import Config
@@ -295,8 +295,12 @@ class Intake:
     async def _on_release(self, ev: InboundEvent) -> IngestResult:
         p = ev.payload
         title = f"Release {p.get('repo', '')} {p.get('tag', '')}".strip()
-        self.knowledge.add(title, p.get("body") or "", kind="release", source=p.get("url") or ev.source,
-                           product=p.get("product"), version=p.get("tag"), status="verified", created_by=ev.source)
+        product = ProductStore(self.db).find(p.get("product")) or product_for_repo(self.db, str(p.get("repo") or ""))
+        if product is not None:  # release notes are knowledge of the product they ship; without one, the case still opens
+            self.knowledge.add(title, p.get("body") or "", kind="release", source=p.get("url") or ev.source,
+                               product_id=product.id, version=p.get("tag"), status="verified", created_by=ev.source)
+        else:
+            log.info("release %s names no known product: no knowledge entry", title)
         return self._internal_case(ev, kind="release", title=title, body=f"{p.get('url', '')}\n\n{p.get('body', '')}", thread_ref=p.get("url"))
 
     async def _on_dev_issue(self, ev: InboundEvent) -> IngestResult:

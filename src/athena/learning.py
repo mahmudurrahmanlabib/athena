@@ -26,6 +26,7 @@ from sqlalchemy import select
 from . import routines
 from .db import Approval, Case, Customer, Draft, Knowledge, Product, now
 from .db_learning import DraftEdit
+from .knowledge import product_clause
 from .policy import Level
 from .redact import redact_personal
 from .tooling import Tool, ToolContext, schema
@@ -159,10 +160,11 @@ class Learning:
         return edit
 
     def _saved_replies(self, product_id: str | None) -> list[str]:
+        """A product's saved replies (every product's for a case with none). Never one without a product."""
         with self.db.session() as s:
             stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.kind == "saved_reply",
-                                           Knowledge.status.in_(("verified", "proposed")))
-            return [k.body for k in s.scalars(stmt) if product_id is None or k.product_id in (None, product_id)]
+                                           Knowledge.status.in_(("verified", "proposed")), product_clause(product_id))
+            return [k.body for k in s.scalars(stmt)]
 
     def _correction(self, edit: DraftEdit, case: Case | None) -> None:
         """A reviewer fixed a fact: propose the corrected fact, sourced from the case."""
@@ -170,12 +172,12 @@ class Learning:
         after = [x.strip() for x in _SENTENCE.split(edit.final) if x.strip()]
         added = [x for x in after if x not in before and _NUMBERISH.search(x)]
         removed = [x for x in before if x not in set(after) and _NUMBERISH.search(x)]
-        if not added:
-            return
+        if not added or not edit.product_id:
+            return  # knowledge is per product: a case with no product has nowhere to put the correction
         body = "A reviewer corrected Athena's draft.\n\nAthena wrote:\n" + "\n".join(f"- {x}" for x in removed[:5]) + \
                "\n\nThe approved reply says:\n" + "\n".join(f"- {x}" for x in added[:5])
         self.athena.knowledge.add(f"Correction: {added[0][:120]}", body, kind="correction", source=f"case:{edit.case_id}",
-                                  product=case.product if case else None, product_id=edit.product_id, status="proposed",
+                                  product_id=edit.product_id, status="proposed",
                                   case_ids=[edit.case_id] if edit.case_id else [], created_by="athena:learning")
 
     # ----- style profiles ---------------------------------------------------------------------------------
@@ -277,10 +279,12 @@ class Learning:
                 continue
             draft, case, text = cl[0]
             pid = case.product_id if case else None
+            if not pid:
+                continue  # knowledge is per product: answers on cases with no product aren't saved for one
             if any(difflib.SequenceMatcher(None, text.lower(), s.lower()).ratio() >= SIMILAR for s in self._saved_replies(pid)):
                 continue
             first = next((x for x in _SENTENCE.split(text) if len(x.strip()) > 20), text)[:100].strip()
-            entry = self.athena.knowledge.add(f"Saved reply: {first}", text, kind="saved_reply", product=case.product if case else None,
+            entry = self.athena.knowledge.add(f"Saved reply: {first}", text, kind="saved_reply",
                                               product_id=pid, status="proposed", case_ids=sorted(cases),
                                               source="drafts:" + ",".join(d.id for d, _, _ in cl[:10]), created_by="athena:learning")
             proposed.append(entry.id)

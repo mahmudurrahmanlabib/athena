@@ -300,6 +300,7 @@ class AcpServer:
                     permission=lambda tool, tool_input, summary=None: self._permission(session, listener, tool, tool_input,
                                                                                         summary),
                     extra_tools=session.tools, origin="acp", model_id=session.model_id, operator=person,
+                    product_id=_product(params),
                 )
             except personal_ai.PersonalAIError as e:  # one friendly line, with where to connect
                 await listener.text(str(e))
@@ -362,6 +363,15 @@ def _person(params: dict[str, Any]) -> str | None:
     athena = meta.get("athena") if isinstance(meta, dict) else None
     person = athena.get("person") if isinstance(athena, dict) else None
     return str(person)[:200] if isinstance(person, str) and person.strip() else None
+
+
+def _product(params: dict[str, Any]) -> str | None:
+    """The product the chat is about (`_meta: {"athena": {"product": "<products.id>"}}`, the chat app's project), so
+    knowledge tools use that product's knowledge only. Athena.ask drops one the person may not see."""
+    meta = params.get("_meta")
+    athena = meta.get("athena") if isinstance(meta, dict) else None
+    product = athena.get("product") if isinstance(athena, dict) else None
+    return str(product)[:40] if isinstance(product, str) and product.strip() else None
 
 
 def _prompt_text(blocks: list[dict[str, Any]]) -> str:

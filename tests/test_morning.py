@@ -141,7 +141,8 @@ async def test_needs_you_in_order_with_estimates(tmp_path):
     assert kinds[0] == ("incident", inc_id)
     assert ("draft", d1.id) in kinds and ("draft", long.id) in kinds and ("case", c3) in kinds and ("case", c4) in kinds
     assert ("draft", high.id) not in kinds and all(it.product_id != pid(athena, "Dokan") for it in items)
-    assert kinds[-1] == ("knowledge", "knowledge") and len([k for k in kinds if k[1] in (c1, c2)]) == 0  # drafted cases show as drafts
+    assert kinds[-1] == ("knowledge", f"knowledge:{pid(athena, 'Klasio')}") and len([k for k in kinds if k[1] in (c1, c2)]) == 0  # drafted cases show as drafts
+    assert items[-1].product_id == pid(athena, "Klasio"), "one knowledge item per product"
     by = {it.id: it for it in items}
     assert by[d1.id].est_minutes == 3 and by[long.id].est_minutes == 5 and by[c4].est_minutes == 10 and by[inc_id].est_minutes == 15
     assert by[d1.id].href == f"/drafts/{d1.id}" and by[d1.id].action == "Review" and "cites 1 source" in by[d1.id].why

@@ -25,6 +25,7 @@ def context_from_env() -> ToolContext:
         actor=os.environ.get("ATHENA_ACTOR", "athena (mcp)"),
         run_id=os.environ.get("ATHENA_RUN_ID") or None,
         operator=os.environ.get("ATHENA_OPERATOR") or None,
+        product_id=os.environ.get("ATHENA_PRODUCT_ID") or None,
     )
 
 
@@ -43,7 +44,7 @@ def build_server(athena: Any, extra: list[Any] | None = None) -> Any:
 
     async def call_tool(_ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         ctx = ToolContext(origin=base.origin, case_id=base.case_id, incident_id=base.incident_id, actor=base.actor, run_id=base.run_id,
-                          operator=base.operator)
+                          operator=base.operator, product_id=base.product_id)
         outcome = await athena.toolbox.call(params.name, dict(params.arguments or {}), ctx, extra=extra)
         return types.CallToolResult(content=[types.TextContent(type="text", text=outcome.content)], is_error=outcome.is_error)
 

@@ -22,10 +22,11 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
 from ..connectors.base import WebhookReply
-from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, now
+from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
 from ..events import InboundEvent
 from ..identity import Principal
+from ..knowledge import NO_PRODUCT
 from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
@@ -43,7 +44,7 @@ from .autosend_api import autosend_router
 from .chat import WebChat
 from .feedback_api import feedback_public_router, feedback_router
 from .flags_api import flags_router
-from .knowledge import is_lead
+from .knowledge import is_admin, is_lead, may_read
 from .techwatch_api import techwatch_router
 from .views_api import views_router
 
@@ -105,11 +106,20 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             if not scope_for(r).allows_case(s.get(Case, case_id)):
                 raise HTTPException(404, f"unknown case {case_id}")
 
-    def visible_knowledge(r: Reviewer, entry_id: str) -> None:
+    def visible_knowledge(r: Reviewer, entry_id: str) -> Knowledge:
+        """One of their products' entries (an entry with no product: Admins only); anything else is "not found"."""
         with athena.db.session() as s:
             k = s.get(Knowledge, entry_id)
-            if k is None or not scope_for(r).allows_knowledge(k.product):
-                raise HTTPException(404, "no such knowledge entry")
+        if k is None or k.org_id != athena.config.organization_id or not may_read(athena.identity.get(r.id) or r, k):
+            raise HTTPException(404, "no such knowledge entry")
+        return k
+
+    def knowledge_product_of(r: Reviewer, value: str | None) -> Product:
+        """A product named in a request (its id, slug or name) that this person may read and add knowledge to."""
+        found = athena.products.find(value)
+        if found is None or not scope_for(athena.identity.get(r.id) or r).allows_knowledge(found.id):
+            raise HTTPException(404, "no such product")
+        return found
 
     def csrf(r: Reviewer) -> str:
         return hmac.new(csrf_secret, r.id.encode(), hashlib.sha256).hexdigest()
@@ -297,16 +307,28 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         return metrics(athena, days, scope=scope_for(r))
 
     @app.get("/api/knowledge")
-    async def api_knowledge(status: str = "proposed", q: str = "", r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
+    async def api_knowledge(request: Request, status: str = "proposed", q: str = "", product: str = "",
+                            r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
+        """Knowledge of one product: `product` (id, slug or name), else the console's picked product (the top bar's Ask
+        Athena), else every product this person may see. Never entries with no product (see /knowledge, Unassigned)."""
+        scope = scope_for(athena.identity.get(r.id) or r)
+        picked = ui.current_project_id(request)
+        chosen = knowledge_product_of(r, product) if product else (
+            athena.products.get(picked) if picked and scope.allows_knowledge(picked) else None)
+        product_id = chosen.id if chosen else None
         with athena.db.session() as s:
-            stmt = scope_for(r).filter_knowledge(select(Knowledge).where(Knowledge.org_id == athena.config.organization_id))
+            stmt = scope.filter_knowledge(select(Knowledge).where(Knowledge.org_id == athena.config.organization_id))
+            if product_id:
+                stmt = stmt.where(Knowledge.product_id == product_id)
+            names = {x.id: x.name or x.slug for x in athena.products.all()}
             if q:
-                ids = [h["id"] for h in athena.knowledge.search(q, include_proposed=True, limit=30)]
+                ids = [h["id"] for h in athena.knowledge.search(q, product_id=product_id, products=scope.knowledge_products(),
+                                                                include_proposed=True, limit=30)]
                 rows = {k.id: k for k in s.scalars(stmt.where(Knowledge.id.in_(ids)))} if ids else {}
-                return [_knowledge_row(rows[i]) for i in ids if i in rows]
+                return [_knowledge_row(rows[i], names) for i in ids if i in rows]
             if status != "all":
                 stmt = stmt.where(Knowledge.status == status)
-            return [_knowledge_row(k) for k in s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(200))]
+            return [_knowledge_row(k, names) for k in s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(200))]
 
     @app.post("/api/knowledge/{entry_id}/status")
     async def api_knowledge_status(entry_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
@@ -360,14 +382,42 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.post("/api/knowledge")
     async def api_add_knowledge(payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """A new entry in one product: `product_id` or `product` (id, slug or name), else the product of `case_id`.
+        Without one it's refused (422): every knowledge entry belongs to a product."""
         acting(r)
-        if not scope_for(r).allows_knowledge(payload.get("product")):
+        wanted = payload.get("product_id") or payload.get("product")
+        if not wanted and payload.get("case_id"):
+            visible_case(r, str(payload["case_id"]))
+            with athena.db.session() as s:
+                case = s.get(Case, str(payload["case_id"]))
+                wanted = case.product_id if case else None
+        if not wanted:
+            raise HTTPException(422, NO_PRODUCT)
+        found = athena.products.find(str(wanted))
+        if found is None:
+            raise HTTPException(422, f"there's no product “{str(wanted)[:100]}”. Pick one of your products.")
+        if not scope_for(athena.identity.get(r.id) or r).allows_knowledge(found.id):
             raise HTTPException(403, "that product belongs to another team")
         lead = is_lead(athena.identity.get(r.id) or r)  # a lead's entry is verified; anyone else's waits for a lead
         k = athena.knowledge.add(payload["title"], payload["body"], kind=payload.get("kind", "doc"), source=payload.get("source", ""),
-                                 product=payload.get("product"), version=payload.get("version"),
+                                 product_id=found.id, version=payload.get("version"),
+                                 case_ids=[str(payload["case_id"])] if payload.get("case_id") else None,
                                  status="verified" if lead else "proposed", created_by=r.id)
-        return {"id": k.id, "status": k.status}
+        return {"id": k.id, "status": k.status, "product_id": found.id, "product": found.name or found.slug}
+
+    @app.post("/api/knowledge/{entry_id}/product")
+    async def api_knowledge_product(entry_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """An Admin puts an entry in a product: an older entry with no product, or one filed under the wrong one."""
+        if not is_admin(athena.identity.get(r.id) or r):
+            raise HTTPException(403, "only an Admin can move knowledge between products")
+        visible_knowledge(r, entry_id)
+        found = athena.products.find(str(payload.get("product_id") or payload.get("product") or ""))
+        if found is None:
+            raise HTTPException(422, "pick the product it belongs to")
+        entry = athena.knowledge.assign(entry_id, found.id, r.id)
+        if entry is None:
+            raise HTTPException(404, "no such knowledge entry")
+        return {"id": entry.id, "product_id": found.id, "product": found.name or found.slug}
 
     # ----- chat: Agent WebUI / Pydantic AI chat UI (Vercel AI SDK) and AG-UI ----------
 
@@ -545,7 +595,8 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
             case.needs_attention, case.last_inbound_at = True, now()
             return {"result": "I've added that to your case."}
     if tool == "search_product_knowledge":
-        hits = athena.knowledge.search(str(p.get("query", "")), product=p.get("product"), limit=3, audience="customer")
+        named = athena.products.find(str(p.get("product") or "")) if p.get("product") else None
+        hits = athena.knowledge.search(str(p.get("query", "")), product_id=named.id if named else None, limit=3, audience="customer")
         if not hits:
             return {"result": "I don't have verified guidance on that. I can create a case for the team."}
         return {"result": hits[0]["excerpt"][:900], "source": hits[0]["id"]}
@@ -609,7 +660,7 @@ def _incident_rows(s: Any, incidents: list[Incident]) -> list[dict[str, Any]]:
              "case_count": cases.get(i.id, 0)} for i in incidents]
 
 
-def _knowledge_row(k: Knowledge) -> dict[str, Any]:
+def _knowledge_row(k: Knowledge, names: dict[str, str] | None = None) -> dict[str, Any]:
     return {"id": k.id, "title": k.title, "body": k.body, "kind": k.kind, "status": k.status, "source": k.source,
-            "product": k.product, "version": k.version, "created_by": k.created_by, "created_at": _iso(k.created_at),
+            "product_id": k.product_id, "product": (names or {}).get(k.product_id or ""), "version": k.version, "created_by": k.created_by, "created_at": _iso(k.created_at),
             "updated_at": _iso(k.updated_at), "case_ids": k.case_ids or []}

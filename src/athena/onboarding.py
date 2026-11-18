@@ -308,7 +308,7 @@ class Onboarding:
                 continue
             internal = self._any_internal(cites)
             self.athena.knowledge.add(title, f"{body}\n\nSources: {', '.join(cites)}", kind=kind, source=f"onboarding:{product.slug}",
-                                      product=product.name, product_id=product.id, status="proposed", created_by="athena:onboarding",
+                                      product_id=product.id, status="proposed", created_by="athena:onboarding",
                                       visibility="internal" if internal else "public", derived_from=cites)
             have.add(title)
             stored += 1

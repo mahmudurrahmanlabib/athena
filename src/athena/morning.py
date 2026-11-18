@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_, select
 
-from .db import Case, Customer, Draft, Incident, Knowledge, QuestLog, ScheduledJob, now
+from .db import Case, Customer, Draft, Incident, Knowledge, Product, QuestLog, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .policy import Policy
 from .products import auto_send_mode
@@ -274,14 +274,17 @@ def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) 
                 continue
             items.append(_incident_item(inc, linked, at))
 
-        # knowledge to verify
+        # knowledge to verify: one item per product, since each product has its own knowledge
         if reviewer and principal.max_level >= 3:
-            n = s.scalar(scope.filter_knowledge(select(func.count()).select_from(Knowledge).where(
-                Knowledge.org_id == org, Knowledge.status == "proposed"))) or 0
-            if n:
-                items.append(Item("knowledge", "knowledge", f"Verify {n} proposed knowledge entr{'y' if n == 1 else 'ies'}",
+            per_product = s.execute(scope.filter_knowledge(select(Knowledge.product_id, func.count()).where(
+                Knowledge.org_id == org, Knowledge.status == "proposed")).group_by(Knowledge.product_id)).all()
+            names = {p.id: p.name or p.slug for p in s.scalars(select(Product).where(
+                Product.id.in_(sorted(pid for pid, _ in per_product))))} if per_product else {}
+            for pid, n in sorted(per_product, key=lambda row: names.get(row[0], "")):
+                where = f" for {names[pid]}" if pid in names and len(per_product) > 1 else ""
+                items.append(Item("knowledge", f"knowledge:{pid}", f"Verify {n} proposed knowledge entr{'y' if n == 1 else 'ies'}{where}",
                                   "Athena proposed them from resolved cases and your sources. Each opens with its source "
-                                  "before you verify or reject it.", "Verify", "/knowledge", None,
+                                  "before you verify or reject it.", "Verify", "/knowledge", pid,
                                   EST["knowledge"] * min(n, KNOWLEDGE_CAP), extra={"count": n}))
     far = datetime.max
     items.sort(key=lambda x: (x.kind != "incident", x.due_at is None, x.due_at or far, KIND_RANK.get(x.kind, 5),

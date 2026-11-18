@@ -239,6 +239,7 @@ class Knowledge(Base):
     body: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(String(32), default="doc")  # doc | procedure | known_issue | release | resolution | policy
     source: Mapped[str] = mapped_column(String(500), default="")
+    # Older entries named their product here as text; migrations/1002 moved that to product_id. Nothing reads it any more.
     product: Mapped[str | None] = mapped_column(String(100))
     version: Mapped[str | None] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(16), default="proposed", index=True)  # verified | proposed | rejected | deprecated
@@ -248,7 +249,8 @@ class Knowledge(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
     review_at: Mapped[datetime | None] = mapped_column(DateTime)
-    # Added by migrations/0201 (PRD R5, R6). products.id, like cases.product_id. `product` stays for older entries.
+    # Added by migrations/0201 (PRD R5, R6). products.id, like cases.product_id: the product the entry belongs to. Every new
+    # entry has one (KnowledgeStore.add); None only on older entries nobody has placed yet (Knowledge → Unassigned, Admins).
     product_id: Mapped[str | None] = mapped_column(String(40), index=True)
     # public | internal. Internal entries (internal KB, trust: internal sources) are never quoted to customers.
     visibility: Mapped[str | None] = mapped_column(String(16), default="public")

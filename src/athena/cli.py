@@ -179,16 +179,22 @@ def cmd_ask(args: argparse.Namespace) -> None:
 
 
 def cmd_kb_add(args: argparse.Namespace) -> None:
+    """Markdown files as verified knowledge of one product (--product: its slug, name or id)."""
     athena = _athena(args)
+    product = athena.products.find(args.product)
+    if product is None:
+        names = ", ".join(p.slug for p in athena.products.all())
+        sys.exit(f"athena kb add: no product “{args.product}”. Every knowledge entry belongs to a product: "
+                 + (f"use one of {names}." if names else "add one first (`products:` in athena.yaml, or in the console)."))
     n = 0
     for raw in args.paths:
         for path in sorted(Path(raw).rglob("*.md")) if Path(raw).is_dir() else [Path(raw)]:
             text = path.read_text(errors="replace")
             title = next((ln.lstrip("# ").strip() for ln in text.splitlines() if ln.startswith("#")), path.stem)
-            athena.knowledge.add(title, text, kind=args.kind, source=str(path), product=args.product, version=args.version,
+            athena.knowledge.add(title, text, kind=args.kind, source=str(path), product_id=product.id, version=args.version,
                                  status="verified", created_by="cli")
             n += 1
-    print(f"Added {n} verified knowledge entries.")
+    print(f"Added {n} verified knowledge entries to {product.name or product.slug}.")
 
 
 def cmd_team(args: argparse.Namespace) -> None:
@@ -366,6 +372,7 @@ def cmd_demo(args: argparse.Namespace) -> None:
 
     async def go() -> None:
         athena = _athena(args)
+        athena.products.sync(["Hosting"])  # the demo's knowledge belongs to a product, like all knowledge
         athena.knowledge.add(
             "Backups fail with 'disk quota exceeded'",
             "Symptom: scheduled backups fail with 'disk quota exceeded'.\nCause: local backup archives are kept on the "
@@ -427,7 +434,7 @@ def main(argv: list[str] | None = None) -> None:
     kb = p.add_subparsers(dest="kb_command", required=True)
     k = kb.add_parser("add", help="add markdown files or folders as verified knowledge")
     k.add_argument("paths", nargs="+")
-    k.add_argument("--product")
+    k.add_argument("--product", required=True, help="the product they belong to: its slug, name or id")
     k.add_argument("--version")
     k.add_argument("--kind", default="doc", choices=["doc", "procedure", "known_issue", "policy"])
     k.set_defaults(fn=cmd_kb_add)

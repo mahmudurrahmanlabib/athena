@@ -339,6 +339,28 @@ async def test_a_message_to_athena_says_who_sent_it(settings_for, client_for, fa
     assert metas == ['meta:{"athena":{"person":"sam"}}']
 
 
+async def test_a_message_to_athena_names_the_product_its_project_stands_for(settings_for, client_for, fake_athena, monkeypatch,
+                                                                           tmp_path):
+    """Knowledge is per product: a chat in a project linked to an Athena product (config.athena_product) tells Athena
+    which product, so she searches that product's knowledge only. Other agents hear nothing."""
+    from .conftest import events
+
+    monkeypatch.setenv("FAKE_MODE", "echo")
+    log = tmp_path / "methods.log"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    url = str(fake_athena.make_url("")).rstrip("/")
+    base = settings_for(athena_url=url, auth_mode="athena")
+    agents = (*base.agents, config.Agent("athena", "Athena", base.agents[0].command, base.agents[0].cwd))
+    client = await client_for(base.__class__(**{**base.__dict__, "agents": agents}))
+    await sign_in(client)
+    project = await (await client.post("/api/projects", json={"name": "Klasio", "config": {"athena_product": "prd_k"}})).json()
+    for target in ("agent:athena", "agent:fake"):
+        chat = await (await client.post("/api/chats", json={"target": target, "project_id": project["id"]})).json()
+        await events(await client.post(f"/api/chats/{chat['id']}/messages", json={"text": "hi"}))
+    metas = [line for line in log.read_text().split() if line.startswith("meta:")]
+    assert metas == ['meta:{"athena":{"person":"sam","product":"prd_k"}}']
+
+
 async def test_a_public_host_is_protected_by_athena_sign_in(settings_for, client_for, fake_athena):
     url = str(fake_athena.make_url("")).rstrip("/")
     client = await client_for(settings_for(athena_url=url, auth_mode="athena"))

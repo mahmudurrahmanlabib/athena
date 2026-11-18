@@ -140,7 +140,7 @@ from the approved case-thread channel too), and `start_from` (`{product_id, copy
 
 With `features: {docs_drafts: true}`, Athena looks for gaps in the docs once a day:
 
-- **A recurring problem with no docs.** At least 3 customer cases resolved in the last 30 days share a category or a root cause, and none of them cited a knowledge entry. "Cited" means a `kb_…` id appears in the case's resolution, its drafts, or its internal notes.
+- **A recurring problem with no docs.** At least 3 customer cases resolved in the last 30 days share a category or a root cause, and none of them cited a knowledge entry. "Cited" means a `kb_…` id appears in the case's resolution, its drafts, or its internal notes; on a case with a product, only an entry of that product counts (knowledge is per product).
 - **A stale docs page.** A doc entry is in `needs_review` because its source page changed or disappeared.
 
 Each gap opens one internal case. It holds a markdown docs draft built in code from the cases' symptoms, causes and fixes, with customer details scrubbed. A gap isn't reopened while its case is under 30 days old.

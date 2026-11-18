@@ -56,14 +56,16 @@ class DocsGaps:
     # ----- detection -----------------------------------------------------------------------------
 
     def cites_knowledge(self, s: Any, case: Case) -> bool:
-        """Whether working the case relied on a knowledge entry: a kb id in its resolution, its drafts, or its notes."""
-        if _KB_ID.search(f"{case.resolution} {case.root_cause}"):
-            return True
-        for d in s.scalars(select(Draft).where(Draft.case_id == case.id)):
-            if _KB_ID.search(f"{d.body} {d.internal_summary} {' '.join(map(str, d.evidence or []))}"):
-                return True
-        return any(_KB_ID.search(m.body) for m in s.scalars(select(Message).where(Message.case_id == case.id,
-                                                                                   Message.direction == "internal")))
+        """Whether working the case relied on a knowledge entry: a kb id in its resolution, its drafts, or its notes.
+        Knowledge is per product: on a case with a product, only an entry of that product counts."""
+        texts = [f"{case.resolution} {case.root_cause}"]
+        texts += [f"{d.body} {d.internal_summary} {' '.join(map(str, d.evidence or []))}"
+                  for d in s.scalars(select(Draft).where(Draft.case_id == case.id))]
+        texts += [m.body for m in s.scalars(select(Message).where(Message.case_id == case.id, Message.direction == "internal"))]
+        cited = {kid for t in texts for kid in _KB_ID.findall(t)}
+        if not cited or not case.product_id:
+            return bool(cited)
+        return s.scalars(select(Knowledge.id).where(Knowledge.id.in_(sorted(cited)), Knowledge.product_id == case.product_id)).first() is not None
 
     def scan(self, at: datetime | None = None) -> list[str]:
         """Find gaps and open a case for each new one. Returns the case ids opened."""
@@ -83,7 +85,8 @@ class DocsGaps:
                 if _norm(case.root_cause):
                     groups[(scope, "cause", _norm(case.root_cause))].append(case)
             stale = list(s.scalars(select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.status == "needs_review",
-                                                           Knowledge.kind == "doc")))
+                                                           Knowledge.kind == "doc", Knowledge.product_id.is_not(None))))
+            names = {p.id: p.name for p in s.scalars(select(Product))}
         opened = []
         seen: set[frozenset[str]] = set()
         for (scope, how, key), cases in sorted(groups.items(), key=lambda kv: -len(kv[1])):
@@ -97,7 +100,7 @@ class DocsGaps:
                 opened.append(cid)
         for k in stale:
             cid = self._open(f"docs_gap:page:{k.id}", f"Docs page needs updating: {k.title[:200]}", self.stale_draft(k), None,
-                             {"how": "page", "knowledge_id": k.id, "source": k.source}, at, product=(k.product, k.product_id))
+                             {"how": "page", "knowledge_id": k.id, "source": k.source}, at, product=(names.get(k.product_id or ""), k.product_id))
             if cid:
                 opened.append(cid)
         return opened

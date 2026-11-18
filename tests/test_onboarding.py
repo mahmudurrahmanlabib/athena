@@ -82,8 +82,8 @@ async def test_sync_stores_pages_then_revises_in_place_then_marks_gone(tmp_path)
     with athena.db.session() as s:
         entries = {k.title: k for k in s.scalars(select(Knowledge).where(Knowledge.product_id == p.id))}
     assert set(entries) == {"Klasio docs", "Billing", "Limits"}
-    assert all(k.status == "verified" and k.visibility == "public" and k.product == "Klasio" for k in entries.values())
-    assert athena.knowledge.search("classrooms", product="Klasio")[0]["id"] == entries["Limits"].id
+    assert all(k.status == "verified" and k.visibility == "public" and k.product_id == p.id for k in entries.values())
+    assert athena.knowledge.search("classrooms", product_id=p.id)[0]["id"] == entries["Limits"].id
 
     web.routes[f"{DOCS}/docs/limits"] = html("Limits", "The Starter plan allows 5 classrooms and 80 students.")
     del web.routes[f"{DOCS}/docs/billing"]
@@ -163,7 +163,7 @@ def test_voice_never_reads_out_internal_knowledge(tmp_path):
     cfg = make_config(tmp_path, products=["Klasio"], features={"product_onboarding": True})
     cfg.connectors.append(ConnectorConfig(type="elevenlabs", name="voice", webhook_secret="s", tool_secret="voice-secret"))
     athena = Athena(cfg, client=FakeClient([]))
-    athena.knowledge.add("Ledger", "Refund disputes go to the private ledger.", status="verified", visibility="internal")
+    athena.knowledge.add("Ledger", "Refund disputes go to the private ledger.", status="verified", visibility="internal", product="Klasio")
     with TestClient(create_app(athena, run_loop=False)) as client:
         r = client.post("/voice/tools/search_product_knowledge", json={"query": "refund ledger"},
                         headers={"x-athena-voice-secret": "voice-secret"})

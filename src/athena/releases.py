@@ -25,8 +25,9 @@ from sqlalchemy.exc import IntegrityError
 from . import routines
 from .db import Case, Customer, DevIssue, Draft, Knowledge, Message, Product, now
 from .db_releases import Release, ReleaseChecklistItem
-from .db_sources import KnowledgeReview, ProductSource
+from .db_sources import KnowledgeReview
 from .policy import Level
+from .products import product_for_repo
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -113,11 +114,7 @@ class Releases:
             product = self.athena.products.resolve(str(name))
             if product is not None:
                 return product
-        with self.db.session() as s:
-            for src in s.scalars(select(ProductSource).where(ProductSource.kind == "github_repo")):
-                if src.url and src.url.rstrip("/").removesuffix(".git").lower().endswith("/" + repo.lower()):
-                    return s.get(Product, src.product_id)
-        return None
+        return product_for_repo(self.db, repo)
 
     async def referenced_issues(self, repo: str, notes: str) -> list[str]:
         """Issue URLs the notes reference, directly or through a pull request that fixes them."""
@@ -147,9 +144,9 @@ class Releases:
         with self.db.session() as s:
             stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.kind == "known_issue", Knowledge.status == "verified")
             out = []
+            if product is not None:  # knowledge is per product: that product's known issues only
+                stmt = stmt.where(Knowledge.product_id == product.id)
             for k in s.scalars(stmt):
-                if product is not None and k.product_id not in (None, product.id) and k.product not in (None, product.name):
-                    continue
                 if any(u in k.body or u in (k.source or "") for u in urls):
                     out.append(k.id)
             return out

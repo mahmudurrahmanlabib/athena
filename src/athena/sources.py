@@ -229,7 +229,7 @@ class Sources:
                 report.changed += 1
                 report.changed_entries.append(entry_id)
                 continue
-            entry = self.athena.knowledge.add(doc.title[:500] or doc.url, body, kind="doc", source=doc.url[:500], product=product.name,
+            entry = self.athena.knowledge.add(doc.title[:500] or doc.url, body, kind="doc", source=doc.url[:500],
                                               product_id=product.id, status="verified", visibility=visibility,
                                               created_by=f"source:{src.id}")
             with self.db.session() as s:

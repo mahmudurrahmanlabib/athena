@@ -469,10 +469,11 @@ class Athena:
     async def ask(self, prompt: str, *, history: list[Any] | None = None, listener: Listener | None = None,
                   permission: PermissionFn | None = None, cancel: asyncio.Event | None = None,
                   extra_tools: list[Tool] | None = None, origin: str = "cli", operator: str | None = None,
-                  model_id: str | None = None, case_id: str | None = None) -> RunResult:
+                  model_id: str | None = None, case_id: str | None = None, product_id: str | None = None) -> RunResult:
         """Someone talking to Athena directly (terminal, ACP client, web chat, team chat), on any configured model.
 
         `case_id` is the case the conversation is about, such as a case thread in Slack. Drafts Athena queues land on it.
+        `product_id` is the product the chat is about (the chat app's project): knowledge tools use that product's only.
         `operator` is the person: their chat runs on the AI they picked, else their own AI when they chose it for their
         chats (ai_connections.py), else the team's. Only here does a run get a person's own sign-in.
         """
@@ -480,7 +481,10 @@ class Athena:
             with self.db.session() as s:
                 if not scope.scope_for(self.identity.get(operator)).allows_case(s.get(Case, case_id)):
                     case_id = None
-        ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id)
+        if product_id and (self.products.get(product_id) is None or (operator and not scope.scope_for(
+                self.identity.get(operator)).allows_knowledge(product_id))):
+            product_id = None  # not a product, or not theirs: no way into another team's knowledge
+        ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id, product_id=product_id)
         model_id, run_env = ai_connections.for_chat(self, operator, model_id)
         # Their own FreeScout (freescout_people.py): tools that act as them, one MCP session for this run, closed after.
         fs_tools, fs_session = freescout_people.chat_tools(self, operator, origin)
