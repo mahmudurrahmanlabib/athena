@@ -16,4 +16,7 @@
 {% elif who and who.project_names %}
 <div class="callout ag-setby">{{ ui.icon('layers', 18) }}<div class="callout-body"><span class="callout-title">Your products</span><span>{{ who.project_names }}{% if who.inbox_count %} ({{ who.inbox_count }} inbox{{ 'es' if who.inbox_count != 1 }}){% endif %}.</span></div></div>
 {% endif %}
+{% if request.state.chat_origin %}
+<div class="callout ag-guide">{{ ui.icon('info', 18) }}<div class="callout-body"><span class="callout-title">New to Athena?</span><span><a href="/guide?s=your-first-day">How Athena works</a>: a short guide to the flow, approvals and what your role does.</span></div></div>
+{% endif %}
 {% endblock %}

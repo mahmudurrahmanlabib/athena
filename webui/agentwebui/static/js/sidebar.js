@@ -215,6 +215,7 @@ function Account() {
       ${(athenaUser || consoleUrl) && html`<${MenuSep} />`}
       ${profile && html`<${MenuItem} icon="person" onClick=${() => { store.set({ drawer: false }); navigate(profile); }}>Your profile<//>`}
       ${athenaUser && html`<${MenuItem} icon="sparkle" onClick=${() => to(pageHref('/account/ai'))}>Your accounts<//>`}
+      ${config?.athena?.enabled && html`<${MenuItem} icon="info" onClick=${() => to('#/athena/guide')}>How Athena works<//>`}
       ${consoleUrl && html`<${MenuItem} icon="link" onClick=${() => window.open(consoleUrl, '_blank', 'noopener')}>Open console<//>`}
       ${athenaUser && html`<${MenuItem} icon="locked" onClick=${() => store.set({ changingPassword: true })}>Change password<//>`}
       ${passwordRequired && html`<${MenuSep} /><${MenuItem} icon="signout" onClick=${signOut}>Sign out<//>`}

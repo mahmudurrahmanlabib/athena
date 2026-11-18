@@ -20,7 +20,7 @@
   {% endfor %}
 </ol>
 <div class="grid-2">
-  <div class="callout">{{ ui.icon('users', 18) }}<div class="callout-body"><span class="callout-title">Next: your team's first day</span><span>Each person signs in with the temporary password you gave them, chooses their own, and connects their own accounts. Their first morning shows what needs them.</span></div></div>
+  <div class="callout">{{ ui.icon('users', 18) }}<div class="callout-body"><span class="callout-title">Next: your team's first day</span><span>Each person signs in with the temporary password you gave them, chooses their own, and connects their own accounts. Their first morning shows what needs them.{% if request.state.chat_origin %} Point them to <a href="/guide">How Athena works</a>.{% endif %}</span></div></div>
   <div class="callout">{{ ui.icon('activity', 18) }}<div class="callout-body"><span class="callout-title">Check everything any time</span><span>{% if health_href %}<a href="{{ health_href }}">Settings → Health</a>{% else %}Settings → Health{% endif %} tests every connection, and <code>athena doctor</code> on the server runs the same checks.</span></div></div>
 </div>
 {% endblock %}
