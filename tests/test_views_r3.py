@@ -300,26 +300,32 @@ def test_knowledge_list_counts_filters_and_searches(world):
 
 
 def test_admins_place_knowledge_with_no_product(world):
-    """Older entries with no product show only to Admins (unassigned=1), who pick a product for each."""
+    """Older entries with no product show only under Unassigned (unassigned=1): to Admins and Leads, who pick a product
+    for each, and to Viewers, who only look (round 8). Engineers never see them."""
     athena, _, _ = world
     with athena.db.session() as s:
         old = Knowledge(org_id="test", title="Old refund note", body="Refunds by hand.", status="verified", product="klasio-old")
         s.add(old)
-    ada, kim = signed_in(athena, "ada@example.com"), signed_in(athena, "kim@example.com")
-    assert all(e["id"] != old.id for e in kim.get("/api/knowledge/list").json()["entries"])
-    assert kim.get("/api/knowledge/list?unassigned=1").status_code == 403
-    kim_view = kim.get("/api/knowledge/list").json()
-    assert kim_view["unassigned_count"] == 0 and kim_view["all_products"] == []
+    ada, kim = signed_in(athena, "ada@example.com"), signed_in(athena, "kim@example.com")  # an Admin and a Lead
+    eng, val = signed_in(athena, "eng@example.com"), signed_in(athena, "val@example.com")  # an Engineer and a Viewer
+    assert all(e["id"] != old.id for e in eng.get("/api/knowledge/list").json()["entries"])
+    assert eng.get("/api/knowledge/list?unassigned=1").status_code == 403
+    eng_view = eng.get("/api/knowledge/list").json()
+    assert eng_view["unassigned_count"] == 0 and eng_view["all_products"] == []
+    assert [e["id"] for e in val.get("/api/knowledge/list?unassigned=1").json()["entries"]] == [old.id]
+    assert val.get("/api/knowledge/list").json()["can_assign"] is False
+    assert val.post(f"/api/knowledge/{old.id}/product", json={"product_id": pid(athena, "Klasio")}).status_code == 403
+    assert kim.get("/api/knowledge/list").json()["can_assign"] is True
     listing = ada.get("/api/knowledge/list").json()
     assert listing["unassigned_count"] == 1 and listing["can_assign"] is True and len(listing["all_products"]) == 2
     assert all(e["id"] != old.id for e in listing["entries"])
     lost = ada.get("/api/knowledge/list?unassigned=1").json()
     assert [(e["id"], e["product"], e["was"]) for e in lost["entries"]] == [(old.id, None, "klasio-old")]
-    assert kim.post(f"/api/knowledge/{old.id}/product", json={"product_id": pid(athena, "Klasio")}).status_code == 403
+    assert eng.post(f"/api/knowledge/{old.id}/product", json={"product_id": pid(athena, "Klasio")}).status_code == 403
     assert ada.post(f"/api/knowledge/{old.id}/product", json={}).status_code == 422
     moved = ada.post(f"/api/knowledge/{old.id}/product", json={"product_id": pid(athena, "Klasio")}).json()
     assert moved == {"id": old.id, "product_id": pid(athena, "Klasio"), "product": "Klasio"}
-    assert any(e["id"] == old.id for e in kim.get("/api/knowledge/list").json()["entries"])
+    assert any(e["id"] == old.id for e in eng.get("/api/knowledge/list").json()["entries"])  # now Klasio's, which Eli works
     assert ada.get("/api/knowledge/list").json()["unassigned_count"] == 0
 
 

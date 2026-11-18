@@ -317,7 +317,13 @@ def test_the_list_is_the_picked_products_knowledge(lead, athena, klasio):
     html = lead.get("/knowledge").text
     assert _titles(html) == ["Klasio thing"] and "Everything Athena knows for Klasio" in html
     assert _titles(lead.get("/knowledge?q=thing").text) == ["Klasio thing"], "search reads the picked product only"
-    assert "Unassigned" not in html and lead.get("/knowledge?tab=unassigned").text.count("Everyone thing") == 0, "Admins only"
+    assert "Everyone thing" not in html, "an entry with no product shows only under Unassigned"
+    assert "Unassigned" in html and "Everyone thing" in lead.get("/knowledge?tab=unassigned").text, "Leads see it, like Admins (round 8)"
+    sam = signed_in(athena, "sam@example.com")  # an Engineer: never
+    try:
+        assert "Unassigned" not in sam.get("/knowledge").text and "Everyone thing" not in sam.get("/knowledge?tab=unassigned").text
+    finally:
+        sam.__exit__(None, None, None)
     write = lead.get("/knowledge?panel=write").text
     assert 'name="product_id" value=""' not in write and f'value="{klasio.id}" required checked' in write, "no product-less choice"
     lead.get(f"/project?to={dokan.id}&next=/knowledge")
@@ -337,11 +343,12 @@ def test_an_admin_places_unassigned_knowledge_in_a_product(athena, klasio):
         html = ada.get("/knowledge?tab=unassigned").text
         assert _titles(html) == ["Everyone thing"] and "was labelled “Old name”" in html and "Move to product" in html
         assert _titles(ada.get("/knowledge?tab=unassigned&q=cache").text) == ["Everyone thing"]
-        nadia = signed_in(athena, "nadia@example.com")
-        try:
-            assert nadia.post(f"/knowledge/{old.id}/product", data={"token": token(nadia), "product_id": klasio.id}).status_code in (403, 404)
-        finally:
-            nadia.__exit__(None, None, None)
+        for who in ("sam@example.com", "vic@example.com"):  # an Engineer never sees it; a Viewer looks but never moves it
+            other = signed_in(athena, who)
+            try:
+                assert other.post(f"/knowledge/{old.id}/product", data={"token": token(other), "product_id": klasio.id}).status_code in (403, 404)
+            finally:
+                other.__exit__(None, None, None)
         r = ada.post(f"/knowledge/{old.id}/product", data={"token": token(ada), "product_id": klasio.id}, follow_redirects=False)
         assert "Moved “Everyone thing” to Klasio" in done(r)
         assert entry(athena, old.id).product_id == klasio.id
