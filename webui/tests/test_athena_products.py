@@ -98,3 +98,14 @@ def test_the_chat_apps_settings_offer_no_openrouter_preset():
     settings = (JS / "settings.js").read_text()
     assert "openrouter.ai" not in settings and "OPENROUTER_API_KEY" not in settings
     assert "id: 'ollama'" in settings  # the other presets stay
+
+
+def test_connect_your_ai_in_a_reply_is_a_link_that_opens_here():
+    """Athena's "You haven't connected Codex yet. Connect your Codex in [Connect your AI](#/athena/settings?…)" is a
+    link to a place in this app (same tab); anything but http(s), mailto and #/ places stays text."""
+    md = STATIC / "js" / "markdown.js"
+    text = "Connect it in [Connect your AI](#/athena/settings?p=/account/ai). [x](javascript:alert(1)) [y](https://a.example)"
+    out = json.loads(run_node(f"import {{ parse }} from {json.dumps(md.as_uri())};\n"
+                              f"console.log(JSON.stringify(parse({json.dumps(text)})));"))[0]["html"]
+    assert '<a href="#/athena/settings?p=/account/ai">Connect your AI</a>' in out
+    assert "[x](javascript:alert(1))" in out and 'href="https://a.example" target="_blank"' in out

@@ -1,5 +1,6 @@
 // Markdown for replies. Everything is escaped first; only the tags made here reach the page, and links and
-// images must be http(s). Code fences come back as their own blocks so the reply can draw the code header.
+// images must be http(s); a link may also be a place in this app (#/athena/…, this fork: Athena's "Connect your AI"),
+// which opens here. Code fences come back as their own blocks so the reply can draw the code header.
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -9,6 +10,7 @@ let resolveLocal = null;
 function safeUrl(url, image = false) {
   const u = url.trim().replace(/^<|>$/g, '');
   if (/^(https?:|mailto:)/i.test(u)) return esc(u);
+  if (!image && /^#\/[\w\-./?=&%]*$/.test(u)) return esc(u);
   if (image && /^data:image\/(png|jpe?g|gif|webp|avif);base64,[a-z0-9+/=]+$/i.test(u)) return esc(u);
   if (resolveLocal && (/^file:\/\//i.test(u) || !/^[a-z][a-z0-9+.-]*:/i.test(u)) && !u.startsWith('#')) {
     const local = resolveLocal(decodeURI(u.replace(/^file:\/\//i, '')));
@@ -30,6 +32,7 @@ function inline(text) {
   });
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (m, label, url) => {
     const u = safeUrl(url.replace(/&amp;/g, '&'));
+    if (u?.startsWith('#/')) return `<a href="${u}">${label}</a>`;
     return u ? `<a href="${u}" target="_blank" rel="noopener noreferrer">${label}</a>` : m;
   });
   s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, (m, pre, url) =>
