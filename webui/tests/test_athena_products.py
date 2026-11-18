@@ -122,3 +122,12 @@ def test_new_product_opens_athenas_add_a_product_for_admins_and_leads_only():
         src = (JS / name).read_text()
         assert "canAddProduct" in src and "addProduct(" in src, name
         assert "overlay: { type: 'project' } })}>New product" not in src and "label: 'New product', icon: 'layers', run: () => store.set" not in src, name
+
+
+def test_setup_is_never_offered_as_a_chat_on_ones_own_ai():
+    """Round 9: chats run on the person's own Claude Code or Codex, which can't show approval cards, so a change asked
+    for in chat is refused. Nothing offers "Do it in chat" for setup; the Setup tab's box asks questions only."""
+    for name in ("athena-today.js", "athena-setup.js"):
+        assert "Do it in chat" not in (JS / name).read_text(), name
+    setup = (JS / "athena-setup.js").read_text()
+    assert "Each change shows up as an approval card" not in setup and "doesn’t change settings from chat" in setup

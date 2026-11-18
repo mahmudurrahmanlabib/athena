@@ -41,12 +41,6 @@ export function counts(steps) {
   return { done, skipped, left: steps.length - done - skipped, total: steps.length };
 }
 
-function remainingText(steps) {
-  const left = steps.filter((st) => !st.state).map((st) => (st.label || label(st.id)).toLowerCase());
-  return left.length ? `Finish setup: ${left.join(', ')}. Test each connection first, propose the settings, and wait for my approval before changing anything.`
-    : 'Check that setup is complete: test every connector and tell me what needs attention.';
-}
-
 // A chat with Athena about setup: titled "Finish setup", so the chat shows the checklist above it.
 export function startSetupChat(text) {
   const agent = store.get().config?.agents?.find((a) => a.id === ATHENA_AGENT);
@@ -98,7 +92,7 @@ export function SetupCard() {
           <${StepMark} step=${step} />
           <span class="t"><span class="n">${name}</span><span class="s">Next step</span></span>
           <span class="acts"><${OpenLink} step=${step} primary />
-            ${agent && html`<button class="btn btn-g btn-sm" onClick=${() => startSetupChat(remainingText(s.steps))}>Do it in chat</button>`}</span>
+</span>
         </div>`
         : html`<div class="setup-row" key=${step.id}><${StepMark} step=${step} /><span class="n">${name}</span>
           ${stepHref(step) ? html`<a class="go" href=${stepHref(step)} aria-label=${`Open ${name}`}>Open</a>`
@@ -203,11 +197,11 @@ export function SetupTab() {
 }
 
 function AskAthena({ steps, failing, complete }) {
-  const [text, setText] = useState(() => remainingText(steps));
+  const [text, setText] = useState('What’s left to set up?');
   const go = (message) => { if (message.trim()) startSetupChat(message.trim()); };
   return html`<section class="card setup-ask" aria-labelledby="su-ask">
-    <div class="ath-line"><${OwlMark} size=${28} /><h2 id="su-ask" class="h2">Ask Athena to ${complete ? 'check setup' : 'finish setup'}</h2></div>
-    <p class="sub">Athena tests each connection, proposes the settings and waits: production changes are L4, so a reviewer cleared for L4 approves each one.</p>
+    <div class="ath-line"><${OwlMark} size=${28} /><h2 id="su-ask" class="h2">Ask Athena about ${complete ? 'your setup' : 'what’s left'}</h2></div>
+    <p class="sub">Athena reads your setup and connections and tells you what’s left or why something fails. She doesn’t change settings from chat: each step’s Open button takes you to the page where you make the change.</p>
     <form class="setup-compose" onSubmit=${(e) => { e.preventDefault(); go(text); }}>
       <label class="sr" for="su-text">Message Athena</label>
       <textarea id="su-text" rows="4" value=${text} onInput=${(e) => setText(e.target.value)}
@@ -220,7 +214,7 @@ function AskAthena({ steps, failing, complete }) {
       ${failing[0] && html`<button class="chip" onClick=${() => go(`Why is ${failing[0].name} failing?`)}>Why is ${failing[0].name} failing?</button>`}
       <button class="chip" onClick=${() => go('Test every connector and tell me what needs attention.')}>Test every connector</button>
     </div>
-    <p class="meta wrap">Nothing changes on its own. Each change shows up as an approval card, and the decision is recorded under the reviewer who made it.</p>
+    <p class="meta wrap">Chats run on your own Claude Code or Codex. Changes are made on the pages, never from chat.</p>
   </section>`;
 }
 

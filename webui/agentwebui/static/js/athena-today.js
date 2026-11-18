@@ -9,7 +9,7 @@
 import { html, useState, useEffect, useRef, store, useStore, cx } from './lib.js';
 import { Icon } from './icons.js';
 import { ath, label } from './athena-kit.js';
-import { useSetup, counts, startSetupChat, stepHref } from './athena-setup.js';
+import { useSetup, counts, stepHref } from './athena-setup.js';
 import { pageHref } from './athena-embed.js';
 import { isAdmin, athenaAgent, startAthenaChat, itemLink, Meetings, AutoSend } from './athena-home.js';
 import { ProductLogo, ProductPicker, showAllProducts } from './athena-product.js';
@@ -256,8 +256,6 @@ function AdminSetup({ agent }) {
   if (!s || s.complete) return null;
   const c = counts(s.steps);
   const next = s.steps.find((st) => st.id === s.next) || s.steps.find((st) => !st.state);
-  const left = s.steps.filter((st) => !st.state).map((st) => (st.label || label(st.id)).toLowerCase());
-  const text = `Finish setup: ${left.join(', ')}. Test each connection first, propose the settings, and wait for my approval before changing anything.`;
   return html`<section class="card setup-mini" aria-labelledby="setup-mini-h">
     <div class="setup-mini-top">
       <span class="ico ac"><${Icon} name="list" size=${16} /></span>
@@ -267,7 +265,6 @@ function AdminSetup({ agent }) {
           · <a href="#/athena/guide?s=products-and-mailboxes">Setup guide</a></p>
       </div>
       <div class="setup-mini-acts">
-        ${agent && left.length > 0 && html`<button class="btn btn-sm" onClick=${() => startSetupChat(text)}><${Icon} name="chat" size=${14} />Do it in chat</button>`}
         <a class="btn btn-g btn-sm" href="#/athena/setup">Open setup</a>
       </div>
     </div>
@@ -276,14 +273,8 @@ function AdminSetup({ agent }) {
   </section>`;
 }
 
-// A person's own steps after their password (the console's /welcome), each doable by chatting with Athena or on its page.
-// Connect your AI (`claude`) and Connect your FreeScout (`freescout`) are page-only: a token or a sign-in never goes
-// through a chat.
-const MY_STEP_ASK = {
-  crisp: 'Help me finish my Crisp setup: which of my Crisp inboxes are mine and which Crisp operator I am. Check it against Crisp, and save it only when I confirm.',
-  hours: 'Set my working hours: ask me which days I work (any of the seven), the hours on each (a split shift is fine), where I work each day, and my time zone, then save them to my profile when I confirm.',
-  slack: 'Help me link my Slack account to Athena, so my briefings and nudges come as Slack DMs.',
-};
+// A person's own steps after their password (the console's /welcome), each made on its page: a token, a password or
+// a sign-in never goes through a chat, and a chat on their own AI changes nothing.
 const STATE_WORDS = { done: 'Done', skipped: 'Skipped' };
 
 // Round 4 and 5: connect your own Claude Code or Codex, and your own FreeScout, for anyone missing them whose "Finish your
@@ -335,8 +326,6 @@ function MySetup({ setup, project, agent, fs }) {
           aria-label=${st.attention ? 'Needs attention' : STATE_WORDS[st.state] || 'To do'}>${st.state === 'done' ? html`<${Icon} name="check" size=${12} />` : st.state === 'skipped' || st.attention ? html`<${Icon} name="arrow-right" size=${12} />` : null}</span>
         <span class="t"><span class="n">${st.title}</span><span class="s">${STATE_WORDS[st.state] ? `${STATE_WORDS[st.state]} · ${st.sub}` : st.sub}</span></span>
         <span class="acts">
-          ${open && agent && MY_STEP_ASK[st.key] && html`<button class="btn btn-g btn-sm btn-chat" aria-label=${`Do ${st.title} in chat`}
-            onClick=${() => ask(MY_STEP_ASK[st.key], project, `Set up: ${st.title}`)}><${Icon} name="chat" size=${14} /><span>Do it in chat</span></button>`}
           <a class=${cx('btn btn-sm', !open && 'btn-g')} href=${page} aria-label=${`Open ${st.title}`}>${open ? 'Open' : 'Change'}</a>
         </span>
       </li>`;
