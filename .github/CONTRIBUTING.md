@@ -25,7 +25,7 @@ Work is tracked on the [Athena Roadmap](https://github.com/users/mahmudurrahmanl
 
 ```bash
 pip install -e ".[dev]" ruff
-ruff check src tests
+ruff check src tests plugins
 pytest -q
 ```
 

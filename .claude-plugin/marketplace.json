@@ -1,0 +1,17 @@
+{
+  "name": "athena",
+  "description": "Claude Code plugins from the Athena project.",
+  "owner": {
+    "name": "Mahmudur Rahman Labib",
+    "url": "https://github.com/mahmudurrahmanlabib"
+  },
+  "plugins": [
+    {
+      "name": "flywp",
+      "source": "./plugins/flywp",
+      "description": "Manage FlyWP servers and WordPress sites from Claude through the FlyWP API: sites, servers, backups, domains, SSL, deploys, config, monitoring and scaling.",
+      "category": "devops",
+      "tags": ["flywp", "wordpress", "hosting", "mcp"]
+    }
+  ]
+}

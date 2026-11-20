@@ -1,0 +1,45 @@
+{
+  "name": "flywp",
+  "displayName": "FlyWP",
+  "version": "0.1.0",
+  "description": "Manage FlyWP servers and WordPress sites from Claude: create, clone, sleep and delete sites and servers; backups and restores; domains and SSL; git deploys; .env, nginx/OpenLiteSpeed and wp-config; monitoring, scaling and SSH keys.",
+  "author": {
+    "name": "Mahmudur Rahman Labib",
+    "url": "https://github.com/mahmudurrahmanlabib"
+  },
+  "homepage": "https://github.com/mahmudurrahmanlabib/athena/tree/main/plugins/flywp",
+  "repository": "https://github.com/mahmudurrahmanlabib/athena",
+  "keywords": ["flywp", "wordpress", "hosting", "servers", "sites", "mcp"],
+  "userConfig": {
+    "api_token": {
+      "type": "string",
+      "title": "FlyWP API token",
+      "description": "A personal access token from the FlyWP dashboard (Team settings > API Tokens). Tick only the permissions Claude should have. Leave empty to use FLYWP_API_TOKEN from your shell.",
+      "sensitive": true,
+      "required": false
+    },
+    "team_id": {
+      "type": "string",
+      "title": "FlyWP team id",
+      "description": "The numeric id of the team the token was minted for. Leave empty to use FLYWP_TEAM_ID from your shell.",
+      "required": false
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read-only",
+      "description": "Only offer the tools that change nothing (listing, reading, monitoring).",
+      "default": false
+    }
+  },
+  "mcpServers": {
+    "flywp": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server/flywp_mcp.py"],
+      "env": {
+        "FLYWP_PLUGIN_TOKEN": "${user_config.api_token}",
+        "FLYWP_PLUGIN_TEAM_ID": "${user_config.team_id}",
+        "FLYWP_PLUGIN_READ_ONLY": "${user_config.read_only}"
+      }
+    }
+  }
+}

@@ -43,6 +43,7 @@ The complete list is in [docs/FEATURES.md](docs/FEATURES.md).
 
 - **ACP (Agent Client Protocol).** `athena acp` makes Athena an agent you can run inside Zed, JetBrains, or any ACP client. Ask it questions, have it work a case, or approve drafts from your editor. Privileged tool calls show up as ACP permission prompts, and MCP servers your client attaches become Athena tools. See [docs/ACP.md](docs/ACP.md).
 - **MCP.** Any MCP server (your hosting control plane, Intercom, Linear, Zendesk, Slack, …) plugs in as a set of Athena tools. Each server gets an autonomy level and an optional tool allowlist. In the other direction, `athena mcp-serve` exposes Athena's own tools, still behind the autonomy gate, to Claude Desktop, Claude Code, Codex, or Cursor.
+- **FlyWP.** [plugins/flywp](plugins/flywp/README.md) is a Claude Code plugin and a standalone MCP server for the FlyWP API. It covers servers, sites, backups, domains, SSL, git deploys, site config, monitoring, and scaling, with typed confirmation on deletes and restores. Install it in Claude Code with `/plugin install flywp --marketplace mahmudurrahmanlabib/athena`, or attach the same server to Athena as a read-only entry plus a gated actions entry.
 - **Built-in connectors.** FreeScout (API or freescout-mcp), Chatwoot, Crisp, email (IMAP/SMTP), Telegram (alerts plus one-tap approvals), GitHub (issues, PRs, releases), Uptime Kuma, Prometheus Alertmanager, generic JSON alerts, RSS/Atom (WordPress.org forums, Reddit, advisories), page-change watching, ElevenLabs voice (post-call webhooks and mid-call tools), Slack/Mattermost/Discord webhooks, and manual intake for sources with no permitted API, such as Facebook Groups. See [docs/CONNECTORS.md](docs/CONNECTORS.md).
 
 ## Autonomy levels
@@ -119,6 +120,7 @@ src/athena/
   connectors/     support-tool connectors + MCP bridge
   web/            webhooks, JSON API, approval console, voice tools
   skills/         Athena's operating principles and its ten hats
+plugins/flywp/    Claude Code plugin + MCP server for the FlyWP API (marketplace: .claude-plugin/)
 ```
 
 ## Development
@@ -126,7 +128,7 @@ src/athena/
 ```bash
 pip install -e ".[dev]"
 pytest            # 59 tests, SQLite, no network or API key needed
-ruff check src tests
+ruff check src tests plugins
 ```
 
 ## Status

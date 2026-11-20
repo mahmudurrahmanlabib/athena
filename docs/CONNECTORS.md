@@ -105,6 +105,10 @@ mcp_servers:
 
 Tools appear to Athena as `mcp__<server>__<tool>`. Use the `level` field to say what a server's tools are allowed to do. Split read-only and mutating tools into two entries with different levels.
 
+### FlyWP
+
+[plugins/flywp](../plugins/flywp/README.md) ships an MCP server for the FlyWP API (standard-library Python, no install step). Run it once with `FLYWP_READ_ONLY=1` at level 1 for diagnostics, and again with an `allow` list at level 4 or 5 for changes. The plugin README has the full `mcp_servers` block.
+
 ## Writing a connector
 
 ```python
