@@ -148,7 +148,7 @@ function ChatRow({ chat, on, live, go }) {
   const input = useRef(null);
   useEffect(() => { if (renaming) { input.current?.focus(); input.current?.select(); } }, [renaming]);
   const running = chat.running || live?.running;
-  const waiting = chat.waiting || live?.waiting;
+  const waiting = (chat.waiting || live?.waiting) && chat.mine !== false; // a shared chat waits on its owner, not you
   const people = useStore((s) => s.people);
   const finish = async (save) => {
     const title = input.current?.value.trim();

@@ -120,7 +120,7 @@ function ChatHeader({ chat, live }) {
       ${chat.mine === false && html`<span class="pill"><${Icon} name="eye" />Shared with you</span>`}
       ${chat.temporary && html`<span class="pill"><${Icon} name="temporary" />Temporary</span>`}
       ${live?.waiting
-        ? html`<span class="pill warn"><${Icon} name="waiting" />Waiting for you</span>`
+        ? html`<span class="pill warn"><${Icon} name="waiting" />${chat.mine === false ? 'Waiting for its owner' : 'Waiting for you'}</span>`
         : live?.running && isAgent && html`<span class="pill ac"><span class="st run" style="width: 12px; height: 12px; border-width: 1.5px"></span>Working</span>`}
     </div>
     <div class="phone-title phone-only" onClick=${() => !isAgent && openPicker({ value: chatTarget(chat), chat, onPick: (t) => switchModel(chat.id, t) })}>

@@ -340,8 +340,9 @@ const ANSWERED = { allow_once: 'Allowed once', allow_always: 'Always allowed', r
 function Permission({ part, chat, first, more }) {
   const ref = useRef(null);
   const agent = describeTarget(`agent:${chat.target}`)?.name || 'The agent';
+  const reader = chat.mine === false; // a chat shared with you: its owner answers
   useEffect(() => {
-    if (!first || part.state !== 'waiting') return undefined;
+    if (!first || part.state !== 'waiting' || reader) return undefined;
     const onKey = (e) => {
       if (e.key !== 'Enter' || e.isComposing || e.shiftKey) return;
       if (document.activeElement && document.activeElement.id === 'composer' && document.activeElement.value.trim()) return;
@@ -380,13 +381,13 @@ function Permission({ part, chat, first, more }) {
         <div class="perm-notes"><span><${Icon} name="folder" size=${13} />In ${basename(chat.cwd)}</span><span><${Icon} name="waiting" size=${13} />Not allowed after 10 min without an answer</span></div>
       </div>
     </div>
-    <div class="bot">
+    ${reader ? html`<div class="bot"><span style="font-size: 13px; color: var(--tx-3)">Waiting for the chat’s owner to answer.</span></div>` : html`<div class="bot">
       ${options.map((o, i) => html`<button key=${o.id} class=${cx('btn', o.kind === 'allow_once' ? 'btn-p' : o.kind.startsWith('reject') ? 'btn-g' : '', o.kind === 'allow_once' && danger && 'btn-d')}
         onClick=${() => answer(chat.id, part.id, o.id)} data-autofocus=${i === 0 ? '1' : undefined}>
         ${o.name}${o.kind === 'allow_once' && first && html`<span class="kbd" style="border-color: rgba(255,255,255,.35); color: #fff">↵</span>`}</button>`)}
       <span style="flex: 1"></span>
       ${more > 0 && html`<span style="font-size: 12px; color: var(--tx-3)">${more} more waiting</span>`}
-    </div>
+    </div>`}
   </div>`;
 }
 
@@ -405,7 +406,7 @@ function Working({ parts, chat, live }) {
   return html`<div class="blk status-line"><div class="bh">
     <span class="st run" aria-hidden="true"></span><span class="g shim">${label}</span>
     ${elapsed != null && html`<span class="meta">${elapsed} s</span>`}
-    <button class="btn btn-g btn-sm" onClick=${() => api(`/api/chats/${chat.id}/cancel`, { method: 'POST' }).catch((e) => toast(e.message))}>Stop<span class="kbd">Esc</span></button>
+    ${chat.mine !== false && html`<button class="btn btn-g btn-sm" onClick=${() => api(`/api/chats/${chat.id}/cancel`, { method: 'POST' }).catch((e) => toast(e.message))}>Stop<span class="kbd">Esc</span></button>`}
   </div></div>`;
 }
 

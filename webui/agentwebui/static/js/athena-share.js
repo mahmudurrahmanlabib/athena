@@ -54,7 +54,7 @@ export function ShareDialog({ chat, onClose }) {
     <div class="dh"><span class="ico"><${Icon} name="users" /></span><div style="min-width: 0"><h3>Share this chat</h3>
       <p>${chat.title || 'New chat'}</p></div></div>
     <div class="db" style="gap: 8px">
-      <p class="meta" style="margin: 0">Your chats are private. People you pick here can read this chat and make their own copy to continue it. They can’t write in it, and nobody else sees it.</p>
+      <p class="meta" style="margin: 0; white-space: normal; line-height: 1.45">Your chats are private. People you pick here can read this chat and make their own copy to continue it. They can’t write in it, and nobody else sees it.</p>
       ${others.length > 6 && html`<input class="inp" type="search" placeholder="Find a person" aria-label="Find a person" value=${query} onInput=${(e) => setQuery(e.target.value)} data-autofocus />`}
       <div role="group" aria-label="People" style="display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto">
         ${people == null && html`<div class="side-empty" style="padding: 16px">Loading people…</div>`}
