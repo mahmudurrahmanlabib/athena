@@ -1,10 +1,10 @@
 // The Athena tab's Overview, Approvals and Usage, read from Athena through the server's /api/athena bridge as the
 // signed-in person. Overview and Approvals follow the one product selection (athena-product.js). Every number comes from Athena; an empty
 // part says so. Athena-specific (this fork); the Inbox, cases, incidents and knowledge are in athena-records.js.
-import { html, useState, useEffect, store, useStore, cx, navigate } from './lib.js';
+import { html, useState, useEffect, store, useStore, cx, navigate, toast } from './lib.js';
 import { Icon } from './icons.js';
 import { useAthena, label, num, short, show, Section, Empty, Skeleton, Failure, Stale, DraftCard, Pill, When, Title,
-  KindGlyph, LevelWords, ProjectScope, useProjectScope, chatHref, CaseLink } from './athena-kit.js';
+  KindGlyph, LevelWords, ProjectScope, useProjectScope, chatHref, CaseLink, ath, refresh } from './athena-kit.js';
 import { CaseRow, IncidentRow, Delta } from './athena-records.js';
 import { Columns, Meter } from './athena-charts.js';
 import { pageHref } from './athena-embed.js';
@@ -82,6 +82,7 @@ function OverviewBody({ d, where }) {
         <a class="ov-foot" href="#/athena/incidents">All incidents<${Icon} name="arrow-right" size=${14} /></a>
       </section>`}
     </div>
+    <${WaitingOnUs} />
     ${d.team && (d.team.owners.length || d.team.replies.length) && html`<${TeamNow} team=${d.team} where=${where} />`}
     <${Section} id="ov-recent" title="Recent activity" sub=${`Work on the cases you may see${where}, newest first.`}>
       ${d.recent.length ? html`<ol class="card ath-list ov-recent">${d.recent.map((a) => html`<li key=${a.id}><a class="ath-row" href=${`#/athena/inbox/${encodeURIComponent(a.case_id)}`}>
@@ -90,6 +91,44 @@ function OverviewBody({ d, where }) {
         <span class="meta"><${When} at=${a.at} /></span></a></li>`)}</ol>`
         : html`<${Empty} icon="history">Nothing has happened on your cases yet${where}.<//>`}
     <//>`;
+}
+
+// Round 10 (owner_sla.queue): "Waiting on us": every waiting ticket in the person's inboxes, least time left first,
+// with who has it. Take it / I'm on it / Not me act at once; Athena nudges one person at a time, and this list is
+// where everyone sees the rest. Hidden while Athena's SLA is off (`on: false`) or nothing waits.
+function WaitingOnUs() {
+  const q = useAthena('sla/queue', { poll: true });
+  const [busy, setBusy] = useState('');
+  const d = q.data;
+  if (!d || !d.on || !d.rows.length) return null;
+  const press = async (id, verb) => {
+    setBusy(`${id}:${verb}`);
+    try {
+      const out = await ath(`cases/${encodeURIComponent(id)}/sla/${verb}`, { method: 'POST' });
+      toast(out.said);
+      refresh();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setBusy('');
+    }
+  };
+  return html`<${Section} id="ov-waiting" title="Waiting on us" sub=${d.words}>
+    <ul class="card ath-list ov-waiting">${d.rows.slice(0, 12).map((r) => html`<li key=${r.id} class=${cx('ath-row', 'sla-row', `tone-${r.tone}`)}>
+      <div class="ath-row-main">
+        <span class="ath-row-title">${r.link ? html`<${CaseLink} link=${r.link} /> ` : ''}${r.title}</span>
+        <span class="ath-row-sub"><span>${r.customer}</span>${r.product && html`<span>${r.product}</span>`}<span>${r.severity_words}</span>
+          <span class=${cx(r.tone === 'bad' && 'ath-late')}>${r.words} · ${r.left_words}</span>
+          <span>${r.holder ? (r.mine ? 'You have it' : `${r.holder_name} ${r.claimed ? 'is on it' : 'owns it'}`) : 'Nobody owns it'}</span>
+          ${r.draft_ready && html`<span class="pill ok">Draft ready</span>`}
+          ${r.drafting_by && html`<span>${r.drafting_by} is drafting in the helpdesk</span>`}</span>
+      </div>
+      ${!r.mine && html`<span class="sla-actions">
+        <button class="btn btn-sm btn-p" disabled=${!!busy} onClick=${() => press(r.id, 'take')}>Take it</button>
+        <button class="btn btn-sm btn-g" disabled=${!!busy} onClick=${() => press(r.id, 'claim')}>I'm on it</button>
+        <button class="btn btn-sm btn-g" disabled=${!!busy} onClick=${() => press(r.id, 'pass')}>Not me</button></span>`}
+    </li>`)}</ul>
+  <//>`;
 }
 
 // Round 10 (overview.whos_on_what): who has which waiting customers, oldest wait first and nobody's on top; and who

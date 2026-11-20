@@ -275,7 +275,7 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
         history = list(s.scalars(select(AuditEvent).where(AuditEvent.case_id == case_id).order_by(AuditEvent.id.desc()).limit(15)))
     snapshot = {
         "case": {
-            "id": case.id, "kind": case.kind, "title": case.title, "status": case.status, "severity": case.severity,
+            "id": case.id, "kind": case.kind, "title": case.title, "status": case.status, "severity": case.severity, "severity_set_by": case.severity_set_by,
             "product": case.product, "product_id": case.product_id, "category": case.category, "assignee": case.assignee,
             "source": case.source, "channel": case.connector, "mailbox_id": case.mailbox_id, "mailbox": case.mailbox,
             "incident_id": case.incident_id, "summary": case.summary,
@@ -465,6 +465,10 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             if "product" in changed:
                 product = athena.products.resolve(case.product)
                 case.product_id = product.id if product else None
+            if i.get("severity") is not None and not case.severity_set_by:
+                case.severity_set_by = changed["severity_set_by"] = (ctx.actor or "athena")[:100]  # rated (round 10, D9)
+            elif "severity" in changed:
+                case.severity_set_by = (ctx.actor or "athena")[:100]
             case.last_activity_at = now()
         db.audit(org, ctx.actor, "case.updated", i["case_id"], **changed)
         return {"updated": changed}

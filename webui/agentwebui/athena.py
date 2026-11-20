@@ -54,6 +54,9 @@ ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern
 # Knowledge per product (round 8): an Admin puts an older entry with no product into one.
 ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern
                              + rf"|knowledge/{_ID}/product")  # {product_id} → the entry now belongs to that product
+# SLA (round 10, owner_sla.py): "Waiting on us" on the person's inboxes, and Take it / I'm on it / Not me.
+ALLOWED["GET"] = re.compile(ALLOWED["GET"].pattern + r"|sla/queue")
+ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern + rf"|cases/{_ID}/sla/(?:take|claim|pass)")
 STREAMED = re.compile(r"voice/speak")  # answers that may be audio: streamed, not read whole
 # A reading streams for as long as it takes to say; only a stall (no bytes for this long) ends it.
 STREAM_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=45)

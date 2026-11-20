@@ -45,7 +45,7 @@ from sqlalchemy import false, func, or_, select
 from .. import permissions
 from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident, Knowledge, Product, now
 from ..identity import Principal, sees_all
-from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, via_name
+from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, sla_words, via_name
 from ..overview import KIND_WORDS, LEVEL_WORDS, whos_on_what
 from ..policy import Policy
 from ..scope import scope_for
@@ -132,8 +132,9 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
         with athena.db.session() as s:
             customers = {c.id: c for c in s.scalars(select(Customer).where(Customer.id.in_(cids)))} if cids else {}
             products = {x.id: x for x in s.scalars(select(Product).where(Product.id.in_(pids)))} if pids else {}
-        return [row_json(_row(c, customers.get(c.customer_id or ""), products.get(c.product_id or ""), types, at, sla), attention)
-                for c in cases]
+        rows = [_row(c, customers.get(c.customer_id or ""), products.get(c.product_id or ""), types, at, sla) for c in cases]
+        sla_words(athena, rows, cases, products, at)  # round 10: the SLA clock, when features.owner_sla is on
+        return [row_json(r, attention) for r in rows]
 
     def row_json(row: dict[str, Any], attention: set[str] | None) -> dict[str, Any]:
         return {**row, "last_activity_at": _iso(row.get("last_activity_at")),

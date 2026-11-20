@@ -122,6 +122,33 @@ def person_for(db: Database, identity: Any, source: str, by: dict[str, Any] | No
     return None
 
 
+def freescout_user_id(db: Database, connector: str, user_id: str | None) -> str | None:
+    """The FreeScout user id of an Athena person, to send or assign as them (round 10), or None: the user they connected
+    their own FreeScout as (freescout_people), else the FreeScout user with their account's email (the cached list)."""
+    if not user_id:
+        return None
+    try:
+        from .freescout_people import FreeScoutPerson
+
+        with db.session() as s:
+            row = s.get(FreeScoutPerson, user_id)
+            if row is not None and (row.fs_user or {}).get("id") is not None:
+                return str(row.fs_user["id"])
+    except Exception:  # noqa: BLE001 - no freescout_people table (accounts off): fall back to the email
+        log.debug("freescout_people not available for %s", user_id)
+    try:
+        from .db_accounts import User
+
+        with db.session() as s:
+            account = s.get(User, user_id)
+            email = (account.email or "").strip().lower() if account is not None else ""
+    except Exception:  # noqa: BLE001 - no accounts table
+        email = ""
+    if not email:
+        return None
+    return next((uid for uid, u in helpdesk_users(db, connector).items() if str(u.get("email") or "").strip().lower() == email), None)
+
+
 def display_name(db: Database, source: str, by: dict[str, Any] | None) -> str:
     """How to name the helpdesk user who replied, for the case record."""
     by = by or {}

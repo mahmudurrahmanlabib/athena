@@ -150,7 +150,10 @@ class Dispatcher:
                     log.exception("on_review hook failed for %s", draft.id)
         return self.get(draft.id) or draft
 
-    async def acknowledge(self, case_id: str) -> Draft | None:
+    async def acknowledge(self, case_id: str, *, stage: str = "new", act_as: str | None = None) -> Draft | None:
+        """A templated acknowledgment (L2). `stage`: "new" (a case just opened, the old way), "late" (round 10, D11: the
+        ticket reached its target and nobody has replied) or "still" (overdue: the short "still working on it" reply).
+        `act_as`: the person it is sent as (the case owner), when the helpdesk can send as them."""
         with self.db.session() as s:
             case = s.get(Case, case_id)
             if case is None:
@@ -160,19 +163,24 @@ class Dispatcher:
                 return None
             customer = s.get(Customer, case.customer_id) if case.customer_id else None
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
+            reference = f"#{case.external_number}" if case.external_number else case_id  # what the customer sees in mail
             # A product's own acknowledgment (approved during onboarding, PRD R5) wins over the policy default.
             product = s.get(Product, case.product_id) if case.product_id else None
             template = (product.settings or {}).get("acknowledgment_template") if product else None
             product_name = product.name if product else (case.product or "")
         if not routines.runs(self.db, "ack", case.product_id):
             return None  # switched off for this project (Routines page)
-        fields = {"customer_name": name, "case_id": case_id, "team_name": self.config.policy.team_name, "product_name": product_name}
+        sender = self.identity.get(act_as) if act_as else None
+        fields = {"customer_name": name, "case_id": reference, "team_name": self.config.policy.team_name,
+                  "product_name": product_name, "sender_name": (sender.name or sender.id) if sender is not None else self.config.policy.team_name}
+        fallback = self.config.policy.still_working_template if stage == "still" else self.config.policy.acknowledgment_template
         try:
-            body = (template or self.config.policy.acknowledgment_template).format(**fields)
+            body = (fallback if stage == "still" else (template or fallback)).format(**fields)
         except (KeyError, IndexError, ValueError):
-            body = self.config.policy.acknowledgment_template.format(**fields)
+            body = fallback.format(**fields)
         draft = self.create_draft(kind="ack", body=body, case_id=case_id, required_level=Level.TEMPLATED,
-                                  created_by="policy:auto_acknowledge")
+                                  created_by="policy:auto_acknowledge",
+                                  meta={"stage": stage, **({"act_as": act_as} if act_as else {})})
         return await self.submit(draft)
 
     def edit(self, draft_id: str, *, body: str, editor: str, subject: str | None = None) -> Draft:
@@ -350,7 +358,9 @@ class Dispatcher:
                                   author=f"athena ({actor})", body=d.body, connector=d.connector, external_id=o.provider_ref))
                 if kind in CUSTOMER_KINDS:
                     case.last_outbound_at = now()
-                    case.first_response_at = case.first_response_at or now()
+                    if kind != "ack" or not self.config.feature("owner_sla"):
+                        # round 10 (D11): an acknowledgment holds the customer; only an answer is a first response
+                        case.first_response_at = case.first_response_at or now()
                     case.meta = {k: v for k, v in (case.meta or {}).items() if k != "awaiting_approval"}
                 if kind in ANSWER_KINDS:  # round 10: the customer isn't waiting any more, and Athena answered last
                     if case.waiting_since is not None:

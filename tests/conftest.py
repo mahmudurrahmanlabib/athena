@@ -48,6 +48,9 @@ def make_config(tmp_path: Any, **overrides: Any) -> Config:
         connectors=[ConnectorConfig(type="fake", name="desk")],
         proactive={"daily_briefing_hour": None},
     )
+    # The first-reply target these tests were written against (round 10 made 8 h, for unrated tickets, the default;
+    # test_owner_sla_r10.py covers that).
+    cfg.policy.first_response_minutes = 30
     for k, v in overrides.items():
         setattr(cfg, k, v)
     return cfg

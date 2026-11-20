@@ -42,6 +42,7 @@ from .. import calendar as cal
 from ..accounts import ROLE_LABELS, AccountError
 from ..db import TeamMember, now
 from ..identity import Principal
+from ..owner_sla import pref_of as sla_pref_of
 from ..products import auto_send_mode
 from ..profile import (
     AUTO_SEND,
@@ -72,6 +73,10 @@ NOTIFY = (("all", "Everything", "Each approval you can give and each SLA risk, a
 SEND = (("off", "Off", "Off", "Every reply waits for you."),
         ("routine", "Routine replies only", "Routine only", "Verified answers with cited knowledge. No refunds, no promises."),
         ("all", "All my customer replies", "All my customer replies", "Athena sends the replies she drafts for your customers."))
+# Round 10 (owner_sla.py): which SLA messages reach them. Stored as profile.notify["sla"].
+SLA_PREFS = (("inbox", "My inboxes", "Athena may ask you about any waiting ticket in your inboxes, one at a time."),
+             ("mine", "Only my tickets", "Only tickets you own or took on. Others in your inboxes still see the queue."),
+             ("brief", "Start of shift only", "Nothing during the day: the waiting tickets come with your start-of-shift message."))
 # What a person may change about themselves through PUT /api/me/profile. `name` is on the account itself.
 SELF_FIELDS = ("name", "timezone", "hours_enabled", "schedule", "days", "hours", "weekends", "weekend_days", "weekend_hours", "auto_send", "avatar_source",
                "gravatar_url", "title", "phone", "briefing_at", "briefing_to", "notify", "calendar")
@@ -259,6 +264,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 "calendar_sources": sources, "calendar_week": len([e for e in week if e.busy]), "calendar_prefs": cal.prefs(profile),
                 "notify_level": (member.notify_level if member else (profile.notify or {}).get("level")) or "important",
                 "notify_options": NOTIFY, "notify_seg": [(k, label) for k, label, _ in NOTIFY], "send_options": SEND, "send": state, "timezones": timezone_options(),
+                "sla_on": athena.config.feature("owner_sla"), "sla_options": SLA_PREFS, "sla_seg": [(k, label) for k, label, _ in SLA_PREFS],
+                "sla_pref": sla_pref_of(profile, p.role),
                 "connections": connections(p, user, member), "my_projects": project_rows(p)}
 
     def connections(p: Principal, user: Any, member: TeamMember | None) -> list[dict[str, Any]]:
@@ -357,7 +364,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 level = str(form.get("level") or "")
                 if level not in {k for k, _, _ in NOTIFY}:
                     raise ProfileError("pick everything, important only or briefing only")
-                save_notify(p, level)
+                save_notify(p, level, str(form.get("sla") or ""))
             elif section == "autosend":
                 save_auto_send(p, str(form.get("auto_send") or ""))
             else:
@@ -366,9 +373,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return failed(request, back.get(section, "/account/profile"), str(e))
         return done(request, f"/account/profile?done={section}{back[section][len('/account/profile'):]}", message="Saved")
 
-    def save_notify(p: Principal, level: str) -> None:
+    def save_notify(p: Principal, level: str, sla: str = "") -> None:
         notify = dict(get_profile(athena.db, p.id).notify or {})
         notify["level"] = level
+        if sla in {k for k, _, _ in SLA_PREFS}:
+            notify["sla"] = sla
         profile = update_profile(athena.db, p.id, by=p.id, org_id=org, notify=notify)
         sync_team_member(athena, p.id, profile, notify_level=level)
 

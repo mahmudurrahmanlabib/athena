@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
+
+Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.
+
+- **The clock is real time** from the customer's first unanswered message until anyone replies; shifts don't pause it, and "any update?" doesn't restart it. Athena's own acknowledgments in FreeScout no longer end the wait (`connectors/freescout.py` `holding_ids`).
+- **Targets by severity:** urgent 30 min, high 1 h, normal 4 h, low 8 h (`policy.sla_<severity>_minutes`), and **8 h for tickets nobody has rated** (`policy.first_response_minutes`, now 480 by default). Live chats 5 min. A product's own targets still win. `cases.severity_set_by` (migration `1102_severity_rated`) records who rated a ticket: a person, the AI, a risk flag or the helpdesk.
+- **Same level (D8):** everyone who works an inbox (the owner, the Leads, the Engineers assigned to it) sees the same **Waiting on us** queue: the Athena home, the bell, the case page, `GET /api/sla/queue`.
+- **One person at a time:** 50% and 80% go to the owner, or to Athena's pick (on the inbox, on shift, fewest waiting) with **Take it** (assigns in Athena and in FreeScout, `FreeScout.assign`), **I'm on it** (a claim: nobody else is nudged) and **Not me** (the next pick, at once). Missed: the on-shift people on the inbox; overdue (12 h, or 1.5 × the target): everyone on it; both also in an hourly team digest.
+- **Quiet when handled:** an Athena draft waiting turns the nudge into "Approve the draft"; someone drafting in FreeScout (`drafting_by` on the status event, never the text), a ticket waiting on the customer, or a person off shift gets no nudge.
+- **No floods:** a backlog message per inbox (5+ past target, at most every 2 h) replaces per-ticket misses; one message per person per 30 min, 10 a day, the rest in their start-of-shift message ("8 waiting in your inboxes: 3 due within the hour…"). People choose on /account: My inboxes, Only my tickets, or Start of shift only.
+- **Late acknowledgments (D11):** with `owner_sla` on, nothing is sent the moment a ticket arrives. When it reaches its target and nobody has replied, the acknowledgment goes **as the case owner** (their FreeScout user), and a short "still working on it" reply when overdue (`policy.still_working_template`). Both follow `policy.auto_acknowledge` ("Acknowledge late tickets"); neither counts as a first response. The reference in them is the FreeScout number the customer sees.
+- Shadow mode applies the same limits, so `sla.would_warn` counts what people would really get.
+
 ### Owner-first SLA warnings, and who replied when (round 10)
 
 - **`features: {owner_sla: true}`** replaces the one-time "SLA risk" team alert. The clock runs while the customer waits on the team (`cases.waiting_since`): any reply, in Athena or in FreeScout, stops it, and a new customer message starts it over.

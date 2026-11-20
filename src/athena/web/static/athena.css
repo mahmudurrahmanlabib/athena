@@ -958,3 +958,11 @@ html[data-theme="light"] .ch-svg [fill="rgba(255,255,255,.07)"] { fill: rgba(24,
 html[data-theme="light"] .ch-svg [stroke="#16131F"] { stroke: #FFFFFF; }
 html[data-theme="light"] .ch-svg [fill="#A78BFA"] { fill: #6E56CF; }
 html[data-theme="light"] .ch-svg [stroke="#A78BFA"] { stroke: #6E56CF; }
+
+/* Round 10: where a waiting ticket stands on the SLA (case page; owner_sla.py) */
+.sla-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; border-left: 3px solid var(--line, #ddd); }
+.sla-panel.tone-warn { border-left-color: var(--warn, #c98a00); }
+.sla-panel.tone-bad { border-left-color: var(--bad, #c0392b); }
+.sla-panel .cluster { margin-left: auto; gap: 6px; }
+.sla-panel form { margin: 0; }
+.sla-said { font-weight: 600; }

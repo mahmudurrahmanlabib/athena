@@ -184,8 +184,24 @@ def _new_cases(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any
 def _assigned(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
     """Customers waiting on a case they own, with no draft pending. Round 10: "waiting" is cases.waiting_since (a reply
     made in the helpdesk ends it, helpdesk.py), and with features.owner_sla the tone follows the SLA clock (owner_sla.py)."""
-    from .owner_sla import FEATURE, clock
+    from .owner_sla import FEATURE, clock, queue
 
+    if athena.config.feature(FEATURE):  # round 10: the queue on their inboxes (owner_sla.py)
+        out = []
+        for r in queue(athena, p, at):
+            if not (r["mine"] or (not r["holder"] and r["percent"] >= 50)):
+                continue  # theirs, or nobody's and getting late; the rest of the queue is on the home page
+            title = f"{r['customer']} is waiting on your reply" if r["mine"] else f"Nobody owns this: {r['customer']} is waiting"
+            bits = [f"“{r['title'][:80]}”", "assigned to you" if r["mine"] else "take it?", r["words"], r["left_words"]]
+            if r["draft_ready"]:
+                bits.append("draft ready")
+            if r["drafting_by"]:
+                bits.append(f"{r['drafting_by']} is drafting in the helpdesk")
+            item = _item("assigned", r["id"], title, " · ".join(bits), f"/cases/{r['id']}",
+                         r["waiting_since"], r["tone"])
+            item["link"], item["sla"] = r["link"], {k: r[k] for k in ("percent", "left_min", "holder", "claimed", "mine")}
+            out.append(item)
+        return out[:PER_KIND]
     scope = scope_for(p)
     sla = timedelta(minutes=athena.config.policy.first_response_minutes)
     with athena.db.session() as s:

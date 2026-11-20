@@ -145,7 +145,7 @@ class Intake:
                 )
                 # A connector may know more than the message says (a marketplace review's rating, PRD R4).
                 if p.get("severity") in ("sev1", "sev2", "sev3", "sev4"):
-                    case.severity = p["severity"]
+                    case.severity, case.severity_set_by = p["severity"], ev.source[:100]
                 if isinstance(p.get("case_meta"), dict):
                     case.meta = {**p["case_meta"], **case.meta}
                 if case.product:
@@ -195,7 +195,9 @@ class Intake:
                 for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
                     d.status = "superseded"
         self.db.audit(self.org_id, ev.source, "case.reopened" if reopened else ("case.created" if created else "case.message"), case_id, event_id=ev.event_id)
-        if created and acknowledge and self.config.policy.auto_acknowledge:
+        # Round 10 (D11): with the SLA clock on, the acknowledgment waits for the ticket's target (owner_sla.py), and
+        # goes only if nobody has replied by then. Without it, as before: right away.
+        if created and acknowledge and self.config.policy.auto_acknowledge and not self.config.feature("owner_sla"):
             await self.dispatcher.acknowledge(case_id)
         return IngestResult(event_id=ev.event_id, case_id=case_id, created=created)
 
@@ -423,6 +425,10 @@ class Intake:
                 if waiting != case.waiting_since:
                     case.waiting_since = waiting
                     changes["waiting_since"] = waiting.isoformat() if waiting else None
+            if "drafting_by" in p and (case.meta or {}).get("helpdesk_draft_by") != p.get("drafting_by"):
+                # someone is writing a reply in the helpdesk (only that they are, never the text): SLA nudges hold off
+                case.meta = {**(case.meta or {}), "helpdesk_draft_by": p.get("drafting_by")}
+                changes["drafting_by"] = p.get("drafting_by")
             if assignee is not None and case.assignee != assignee:
                 case.assignee = changes["assignee"] = assignee
             elif assignee_known and p.get("assignee") is None and case.assignee is not None:
