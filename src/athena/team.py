@@ -433,6 +433,23 @@ class TeamDesk:
             await self._ask_hours(bot, channel, member, self.athena.identity.get(member.principal_id))
         elif action.startswith("athena_quest_"):
             await self._quest_action(bot, member, user, action.removeprefix("athena_quest_"), value, channel)
+        elif action in ("athena_sla_take", "athena_sla_mine", "athena_sla_pass"):
+            await self._sla_action(bot, member, action.removeprefix("athena_sla_"), value, channel)
+
+    async def _sla_action(self, bot: ChatBot, member: TeamMember, verb: str, case_id: str, channel: str) -> None:
+        """Take it, I'm on it, Not me on an SLA nudge (owner_sla.py)."""
+        from . import owner_sla
+
+        try:
+            if verb == "take":
+                said = await owner_sla.take(self.athena, case_id, member.principal_id)
+            elif verb == "mine":
+                said = owner_sla.claim(self.athena, case_id, member.principal_id)
+            else:
+                said = await owner_sla.pass_on(self.athena, case_id, member.principal_id)
+        except owner_sla.SlaError as e:
+            said = str(e)
+        await self._say(bot, channel, said)
 
     def check_dialog(self, callback: str, values: dict[str, str]) -> dict[str, str]:
         if callback != SETUP_DIALOG:
@@ -627,6 +644,15 @@ class TeamDesk:
                 rows.append(Row(bot.markup(f"• {bot.escape(private(q.title))}{pts}"), buttons))
         else:
             lines.append("No quests waiting for you right now. I'll nudge you if something comes up.")
+        if self.config.feature("owner_sla"):  # round 10: the queue on their inboxes, and what the limits held back
+            from . import owner_sla
+
+            block = owner_sla.shift_block(self.athena, who, at, take_held=True)
+            if words := owner_sla.shift_words(block):
+                lines.append(words)
+            for item in block["held"][:10]:
+                link = f" {item['url']}" if item.get("url") else ""
+                rows.append(Row(bot.markup(f"• {bot.escape(item['text'])}{link}"), []))
         return bot.markup("\n".join(lines)), rows
 
     def handoff(self, member: TeamMember, who: Principal, at: datetime) -> str:
@@ -665,6 +691,8 @@ class TeamDesk:
         for d in drafts:
             described = self.athena.dispatcher.describe(d)
             out.append((f"approval:{d.id}", ChatBot.headline(described), described))
+        if self.config.feature("owner_sla"):
+            return out  # round 10: SLA nudges come from owner_sla.py, one person at a time
         for c in risky:
             out.append((f"sla:{c.id}", f"SLA risk: {c.id} \"{c.title[:80]}\" still has no first response.", None))
         return out

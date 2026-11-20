@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -482,7 +482,63 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             raise HTTPException(404, f"unknown case {case_id}")
         with athena.db.session() as s:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
-        return page(request, "case.html", r, snap=snap, drafts=drafts, case_links={case_id: snap["case"].get("link")})
+        return page(request, "case.html", r, snap=snap, drafts=drafts, case_links={case_id: snap["case"].get("link")},
+                    sla=sla_row(r, case_id))
+
+    def sla_row(r: Reviewer, case_id: str) -> dict[str, Any] | None:
+        """Round 10: where this ticket stands on the SLA queue, for this person (owner_sla.queue), or None."""
+        from .. import owner_sla
+
+        person = athena.identity.get(r.id)
+        if person is None or not athena.config.feature(owner_sla.FEATURE):
+            return None
+        return next((row for row in owner_sla.queue(athena, person, limit=10_000) if row["id"] == case_id), None)
+
+    async def sla_press(r: Reviewer, case_id: str, verb: str) -> str:
+        """Take it, I'm on it, Not me (owner_sla.py), from the console or the chat app."""
+        from .. import owner_sla
+
+        acting(r, "work_cases")
+        visible_case(r, case_id)
+        try:
+            if verb == "take":
+                return await owner_sla.take(athena, case_id, r.id)
+            if verb == "claim":
+                return owner_sla.claim(athena, case_id, r.id)
+            if verb == "pass":
+                return await owner_sla.pass_on(athena, case_id, r.id)
+        except owner_sla.SlaError as e:
+            raise HTTPException(409, str(e)) from e
+        raise HTTPException(404, "unknown action")
+
+    @app.get("/api/sla/queue")
+    async def api_sla_queue(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """Round 10: "Waiting on us": the waiting tickets in this person's inboxes, least time left first, with the
+        start-of-shift numbers. Empty while features.owner_sla is off."""
+        from .. import owner_sla
+
+        person = athena.identity.get(r.id)
+        if person is None or not athena.config.feature(owner_sla.FEATURE):
+            return {"on": False, "rows": [], "counts": {}}
+        rows = owner_sla.queue(athena, person)
+        block = owner_sla.shift_block(athena, person)
+        counts = {k: block[k] for k in ("waiting", "due_soon", "past", "unowned", "mine")}
+        for row in rows:
+            row["waiting_since"] = row["waiting_since"].isoformat() if row.get("waiting_since") else None
+        return {"on": True, "rows": rows, "counts": counts, "words": owner_sla.shift_words(block)}
+
+    @app.post("/api/cases/{case_id}/sla/{verb}")
+    async def api_sla_press(case_id: str, verb: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        return {"said": await sla_press(r, case_id, verb)}
+
+    @app.post("/ui/cases/{case_id}/sla/{verb}")
+    async def ui_sla_press(case_id: str, verb: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
+        check_csrf(r, token)
+        try:
+            said = await sla_press(r, case_id, verb)
+        except HTTPException as e:
+            said = str(e.detail)
+        return RedirectResponse(f"/cases/{case_id}?{urlencode({'msg': said})}", status_code=303)
 
     def draft_case_links(drafts: list[Draft]) -> dict[str, Any]:
         """Round 10: each draft's case opened where it lives (FreeScout #12345, a Crisp chat), for _draft.html."""

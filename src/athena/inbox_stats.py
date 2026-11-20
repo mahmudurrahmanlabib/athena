@@ -378,6 +378,7 @@ def open_cases(athena: Athena, principal: Principal, *, product_id: str | None =
         rows = [_row(c, customers.get(c.customer_id or ""), products.get(c.product_id or ""), types, at, sla) for c in cases]
         for r, c in zip(rows, cases, strict=True):  # round 10: the ticket or chat it is, opened where it lives
             r["number"], r["link"] = c.external_number, athena.connectors.case_link(c)
+        sla_words(athena, rows, cases, products, at)
     names: dict[str, str] = {}
     for r in rows:
         if r["assignee"] and r["assignee"] not in names:
@@ -385,6 +386,25 @@ def open_cases(athena: Athena, principal: Principal, *, product_id: str | None =
             names[r["assignee"]] = (person.name or person.id) if person is not None else r["assignee"]
         r["assignee_name"] = "you" if r["assignee"] == principal.id else names.get(r["assignee"] or "")
     return rows, {"all": sum(counts.values()), **counts}
+
+
+def sla_words(athena: Athena, rows: list[dict[str, Any]], cases: list[Case], products: dict[str, Product],
+              at: datetime) -> None:
+    """Round 10 (features.owner_sla): a waiting customer's row says where they stand against the ticket's target
+    ("waiting 2 h of 4 h · 2 h left"), and a ticket nobody has rated says so."""
+    from .owner_sla import FEATURE, clock, rated
+
+    if not athena.config.feature(FEATURE):
+        return
+    for r, c in zip(rows, cases, strict=True):
+        if c.kind != "customer":
+            continue
+        if not rated(c):
+            r["severity_words"], r["severity_tone"] = "Unrated", "muted"
+        timer = clock(athena, c, at, products.get(c.product_id or ""))
+        if timer is not None:
+            r["wait"] = f"{timer.words().capitalize()} · {timer.left_words()}"
+            r["wait_tone"] = {"bad": "bad", "warn": "warn"}.get(timer.tone, "")
 
 
 def _row(c: Case, customer: Customer | None, product: Product | None, types: dict[str, str], at: datetime,

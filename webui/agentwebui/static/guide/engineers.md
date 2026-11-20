@@ -34,6 +34,17 @@ A case shows Athena's summary and root cause, the messages, the drafts waiting f
 - **Chat about this case** opens a chat with Athena that starts from the case.
 - **Work this case** asks Athena to take the next step now. It runs on the team AI, so it only works when your team has one.
 
+## Waiting customers and the SLA
+
+Athena's clock starts when a customer writes and stops when anyone replies, in Athena or in FreeScout. It counts real time: nights and weekends count too, because the customer is waiting. Each ticket has a target: urgent 30 min, high 1 h, normal 4 h, low 8 h, and 8 h while nobody has rated it. Live chats: 5 min.
+
+- **Waiting on us** on the Athena home lists every waiting ticket in your inboxes, least time left first, with who has it. Everyone on an inbox sees the same list.
+- **Athena asks one person at a time.** At half the target it asks the owner, or, when nobody owns the ticket, someone on that inbox who is on shift and has the fewest waiting. You get a message with three buttons: **Take it** (it's yours, in Athena and in FreeScout), **I'm on it** (nobody else is asked) and **Not me** (Athena asks the next person).
+- **Missed and overdue.** At the target, the people on the inbox hear once. At 12 h everyone on the inbox does. When several tickets in one inbox are late, you get one message about the inbox instead of one per ticket.
+- **Quiet when it's handled.** No message while a draft waits for approval (you're asked to approve it instead), while someone is writing a reply in FreeScout, or while you're off shift. At most one message every 30 minutes, and anything more waits for your start-of-shift message.
+
+Choose how much reaches you in your [profile](#/athena/settings?p=/account/profile) → *Notifications* → *SLA messages*.
+
 ## Approve, edit or reject a draft
 
 Drafts wait in [Approvals](#/athena/approvals) and on their case. Before you decide, read the message, the note *For the reviewer*, and the **Sources**: the knowledge it cites and any other evidence. An entry marked *Internal* is never quoted to customers.

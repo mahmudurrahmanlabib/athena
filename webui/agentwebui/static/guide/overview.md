@@ -4,7 +4,7 @@
 
 Athena is your support desk's AI teammate. It reads what customers send, opens a case for each conversation, works out what's wrong and drafts the reply. People on the team check its work and approve what goes out.
 
-- **What goes to a customer waits for a person**, except what your team lets go on its own: templated messages such as the "we got your message" acknowledgment when a case opens (on by default), and auto-send for safe, routine replies (off unless your team turns it on).
+- **What goes to a customer waits for a person**, except what your team lets go on its own: templated messages such as the "we got your message" acknowledgment, which goes when a ticket reaches its target and nobody has replied yet, and auto-send for safe, routine replies (off unless your team turns it on).
 - **Athena works from evidence.** It cites the knowledge entries it relies on (ids like `kb_3f9a…`) and keeps confirmed findings apart from guesses.
 - **It leaves a trail.** Every case keeps a summary, notes and the next step, so anyone can pick it up.
 

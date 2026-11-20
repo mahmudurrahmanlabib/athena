@@ -90,6 +90,8 @@ class Case(Base):
     last_reply_by: Mapped[str | None] = mapped_column(String(200))
     # external_number: the number the helpdesk shows people (FreeScout's #12345); thread_ref is its id.
     external_number: Mapped[str | None] = mapped_column(String(40))
+    # severity_set_by: who rated `severity` (an account id, "athena", "flag", "helpdesk"); empty: unrated (round 10, D9).
+    severity_set_by: Mapped[str | None] = mapped_column(String(100))
     meta: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 

@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import select
 
 from ..config import McpServerConfig
-from ..db import Case
+from ..db import Case, Draft, Outbound
 from ..events import InboundEvent
 from ..tooling import Tool, ToolContext, schema
 from .base import Connector, Delivery, register
@@ -66,45 +66,79 @@ class Turn:
     """One thread of a conversation, as far as the record goes: who wrote it and when."""
 
     id: int
-    who: str  # customer | team | other (a note, a status line, a draft)
+    who: str  # customer | team | other (a note, a status line, a draft, Athena's own acknowledgment)
     at: str | None
     by: dict[str, Any]
+    draft: bool = False  # a reply someone is still writing (FreeScout keeps it as a draft thread)
 
 
-def rest_turns(conv: dict[str, Any]) -> list[Turn]:
+HOLDING_KINDS = ("ack",)  # what Athena sends to hold a customer, not to answer them (D11)
+
+
+def holding_ids(db: Any, source: str, thread_ref: str) -> set[str]:
+    """The FreeScout thread ids of Athena's own acknowledgments in this conversation. They hold the customer without
+    answering them: they neither end the wait nor count as a teammate's reply (round 10, D11)."""
+    with db.session() as s:
+        return {str(r) for r in s.scalars(
+            select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).join(Case, Case.id == Draft.case_id)
+            .where(Case.source == source, Case.thread_ref == str(thread_ref), Draft.kind.in_(HOLDING_KINDS),
+                   Outbound.provider_ref.is_not(None)))}
+
+
+def rest_turns(conv: dict[str, Any], holding: set[str] | frozenset[str] = frozenset()) -> list[Turn]:
     """The API module's threads: a customer message, a published reply by a user (a teammate, or Athena posting as
-    its FreeScout user), or anything else (notes, line items, drafts), oldest first."""
+    its FreeScout user), or anything else (notes, line items, drafts, Athena's acknowledgments in `holding`), oldest
+    first."""
     out = []
     for t in sorted((conv.get("_embedded") or {}).get("threads", []), key=lambda t: int(t["id"])):
         made_by = t.get("createdBy") or {}
+        state = t.get("state") or "published"
         if t.get("type") == "customer":
             who = "customer"
-        elif t.get("type") == "message" and (t.get("state") or "published") == "published" and made_by.get("type", "user") == "user":
+        elif str(t["id"]) in holding:
+            who = "other"
+        elif t.get("type") == "message" and state == "published" and made_by.get("type", "user") == "user":
             who = "team"
         else:
             who = "other"
         name = " ".join(filter(None, [made_by.get("firstName"), made_by.get("lastName")])).strip()
         out.append(Turn(int(t["id"]), who, t.get("createdAt"), {
             "external_user_id": str(made_by["id"]) if made_by.get("id") is not None else None,
-            "name": name or None, "email": made_by.get("email")}))
+            "name": name or None, "email": made_by.get("email")},
+            draft=t.get("type") == "message" and state == "draft" and made_by.get("type", "user") == "user"))
     return out
 
 
-def mcp_turns(conv: dict[str, Any]) -> list[Turn]:
+def mcp_turns(conv: dict[str, Any], holding: set[str] | frozenset[str] = frozenset()) -> list[Turn]:
     """freescout-mcp's threads (`thread_id`, `type` customer|message|note|draft|lineitem, `author.kind`, `date`)."""
     out = []
     for t in sorted((t for t in conv.get("threads", []) if t.get("thread_id")), key=lambda t: int(t["thread_id"])):
         author = t.get("author") or {}
         if t.get("type") == "customer":
             who = "customer"
+        elif str(t["thread_id"]) in holding:
+            who = "other"
         elif t.get("type") == "message" and author.get("kind", "user") == "user":
             who = "team"
         else:
             who = "other"
         out.append(Turn(int(t["thread_id"]), who, t.get("date") or t.get("created"), {
             "external_user_id": str(author["id"]) if author.get("id") is not None else None,
-            "name": author.get("name"), "email": author.get("email")}))
+            "name": author.get("name"), "email": author.get("email")},
+            draft=t.get("type") == "draft" and author.get("kind", "user") == "user"))
     return out
+
+
+def drafting(turns: list[Turn], own_user: str | None = None) -> str | None:
+    """Who is writing a reply in the helpdesk right now (a draft after the customer's last message), by name; None when
+    nobody is. Athena's own FreeScout user doesn't count. Only that someone is: never the draft's text."""
+    last_customer = max((t.id for t in turns if t.who == "customer"), default=0)
+    for t in reversed(turns):
+        if t.id <= last_customer:
+            break
+        if t.draft and (own_user is None or t.by.get("external_user_id") != str(own_user)):
+            return t.by.get("name") or t.by.get("email") or "a teammate"
+    return None
 
 
 def waiting_since(turns: list[Turn]) -> str | None:
@@ -125,9 +159,11 @@ def reply_events(source: str, thread_ref: str, turns: list[Turn], after: int = 0
             for t in turns if t.who == "team" and t.id > after]
 
 
-def status_event(source: str, conv: dict[str, Any], turns: list[Turn], state: dict[str, str] | None) -> InboundEvent | None:
-    """`case.status.changed` when the conversation's status, owner, number or waiting time differs from what was last
-    reported (`state`: conversation id -> fingerprint, updated here). None when nothing changed."""
+def status_event(source: str, conv: dict[str, Any], turns: list[Turn], state: dict[str, str] | None,
+                 own_user: str | None = None) -> InboundEvent | None:
+    """`case.status.changed` when the conversation's status, owner, number, waiting time or who is drafting a reply
+    differs from what was last reported (`state`: conversation id -> fingerprint, updated here). None when nothing
+    changed."""
     assignee = conv.get("assignee")
     if isinstance(assignee, dict) and assignee.get("id") is not None:
         who = {"external_user_id": str(assignee["id"]), "email": assignee.get("email"),
@@ -138,7 +174,8 @@ def status_event(source: str, conv: dict[str, Any], turns: list[Turn], state: di
     else:
         who = None
     payload = {"thread_ref": str(conv["id"]), "status": conv.get("status"), "assignee": who,
-               "closed_at": conv.get("closedAt"), "waiting_since": waiting_since(turns), "number": conv.get("number")}
+               "closed_at": conv.get("closedAt"), "waiting_since": waiting_since(turns), "number": conv.get("number"),
+               "drafting_by": drafting(turns, own_user)}
     mark = hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
     cid = str(conv["id"])
     if state is not None:
@@ -283,11 +320,11 @@ class FreeScout(Connector):
         and its status (round 10), in that order. Moves the conversation's `seen` mark to its newest thread."""
         cid = str(conv["id"])
         after = seen.get(cid, 0)
-        turns = rest_turns(conv)
+        turns = rest_turns(conv, holding_ids(self.ctx.db, self.name, cid))
         out = self._customer_threads(conv, after=after, names=names) if customers else []
         out += reply_events(self.name, cid, turns, after)
         out.sort(key=lambda e: int(e.payload["external_message_id"]))  # in the order they happened
-        if (status := status_event(self.name, conv, turns, reported)) is not None:
+        if (status := status_event(self.name, conv, turns, reported, self.setting("user_id"))) is not None:
             out.append(status)
         if turns:
             seen[cid] = max(t.id for t in turns)
@@ -465,20 +502,33 @@ class FreeScout(Connector):
 
     def sync_events(self, conv: dict[str, Any]) -> list[InboundEvent]:
         """For a sync: every team reply and the status, never the customer's messages (those came in already)."""
-        turns = rest_turns(conv)
+        turns = rest_turns(conv, holding_ids(self.ctx.db, self.name, str(conv["id"])))
         out = reply_events(self.name, str(conv["id"]), turns)
-        if (status := status_event(self.name, conv, turns, None)) is not None:
+        if (status := status_event(self.name, conv, turns, None, self.setting("user_id"))) is not None:
             out.append(status)
         return out
 
     async def deliver(self, d: Delivery) -> str:
         if not d.thread_ref:
             raise ValueError("no FreeScout conversation to reply to")
-        payload = {"type": "message", "text": d.body.replace("\n", "<br>"), "user": int(self.setting("user_id", required=True)),
+        from ..helpdesk import freescout_user_id
+
+        # round 10: sent as a person (an acknowledgment as the case owner, D11) when Athena knows their FreeScout user
+        user = freescout_user_id(self.ctx.db, self.name, d.meta.get("act_as")) if d.meta.get("act_as") else None
+        payload = {"type": "message", "text": d.body.replace("\n", "<br>"), "user": int(user or self.setting("user_id", required=True)),
                    "status": "pending" if d.kind == "info_request" else "active"}
         r = await self.http.post(f"{self.base}/api/conversations/{d.thread_ref}/threads", json=payload, headers=self.headers)
         r.raise_for_status()
         return r.headers.get("Resource-ID") or str(r.status_code)
+
+    async def assign(self, thread_ref: str, fs_user_id: int | str) -> None:
+        """Assign the conversation to one FreeScout user, as that user (round 10: "Take it" on an SLA nudge, allowed by
+        the product owner). Changes nothing else: not the status, not the mailbox."""
+        if not str(thread_ref).isdigit():
+            raise ValueError("not a FreeScout conversation id")
+        r = await self.http.put(f"{self.base}/api/conversations/{thread_ref}", headers=self.headers,
+                                json={"byUser": int(fs_user_id), "assignTo": int(fs_user_id)})
+        r.raise_for_status()
 
     def tools(self) -> list[Tool]:
         async def get_conversation(i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -573,7 +623,7 @@ class FreeScoutMcp(Connector):
                     if row.get("status") != "active" or (count is not None and counts.get(cid) == count):
                         continue
                     conv = await self.call("get_conversation", {"id": row["id"]})
-                    turns = mcp_turns(conv)
+                    turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, cid))
                     found_events = self._customer_threads(conv, after=seen.get(cid, 0), mailbox=box)
                     found_events += reply_events(self.name, cid, turns, seen.get(cid, 0))  # round 10, no text
                     found_events.sort(key=lambda e: int(e.payload["external_message_id"]))
@@ -600,7 +650,7 @@ class FreeScoutMcp(Connector):
 
     def sync_events(self, conv: dict[str, Any]) -> list[InboundEvent]:
         """For a sync: every team reply and the status, never the customer's messages (those came in already)."""
-        turns = mcp_turns(conv)
+        turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, str(conv["id"])))
         out = reply_events(self.name, str(conv["id"]), turns)
         if (status := status_event(self.name, conv, turns, None)) is not None:
             out.append(status)

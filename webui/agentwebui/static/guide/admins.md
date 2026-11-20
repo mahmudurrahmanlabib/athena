@@ -53,6 +53,14 @@ People's chats run on their own Claude Code or Codex. Work that belongs to nobod
 - **What never goes on its own**: refunds, credits, discounts, promised dates, flagged or VIP customers, security matters, internal knowledge, resolutions, public posts, and anything above L3. *Routine* also needs every cited entry verified and public, and a short reply.
 - **Each auto-send** waits 60 seconds and can be cancelled, is logged under the person's name, and counts toward a daily cap per person.
 
+## Response targets and late tickets
+
+[Settings → Configuration](#/athena/settings?p=/settings/config) → *Approvals* holds the first-reply targets: urgent 30 min, high 1 h, normal 4 h, low 8 h, 8 h for tickets nobody has rated, and 5 min for live chats. A product can set its own per severity. The clock runs in real time from the customer's message until someone replies.
+
+- **SLA messages** start switched off: Athena only writes what it would have sent to the audit log, so you can see how many there would be. Turn on *Send SLA warnings* when the count looks right.
+- **Acknowledge late tickets**: when a ticket reaches its target and nobody has replied, Athena sends the acknowledgment as the ticket's owner, and one short "still working on it" reply at 12 h. Nothing is sent the moment a ticket arrives. An acknowledgment doesn't count as a first response.
+- **Limits**: one message per person every 30 minutes, 10 a day, and one backlog message per inbox every 2 hours once 5 tickets there are late. All of them can be changed on the same page.
+
 ## Setting goals, routines and watched pages
 
 - **[Goals](#/athena/goals)**: one target per metric, per product: first response time, resolution time, first responses inside the SLA, reopened cases, knowledge verified, issues followed to verified, and satisfaction when surveys are on. Measured for the product or for one person. The leaderboard is off by default.

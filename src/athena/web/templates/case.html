@@ -7,11 +7,22 @@
 <div class="cluster fx-case-chips">
   {% if c.link %}<a class="chip chip-ext" href="{{ c.link.url }}" target="_blank" rel="noopener" title="{{ c.link.title }}">{{ c.link.label }} ↗</a>{% endif %}
   <span class="chip{% if c.link %} muted{% endif %}" title="Athena's case id">{{ c.id }}</span><span class="chip">{{ c.kind }}</span><span class="chip">{{ c.status.replace('_',' ') }}</span>
-  <span class="chip {{ c.severity }}">{{ c.severity }}</span>{% if c.product %}<span class="chip">{{ c.product }}</span>{% endif %}
+  <span class="chip {{ c.severity }}">{{ c.severity if c.severity_set_by or c.kind != 'customer' else 'unrated' }}</span>{% if c.product %}<span class="chip">{{ c.product }}</span>{% endif %}
   {% if c.channel %}<span class="chip">via {{ c.channel }}</span>{% endif %}
   {% if c.mailbox %}<span class="chip" title="FreeScout mailbox">{{ c.mailbox }} mailbox</span>{% endif %}
   {% for f in snap.flags or [] %}<span class="chip flag {{ f.type }}" title="{{ f.reason }}">{{ f.label }}</span>{% endfor %}
 </div>
+{% if request.query_params.get('msg') %}<p class="note sla-said" role="status">{{ request.query_params.get('msg') }}</p>{% endif %}
+{% if sla %}
+<div class="panel sla-panel tone-{{ sla.tone }}">
+  <b>{{ 'Overdue' if sla.overdue else ('Missed the target' if sla.left_min <= 0 else 'Waiting on us') }}</b>
+  <span>{{ sla.words }} · {{ sla.left_words }}{% if sla.severity_words %} · {{ sla.severity_words }}{% endif %}</span>
+  <span>{% if sla.holder %}{{ 'You have it' if sla.mine else sla.holder_name ~ (' is on it' if sla.claimed else ' owns it') }}{% else %}Nobody owns it{% endif %}{% if sla.drafting_by %} · {{ sla.drafting_by }} is drafting in the helpdesk{% endif %}</span>
+  {% if not sla.mine %}<span class="cluster">
+    {% for verb, label in (('take', 'Take it'), ('claim', "I'm on it"), ('pass', 'Not me')) %}<form method="post" action="/ui/cases/{{ c.id }}/sla/{{ verb }}"><input type="hidden" name="token" value="{{ csrf }}"><button{% if verb == 'take' %} class="primary"{% endif %}>{{ label }}</button></form>{% endfor %}
+  </span>{% endif %}
+</div>
+{% endif %}
 {% if snap.customer %}<p class="note">Customer: {{ snap.customer.name or '—' }} {% if snap.customer.email %}&lt;{{ snap.customer.email }}&gt;{% endif %}</p>{% endif %}
 {% if c.summary %}<div class="panel"><b>Athena's summary</b><pre class="body">{{ c.summary }}</pre></div>{% endif %}
 {% if c.root_cause %}<div class="panel"><b>Root cause</b><pre class="body">{{ c.root_cause }}</pre><b>Resolution</b><pre class="body">{{ c.resolution }}</pre></div>{% endif %}

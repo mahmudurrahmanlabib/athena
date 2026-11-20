@@ -102,12 +102,27 @@ class PolicyConfig(BaseModel):
     close_after_followup_hours: float = 48
     reopen_window_days: float = 14
     stall_hours: float = 24
-    first_response_minutes: float = 30
+    # The first-reply target (min). With features.owner_sla (round 10) it is the target for tickets nobody has rated
+    # yet (cases.severity_set_by empty); rated tickets use sla_<severity>_minutes below.
+    first_response_minutes: float = 480
     incident_correlation_minutes: float = 30
-    # Round 10, owner-first SLA warnings (owner_sla.py, features.owner_sla):
+    # Round 10, SLA (owner_sla.py, features.owner_sla). Targets: a product's own (settings.sla.first_response_minutes)
+    # first, else these, by severity:
+    sla_urgent_minutes: float = 30  # sev1
+    sla_high_minutes: float = 60  # sev2
+    sla_normal_minutes: float = 240  # sev3
+    sla_low_minutes: float = 480  # sev4
     chat_response_minutes: float = 5  # the response target for live chats (Crisp, Chatwoot, Telegram)
-    unassigned_minutes: float = 30  # a customer case nobody owns after this long: the Leads hear
+    overdue_hours: float = 12  # still unanswered this long (or 1.5 × the target, if longer): overdue
+    sla_digest_minutes: float = 30  # at most one SLA message per person this often
+    sla_daily_cap: int = 10  # and at most this many a day; the rest waits for their start-of-shift message
+    backlog_threshold: int = 5  # this many tickets past target in one inbox: one backlog message to its people
+    backlog_every_hours: float = 2  # at most this often per inbox
     sla_warnings_live: bool = False  # off: warnings are only written to the audit log (shadow), nobody is messaged
+    still_working_template: str = (
+        "Hi {customer_name},\n\nA quick update: we're still working on your request (reference {case_id}) and haven't "
+        "forgotten you. We'll reply as soon as we have a proper answer.\n\n— {sender_name}, {team_name}"
+    )
 
 
 class ProactiveConfig(BaseModel):
@@ -163,7 +178,7 @@ FEATURES: dict[str, str] = {
     "companion_services": "Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors for products (PRD R4)",
     "watched_pages": "Watched pages managed in the console, checked by the built-in webwatch on their own schedules (PRD R4)",
     "webwatch_js": "webwatch pages with render_js: fetched with a headless browser (needs Playwright installed)",
-    "owner_sla": "Round 10 owner-first SLA (owner_sla.py): owners warned at 50% and 80% of the target, the team when it's missed or nobody owns the case; policy.sla_warnings_live off = audit only",
+    "owner_sla": "Round 10 SLA (owner_sla.py): a real-time clock with targets by severity; everyone sees the queue, one person at a time is nudged (Take it / I'm on it / Not me), backlog alerts, late acknowledgments; policy.sla_warnings_live off = audit only",
     "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the product and the person allow it (autosend.py)",
 }
 

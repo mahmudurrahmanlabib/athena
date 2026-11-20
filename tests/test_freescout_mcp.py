@@ -113,6 +113,6 @@ async def test_polled_cases_get_their_ack_as_a_freescout_draft(tmp_path):
         assert set(cases) == {"7", "9"}
         helpdesk = athena.connectors.get("helpdesk")
         drafts = [t for t in (await helpdesk.call("get_conversation", {"id": 7}))["threads"] if t["type"] == "draft"]
-        assert len(drafts) == 1 and cases["7"] in drafts[0]["body"]
+        assert len(drafts) == 1 and "(reference #107)" in drafts[0]["body"]  # round 10: the number the customer sees
     finally:
         await athena.stop()

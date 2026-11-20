@@ -603,3 +603,10 @@ a.brief-item:hover { background: var(--bg-hover); }
 .ov-replies th, .ov-replies td { padding: 6px 10px; text-align: left; white-space: nowrap; }
 .ov-replies th { color: var(--tx-3); font-weight: 600; }
 .ov-replies td { color: var(--tx-2); border-top: 1px solid var(--line); }
+
+/* Round 10: "Waiting on us" (owner_sla.queue) on the Athena home: the queue, least time left first */
+.ov-waiting .sla-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border-left: 3px solid transparent; }
+.ov-waiting .sla-row.tone-warn { border-left-color: var(--warn); }
+.ov-waiting .sla-row.tone-bad { border-left-color: var(--bad); }
+.ov-waiting .sla-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+@media (max-width: 640px) { .ov-waiting .sla-actions { margin-left: 0; width: 100%; } }

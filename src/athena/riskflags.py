@@ -106,7 +106,7 @@ class RiskFlags:
     def _raise_severity(self, case: Case, type: str) -> str | None:
         target = self.config.risk_flags.raise_severity.get(type)
         if target and SEVERITY_RANK.get(target, 9) < SEVERITY_RANK.get(case.severity, 9):
-            case.severity = target
+            case.severity, case.severity_set_by = target, "flag"
             return target
         return None
 

@@ -143,6 +143,8 @@
             <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="section" value="notify">
             {{ ui.seg("level", notify_seg, value=notify_level, label="How much Athena tells you") }}
             <ul class="ev-desc-list">{% for key, label, desc in notify_options %}<li><b>{{ label }}:</b> {{ desc }}</li>{% endfor %}</ul>
+            {% if sla_on %}{{ ui.seg("sla", sla_seg, value=sla_pref, label="SLA messages") }}
+            <ul class="ev-desc-list">{% for key, label, desc in sla_options %}<li><b>{{ label }}:</b> {{ desc }}</li>{% endfor %}</ul>{% endif %}
             <p class="field-hint">Athena stays quiet outside your working hours{% if calendar_sources and calendar_prefs.block_meetings %} and during meetings on your calendar{% endif %}.</p>
             <div class="ev-form-foot" data-save-button><button class="primary sm">Save</button></div>
           </form>
