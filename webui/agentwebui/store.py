@@ -67,6 +67,15 @@ CREATE TABLE IF NOT EXISTS product_folders (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
+-- Athena (this fork): with per-person sign-in (AUTH_MODE=athena) a chat is its owner's (chats.owner), and these are the
+-- people its owner shared it with, who may read it and make their own copy.
+CREATE TABLE IF NOT EXISTS chat_shares (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    person TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (chat_id, person)
+);
+CREATE INDEX IF NOT EXISTS chat_shares_person ON chat_shares (person);
 CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat_id, id);
 CREATE INDEX IF NOT EXISTS chats_updated ON chats (updated_at DESC);
 CREATE INDEX IF NOT EXISTS files_chat ON files (chat_id);
@@ -76,9 +85,13 @@ CREATE INDEX IF NOT EXISTS files_chat ON files (chat_id);
 COLUMNS = {
     "chats": [("config", "TEXT NOT NULL DEFAULT '{}'"), ("pinned", "INTEGER NOT NULL DEFAULT 0"),
               ("archived", "INTEGER NOT NULL DEFAULT 0"), ("project_id", "TEXT NOT NULL DEFAULT ''"),
-              ("leaf", "INTEGER NOT NULL DEFAULT 0")],
+              ("leaf", "INTEGER NOT NULL DEFAULT 0"), ("owner", "TEXT NOT NULL DEFAULT ''")],
     "messages": [("parent", "INTEGER NOT NULL DEFAULT 0")],
+    "files": [("owner", "TEXT NOT NULL DEFAULT ''")],
 }
+# Who may see a chat: `person` None means everyone (one shared PASSWORD, or none); else its owner and the people it is
+# shared with.
+VISIBLE = "(c.owner = :person OR c.id IN (SELECT chat_id FROM chat_shares WHERE person = :person))"
 CHAT_FIELDS = ("title", "session_id", "target", "config", "pinned", "archived", "project_id", "leaf")
 
 
@@ -111,8 +124,11 @@ class Store:
         self.db.close()
 
     # --- chats ---
-    def list_chats(self) -> list[dict[str, Any]]:
-        rows = self.db.execute("SELECT * FROM chats ORDER BY pinned DESC, updated_at DESC").fetchall()
+    def list_chats(self, person: str | None = None) -> list[dict[str, Any]]:
+        """Every chat, or with `person` only theirs and the ones shared with them."""
+        where = f"WHERE {VISIBLE}" if person is not None else ""
+        rows = self.db.execute(f"SELECT c.* FROM chats c {where} ORDER BY c.pinned DESC, c.updated_at DESC",
+                               {"person": person}).fetchall()
         return [_chat(row) for row in rows]
 
     def get_chat(self, chat_id: str) -> dict[str, Any] | None:
@@ -120,12 +136,12 @@ class Store:
         return _chat(row) if row else None
 
     def create_chat(self, kind: str, target: str, cwd: str = "", title: str = "", config: dict | None = None,
-                    project_id: str = "", prefix: str = "") -> dict[str, Any]:
+                    project_id: str = "", prefix: str = "", owner: str = "") -> dict[str, Any]:
         now = time.time()
         chat_id = prefix + secrets.token_hex(8)
-        self.db.execute("INSERT INTO chats (id, title, kind, target, cwd, config, project_id, created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (chat_id, title, kind, target, cwd, json.dumps(config or {}), project_id, now, now))
+        self.db.execute("INSERT INTO chats (id, title, kind, target, cwd, config, project_id, owner, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (chat_id, title, kind, target, cwd, json.dumps(config or {}), project_id, owner, now, now))
         return self.get_chat(chat_id)  # type: ignore[return-value]
 
     def update_chat(self, chat_id: str, touch: bool = True, **fields: Any) -> None:
@@ -145,17 +161,19 @@ class Store:
         self.db.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
         return files
 
-    def search(self, query: str, limit: int = 30) -> list[dict[str, Any]]:
-        """Chats whose title or messages contain `query`, newest first, with a snippet around the first hit."""
+    def search(self, query: str, limit: int = 30, person: str | None = None) -> list[dict[str, Any]]:
+        """Chats whose title or messages contain `query`, newest first, with a snippet around the first hit. With
+        `person`, only the chats they may see."""
         needle = query.strip()
         if not needle:
             return []
         like = "%" + needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        visible = f"{VISIBLE} AND " if person is not None else ""
         rows = self.db.execute(
-            "SELECT c.*, (SELECT content FROM messages m WHERE m.chat_id = c.id AND m.content LIKE ? ESCAPE '\\' "
-            "ORDER BY m.id LIMIT 1) AS hit FROM chats c WHERE c.title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM "
-            "messages m WHERE m.chat_id = c.id AND m.content LIKE ? ESCAPE '\\') ORDER BY c.updated_at DESC LIMIT ?",
-            (like, like, like, limit)).fetchall()
+            "SELECT c.*, (SELECT content FROM messages m WHERE m.chat_id = c.id AND m.content LIKE :like ESCAPE '\\' "
+            f"ORDER BY m.id LIMIT 1) AS hit FROM chats c WHERE {visible}(c.title LIKE :like ESCAPE '\\' OR EXISTS (SELECT 1 "
+            "FROM messages m WHERE m.chat_id = c.id AND m.content LIKE :like ESCAPE '\\')) ORDER BY c.updated_at DESC "
+            "LIMIT :limit", {"like": like, "limit": limit, "person": person}).fetchall()
         out = []
         for row in rows:
             chat = _chat(row)
@@ -168,17 +186,51 @@ class Store:
             out.append({**chat, "snippet": snippet, "in_title": needle.lower() in chat["title"].lower()})
         return out
 
-    def clone_chat(self, chat_id: str, title: str, upto: int | None = None) -> dict[str, Any] | None:
-        """A copy of the thread on screen (up to and including `upto`), as a new chat with no agent session."""
+    def clone_chat(self, chat_id: str, title: str, upto: int | None = None, owner: str | None = None) -> dict[str, Any] | None:
+        """A copy of the thread on screen (up to and including `upto`), as a new chat with no agent session. It is
+        `owner`'s (default: the chat's owner), and shared with nobody."""
         chat = self.get_chat(chat_id)
         if chat is None:
             return None
-        copy = self.create_chat(chat["kind"], chat["target"], chat["cwd"], title, chat["config"], chat["project_id"])
+        copy = self.create_chat(chat["kind"], chat["target"], chat["cwd"], title, chat["config"], chat["project_id"],
+                                owner=chat["owner"] if owner is None else owner)
         for message in self.messages(chat_id):
             self.add_message(copy["id"], message["role"], message["content"], message["parts"], message["meta"])
             if message["id"] == upto:
                 break
         return self.get_chat(copy["id"])
+
+    # --- sharing (Athena: AUTH_MODE=athena) ---
+    def may_read(self, chat: dict[str, Any], person: str | None) -> bool:
+        return person is None or chat.get("owner") == person or person in self.shares(chat["id"])
+
+    def shares(self, chat_id: str) -> list[str]:
+        """The people a chat is shared with, in the order it was shared with them."""
+        return [row["person"] for row in self.db.execute(
+            "SELECT person FROM chat_shares WHERE chat_id = ? ORDER BY created_at, person", (chat_id,))]
+
+    def set_shares(self, chat_id: str, people: list[str]) -> list[str]:
+        """Share the chat with exactly these people (never its owner)."""
+        chat = self.get_chat(chat_id)
+        if chat is None:
+            return []
+        wanted = list(dict.fromkeys(p for p in people if p and p != chat["owner"]))
+        now = time.time()
+        self.db.execute("BEGIN")
+        try:
+            self.db.execute(f"DELETE FROM chat_shares WHERE chat_id = ? AND person NOT IN ({','.join('?' * len(wanted))})",
+                            (chat_id, *wanted))
+            for person in wanted:
+                self.db.execute("INSERT OR IGNORE INTO chat_shares (chat_id, person, created_at) VALUES (?, ?, ?)",
+                                (chat_id, person, now))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return self.shares(chat_id)
+
+    def unshare(self, chat_id: str, person: str) -> bool:
+        return self.db.execute("DELETE FROM chat_shares WHERE chat_id = ? AND person = ?", (chat_id, person)).rowcount > 0
 
     # --- messages ---
     def _all(self, chat_id: str) -> list[dict[str, Any]]:
@@ -238,10 +290,11 @@ class Store:
         return True
 
     # --- files people attach and agents produce ---
-    def add_file(self, chat_id: str, name: str, mime: str, size: int, origin: str = "upload") -> dict[str, Any]:
+    def add_file(self, chat_id: str, name: str, mime: str, size: int, origin: str = "upload",
+                 owner: str = "") -> dict[str, Any]:
         file_id = secrets.token_hex(12)
-        self.db.execute("INSERT INTO files (id, chat_id, name, mime, size, origin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (file_id, chat_id, name, mime, size, origin, time.time()))
+        self.db.execute("INSERT INTO files (id, chat_id, name, mime, size, origin, owner, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (file_id, chat_id, name, mime, size, origin, owner, time.time()))
         return self.get_file(file_id)  # type: ignore[return-value]
 
     def get_file(self, file_id: str) -> dict[str, Any] | None:

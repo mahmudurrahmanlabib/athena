@@ -104,6 +104,8 @@ def create_app(settings: Settings) -> web.Application:
         web.patch("/api/chats/{id}", update_chat),
         web.delete("/api/chats/{id}", delete_chat),
         web.post("/api/chats/{id}/clone", clone_chat),
+        web.put("/api/chats/{id}/shares", share_chat),
+        web.post("/api/chats/{id}/leave", leave_chat),
         web.get("/api/search", search),
         web.post("/api/chats/{id}/messages", send_message),
         web.post("/api/chats/{id}/retry", retry_reply),
@@ -308,11 +310,20 @@ def _store(app: web.Application, chat_id: str) -> Store:
     return app[TEMP] if chat_id.startswith("t") else app[STORE]
 
 
-def _chat_or_404(request: web.Request) -> dict[str, Any]:
+async def _chat_for(request: web.Request, *, own: bool = True) -> dict[str, Any]:
+    """The chat in the path, when this person may use it. Athena (AUTH_MODE=athena): a chat is its owner's; the people
+    it is shared with may read it (`own=False`: open it, follow a reply, see its files, make their own copy), and
+    nobody else learns it exists. One shared PASSWORD (or none) is one person, who has every chat."""
     chat_id = request.match_info["id"]
-    chat = _store(request.app, chat_id).get_chat(chat_id)
-    if chat is None:
+    store = _store(request.app, chat_id)
+    chat = store.get_chat(chat_id)
+    person = await athena.person_id(request)
+    if chat is None or not store.may_read(chat, person):
         raise web.HTTPNotFound(text=json.dumps({"error": "no such chat"}), content_type="application/json")
+    if own and person is not None and chat["owner"] != person:
+        raise web.HTTPForbidden(text=json.dumps({"error": "this chat was shared with you to read: make a copy to "
+                                                 "continue it", "code": "shared_read_only"}),
+                                content_type="application/json")
     return chat
 
 
@@ -469,19 +480,28 @@ async def agent_options(request: web.Request) -> web.Response:
     return web.json_response({"options": options})
 
 
-def _live(app: web.Application, chat: dict[str, Any]) -> dict[str, Any]:
+def _live(app: web.Application, chat: dict[str, Any], person: str | None = None) -> dict[str, Any]:
+    """A chat as the page gets it. `mine`: this person owns it (else it was shared with them to read); its owner
+    also gets `shared_with`, the people it is shared with."""
     turn = app[TURNS].get(chat["id"])
-    return {**chat, "running": turn is not None, "waiting": bool(turn and turn.waiting),
-            "temporary": chat["id"].startswith("t")}
+    mine = person is None or chat.get("owner") == person
+    out = {**chat, "running": turn is not None, "waiting": bool(turn and turn.waiting),
+           "temporary": chat["id"].startswith("t"), "mine": mine}
+    if mine and person is not None and not out["temporary"]:
+        out["shared_with"] = app[STORE].shares(chat["id"])
+    return out
 
 
 async def list_chats(request: web.Request) -> web.Response:
-    return web.json_response([_live(request.app, chat) for chat in request.app[STORE].list_chats()])
+    person = await athena.person_id(request)
+    return web.json_response([_live(request.app, chat, person) for chat in request.app[STORE].list_chats(person)])
 
 
 async def search(request: web.Request) -> web.Response:
     query = request.query.get("q", "")[:200]
-    return web.json_response([_live(request.app, chat) for chat in request.app[STORE].search(query)])
+    person = await athena.person_id(request)
+    return web.json_response([_live(request.app, chat, person)
+                              for chat in request.app[STORE].search(query, person=person)])
 
 
 def _model_params(raw: Any) -> dict[str, Any]:
@@ -540,9 +560,11 @@ async def create_chat(request: web.Request) -> web.Response:
     else:
         return _error(422, "target must be model:<provider>/<model> or agent:<id>")
     temporary = bool(body.get("temporary"))
+    person = await athena.person_id(request)
     chat = (request.app[TEMP] if temporary else store).create_chat(
-        kind, target, cwd, str(body.get("title") or "")[:200], chat_config, project_id, "t" if temporary else "")
-    return web.json_response(_live(request.app, chat), status=201)
+        kind, target, cwd, str(body.get("title") or "")[:200], chat_config, project_id, "t" if temporary else "",
+        owner=person or "")
+    return web.json_response(_live(request.app, chat, person), status=201)
 
 
 def _product_home(app: web.Application, project: dict[str, Any] | None) -> str:
@@ -579,9 +601,9 @@ def _overlay(options: list[dict[str, Any]] | None, values: dict[str, Any]) -> li
 
 
 async def get_chat(request: web.Request) -> web.Response:
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request, own=False)
     store = _store(request.app, chat["id"])
-    body = {**_live(request.app, chat), "messages": store.messages(chat["id"])}
+    body = {**_live(request.app, chat, await athena.person_id(request)), "messages": store.messages(chat["id"])}
     if chat["kind"] == "agent":
         process = request.app[AGENTS].get(chat["target"])
         state = process.state(chat["session_id"]) if process else None
@@ -594,7 +616,7 @@ async def get_chat(request: web.Request) -> web.Response:
 async def update_chat(request: web.Request) -> web.Response:
     """Rename, pin, archive or move a chat to a project; move a model chat to another model or change its
     settings (its history is plain messages, so any model reads it)."""
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request)
     store = _store(request.app, chat["id"])
     body = await _body(request)
     fields: dict[str, Any] = {}
@@ -623,11 +645,11 @@ async def update_chat(request: web.Request) -> web.Response:
             return _error(409, "a reply is still running in this chat")
         fields["target"] = target
     store.update_chat(chat["id"], touch="title" in fields or "target" in fields, **fields)
-    return web.json_response(_live(request.app, store.get_chat(chat["id"])))  # type: ignore[arg-type]
+    return web.json_response(_live(request.app, store.get_chat(chat["id"]), await athena.person_id(request)))  # type: ignore[arg-type]
 
 
 async def delete_chat(request: web.Request) -> web.Response:
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request)
     if chat["id"] in request.app[TURNS]:
         return _error(409, "stop the reply first")
     files = _store(request.app, chat["id"]).delete_chat(chat["id"])
@@ -639,32 +661,70 @@ async def delete_chat(request: web.Request) -> web.Response:
 
 
 async def clone_chat(request: web.Request) -> web.Response:
-    chat = _chat_or_404(request)
+    """A copy of the chat (or of its thread up to `upto`). Someone it was shared with gets their own copy, which
+    they can continue."""
+    chat = await _chat_for(request, own=False)
     if chat["id"].startswith("t"):
         return _error(422, "a temporary chat can't be cloned")
     upto = (await _body(request)).get("upto") if request.can_read_body else None
     title = f"{chat['title'] or 'New chat'} ({'branch' if upto else 'copy'})"[:200]
-    copy = request.app[STORE].clone_chat(chat["id"], title, upto if isinstance(upto, int) else None)
-    return web.json_response(_live(request.app, copy), status=201)  # type: ignore[arg-type]
+    person = await athena.person_id(request)
+    copy = request.app[STORE].clone_chat(chat["id"], title, upto if isinstance(upto, int) else None, owner=person)
+    return web.json_response(_live(request.app, copy, person), status=201)  # type: ignore[arg-type]
 
 
-def _attachments(app: web.Application, raw: Any) -> list[dict[str, Any]]:
+SHARE_MAX = 50
+
+
+async def share_chat(request: web.Request) -> web.Response:
+    """Athena: share a chat with exactly these people (`{people: [account id, …]}`, [] to stop sharing). Only its
+    owner may; they may read it and make their own copy, never write in it. Only people Athena knows are kept."""
+    if not athena_auth.enabled(request.app[SETTINGS]):
+        return _error(404, "chats are shared with AUTH_MODE=athena, where each person has their own")
+    chat = await _chat_for(request)
+    if chat["id"].startswith("t"):
+        return _error(422, "a temporary chat can't be shared")
+    raw = (await _body(request)).get("people")
+    if not isinstance(raw, list) or len(raw) > SHARE_MAX or not all(isinstance(p, str) and 0 < len(p) <= 120 for p in raw):
+        return _error(422, f"people must be a list of up to {SHARE_MAX} account ids")
+    known = await athena.directory_ids(request)
+    if known is None:
+        return _error(502, "Athena didn't say who its people are; try again")
+    unknown = sorted(set(raw) - known)
+    if unknown:
+        return _error(422, f"no such person: {', '.join(unknown[:5])}")
+    shared = request.app[STORE].set_shares(chat["id"], raw)
+    return web.json_response({"shared_with": shared})
+
+
+async def leave_chat(request: web.Request) -> web.Response:
+    """Athena: take a chat someone shared with you off your list. Its owner keeps it."""
+    chat = await _chat_for(request, own=False)
+    person = await athena.person_id(request)
+    if person is None or chat["owner"] == person:
+        return _error(422, "this chat is yours: delete it instead")
+    request.app[STORE].unshare(chat["id"], person)
+    return web.Response(status=204)
+
+
+def _attachments(app: web.Application, raw: Any, person: str | None = None) -> list[dict[str, Any]]:
+    """The files a message carries: with per-person sign-in, only ones this person uploaded."""
     if not isinstance(raw, list):
         return []
     files = []
     for file_id in raw[:20]:
         file = app[STORE].get_file(str(file_id))
-        if file:
+        if file and (person is None or file["owner"] == person):
             files.append({k: file[k] for k in ("id", "name", "mime", "size")})
     return files
 
 
 async def send_message(request: web.Request) -> web.StreamResponse:
     """Send a message. With `edit`, it is a new version of that earlier message: the thread forks there."""
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request)
     body = await _body(request)
     text = str(body.get("text") or "").strip()
-    files = _attachments(request.app, body.get("files"))
+    files = _attachments(request.app, body.get("files"), await athena.person_id(request))
     if not text and not files:
         return _error(422, "the message is empty")
     turns = request.app[TURNS]
@@ -694,7 +754,7 @@ async def send_message(request: web.Request) -> web.StreamResponse:
 
 async def retry_reply(request: web.Request) -> web.StreamResponse:
     """Answer a message again. The new reply is another version beside the old one."""
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request)
     if chat["id"] in request.app[TURNS]:
         return _error(409, "a reply is still running in this chat")
     store = _store(request.app, chat["id"])
@@ -708,7 +768,7 @@ async def retry_reply(request: web.Request) -> web.StreamResponse:
 
 
 async def show_version(request: web.Request) -> web.Response:
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request)
     if chat["id"] in request.app[TURNS]:
         return _error(409, "a reply is still running in this chat")
     store = _store(request.app, chat["id"])
@@ -721,7 +781,7 @@ async def show_version(request: web.Request) -> web.Response:
 def _start(app: web.Application, chat: dict[str, Any], message: dict[str, Any], user: dict[str, Any] | None,
            acp_meta: dict[str, Any] | None = None, land: Path | None = None) -> Turn:
     def save(name: str, mime: str, data: bytes) -> dict[str, Any]:
-        file = _save_blob(app, chat["id"], name, mime, data, "agent")
+        file = _save_blob(app, chat["id"], name, mime, data, "agent", owner=chat.get("owner", ""))
         if land is not None:  # Athena: what the agent sends in a product's chat lands in its folder too
             _land(app, land, file["name"], _blob(app, file["id"]))
         return file
@@ -737,7 +797,7 @@ def _start(app: web.Application, chat: dict[str, Any], message: dict[str, Any], 
 
 
 async def set_mode(request: web.Request) -> web.Response:
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request)
     process = request.app[AGENTS].get(chat["target"]) if chat["kind"] == "agent" else None
     if process is None:
         return _error(422, "only an agent chat has modes")
@@ -751,7 +811,7 @@ async def set_mode(request: web.Request) -> web.Response:
 async def set_config(request: web.Request) -> web.Response:
     """Change an agent chat's model, effort or a toggle. Kept on the chat, so it survives a restart; applied at
     once when the agent runs this chat, else when the session opens."""
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request)
     if chat["kind"] != "agent":
         return _error(422, "only an agent chat has agent options")
     if chat["id"] in request.app[TURNS]:
@@ -793,7 +853,7 @@ async def set_config(request: web.Request) -> web.Response:
 
 
 async def follow_chat(request: web.Request) -> web.StreamResponse:
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request, own=False)
     turn = request.app[TURNS].get(chat["id"])
     if turn is None:
         return web.Response(status=204)
@@ -813,7 +873,7 @@ async def _stream(request: web.Request, turn: Turn) -> web.StreamResponse:
 
 
 async def cancel_chat(request: web.Request) -> web.Response:
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request)
     turn = request.app[TURNS].get(chat["id"])
     if turn is None or turn.task is None:
         return web.Response(status=204)
@@ -831,7 +891,7 @@ async def cancel_chat(request: web.Request) -> web.Response:
 
 
 async def answer_permission(request: web.Request) -> web.Response:
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request)
     turn = request.app[TURNS].get(chat["id"])
     option = (await _body(request)).get("option")
     if turn is None or not turn.answer(request.match_info["question"], str(option) if option else None):
@@ -867,8 +927,9 @@ def _blob(app: web.Application, file_id: str) -> Path:
     return app[SETTINGS].data_dir / "files" / file_id
 
 
-def _save_blob(app: web.Application, chat_id: str, name: str, mime: str, data: bytes, origin: str) -> dict[str, Any]:
-    file = app[STORE].add_file(chat_id, Path(name).name[:200] or "file", mime[:100], len(data), origin)
+def _save_blob(app: web.Application, chat_id: str, name: str, mime: str, data: bytes, origin: str,
+               owner: str = "") -> dict[str, Any]:
+    file = app[STORE].add_file(chat_id, Path(name).name[:200] or "file", mime[:100], len(data), origin, owner)
     path = _blob(app, file["id"])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -906,8 +967,19 @@ async def upload_file(request: web.Request) -> web.Response:
         data = _decode(body, settings.upload_mb)
     name = str(body.get("name") or "file")
     mime = str(body.get("type") or mimetypes.guess_type(name)[0] or "application/octet-stream")
-    file = _save_blob(request.app, "", name, mime, data, "upload")
+    file = _save_blob(request.app, "", name, mime, data, "upload", owner=await athena.person_id(request) or "")
     return web.json_response({k: file[k] for k in ("id", "name", "mime", "size")}, status=201)
+
+
+async def _may_see_file(request: web.Request, file: dict[str, Any]) -> bool:
+    """With per-person sign-in: the person it belongs to (who uploaded it, or whose chat an agent made it in), or
+    anyone who may read the chat it is in."""
+    person = await athena.person_id(request)
+    if person is None or file["owner"] == person:
+        return True
+    store = _store(request.app, file["chat_id"]) if file["chat_id"] else None
+    chat = store.get_chat(file["chat_id"]) if store else None
+    return chat is not None and store.may_read(chat, person)  # type: ignore[union-attr]
 
 
 def _send_file(path: Path, name: str, mime: str, download: bool) -> web.FileResponse:
@@ -922,6 +994,8 @@ def _send_file(path: Path, name: str, mime: str, download: bool) -> web.FileResp
 
 async def get_file(request: web.Request) -> web.StreamResponse:
     file = request.app[STORE].get_file(request.match_info["id"])
+    if file is not None and not await _may_see_file(request, file):
+        file = None
     path = _blob(request.app, request.match_info["id"]) if file else None
     if file is None or path is None or not path.is_file():
         return _error(404, "no such file")
@@ -930,7 +1004,7 @@ async def get_file(request: web.Request) -> web.StreamResponse:
 
 async def chat_local_file(request: web.Request) -> web.StreamResponse:
     """A file an agent wrote or names, served from the chat's folder (or another shared folder)."""
-    chat = _chat_or_404(request)
+    chat = await _chat_for(request, own=False)
     raw = request.query.get("path", "")
     if not raw:
         return _error(422, "a path is required")

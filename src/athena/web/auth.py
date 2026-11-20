@@ -463,6 +463,14 @@ class WebAuth:
 
         # --- the same, as JSON (Admins) ---
 
+        @app.get("/api/people/directory", tags=["users"])
+        async def people_directory(p: Principal = Depends(require)) -> JSONResponse:
+            """Everyone with an active account, for any signed-in person: whom a chat can be shared with in the chat
+            app (round 10, private chats). Id, name and email only; no roles, products or sign-in details."""
+            people = [{"id": u.id, "name": " ".join((u.name or "").split()) or u.id, "email": u.email or ""}
+                      for u in accounts.list(include_disabled=False)]
+            return JSONResponse({"people": people, "me": p.id}, headers={"Cache-Control": "no-store"})
+
         @app.get("/api/users", tags=["users"])
         async def api_users(p: Principal = Depends(admin)) -> list[dict[str, Any]]:
             return [user_row(u) for u in accounts.list()]

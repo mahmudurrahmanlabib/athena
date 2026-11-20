@@ -54,6 +54,8 @@ ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern
 # Knowledge per product (round 8): an Admin puts an older entry with no product into one.
 ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern
                              + rf"|knowledge/{_ID}/product")  # {product_id} → the entry now belongs to that product
+# Private chats (round 10): who a person can share a chat with, names only (any signed-in person may ask).
+ALLOWED["GET"] = re.compile(ALLOWED["GET"].pattern + r"|people/directory")
 STREAMED = re.compile(r"voice/speak")  # answers that may be audio: streamed, not read whole
 # A reading streams for as long as it takes to say; only a stall (no bytes for this long) ends it.
 STREAM_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=45)
@@ -146,6 +148,40 @@ async def person_meta(request: web.Request, agent_id: str) -> dict | None:
     session = await session_of(request, token_of(request))
     person = ((session or {}).get("user") or {}).get("id")
     return {"athena": {"person": str(person)}} if person else None
+
+
+async def person_id(request: web.Request) -> str | None:
+    """The signed-in person's Athena account id with AUTH_MODE=athena, whose chats are their own (server._chat_for).
+    None without per-person sign-in: one shared PASSWORD (or none) is one person, who has every chat."""
+    bridge = request.app.get(BRIDGE)
+    if bridge is None or not bridge.per_person:
+        return None
+    from .athena_auth import session_of, token_of
+
+    person = (((await session_of(request, token_of(request))) or {}).get("user") or {}).get("id")
+    if not person:  # the guard let a session through, so Athena named nobody: never fall back to "everyone"
+        raise web.HTTPUnauthorized(text='{"error": "sign in first"}', content_type="application/json")
+    return str(person)
+
+
+async def directory_ids(request: web.Request) -> set[str] | None:
+    """The ids of the people a chat can be shared with (Athena's `people/directory`, asked as this person), or None
+    when Athena doesn't answer."""
+    bridge = request.app[BRIDGE]
+    if bridge.http is None:
+        return None
+    from .athena_auth import token_of
+
+    try:
+        async with bridge.http.get(f"{bridge.url}/api/people/directory", timeout=TIMEOUT, allow_redirects=False,
+                                   headers={"Authorization": f"Bearer {token_of(request)}"}) as answer:
+            if answer.status != 200:
+                return None
+            data = await answer.json(content_type=None)
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        return None
+    people = data.get("people") if isinstance(data, dict) else None
+    return {str(p["id"]) for p in people if isinstance(p, dict) and p.get("id")} if isinstance(people, list) else None
 
 
 def _chat_product(request: web.Request, chat: dict) -> str | None:

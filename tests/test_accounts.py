@@ -423,3 +423,20 @@ def test_nav_is_hidden_until_the_temporary_password_is_changed(athena, client):
     assert "<nav hidden>" in client.get("/account/password").text
     client.post("/api/auth/password", json={"current_password": temp, "new_password": GOOD})
     assert "<nav hidden>" not in client.get("/account").text
+
+
+def test_people_directory_names_active_people_for_anyone_signed_in(athena, client):
+    """Private chats (round 10): any signed-in person may see whom a chat can be shared with: id, name and email of
+    each active account, nothing more. Signed out, nothing."""
+    _admin(athena)
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", by="ada", name="Sam")
+    athena.accounts.change_password(user.id, temp, GOOD)
+    gone, _ = athena.accounts.create(email="gone@example.com", role="viewer", by="ada")
+    athena.accounts.update(gone.id, by="ada", disabled=True)
+    assert client.get("/api/people/directory").status_code == 401
+    _login(client, "sam@example.com", GOOD)
+    r = client.get("/api/people/directory")
+    assert r.status_code == 200 and r.json()["me"] == user.id
+    people = {p["id"]: p for p in r.json()["people"]}
+    assert set(people) >= {"ada", user.id} and gone.id not in people
+    assert people[user.id] == {"id": user.id, "name": "Sam", "email": "sam@example.com"}

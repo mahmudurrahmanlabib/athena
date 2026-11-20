@@ -13,6 +13,7 @@ import { SignIn, Forgot, ChangePassword, SystemState, OfflineBanner, Loading } f
 import { FilesScreen, FilePicker } from './files.js';
 import { AthenaScreen } from './athena.js';
 import { ProjectDialog, MoveDialog } from './projects.js';
+import { ShareDialog } from './athena-share.js';
 import { loadAthena } from './athena-home.js';
 import { loadVoice } from './athena-voice.js';
 import { createLanding } from './athena-landing.js';
@@ -39,6 +40,7 @@ function Overlay() {
     case 'save': return html`<${FilePicker} mode="save" start=${overlay.folder} name=${overlay.name} content=${overlay.content} onClose=${close} />`;
     case 'project': return html`<${ProjectDialog} project=${overlay.project} moveChat=${overlay.moveChat} onClose=${close} />`;
     case 'move': return html`<${MoveDialog} chat=${overlay.chat} onClose=${close} />`;
+    case 'share': return html`<${ShareDialog} chat=${overlay.chat} onClose=${close} />`;
     case 'image': return html`<${Lightbox} ...${overlay} onClose=${close} />`;
     default: return null;
   }

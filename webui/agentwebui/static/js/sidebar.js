@@ -11,6 +11,7 @@ import { renameChat, deleteChat, openPalette, openPicker, toggleSidebar, newChat
 import { startInProject } from './projects.js';
 import { OwlMark, consoleHref } from './athena-kit.js';
 import { ProductPicker, ProductLogo, pickProduct, chatProjectFor, linkedTo } from './athena-product.js';
+import { canShare, leaveChat, personName, loadPeople } from './athena-share.js';
 
 export function Sidebar({ drawer = false }) {
   const { chats, route, config, live, projects, athenaProjects, athenaProject, needs } = useStore((s) => ({ chats: s.chats, route: s.route,
@@ -21,8 +22,12 @@ export function Sidebar({ drawer = false }) {
   const [open, setOpen] = useState(() => local.get('openProjects', {}));
   const close = () => store.set({ drawer: false });
   const go = (hash) => { close(); navigate(hash); };
-  const active = chats.filter((c) => !c.archived);
-  const archived = chats.filter((c) => c.archived);
+  // Athena: chats someone shared with this person get their own list, apart from their own chats.
+  const shared = chats.filter((c) => c.mine === false);
+  useEffect(() => { if (shared.length) loadPeople(); }, [shared.length > 0]);
+  const own = chats.filter((c) => c.mine !== false);
+  const active = own.filter((c) => !c.archived);
+  const archived = own.filter((c) => c.archived);
   const pinned = active.filter((c) => c.pinned);
   const projectIds = new Set(projects.map((p) => p.id));
   // Athena's products come first, each with the chat project linked to it; a chat project linked to a product this
@@ -95,6 +100,7 @@ export function Sidebar({ drawer = false }) {
             </div>`;
           })}`}
         ${pinned.length > 0 && html`<div class="lbl">Pinned</div>${pinned.map(row)}`}
+        ${shared.length > 0 && html`<div class="lbl">Shared with you</div>${shared.map(row)}`}
         ${active.length === 0 && html`<div class="side-empty"><${Icon} name="chat" size=${18} />Your chats will show up here.</div>`}
         ${groups.map((g) => html`<div key=${g.name}><div class="lbl">${g.name}</div>${g.chats.map(row)}</div>`)}
         ${archived.length > 0 && html`<button class="nav" style="margin-top: 8px; color: var(--tx-3)" onClick=${() => setShowArchived(true)}><${Icon} name="archive" /><span class="t">Archived</span><span class="count">${archived.length}</span></button>`}`}
@@ -143,6 +149,7 @@ function ChatRow({ chat, on, live, go }) {
   useEffect(() => { if (renaming) { input.current?.focus(); input.current?.select(); } }, [renaming]);
   const running = chat.running || live?.running;
   const waiting = chat.waiting || live?.waiting;
+  const people = useStore((s) => s.people);
   const finish = async (save) => {
     const title = input.current?.value.trim();
     setRenaming(false);
@@ -161,14 +168,23 @@ function ChatRow({ chat, on, live, go }) {
       onClick=${(e) => { e.preventDefault(); go(); }} title=${chat.title || 'New chat'}>
       <span class="row-mark"><${Logo} name=${targetLogo(`${chat.kind}:${chat.target}`, store.get().config)} size=${14} icon=${chat.kind === 'agent' ? 'agent' : 'chat'} /></span>
       <span class="t">${chat.title || 'New chat'}</span>
+      ${chat.mine === false && html`<span class="count" title=${`Shared by ${personName(chat.owner, people)}`}>${personName(chat.owner, people).split(' ')[0]}</span>`}
+      ${chat.shared_with?.length > 0 && html`<span title=${`Shared with ${chat.shared_with.length}`} style="display: inline-flex; color: var(--tx-3)"><${Icon} name="users" size=${13} /></span>`}
       ${waiting
         ? html`<span class="dot" title="Waiting for you" style="background: var(--warn)"></span>`
         : running && html`<span class="dot" title="Replying" style="background: var(--ac-tx)"></span>`}
     </a>
     <button class="row-more" ref=${menu.ref} aria-label=${`Actions for ${chat.title || 'New chat'}`} aria-haspopup="menu"
       aria-expanded=${menu.open} onClick=${menu.toggle}><${Icon} name="more" size=${14} /></button>
-    ${menu.open && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Chat actions" width=${210}>
+    ${menu.open && chat.mine === false && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Chat actions" width=${210}>
+      <${MenuItem} icon="clone" onClick=${() => cloneChat(chat.id)}>Make a copy<//>
+      <${MenuItem} icon="export" onClick=${() => exportChat(chat.id, 'md')}>Export as Markdown<//>
+      <${MenuSep} />
+      <${MenuItem} icon="close" onClick=${() => leaveChat(chat)}>Remove from my list<//>
+    <//>`}
+    ${menu.open && chat.mine !== false && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Chat actions" width=${210}>
       <${MenuItem} icon="edit" onClick=${() => setRenaming(true)}>Rename<//>
+      ${canShare(chat) && html`<${MenuItem} icon="users" onClick=${() => store.set({ overlay: { type: 'share', chat } })}>${chat.shared_with.length ? `Shared with ${chat.shared_with.length}…` : 'Share…'}<//>`}
       <${MenuItem} icon="pin" onClick=${() => pinChat(chat.id, !chat.pinned)}>${chat.pinned ? 'Unpin' : 'Pin'}<//>
       <${MenuItem} icon="layers" onClick=${() => store.set({ overlay: { type: 'move', chat } })}>Move to product…<//>
       <${MenuItem} icon="clone" onClick=${() => cloneChat(chat.id)}>Clone<//>

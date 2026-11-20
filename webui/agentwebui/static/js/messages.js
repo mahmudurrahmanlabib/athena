@@ -48,7 +48,7 @@ export function UserMessage({ chat, message, running }) {
     box.current.setSelectionRange(box.current.value.length, box.current.value.length);
   }, [editing]);
   const files = message.meta?.files || [];
-  const canEdit = chat.kind === 'model' && !running;
+  const canEdit = chat.kind === 'model' && !running && chat.mine !== false; // a chat shared with you is read-only
   if (editing) {
     const save = async () => {
       if (!text.trim()) return;
@@ -67,7 +67,7 @@ export function UserMessage({ chat, message, running }) {
     ${files.length > 0 && html`<${Attachments} files=${files} />`}
     ${message.content && html`<div class="bubble">${message.content}</div>`}
     <div class="msg-user-actions">
-      <${Versions} chat=${chat} message=${message} disabled=${running} />
+      <${Versions} chat=${chat} message=${message} disabled=${running || chat.mine === false} />
       <button class="ib" aria-label="Copy message" title="Copy" style="width: 28px; height: 28px" onClick=${() => copyText(message.content)}><${Icon} name="copy" size=${14} /></button>
       ${canEdit && html`<button class="ib" aria-label="Edit message" title="Edit" style="width: 28px; height: 28px" onClick=${() => { setText(message.content); setEditing(true); }}><${Icon} name="edit" size=${14} /></button>`}
     </div>
@@ -117,9 +117,9 @@ export function Reply({ chat, message, live, last }) {
       ${running && html`<${Working} parts=${parts} chat=${chat} live=${live} />`}
       ${error && html`<${Failure} chat=${chat} error=${error} last=${last} />`}
       ${stopped && html`<div class="stopped"><span class="stopped-pill"><span></span>Stopped</span>
-        ${last && html`<button class="btn" onClick=${() => send('Continue.')}>Continue</button>
+        ${last && chat.mine !== false && html`<button class="btn" onClick=${() => send('Continue.')}>Continue</button>
         <button class="btn btn-g" onClick=${() => retry(chat.id)}>Regenerate</button>`}</div>`}
-      ${cutOff && last && html`<div class="stopped"><span class="stopped-pill"><span></span>Cut off at the length limit</span>
+      ${cutOff && last && chat.mine !== false && html`<div class="stopped"><span class="stopped-pill"><span></span>Cut off at the length limit</span>
         <button class="btn" onClick=${() => send('Continue exactly where you stopped.')}>Continue</button></div>`}
       ${!running && message && !error && html`<${Actions} chat=${chat} message=${message} last=${last} />`}
     </div>
@@ -446,12 +446,12 @@ function Actions({ chat, message, last }) {
   const who = chat.kind === 'agent' ? [meta.agent, meta.agent_model].filter(Boolean).join(' · ') : describeTarget(`model:${meta.model || chat.target}`)?.name;
   const info = [who, tokens != null && `${tokens} tokens`, meta.seconds != null && secs(meta.seconds)].filter(Boolean).join(' · ');
   return html`<div class="msg-actions">
-    <${Versions} chat=${chat} message=${message} />
+    <${Versions} chat=${chat} message=${message} disabled=${chat.mine === false} />
     <button class="ib" aria-label="Copy" title="Copy" onClick=${() => copyText(message.content)}><${Icon} name="copy" /></button>
     ${canSpeak && html`<button class=${cx('ib', reading && 'on')} aria-label="Read aloud" title="Read aloud" aria-pressed=${reading} onClick=${() => setReading(!reading)}><${Icon} name="volume" /></button>`}
     <button class=${cx('ib', vote === 'up' && 'on')} aria-label="Good reply" title="Good reply" aria-pressed=${vote === 'up'} onClick=${() => setVote(vote === 'up' ? null : 'up')}><${Icon} name="thumb-up" /></button>
     <button class=${cx('ib', vote === 'down' && 'on')} aria-label="Bad reply" title="Bad reply" aria-pressed=${vote === 'down'} onClick=${() => setVote(vote === 'down' ? null : 'down')}><${Icon} name="thumb-up" style="transform: rotate(180deg)" /></button>
-    ${last && html`<button class="btn regen" ref=${regen.ref} title="Regenerate, or pick another model" aria-haspopup="menu" onClick=${regen.toggle}>
+    ${last && chat.mine !== false && html`<button class="btn regen" ref=${regen.ref} title="Regenerate, or pick another model" aria-haspopup="menu" onClick=${regen.toggle}>
       <${Icon} name="regenerate" /><${Icon} name="chevron-down" size=${13} /></button>`}
     ${!chat.temporary && html`<button class="ib" aria-label="Branch in a new chat" title="Branch in a new chat" onClick=${() => branchFrom(chat, message)}><${Icon} name="branch" /></button>`}
     <button class="ib" aria-label="More" ref=${more.ref} aria-haspopup="menu" onClick=${more.toggle}><${Icon} name="more" /></button>

@@ -245,7 +245,8 @@ async def test_files_attached_or_sent_in_a_products_chat_land_in_its_folder(star
     assert sorted(p.name for p in folder.glob("image-*.png"))  # the agent sent it
     await say(admin, chat, "brief.txt")
     assert (folder / "brief (2).txt").is_file()  # never over another file
-    older = store_of(started).create_chat("agent", "fake", str(tmp_path), "From before the folders", {}, klasio["id"])
+    older = store_of(started).create_chat("agent", "fake", str(tmp_path), "From before the folders", {}, klasio["id"],
+                                          owner=chat["owner"])
     await say(admin, older, "older.txt")
     assert (folder / "older.txt").is_file()  # a chat of the product that works elsewhere: still its folder
     temporary = await (await admin.post("/api/chats", {"target": "agent:fake", "project_id": klasio["id"], "temporary": True})).json()

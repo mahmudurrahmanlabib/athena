@@ -342,6 +342,10 @@ a.crumb-root:hover { background: var(--bg-hover); color: var(--tx); }
 .ra-track { flex: 1; height: 4px; border-radius: 2px; background: var(--bg-active); overflow: hidden; }
 .ra-track span { display: block; height: 100%; background: var(--ac); transition: width 200ms linear; }
 .banner.temp { background: var(--bg-raised); color: var(--tx-2); }
+/* a chat someone shared with you (Athena: private chats): read-only, with a copy to continue it */
+.banner.shared { background: var(--bg-raised); color: var(--tx-2); flex-wrap: wrap; }
+.banner.shared > span { flex: 0 1 auto; }
+.composer-readonly { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 14px 16px; border: 1px dashed var(--line-2); border-radius: 14px; color: var(--tx-3); font-size: 13px; flex-wrap: wrap; text-align: center; }
 .home.temporary .composer { border-style: dashed; }
 
 /* the question card (AgentAsk and AskTypes boards) */

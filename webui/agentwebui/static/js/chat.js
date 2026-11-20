@@ -11,6 +11,7 @@ import { speak } from './voice.js';
 import { ChatSetupPanel } from './athena-setup.js';
 import { OwlMark, ATHENA_AGENT } from './athena-kit.js';
 import { AthenaBell } from './athena-bell.js';
+import { SharedBanner, canShare, leaveChat } from './athena-share.js';
 
 export function ChatScreen() {
   const { chat, live, inspector } = useStore((s) => ({ chat: s.chat, live: s.chat ? s.live[s.chat.id] : null, inspector: s.inspector }));
@@ -42,6 +43,7 @@ export function ChatScreen() {
   return html`<div class="chat-screen">
     <${ChatHeader} chat=${chat} live=${live} />
     ${chat.temporary && html`<div class="banner temp"><${Icon} name="temporary" /><span>Temporary chat. It isn’t saved and disappears when you leave it.</span></div>`}
+    ${chat.mine === false && html`<${SharedBanner} chat=${chat} onCopy=${() => cloneChat(chat.id)} />`}
     <div class="chat-body">
       <div class="chat-main">
         <${ChatSetupPanel} chat=${chat} />
@@ -57,8 +59,11 @@ export function ChatScreen() {
         </div>
         <div class="composer-wrap">
           <div class="column">
-            <${Composer} key=${chat.id} chat=${chat} target=${chatTarget(chat)} live=${live}
-              onTarget=${(t) => switchModel(chat.id, t)} temporary=${chat.temporary} />
+            ${chat.mine === false
+              ? html`<div class="composer-readonly"><${Icon} name="eye" size=${15} />Shared with you to read.
+                  <button class="btn btn-sm" onClick=${() => cloneChat(chat.id)}><${Icon} name="clone" size=${14} />Make a copy to continue</button></div>`
+              : html`<${Composer} key=${chat.id} chat=${chat} target=${chatTarget(chat)} live=${live}
+              onTarget=${(t) => switchModel(chat.id, t)} temporary=${chat.temporary} />`}
             <p class="disclaimer">${chat.kind === 'agent' ? 'Agents can make mistakes. Check changes before you keep them.' : 'Replies can be wrong. Check anything important.'}</p>
           </div>
         </div>
@@ -81,8 +86,16 @@ function ChatHeader({ chat, live }) {
   const remove = () => confirm({ title: 'Delete this chat?', danger: true, action: 'Delete chat',
     body: `“${chat.title || 'New chat'}” and its messages are removed for good.`, onConfirm: () => deleteChat(chat.id) });
   const rename = () => store.set({ overlay: { type: 'rename', id: chat.id, title: chat.title || '' } });
-  const titleItems = chat.temporary ? html`<${MenuItem} icon="delete" danger onClick=${() => deleteChat(chat.id)}>Delete now<//>` : html`
+  const share = () => store.set({ overlay: { type: 'share', chat } });
+  const sharedCount = chat.shared_with?.length || 0;
+  const titleItems = chat.temporary ? html`<${MenuItem} icon="delete" danger onClick=${() => deleteChat(chat.id)}>Delete now<//>`
+    : chat.mine === false ? html`
+    <${MenuItem} icon="clone" onClick=${() => cloneChat(chat.id)}>Make a copy<//>
+    <${MenuItem} icon="export" onClick=${() => exportChat(chat.id, 'md')}>Export as Markdown<//>
+    <${MenuSep} />
+    <${MenuItem} icon="close" onClick=${() => leaveChat(chat)}>Remove from my list<//>` : html`
     <${MenuItem} icon="edit" onClick=${rename}>Rename<//>
+    ${canShare(chat) && html`<${MenuItem} icon="users" onClick=${share}>${sharedCount ? `Shared with ${sharedCount}…` : 'Share…'}<//>`}
     <${MenuItem} icon="pin" onClick=${() => pinChat(chat.id, !chat.pinned)}>${chat.pinned ? 'Unpin' : 'Pin'}<//>
     <${MenuItem} icon="layers" onClick=${() => store.set({ overlay: { type: 'move', chat } })}>Move to product…<//>
     <${MenuItem} icon="clone" onClick=${() => cloneChat(chat.id)}>Clone<//>
@@ -104,6 +117,7 @@ function ChatHeader({ chat, live }) {
         <span>${chat.title || 'New chat'}</span><${Icon} name="chevron-down" size=${14} style="color: var(--tx-3)" />
       </button>
       ${chat.pinned && html`<${Icon} name="pin" size=${13} style="color: var(--tx-3)" />`}
+      ${chat.mine === false && html`<span class="pill"><${Icon} name="eye" />Shared with you</span>`}
       ${chat.temporary && html`<span class="pill"><${Icon} name="temporary" />Temporary</span>`}
       ${live?.waiting
         ? html`<span class="pill warn"><${Icon} name="waiting" />Waiting for you</span>`
@@ -120,6 +134,8 @@ function ChatHeader({ chat, live }) {
       ${config?.athena?.enabled ? html`<${AthenaBell} />`
         : html`<button class="ib hide-sm" ref=${bell.ref} aria-label="Notifications" title="Notifications" onClick=${bell.toggle}><${Icon} name="notification" /></button>`}
       <span class="hsep hide-sm"></span>
+      ${canShare(chat) && html`<button class="btn hide-sm" onClick=${share} title=${sharedCount ? 'Who can read this chat' : 'Only you can see this chat'}>
+        <${Icon} name=${sharedCount ? 'users' : 'locked'} size=${15} />${sharedCount ? `Shared · ${sharedCount}` : 'Share'}</button>`}
       <button class="btn hide-sm" ref=${exportMenu.ref} aria-haspopup="menu" onClick=${exportMenu.toggle}><${Icon} name="export" size=${15} />Export</button>
       <button class="ib" aria-label="More actions" ref=${more.ref} aria-haspopup="menu" onClick=${more.toggle}><${Icon} name="more" /></button>
       <button class="ib phone-only" aria-label="New chat" onClick=${() => newChat()}><${Icon} name="new-chat" /></button>
