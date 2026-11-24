@@ -229,3 +229,55 @@ def test_auto_send_needs_citations_from_the_cases_product(athena):
 
     assert why(klasio_kb.id) is None
     assert why(dokan_kb.id) == ("unverified_citation", f"{dokan_kb.id} is another product's.")
+
+
+# ----- search ranks within the product asked about ---------------------------------------------------------------------
+
+
+def test_one_big_product_does_not_crowd_out_another(athena):
+    klasio, dokan = pid(athena, "Klasio"), pid(athena, "Dokan")
+    for n in range(60):
+        athena.knowledge.add(f"Refund rule {n}", f"Refund refund refund within {n} days.", status="verified", product_id=klasio)
+    only = athena.knowledge.add("Dokan refunds", "A vendor can issue a refund from the order page.", status="verified", product_id=dokan)
+    hits = athena.knowledge.search("refund", product_id=dokan)
+    assert [h["id"] for h in hits] == [only.id]
+    assert len(athena.knowledge.search("refund", product_id=klasio, limit=6)) == 6
+    assert len(athena.knowledge.search("refund", products=[dokan], limit=6)) == 1
+
+
+def test_a_bengali_query_finds_a_bengali_entry(athena):
+    entry = athena.knowledge.add("পাসওয়ার্ড রিসেট", "পাসওয়ার্ড রিসেট করতে লগইন পৃষ্ঠায় যান।", status="verified",
+                                 product_id=pid(athena, "Klasio"))
+    athena.knowledge.add("Remboursement", "Le remboursement est effectué après vérification.", status="verified",
+                         product_id=pid(athena, "Klasio"))
+    assert [h["id"] for h in athena.knowledge.search("আমার পাসওয়ার্ড কীভাবে রিসেট করব?")] == [entry.id]
+    assert [h["title"] for h in athena.knowledge.search("vérification effectuée")] == ["Remboursement"]
+
+
+def test_stopwords_do_not_drive_ranking(athena):
+    klasio = pid(athena, "Klasio")
+    chatty = athena.knowledge.add("How can you help", "What can you do for me? Please tell me how this works, thanks.", status="verified",
+                                  product_id=klasio)
+    answer = athena.knowledge.add("Invoices", "Download invoices from Billing.", status="verified", product_id=klasio)
+    hits = athena.knowledge.search("Hello, how can I download my invoices please? Thanks")
+    assert [h["id"] for h in hits] == [answer.id]
+    # a question made only of common words still searches with them
+    assert [h["id"] for h in athena.knowledge.search("what can you do")] == [chatty.id]
+    # quotes and FTS operators in a question are plain text
+    assert athena.knowledge.search('"invoices" OR NEAR(x) AND *') and athena.knowledge.search('"""') == []
+
+
+def test_a_rejected_entry_leaves_the_search_index_and_returns_when_restored(athena):
+    entry = athena.knowledge.add("Coupons", "Coupons stack with sales.", status="verified", product_id=pid(athena, "Klasio"))
+
+    def indexed() -> int:
+        with athena.db.session() as s:
+            return s.execute(text("SELECT count(*) FROM knowledge_fts WHERE kid = :k"), {"k": entry.id}).scalar_one()
+
+    for gone in ("rejected", "deprecated"):
+        athena.knowledge.set_status(entry.id, gone, "lead")
+        assert indexed() == 0 and athena.knowledge.search("coupons", include_proposed=True) == []
+        athena.knowledge.edit(entry.id, title="Coupons", body="Coupons stack with sales, edited.", actor="lead")
+        assert indexed() == 0  # an edit doesn't put it back
+        athena.knowledge.set_status(entry.id, "verified", "lead")
+        assert indexed() == 1 and [h["id"] for h in athena.knowledge.search("coupons")] == [entry.id]
