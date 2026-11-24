@@ -418,11 +418,12 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return "Saving here needs the connector store: turn on features: {connector_store: true} in athena.yaml."
         if name in store.yaml_names:
             return f"'{name}' is managed in athena.yaml; change it there."
+        admin = getattr(athena.identity.get(by), "role", None) == "admin"  # what starts a program is an Admin's to set
         try:
             if store.get(name) is not None:
-                store.update(name, by=by, settings=settings, remove=remove, **fields)
+                store.update(name, by=by, settings=settings, remove=remove, admin=admin, **fields)
             else:
-                store.create(type=type_, name=name, settings=settings, by=by, **fields)
+                store.create(type=type_, name=name, settings=settings, by=by, admin=admin, **fields)
         except (AccountError, SecretBoxError) as e:
             return str(e)
         try:

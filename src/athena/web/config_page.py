@@ -23,7 +23,7 @@ from starlette.background import BackgroundTask
 
 from .. import config_layer as cl
 from .. import restart
-from ..config import FEATURES, item_key
+from ..config import FEATURES, REMOVE_KEY, item_key
 from ..config_layer import ITEM_FIELD, LIVE, ConfigError, FieldSpec, Form, Item, path_str, raw_get
 from ..identity import Principal
 from .ui import ICONS, SettingsLink, add_settings_link
@@ -36,6 +36,32 @@ if TYPE_CHECKING:
 ICONS.setdefault("sliders", '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>')
 add_settings_link(SettingsLink("config", "Configuration", "/settings/config", icon="sliders", order=75,
                                section="system", desc="Every athena.yaml setting, changed here."))
+
+# Settings that name a program Athena starts: an MCP server's (or a freescout_mcp connector's) command, args and env,
+# and the claude/codex binary of the CLI providers. Only an Admin adds or changes them: a Lead never makes Athena run
+# something an Admin didn't choose. A new setting that names a binary, script or path to execute belongs here.
+RUNS_PROGRAMS = ("mcp_servers.*.command", "mcp_servers.*.args", "mcp_servers.*.env", "connectors.*.command",
+                 "connectors.*.args", "connectors.*.env", "model.cli_path", "models.*.cli_path")
+PROGRAMS_WORDS = "Only Admins add or change what Athena runs (MCP server commands, the CLI path)"
+
+
+def programs(tree: Any) -> dict[str, Any]:
+    """What in these settings (athena.yaml's shape, or the override's) names a program Athena starts, by its path:
+    mcp_servers[hosting].command, model.cli_path, models[fast].cli_path. Empty values start nothing and are left out."""
+    out: dict[str, Any] = {}
+    if not isinstance(tree, dict):
+        return out
+    for pattern in RUNS_PROGRAMS:
+        top, *rest = pattern.split(".")
+        node = tree.get(top)
+        if rest[0] == "*":
+            for x in node if isinstance(node, list) else []:
+                if isinstance(x, dict) and not x.get(REMOVE_KEY) and x.get(rest[1]):
+                    out[f"{top}[{item_key(x, ITEM_FIELD[top])}].{rest[1]}"] = x[rest[1]]
+        elif isinstance(node, dict) and node.get(rest[0]):
+            out[pattern] = node[rest[0]]
+    return out
+
 
 SOURCE_TONE = {"dashboard": "info", "environment": "muted", "athena.yaml": "", "setup wizard": "", "default": "muted"}
 ITEM_TITLE = {"models": ("label", "id"), "reviewers": ("name", "id"), "mcp_servers": ("name",), "connectors": ("name", "type")}
@@ -143,9 +169,27 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
 
     def reviewers_guard(p: Principal, *paths: str | None) -> None:
         """athena.yaml's reviewers are accounts (an Admin's among them) and their tokens sign in: a Lead, who never
-        overrides an Admin, doesn't change them (round 8). Everything else here is open to Leads."""
+        overrides an Admin, doesn't change them (round 8), nor what Athena runs (programs_guard)."""
         if p.role != "admin" and any(str(x).split(".")[0].split("[")[0].strip() == "reviewers" for x in paths if x):
             raise HTTPException(403, "Only Admins change Reviewers: they are accounts, Admins’ among them")
+
+    def programs_guard(p: Principal, wanted: dict[str, Any] | None, before: dict[str, Any], *,
+                       values: dict[str, Any] | None = None, also: tuple[dict[str, Any], ...] = ()) -> None:
+        """Only an Admin adds or changes something that starts a program (an MCP server's command, the CLI's path).
+        `wanted` and `before` are settings trees (an override, a new item); `values` are single settings by path (a
+        section's save), unchanged when they equal `before` or any of `also`. Removing one is left to Leads: it starts
+        nothing."""
+        if p.role == "admin":
+            return
+        now = programs(before)
+        asked = programs(wanted)
+        for path, value in (values or {}).items():
+            segs = cl.parse_path(path)
+            if cl.pattern_of(segs) in RUNS_PROGRAMS and value not in (None, "", [], {}) and not any(
+                    value == raw_get(tree, segs) for tree in (before, *also)):
+                asked[path] = value
+        if any(v != now.get(k) for k, v in asked.items()):
+            raise HTTPException(403, PROGRAMS_WORDS)
 
     async def posted(request: Request, p: Principal) -> Form:
         form = await request.form()
@@ -347,7 +391,9 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         before = layer.effective().model_dump(mode="json")
         try:
             cl.section(key)
-            changed = layer.set_values(collect(key, form), by=p.id)
+            values = collect(key, form)
+            programs_guard(p, None, before, values=values, also=(layer.merged_raw(),))
+            changed = layer.set_values(values, by=p.id)
         except ConfigError as e:
             return go(key, error=str(e), field=e.path)
         live = layer.apply_live(athena, before) if changed else []
@@ -412,6 +458,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 value = cl.parse_yaml(form.get("yaml") or "", "The new item")
                 if not isinstance(value, dict):
                     raise ConfigError("Describe the new item as YAML settings, like the example")
+                programs_guard(p, {top: [value]}, {})  # a new item: anything it would run is new
                 layer.add_item(top, value, by=p.id)
                 audit(p, "config.item_added", top=top, key=item_key(value, ITEM_FIELD.get(top, "name")))
         except ConfigError as e:
@@ -436,13 +483,16 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     async def save_raw(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
         text = form.get("yaml") or ""
-        if p.role != "admin":  # the raw override may carry reviewers too: a Lead leaves them exactly as they are
+        if p.role != "admin":  # the raw override may carry reviewers and programs too: a Lead leaves them as they are
             try:
                 wanted = yaml.safe_load(text) if text.strip() else {}
             except yaml.YAMLError:
                 wanted = None  # save_raw says what's wrong with it
-            if isinstance(wanted, dict) and wanted.get("reviewers") != layer.read_override().get("reviewers"):
-                reviewers_guard(p, "reviewers")
+            if isinstance(wanted, dict):
+                over = layer.read_override()
+                if wanted.get("reviewers") != over.get("reviewers"):
+                    reviewers_guard(p, "reviewers")
+                programs_guard(p, wanted, over)
         before = layer.effective().model_dump(mode="json")
         try:
             moved = layer.save_raw(text, by=p.id)
