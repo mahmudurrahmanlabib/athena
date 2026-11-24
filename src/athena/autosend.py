@@ -246,7 +246,7 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     if identity.get(draft.created_by) is not None:
         return held("written_by_person", f"Written by {draft.created_by}.")
     requested_by = (draft.meta or {}).get("requested_by")
-    if requested_by:  # asked for in a chat, the CLI or an MCP client: the person who asked sends it, not the owner's name
+    if requested_by:  # asked for in a chat, the CLI or an MCP client: a person sends it, never Athena in the owner's name
         return held("requested_in_chat", f"Asked for by {requested_by}.")
     least = config.auto_send.min_confidence
     if draft.created_by not in TEMPLATE_AUTHORS and (draft.confidence is None or draft.confidence < least):
