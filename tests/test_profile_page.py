@@ -46,6 +46,17 @@ def sam(athena):
     return person(athena, "sam@example.com", "engineer", "Sam Rivera")
 
 
+def test_a_new_account_gets_the_installs_time_zone(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    a = Athena(make_config(tmp_path, features={"accounts": True}, timezone="Asia/Dhaka"), client=FakeClient([]))
+    a.accounts.hasher = FAST  # type: ignore[union-attr]
+    user = person(a, "ria@example.com", "engineer", "Ria")
+    assert a.accounts.get(user.id).profile == {"timezone": "Asia/Dhaka"}  # stored, not just a default
+    assert get_profile(a.db, user.id).timezone == "Asia/Dhaka"
+    update_profile(a.db, user.id, by=user.id, timezone="Europe/Berlin")
+    assert get_profile(a.db, user.id).timezone == "Europe/Berlin"  # their own choice wins from then on
+
+
 @pytest.fixture
 def gravatar(monkeypatch):
     calls: list[str] = []

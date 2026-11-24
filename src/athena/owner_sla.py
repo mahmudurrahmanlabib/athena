@@ -34,12 +34,15 @@ person gets at most one message per `policy.sla_digest_minutes` (30; nudges due 
 
 Shadow mode: while `policy.sla_warnings_live` is off (the default), nothing is sent to the team; each message that would
 have gone out is written to the audit log as `sla.would_warn`, with the same limits applied, so the count is what the
-team would really get. Acknowledgments to customers follow their own switch (policy.auto_acknowledge).
+team would really get. Acknowledgments to customers need their own switch (policy.auto_acknowledge) and are held by
+shadow mode too: each one that would have gone out is written to the audit log as `sla.would_ack`.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import weakref
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -48,7 +51,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from . import routines
-from .db import Case, Customer, Draft, Product, now
+from .db import Case, Customer, Draft, Outbound, Product, now
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
 from .profile import Profile, get_profile
 
@@ -70,7 +73,7 @@ OVERDUE = 150  # the step after 100 (overdue_minutes), as a key
 
 # kv namespaces
 NS = "sla_wait"  # "<case id>:<step>" -> the wait (waiting_since, iso) it was done for
-CLAIM_NS = "sla_claim"  # case id -> {"user", "wait", "how": "claim" | "take"}
+CLAIM_NS = "sla_claim"  # case id -> {"user", "wait", "how": "claim" | "take", "at": iso}
 PICKS_NS = "sla_picks"  # case id -> {"wait", "nudged": [user ids], "passed": [user ids]}
 OUT_NS = "sla_out"  # user id -> {"items": [...], "last": iso, "day": "YYYY-MM-DD", "sent": n, "held": [...]}
 BACKLOG_NS = "sla_backlog"  # inbox -> iso of the last backlog message
@@ -194,7 +197,9 @@ def _profile(athena: Athena, user_id: str, cache: dict[str, Profile | None] | No
     if cache is not None and user_id in cache:
         return cache[user_id]
     try:
-        found: Profile | None = get_profile(athena.db, user_id) if athena.accounts is not None else None
+        # Someone who never chose a time zone works the install's hours (config.timezone), not 09:00 UTC.
+        found: Profile | None = (get_profile(athena.db, user_id, default_timezone=athena.config.timezone)
+                                 if athena.accounts is not None else None)
     except Exception:  # noqa: BLE001 - no account for a yaml reviewer: reachable any time
         found = None
     if cache is not None:
@@ -438,7 +443,10 @@ def _plan_case(athena: Athena, plan: Plan, case: Case, c: Clock, everyone: list[
     url, label = (link["url"], link["label"]) if link else (None, None)
     holder = (claim or {}).get("user") or case.assignee
     workers = workers_for(case, everyone)
-    if step >= 100 and channel(athena, case) == "ticket" and athena.config.policy.auto_acknowledge:
+    # A teammate writing the reply in the helpdesk, or an Athena draft waiting for approval: the answer is on its way,
+    # so no "sorry for the wait" goes ahead of it.
+    handled = bool((case.meta or {}).get("helpdesk_draft_by")) or pending is not None
+    if step >= 100 and channel(athena, case) == "ticket" and athena.config.policy.auto_acknowledge and not handled:
         if not _done(athena, case.id, wait, "ack"):
             _mark(athena, case.id, wait, "ack")
             plan.acks.append((case.id, "late", case.assignee))
@@ -545,7 +553,19 @@ def _still_relevant(athena: Athena, item: dict[str, Any], user_id: str) -> bool:
     return item.get("kind") in ("missed", "overdue") or found is None or found.get("user") == user_id
 
 
-async def _deliver(athena: Athena, plan: Plan, by_id: dict[str, Person], at: datetime) -> None:
+# One writer per outbox: the tick and a "Not me" press can deliver to the same person at once, and each reads the outbox,
+# awaits the send, then writes it back. Per event loop, since a lock belongs to the loop it first waits in.
+_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = weakref.WeakKeyDictionary()
+
+
+def _lock(user_id: str) -> asyncio.Lock:
+    mine = _locks.setdefault(asyncio.get_running_loop(), {})
+    return mine.setdefault(user_id, asyncio.Lock())
+
+
+async def _deliver(athena: Athena, plan: Plan, by_id: dict[str, Person], at: datetime, *, now_for: frozenset[str] = frozenset()) -> None:
+    """Send (or, in shadow mode, audit) what is due in each person's outbox. `now_for`: people whose next message goes
+    out now, without waiting for the digest gap (a hand-over from "Not me")."""
     org = athena.config.organization_id
     live = bool(athena.config.policy.sla_warnings_live)
     gap = timedelta(minutes=float(athena.config.policy.sla_digest_minutes))
@@ -556,33 +576,36 @@ async def _deliver(athena: Athena, plan: Plan, by_id: dict[str, Person], at: dat
         waits = {c.id: _wait(c) for c in s.scalars(select(Case).where(Case.id.in_(item_cases))) if c.waiting_since} if item_cases else {}
     users = set(plan.items) | {p for p in by_id if (athena.db.kv_get(OUT_NS, p) or {}).get("items")}
     for user_id in sorted(users):
-        box = dict(athena.db.kv_get(OUT_NS, user_id) or {})
-        if box.get("day") != today:
-            box.update(day=today, sent=0)
-        queued = [i for i in box.get("items") or [] if _still_relevant(athena, i, user_id)]
-        for item in plan.items.get(user_id, []):
-            row = {**item.as_dict(), "wait": waits.get(item.case_id or "")}
-            if not (row.get("case_id") and any(q.get("case_id") == row["case_id"] and q.get("kind") == row["kind"] for q in queued)):
-                queued.append(row)
-        person = by_id.get(user_id)
-        if person is not None and person.pref == "brief":
-            box["held"], queued = (box.get("held") or []) + queued, []
-        last = box.get("last")
-        ready = bool(queued) and (person is None or on_shift(person.profile, at)) and (
-            not last or _naive(at) - datetime.fromisoformat(last) >= gap)
-        if ready and int(box.get("sent") or 0) >= cap:
-            box["held"], queued, ready = (box.get("held") or []) + queued, [], False  # the day's cap: the next start of shift
-        if ready:
-            text, rows = compose(athena, queued)
-            detail = {"to": user_id, "kinds": [q["kind"] for q in queued], "lines": [q["text"] for q in queued]}
-            if live:
-                await send_private(athena, user_id, text, rows)
-                athena.db.audit(org, "athena", "sla.warned", None, **detail)
-            else:
-                athena.db.audit(org, "athena", "sla.would_warn", None, **detail)
-            box["last"], box["sent"], queued = _naive(at).isoformat(), int(box.get("sent") or 0) + 1, []
-        box["items"] = queued
-        athena.db.kv_set(OUT_NS, user_id, box)
+        async with _lock(user_id):
+            box = dict(athena.db.kv_get(OUT_NS, user_id) or {})
+            if user_id in now_for:
+                box["last"] = None
+            if box.get("day") != today:
+                box.update(day=today, sent=0)
+            queued = [i for i in box.get("items") or [] if _still_relevant(athena, i, user_id)]
+            for item in plan.items.get(user_id, []):
+                row = {**item.as_dict(), "wait": waits.get(item.case_id or "")}
+                if not (row.get("case_id") and any(q.get("case_id") == row["case_id"] and q.get("kind") == row["kind"] for q in queued)):
+                    queued.append(row)
+            person = by_id.get(user_id)
+            if person is not None and person.pref == "brief":
+                box["held"], queued = (box.get("held") or []) + queued, []
+            last = box.get("last")
+            ready = bool(queued) and (person is None or on_shift(person.profile, at)) and (
+                not last or _naive(at) - datetime.fromisoformat(last) >= gap)
+            if ready and int(box.get("sent") or 0) >= cap:
+                box["held"], queued, ready = (box.get("held") or []) + queued, [], False  # the day's cap: the next start of shift
+            if ready:
+                text, rows = compose(athena, queued)
+                detail = {"to": user_id, "kinds": [q["kind"] for q in queued], "lines": [q["text"] for q in queued]}
+                if live:
+                    await send_private(athena, user_id, text, rows)
+                    athena.db.audit(org, "athena", "sla.warned", None, **detail)
+                else:
+                    athena.db.audit(org, "athena", "sla.would_warn", None, **detail)
+                box["last"], box["sent"], queued = _naive(at).isoformat(), int(box.get("sent") or 0) + 1, []
+            box["items"] = queued
+            athena.db.kv_set(OUT_NS, user_id, box)
     await _team_digest(athena, plan, at, live)
 
 
@@ -653,7 +676,11 @@ async def _team_digest(athena: Athena, plan: Plan, at: datetime, live: bool) -> 
 
 async def _acknowledge(athena: Athena, plan: Plan) -> None:
     """The late acknowledgment and the "still working on it" reply (D11), sent as the case owner. A reply that came in
-    meanwhile (helpdesk.py) or a closed case stops them."""
+    meanwhile (helpdesk.py), a teammate's reply the helpdesk shows right now, or a closed case stops them. In shadow
+    mode (policy.sla_warnings_live off) customers get nothing either: each one is written to the audit log as
+    `sla.would_ack`."""
+    org = athena.config.organization_id
+    live = bool(athena.config.policy.sla_warnings_live)
     for case_id, stage, act_as in plan.acks:
         with athena.db.session() as s:
             case = s.get(Case, case_id)
@@ -662,6 +689,11 @@ async def _acknowledge(athena: Athena, plan: Plan) -> None:
             product_id = case.product_id
         if not routines.runs(athena.db, "ack", product_id):
             continue
+        if await _answered_in_helpdesk(athena, case):
+            continue
+        if not live:
+            athena.db.audit(org, "athena", "sla.would_ack", case_id, stage=stage, act_as=act_as)
+            continue
         try:
             draft = await athena.dispatcher.acknowledge(case_id, stage=stage, act_as=act_as)
         except Exception:  # noqa: BLE001 - one ticket failing leaves the others
@@ -669,8 +701,30 @@ async def _acknowledge(athena: Athena, plan: Plan) -> None:
             continue
         if draft is not None:
             plan.stats["acks"] += 1
-            athena.db.audit(athena.config.organization_id, "athena", "sla.ack_sent", case_id, stage=stage,
-                            act_as=act_as, draft_id=draft.id)
+            athena.db.audit(org, "athena", "sla.ack_sent", case_id, stage=stage, act_as=act_as, draft_id=draft.id)
+
+
+async def _answered_in_helpdesk(athena: Athena, case: Case) -> bool:
+    """Has a teammate answered in the helpdesk since the customer started waiting? Asked of the helpdesk itself, since
+    the last poll may be a minute old (as dispatch.py does before a reply). True when they have, and also when the
+    helpdesk can't say: for an apology, not sending is the safe side. A connector that can't be asked: False, as before."""
+    conn = athena.connectors.get(case.connector) if case.connector else None
+    check = getattr(conn, "answered_since", None)
+    if check is None or not case.thread_ref:
+        return False
+    with athena.db.session() as s:
+        own = {str(r) for r in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).where(
+            Draft.case_id == case.id, Outbound.provider_ref.is_not(None)))}
+    try:
+        who = await check(case.thread_ref, case.waiting_since, own)
+    except Exception:  # noqa: BLE001 - the helpdesk didn't answer: no acknowledgment this time
+        log.warning("could not check %s for a teammate's reply before acknowledging %s", case.connector, case.id, exc_info=True)
+        athena.db.audit(athena.config.organization_id, "athena", "sla.ack_skipped", case.id, reason="helpdesk_check_failed")
+        return True
+    if who is not None:
+        athena.db.audit(athena.config.organization_id, "athena", "sla.ack_skipped", case.id, reason="answered", by=who)
+        return True
+    return False
 
 
 # ----- buttons: Take it, I'm on it, Not me -----------------------------------------------------------------------------
@@ -693,16 +747,40 @@ def _case_for(athena: Athena, case_id: str, user_id: str) -> tuple[Case, Person]
     return case, me
 
 
+def _held_by_other(athena: Athena, case: Case, me: Person, how: str) -> str | None:
+    """One owner per wait: the sentence that refuses this press, or None when it may go ahead. Someone else's Take it
+    always stands; their I'm on it gives way only to a Take it from the ticket's owner or a Lead or Admin."""
+    found = claim_of(athena, case)
+    if found is None or found.get("user") == me.id:
+        return None
+    if how == "take" and found.get("how") == "claim" and (case.assignee == me.id or me.principal.role in ("lead", "admin")):
+        return None
+    person = athena.identity.get(found["user"])
+    name = (person.name or person.id) if person is not None else found["user"]
+    ref, _ = _ref(athena, case)
+    try:
+        minutes = max(0, round((_naive(now()) - datetime.fromisoformat(found["at"])).total_seconds() / 60))
+        return f"{name} already took {ref} {minutes} min ago."
+    except (KeyError, TypeError, ValueError):  # a claim from before round 11 has no time
+        return f"{name} already took {ref}."
+
+
 async def take(athena: Athena, case_id: str, user_id: str) -> str:
     """Take it: they own the ticket, in Athena and (when Athena knows their FreeScout user) in FreeScout."""
     from .helpdesk import freescout_user_id
 
-    case, _ = _case_for(athena, case_id, user_id)
+    case, me = _case_for(athena, case_id, user_id)
     ref, link = _ref(athena, case)
+    # Read and write the claim with no await between them, so two presses can't both win; FreeScout comes after.
+    if (refused := _held_by_other(athena, case, me, "take")) is not None:
+        return refused
+    found = claim_of(athena, case)
+    if found is not None and found.get("user") == user_id and found.get("how") == "take":
+        return f"It's yours: {ref}."  # pressed twice: nothing changes
+    athena.db.kv_set(CLAIM_NS, case_id, {"user": user_id, "wait": _wait(case), "how": "take", "at": _naive(now()).isoformat()})
     with athena.db.session() as s:
         row = s.get(Case, case_id)
         row.assignee, row.last_activity_at = user_id, now()
-    athena.db.kv_set(CLAIM_NS, case_id, {"user": user_id, "wait": _wait(case), "how": "take"})
     conn = athena.connectors.get(case.connector) or athena.connectors.get(case.source)
     assign = getattr(conn, "assign", None)
     fs_user = freescout_user_id(athena.db, conn.name, user_id) if conn is not None and assign is not None else None
@@ -722,10 +800,13 @@ async def take(athena: Athena, case_id: str, user_id: str) -> str:
 
 def claim(athena: Athena, case_id: str, user_id: str) -> str:
     """I'm on it: until a reply (or the target), nobody else is nudged about this ticket."""
-    case, _ = _case_for(athena, case_id, user_id)
+    case, me = _case_for(athena, case_id, user_id)
     ref, _ = _ref(athena, case)
-    athena.db.kv_set(CLAIM_NS, case_id, {"user": user_id, "wait": _wait(case), "how": "claim"})
-    athena.db.audit(athena.config.organization_id, user_id, "sla.claimed", case_id)
+    if (refused := _held_by_other(athena, case, me, "claim")) is not None:
+        return refused
+    if claim_of(athena, case) is None:  # pressed twice, or after their own Take it: nothing changes
+        athena.db.kv_set(CLAIM_NS, case_id, {"user": user_id, "wait": _wait(case), "how": "claim", "at": _naive(now()).isoformat()})
+        athena.db.audit(athena.config.organization_id, user_id, "sla.claimed", case_id)
     return f"Got it. Nobody else will be nudged about {ref}."
 
 
@@ -754,9 +835,8 @@ async def pass_on(athena: Athena, case_id: str, user_id: str, at: datetime | Non
     plan = Plan()
     plan.add(chosen.id, Item(case.id, "nudge", f"{ref} “{_title(case)}”{words}. Passed on to you.",
                              link["url"] if link else None, link["label"] if link else None))
-    box = athena.db.kv_get(OUT_NS, chosen.id) or {}
-    athena.db.kv_set(OUT_NS, chosen.id, {**box, "last": None})  # a hand-over goes out now, not in 30 minutes
-    await _deliver(athena, plan, {p.id: p for p in everyone}, at)
+    # a hand-over goes out now, not in 30 minutes; set inside _deliver, under the outbox's lock
+    await _deliver(athena, plan, {p.id: p for p in everyone}, at, now_for=frozenset({chosen.id}))
     return f"OK, I asked {chosen.name}."
 
 
