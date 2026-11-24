@@ -78,7 +78,7 @@ class Athena:
         self.accounts: Accounts | None = None
         self._box: SecretBox | None = None
         if config.feature("accounts"):
-            self.accounts = Accounts(self.db, config.organization_id, self.secret_box)
+            self.accounts = Accounts(self.db, config.organization_id, self.secret_box, timezone=config.timezone)
             self.accounts.seed_from_reviewers(config.reviewers)
             self.identity = DbIdentityProvider(self.accounts)
         # First-run setup (PRD R1): the wizard's model and organization, where athena.yaml leaves them out.

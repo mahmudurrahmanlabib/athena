@@ -49,7 +49,7 @@ def _accounts(args: argparse.Namespace) -> Accounts:
     cfg = load_config(args.config)
     db = Database(cfg.db_url)
     db.create_all()
-    accounts = Accounts(db, cfg.organization_id, SecretBox.from_env(cfg.data_dir))
+    accounts = Accounts(db, cfg.organization_id, SecretBox.from_env(cfg.data_dir), timezone=cfg.timezone)
     accounts.seed_from_reviewers(cfg.reviewers)
     if not cfg.feature("accounts"):
         print("Note: sign-in with these accounts starts once athena.yaml has `features: {accounts: true}`.", file=sys.stderr)
