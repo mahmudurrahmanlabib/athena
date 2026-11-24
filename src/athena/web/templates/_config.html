@@ -97,14 +97,17 @@
   </details>
 </div>
 {%- elif f.kind == 'features' %}
+{%- for title, group in f.groups if group %}
+<div class="cfg-label cfg-flag-group"><span>{{ title }}</span><span>{{ group|length }}</span></div>
 <div class="cfg-switches">
-  {%- for flag in f.flags %}
+  {%- for flag in group %}
   <div class="cfg-switch-row">
-    <div class="cfg-switch-text"><span class="cfg-switch-title"><label for="{{ flag.id }}">{{ flag.name|replace('_', ' ')|capitalize }}</label><span class="src {{ {'dashboard': 'info'}.get(flag.source.source, 'muted') }}">{{ flag.source.source }}</span></span><small>{{ flag.desc }}</small>{% if flag.source.overridden %}<button type="submit" class="cfg-reset" form="reset-form" name="path" value="features.{{ flag.name }}">Reset to athena.yaml</button>{% endif %}</div>
+    <div class="cfg-switch-text"><span class="cfg-switch-title"><label for="{{ flag.id }}">{{ flag.name|replace('_', ' ')|capitalize }}</label><span class="src {{ {'dashboard': 'info'}.get(flag.source.source, 'muted') }}">{{ flag.source.source }}</span></span><small>{{ flag.desc }}</small>{% if flag.waiting %}<small class="cfg-waiting">Waiting for {{ flag.waiting|join(' and ') }}.</small>{% endif %}{% if flag.source.overridden %}<button type="submit" class="cfg-reset" form="reset-form" name="path" value="features.{{ flag.name }}">Reset to athena.yaml</button>{% endif %}</div>
     <label class="toggle"><input type="checkbox" role="switch" id="{{ flag.id }}" name="features.{{ flag.name }}" value="on"{% if flag.on %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span></label>
   </div>
   {%- endfor %}
 </div>
+{%- endfor %}
 {%- if f.unknown %}{{ ui.callout('athena.yaml turns on flags this version doesn’t know: ' ~ f.unknown|join(', ') ~ '. They’re kept as they are.', 'warn') }}{% endif %}
 {%- endif %}
 {%- endmacro %}

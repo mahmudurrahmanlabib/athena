@@ -15,6 +15,8 @@ from sqlalchemy import func, select
 from .. import routines
 from ..db import Case, Customer, Message, Product, now
 from ..db_techwatch import VulnItem
+from ..owner_sla import send_private
+from ..ownership import owner_now
 from .advisories import SEVERITY_TO_CASE, Advisory, Affected, Verdict, classify
 from .sources import SourceError, Sources, fetch_manifests
 from .stack import ManifestError, StackItem, merge, stack_from_files
@@ -329,7 +331,9 @@ class TechWatch:
         fix = f" Fixed in {verdict.affected.fixed}." if verdict.affected and verdict.affected.fixed else ""
         text = (f"Security ({adv.severity}): {adv.canonical_id} affects {product.name or product.slug} through "
                 f"{item.name} {item.version}.{fix} Case {case_id}.{who}")
-        # TODO(phase1): DM the security owner (team_members) once Hello Athena DMs exist; the team channel hears it today.
+        person = owner or owner_now(self.athena, product.id)[0]  # the security owner, else the product's lead or on-call
+        if person is not None and await send_private(self.athena, person.id, text):
+            return
         await self.athena.dispatcher.notify_team(text, case=case_id, kind="security")
 
     def possibly_affected_customers(self, product_id: str) -> dict[str, Any]:

@@ -54,6 +54,8 @@
 .cfg-switch-text { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
 .cfg-switch-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 15px; color: var(--tx); }
 .cfg-switch-text small { font-size: 13px; line-height: 1.45; color: var(--tx-3); }
+.cfg-switch-text small.cfg-waiting { color: var(--warn-tx); }
+.cfg-switches + .cfg-flag-group { margin-top: 18px; }
 .cfg-switch-row.invalid { background: rgba(255,122,127,.06); }
 
 /* secrets and keys: shown as set / not set, replaced through their own small form */
