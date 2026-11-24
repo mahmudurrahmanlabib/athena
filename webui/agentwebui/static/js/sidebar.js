@@ -12,6 +12,7 @@ import { startInProject } from './projects.js';
 import { OwlMark, consoleHref } from './athena-kit.js';
 import { ProductPicker, ProductLogo, pickProduct, chatProjectFor, linkedTo } from './athena-product.js';
 import { canShare, leaveChat, personName, loadPeople } from './athena-share.js';
+import { productOfChat } from './athena-pick.js';
 
 export function Sidebar({ drawer = false }) {
   const { chats, route, config, live, projects, athenaProjects, athenaProject, needs } = useStore((s) => ({ chats: s.chats, route: s.route,
@@ -48,7 +49,11 @@ export function Sidebar({ drawer = false }) {
   const agents = config?.agents || [];
   const brand = config?.brand || {};
   const toggleProject = (id, was = !!open[id]) => { const next = { ...open, [id]: !was }; setOpen(next); local.set('openProjects', next); };
-  const row = (chat) => html`<${ChatRow} key=${chat.id} chat=${chat} on=${chat.id === current} live=${live[chat.id]} go=${() => go(`#/c/${chat.id}`)} />`;
+  // A chat outside its product's list (Pinned, Shared with you, Archived) shows its product's logo, so it's clear
+  // which product it is in; inside the product's list it shows its agent.
+  const row = (chat, _i, _all, nested = false) => html`<${ChatRow} key=${chat.id} chat=${chat} on=${chat.id === current} live=${live[chat.id]}
+    product=${nested ? null : productOfChat(chat, projects, athenaProjects)} go=${() => go(`#/c/${chat.id}`)} />`;
+  const nestedRow = (chat) => row(chat, 0, null, true);
   return html`<aside class=${cx('side', drawer && 'drawer')} aria-label=${drawer ? 'Menu' : 'Sidebar'}>
     <div class="side-head">
       ${config?.athena?.enabled ? html`<${OwlMark} size=${26} />` : html`<${BrandLogo} size=${22} />`}
@@ -88,7 +93,7 @@ export function Sidebar({ drawer = false }) {
             <${AthenaProjectRow} product=${product} current=${product.id === athenaProject} open=${shown} count=${inside.length} folder=${config?.roots?.length > 0 && (folders?.find((f) => f.id === product.id)?.path || chatProject?.folder)}
               onToggle=${() => { if (product.id !== athenaProject) pickProduct(product); toggleProject(key, shown); }}
               onNew=${async () => { close(); const p = await chatProjectFor(product).catch(() => null); if (p) { pickProduct(product); startInProject(p); } }} />
-            ${shown && html`<div class="side-nest">${inside.map(row)}${!inside.length && html`<div class="side-empty" style="padding: 6px 10px; align-items: flex-start">No chats yet.</div>`}</div>`}
+            ${shown && html`<div class="side-nest">${inside.map(nestedRow)}${!inside.length && html`<div class="side-empty" style="padding: 6px 10px; align-items: flex-start">No chats yet.</div>`}</div>`}
           </div>`;
         })}
         ${ownProjects.length > 0 && html`
@@ -142,7 +147,7 @@ function AthenaProjectRow({ product, current, open, count, folder, onToggle, onN
   </div>`;
 }
 
-function ChatRow({ chat, on, live, go }) {
+function ChatRow({ chat, on, live, go, product }) {
   const menu = useToggle();
   const [renaming, setRenaming] = useState(false);
   const input = useRef(null);
@@ -166,7 +171,9 @@ function ChatRow({ chat, on, live, go }) {
   return html`<div class=${cx('row-wrap', menu.open && 'menu-open')}>
     <a class=${cx('nav', on && 'on')} href=${`#/c/${chat.id}`} aria-current=${on ? 'page' : undefined}
       onClick=${(e) => { e.preventDefault(); go(); }} title=${chat.title || 'New chat'}>
-      <span class="row-mark"><${Logo} name=${targetLogo(`${chat.kind}:${chat.target}`, store.get().config)} size=${14} icon=${chat.kind === 'agent' ? 'agent' : 'chat'} /></span>
+      <span class="row-mark" title=${product ? product.name : undefined}>${product
+        ? html`<${ProductLogo} project=${product} size=${14} />`
+        : html`<${Logo} name=${targetLogo(`${chat.kind}:${chat.target}`, store.get().config)} size=${14} icon=${chat.kind === 'agent' ? 'agent' : 'chat'} />`}</span>
       <span class="t">${chat.title || 'New chat'}</span>
       ${chat.mine === false && html`<span class="count" title=${`Shared by ${personName(chat.owner, people)}`}>${personName(chat.owner, people).split(' ')[0]}</span>`}
       ${chat.shared_with?.length > 0 && html`<span title=${`Shared with ${chat.shared_with.length}`} style="display: inline-flex; color: var(--tx-3)"><${Icon} name="users" size=${13} /></span>`}
