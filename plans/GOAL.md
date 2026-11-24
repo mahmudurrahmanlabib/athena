@@ -1,11 +1,11 @@
-# Goal prompt: carry out all 26 plans
+# Goal prompt: carry out all 32 plans
 
 Paste everything below the line into one Claude Opus 5.5 session started in
 `~/Documents/GitHub/athena-r10-private` (`claude --model claude-opus-5-5`).
 
 ---
 
-Your goal is to carry out all 26 implementation plans in `plans/` of this repository and leave one tested
+Your goal is to carry out all 32 implementation plans in `plans/` of this repository and leave one tested
 integration branch that is ready for me to review and deploy. This will take many hours and many steps. Work
 through it on your own; come back to me only for the things listed under "When to stop and ask me".
 
@@ -17,10 +17,12 @@ to execute them faithfully, not to redesign them.
 
 **Read first, in this order:** `plans/README.md` (order, waves, merge notes, decisions, what was rejected),
 `plans/EXECUTOR.md` (rules, commands, conventions, the known test baseline), then each plan as you reach it.
-The three owner decisions in the README are settled; do not reopen them.
+The owner decisions in the README (D1–D7) are settled; do not reopen them.
 
 **Set up once.**
-1. From branch `r10/private-chats` (commit `e867427`), create `r11/integration` and commit the `plans/` folder on it.
+1. From the tip of branch `r10/private-chats`, create `r11/integration`. The code there is commit `e867427` (what
+   the plans were written against); the commits after it only add `plans/`. Commit anything in `plans/` that is
+   not committed yet.
 2. Run both test suites once on that branch and write down the counts as your baseline. EXECUTOR.md says what to
    expect, including the one known macOS-only failure.
 3. Create `plans/PROGRESS.md` and keep it current after every plan: status, branch, commit, test counts,
@@ -49,11 +51,16 @@ given `plans/EXECUTOR.md`, its plan file and the instruction to follow the plan 
 test counts and anything it decided. Treat a subagent's report as a claim, not a fact: do step 4 yourself for
 every branch. If you cannot run subagents, do the plans one at a time in number order.
 
-**Plan 026 was written after the others were checked against the code.** Before executing it, verify every file
-and line it cites, as plan text can be wrong; correct the plan file first if it is, and note what you changed.
+**Plans 026 to 032 were written after the others were checked against the code.** Before executing each of them,
+verify every file and line it cites, as plan text can be wrong; correct the plan file first if it is, and note
+what you changed. Plan 028 writes to GitHub: its flag stays off, and its tests use a fake GitHub only. Plans 030 and 031 write to
+Crisp and Slack: their tests use fakes only, and their flags stay off. Plan 030 has a gate only the owner can pass
+(its Step 0, a sign-in check by hand); if `plans/PROGRESS.md` does not record it as passed, do 030's Part A only
+and mark Part B blocked.
 
 **Limits that hold throughout.**
-- Never deploy, never connect to the production server, never push to any remote, never open a pull request.
+- Never deploy, never connect to the production server, never push to any remote, never open a pull request, and
+  never call the real GitHub, FreeScout, Crisp or Slack from a test or a script.
 - Never write a secret value into code, tests, commits, logs or reports.
 - Never make a test pass by weakening it, deleting it, or lowering an approval level or a permission check. If a
   plan's test cannot pass honestly, that plan is blocked.
