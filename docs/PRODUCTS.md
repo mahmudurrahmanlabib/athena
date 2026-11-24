@@ -15,7 +15,7 @@ Each product has sources. A source has a kind, a trust level (`official` or `int
 | Kind | What Athena does with it |
 |---|---|
 | `website`, `docs`, `changelog`, `status`, `pricing` | Crawls it into verified knowledge for the product |
-| `internal_kb` | Imports internal documents from a GitHub folder or an MCP server's read tool. Always `trust: internal` |
+| `internal_kb` | Imports internal documents from a GitHub repository (or one folder of it) or an MCP server's read tool. Always `trust: internal` |
 | `github_repo` | Routes engineering issues for the product (Phase 2 §4) |
 | `marketplace` | Polled by the marketplace connector (Phase 2 §3) |
 
@@ -53,6 +53,19 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
 MCP imports only call tools their server marks `readOnlyHint`. For a tool that isn't marked, a lead must check it and set `settings.read_only_confirmed: true`. The tool's answer can be a JSON list of documents (`title`, and one of `body`, `content`, `text` or `markdown`, plus `url` or `id`), or a single text.
 
 PDF uploads need `pip install 'athena-support[pdf]'`.
+
+### Knowledge in a GitHub repository
+
+A product's support knowledge can live in a GitHub repository of Markdown files. Add it under Knowledge → Sources → Add a source → GitHub repository.
+
+- **The URL.** A whole repository (`https://github.com/acme/handbook`, read from its default branch) or one folder of a branch (`https://github.com/acme/handbook/tree/main/support`).
+- **Which files.** Markdown, MDX, text and reStructuredText files (`.md`, `.mdx`, `.markdown`, `.txt`, `.rst`), up to 200 a sync (`settings.file_cap`, at most 1000).
+- **Which are left out.** Files for coding agents or for the repository itself (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `copilot-instructions.md`, `LICENSE.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`), anything in a folder whose name starts with a dot (`.github/`), and whatever matches the source's **Leave out** patterns. Patterns are matched against the path from the repository root, and `*` also crosses folders, so `drafts/*` leaves out everything under `drafts/`. `settings.include`, when set, keeps only the paths that match one of its patterns. The sync report counts left-out files as skipped.
+- **Long files.** A Markdown file over 12,000 characters becomes one entry per `## ` section, cited as `…/file.md#heading` (the anchor GitHub gives that heading). A `## ` line inside a fenced code block doesn't start a section. Opening text before the first section is its own entry when it has 200 or more characters. Each section keeps its entry id as long as its heading stays the same; renaming a heading makes a new entry, and the old one is marked gone after two syncs that miss it.
+- **Always internal.** The team reads these entries and Athena reasons with them; they are never quoted to customers.
+- **How often.** On the source's schedule (hourly, nightly or weekly), or when a lead presses **Sync now**. A lead changes the Leave out patterns later from the source's row (**Leave out…**), which syncs again at once.
+- **Access.** Athena reads through the team's GitHub connection (Settings → Connections → GitHub): a token, or a GitHub App installation. For a private repository it needs read access to the repository's contents (Contents: Read), nothing more. Without a connection, only public repositories can be read. When GitHub refuses, the source's row says so in words.
+- **A file that fails to download** (a rate limit or an outage) is skipped for that sync, and the sync marks nothing gone.
 
 ## Keeping knowledge current
 
