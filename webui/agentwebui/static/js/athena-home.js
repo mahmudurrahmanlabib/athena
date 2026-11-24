@@ -4,7 +4,7 @@
 // "Athena sends my replies"). Every number comes from Athena. A part Athena doesn't answer (an older Athena says 404)
 // is left out rather than guessed. Athena-specific (this fork).
 import { pageHref } from './athena-embed.js';
-import { html, useState, store, useStore, cx, toast } from './lib.js';
+import { html, useState, store, useStore, cx, toast, local } from './lib.js';
 import { Icon } from './icons.js';
 import { send } from './actions.js';
 import { startingConfig } from './composer.js';
@@ -19,11 +19,34 @@ export const athenaAgent = (config = store.get().config) => config?.agents?.find
 
 // --- loading: once after sign-in, again when the home shows newer numbers ---
 
-// The person's products, profile and own AI (me/ai: their Claude Code or Codex, which their chats run on), and the
-// count beside the Athena tab. A missing route leaves its part out.
+// What the loader fetched, handed once to the home's first load of the same path (athena-today.js useLive), so the
+// home doesn't ask Athena for it a second time. Only while fresh: a home opened much later asks again.
+const handed = new Map(); // path -> { at, answer }
+const HAND_FOR = 30000;
+export function takeLoaded(path) {
+  const hit = handed.get(path);
+  handed.delete(path);
+  return hit && Date.now() - hit.at < HAND_FOR ? hit.answer : null;
+}
+
+// Which morning the home showed last (all products, or one product's), so the loader asks for the one it will show.
+const MORNING = 'athenaMorningPath';
+export const rememberMorning = (path) => { if (path) local.set(MORNING, path); };
+function morningPath() {
+  const path = local.get(MORNING, '');
+  return typeof path === 'string' && /^me\/morning(\?project=[\w%.~-]+)?$/.test(path) ? path : 'me/morning';
+}
+
+// The person's products, profile and own AI (me/ai: their Claude Code or Codex, which their chats run on), their
+// morning, and the count beside the Athena tab, all asked at once. A missing route leaves its part out.
 export async function loadAthena() {
-  const get = (path) => ath(path).catch(() => null);
-  const [projects, me, ai] = await Promise.all([get('me/projects'), get('me/profile'), get('me/ai')]);
+  const get = (path) => {
+    const answer = ath(path);
+    handed.set(path, { at: Date.now(), answer });
+    return answer.catch(() => null);
+  };
+  const mornings = morningPath(); // the count beside the tab is all products' (needs_you_all), whichever this is
+  const [projects, me, ai, morning] = await Promise.all([get('me/projects'), get('me/profile'), get('me/ai'), get(mornings)]);
   const list = Array.isArray(projects) ? projects.filter((p) => p && p.id != null && p.name) : null;
   const selection = selectionFor(list);
   store.set({ athenaProjects: list, athenaMe: me && typeof me === 'object' && !Array.isArray(me) ? me : null,
@@ -32,9 +55,8 @@ export async function loadAthena() {
   loadProductFolders(); // each product's folder (product_folders.py), made as the list above came through
   const current = list?.find((p) => p.id === selection.athenaProject);
   if (current) chatProjectFor(current).then((p) => p && store.set({ draftProject: store.get().draftProject ?? p.id })).catch(() => {});
-  const morning = await get('me/morning');
   if (Number.isFinite(morning?.needs_you_all)) store.set({ athenaNeeds: morning.needs_you_all });
-  else if (Array.isArray(morning?.needs_you)) store.set({ athenaNeeds: morning.needs_you.length });
+  else if (Array.isArray(morning?.needs_you) && mornings === 'me/morning') store.set({ athenaNeeds: morning.needs_you.length });
   else {
     const drafts = await get('drafts');
     if (Array.isArray(drafts)) store.set({ athenaNeeds: drafts.length });

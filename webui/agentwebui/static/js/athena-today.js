@@ -11,7 +11,7 @@ import { Icon } from './icons.js';
 import { ath, label } from './athena-kit.js';
 import { useSetup, counts, stepHref } from './athena-setup.js';
 import { pageHref } from './athena-embed.js';
-import { isAdmin, athenaAgent, startAthenaChat, itemLink, Meetings, AutoSend } from './athena-home.js';
+import { isAdmin, athenaAgent, startAthenaChat, itemLink, Meetings, AutoSend, takeLoaded, rememberMorning } from './athena-home.js';
 import { ProductLogo, ProductPicker, showAllProducts } from './athena-product.js';
 
 const EVERY = 60000;
@@ -36,24 +36,25 @@ export function onReplyFinished(fn, delay = 1500) {
 }
 
 // One Athena path, kept fresh. A failed reload keeps what is on screen. A new path keeps the old answer until the new
-// one arrives, so switching products doesn't flash empty tiles.
+// one arrives, so switching products doesn't flash empty tiles. The first load takes what the loader just asked for
+// the same path (loadAthena), when it has, instead of asking again.
 export function useLive(path, every = EVERY) {
   const [state, setState] = useState({ data: null, error: null, path: null });
   const run = useRef(null);
   useEffect(() => {
     if (!path) { setState({ data: null, error: null, path: null }); return undefined; }
     let alive = true, latest = 0;
-    const load = async () => {
+    const load = async (first = false) => {
       const mine = ++latest;
       try {
-        const data = await ath(path);
+        const data = await ((first === true && takeLoaded(path)) || ath(path));
         if (alive && mine === latest) setState({ data, error: null, path });
       } catch (e) {
         if (alive && mine === latest && e.status !== 401) setState((s) => ({ ...s, error: e }));
       }
     };
     run.current = load;
-    load();
+    load(true);
     const timer = setInterval(() => { if (!document.hidden) load(); }, every);
     const shown = () => { if (!document.hidden) load(); };
     document.addEventListener('visibilitychange', shown);
@@ -122,7 +123,9 @@ export function AthenaHomeSections({ project, temporary, starters }) {
     allOn: !!s.athenaAll, admin: isAdmin(s.athenaUser), agent: !!athenaAgent(s.config) }));
   const several = (products?.length || 0) > 1;
   const product = several && !allOn ? products.find((p) => p.id === current) || null : null;
-  const morning = useLive(temporary ? null : product ? `me/morning?project=${encodeURIComponent(product.id)}` : 'me/morning');
+  const morningPath = temporary ? null : product ? `me/morning?project=${encodeURIComponent(product.id)}` : 'me/morning';
+  const morning = useLive(morningPath);
+  useEffect(() => rememberMorning(morningPath), [morningPath]);
   const m = morning.data && typeof morning.data === 'object' && !Array.isArray(morning.data) ? morning.data : null;
   // The person's own Claude Code or Codex (Athena's GET /api/me/ai): an older Athena without it leaves this out. The
   // composer reads it too (store.athenaAi): which of them a new chat starts on, and whether each is connected.
