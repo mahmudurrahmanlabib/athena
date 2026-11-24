@@ -36,14 +36,14 @@ SAM_TOKEN = "sk-ant-oat01-" + "S" * 70 + "-sam-good"
 def clis(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    log = tmp_path / "cli-log.jsonl"
     for name in ("claude", "codex"):
         script = bin_dir / name
-        script.write_text(f"#!/bin/sh\nFAKE_AI_FLAVOR={name} exec {sys.executable} {FAKE} \"$@\"\n")
+        # The log's path is in the script: a person's run gets only a few of the server's variables (plan 016).
+        script.write_text(f"#!/bin/sh\nFAKE_AI_FLAVOR={name} FAKE_AI_LOG='{log}' exec {sys.executable} {FAKE} \"$@\"\n")
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    log = tmp_path / "cli-log.jsonl"
     monkeypatch.setenv("ATHENA_CLAUDE_CLI", str(bin_dir / "claude"))
     monkeypatch.setenv("ATHENA_CODEX_CLI", str(bin_dir / "codex"))
-    monkeypatch.setenv("FAKE_AI_LOG", str(log))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "server-anthropic-key")  # the server's own: a person's run never sees it
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
 
