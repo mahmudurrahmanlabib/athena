@@ -166,6 +166,77 @@ async def test_waits_reopens_and_low_scores_mean_at_risk(tmp_path):
     assert "rated their case 1/5" in flags(athena, rated)["at_risk"].reason
 
 
+def team_reply(thread: str = "t1", key: str = "reply-1") -> Any:
+    from athena.events import InboundEvent
+
+    return InboundEvent(event_type="case.reply.sent", source="desk", idempotency_key=key,
+                        payload={"thread_ref": thread, "external_message_id": key, "at": now().isoformat(), "by": {"name": "Sam"}})
+
+
+async def test_the_long_wait_rule_follows_the_waiting_clock(tmp_path):
+    athena, desk = build(tmp_path, long_wait_hours=8)
+    waiting = (await athena.ingest(message_event(body="Any update?", product="Klasio"))).case_id
+    replied = (await athena.ingest(message_event(body="Any update?", thread="h", key="h0", product="Klasio"))).case_id
+    on_them = (await athena.ingest(message_event(body="Any update?", thread="p", key="p0", product="Klasio"))).case_id
+    await athena.ingest(team_reply(thread="h"))  # a teammate answered in the helpdesk, not through Athena
+    with athena.db.session() as s:
+        s.get(Case, on_them).status = "awaiting_customer"
+        s.get(Case, waiting).waiting_since = now() - timedelta(hours=2)  # the clock, not the last message, sets the hours
+        before = s.get(Case, waiting).last_activity_at
+    stats = await athena.riskflags.tick(now() + timedelta(hours=9))
+    assert stats["waits"] == 1
+    flag = flags(athena, waiting)["at_risk"]
+    assert flag.reason == "The customer has waited 11h for our reply." and flag.source == "rule"
+    assert "at_risk" not in flags(athena, replied) and "at_risk" not in flags(athena, on_them)
+    with athena.db.session() as s:
+        case = s.get(Case, waiting)
+        assert case.last_activity_at == before and case.needs_attention  # a long wait isn't new activity on the case
+
+
+async def test_a_long_wait_flag_clears_when_someone_replies_in_the_helpdesk(tmp_path):
+    athena, desk = build(tmp_path, long_wait_hours=8)
+    case_id = (await athena.ingest(message_event(body="Any update?", product="Klasio"))).case_id
+    await athena.riskflags.tick(now() + timedelta(hours=9))
+    flag_id = flags(athena, case_id)["at_risk"].id
+
+    await athena.ingest(team_reply())
+    await athena.riskflags.tick(now() + timedelta(hours=10))
+    assert "at_risk" not in flags(athena, case_id)
+    with athena.db.session() as s:
+        flag = s.get(CaseFlag, flag_id)
+        audit = s.scalars(select(AuditEvent).where(AuditEvent.action == "flag.cleared", AuditEvent.case_id == case_id)).one()
+    assert flag.cleared_by == "riskflags" and flag.cleared_at is not None
+    assert audit.actor == "riskflags" and audit.detail["note"] == "the customer is no longer waiting"
+    assert len([n for n in desk.notices if n["kind"] == "risk_flag"]) == 1  # the clearing itself is quiet
+
+    # The customer writes back and waits again: the same flag comes back up.
+    await athena.ingest(message_event(body="That didn't work.", key="m2", product="Klasio"))
+    assert (await athena.riskflags.tick(now() + timedelta(hours=9)))["waits"] == 1
+    assert flags(athena, case_id)["at_risk"].id == flag_id
+
+
+async def test_a_persons_at_risk_flag_is_not_cleared_by_the_wait_ending(tmp_path):
+    athena, desk = build(tmp_path, long_wait_hours=8)
+    case_id = (await athena.ingest(message_event(body="Any update?", product="Klasio"))).case_id
+    await athena.riskflags.raise_flag(case_id, "at_risk", reason="Mentioned a competitor on a call", evidence=["call notes"],
+                                      source="person", actor="lead")
+    await athena.ingest(team_reply())
+    await athena.riskflags.tick(now() + timedelta(hours=9))
+    assert flags(athena, case_id)["at_risk"].source == "person"
+
+
+async def test_many_long_waits_send_one_notice(tmp_path):
+    athena, desk = build(tmp_path, long_wait_hours=8)
+    for i in range(10):
+        await athena.ingest(message_event(body="Any update?", thread=f"w{i}", key=f"w{i}", product="Klasio"))
+    stats = await athena.riskflags.tick(now() + timedelta(hours=9))
+    assert stats["waits"] == 10
+    [notice] = [n for n in desk.notices if n["kind"] == "risk_flag"]
+    assert notice["text"] == "10 ticket(s) have waited more than 8h for a reply." and notice.get("case") is None
+    await athena.riskflags.tick(now() + timedelta(hours=10))  # still waiting, already flagged: nothing new to say
+    assert len([n for n in desk.notices if n["kind"] == "risk_flag"]) == 1
+
+
 async def test_the_model_flags_anger_with_evidence(tmp_path):
     athena, desk = build(tmp_path)
     case_id = (await athena.ingest(message_event(body="THIS IS THE THIRD TIME. Unacceptable.", product="Klasio"))).case_id
@@ -207,8 +278,35 @@ def test_api_and_badges(tmp_path):
     ("Can I get my money back?", {"refund"}), ("Please cancel my subscription", {"cancel"}),
     ("We're switching to another tool", {"churn"}), ("I'll post this on Twitter", {"public"}),
     ("My lawyer says otherwise", {"legal"}), ("How do I export my data?", set()),
+    # Leaving, or taking it public, flags; the same words in ordinary support talk and signatures don't.
+    ("I'm switching to another plugin", {"churn"}), ("I will post this on Twitter", {"public"}),
+    ("We are considering switching to a different provider", {"churn"}), ("I'll leave a review on Trustpilot", {"public"}),
+    ("I switched to the Pro plan", set()), ("Follow us on Twitter | G2 leader 2026", set()),
+    ("Can I switch to the staging site first?", set()), ("Thanks! Rated 4.8 on Capterra and Product Hunt", set()),
+    ("We moved from reddit ads to email", set()),
 ])
 def test_signal_phrases(text, expected):
     from athena.signals import detect
 
     assert set(detect(text)) == expected
+
+
+async def test_the_migration_clears_old_long_wait_flags_once(tmp_path):
+    import importlib
+
+    athena, desk = build(tmp_path)
+    case_id = (await athena.ingest(message_event(body="Any update?", product="Klasio"))).case_id
+    other = (await athena.ingest(message_event(body="Any update?", thread="o", key="o0", product="Klasio"))).case_id
+    with athena.db.session() as s:
+        s.add_all([CaseFlag(org_id="test", case_id=case_id, type="at_risk", reason="The customer has waited 300h for our reply.",
+                            evidence=["x"], source="rule"),
+                   CaseFlag(org_id="test", case_id=case_id, type="refund", reason="The customer mentions a refund.",
+                            evidence=["x"], source="rule"),
+                   CaseFlag(org_id="test", case_id=other, type="at_risk", reason="Mentioned a competitor on a call",
+                            evidence=["x"], source="person")])
+    migration = importlib.import_module("athena.migrations.1203_clear_stale_wait_flags")
+    migration.upgrade(athena.db.engine)
+    migration.upgrade(athena.db.engine)  # safe to run twice
+    with athena.db.session() as s:
+        cleared = {(f.case_id, f.type): f.cleared_by for f in s.scalars(select(CaseFlag))}
+    assert cleared == {(case_id, "at_risk"): "migration:1203", (case_id, "refund"): None, (other, "at_risk"): None}
