@@ -349,6 +349,13 @@ class Athena:
                 stats["freescout_people"] = fs
         except Exception:
             log.exception("FreeScout access check failed")
+        try:  # owners for waiting tickets nobody owns (policy.auto_assign, per product); before the SLA, which nudges owners
+            from .assign import tick as assign_tick
+
+            if (owned := await assign_tick(self)) is not None:
+                stats["auto_assign"] = owned
+        except Exception:
+            log.exception("auto-assign failed")
         try:  # round 10: owner-first SLA warnings (features.owner_sla; audit only until policy.sla_warnings_live)
             if (warned := await owner_sla.tick(self)) is not None:
                 stats["owner_sla"] = warned
