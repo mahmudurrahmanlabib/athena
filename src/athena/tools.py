@@ -516,10 +516,12 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
     async def draft_reply(i: dict[str, Any], ctx: ToolContext) -> Any:
         not_internal(i["body"])
         kind = i.get("kind") or "reply"
+        # Someone asked for this draft (a chat, the CLI, an MCP client): it waits for a person and never goes out on its own.
+        asked = {"requested_by": ctx.operator or ctx.origin} if ctx.operator or ctx.origin != "proactive" else {}
         draft = athena.dispatcher.create_draft(
             kind=kind, body=i["body"], case_id=i["case_id"], subject=i.get("subject"),
             internal_summary=i.get("internal_summary", ""), evidence=i.get("evidence") or [],
-            confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
+            confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor, meta=asked,
         )
         await athena.dispatcher.submit(draft)
         return (f"Draft {draft.id} r{draft.revision} is waiting for human approval. It has NOT been sent. "

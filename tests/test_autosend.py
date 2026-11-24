@@ -13,18 +13,20 @@ from sqlalchemy import select
 
 from athena.autosend import _MONEY as MONEY
 from athena.autosend import _PROMISE as PROMISE
-from athena.autosend import DELAY, LATE, ROUTINE_MAX_CHARS, matches, plan_auto_send
+from athena.autosend import DELAY, LATE, ROUTINE_MAX_CHARS, matches, pause, plan_auto_send, resume
 from athena.db import Approval, AuditEvent, Case, Customer, Draft, Message, Product, now
 from athena.db_autosend import AutoSend
 from athena.db_flags import CaseFlag
 from athena.profile import update_profile
 from athena.runtime import Athena
+from athena.tooling import ToolContext
 from athena.web.app import create_app
 
 from conftest import FakeClient, make_config, message_event
 
 ANSWER = "Hi Priya,\n\nYou can reset it from Settings → Account → Reset password. The link in the email works once.\n\n— Support Team"
 QUESTION = "How do I reset my password?"
+SURE = 0.9  # Athena's own confidence in these drafts, above auto_send.min_confidence (0.8)
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +57,7 @@ async def new_case(athena: Athena, body: str = QUESTION, *, assignee: str | None
 
 
 async def reply(athena: Athena, case_id: str, body: str = ANSWER, **kw: Any) -> Draft:
+    kw.setdefault("confidence", SURE)
     return await athena.dispatcher.submit(athena.dispatcher.create_draft(kind=kw.pop("kind", "reply"), body=body, case_id=case_id, **kw))
 
 
@@ -167,7 +170,7 @@ async def test_a_scheduled_followup_from_the_supervisor(tmp_path):
 def test_plan_auto_send_is_a_plain_function(tmp_path):
     athena = build(tmp_path)
     case_id = asyncio.run(new_case(athena))
-    d = athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=case_id)
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=case_id)
     with athena.db.session() as s:
         case = s.get(Case, case_id)
     plan = plan_auto_send(athena.db, d, case, config=athena.config, identity=athena.identity)
@@ -191,18 +194,18 @@ def test_plan_auto_send_is_a_plain_function(tmp_path):
 async def test_project_permission_and_person(tmp_path, project, person, permitted, expected):
     athena = build(tmp_path, project=project, person=person, permitted=permitted)
     entry = kb(athena)
-    d = athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=await new_case(athena), evidence=[entry])
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena), evidence=[entry])
     v = verdict(athena, d)
     assert (v.mode if v.plan else v.reason) == expected
 
 
 async def test_no_assignee_or_a_person_who_could_not_approve(tmp_path):
     athena = build(tmp_path)
-    nobody = athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=await new_case(athena, assignee=None, n=1))
+    nobody = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena, assignee=None, n=1))
     assert verdict(athena, nobody).reason == "no_person"
-    junior = athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=await new_case(athena, assignee="junior", n=2))
+    junior = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena, assignee="junior", n=2))
     assert verdict(athena, junior).reason == "may_not_approve"  # L2 reviewer: can't approve an L3 reply, so can't auto-send one
-    ghost = athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=await new_case(athena, assignee="ghost", n=3))
+    ghost = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena, assignee="ghost", n=3))
     assert verdict(athena, ghost).reason == "no_person"
 
 
@@ -212,15 +215,15 @@ async def test_no_assignee_or_a_person_who_could_not_approve(tmp_path):
 async def test_only_l3_customer_replies_written_by_athena(tmp_path):
     athena = build(tmp_path)
     case_id = await new_case(athena)
-    l4 = athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=case_id, required_level=4, thread_key="a")
+    l4 = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=case_id, required_level=4, thread_key="a")
     assert verdict(athena, l4).reason == "level"
-    resolution = athena.dispatcher.create_draft(kind="resolution", body=ANSWER, case_id=case_id, evidence=["checked"])
+    resolution = athena.dispatcher.create_draft(confidence=SURE, kind="resolution", body=ANSWER, case_id=case_id, evidence=["checked"])
     assert verdict(athena, resolution).reason == "not_a_reply"
-    action = athena.dispatcher.create_draft(kind="action", body="restart", case_id=case_id, required_level=3, action={"tool": "x"})
+    action = athena.dispatcher.create_draft(confidence=SURE, kind="action", body="restart", case_id=case_id, required_level=3, action={"tool": "x"})
     assert verdict(athena, action).reason == "not_a_reply"
-    mine = athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=case_id, created_by="lead", thread_key="b")
+    mine = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=case_id, created_by="lead", thread_key="b")
     assert verdict(athena, mine).reason == "written_by_person"
-    edited = athena.dispatcher.edit(athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=case_id, thread_key="c").id,
+    edited = athena.dispatcher.edit(athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=case_id, thread_key="c").id,
                                     body=ANSWER + " Thanks!", editor="agent")
     assert verdict(athena, edited).reason == "written_by_person"
 
@@ -229,7 +232,7 @@ async def test_flagged_cases_and_customers_wait(tmp_path):
     athena = build(tmp_path)
     case_id = await new_case(athena, n=1)
     other = await new_case(athena, n=2)  # the same customer, another conversation
-    d = athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=case_id)
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=case_id)
     assert verdict(athena, d).plan is not None
     with athena.db.session() as s:
         customer_id = s.get(Case, other).customer_id
@@ -247,7 +250,7 @@ async def test_flagged_cases_and_customers_wait(tmp_path):
 async def test_vip_list_holds_even_with_risk_flags_off(tmp_path):
     athena = build(tmp_path)
     athena.config.risk_flags.vip_domains = ["example.com"]
-    d = athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=await new_case(athena))
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena))
     assert verdict(athena, d).reason == "flagged"
 
 
@@ -269,7 +272,7 @@ async def test_vip_list_holds_even_with_risk_flags_off(tmp_path):
 ])
 async def test_risky_words_wait_for_a_person(tmp_path, customer, body, expected):
     athena = build(tmp_path)
-    d = athena.dispatcher.create_draft(kind="reply", body=body, case_id=await new_case(athena, customer))
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=body, case_id=await new_case(athena, customer))
     v = verdict(athena, d)
     assert (v.reason or None) == expected
 
@@ -278,7 +281,7 @@ async def test_internal_knowledge_is_never_sent_on_its_own(tmp_path):
     athena = build(tmp_path)
     secret = "Our upstream host rate limits us at four hundred requests per minute so we throttle the import worker quietly"
     kb(athena, visibility="internal", body=secret)
-    d = athena.dispatcher.create_draft(kind="reply", body=f"Hi! {secret}.", case_id=await new_case(athena))
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=f"Hi! {secret}.", case_id=await new_case(athena))
     assert verdict(athena, d).reason == "internal_knowledge"
 
 
@@ -289,7 +292,7 @@ async def test_routine_rules(tmp_path):
     dokan = kb(athena, product_id=athena.products.resolve("Dokan").id)  # type: ignore[union-attr]
 
     def check(**kw: Any) -> str:
-        d = athena.dispatcher.create_draft(kind="reply", case_id=case_id, **{"body": ANSWER, **kw})
+        d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", case_id=case_id, **{"body": ANSWER, **kw})
         return verdict(athena, d).reason or "ok"
 
     assert check(evidence=[good]) == "ok"
@@ -313,7 +316,7 @@ async def test_daily_cap_counts_scheduled_and_sent(tmp_path):
     assert len(sent_bodies(athena)) == 2
     assert verdict(athena, drafts[2]).reason == "cap"  # sent ones still count today
     zero = build(tmp_path / "zero", cap=0)
-    assert verdict(zero, zero.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=await new_case(zero))).reason == "cap"
+    assert verdict(zero, zero.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(zero))).reason == "cap"
 
 
 # ----- cancelling and checking again ------------------------------------------------------------------------------
@@ -408,7 +411,8 @@ async def test_the_send_goes_through_dispatcher_approve(tmp_path, monkeypatch):
     monkeypatch.setattr(athena.dispatcher, "approve", spy)
     monkeypatch.setattr(athena.dispatcher.policy, "can_approve", lambda *a, **k: False)  # the approval gate says no
     await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
-    assert calls == [(d.id, "agent", {"revision": d.revision, "content_hash": d.content_hash, "via": "auto_send", "note": "auto_send:all"})]
+    assert calls == [(d.id, "agent", {"revision": d.revision, "content_hash": d.content_hash, "via": "auto_send", "note": "auto_send:all",
+                                             "strict_helpdesk_check": True})]
     assert sent_bodies(athena) == [] and rows(athena)[0].status == "failed" and "may not approve" in rows(athena)[0].reason
     assert [(a.action, a.actor) for a in audits(athena, "approval.")] == [("approval.denied", "agent")]
     assert athena.dispatcher.get(d.id).status == "pending"
@@ -421,6 +425,136 @@ async def test_a_failed_delivery_is_reported_like_any_other(tmp_path):
     await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
     assert rows(athena)[0].status == "failed" and athena.dispatcher.get(d.id).status == "failed"
     assert any("Delivery failed" in text for text, _ in athena.connectors.get("desk").notices)  # type: ignore[union-attr]
+
+
+# ----- guards before anyone switches it on (plan 020) ------------------------------------------------------------
+
+
+async def draft_from(athena: Athena, ctx: ToolContext, case_id: str, confidence: float = SURE) -> Draft:
+    """A reply written through the draft_reply tool, as a chat or the background loop would."""
+    outcome = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": ANSWER, "confidence": confidence}, ctx)
+    assert not outcome.is_error, outcome.content
+    with athena.db.session() as s:
+        return s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "reply", Draft.status == "pending")).one()
+
+
+async def test_a_draft_asked_for_in_chat_is_never_auto_sent(tmp_path):
+    athena = build(tmp_path)
+    asks = [ToolContext(origin="web", actor="athena (web)", operator="agent"),
+            ToolContext(origin="draft", actor="athena (for lead)", operator="lead"),
+            ToolContext(origin="cli", actor="athena (cli)"),
+            ToolContext(origin="proactive", actor="athena", operator="agent")]  # a person behind it, whatever the origin
+    for n, ctx in enumerate(asks, start=1):
+        case_id = await new_case(athena, n=n)
+        d = await draft_from(athena, ctx, case_id)
+        assert d.meta["requested_by"] == (ctx.operator or ctx.origin)
+        v = verdict(athena, d)
+        assert v.plan is None and v.reason == "requested_in_chat" and v.detail == f"Asked for by {ctx.operator or ctx.origin}."
+    assert rows(athena) == []
+    assert [a.detail["reason"] for a in audits(athena)] == ["requested_in_chat"] * len(asks)
+    await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
+    assert sent_bodies(athena) == []
+
+
+async def test_a_background_draft_is_still_a_candidate(tmp_path):
+    athena = build(tmp_path)
+    case_id = await new_case(athena)
+    d = await draft_from(athena, ToolContext(origin="proactive", case_id=case_id), case_id)
+    assert "requested_by" not in d.meta
+    (row,) = rows(athena)
+    assert (row.draft_id, row.status) == (d.id, "scheduled")
+    await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
+    assert sent_bodies(athena) == [ANSWER] and athena.dispatcher.get(d.id).status == "sent"
+
+
+async def test_a_low_confidence_draft_is_held(tmp_path):
+    athena = build(tmp_path)
+    case_id = await new_case(athena)
+
+    def check(confidence: float | None) -> Any:
+        return verdict(athena, athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=case_id, confidence=confidence))
+
+    low = check(0.5)
+    assert low.plan is None and low.reason == "low_confidence" and low.detail == "50% is under 80%."
+    assert check(None).reason == "low_confidence"  # a model draft that didn't say how sure it is
+    assert check(0.79).reason == "low_confidence"
+    assert check(0.8).plan is not None and check(0.95).plan is not None
+    athena.config.auto_send.min_confidence = 0.95
+    assert check(0.9).reason == "low_confidence" and check(0.95).plan is not None
+    held = await reply(athena, await new_case(athena, n=2), confidence=0.4)
+    assert rows(athena) == [] and audits(athena)[-1].detail["reason"] == "low_confidence"
+    assert athena.dispatcher.get(held.id).status == "pending"
+
+
+async def test_the_team_cap_holds_the_rest_of_the_day(tmp_path):
+    athena = build(tmp_path)  # each person may send 50 a day; the team only 2
+    athena.config.auto_send.team_daily_cap = 2
+    first = await reply(athena, await new_case(athena, n=1, assignee="agent"))
+    second = await reply(athena, await new_case(athena, n=2, assignee="lead"))
+    third = await reply(athena, await new_case(athena, n=3, assignee="lead"))
+    assert [r.draft_id for r in rows(athena)] == [first.id, second.id]
+    assert audits(athena)[-1].detail["reason"] == "team_cap" and audits(athena)[-1].detail["detail"] == "2 of 2 for the team today."
+    await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
+    assert len(sent_bodies(athena)) == 2  # the scheduled ones still go: they were counted when they were planned
+    assert verdict(athena, third).reason == "team_cap"  # sent ones count until the day ends
+    assert verdict(athena, third, at=now() + timedelta(days=1)).plan is not None  # a new day, a new allowance
+    athena.config.auto_send.team_daily_cap = 0
+    assert verdict(athena, third, at=now() + timedelta(days=1)).reason == "team_cap"
+
+
+async def test_pause_holds_everything_until_resume(tmp_path):
+    athena = build(tmp_path)
+    scheduled = await reply(athena, await new_case(athena, n=1))
+    assert rows(athena)[0].status == "scheduled"
+    pause(athena, "cto")
+    held = await reply(athena, await new_case(athena, n=2))
+    assert len(rows(athena)) == 1 and verdict(athena, held).reason == "paused"
+    await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
+    assert sent_bodies(athena) == [] and rows(athena)[0].status == "skipped" and rows(athena)[0].reason.startswith("paused")
+    assert athena.dispatcher.get(scheduled.id).status == "pending"  # it waits for a person
+    resume(athena, "cto")
+    assert verdict(athena, held).plan is not None
+    later = await reply(athena, await new_case(athena, n=3))
+    assert rows(athena)[-1].draft_id == later.id and rows(athena)[-1].status == "scheduled"
+    assert [(a.action, a.actor) for a in audits(athena, "auto_send.")] == [("auto_send.paused", "cto"), ("auto_send.resumed", "cto")]
+
+
+def helpdesk_down(athena: Athena, monkeypatch: Any) -> None:
+    async def down(*_: Any) -> str | None:
+        raise ConnectionError("the helpdesk is down")
+
+    monkeypatch.setattr(athena.connectors.get("desk"), "answered_since", down, raising=False)
+
+
+async def test_an_auto_send_waits_when_the_helpdesk_check_fails(tmp_path, monkeypatch):
+    athena = build(tmp_path)
+    d = await reply(athena, await new_case(athena))
+    helpdesk_down(athena, monkeypatch)
+    await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
+    assert sent_bodies(athena) == []
+    (row,) = rows(athena)
+    assert row.status == "failed" and "couldn't confirm nobody answered in the helpdesk" in row.reason
+    assert athena.dispatcher.get(d.id).status == "pending"  # still waiting for a person, who can approve it as usual
+    with athena.db.session() as s:
+        assert s.scalars(select(Approval).where(Approval.draft_id == d.id)).all() == []
+    assert audits(athena, "draft.approved") == []
+
+    async def tom(*_: Any) -> str | None:
+        return "Tom"
+
+    answered = await reply(athena, await new_case(athena, n=2))
+    monkeypatch.setattr(athena.connectors.get("desk"), "answered_since", tom, raising=False)
+    await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
+    assert sent_bodies(athena) == [] and athena.dispatcher.get(answered.id).status == "superseded"
+    assert rows(athena)[-1].status == "failed" and "Tom already answered" in rows(athena)[-1].reason
+
+
+async def test_a_persons_approval_still_sends_when_the_check_fails(tmp_path, monkeypatch):
+    athena = build(tmp_path, on=False)
+    d = await reply(athena, await new_case(athena))
+    helpdesk_down(athena, monkeypatch)
+    done = await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    assert done.status == "sent" and sent_bodies(athena) == [ANSWER]
 
 
 def test_the_word_lists():

@@ -214,7 +214,12 @@ class Dispatcher:
     # ----- decisions --------------------------------------------------------------
 
     async def approve(self, draft_id: str, approver: str, *, revision: int, content_hash: str | None = None,
-                      via: str = "web", note: str = "") -> Draft:
+                      via: str = "web", note: str = "", strict_helpdesk_check: bool = False) -> Draft:
+        """`strict_helpdesk_check` (auto-send): when the helpdesk can't say whether a teammate already answered, refuse
+        and leave the draft pending for a person. Checked here first, before the draft is marked approved, so a refusal
+        changes nothing. A person's own approval keeps the old behavior: the send goes ahead."""
+        if strict_helpdesk_check and (who := await self._already_answered(draft_id, strict=True)) is not None:
+            self._skip_answered(draft_id, approver, who)
         reviewer = self.identity.get(approver)
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
@@ -246,7 +251,7 @@ class Dispatcher:
                 d.status = "approved"
         self.db.audit(self.org_id, approver, "draft.approved", d.case_id, draft_id=d.id, revision=revision, via=via)
         if ready:
-            await self.execute(draft_id, actor=approver)
+            await self.execute(draft_id, actor=approver, strict_helpdesk_check=strict_helpdesk_check)
         return self.get(draft_id) or d
 
     def may_approve(self, draft_id: str, approver: str) -> None:
@@ -284,10 +289,11 @@ class Dispatcher:
 
     # ----- delivery ---------------------------------------------------------------
 
-    async def _already_answered(self, draft_id: str) -> str | None:
+    async def _already_answered(self, draft_id: str, *, strict: bool = False) -> str | None:
         """Round 10: has a teammate answered in the helpdesk since this draft was written? Checked in Athena's record
         (replies the connector already reported) and, when the connector can, in the helpdesk itself right now, since
-        the last poll may be a minute old. Returns who answered, or None."""
+        the last poll may be a minute old. Returns who answered, or None. `strict`: when the helpdesk doesn't answer,
+        raise instead of letting the send go ahead (auto-send, where no person is looking)."""
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
             if d is None or d.kind not in ANSWER_KINDS or not d.case_id:
@@ -306,19 +312,25 @@ class Dispatcher:
             return None
         try:
             return await check(thread_ref, created, own)
-        except Exception:  # noqa: BLE001 - the helpdesk didn't answer; the send goes ahead as it always did
+        except Exception as e:  # noqa: BLE001 - the helpdesk didn't answer; a person's send goes ahead as it always did
             log.warning("could not check %s for a newer reply before sending draft %s", connector_name, draft_id, exc_info=True)
+            if strict:
+                raise DispatchError("couldn't confirm nobody answered in the helpdesk; left for a person") from e
             return None
 
-    async def execute(self, draft_id: str, *, actor: str = "athena") -> Outbound:
-        if (who := await self._already_answered(draft_id)) is not None:
-            with self.db.session() as s:
-                d = s.get(Draft, draft_id)
-                if d is not None and d.status in ("pending", "approved"):
-                    d.status = "superseded"
-                case_id = d.case_id if d is not None else None
-            self.db.audit(self.org_id, actor, "dispatch.skipped_already_answered", case_id, draft_id=draft_id, by=who)
-            raise DispatchError(f"{who} already answered this in the helpdesk, so this draft was not sent")
+    def _skip_answered(self, draft_id: str, actor: str, who: str) -> None:
+        """A teammate answered in the helpdesk: the draft is superseded, never sent. Always raises."""
+        with self.db.session() as s:
+            d = s.get(Draft, draft_id)
+            if d is not None and d.status in ("pending", "approved"):
+                d.status = "superseded"
+            case_id = d.case_id if d is not None else None
+        self.db.audit(self.org_id, actor, "dispatch.skipped_already_answered", case_id, draft_id=draft_id, by=who)
+        raise DispatchError(f"{who} already answered this in the helpdesk, so this draft was not sent")
+
+    async def execute(self, draft_id: str, *, actor: str = "athena", strict_helpdesk_check: bool = False) -> Outbound:
+        if (who := await self._already_answered(draft_id, strict=strict_helpdesk_check)) is not None:
+            self._skip_answered(draft_id, actor, who)
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
             if d is None:

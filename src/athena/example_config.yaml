@@ -268,6 +268,7 @@ connectors:
 #   voice_of_customer: true  # weekly voice-of-the-customer report per product
 #   review_prompts: true   # review invite drafts for every eligible customer when a case closes
 #   risk_flags: true       # VIP and risk flags on cases and customers, routed to the product lead or on-call
+#   auto_send: true        # Athena sends safe L3 replies as their owner after a 60 s cancel window (see auto_send: below)
 #   n8n_tools: true        # n8n webhook workflows as tools (POST /api/n8n-tools), gated by their level
 #   product_levels: true   # per-product action levels (PUT /api/levels/products/{slug}), floors enforced
 #   hybrid_search: true    # knowledge search by full-text + pgvector, merged by RRF (PostgreSQL with pgvector)
@@ -304,6 +305,13 @@ connectors:
 #   raise_severity: {legal: sev2, vip: sev2}
 #   long_wait_hours: 8
 #   reopen_threshold: 2
+
+# Auto-send (features.auto_send): Athena sends a safe L3 reply as the case's owner after a 60-second cancel window, when
+# the product and the person allow it. These limits hold for the whole team, on top of each person's own daily cap.
+# A draft someone asked for in a chat always waits for a person, and so does an auto-send whose helpdesk check fails.
+# auto_send:
+#   min_confidence: 0.8    # a draft Athena is less sure of than this (0 to 1), or one with no confidence, waits for a person
+#   team_daily_cap: 100    # auto-sends for the whole team per day (config.timezone), scheduled ones included; keep it low at first
 
 # Embeddings for hybrid search (features.hybrid_search, PostgreSQL with pgvector). Any OpenAI-compatible /embeddings.
 # embeddings:
