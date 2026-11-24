@@ -50,6 +50,14 @@ release only.
 | 020 | DONE | 2605558 | 1384p 1s / chat 302p+1 known | Auto-send guards: Admin pause/resume, held when requested in chat, min_confidence 0.8 (supervisor templates exempt), team_daily_cap 100, strict helpdesk check before approval. Flag stays off. |
 | 021 | DONE | 87def0b | 1384p 1s / chat 302p+1 known | GET /api/bootstrap (one request to open), home reuses its loads, chat list ETag/304 and one share query, versions in one pass, content-hashed asset versions, splash 1.2 MB → 340 KB (target 300 KB not reachable at equal quality; plan allows best result), migration 1202 indexes. |
 | 032 | DONE | 061e9bb | 1384p 1s / chat 302p+1 known | Run bridge: loopback per-run token; mcp-serve is a proxy with no config/secrets; tool calls run in the chat process with its permission callback, so Allow cards work on Claude Code/Codex; Codex tool_timeout_sec=900 + required=true, Claude MCP_TOOL_TIMEOUT=900000. |
+| 022 | DONE | 0f02c75 | 1466p 1s / chat 303p+1 known | Six chat app bugs: rename box keeps text, sign-out resets every per-person cache, touch row actions 40px, list-request counter on edits, one model-menu session per agent+person (Athena drops never-prompted sessions after 30 min / above 200), approval cards expire (cancelled / 10 min). |
+| 023 | DONE | 792de2d | 1466p 1s / chat 303p+1 known | FEATURE_NEEDS + readiness.py: Settings → Features shows Working / On but waiting for… / Off; ticks skip until their needs exist; first-day steps only for connected channels; private notices instead of TODOs. |
+| 024 | DONE | ae39f8f | 1466p 1s / chat 303p+1 known | Adoption numbers in /api/metrics for Admins, weekly digest to each Admin (flag weekly_digest off; set baseline from R10-CHECKS first). |
+| 025 | DONE | aafc6e7 | 1466p 1s / chat 303p+1 known | Design doc HELPDESK-DRAFTS.md + FreeScout.save_draft prototype behind helpdesk_drafts (off). Before turning on: SLA nudges would stop and a draft approved in Athena could be sent twice from FreeScout. |
+| 026 | DONE | b966194 | 1466p 1s / chat 303p+1 known | Background mode 'Each owner's own AI': owner's Claude Code/Codex drafts their waiting tickets, per-person switch (on) + cap 30/day, origin draft with the owner's scope (plan corrected: 'proactive' is unscoped). Off until an Admin picks the mode. |
+| 028 | DONE | 7979ecc | 1466p 1s / chat 303p+1 known | knowledge_repo (off): verified Athena knowledge saved as one draft PR a day per source; markers tie files to entries; Admin-only public-repo opt-in. |
+| 031 | DONE | 32b1d02 | 1466p 1s / chat 303p+1 known | slack_people (off): Slack OAuth user tokens (migration 1301), my_slack_search/read/channels (L0) and my_slack_post (L3, confirmed); person_tools.py created here because 030 Part B is blocked. |
+| 030 | PART A DONE, PART B BLOCKED | 5eefb4d | 1466p 1s | Part A: mcp_store guard keeps Crisp's official MCP visitor-messaging/delete tools at L3+ (notes keep the Admin's level). Part B (own Crisp sign-in, crisp-mcp, my_crisp_*) BLOCKED: the owner's Step 0 has not been run. |
 
 ## Checkpoint: wave 1 merged (2116958)
 
@@ -66,7 +74,17 @@ ruff clean. Conflict resolved: `health.py` (012 `down()` and 013 `_intake()` bot
 
 019, 020, 021, 032 DONE. Console 1384 passed, 1 skipped; chat app 302 passed + known macOS failure; JS 29; ruff clean.
 
+## Checkpoint: wave 4 merged (9151c35)
+
+All 32 plans handled: 31 DONE, 030 Part A done / Part B blocked. Console 1466 passed, 1 skipped; chat app 303 passed + the
+known macOS failure; JS 34; ruff (src, tests, webui) clean. Also merged: r11/claude-agent 718db25 (live product logos).
+
 ## Corrections made to plans
+
+- 026: background runs use origin `draft` with the owner as operator (+ `ctx.extra["background"]`), because `proactive` is unscoped and would show every product; daily cap counted in kv; bell needs a `notifications.py` source.
+- 028: Admin-only check is `p.role == "admin"` (`is_admin` is true for Leads and Viewers).
+- 030: the MCP page is Setup → Tools & MCP (`/setup/tools`); `Principal.email` is in `identity.py`.
+- 031: creates `person_tools.py` (030 Part B blocked); 030 removed from its dependencies; manifest redirect URL filled from the public URL.
 
 - 019: the routine is called from `runtime.tick` (the Supervisor has no Athena object), not `supervisor.tick`.
 - 032: test files are `test_providers.py`/`test_personal_ai_r4.py`/`test_draft_on_demand.py` (not test_cli.py/test_mcp.py); 016's private `.env` also removed; bridge variables travel in the helper's MCP settings, not 016's allowlist.
@@ -79,6 +97,10 @@ ruff clean. Conflict resolved: `health.py` (012 `down()` and 013 `_intake()` bot
 - 006 step 5: `KnowledgeReview` has no note field; the note goes in the `knowledge.verified` audit (plan text updated on its branch).
 
 ## Noticed, not fixed
+
+- During 031's development one test made a real `oauth.v2.access` request to slack.com with fake values (answered invalid_code); the test file was fixed so it cannot happen again.
+- `webui/agentwebui/static/guide/overview.md:78` still says a person's AI never does background work (026).
+- `chatsetup.py` still lists the fixed four first-day steps; `deploy/wedevs.md` still lists OPENROUTER_API_KEY (023).
 
 - `tests/test_webhook_auth.py::test_crisp_refuses_an_old_timestamp[+10 min]` fixes its timestamps at collection; can flake when a serial run takes > ~5 min.
 - `Config.for_mcp_serve` (016) has no callers after 032.

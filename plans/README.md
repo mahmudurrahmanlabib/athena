@@ -112,16 +112,16 @@ build before swapping, restart, check `/healthz`. Each plan's "Deploy notes" lis
 | 019 | New tickets get an owner without any AI | P2 | M | 015 | DONE |
 | 020 | Auto-send is safe to switch on | P2 | M | 010, 012 | DONE |
 | 021 | The chat app opens in two round trips instead of six | P2 | M | 003, 014 | DONE |
-| 022 | Six everyday chat app bugs | P3 | M | 010, 014, 021 | TODO |
-| 023 | Athena shows only what can work on this install | P3 | M | 004, 012 | TODO |
-| 024 | A weekly message to the owner that shows whether Athena helps | P3 | M | 012, 017, 018 | TODO |
-| 025 | (Design and prototype) Athena's drafts appear inside the FreeScout ticket | P3 | M | 017, 018 | TODO |
-| 026 | Background drafting runs on each ticket owner's own AI | P1 | M | 005, 017, 019 | TODO |
+| 022 | Six everyday chat app bugs | P3 | M | 010, 014, 021 | DONE |
+| 023 | Athena shows only what can work on this install | P3 | M | 004, 012 | DONE |
+| 024 | A weekly message to the owner that shows whether Athena helps | P3 | M | 012, 017, 018 | DONE |
+| 025 | (Design and prototype) Athena's drafts appear inside the FreeScout ticket | P3 | M | 017, 018 | DONE |
+| 026 | Background drafting runs on each ticket owner's own AI | P1 | M | 005, 017, 019 | DONE |
 | 027 | A product's knowledge can live in a GitHub repository, and Athena reads all of it | P1 | S–M | 006 | DONE |
-| 028 | Athena saves what it learns into the product's GitHub repository, as draft pull requests | P2 | M–L | 001, 023, 027 | TODO |
+| 028 | Athena saves what it learns into the product's GitHub repository, as draft pull requests | P2 | M–L | 001, 023, 027 | DONE |
 | 029 | Each person's own FreeScout in chat gets every safe tool the FreeScout MCP server offers | P2 | S–M | — | DONE |
-| 030 | Each person signs in to Crisp with their own account; Athena works their chats as them, and adds its own notes through Crisp's official MCP server | P2 | L | 001, 016, 023, 032; owner's Step 0 | TODO |
-| 031 | Each person connects their own Slack; their chat can search, read and post as them | P2 | M–L | 010, 016, 023, 030, 032 | TODO |
+| 030 | Each person signs in to Crisp with their own account; Athena works their chats as them, and adds its own notes through Crisp's official MCP server | P2 | L | 001, 016, 023, 032; owner's Step 0 | BLOCKED (Part B: waits for the owner's Step 0; Part A done) |
+| 031 | Each person connects their own Slack; their chat can search, read and post as them | P2 | M–L | 010, 016, 023, 030, 032 | DONE |
 | 032 | A person's own Claude Code or Codex calls Athena's tools through its run: confirmations work, the helper holds no secrets | P1 | M–L | 016 | DONE |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (one-line reason) | REJECTED (one-line reason)
