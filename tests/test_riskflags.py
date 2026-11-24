@@ -131,6 +131,54 @@ async def test_vip_from_the_list_and_from_a_person(tmp_path):
     assert flags(athena, other)["vip"].source == "person"
 
 
+def test_vip_needs_a_visible_case_and_hides_other_teams_flags(tmp_path, monkeypatch):
+    import asyncio
+
+    from argon2 import PasswordHasher
+
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    cfg = make_config(tmp_path, products=["Klasio", "Dokan"], features={"risk_flags": True, "accounts": True, "team_scope": True},
+                      connectors=[ConnectorConfig(type="flags_desk", name="desk")])
+    athena = Athena(cfg, client=FakeClient([]))
+    athena.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+    pw = "correct horse battery staple"
+    for email, role in (("kim@example.com", "engineer"), ("sam@example.com", "engineer"), ("vic@example.com", "viewer")):
+        user, temp = athena.accounts.create(email=email, role=role, by="test")
+        athena.accounts.change_password(user.id, temp, pw)
+    products = {p.slug: p.id for p in athena.products.all()}
+    for name, member, slug in (("Klasio squad", "kim", "klasio"), ("Dokan crew", "sam", "dokan")):
+        team = athena.access.create_team(name, by="test")
+        athena.access.set_members(team.id, [member], by="test")
+        athena.access.set_products(team.id, [products[slug]], by="test")
+    # Priya writes about Dokan twice; her Dokan case carries a flag only the Dokan crew may see.
+    dokan = asyncio.run(athena.ingest(message_event(body="Dokan vendor page 500", product="Dokan"))).case_id
+    asyncio.run(athena.riskflags.raise_flag(dokan, "at_risk", reason="Mentioned a competitor", evidence=["call"], source="person",
+                                            actor="sam"))
+    with athena.db.session() as s:
+        customer_id = s.get(Case, dokan).customer_id
+
+    def client(who: str) -> TestClient:
+        c = TestClient(create_app(athena, run_loop=False))
+        c.__enter__()
+        assert c.post("/api/auth/login", json={"email": f"{who}@example.com", "password": pw}).status_code == 200
+        return c
+
+    kim, vic = client("kim"), client("vic")
+    # Kim (Klasio only) can't see any of Priya's cases: Priya is "unknown" to her, and nothing changes.
+    assert kim.post(f"/api/flags/customers/{customer_id}/vip", json={"vip": True}).status_code == 404
+    with athena.db.session() as s:
+        assert not (s.get(Customer, customer_id).meta or {}).get("vip")
+    # A Viewer sees the case but doesn't work cases.
+    assert vic.post(f"/api/flags/customers/{customer_id}/vip", json={"vip": True}).status_code == 403
+    # Once Priya also has a Klasio case, Kim may mark her VIP, and the answer still hides the Dokan case's flags.
+    klasio = asyncio.run(athena.ingest(message_event(body="Klasio quiz broke", thread="t2", key="m2", product="Klasio"))).case_id
+    r = kim.post(f"/api/flags/customers/{customer_id}/vip", json={"vip": True})
+    assert r.status_code == 200 and r.json()["vip"]
+    assert {f["case_id"] for f in r.json()["flags"]} == {klasio}
+    kim.__exit__(None, None, None)
+    vic.__exit__(None, None, None)
+
+
 async def test_vip_flag_goes_to_on_call_outside_hours(tmp_path, monkeypatch):
     import athena.ownership as ownership
 
