@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from .db import AuditEvent, Case, Customer, Draft, Message, Outbound, now
+from .db import AuditEvent, Case, Customer, Message, now
 from .db_flags import CaseFlag
 from .events import OPEN_STATUSES
 from .ownership import owner_now
@@ -45,7 +45,8 @@ NEXT_STEPS = {
              "answering.",
 }
 SEVERITY_RANK = {"sev1": 0, "sev2": 1, "sev3": 2, "sev4": 3}
-ANSWER_KINDS = ("reply", "info_request", "resolution", "community_reply")  # what counts as answering the customer
+# The long-wait rule's reason starts with this. Its flags clear themselves and are announced once per tick, not each.
+LONG_WAIT = "The customer has waited"
 
 
 class RiskFlags:
@@ -173,14 +174,21 @@ class RiskFlags:
             person, on_call = owner_now(self.athena, case.product_id)
             who = (person.display_name + (" (on call)" if on_call else "")) if person else "the team"
             flag.routed_to = person.id if person else None
+            # A long wait is common and clears itself: it doesn't count as new activity on the case (that would re-trigger
+            # other alerts), and tick() sends one notice for all of them instead of one each.
+            long_wait = is_long_wait(flag)
             if open_case:
                 s.add(Message(case_id=case.id, direction="internal", author="riskflags",
                               body=f"Flag: {LABELS[flag.type]}. {flag.reason}\nEvidence: " + " | ".join(flag.evidence or [])
                                    + f"\nNext step: {NEXT_STEPS[flag.type]}\nDraft a reply for {who} to approve."))
-                case.needs_attention, case.last_activity_at = True, now()
+                case.needs_attention = True
+                if not long_wait:
+                    case.last_activity_at = now()
             text = (f"{LABELS[flag.type]} flag on {case.id} \"{case.title}\" ({case.severity}): {flag.reason} "
                     f"For {who}. Next step: {NEXT_STEPS[flag.type]}" + (" Athena is drafting a reply for approval." if open_case else ""))
             case_id = case.id
+        if long_wait:
+            return
         # TODO(phase1): DM the lead or on-call person (team_members) once Hello Athena DMs exist.
         await self.athena.dispatcher.notify_team(text, case=case_id, kind="risk_flag")
 
@@ -192,6 +200,10 @@ class RiskFlags:
         at = at or now()
         stats = {"phrases": await self._scan_messages(at), "waits": await self._long_waits(at),
                  "reopens": await self._reopens(), "low_scores": await self._low_scores(at)}
+        if stats["waits"]:
+            hours = self.config.risk_flags.long_wait_hours
+            await self.athena.dispatcher.notify_team(f"{stats['waits']} ticket(s) have waited more than {hours:.0f}h for a reply.",
+                                                     kind="risk_flag")
         return stats
 
     async def _scan_messages(self, at: datetime) -> int:
@@ -230,27 +242,44 @@ class RiskFlags:
         return int(created)
 
     async def _long_waits(self, at: datetime) -> int:
-        """Customers waiting longer than long_wait_hours for a real answer. The automatic acknowledgment isn't one."""
+        """Customers waiting longer than long_wait_hours for a reply, by the waiting clock (cases.waiting_since): a reply
+        from anywhere, Athena or a teammate in the helpdesk, stops it. The automatic acknowledgment doesn't."""
+        self._clear_finished_waits()
         cutoff = at - timedelta(hours=self.config.risk_flags.long_wait_hours)
         with self.db.session() as s:
-            candidates = list(s.scalars(select(Case).where(
+            waiting = list(s.scalars(select(Case).where(
                 Case.org_id == self.org_id, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
-                Case.last_inbound_at.is_not(None), Case.last_inbound_at <= cutoff)))
-            flagged = set(s.scalars(select(CaseFlag.case_id).where(CaseFlag.type == "at_risk")))
-            answered = set(s.scalars(select(Draft.case_id).join(Outbound, Outbound.draft_id == Draft.id).join(Case, Case.id == Draft.case_id)
-                                     .where(Draft.case_id.in_([c.id for c in candidates]), Outbound.status == "sent",
-                                            Draft.kind.in_(ANSWER_KINDS), Outbound.sent_at >= Case.last_inbound_at))) if candidates else set()
-        waiting = [c for c in candidates if c.id not in answered]
+                Case.status != "awaiting_customer", Case.waiting_since.is_not(None), Case.waiting_since <= cutoff)))
+            # A case has one at_risk flag. While one is up for any reason the badge is already there, and adding this
+            # rule's evidence to it every tick would only fill the audit log. A cleared one can come back up.
+            flagged = set(s.scalars(select(CaseFlag.case_id).where(
+                CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk", CaseFlag.cleared_at.is_(None))))
         raised = 0
         for c in waiting:
             if c.id in flagged:
                 continue
-            hours = (at - c.last_inbound_at).total_seconds() / 3600
-            _, created = await self.raise_flag(c.id, "at_risk", reason=f"The customer has waited {hours:.0f}h for our reply.",
-                                               evidence=[f"last customer message at {c.last_inbound_at:%Y-%m-%d %H:%M} UTC, "
-                                                         f"no reply since"], source="rule", actor="riskflags")
+            hours = (at - c.waiting_since).total_seconds() / 3600
+            _, created = await self.raise_flag(c.id, "at_risk", reason=f"{LONG_WAIT} {hours:.0f}h for our reply.",
+                                               evidence=[f"waiting since {c.waiting_since:%Y-%m-%d %H:%M} UTC, no reply since"],
+                                               source="rule", actor="riskflags")
             raised += created
         return raised
+
+    def _clear_finished_waits(self) -> int:
+        """Take down this rule's flags on cases where the customer isn't waiting on us any more: someone replied, the case
+        waits on the customer, or it closed. Quietly: the wait ending is the news."""
+        with self.db.session() as s:
+            rows = list(s.execute(select(CaseFlag, Case).join(Case, Case.id == CaseFlag.case_id).where(
+                CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk", CaseFlag.source == "rule",
+                CaseFlag.cleared_at.is_(None), CaseFlag.reason.startswith(LONG_WAIT),
+                or_(Case.waiting_since.is_(None), Case.status == "awaiting_customer", Case.status.not_in(OPEN_STATUSES)))))
+            at = now()
+            for flag, _ in rows:
+                flag.cleared_at, flag.cleared_by = at, "riskflags"
+            cleared = [(flag.case_id, flag.type) for flag, _ in rows]
+        for case_id, type in cleared:
+            self.db.audit(self.org_id, "riskflags", "flag.cleared", case_id, flag=type, note="the customer is no longer waiting")
+        return len(cleared)
 
     async def _reopens(self) -> int:
         n = self.config.risk_flags.reopen_threshold
@@ -308,6 +337,11 @@ class RiskFlags:
                     "evidence": {"type": "array", "items": S, "description": "Quotes from the customer, or facts from a tool result."}},
                    ["case_id", "type", "reason", "evidence"]),
             flag_case, Level.DIAGNOSE, "edit")
+
+
+def is_long_wait(f: CaseFlag) -> bool:
+    """Raised by the long-wait rule (not a person, the model or a phrase)."""
+    return f.type == "at_risk" and f.source == "rule" and (f.reason or "").startswith(LONG_WAIT)
 
 
 def as_dict(f: CaseFlag) -> dict[str, Any]:
