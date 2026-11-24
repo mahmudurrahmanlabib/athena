@@ -690,8 +690,13 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
         label = {"create_support_case": "Voice request", "request_callback": "Callback requested",
                  "request_human_transfer": "Caller asked for a human"}[tool]
         body = f"{label}. {p.get('summary') or p.get('reason') or ''}\nPreferred time: {p.get('preferred_time', '-')}\nPhone: {p.get('phone', '-')}"
+        # The caller names the case and the email replies go to: join that case only when the email is its customer's,
+        # else this is a new case (never someone else's case, with its replies sent to the caller).
+        with athena.db.session() as s:
+            known = verified_case(s)
+            case_id = known.id if known is not None else None
         ev = InboundEvent(event_type="case.message.received", source="voice", idempotency_key=f"{tool}:{p.get('conversation_id') or secrets.token_hex(8)}",
-                          case_id=p.get("case_id"),
+                          case_id=case_id,
                           payload={"thread_ref": f"voice:{p.get('conversation_id') or p.get('phone') or p.get('email')}", "subject": label,
                                    "body": body, "customer": {"name": p.get("name"), "email": p.get("email"), "external_id": p.get("phone")},
                                    "reply_connector": el.setting("reply_connector") if el else None, "reply_to": p.get("email")})

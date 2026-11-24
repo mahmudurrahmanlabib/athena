@@ -25,6 +25,7 @@ from sqlalchemy import func, select
 from . import permissions, totp
 from .db import Database, now
 from .db_accounts import LoginEvent, User, UserSession
+from .db_mcp import OAuthToken as McpToken
 from .identity import CHAT_SURFACES, ROLE_ALIASES, ROLES, Principal, normalize_role, read_only, read_only_words
 from .secretbox import SecretBox
 
@@ -339,7 +340,7 @@ class Accounts:
             for key, value in self._chat_fields(s, {k: v for k, v in changes.items() if k.endswith("_id")}, skip=u.id).items():
                 setattr(u, key, value)
         if changes.get("disabled"):
-            self.revoke_sessions(user_id)
+            self.revoke_sessions(user_id, by=by)
         extra: dict[str, Any] = {k: (bool(changes[k]) if k == "disabled" else changes[k]) for k in ("role", "disabled") if k in changes}
         if "role" in changes or "max_level" in changes:  # what it was, for the person's history and notification
             after = self.get(user_id)
@@ -397,7 +398,7 @@ class Accounts:
         if target is None:
             raise AccountError("no such account")
         self.check_actor(by, target)
-        n = self.revoke_sessions(user_id, keep=keep)
+        n = self.revoke_sessions(user_id, keep=keep, by=by)
         self.db.audit(self.org_id, by, "user.signed_out", user_id=user_id, sessions=n)
         return n
 
@@ -459,7 +460,7 @@ class Accounts:
             if not u.email:
                 raise AccountError("give the account an email address first: people sign in with it")
             u.password_hash, u.must_change_password, u.temp_password_at = self.hasher.hash(temp), True, now()
-        self.revoke_sessions(user_id)
+        self.revoke_sessions(user_id, by=by)
         self.db.audit(self.org_id, by, "user.password_reset", user_id=user_id)
         return temp
 
@@ -625,14 +626,24 @@ class Accounts:
             s.get(UserSession, row.id).revoked_at = now()
         self._record(user.email or "", user.id, ip, user_agent, True, "logout")
 
-    def revoke_sessions(self, user_id: str, *, keep: str | None = None) -> int:
+    def revoke_sessions(self, user_id: str, *, keep: str | None = None, by: str | None = None) -> int:
+        """End the account's sessions (but `keep`). Without `keep` (a reset, a disabled account, someone else signing them
+        out) the Claude apps they connected end too, so they don't carry on after the person picks a new password."""
         keep_id = hash_token(keep) if keep else None
         with self.db.session() as s:
             rows = s.scalars(select(UserSession).where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))).all()
             for row in rows:
                 if row.id != keep_id:
                     row.revoked_at = now()
-            return sum(1 for r in rows if r.id != keep_id)
+            grants: set[str] = set()
+            if keep is None:
+                for token in s.scalars(select(McpToken).where(McpToken.user_id == user_id, McpToken.revoked_at.is_(None))):
+                    token.revoked_at = now()
+                    grants.add(token.grant_id)
+            n = sum(1 for r in rows if r.id != keep_id)
+        if grants:
+            self.db.audit(self.org_id, by or user_id, "user.mcp_grants_revoked", user_id=user_id, grants=len(grants))
+        return n
 
     def login_events(self, *, limit: int = 200, user_id: str | None = None) -> list[dict[str, Any]]:
         with self.db.session() as s:

@@ -5,7 +5,8 @@ first product. Each is made of the parts recorded in kv `setup/state` (STEPS), s
 their keys. Every step but the first can be skipped and revisited.
 
 - Before any Admin exists, only someone holding the setup token (printed once to the log at startup, or by
-  `athena setup-token`) can create the first Admin. The token is stored hashed and dies once used.
+  `athena setup-token`) can create the first Admin. The token is stored hashed with the time it was made, works for a
+  day, and dies once used or as soon as any Admin exists (one from athena.yaml without a password counts).
 - Settings → Background's Team AI saves the model through the dashboard's override of athena.yaml (config_layer.py), its key in the
   .env beside it. The organization, time zone and approval steps fill in only what athena.yaml (and the override) leave
   out; their values live in kv `setup/*` and are applied at startup and again whenever the wizard saves. An older
@@ -20,10 +21,15 @@ import hmac
 import logging
 import os
 import secrets
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy import select
+
 from .config import ModelConfig, ProviderName
+from .db import now
+from .db_accounts import User
 from .mcp_store import McpStore
 
 if TYPE_CHECKING:
@@ -71,6 +77,9 @@ KNOWN_MODELS: dict[str, tuple[str, ...]] = {
     "claude-code": ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
     "codex": ("gpt-6.1-sol",),
 }
+
+
+TOKEN_TTL = timedelta(hours=24)  # how long a setup link works
 
 
 def _hash(token: str) -> str:
@@ -130,12 +139,27 @@ class Setup:
 
     def issue_token(self) -> str:
         token = secrets.token_urlsafe(18)
-        self.db.kv_set("setup", "token", _hash(token))
+        self.db.kv_set("setup", "token", {"hash": _hash(token), "at": now().isoformat()})
         return token
 
+    def admin_exists(self) -> bool:
+        """Any enabled Admin account, with a password or not: then first-run setup is over."""
+        with self.db.session() as s:
+            return s.scalars(select(User.id).where(User.role == "admin", User.disabled.is_(False)).limit(1)).first() is not None
+
     def token_ok(self, token: str | None) -> bool:
+        """The setup link's token, if it is the latest one, less than a day old, and no Admin exists yet."""
         stored = self.db.kv_get("setup", "token")
-        return bool(stored and token and hmac.compare_digest(stored, _hash(token)))
+        if stored and self.admin_exists():  # an Admin came some other way (athena.yaml, the CLI, the console)
+            self.burn_token()
+            return False
+        if not isinstance(stored, dict) or not token:  # an older install's token has no time: it has expired
+            return False
+        try:
+            made = datetime.fromisoformat(str(stored.get("at")))
+        except ValueError:
+            return False
+        return now() - made <= TOKEN_TTL and hmac.compare_digest(str(stored.get("hash") or ""), _hash(token))
 
     def burn_token(self) -> None:
         self.db.kv_set("setup", "token", None)
@@ -294,8 +318,12 @@ class Setup:
 
 
 def announce_token(athena: Athena) -> str | None:
-    """At startup with accounts on and no Admin yet: a fresh setup token in the log, once per start."""
-    if athena.accounts is None or athena.setup is None or athena.accounts.admins_with_password():
+    """At startup with accounts on and no Admin yet: a fresh setup token in the log, once per start. Once any Admin
+    exists (athena.yaml's too, even without a password) there is none, and an old one is burnt."""
+    if athena.accounts is None or athena.setup is None:
+        return None
+    if athena.accounts.admins():
+        athena.setup.burn_token()
         return None
     token = athena.setup.issue_token()
     url = f"{athena.config.web.public_url.rstrip('/')}/setup?token={token}"

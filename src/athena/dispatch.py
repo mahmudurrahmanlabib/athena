@@ -249,6 +249,18 @@ class Dispatcher:
             await self.execute(draft_id, actor=approver)
         return self.get(draft_id) or d
 
+    def may_approve(self, draft_id: str, approver: str) -> None:
+        """Raise unless this person could approve this draft now: a reviewer, the case in their scope, the level within
+        their cap. For callers that change a draft (a new revision) before approving it, so a refusal changes nothing."""
+        person = self.identity.get(approver)
+        with self.db.session() as s:
+            d = s.get(Draft, draft_id)
+            if d is None or (person is not None and self._out_of_scope(s, d, person)):
+                raise DispatchError("draft not found")
+            if not self.policy.can_approve(person, d.required_level, self._product_of(s, d)):  # is a reviewer, within their cap
+                self.db.audit(self.org_id, approver, "approval.denied", d.case_id, draft_id=d.id, reason="not authorized")
+                raise DispatchError("you can't approve this draft")
+
     async def reject(self, draft_id: str, approver: str, *, note: str = "", via: str = "web") -> Draft:
         person = self.identity.get(approver)
         if not self.policy.is_reviewer(person):

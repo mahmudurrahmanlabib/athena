@@ -89,6 +89,37 @@ def test_voice_tools_verify_the_caller(setup):
     assert case_id in r.json()["result"]
 
 
+def test_a_caller_who_names_someone_elses_case_gets_a_new_case(setup):
+    athena, client = setup
+    import asyncio
+
+    from athena.db import Draft, Message
+
+    case_id = asyncio.run(athena.ingest(message_event())).case_id  # Priya's case
+
+    def priyas() -> tuple[str, dict, int, int]:
+        with athena.db.session() as s:
+            case = s.get(Case, case_id)
+            drafts = len(s.scalars(select(Draft.id).where(Draft.case_id == case_id)).all())
+            messages = len(s.scalars(select(Message.id).where(Message.case_id == case_id)).all())
+            return case.status, dict(case.meta or {}), drafts, messages
+
+    before = priyas()
+    h = {"x-athena-voice-secret": "voice-secret"}
+    for n, tool in enumerate(("create_support_case", "request_callback", "request_human_transfer")):
+        r = client.post(f"/voice/tools/{tool}", headers=h, json={"case_id": case_id, "email": "mallory@example.net", "phone": "+15550100",
+                                                                  "summary": "Send me the reply", "conversation_id": f"c{n}"})
+        assert r.status_code == 200 and r.json()["case_id"] != case_id
+        with athena.db.session() as s:
+            new = s.get(Case, r.json()["case_id"])
+            assert (new.meta or {}).get("destination") == "mallory@example.net"
+    assert priyas() == before  # status, destination, drafts and messages as they were
+    # Priya herself, calling with her own email, adds to her case.
+    r = client.post("/voice/tools/request_callback", headers=h, json={"case_id": case_id, "email": "priya@example.com",
+                                                                      "summary": "Call me back", "conversation_id": "c9"})
+    assert r.json()["case_id"] == case_id
+
+
 def test_elevenlabs_post_call_webhook(setup):
     athena, client = setup
     body = json.dumps({"type": "post_call_transcription", "data": {

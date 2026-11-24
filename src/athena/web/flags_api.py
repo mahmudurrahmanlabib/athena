@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 
+from .. import permissions
 from ..config import Reviewer
-from ..db import Case
+from ..db import Case, Customer
 from ..db_flags import CaseFlag
 from ..riskflags import FLAG_TYPES, as_dict
 from ..scope import scope_for
@@ -67,21 +68,35 @@ def flags_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIRouter
         visible_case(flag.case_id, r)
         return as_dict(athena.riskflags.clear(flag_id, actor=r.id, note=str((payload or {}).get("note") or "")))
 
-    @router.get("/customers/{customer_id}", dependencies=[Depends(flags_on)])
-    async def customer(customer_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
-        try:
-            badges = athena.riskflags.for_customer(customer_id)
-        except ValueError as e:
-            raise HTTPException(404, str(e)) from e
+    def visible_flags(badges: dict[str, Any], r: Reviewer) -> dict[str, Any]:
+        """Only the flags on cases this person may see: another team's cases stay "not found"."""
         scope = scope_for(athena.identity.get(r.id))
         with athena.db.session() as s:
             visible = set(s.scalars(scope.filter_cases(select(Case.id).where(Case.id.in_([f["case_id"] for f in badges["flags"]])))))
         badges["flags"] = [f for f in badges["flags"] if f["case_id"] in visible]
         return badges
 
+    @router.get("/customers/{customer_id}", dependencies=[Depends(flags_on)])
+    async def customer(customer_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        try:
+            badges = athena.riskflags.for_customer(customer_id)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        return visible_flags(badges, r)
+
     @router.post("/customers/{customer_id}/vip", dependencies=[Depends(flags_on)])
     async def set_vip(customer_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         """{vip: true|false, note?}. A new VIP's open cases are flagged at once."""
+        # Marking someone VIP flags all their open cases, so it takes a case of theirs this person may see (else the
+        # customer is "unknown", as another team's case is) and the right to work cases.
+        principal = athena.identity.get(r.id)
+        with athena.db.session() as s:
+            known = s.get(Customer, customer_id) is not None and s.scalars(scope_for(principal).filter_cases(
+                select(Case.id).where(Case.customer_id == customer_id, Case.org_id == athena.config.organization_id)).limit(1)).first()
+        if not known:
+            raise HTTPException(404, "unknown customer")
+        if not permissions.allows(principal or r, "work_cases"):
+            raise HTTPException(403, permissions.only_words("work_cases"))
         vip = bool(payload.get("vip", True))
         try:
             athena.riskflags.set_vip(customer_id, vip, actor=r.id, note=str(payload.get("note") or ""))
@@ -89,6 +104,6 @@ def flags_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIRouter
             raise HTTPException(404, str(e)) from e
         if vip:
             await athena.riskflags.flag_open_cases_vip(customer_id)
-        return athena.riskflags.for_customer(customer_id)
+        return visible_flags(athena.riskflags.for_customer(customer_id), r)
 
     return router
