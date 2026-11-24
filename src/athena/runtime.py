@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -159,6 +161,7 @@ class Athena:
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
+        self._listening = False
 
     @property
     def secret_box(self) -> SecretBox:
@@ -189,18 +192,24 @@ class Athena:
             return
         self.connectors.add(fresh)
         if self._started:
-            await fresh.start()
+            if self._listening:
+                await fresh.start()
             for tool in fresh.tools():
                 tool.source = f"connector:{name}"
                 self.toolbox.register(tool)
 
     # ----- lifecycle --------------------------------------------------------------
 
-    async def start(self) -> None:
+    async def start(self, *, listen: bool = True) -> None:
+        """Start connectors and MCP servers. `listen=False` is for helper processes (`athena acp`, `athena mcp-serve`):
+        their tools work, but connectors' long-lived listeners (a chat WebSocket, a helpdesk session) are left to the
+        server, so each helper does not open its own. Connector tools connect on first use."""
         if self._started:
             return
         self._started = True
-        await self.connectors.start()
+        self._listening = listen
+        if listen:
+            await self.connectors.start()
         for conn in self.connectors.all():
             for tool in conn.tools():
                 tool.source = f"connector:{conn.name}"
@@ -264,16 +273,26 @@ class Athena:
     # ----- the proactive tick -----------------------------------------------------
 
     async def tick(self, *, wait: bool = False, force_poll: bool = False) -> dict[str, Any]:
-        stats: dict[str, Any] = {"ingested": await self.poll_connectors(force=force_poll)}
-        stats.update(await self.supervisor.tick())
+        # Each step is guarded: one failing step is logged and shown on Health (tick_errors), and the rest still run,
+        # so a broken connector or a bad row never silently stops all of Athena's work.
+        stats: dict[str, Any] = {}
+        ok, ingested = await self._step("polling", lambda: self.poll_connectors(force=force_poll))
+        if ok:
+            stats["ingested"] = ingested
+        ok, supervised = await self._step("supervisor", self.supervisor.tick)
+        if ok:
+            stats.update(supervised)
         if self.config.feature("hello_athena"):
-            stats["team"] = await self.team.tick()
-        stats["source_syncs"] = self.upkeep.tick()
-        stats["docs_gaps"] = len(self.docs_gaps.tick())
-        stats["release_quests"] = self.releases.tick()
-        stats["learning"] = await self.learning.tick()
-        stats["learn_requested"] = self.chatsetup.tick()  # projects added from a chat start learning here
-        await self._maybe_daily_briefing()
+            ok, team = await self._step("team", self.team.tick)
+            if ok:
+                stats["team"] = team
+        for key, step in (("source_syncs", self.upkeep.tick), ("docs_gaps", lambda: len(self.docs_gaps.tick())),
+                          ("release_quests", self.releases.tick), ("learning", self.learning.tick),
+                          ("learn_requested", self.chatsetup.tick)):  # learn_requested: products added from a chat start learning
+            ok, value = await self._step(key, step)
+            if ok:
+                stats[key] = value
+        await self._step("daily_briefing", self._maybe_daily_briefing)
         try:
             if (watch := await self.techwatch.tick()) is not None:
                 stats["techwatch"] = watch
@@ -327,23 +346,94 @@ class Athena:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
         return stats
 
+    async def _step(self, name: str, run: Callable[[], Any]) -> tuple[bool, Any]:
+        """Run one tick step. A failure is logged and kept in kv("health", "tick_errors") until the step works again."""
+        try:
+            value = run()
+            if inspect.isawaitable(value):
+                value = await value
+        except Exception as e:
+            log.exception("%s failed", name)
+            errors = dict(self.db.kv_get("health", "tick_errors") or {})
+            errors[name] = {"at": now().isoformat() + "Z", "error": forget_known(f"{type(e).__name__}: {e}")[:300]}
+            self.db.kv_set("health", "tick_errors", errors)
+            return False, None
+        errors = self.db.kv_get("health", "tick_errors") or {}
+        if name in errors:
+            self.db.kv_set("health", "tick_errors", {k: v for k, v in errors.items() if k != name})
+        return True, value
+
     async def _dispatch_work(self) -> int:
         cases, incidents = self.attention_queue()
         if self.background is not None and await self.background.hold(cases):
             return 0  # supervisor-only, waiting for an engineer, or over the org budget (Settings → Background)
-        if not self.brain.provider_for(self._proactive_model()).available:
-            for c in cases:
-                if self.db.kv_get("degraded_alert", c.id) != c.last_activity_at.isoformat():
-                    self.db.kv_set("degraded_alert", c.id, c.last_activity_at.isoformat())
-                    await self.dispatcher.notify_team(f"[Athena offline: no model access] {c.id} \"{c.title}\" needs a human.", case=c,
-                                                             kind="agent_offline")
+        cases = self._worth_working(cases)
+        provider = self.brain.provider_for(self._proactive_model())
+        if not provider.available:
+            reason = provider.unavailable_reason or "no model access"
+            self.brain_down(reason, waiting=len(cases))
+            today = now().date().isoformat()
+            if self.db.kv_get("degraded_alert", "day") != today:  # one notice a day while down, not one per case
+                self.db.kv_set("degraded_alert", "day", today)
+                await self.dispatcher.notify_team(
+                    f"Athena offline: Athena's AI is unreachable ({forget_known(reason)[:300]}). {len(cases)} ticket(s) are waiting "
+                    "for it. Fix it in Settings → Health.", kind="agent_offline")
             return 0
+        self.brain_down(None)
+        # A few starts per tick and per rolling hour: when the model comes back to a backlog, the newest waits go first
+        # and the rest follow over the next ticks, instead of every queued case at once.
+        cutoff = (now() - timedelta(hours=1)).isoformat()
+        recent = [t for t in self.db.kv_get("proactive", "starts", []) or [] if t >= cutoff]
+        room = max(0, min(self.config.proactive.max_starts_per_tick, self.config.proactive.max_starts_per_hour - len(recent)))
+        work: list[tuple[str, Callable[[], Any]]] = [
+            (f"incident:{inc.id}", lambda i=inc.id: self.work_incident(i))
+            for inc in (incidents if self.config.proactive.investigate_incidents else [])]
+        work += [(f"case:{c.id}", lambda i=c.id: self.work_case(i)) for c in cases]
         started = 0
-        for inc in incidents if self.config.proactive.investigate_incidents else []:
-            started += self._spawn(f"incident:{inc.id}", self.work_incident(inc.id))
-        for c in cases:
-            started += self._spawn(f"case:{c.id}", self.work_case(c.id))
+        for key, run in work:
+            if started >= room:
+                break
+            if self._spawn(key, run()):
+                started += 1
+                recent.append(now().isoformat())
+        if started:
+            self.db.kv_set("proactive", "starts", recent)
         return started
+
+    def _worth_working(self, cases: list[Case]) -> list[Case]:
+        """The cases worth a run, most urgent first, then the newest wait first.
+
+        A customer case nobody is waiting on (the team already answered) has nothing to draft: it leaves the queue,
+        and new activity from the customer puts it back. A closed case's last learning pass still runs."""
+        keep: list[Case] = []
+        idle: list[str] = []
+        for c in cases:
+            if c.kind == "customer" and c.waiting_since is None and not (c.meta or {}).get("learning_pending"):
+                idle.append(c.id)
+            else:
+                keep.append(c)
+        if idle:
+            with self.db.session() as s:
+                for c in s.scalars(select(Case).where(Case.id.in_(idle))):
+                    c.needs_attention = False
+            for case_id in idle:
+                self.db.audit(self.config.organization_id, "athena", "case.unqueued", case_id, reason="nobody is waiting on the team")
+        keep.sort(key=lambda c: c.waiting_since or c.last_inbound_at or c.created_at, reverse=True)
+        keep.sort(key=lambda c: SEVERITY_ORDER.get(c.severity, 9))  # stable: newest first within each severity
+        return keep
+
+    def brain_down(self, reason: str | None, *, waiting: int = 0) -> None:
+        """Record that the team's AI is unreachable (Settings → Health shows it), or clear that with `reason=None`.
+        `since` is kept from the first time it went down, so the marker says how long it has been."""
+        marker = self.db.kv_get("health", "brain_down")
+        if reason is None:
+            if marker is not None:
+                self.db.kv_set("health", "brain_down", None)
+            return
+        since = (marker or {}).get("since") or now().isoformat() + "Z"
+        new = {"since": since, "reason": forget_known(reason)[:300], "waiting": waiting}
+        if new != marker:
+            self.db.kv_set("health", "brain_down", new)
 
     def _proactive_model(self) -> str | None:
         """The model proactive work runs on: Settings → Background's local model, else the default."""
@@ -385,7 +475,13 @@ class Athena:
             finally:
                 self._tasks.pop(key, None)
 
+        def done(task: asyncio.Task[Any]) -> None:
+            coro.close()  # stopped before the run began (Athena stopping): close it rather than leave it never awaited
+            if self._tasks.get(key) is task:
+                self._tasks.pop(key, None)
+
         self._tasks[key] = asyncio.create_task(runner())
+        self._tasks[key].add_done_callback(done)
         return 1
 
     def _within_budget(self, key: str) -> bool:
@@ -400,6 +496,8 @@ class Athena:
     # ----- working a case or incident ---------------------------------------------
 
     async def work_case(self, case_id: str, *, listener: Listener | None = None) -> RunResult | None:
+        if not await self._model_ready(listener):
+            return None  # the case stays flagged: it is worked once the model is back
         with self.db.session() as s:
             case = s.get(Case, case_id)
             if case is None:
@@ -436,6 +534,8 @@ class Athena:
         return result
 
     async def work_incident(self, incident_id: str, *, listener: Listener | None = None) -> RunResult | None:
+        if not await self._model_ready(listener):
+            return None
         with self.db.session() as s:
             inc = s.get(Incident, incident_id)
             if inc is None:
@@ -459,13 +559,15 @@ class Athena:
                            case_id: str | None = None) -> RunResult | None:
         try:
             result = await self.brain.run(task, ctx=ctx, listener=listener, model_id=self._proactive_model())
-            self.db.kv_set("run_failures", key, 0)
-            if result.stop_reason == "refusal":
-                await self.dispatcher.notify_team(f"Athena declined to continue on {key}; a human should take it.", case=case_id,
-                                                  kind="agent_failed")
-            return result
         except BrainUnavailable as e:
-            await self.dispatcher.notify_team(f"Athena can't reach its model ({e}); {key} needs a human.", case=case_id, kind="agent_offline")
+            # Not this case's fault: it goes back on the queue, uncounted. The tick's one "the AI is down" notice
+            # (brain_down) tells the team, instead of a notice per case.
+            log.warning("run on %s stopped: no model access (%s); it stays queued", key, e)
+            self._requeue(key)
+            return None
+        except asyncio.CancelledError:
+            self._requeue(key)  # a restart or stop: the case is worked again after it, not dropped
+            raise
         except Exception as e:
             failures = int(self.db.kv_get("run_failures", key, 0)) + 1
             self.db.kv_set("run_failures", key, failures)
@@ -478,7 +580,32 @@ class Athena:
             else:
                 await self.dispatcher.notify_team(f"Athena failed {failures}x on {key} ({type(e).__name__}); handing it to a human.",
                                                   case=case_id, kind="agent_failed")
-        return None
+            return None
+        self.db.kv_set("run_failures", key, 0)
+        if result.stop_reason == "refusal":
+            await self.dispatcher.notify_team(f"Athena declined to continue on {key}; a human should take it.", case=case_id,
+                                              kind="agent_failed")
+        return result
+
+    async def _model_ready(self, listener: Listener | None) -> bool:
+        """Whether the proactive model can run now. Checked before a case is claimed, so a down model leaves it queued."""
+        why = self.brain.provider_for(self._proactive_model()).unavailable_reason
+        if why is None:
+            return True
+        if listener is not None:  # someone asked for this run (/work): say why nothing happened
+            await listener.text(f"Athena can't reach its model ({why}). The case stays queued for when it is back.")
+        return False
+
+    def _requeue(self, key: str) -> None:
+        """Put a case or incident ("case:<id>", "incident:<id>") back on the queue for the next tick."""
+        kind, _, ref = key.partition(":")
+        model = {"case": Case, "incident": Incident}.get(kind)
+        if model is None:
+            return
+        with self.db.session() as s:
+            row = s.get(model, ref)
+            if row is not None:
+                row.needs_attention = True
 
     async def ask(self, prompt: str, *, history: list[Any] | None = None, listener: Listener | None = None,
                   permission: PermissionFn | None = None, cancel: asyncio.Event | None = None,

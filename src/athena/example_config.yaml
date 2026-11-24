@@ -52,6 +52,10 @@ proactive:
   interval_seconds: 60
   max_concurrent_runs: 3
   daily_briefing_hour: 9
+  # How many cases the loop starts working per check and per rolling hour. A backlog (say, the model back after an
+  # outage) is then worked a few cases at a time, the newest wait first, instead of all at once.
+  max_starts_per_tick: 5
+  max_starts_per_hour: 60
 
 web:
   host: 0.0.0.0
