@@ -11,8 +11,9 @@ import pytest
 from agentwebui import athena as athena_bridge
 from agentwebui.config import Agent, ConfigError, load
 from agentwebui.server import AGENTS, SETTINGS
-from conftest import FAKE_AGENT, events
 from test_athena_private_chats import as_, athena  # noqa: F401  (the fake Athena with Sam, Kim and Lee)
+
+from conftest import FAKE_AGENT, events
 
 
 @pytest.fixture

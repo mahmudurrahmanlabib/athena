@@ -297,11 +297,10 @@ async def versioned_athena(aiohttp_server):
 
 def with_athena_agent(settings_for, server, tmp_path):
     import sys
+    from dataclasses import replace
 
     from agentwebui.config import Agent
     from tests.conftest import FAKE_AGENT
-
-    from dataclasses import replace
 
     agents = (Agent("athena", "Athena", (sys.executable, FAKE_AGENT), str(tmp_path)),
               Agent("other", "Other", (sys.executable, FAKE_AGENT), str(tmp_path)))

@@ -9,8 +9,8 @@ import pytest
 
 from agentwebui import config
 from agentwebui.acp import AgentProcess, RpcError, Session
-from agentwebui.server import AGENTS, SETTINGS
 from agentwebui.config import Agent
+from agentwebui.server import AGENTS, SETTINGS
 
 from .conftest import events
 
@@ -278,6 +278,7 @@ async def test_config_describes_providers_agents_and_the_user(tmp_path, client_f
 
 async def test_a_provider_with_listed_models_is_still_checked(tmp_path, client_for, fake_openai):
     from agentwebui.config import Provider
+
     from .conftest import make_settings
     settings = make_settings(tmp_path)
     listed = Provider("listed", "Listed", str(fake_openai.make_url("/v1")).rstrip("/"), "", ("only-this",))
@@ -820,6 +821,7 @@ async def test_a_webhook_hears_when_a_reply_finishes(settings_for, client_for, f
 
 def test_an_older_database_gains_versions_and_settings(tmp_path):
     import sqlite3
+
     from agentwebui.store import Store
     path = tmp_path / "old.db"
     db = sqlite3.connect(path)

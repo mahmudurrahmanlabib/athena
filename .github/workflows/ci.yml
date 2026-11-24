@@ -34,7 +34,7 @@ jobs:
           cache-dependency-path: requirements.lock
       # The pinned, hash-checked versions from the lockfile, then Athena itself (its dev extras are in the lockfile).
       - run: pip install -r requirements.lock && pip install --no-deps -e ".[dev]" && pip install ruff==0.17.5
-      - run: ruff check src tests
+      - run: ruff check src tests webui
       - run: pytest -q -n auto
 
   webui:  # the chat app in webui/ (Athena's copy of AgentWebUI) keeps its own package and tests
