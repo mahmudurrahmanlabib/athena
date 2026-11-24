@@ -12,7 +12,11 @@ Who allows it
 What qualifies (evaluate(), checked when the draft goes to reviewers and again when it is due)
 1. The draft is a reply, info_request or followup to a customer case, at exactly L3 (the customer-reply level). Never
    L4+, never actions, resolutions (they close the case) or community replies (public posts).
-2. It is still pending, the case isn't closed, and Athena wrote it (a person's own draft or edit waits for them).
+2. It is still pending, the case isn't closed, and Athena wrote it on her own (a person's own draft or edit waits for
+   them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`). Only drafts
+   from background work (origin proactive, no operator) and the supervisor's follow-up templates qualify.
+   Its confidence is at least auto_send.min_confidence (0.8); a model draft without one waits. Nothing goes out while
+   an Admin has paused auto-send (pause()/resume(), the kv marker auto_send/paused).
 3. The person could approve it themselves: a reviewer cleared for L3 on that product, with the case in their scope.
 4. Nothing risky: no active flag on the case or on any of the customer's cases, and the customer isn't VIP
    (risk_flags.vip_emails / vip_domains or marked VIP); no security matter (SECURITY words in the case title,
@@ -24,7 +28,8 @@ What qualifies (evaluate(), checked when the draft goes to reviewers and again w
    is verified, public, org-wide or this customer's, and of this product (or none); every evidence item is such a
    citation (other evidence means the answer rests on something unverified); and the body is at most ROUTINE_MAX_CHARS.
    Without citation metadata a draft never qualifies as routine.
-6. The person's daily cap (`profile.daily_send_cap`, default 50; their local day) isn't reached, counting scheduled sends.
+6. The person's daily cap (`profile.daily_send_cap`, default 50; their local day) isn't reached, counting scheduled sends,
+   and neither is the team's (auto_send.team_daily_cap, default 100; the day in config.timezone).
 
 What happens
 - A qualifying draft is scheduled DELAY (60 s) out and listed at GET /api/me/auto-sends; it can be cancelled until it
@@ -32,10 +37,11 @@ What happens
   waits instead is recorded as `autosend.held` with the reason, when the person had auto-send on.
 - The first supervisor tick after the delay (plain code, no model; it runs every proactive.interval_seconds) takes due
   sends, checks everything again, then approves the exact revision and content hash AS THE PERSON through
-  Dispatcher.approve (via "auto_send", note "auto_send:<mode>"): the same path a click takes, so policy, can_approve,
-  scope, the audit log and idempotent delivery all apply. A draft that changed, was handled by a person, or no longer
-  qualifies is skipped and keeps waiting for a person, and so is one found more than LATE (15 min, or three loop
-  intervals) after it was due (Athena wasn't running).
+  Dispatcher.approve (via "auto_send", note "auto_send:<mode>", strict_helpdesk_check): the same path a click takes, so
+  policy, can_approve, scope, the audit log and idempotent delivery all apply. When the helpdesk can't be asked whether
+  a teammate already answered, the draft stays pending for a person instead of going out. A draft that changed, was
+  handled by a person, or no longer qualifies is skipped and keeps waiting for a person, and so is one found more than
+  LATE (15 min, or three loop intervals) after it was due (Athena wasn't running).
 - The audit log names the person: autosend.scheduled, draft.approved (via auto_send), dispatch.sent, autosend.sent;
   autosend.cancelled names whoever cancelled.
 """
@@ -76,6 +82,8 @@ LATE = timedelta(minutes=15)  # a send found this long after it was due (or 3 lo
 VIA = "auto_send"  # approvals.via on the approval Athena records for the person
 KINDS = ("reply", "info_request", "followup")
 ROUTINE_MAX_CHARS = 1200
+# Fixed wording from code (the supervisor's follow-up templates), not a model's: there is no confidence to read.
+TEMPLATE_AUTHORS = ("supervisor",)
 CUSTOMER_SIGNALS = ("refund", "cancel", "legal")  # signals.py; churn and public talk raise an At risk flag instead
 
 REASONS = {
@@ -91,6 +99,9 @@ REASONS = {
     "person_off": "This person hasn't turned on auto-send.",
     "may_not_approve": "This person couldn't approve the reply themselves.",
     "written_by_person": "A person wrote this draft, so it waits for a person.",
+    "requested_in_chat": "Someone asked for this draft, so it waits for a person.",
+    "low_confidence": "Athena isn't sure enough of this reply.",
+    "paused": "An Admin paused auto-send.",
     "flagged": "The case or the customer is flagged.",
     "security": "It's about a security matter.",
     "customer_risk": "The customer wrote about a refund, a cancellation or legal action.",
@@ -101,6 +112,7 @@ REASONS = {
     "uncited_evidence": "Routine replies rest only on cited knowledge, and this one has other evidence.",
     "too_long": f"Routine replies are at most {ROUTINE_MAX_CHARS} characters.",
     "cap": "This person's daily auto-send limit is reached.",
+    "team_cap": "The team's daily auto-send limit is reached.",
     "changed": "The draft changed after it was scheduled.",
     "reassigned": "The case was reassigned after it was scheduled.",
     "late": "Athena wasn't running when it was due, so it waits for a person.",
@@ -226,11 +238,19 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     def held(reason: str, detail: str = "") -> Verdict:
         return _no(reason, detail, mode=mode, user_id=person.id)
 
+    if paused(db):  # the run-time off switch (pause/resume below), read every time
+        return held("paused")
     policy = Policy(config)
     if not policy.can_approve(person, draft.required_level, case.product_id) or not scope_for(person).allows_case(case):
         return held("may_not_approve")
     if identity.get(draft.created_by) is not None:
         return held("written_by_person", f"Written by {draft.created_by}.")
+    requested_by = (draft.meta or {}).get("requested_by")
+    if requested_by:  # asked for in a chat, the CLI or an MCP client: a person sends it, never Athena in the owner's name
+        return held("requested_in_chat", f"Asked for by {requested_by}.")
+    least = config.auto_send.min_confidence
+    if draft.created_by not in TEMPLATE_AUTHORS and (draft.confidence is None or draft.confidence < least):
+        return held("low_confidence", f"{draft.confidence or 0:.0%} is under {least:.0%}.")
     with db.session() as s:
         flagged = _flags(s, case, config)
         inbound = list(s.scalars(select(Message.body).where(Message.case_id == case.id, Message.direction == "inbound")
@@ -259,6 +279,11 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
         used = _used_today(s, person.id, profile, at, reserved)
     if used >= cap:
         return held("cap", f"{used} of {cap} today.")
+    team_cap = int(config.auto_send.team_daily_cap)
+    with db.session() as s:
+        team_used = _team_used_today(s, config, at, reserved)
+    if team_used >= team_cap:
+        return held("team_cap", f"{team_used} of {team_cap} for the team today.")
     plan = AutoSendPlan(draft_id=draft.id, revision=draft.revision, content_hash=draft.content_hash, case_id=case.id,
                         product_id=case.product_id, user_id=person.id, mode=mode, due_at=at + DELAY)
     return Verdict(mode=mode, user_id=person.id, plan=plan)
@@ -335,6 +360,34 @@ def _used_today(s: Any, user_id: str, profile: Profile, at: datetime, reserved: 
     rows = s.scalars(select(AutoSend.id).where(AutoSend.user_id == user_id, AutoSend.status.in_(("scheduled", "sending", "sent")),
                                                AutoSend.created_at >= _day_start(profile, at)))
     return len([r for r in rows if r != reserved])
+
+
+def _team_used_today(s: Any, config: Config, at: datetime, reserved: str | None) -> int:
+    """Everyone's auto-sends today, counted like one person's, with the day in the organization's time zone."""
+    day = _day_start(Profile(timezone=config.timezone), at)
+    rows = s.scalars(select(AutoSend.id).where(AutoSend.org_id == config.organization_id,
+                                               AutoSend.status.in_(("scheduled", "sending", "sent")), AutoSend.created_at >= day))
+    return len([r for r in rows if r != reserved])
+
+
+# ----- the run-time switch ---------------------------------------------------------------------------------------
+
+
+def paused(db: Database) -> bool:
+    """True while an Admin has paused auto-send for everyone. Read on every evaluation, so it takes effect at once."""
+    return bool(db.kv_get(FEATURE, "paused"))
+
+
+def pause(athena: Any, by: str) -> None:
+    """Stop every auto-send now: scheduled ones are skipped when due and wait for a person. Undo with resume()."""
+    athena.db.kv_set(FEATURE, "paused", {"by": by, "at": now().isoformat(timespec="seconds") + "Z"})
+    athena.db.audit(athena.config.organization_id, by, "auto_send.paused")
+
+
+def resume(athena: Any, by: str) -> None:
+    """Let auto-send run again, within every other rule."""
+    athena.db.kv_set(FEATURE, "paused", None)
+    athena.db.audit(athena.config.organization_id, by, "auto_send.resumed")
 
 
 # ----- the service ---------------------------------------------------------------------------------------------
@@ -453,7 +506,7 @@ class AutoSender:
             return self._end(row, "skipped", "reassigned")
         try:  # the same approval a click makes: policy, can_approve, scope and the audit log all apply
             sent = await self.dispatcher.approve(draft.id, row.user_id, revision=row.revision, content_hash=row.content_hash,
-                                                 via=VIA, note=f"auto_send:{verdict.mode}")
+                                                 via=VIA, note=f"auto_send:{verdict.mode}", strict_helpdesk_check=True)
         except DispatchError as e:
             return self._end(row, "failed", "dispatch", str(e)[:500])
         except Exception as e:

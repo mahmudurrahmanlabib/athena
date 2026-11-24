@@ -265,6 +265,14 @@ class RiskFlagsConfig(BaseModel):
     reopen_threshold: int = Field(2, ge=1)  # reopened this many times: at risk
 
 
+class AutoSendConfig(BaseModel):
+    """Limits on auto-send (`features: {auto_send: true}`) for the whole team, on top of each product's and each person's
+    own choice and the person's daily cap."""
+
+    min_confidence: float = Field(0.8, ge=0, le=1)  # a draft Athena is less sure of than this waits for a person
+    team_daily_cap: int = Field(100, ge=0)  # auto-sends for the whole team per day (config.timezone), scheduled ones included
+
+
 class EmbeddingsConfig(BaseModel):
     """The embeddings endpoint for hybrid search (`features: {hybrid_search: true}`): any OpenAI-compatible
     POST /embeddings, such as OpenAI, Ollama (http://localhost:11434/v1), vLLM, LiteLLM or Voyage."""
@@ -337,6 +345,7 @@ class Config(BaseModel):
     techwatch: TechWatchConfig = Field(default_factory=TechWatchConfig)
     feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
     risk_flags: RiskFlagsConfig = Field(default_factory=RiskFlagsConfig)
+    auto_send: AutoSendConfig = Field(default_factory=AutoSendConfig)
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
 
     _source_path: str | None = PrivateAttr(default=None)
