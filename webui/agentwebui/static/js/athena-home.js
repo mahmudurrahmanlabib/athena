@@ -28,6 +28,8 @@ export function takeLoaded(path) {
   handed.delete(path);
   return hit && Date.now() - hit.at < HAND_FOR ? hit.answer : null;
 }
+// Signing out: what was fetched for the last person is never handed to the next one.
+export function forgetLoaded() { handed.clear(); asked = null; }
 
 // Which morning the home showed last (all products, or one product's), so the loader asks for the one it will show.
 const MORNING = 'athenaMorningPath';
