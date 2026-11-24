@@ -10,6 +10,8 @@ import { SystemState } from './states.js';
 import { speak } from './voice.js';
 import { ChatSetupPanel } from './athena-setup.js';
 import { OwlMark, ATHENA_AGENT } from './athena-kit.js';
+import { ProductLogo } from './athena-product.js';
+import { productOfChat } from './athena-pick.js';
 import { AthenaBell } from './athena-bell.js';
 import { SharedBanner, canShare, leaveChat } from './athena-share.js';
 
@@ -83,6 +85,9 @@ function ChatHeader({ chat, live }) {
   const isAgent = chat.kind === 'agent';
   const info = describeTarget(chatTarget(chat), config);
   const project = projects.find((p) => p.id === chat.project_id);
+  // The Athena product the chat is in (its chat project's athena_product): its logo and name lead the crumbs.
+  const products = useStore((s) => (s.config?.athena?.enabled ? s.athenaProjects : null));
+  const product = productOfChat(chat, projects, products);
   const remove = () => confirm({ title: 'Delete this chat?', danger: true, action: 'Delete chat',
     body: `“${chat.title || 'New chat'}” and its messages are removed for good.`, onConfirm: () => deleteChat(chat.id) });
   const rename = () => store.set({ overlay: { type: 'rename', id: chat.id, title: chat.title || '' } });
@@ -105,12 +110,13 @@ function ChatHeader({ chat, live }) {
   return html`<header class="chat-header">
     <button class="ib phone-only" aria-label="Open menu" onClick=${() => store.set({ drawer: true })}><${Icon} name="menu" /></button>
     <div class="crumbs">
+      ${product && isAgent && html`<span class="crumb-root crumb-product" title=${product.name}><${ProductLogo} project=${product} size=${16} />${product.name}</span><span class="crumb-sep">/</span>`}
       ${isAgent && chat.target === ATHENA_AGENT && config?.athena?.enabled
         ? html`<a class="crumb-root" href="#/athena" title=${chat.cwd}><${OwlMark} size=${16} />Athena</a>`
         : isAgent
         ? html`<a class="crumb-root" href=${config?.roots?.length ? `#/files?path=${encodeURIComponent(chat.cwd)}` : '#/'} title=${chat.cwd}
             onClick=${(e) => { if (!config?.roots?.length) { e.preventDefault(); } }}><${Icon} name="folder" size=${13} />${basename(chat.cwd)}</a>`
-        : project ? html`<span class="crumb-root"><${Icon} name="layers" size=${13} />${project.name}</span>`
+        : project ? html`<span class="crumb-root">${product ? html`<${ProductLogo} project=${product} size=${16} />` : html`<${Icon} name="layers" size=${13} />`}${project.name}</span>`
         : html`<a class="crumb-root" href="#/" onClick=${(e) => { e.preventDefault(); newChat(); }}><span class="crumb-dot"></span>${config?.brand?.name || 'AgentWebUI'}</a>`}
       <span class="crumb-sep">/</span>
       <button class="crumb-title" ref=${titleMenu.ref} aria-haspopup="menu" aria-expanded=${titleMenu.open} onClick=${titleMenu.toggle}>

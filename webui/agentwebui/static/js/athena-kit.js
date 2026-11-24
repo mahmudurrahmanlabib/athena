@@ -20,12 +20,18 @@ export function OwlMark({ size = 28, label }) {
     <img src=${OWL} alt="" width=${owl} height=${owl} /></span>`;
 }
 
-// A page in Athena's console (ATHENA_CONSOLE_URL), or null without one: then there is no link to show.
+// A page in Athena's console (ATHENA_CONSOLE_URL), or null without one: then there is no link to show. A path from
+// Athena that starts with "/" (a product's logo, a photo) is on Athena's host, so it goes on the console's origin, not
+// under ATHENA_CONSOLE_URL's own path (that is often https://<host>/account, and /account/products/… is no page).
 export function consoleHref(path) {
   const base = store.get().consoleUrl;
   if (!base) return null;
-  if (/^https?:\/\//i.test(path || '')) return path;
-  return `${base.replace(/\/+$/, '')}/${String(path || '').replace(/^\/+/, '')}`;
+  const p = String(path || '');
+  if (/^https?:\/\//i.test(p)) return p;
+  if (p.startsWith('/') && !p.startsWith('//')) {
+    try { return `${new URL(base).origin}${p}`; } catch { return null; }
+  }
+  return `${base.replace(/\/+$/, '')}/${p.replace(/^\/+/, '')}`;
 }
 
 // The signed-in person's first name: Athena's account, else USER_NAME in .env.
