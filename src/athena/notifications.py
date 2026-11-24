@@ -16,6 +16,9 @@ Derived at the moment a person looks, only from records they may see; nothing is
                every Admin), until a check finds it back (freescout_people.py)
 - role         someone changed their role or approval level in the last 14 days (Settings → People, the API, or
                athena.yaml at start), from the audit log: who did it and what they approve now
+- system       something is down (Admins, and whoever manages connections): a team channel whose notices haven't
+               arrived for 10 minutes, the team's AI unreachable for 10 minutes, a background step failing
+               (health.down). It stays unread until the condition clears.
 An item is unread when it happened after their "seen up to" time.
 
     for_principal(athena, principal, limit=20) -> [{id, kind, title, detail, href, at, tone, unread}]
@@ -115,14 +118,14 @@ def _collect(athena: Athena, principal: Principal, *, at: datetime | None = None
     principal = athena.identity.get(principal.id) or principal
     items: list[dict[str, Any]] = []
     for source in (_approvals, _new_cases, _assigned, _incidents, _auto_sends, _failed_sends, _knowledge, _passwords, _freescout,
-                   _roles):
+                   _roles, _system):
         try:
             items += source(athena, principal, at)[:PER_KIND]
         except Exception:  # one source failing leaves the others
             log.exception("notification source %s failed", source.__name__)
     seen = seen_at(athena, principal.id)
     for i in items:
-        i["unread"] = seen is None or i["at"] > seen
+        i["unread"] = i.pop("sticky", False) or seen is None or i["at"] > seen
     items.sort(key=lambda i: i["at"], reverse=True)
     return items
 
@@ -375,6 +378,20 @@ def _roles(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
                              f"{who} changed your approval level from L{d.get('from_level')} to L{level}.", "/account",
                              r.created_at, "ok" if level > (d.get("from_level") or 0) else "warn"))
     return out[:5]
+
+
+def _system(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    """Something is down. Only for the people who can fix it; unread for as long as it stays down."""
+    if p.role != "admin" and not permissions.allows(p, "connections"):
+        return []
+    from .health import down
+
+    out = []
+    for d in down(athena, at=at, bell=True):
+        item = _item("system", d["key"], d["title"], d["detail"][:200], "/settings/health", d["since"], "bad")
+        item["sticky"] = True
+        out.append(item)
+    return out
 
 
 def as_json(item: dict[str, Any]) -> dict[str, Any]:

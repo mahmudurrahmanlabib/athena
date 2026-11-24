@@ -18,13 +18,14 @@ from sqlalchemy import func, select
 
 from .db import AgentRun, Case, ScheduledJob, SchemaMigration, now
 from .events import OPEN_STATUSES
+from .health import down, time_words
 from .overview import ago, ago_iso, duty
 
 if TYPE_CHECKING:
     from .runtime import Athena
 
 AREA_GROUP = {"model": "model", "accounts": "people", "sign-in": "people", "reviewers": "people", "secrets": "secrets",
-              "web": "webhooks", "features": "features", "connectors": "connectors", "mcp": "mcp"}
+              "web": "webhooks", "features": "features", "connectors": "connectors", "mcp": "mcp", "supervisor": "supervisor"}
 WORDS = {"ok": "OK", "warn": "Check", "bad": "Needs you"}
 
 
@@ -101,8 +102,10 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
          f"{len(waiting)} waiting · {len(breached)} late", "warn" if breached else "")
     _row(g, "Follow-ups due today", "Promises Athena keeps on a schedule", str(followups))
     notify = [c.name for c in athena.connectors.with_capability("notify")]
-    _row(g, "Alerts go to", "Even when the model is down", ", ".join(notify) if notify else "Only the console",
-         "" if notify else "warn")
+    failing = {d["key"].removeprefix("notify:"): d["since"] for d in down(athena, at=at) if d["key"].startswith("notify:")}
+    _row(g, "Alerts go to", "Even when the model is down" if not failing else "Undelivered notices wait and are tried again",
+         ", ".join(f"{n}: not arriving since {time_words(failing[n], at)}" if n in failing else n for n in notify) if notify else "Only the console",
+         "bad" if failing else "" if notify else "warn")
 
     # people
     g = groups["people"]

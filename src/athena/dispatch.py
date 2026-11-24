@@ -7,18 +7,20 @@ import inspect
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from . import routines
 from .connectors.base import ConnectorSet, Delivery
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
+from .db_notices import Notice
 from .helpdesk import ATHENA, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
+from .redact import forget_known
 from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
@@ -55,6 +57,14 @@ NOTICE_KINDS = (
     "risk_flag",         # a case was flagged VIP, at risk, refund, angry or legal (riskflags)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
+# The team notice outbox (db_notices.py). A channel that failed CIRCUIT_AFTER times in a row isn't tried with every new
+# notice (its circuit is open): new notices wait for its next try, which backs off up to an hour.
+NOTIFY_HEALTH_NS = "notify_health"
+CIRCUIT_AFTER = 5
+NOTICE_CLAIM = timedelta(minutes=10)  # a notice being tried isn't tried again before this, so it is never sent twice
+NOTICE_KEEP = timedelta(hours=24)  # an undelivered alert older than this is dropped, not sent late
+APPROVAL_NOTICE_KEEP = timedelta(hours=72)  # an approval request is worth more, while its draft still waits
+NOTICE_HISTORY = timedelta(days=7)
 
 
 class DispatchError(Exception):
@@ -462,11 +472,142 @@ class Dispatcher:
             case = draft["case_id"]
         extra = {"case": self.case_brief(case), "kind": kind}
         for conn in self.connectors.with_capability("notify"):
-            accepts = _notify_params(conn)
-            try:
-                await conn.notify(text, draft=draft, **{k: v for k, v in extra.items() if k in accepts and v is not None})
-            except Exception:
-                log.exception("notify via %s failed", conn.name)
+            # Recorded before it is tried, so a channel that refuses it can't lose it: drain_notices() tries again.
+            held = self._held_until(conn.name)
+            if held is not None and held > now():
+                self._record_notice(conn.name, text, kind, draft, extra["case"], next_try_at=held)
+                continue  # the circuit is open: this channel failed again and again, so new notices wait for its next try
+            notice_id = self._record_notice(conn.name, text, kind, draft, extra["case"], next_try_at=now() + NOTICE_CLAIM)
+            await self._try_notice(conn, notice_id, text, draft=draft, extra=extra)
+
+    def notify_health(self, connector: str) -> dict[str, Any]:
+        """How a team channel's notices are going: {failing_since, failures, last_error, last_ok, next_try_at}."""
+        return dict(self.db.kv_get(NOTIFY_HEALTH_NS, connector) or {})
+
+    def notices_waiting(self, connector: str | None = None) -> int:
+        """Team notices still waiting to be delivered (to one channel, or to any)."""
+        with self.db.session() as s:
+            stmt = select(func.count()).select_from(Notice).where(Notice.org_id == self.org_id, Notice.status == "pending")
+            if connector is not None:
+                stmt = stmt.where(Notice.connector == connector)
+            return int(s.scalar(stmt) or 0)
+
+    def _held_until(self, connector: str) -> datetime | None:
+        """When a channel whose circuit is open (CIRCUIT_AFTER failures in a row) may be tried next; None while closed."""
+        health = self.notify_health(connector)
+        return _parse(health.get("next_try_at")) if int(health.get("failures") or 0) >= CIRCUIT_AFTER else None
+
+    def _record_notice(self, connector: str, text: str, kind: str | None, draft: dict[str, Any] | None,
+                       case: dict[str, Any] | None, *, next_try_at: datetime) -> str:
+        # A JSON-safe copy: a retry hands the channel the same draft and case it would have had the first time.
+        payload = json.loads(json.dumps({"draft": draft, "case": case}, default=str))
+        with self.db.session() as s:
+            row = Notice(org_id=self.org_id, connector=connector, kind=kind, text=text, payload=payload, status="pending",
+                         attempts=0, next_try_at=next_try_at)
+            s.add(row)
+            s.flush()
+            return row.id
+
+    async def _try_notice(self, conn: Any, notice_id: str, text: str, *, draft: dict[str, Any] | None,
+                          extra: dict[str, Any]) -> bool:
+        """One attempt to hand a recorded notice to its channel. The row is already marked as being tried (its next try
+        is NOTICE_CLAIM away), so a slow channel can't be handed it twice."""
+        accepts = _notify_params(conn)
+        try:
+            await conn.notify(text, draft=draft, **{k: v for k, v in extra.items() if k in accepts and v is not None})
+        except Exception as e:
+            error = forget_known(f"{type(e).__name__}: {e}")[:300]
+            with self.db.session() as s:
+                row = s.get(Notice, notice_id)
+                attempts = (row.attempts if row is not None else 0) + 1
+                if row is not None:
+                    row.attempts, row.last_error = attempts, error
+                    row.next_try_at = now() + timedelta(minutes=min(2 ** attempts, 60))
+            health = self.notify_health(conn.name)
+            failures = int(health.get("failures") or 0) + 1
+            self.db.kv_set(NOTIFY_HEALTH_NS, conn.name, {
+                **health, "failing_since": health.get("failing_since") or now().isoformat() + "Z", "failures": failures,
+                "last_error": error, "next_try_at": (now() + timedelta(minutes=min(2 ** failures, 60))).isoformat() + "Z"})
+            # One line, no traceback: a dead channel would otherwise fill the log with the same stack every minute.
+            log.warning("notify via %s failed (%d): %s", conn.name, attempts, error)
+            return False
+        with self.db.session() as s:
+            row = s.get(Notice, notice_id)
+            if row is not None:
+                row.status, row.attempts, row.sent_at, row.next_try_at = "sent", row.attempts + 1, now(), None
+        health = self.notify_health(conn.name)
+        self.db.kv_set(NOTIFY_HEALTH_NS, conn.name, {"failing_since": None, "failures": 0, "last_error": health.get("last_error"),
+                                                     "last_ok": now().isoformat() + "Z", "next_try_at": None})
+        return True
+
+    async def drain_notices(self, limit: int = 20) -> int:
+        """Retry the team notices that are due, oldest first (a tick step). Returns how many went out.
+
+        A notice nobody could deliver for a day is dropped (a day-old "gone quiet" alert is noise); an approval
+        request is kept for three days, and dropped sooner once its draft was decided or revised (its buttons would
+        no longer work). A channel that fails again is skipped for the rest of the pass."""
+        at = now()
+        pending = (Notice.org_id == self.org_id) & (Notice.status == "pending")
+        with self.db.session() as s:
+            s.execute(update(Notice).where(pending, or_(Notice.kind.is_(None), Notice.kind != "approval"),
+                                           Notice.created_at < at - NOTICE_KEEP)
+                      .values(status="dropped", next_try_at=None).execution_options(synchronize_session=False))
+            s.execute(update(Notice).where(pending, Notice.kind == "approval", Notice.created_at < at - APPROVAL_NOTICE_KEEP)
+                      .values(status="dropped", next_try_at=None).execution_options(synchronize_session=False))
+            # Sent and dropped notices are kept a week, for anyone looking into what went out, then let go.
+            s.execute(delete(Notice).where(Notice.org_id == self.org_id, Notice.status != "pending",
+                                           Notice.created_at < at - NOTICE_HISTORY).execution_options(synchronize_session=False))
+            due = list(s.execute(select(Notice.id, Notice.connector, Notice.next_try_at).where(
+                pending, or_(Notice.next_try_at.is_(None), Notice.next_try_at <= at))
+                .order_by(Notice.created_at).limit(max(limit, 0) * 10)))
+        channels = {c.name: c for c in self.connectors.with_capability("notify")}
+        blocked: set[str] = set()
+        tried = sent = 0
+        for notice_id, name, due_at in due:
+            if tried >= limit:
+                break
+            if name in blocked:
+                continue
+            conn = channels.get(name)
+            if conn is not None and (held := self._held_until(name)) is not None and held > at:
+                blocked.add(name)
+                continue
+            # Claimed before it is tried, so two passes (or two processes) never send one notice twice.
+            with self.db.session() as s:
+                same = Notice.next_try_at.is_(None) if due_at is None else Notice.next_try_at == due_at
+                claimed = s.execute(update(Notice).where(Notice.id == notice_id, Notice.status == "pending", same)
+                                    .values(next_try_at=at + NOTICE_CLAIM).execution_options(synchronize_session=False)).rowcount
+                row = s.get(Notice, notice_id) if claimed else None
+                if row is None:
+                    continue
+                text, payload, kind = row.text, dict(row.payload or {}), row.kind
+                if conn is None:
+                    row.status, row.last_error, row.next_try_at = "failed", "this team channel was removed", None
+                    continue
+                draft = payload.get("draft")
+                if draft and self._decided(s, draft):
+                    row.status, row.last_error, row.next_try_at = "dropped", "the draft was decided or revised meanwhile", None
+                    continue
+            tried += 1
+            if await self._try_notice(conn, notice_id, text, draft=draft, extra={"case": payload.get("case"), "kind": kind}):
+                sent += 1
+            else:
+                blocked.add(name)
+        return sent
+
+    @staticmethod
+    def _decided(s: Any, draft: dict[str, Any]) -> bool:
+        """An approval notice's draft is no longer the one waiting: approved, rejected or revised since."""
+        d = s.get(Draft, str(draft.get("id") or ""))
+        return d is None or d.status != "pending" or d.revision != draft.get("revision")
+
+
+def _parse(value: Any) -> datetime | None:
+    """A kv timestamp ("2026-11-20T10:00:00Z") as the database's naive UTC, or None."""
+    try:
+        return datetime.fromisoformat(str(value).removesuffix("Z")) if value else None
+    except ValueError:
+        return None
 
 
 def _notify_params(conn: Any) -> set[str]:

@@ -293,6 +293,9 @@ class Athena:
             if ok:
                 stats[key] = value
         await self._step("daily_briefing", self._maybe_daily_briefing)
+        ok, notices = await self._step("notices", self.dispatcher.drain_notices)  # team notices a channel refused before
+        if ok:
+            stats["notices"] = notices
         try:
             if (watch := await self.techwatch.tick()) is not None:
                 stats["techwatch"] = watch
