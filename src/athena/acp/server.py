@@ -334,6 +334,11 @@ class AcpServer:
                 await listener.text("I don't recognize the account this message came from, so I can't act on it. "
                                     "Sign out and in again; if it keeps happening, ask an Admin.")
                 return {"stopReason": "end_turn"}
+            # A chat is its first named person's (session/new or their first prompt): a prompt for anyone else, or for
+            # nobody, never runs with that person's chat and history. An editor's session, named by nobody, stays open.
+            if session.person is not None and person != session.person:
+                await listener.text("This chat belongs to someone else.")
+                return {"stopReason": "end_turn"}
             if text.startswith("/"):
                 return {"stopReason": await self._command(session, text, listener, principal)}
             await self._settle_model(session, person if principal is not None else None)

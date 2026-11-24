@@ -105,14 +105,14 @@ async def prompt_meta(request: web.Request, chat: dict) -> dict | None:
     acts with that person's access, runs on their own Claude Code or Codex and asks them, not her operator, to confirm
     a change (Athena already said who the session belongs to: athena_auth.session_of, cached); and the Athena product
     the chat's project stands for (config.athena_product), so she uses that product's knowledge only. None for any
-    other agent."""
+    other agent. With per-person sign-in and nobody named, nothing is sent: Athena would act for her operator."""
     bridge = request.app[BRIDGE]
     target = str(chat.get("target") or "")
     if chat.get("kind") != "agent" or target not in bridge.agents:
         return None
     person = await person_meta(request, target)
-    if bridge.per_person and person is None:
-        return None  # signed in per person, but no person: say nothing
+    if bridge.per_person and person is None:  # signed in per person, but Athena named nobody: never send it unnamed
+        raise web.HTTPUnauthorized(text='{"error": "sign in first"}', content_type="application/json")
     meta: dict[str, str] = dict((person or {}).get("athena") or {})
     product = _chat_product(request, chat)
     if product:

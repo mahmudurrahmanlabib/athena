@@ -58,6 +58,7 @@ class Slack(ChatBot):
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self._seen: deque[str] = deque(maxlen=500)
+        self._teams: set[str] = set()  # the workspaces this app is installed in, from the events Slack sends
 
     # ----- the Web API ---------------------------------------------------------------------
 
@@ -159,8 +160,15 @@ class Slack(ChatBot):
         return [(m.get("ts", ""), "" if m.get("bot_id") else m.get("user", ""), m.get("text", "")) for m in msgs]
 
     async def lookup_email(self, user: str) -> str | None:
+        """The email Slack reports for a member of this workspace. None for a guest or someone from another
+        organization (Slack Connect): their email says who they are elsewhere, not who they are in Athena."""
         data = await self.read("users.info", user=user)
-        return ((data.get("user") or {}).get("profile") or {}).get("email")
+        u = data.get("user") or {}
+        if u.get("is_restricted") or u.get("is_ultra_restricted") or u.get("is_stranger"):
+            return None
+        if u.get("team_id") and self._teams and u["team_id"] not in self._teams:
+            return None
+        return (u.get("profile") or {}).get("email")
 
     async def open_reject_dialog(self, trigger: str, value: str, channel: str, message_id: str, thread: str | None) -> bool:
         meta = json.dumps({"value": value, "channel": channel, "ts": message_id, "thread": thread})
@@ -225,6 +233,7 @@ class Slack(ChatBot):
             return
         self._seen.append(event_id)
         me = {a.get("user_id") for a in data.get("authorizations") or [] if a.get("is_bot")}
+        self._teams.update(a["team_id"] for a in data.get("authorizations") or [] if a.get("is_bot") and a.get("team_id"))
         if ev.get("bot_id") or ev.get("subtype") or not ev.get("user") or ev.get("user") in me:
             return  # Athena's own posts, edits, joins and other bots
         if ev.get("type") == "app_mention":

@@ -4,7 +4,8 @@
   for that case goes in its thread.
 - Approval cards with Approve, Reject (with a reason) and Edit in console. A click is only a request: the dispatcher
   checks the reviewer, their level, the revision and the content hash, exactly as for every other surface.
-- Identity: a chat user is a Principal by their chat user id, or by email. Unmapped users can ask, never approve.
+- Identity: a chat user is a Principal by their chat user id, or by a member's email. Unmapped users can ask about what
+  everyone may see; they never change or approve anything.
 - @Athena and DMs: answered by Athena with the thread (and its case) as context, under the same autonomy gate.
   No permission prompts here, so an L3+ tool call becomes a draft that waits for approval like any other.
 - /athena inbox | approvals | case <id> | briefing | help, through commands.py, as the mapped reviewer.
@@ -251,6 +252,8 @@ class ChatBot(Connector):
                     log.warning("%s: could not look up %s's email", self.name, user, exc_info=True)
                     self._emails.pop(user, None)
             found = ids.find_by_email(self._emails.get(user))
+            if found is not None and found.chat_id(self.surface) not in (None, str(user)):
+                found = None  # that account is linked to another chat user: an email alone doesn't make this one them
         if found is None and self.team is not None:
             found = ids.get(self.team.linked(self.surface, user))
         return found
@@ -433,14 +436,16 @@ class ChatBot(Connector):
         except Exception as e:  # BrainUnavailable, or a failed run: say so in the thread instead of going quiet
             log.exception("%s: answering %s failed", self.name, msg.user)
             text = f"I couldn't answer that ({type(e).__name__}: {e})."
-        shown = text if msg.dm else private(text)
+        shown = text if msg.dm and who is not None else private(text)  # nobody known: no contact details, even in a DM
         await self.update(placeholder.channel, placeholder.id, self.markup(self.escape(shown)[:12000]))
 
     def prompt(self, msg: ChatMessage, who: Any, case_id: str | None, earlier: list[tuple[str, str, str]]) -> str:
         if who is not None:
             asker = f"{who.display_name} (reviewer `{who.id}`, may approve up to L{who.max_level})"
         else:
-            asker = "a teammate who isn't mapped to a reviewer (they may ask, but can't approve anything)"
+            asker = ("a teammate who isn't mapped to a reviewer, so Athena can't tell who they are. Answer only from what "
+                     "everyone may see: nothing changes for them, no case opens for them, and they can't approve anything. "
+                     "If they need more, tell them to ask an Admin to link their chat account")
         parts = [
             f"<assignment>\nA teammate is talking to you in {self.label} ({'a DM' if msg.dm else 'a channel thread'}). "
             f"From: {asker}.\nAnswer briefly in Markdown for a chat window. Nothing you write here reaches a customer: "

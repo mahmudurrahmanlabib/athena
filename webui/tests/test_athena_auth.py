@@ -339,6 +339,37 @@ async def test_a_message_to_athena_says_who_sent_it(settings_for, client_for, fa
     assert metas == ['meta:{"athena":{"person":"sam"}}']
 
 
+async def test_a_message_to_athena_for_nobody_is_never_sent(settings_for, client_for, fake_athena, monkeypatch, tmp_path):
+    """With per-person sign-in, a message Athena can't put a name to (the session lookup came back with no person)
+    is refused with a 401 before anything is kept or sent: unnamed, Athena would act for her operator."""
+    from agentwebui import athena
+
+    from .conftest import events
+
+    monkeypatch.setenv("FAKE_MODE", "echo")
+    log = tmp_path / "methods.log"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    url = str(fake_athena.make_url("")).rstrip("/")
+    base = settings_for(athena_url=url, auth_mode="athena")
+    agents = (*base.agents, config.Agent("athena", "Athena", base.agents[0].command, base.agents[0].cwd))
+    client = await client_for(base.__class__(**{**base.__dict__, "agents": agents}))
+    await sign_in(client)
+    chat = await (await client.post("/api/chats", json={"target": "agent:athena"})).json()
+    await events(await client.post(f"/api/chats/{chat['id']}/messages", json={"text": "hi"}))
+    store = client.server.app[server.STORE]
+    kept = len(store.messages(chat["id"]))
+
+    async def nobody(request, agent_id):
+        return None
+
+    monkeypatch.setattr(athena, "person_meta", nobody)
+    for path, body in ((f"/api/chats/{chat['id']}/messages", {"text": "and now?"}), (f"/api/chats/{chat['id']}/retry", {})):
+        r = await client.post(path, json=body)
+        assert r.status == 401 and (await r.json()) == {"error": "sign in first"}, path
+    assert len(store.messages(chat["id"])) == kept
+    assert log.read_text().split().count("session/prompt") == 1
+
+
 async def test_a_message_to_athena_names_the_product_its_project_stands_for(settings_for, client_for, fake_athena, monkeypatch,
                                                                            tmp_path):
     """Knowledge is per product: a chat in a project linked to an Athena product (config.athena_product) tells Athena

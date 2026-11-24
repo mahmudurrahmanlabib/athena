@@ -132,3 +132,39 @@ async def test_rejected_permission_does_not_run(athena):
     await pipe.wait_for(lambda m: m.get("id") == rid)
     assert ran == []
     task.cancel()
+
+
+async def test_a_session_is_its_first_persons(athena):
+    """The chat app names the signed-in person on every prompt. A chat is its first named person's: a prompt naming
+    someone else, or nobody, is refused in one line and runs nothing. An editor's session (nobody named) stays open."""
+    athena.brain.provider._client = FakeClient([response(text_block("Editor answer.")), response(text_block("Second."))])
+
+    def said(pipe) -> list[str]:
+        return [m["params"]["update"]["content"]["text"] for m in pipe.out if m.get("method") == "session/update"
+                and m["params"]["update"].get("sessionUpdate") == "agent_message_chunk"]
+
+    async def prompt(pipe, sid: str, text: str, person: str | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}
+        if person:
+            params["_meta"] = {"athena": {"person": person}}
+        rid = pipe.send("session/prompt", params)
+        return (await pipe.wait_for(lambda m: m.get("id") == rid, timeout=30))["result"]
+
+    pipe, task, _, editor = await _start(athena)
+    rid = pipe.send("session/new", {"cwd": "/tmp", "mcpServers": [], "_meta": {"athena": {"person": "agent"}}})
+    agents = (await pipe.wait_for(lambda m: m.get("id") == rid))["result"]["sessionId"]
+    for who in ("junior", None):  # someone else, or nobody, in agent's chat
+        assert (await prompt(pipe, agents, "/approvals", who))["stopReason"] == "end_turn"
+        assert said(pipe)[-1] == "This chat belongs to someone else."
+        assert (await prompt(pipe, agents, "what's waiting?", who))["stopReason"] == "end_turn"
+        assert said(pipe)[-1] == "This chat belongs to someone else."
+    assert athena.brain.provider._client.requests == []  # nothing ran
+    # The editor's session, named by nobody, answers with nobody named...
+    await prompt(pipe, editor, "what's waiting?")
+    assert said(pipe)[-1] == "Editor answer."
+    # ...until a person speaks in it: from then on it is theirs.
+    await prompt(pipe, editor, "hi", "agent")
+    assert said(pipe)[-1] != "This chat belongs to someone else."
+    await prompt(pipe, editor, "hi", "junior")
+    assert said(pipe)[-1] == "This chat belongs to someone else."
+    task.cancel()

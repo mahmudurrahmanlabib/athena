@@ -835,6 +835,7 @@ async def send_message(request: web.Request) -> web.StreamResponse:
         if chat["kind"] == "agent":
             return _error(422, "an agent remembers the conversation, so its messages can't be edited")
         parent = edited["parent"]
+    meta = await athena.prompt_meta(request, chat)  # Athena hears who wrote it (AUTH_MODE=athena); nobody: 401, nothing kept
     fresh = [f for f in files if (request.app[STORE].get_file(f["id"]) or {}).get("chat_id") == ""]
     request.app[STORE].claim_files([f["id"] for f in files], chat["id"])
     land = await _landing(request, chat)
@@ -844,7 +845,6 @@ async def send_message(request: web.Request) -> web.StreamResponse:
     user = next((m for m in store.messages(chat["id"]) if m["id"] == user["id"]), user)  # with its versions
     if not chat["title"]:
         store.update_chat(chat["id"], title=(text.splitlines()[0] if text else files[0]["name"])[:60])
-    meta = await athena.prompt_meta(request, chat)  # Athena hears who wrote it (AUTH_MODE=athena)
     return await _stream(request, _start(request.app, chat, user, user, acp_meta=meta, land=land))
 
 
@@ -859,8 +859,8 @@ async def retry_reply(request: web.Request) -> web.StreamResponse:
     last = next((m for m in reversed(thread) if m["role"] == "user"), None)
     if last is None:
         return _error(422, "there is no message to answer")
+    meta = await athena.prompt_meta(request, chat)  # before anything changes: nobody named is a 401
     store.update_chat(chat["id"], touch=False, leaf=last["id"])
-    meta = await athena.prompt_meta(request, chat)
     return await _stream(request, _start(request.app, chat, last, None, acp_meta=meta, land=await _landing(request, chat)))
 
 

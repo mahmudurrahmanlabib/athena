@@ -26,6 +26,8 @@ from conftest import FakeClient, make_config, message_event, response, text_bloc
 SECRET = "slack-signing-secret"
 CHANNELS = {"#support": "CSUP", "#alerts": "CALR"}
 EMAILS = {"UAGT": "Agent@Example.com", "UX": "stranger@example.com"}
+# Slack's own facts about a user (users.info), beside the email: guests, people from other organizations.
+USER_FACTS: dict[str, dict[str, Any]] = {}
 
 
 class FakeSlack:
@@ -48,7 +50,8 @@ class FakeSlack:
             self.n += 1
             return httpx.Response(200, json={"ok": True, "channel": CHANNELS.get(body["channel"], body["channel"]), "ts": f"100.{self.n:04d}"})
         if method == "users.info":
-            return httpx.Response(200, json={"ok": True, "user": {"id": body["user"], "profile": {"email": EMAILS.get(body["user"])}}})
+            return httpx.Response(200, json={"ok": True, "user": {"id": body["user"], "profile": {"email": EMAILS.get(body["user"])},
+                                                                  **USER_FACTS.get(body["user"], {})}})
         if method == "conversations.replies":
             return httpx.Response(200, json={"ok": True, "messages": self.replies})
         if method == "conversations.history":
@@ -212,6 +215,26 @@ async def test_email_maps_a_user_without_a_listed_id(tmp_path):
         assert s.scalars(select(Approval).where(Approval.draft_id == d.id)).one().approver == "agent"
 
 
+async def test_a_guest_with_an_admins_email_is_not_the_admin(tmp_path, monkeypatch):
+    athena, bot, fake = build(tmp_path)
+    athena.config.reviewers.append(Reviewer(id="ada", name="Ada Admin", role="admin", max_level=5, token="t",
+                                            email="ada@example.com", slack_user_id="UADA"))
+    others = {"UGUEST": {"is_restricted": True}, "USINGLE": {"is_ultra_restricted": True}, "USTRANGE": {"is_stranger": True},
+              "UCONNECT": {"team_id": "TOTHER"}, "UIMPOSTOR": {"team_id": "THOME"}, "UNEW": {"team_id": "THOME"}}
+    monkeypatch.setattr("test_slack.USER_FACTS", others)
+    monkeypatch.setattr("test_slack.EMAILS", {**EMAILS, **{u: "ada@example.com" for u in others}})
+    # The app learns its own workspace from the events Slack sends it.
+    await send(bot, {"type": "event_callback", "event_id": "EvTeam", "event": {"type": "reaction_added", "user": "UADA"},
+                     "authorizations": [{"user_id": "UBOT", "is_bot": True, "team_id": "THOME"}]})
+    for user in ("UGUEST", "USINGLE", "USTRANGE", "UCONNECT"):  # Slack says they're a guest or from elsewhere
+        assert await bot.principal(user) is None, user
+    # A full member with that email is still not Ada: her account is linked to her own Slack user.
+    assert await bot.principal("UIMPOSTOR") is None
+    assert (await bot.principal("UADA")).id == "ada"
+    athena.config.reviewers[-1] = athena.config.reviewers[-1].model_copy(update={"slack_user_id": None})
+    assert (await bot.principal("UNEW")).id == "ada"  # with no Slack user linked, a member's verified email still maps
+
+
 async def test_level_is_checked_server_side(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
@@ -322,6 +345,20 @@ async def test_dms_are_answered_and_bots_are_ignored(tmp_path):
                          "authorizations": [{"user_id": "UBOT", "is_bot": True}], "event": event})
     await send(bot, dm)  # the same event again
     assert len(fake.calls) == before
+
+
+async def test_an_unmapped_users_dm_answer_hides_contact_details(tmp_path):
+    athena, bot, fake = build(tmp_path, script=[response(text_block("Priya is priya@example.com, +1 555 123 4567.")),
+                                                response(text_block("Priya is priya@example.com, +1 555 123 4567."))])
+
+    def dm(user: str, ts: str) -> dict[str, Any]:
+        return {"type": "event_callback", "event_id": f"EvDM{ts}", "authorizations": [{"user_id": "UBOT", "is_bot": True}],
+                "event": {"type": "message", "channel_type": "im", "user": user, "text": "who is priya?", "ts": ts, "channel": "D1"}}
+
+    await send(bot, dm("UX", "400.0001"))  # nobody known: answered like a channel, contact details hidden
+    assert fake.of("chat.update")[-1]["text"] == "Priya is [email], [phone]."
+    await send(bot, dm("ULEAD", "400.0002"))  # Lena's own DM shows what she may see
+    assert "priya@example.com" in fake.of("chat.update")[-1]["text"]
 
 
 async def test_asks_are_rate_limited(tmp_path):
