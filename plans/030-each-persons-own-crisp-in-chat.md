@@ -76,33 +76,33 @@ blocked; Part A still proceeds.**
 
 ## Current state
 
-- `src/athena/connectors/crisp.py`: `CrispRest` (`:39-73`, REST with the connector's token: `_data`,
+- `src/athena/connectors/crisp.py`: `CrispRest` (`:48-84`, REST with the connector's token: `_data`,
   `unread_conversations`, `messages`, `send(session_id, content, *, note=False)`, `operators()`), `headers`
-  (`:98-101`, Basic `identifier:key`, `X-Crisp-Tier` from setting `tier`, default `plugin`), `deliver` (`:148-150`,
+  (`:108-110`, Basic `identifier:key`, `X-Crisp-Tier` from setting `tier`, default `plugin`), `deliver` (`:158-160`,
   ignores `d.meta`), team tools `<name>_get_conversation` (L0) / `<name>_add_note` (L1) with `features.crisp_history`
-  (`:152-`).
-- `src/athena/agent_setup.py`: `OperatorLink` (`:56-72`), `crisp_inboxes(athena, principal)` (`:197-224`),
-  `find_crisp_operator` (`:227-245`). `/welcome/crisp` (`web/agent.py:245-296`) records which inboxes are yours and
+  (`:162-`).
+- `src/athena/agent_setup.py`: `OperatorLink` (`:57-`), `crisp_inboxes(athena, principal)` (`:202-229`),
+  `find_crisp_operator` (`:232-`). `/welcome/crisp` (`web/agent.py:245-`) records which inboxes are yours and
   which operator you are, by an email or id you type. **Gap:** nothing checks the operator is the person's own.
   Part B replaces the typed claim with a sign-in.
 - `src/athena/freescout_people.py` is the whole pattern to copy for Part B:
-  - the model `FreeScoutPerson` (`:75-90`, secret encrypted with `athena.secret_box.encrypt_json`)
-  - the team server: kv `freescout_people/server` and the env vars `FREESCOUT_MCP_URL` / `FREESCOUT_MCP_TOKEN` (`:101-172`)
-  - `identity_headers` (`:260-276`), `_HttpConnection` (`:278-302`), `PersonSession` (`:304-347`), `explain`
-    (`:350-`), `connect` / `disconnect` / `check` (`:388-463`)
-  - `daily` and `tick` (`:614-652`), `notifications` (`:654-`)
-  - `TOOLS` / `AUDIT` / `chat_tools` / `_handler` / `_status_tool` (`:692-796`)
+  - the model `FreeScoutPerson` (`:76-`, secret encrypted with `athena.secret_box.encrypt_json`)
+  - the team server: kv `freescout_people/server` and the env vars `FREESCOUT_MCP_URL` / `FREESCOUT_MCP_TOKEN` (`:119-172`)
+  - `identity_headers` (`:261-277`), `_HttpConnection` (`:279-303`), `PersonSession` (`:305-349`), `explain`
+    (`:351-`), `connect` / `disconnect` / `check` (`:389-`)
+  - `daily` and `tick` (`:615-653`), `notifications` (`:655-`)
+  - `TOOLS` / `AUDIT` / `chat_tools` / `_handler` / `_status_tool` (`:720-`)
   - routes in `src/athena/web/freescout_people.py`, the card `templates/_freescout_card.html`, and the
     first-day step `/welcome/freescout`
-  - tests in `tests/test_freescout_people_r5.py` (fake server `FakeFreeScoutMcp` `:45-176`; personal-run setup
-    `:187-212`, `:384-390`)
+  - tests in `tests/test_freescout_people_r5.py` (fake server `FakeFreeScoutMcp` `:46-186`; personal-run setup
+    `:188-250`, `:395-400`)
 - `docker-compose.yml:118-140`: the `freescout-mcp` service (profile, `expose` only, read-only, `cap_drop: [ALL]`,
   `MCP_TOKEN`). The crisp-mcp service copies it.
-- `src/athena/mcp_store.py`: MCP servers added in Settings → Tools & MCP (remote only; header values encrypted;
-  allowlist and a level per tool). `suggested_level(tool, default)` (`:52-`) gives destructive tools L5, read-only at
-  most L1.
-- Per-person tools reach a run through `freescout_people.chat_tools` in `runtime.py:504-519`; plan 032 makes them
-  reach a person's own Claude Code or Codex through its bridge.
+- `src/athena/mcp_store.py`: MCP servers added in Setup → Tools & MCP (`/setup/tools`, `features.setup_ui`; remote
+  only; header values encrypted; allowlist and a level per tool). `suggested_level(tool, default)` (`:52-`) gives
+  destructive tools L5, read-only at most L1.
+- Per-person tools reach a run through `freescout_people.chat_tools` in `runtime.py:759-774` (`ask`); plan 032 makes
+  them reach a person's own Claude Code or Codex through its bridge.
 
 ## Scope
 
@@ -128,14 +128,18 @@ blocked; Part A still proceeds.**
 
 ### Part A — Athena's own notes through Crisp's official MCP server
 
-**A1.** No new connector: an Admin adds the server in Settings → Tools & MCP (`url https://api.crisp.chat/mcp/`,
+**A1.** No new connector: an Admin adds the server in Setup → Tools & MCP (`url https://api.crisp.chat/mcp/`,
 header `Authorization: Bearer <the workspace token>`), lists its tools and allows only the read tools and
 `send_conversation_message_note` (Deploy notes). Add a guard in `mcp_store.py` so a mistake there cannot let Athena
 message a visitor unreviewed. When a server's URL host is `api.crisp.chat`, any tool whose name starts with
 `send_conversation_message` and is not `send_conversation_message_note`, and any tool whose name contains `delete`,
 `remove`, `block` or `ban`, gets level **at least 3** (customer-facing: needs approval). Apply the guard in
-`suggested_level` and wherever a saved per-tool level is read back, so an Admin cannot lower it below 3. Name the
-constant `CRISP_OFFICIAL_HOST`.
+`suggested_level` and wherever a saved per-tool level is read back, so an Admin cannot lower it below 3. A tool with no
+level of its own runs at the server's `level` (`connectors/mcp.py` `as_tools`: `cfg.levels.get(name, cfg.level)`), so
+the guard writes the raised level for each such tool it knows (the allowlist), and raises the server's `level` to 3 when
+every tool is allowed (`allow` unset). Stored servers reach the running toolbox only through `McpStore.configs()`
+(`setup.py` `_apply_mcp`), so the read-back guard goes there; servers in athena.yaml are the operator's and are not
+changed. Name the constant `CRISP_OFFICIAL_HOST`.
 
 **A2.** Test (`tests/test_crisp_people.py::test_crisps_official_server_cannot_message_a_visitor_without_approval`):
 with fake tool objects named `send_conversation_message_text` and `send_conversation_message_note` on a server whose
@@ -190,14 +194,14 @@ same shape as freescout-mcp):
   1. Require a role in `ROLES = permissions.RolesWith("work_cases")`.
   2. Call `session_login`.
   3. Require the operator's email to equal the person's Athena account email, case-insensitive (`Principal.email`,
-     `accounts.py:136`). Otherwise call `session_logout` and refuse: "That Crisp account isn't yours in Athena…".
+     `identity.py:74`). Otherwise call `session_logout` and refuse: "That Crisp account isn't yours in Athena…".
   4. Encrypt and save `{identifier, key}`. Save `operator_links` rows for each of their Crisp inboxes, with
      `verified_at` set, so `crisp_inboxes` and routing keep working.
   5. Audit `crisp_people.connected`. The password exists only in this function's locals.
 - `disconnect`: `session_logout` (ignore errors), delete the row, audit.
 - `check`: `session_check`; invalid → `problem` with a sentence, `lost_at`.
 - Daily re-check and notifications exactly like FreeScout's (`daily`, `tick`, `notifications`), wired where
-  FreeScout's are (`runtime.py:305`, `notifications.py`).
+  FreeScout's are (`runtime.py:348`, `notifications.py:346`).
 - Chat tools via `PersonSession`-like sessions to crisp-mcp with the person's headers. Offer them only:
   - for origins in `ai_connections.CHAT_ORIGINS`: the person's own chat, never team bot threads
     (`connectors/chat_bot.py:431-435`) or background work
@@ -225,7 +229,7 @@ same shape as freescout-mcp):
   - Audit `crisp_people.note`, `crisp_people.draft` and `crisp_people.reply`, with the inbox and session but never
     the text.
 - `src/athena/person_tools.py`: `chat_tools(athena, operator, origin)` gathers `freescout_people` and `crisp_people`
-  (plan 031 adds Slack); `close_all(sessions)`. `runtime.py:504-519` uses it.
+  (plan 031 adds Slack); `close_all(sessions)`. `runtime.py:759-774` uses it.
 
 **B3. Approved replies as the case owner.** In `connectors/crisp.py` `deliver`: when `features.crisp_people_send`
 is on, `d.meta.get("act_as")` names a person, and that person is `connected` with the case's website, send through
@@ -285,7 +289,7 @@ all pass; then the full console suite: baseline plus the new tests; `ruff` clean
 ## Deploy notes
 
 1. Part A: the Crisp workspace owner creates a website token (Crisp → Settings → Workspace Settings → Advanced
-   configuration). An Admin adds `https://api.crisp.chat/mcp/` in Settings → Tools & MCP with that token, allows the
+   configuration). An Admin adds `https://api.crisp.chat/mcp/` in Setup → Tools & MCP with that token, allows the
    read tools and `send_conversation_message_note` only, and adds the Crisp connector for intake (`tier: website`,
    webhook secret required by plan 001).
 2. Part B: set `CRISP_MCP_TOKEN` (`openssl rand -hex 32`) and `CRISP_WEBSITES` in `.env`, start
