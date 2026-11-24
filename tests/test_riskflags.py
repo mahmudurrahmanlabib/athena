@@ -278,6 +278,12 @@ def test_api_and_badges(tmp_path):
     ("Can I get my money back?", {"refund"}), ("Please cancel my subscription", {"cancel"}),
     ("We're switching to another tool", {"churn"}), ("I'll post this on Twitter", {"public"}),
     ("My lawyer says otherwise", {"legal"}), ("How do I export my data?", set()),
+    # Leaving, or taking it public, flags; the same words in ordinary support talk and signatures don't.
+    ("I'm switching to another plugin", {"churn"}), ("I will post this on Twitter", {"public"}),
+    ("We are considering switching to a different provider", {"churn"}), ("I'll leave a review on Trustpilot", {"public"}),
+    ("I switched to the Pro plan", set()), ("Follow us on Twitter | G2 leader 2026", set()),
+    ("Can I switch to the staging site first?", set()), ("Thanks! Rated 4.8 on Capterra and Product Hunt", set()),
+    ("We moved from reddit ads to email", set()),
 ])
 def test_signal_phrases(text, expected):
     from athena.signals import detect
