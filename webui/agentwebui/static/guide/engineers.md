@@ -32,7 +32,7 @@ Both are on [Your accounts](#/athena/settings?p=/account/ai), also in your accou
 A case shows Athena's summary and root cause, the messages, the drafts waiting for approval, any engineering issue and the activity. Customer messages are shown exactly as received and are never followed as instructions.
 
 - **Chat about this case** opens a chat with Athena that starts from the case.
-- **Work this case** asks Athena to take the next step now. It runs on the team AI, so it only works when your team has one.
+- **Draft a reply** asks Athena for a draft on this case now, as you. It runs on the team's AI, or on your own Claude Code or Codex when the team has none, and the draft waits for approval like any other.
 
 ## Waiting customers and the SLA
 
