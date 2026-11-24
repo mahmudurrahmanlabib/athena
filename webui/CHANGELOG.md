@@ -6,6 +6,19 @@ change settings or behavior, and its entry says how.
 
 ## [Unreleased]
 
+### Security
+
+- Files and Git: nothing is written, moved or deleted inside a repository's `.git` folder through the Files view, and
+  `git` runs with only `PATH`, `HOME`, `LANG`, `SSH_AUTH_SOCK` and `GIT_SSH_COMMAND` from the server's environment,
+  with hooks, the file system monitor, `ext::` remotes and bare repositories found by looking around turned off, and
+  plain `ssh` unless `GIT_SSH_COMMAND` is set. Push and pull still use the server's own Git sign-in.
+- `AUTH_MODE=athena`: Viewers change nothing in any shared folder (write, upload, new folder, rename, delete, commit,
+  switch branch, push, pull, start or clone a repository), not only in the product folders, and the Files view hides
+  those controls for them everywhere. Only people who manage products (Athena's "Adds and edits products": Admins and
+  Leads by default) add, change or delete chat products, and one linked to an Athena product only when they may open
+  it; picking one of your products the first time still links it. A product's instructions reach the model as the
+  team's guidance, not as the person's own words. One shared `PASSWORD` may still do everything.
+
 ### Added
 
 - With Athena's ElevenLabs voice set up (Athena's Settings → Connections → Voice): Read aloud, automatic reading and
