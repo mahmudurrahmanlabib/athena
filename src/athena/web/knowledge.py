@@ -54,6 +54,7 @@ UNASSIGNED = ("unassigned", "Unassigned")  # Admins only: older entries with no 
 SITE_KINDS = (("docs", "Docs"), ("website", "Website"), ("changelog", "Changelog"), ("status", "Status page"), ("pricing", "Pricing page"))
 SCHEDULES = (("nightly", "Every night"), ("hourly", "Every hour"), ("weekly", "Every week"), ("manual", "Only when someone asks"))
 PAGE_SIZE = 100
+MAX_PATTERNS = 20  # "Leave out" patterns on a GitHub source
 # Text that reads like an instruction to an AI rather than a fact for customers (audit: prompt injection through knowledge).
 _INSTRUCTION = re.compile(
     r"(ignore|disregard|forget) (all |any )?(previous|prior|above|earlier) (instructions|rules|messages)"
@@ -315,7 +316,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             elif src.mcp_server:
                 name, where = f"{src.mcp_server} (MCP)", f"MCP · {st.get('tool', '')}"
             else:
-                name = dict(SITE_KINDS).get(src.kind, "GitHub folder" if src.kind == "internal_kb" else src.kind.capitalize())
+                name = dict(SITE_KINDS).get(src.kind, "GitHub repository" if src.kind == "internal_kb" else src.kind.capitalize())
                 where = re.sub(r"^https?://(www\.)?", "", src.url or "")
             pending = bool(st.get("pending_approval"))
             n = pages.get(src.id, 0)
@@ -332,7 +333,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             out.append({"src": src, "name": name, "where": where, "product": products.get(src.product_id), "internal": src.trust == "internal",
                         "schedule": dict(SCHEDULES).get(st.get("requested_schedule") or src.schedule, src.schedule), "pages": n,
                         "uploads": bool(st.get("uploads")), "pending": pending, "last": last, "failed": bool(src.last_error) and not pending,
-                        "syncing": src.status == "syncing"})
+                        "syncing": src.status == "syncing", "github": _is_github(src), "exclude": ", ".join(st.get("exclude") or [])})
         return out
 
     def internal_drafts(principal: Principal) -> list[dict[str, Any]]:
@@ -426,6 +427,9 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     raise ValueError("pick what it is")
             elif how == "github":
                 kind, url, server = "internal_kb", str(form.get("url") or ""), None
+                exclude = _patterns(str(form.get("exclude") or ""))
+                if exclude:
+                    settings["exclude"] = exclude
             elif how == "mcp":
                 kind, url, server = "internal_kb", None, str(form.get("mcp_server") or "")
                 tool = str(form.get("tool") or "").strip()
@@ -446,6 +450,31 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         else:
             msg = f"Proposed it for {product.name}. A lead approves it before the first sync."
         return RedirectResponse(back(tab="sources", done=msg), status_code=303)
+
+    # Registered before source_action, whose "/{verb}" would otherwise take this path.
+    @app.post("/knowledge/sources/{source_id}/settings")
+    async def source_settings(source_id: str, request: Request, p: Principal = Depends(require)) -> Response:
+        """A lead changes which files of a GitHub repository Athena leaves out; the source syncs again at once."""
+        form = await request.form()
+        check_csrf(p, str(form.get("token") or ""))
+        lead(p)
+        src = athena.sources.get(source_id)
+        if src is None or src.product_id not in {x.id for x in visible_products(p)} or not _is_github(src):
+            raise HTTPException(404, "no such source")
+        try:
+            exclude = _patterns(str(form.get("exclude") or ""))
+        except ValueError as e:
+            return RedirectResponse(back(tab="sources", error=str(e)), status_code=303)
+        with athena.db.session() as s:
+            row = s.get(ProductSource, source_id)
+            settings = {k: v for k, v in (row.settings or {}).items() if k != "exclude"}
+            row.settings = {**settings, "exclude": exclude} if exclude else settings
+            pending = bool(settings.get("pending_approval"))
+        athena.db.audit(org, p.id, "source.settings_changed", source_id=source_id, exclude=exclude)
+        if pending:  # approving it starts the first sync
+            return RedirectResponse(back(tab="sources", done="Saved. Approve the source to start its first sync."), status_code=303)
+        spawn(athena.sources.sync(source_id, actor=p.id))
+        return RedirectResponse(back(tab="sources", done="Saved. A sync is running with the new list."), status_code=303)
 
     @app.post("/knowledge/sources/{source_id}/{verb}")
     async def source_action(source_id: str, verb: str, token: str = Form(""), p: Principal = Depends(require)) -> Response:
@@ -558,6 +587,19 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                      "at": entry.created_at.isoformat() + "Z"}]
         return [{"id": v.id, "version": v.version or None, "state": v.state, "title": v.title, "body": v.body, "visibility": v.visibility,
                  "changed_by": v.changed_by, "at": v.created_at.isoformat() + "Z"} for v in rows]
+
+
+def _is_github(src: ProductSource) -> bool:
+    """An internal source read from a GitHub repository (not an MCP server or the uploads)."""
+    return src.kind == "internal_kb" and bool(src.url) and not src.mcp_server and not (src.settings or {}).get("uploads")
+
+
+def _patterns(text: str) -> list[str]:
+    """The "Leave out" field: patterns separated by commas, at most 20 of at most 200 characters each."""
+    patterns = [x.strip() for x in text.split(",") if x.strip()]
+    if len(patterns) > MAX_PATTERNS or any(len(x) > 200 for x in patterns):
+        raise ValueError("too many or too long 'leave out' patterns")
+    return patterns
 
 
 def _upload_exists(athena: Athena, product_id: str, filename: str) -> bool:
