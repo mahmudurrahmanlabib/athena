@@ -162,5 +162,96 @@ Athena itself is a single Python process that idles at under 150 MB of RAM. Mode
 
 ## Backups
 
-Back up the database (the `athena-data` volume or your Postgres), `athena.yaml`, and the console's
-`athena.override.yaml` with its `.env`. Everything else can be rebuilt.
+Everything that can't be rebuilt from the repository:
+
+| What | Where it lives | How it is backed up |
+|---|---|---|
+| Athena's database: cases, accounts, audit, encrypted secrets | `athena.db` in the `athena-data` volume | `athena backup`, nightly |
+| The console's changes | `athena.override.yaml` in the `athena-data` volume | copied by `athena backup` beside the database |
+| The chat app's chats | `chats.db` in the chat app's data volume | `agentwebui backup`, nightly |
+| `athena.yaml`, `agentwebui.env` | the compose folder (`/opt/athena/app`) | keep a copy off the server; `deploy/release.sh` carries them between releases |
+| `.env` | the compose folder | **by hand, in a password manager** (below) |
+
+**`.env` is never in a backup.** It holds `ATHENA_SECRET_KEY`, and without that key the secrets Athena stores
+(connector tokens, people's own AI sign-ins) cannot be read, even from a perfect database backup. Keep `.env` in the
+team's password manager and update it there whenever it changes.
+
+### `athena backup`
+
+`athena backup [--out DIR] [--keep N] [--verify]` writes a consistent copy of the SQLite database while Athena runs,
+named `athena-<UTC time>.db` (mode 600), plus `athena.override-<UTC time>.yaml` when the console has saved changes.
+It prints the paths, keeps the newest `--keep` copies (default 14) and leaves other files in the folder alone.
+`--verify` opens the copy and runs SQLite's integrity check before it counts. The default folder is `backups/` beside
+`athena.yaml`. Run it as the user Athena runs as. With PostgreSQL it stops and points you to `pg_dump`
+(`docker compose exec -T db pg_dump -U athena athena | gzip > athena-$(date -u +%Y%m%dT%H%M%SZ).sql.gz`).
+
+### The nightly job (Docker Compose)
+
+`deploy/backup/athena-backup.sh` runs `athena backup --verify` in the `athena` container and `agentwebui backup` in the
+`agentwebui` container, copies both files (and the override) out of the volumes into `/opt/athena/backups` (mode
+700, files 600), keeps the newest 30 of each, and with `ATHENA_BACKUP_REMOTE` set runs `rclone copy` of that folder
+off the server. It prints one line, and exits non-zero on any failure. Install it with its systemd timer (every night
+at 20:30 UTC; a night missed while the server was off runs at the next boot):
+
+```bash
+sudo install -m 700 deploy/backup/athena-backup.sh /usr/local/sbin/athena-backup
+sudo install -m 644 deploy/backup/athena-backup.service deploy/backup/athena-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now athena-backup.timer
+```
+
+Then run `sudo athena-backup` once and check two new files in `/opt/athena/backups`. Settings go in
+`/etc/default/athena-backup` (mode 600): `ATHENA_BACKUP_REMOTE=<rclone remote:path>` (configure that remote with
+`sudo rclone config` first), and if your layout differs, `ATHENA_APP_DIR`, `ATHENA_BACKUP_DIR`, `ATHENA_BACKUP_KEEP`.
+Until `ATHENA_BACKUP_REMOTE` is set, a lost disk still loses everything. `journalctl -u athena-backup` shows each
+night's line; `systemctl list-timers athena-backup` shows the next run. Backups you make by hand in the same folder are
+never rotated away, as long as their names differ from the nightly ones (for example `athena-before-upgrade.db`).
+
+On bare metal (systemd, no Docker), run `athena backup --verify` from a timer or cron as the `athena` user instead.
+
+### Restore
+
+Restore onto a stopped stack, so nothing writes while the file is replaced. From the compose folder, with the backup
+you want (here `athena-20261124T203000Z.db`):
+
+```bash
+cd /opt/athena/app
+sudo docker compose stop athena agentwebui
+sudo docker compose run --rm --no-deps --user root -v /opt/athena/backups:/restore:ro athena sh -c \
+  'cp /restore/athena-20261124T203000Z.db /data/athena.db && rm -f /data/athena.db-wal /data/athena.db-shm && chown 10001 /data/athena.db'
+sudo docker compose up -d
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8088/healthz     # 200
+sudo docker compose exec athena athena doctor
+```
+
+The `-wal` and `-shm` files belong to the database that was replaced; left in place they would be replayed over the
+restored copy. To restore the chat app's chats, do the same with the `agentwebui` service, its `chats-….db` file and
+`/data/chats.db`. To restore the console's changes, copy `athena.override-….yaml` to `/data/athena.override.yaml` the
+same way. A release that went wrong is rolled back first (see Releases); restore the database only if the release
+changed it in a way the previous version can't read.
+
+**Restore drill.** Once a quarter, restore last night's file on your laptop and check it opens:
+copy it to `./restore.db`, then `ATHENA_DATABASE_URL=sqlite:///./restore.db athena doctor`. A backup that has never
+been restored is a hope, not a backup.
+
+## Releases
+
+`deploy/release.sh <ssh-target> <git-ref>` ships one commit of this repository to a Docker Compose install under
+`/opt/athena` and records exactly what was shipped:
+
+1. refuses to run from a work tree with uncommitted changes, and resolves the ref to its full commit SHA;
+2. runs the nightly backup on the server first;
+3. unpacks `git archive <sha>` into a fresh folder beside the running one, copies in the server-only files (`.env`,
+   `agentwebui.env`, `athena.yaml`) without printing them, and writes `DEPLOYED_REV` as
+   `<ref> @ <UTC time> (<full sha>)`;
+4. tags the running images `:pre-<short sha>`, then builds the new ones while the old version keeps serving;
+5. swaps the folders (the old one stays as `app.prev-<short sha>`) and runs `docker compose up -d --build`;
+6. waits for `/healthz` to answer 200, and if it doesn't, prints the commands that roll back to the previous folder
+   and images.
+
+`deploy/release.sh --dry-run <ssh-target> <git-ref>` prints every command instead of running it. The ssh user needs
+passwordless `sudo` (or log in as root with `ATHENA_SUDO=""`). Remove old `app.prev-*` folders and `:pre-*` images
+once a release has proved itself.
+
+Production should always run a commit that exists on the remote: push the branch before releasing, so the code
+survives the laptop it was released from and has been through CI. The script warns when the commit is on no remote
+branch. `cat /opt/athena/app/DEPLOYED_REV` says what is running.
