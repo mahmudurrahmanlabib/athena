@@ -433,7 +433,10 @@ export async function switchModel(chatId, target) {
   } catch (e) { toast(e.message); }
 }
 
+// A rename, pin, archive or move: a chat list asked for before the change shows the chat as it was, so its answer is
+// dropped (`asked` moves on) and the list is asked for again once the change is in.
 export async function updateChat(id, patch, done) {
+  asked++;
   try {
     const updated = await api(`/api/chats/${id}`, { method: 'PATCH', body: patch });
     const chat = store.get().chat;
