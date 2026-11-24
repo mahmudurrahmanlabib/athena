@@ -166,12 +166,13 @@ def test_freescout_webhook_reads_the_conversation_from_freescout(tmp_path):
     assert keys == ["hook:thread:701"]
 
 
-@pytest.mark.parametrize("ts", [
-    int(time.time()) - 600,               # ten minutes old, in seconds
-    int(time.time() * 1000) - 600_000,    # ten minutes old, in milliseconds
-    int(time.time() * 1000) + 600_000,    # ten minutes in the future
-])
-def test_crisp_refuses_an_old_timestamp(tmp_path, ts):
+@pytest.mark.parametrize("stamp", [
+    lambda: int(time.time()) - 600,               # ten minutes old, in seconds
+    lambda: int(time.time() * 1000) - 600_000,    # ten minutes old, in milliseconds
+    lambda: int(time.time() * 1000) + 600_000,    # ten minutes in the future
+], ids=["10 min old, seconds", "10 min old, ms", "10 min ahead"])
+def test_crisp_refuses_an_old_timestamp(tmp_path, stamp):
+    ts = stamp()  # taken when the test runs, not when it is collected: a long run must not age it into the window
     athena, client, _ = build(tmp_path, "crisp", secret=SECRET)
     body = json.dumps(HOOKS["crisp"][2]).encode()
     with client:
