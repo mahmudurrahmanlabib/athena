@@ -11,8 +11,11 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from sqlalchemy import func, select
 
 from .config import FEATURES
+from .db import Event
+from .events import MAX_ATTEMPTS
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -68,6 +71,7 @@ def collect(athena: Athena) -> dict[str, Any]:
         checks.append(Check("warn", "connectors", "no team channel: approvals and alerts only show in the console"))
     if not athena.connectors.with_capability("deliver"):
         checks.append(Check("warn", "connectors", "no customer channel that can send replies"))
+    checks.append(_intake(athena))
 
     for d in down(athena):  # the same conditions the bell shows Admins (notifications._system), here at once
         checks.append(Check("bad", d["area"], f"{d['title']}: {d['detail']}"))
@@ -156,6 +160,25 @@ def _when(value: Any) -> datetime | None:
 def time_words(when: datetime, at: datetime) -> str:
     """'14:05 UTC' today, '20 Nov 14:05 UTC' before."""
     return when.strftime("%H:%M UTC") if when.date() == at.date() else when.strftime("%d %b %H:%M UTC").lstrip("0")
+
+
+def _intake(athena: Athena) -> Check:
+    """Incoming events intake couldn't handle (events.py): given up after the last retry, or waiting for the next."""
+    unhandled = Event.processed_at.is_(None)
+    given_up = func.coalesce(Event.attempts, 0) >= MAX_ATTEMPTS
+    with athena.db.session() as s:
+        lost = s.scalar(select(func.count()).select_from(Event).where(unhandled, given_up)) or 0
+        latest = list(s.execute(select(Event.source, Event.event_type, Event.last_error).where(unhandled, given_up)
+                                .order_by(Event.created_at.desc()).limit(5)))
+        stuck = s.scalar(select(func.count()).select_from(Event).where(
+            unhandled, func.coalesce(Event.attempts, 0) >= 1, ~given_up)) or 0
+    if lost:
+        detail = "; ".join(f"{r.source} {r.event_type}: {r.last_error or 'no error kept'}" for r in latest)
+        return Check("bad", "intake", f"{lost} incoming event(s) could not be processed; open Settings → Health for details "
+                                      f"({detail}{'; and more' if lost > 5 else ''})")
+    if stuck:
+        return Check("warn", "intake", f"{stuck} incoming event(s) failed and will be tried again shortly")
+    return Check("ok", "intake", "every incoming event was handled")
 
 
 async def test_connector(athena: Athena, name: str, *, send: bool = False) -> dict[str, Any]:
