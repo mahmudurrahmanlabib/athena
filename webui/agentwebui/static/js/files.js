@@ -7,7 +7,7 @@ import { html, useState, useEffect, useRef, useMemo, store, useStore, cx, api, t
   readBase64, rawUrl, isImage } from './lib.js';
 import { Icon } from './icons.js';
 import { Dialog, Menu, MenuItem, MenuSep, confirm, useToggle } from './ui.js';
-import { Diff, Markdown } from './messages.js';
+import { Diff, Markdown, ShowAsText } from './messages.js';
 import { newChat } from './actions.js';
 import { ProductLogo } from './athena-product.js';
 
@@ -301,7 +301,8 @@ function FileView({ file, readOnly, onEdit, onSave }) {
   return html`<div class="fm-edit">
     ${markdown && html`<div class="fm-tabs"><div class="seg" role="tablist">${[['edit', 'Edit'], ['preview', 'Preview']].map(([id, label]) => html`<button key=${id} role="tab"
       aria-selected=${mode === id} class=${mode === id ? 'on' : ''} onClick=${() => setMode(id)}>${label}</button>`)}</div></div>`}
-    ${markdown && mode === 'preview' ? html`<div class="fm-scroll" style="padding: 20px 24px"><${Markdown} text=${file.text} /></div>`
+    ${markdown && mode === 'preview' ? html`<div class="fm-scroll" style="padding: 20px 24px">
+      <${ShowAsText} key=${file.path} text=${file.text} note="This file couldn’t be shown as formatted text."><${Markdown} text=${file.text} /><//></div>`
       : html`<div class="fm-code"><div class="fm-gutter" aria-hidden="true">${Array.from({ length: Math.min(lines, 20000) }, (_, i) => i + 1).join('\n')}</div>
         <label class="sr" for="fm-text">Contents of ${basename(file.path)}</label>
         <textarea id="fm-text" ref=${area} class="bare mono" spellcheck="false" readOnly=${readOnly} value=${file.text} onInput=${(e) => onEdit(e.target.value)} onKeyDown=${onKey}

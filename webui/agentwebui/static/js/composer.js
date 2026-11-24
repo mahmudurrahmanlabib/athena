@@ -63,17 +63,20 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
     };
   }, []);
   useEffect(() => { if (!chat) store.set({ draftText: text }); }, [text]);
-  // A question handed over in the address (#/?ask=..., from the Athena console's "Ask Athena"): sent once, as typed.
-  const asked = useRef(false);
+  // A question handed over: from the page address (#/?ask=..., any link can carry one) it only fills the box, so the
+  // person reads it and sends it themselves; from the Athena console's "Ask Athena" (athena-embed.js, checked
+  // against the console's origin, pendingAskSend) it is sent once, as typed.
+  const autoSend = useRef(false);
   const pendingAsk = useStore((s) => s.pendingAsk);
   useEffect(() => {
     const ask = pendingAsk;
-    if (chat || !ask || !target || asked.current) return;
-    asked.current = true;
-    store.set({ pendingAsk: null });
+    if (chat || !ask || !target) return;
+    autoSend.current = !!store.get().pendingAskSend;
+    store.set({ pendingAsk: null, pendingAskSend: false });
     setText(ask);
+    area.current?.focus();
   }, [chat, target, pendingAsk]);
-  useEffect(() => { if (asked.current && !chat && text && target) { asked.current = false; submit(); } }, [text]);
+  useEffect(() => { if (autoSend.current && !chat && text && target) { autoSend.current = false; submit(); } }, [text]);
 
   async function attachFiles(list) {
     for (const file of list) {

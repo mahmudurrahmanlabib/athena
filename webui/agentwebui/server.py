@@ -12,10 +12,12 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import secrets
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -59,6 +61,7 @@ HTTP = web.AppKey("http", aiohttp.ClientSession)
 LOGINS = web.AppKey("logins", dict)
 ASSETS = web.AppKey("assets", str)
 EMBEDS = web.AppKey("embeds", dict)  # nonce → expiry of every /embed link already used
+PAGE_POLICY = web.AppKey("page_policy", str)  # the script policy for this app's pages (_page_policy)
 
 
 def create_app(settings: Settings) -> web.Application:
@@ -84,6 +87,7 @@ def create_app(settings: Settings) -> web.Application:
     app[EMBEDS] = {}
     app[TOKEN] = session_token(settings) if settings.password and not athena_auth.enabled(settings) else ""
     app[ASSETS] = _assets_version()
+    app[PAGE_POLICY] = _page_policy(settings)
     app.cleanup_ctx.append(_lifetime)
     app.on_response_prepare.append(_revalidate_assets)
     app.on_response_prepare.append(_frame_policy)
@@ -194,10 +198,45 @@ async def _revalidate_assets(request: web.Request, response: web.StreamResponse)
         response.headers.setdefault("Cache-Control", "no-cache")
 
 
+def _inline_script_hash() -> str:
+    """The hash of index.html's one inline script (the theme, before the first paint), taken from the file itself so
+    an edit to that script can never silently fall outside the policy."""
+    page = (STATIC / "index.html").read_text(encoding="utf-8")
+    scripts = re.findall(r"<script>(.*?)</script>", page, flags=re.DOTALL)
+    if len(scripts) != 1:
+        raise RuntimeError(f"index.html should have exactly one inline script, found {len(scripts)}")
+    return "sha256-" + base64.b64encode(hashlib.sha256(scripts[0].encode("utf-8")).digest()).decode("ascii")
+
+
+def _page_policy(settings: Settings) -> str:
+    """What this app's pages may load and run: only its own scripts, so text in a reply, a shared chat or a file can't
+    run as script even if it ever got into the page. Images may come from any https site (a reply's image from
+    another site loads when the person clicks it, markdown.js). Fonts may come from Google Fonts, which Settings ·
+    Appearance offers (prefs.js). The Athena tab frames the console (ATHENA_CONSOLE_URL)."""
+    console = urlsplit(settings.athena_console_url) if settings.athena_console_url else None
+    frames = " ".join(("'self'", f"{console.scheme}://{console.netloc}" if console and console.netloc else "")).strip()
+    return "; ".join((
+        "default-src 'self'",
+        f"script-src 'self' '{_inline_script_hash()}'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https:",
+        "media-src 'self' blob: data:",
+        "connect-src 'self'",
+        f"frame-src {frames}",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+    ))
+
+
 async def _frame_policy(request: web.Request, response: web.StreamResponse) -> None:
-    """Only this server, and the pages in FRAME_ANCESTORS, may show these pages in a frame."""
+    """Only this server, and the pages in FRAME_ANCESTORS, may show these pages in a frame. A page gets the script
+    policy too, unless its handler set a stricter one of its own (a file served from a chat, _send_file)."""
     rule = " ".join(("frame-ancestors", "'self'", *request.app[SETTINGS].frame_ancestors))
     policy = response.headers.get("Content-Security-Policy")
+    if not policy and response.content_type == "text/html":
+        policy = request.app[PAGE_POLICY]
     response.headers["Content-Security-Policy"] = f"{policy}; {rule}" if policy else rule
 
 

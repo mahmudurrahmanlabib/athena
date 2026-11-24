@@ -43,15 +43,23 @@ function postTheme(target) {
   try { target.postMessage({ type: 'athena:theme', theme: chatTheme() }, origin); } catch { /* the frame is elsewhere */ }
 }
 
+// The page address comes from this app's own address (#/athena/…?p=), which any link can set, so the frame only ever
+// shows a path on the console itself: never another site, a protocol-relative //host or a backslash trick.
+export function isConsolePage(path, origin) {
+  if (typeof path !== 'string' || !origin || !path.startsWith('/') || path.startsWith('//') || path.includes('\\')) return false;
+  try { return new URL(path, origin).origin === origin; } catch { return false; }
+}
+
 // The frame. `path` is the console page to show; the frame only reloads when the page asked for isn't the one it
 // already shows (its own navigation reports back through athena:page and moves the address along without a reload).
 export function AthenaFrame({ path }) {
   const ref = useRef(null);
   const { consoleUrl, project } = useStore((s) => ({ consoleUrl: s.consoleUrl, project: s.athenaProject }));
   const origin = consoleOrigin();
+  const page = isConsolePage(path, origin);
   useEffect(() => {
     const frame = ref.current;
-    if (!frame || !origin) return;
+    if (!frame || !origin || !page) return;
     const want = `${project || ''}|${path}`;  // the chat app's project goes along, so the page shows the same project
     if (frame.dataset.want !== want && (frame.dataset.path !== path || frame.dataset.project !== String(project || ''))) {
       frame.dataset.want = want; frame.dataset.path = path; frame.dataset.project = String(project || '');
@@ -63,7 +71,11 @@ export function AthenaFrame({ path }) {
     return html`<div class="state-center"><div class="big">The console isn’t connected</div>
       <div class="sub">Set ATHENA_CONSOLE_URL in this server’s .env to Athena’s address, then restart it.</div></div>`;
   }
-  return html`<iframe ref=${ref} class="ath-frame" title="Athena" allow="clipboard-read; clipboard-write"></iframe>`;
+  if (!page) {
+    return html`<div class="state-center"><div class="big">That page isn’t part of Athena</div>
+      <div class="sub">This link points somewhere outside Athena’s console, so it isn’t shown here.</div></div>`;
+  }
+  return html`<iframe ref=${ref} class="ath-frame" title="Athena" allow="clipboard-write"></iframe>`;
 }
 
 window.addEventListener('message', (e) => {
@@ -72,7 +84,7 @@ window.addEventListener('message', (e) => {
   const m = e.data;
   if (m.type === 'athena:open' && typeof m.hash === 'string' && m.hash.startsWith('#/')) {
     const ask = m.hash.startsWith('#/?ask=') ? decodeURIComponent(m.hash.slice(7)) : '';
-    if (ask) { store.set({ pendingAsk: ask.slice(0, 4000) }); newChat(); } else navigate(m.hash);
+    if (ask) { store.set({ pendingAsk: ask.slice(0, 4000), pendingAskSend: true }); newChat(); } else navigate(m.hash);
     return;
   }
   if (m.type === 'athena:page' && typeof m.path === 'string' && m.path.startsWith('/')) {
