@@ -25,6 +25,7 @@ from athena import ai_connections, person_tools
 from athena import slack_people as sp
 from athena.agent_setup import links
 from athena.config import ConnectorConfig
+from athena.connectors.slack import Slack
 from athena.db import AuditEvent, Draft, now
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -132,7 +133,10 @@ def build(tmp_path: Any, monkeypatch: Any, *, features: dict[str, bool] | None =
     monkeypatch.setattr(a.brain, "_personal", lambda mid: a.brain.provider)
     monkeypatch.setattr(ai_connections, "run_env", lambda athena, user_id, provider: {})
     fake = FakeSlack()
-    a.connectors.get("slack")._http = httpx.AsyncClient(transport=httpx.MockTransport(fake))
+    # Every Slack connector in this test talks to the fake, also one restarted or closed by the web app's lifespan:
+    # nothing here may reach slack.com.
+    client = httpx.AsyncClient(transport=httpx.MockTransport(fake))
+    monkeypatch.setattr(Slack, "http", property(lambda self: client))
     ids = {}
     for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("priya@example.com", "engineer", "Priya Shah"), ("eli@example.com", "viewer", "Eli Viewer")):
@@ -447,6 +451,10 @@ async def test_disconnect_and_unlink_revoke_and_forget_the_token(setup):
     finally:
         TOKENS.pop("xoxp-sam-second-fake", None)
     sam.__exit__(None, None, None)
+    # an account deleted for good takes its Slack sign-in with it
+    await connect(athena, fake, "priya", PRIYA_TOKEN)
+    athena.accounts.delete(athena.ids["priya"], by=athena.ids["alex"])  # type: ignore[union-attr, attr-defined]
+    assert stored(athena) == []
 
 
 # ----- plan 032: a person's own Claude Code reaches their Slack through the run bridge, with the card ------------------------
