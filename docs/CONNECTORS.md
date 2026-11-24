@@ -196,6 +196,13 @@ With `features: {crisp_history: true}`:
 
 Athena reaches Crisp through its REST API (`CrispRest` in `connectors/crisp.py`). To use an MCP server instead, replace that class with one offering the same three calls: unread conversations, messages, and send.
 
+**Athena's own notes through Crisp's official MCP server.** Crisp runs an MCP server at `https://api.crisp.chat/mcp/`. It signs in with one workspace token, which only the workspace owner can create (**Crisp → Settings → Workspace Settings → Advanced configuration**). Everything it writes is the workspace's, not a person's. To let Athena read conversations and add its own private notes with it:
+
+1. With `setup_ui` on, an Admin adds it under **Setup → Tools & MCP**: URL `https://api.crisp.chat/mcp/`, Authorization `Bearer <the workspace token>` (stored encrypted).
+2. On the tool review, allow the read tools and `send_conversation_message_note` only. Leave the other `send_conversation_message_*` tools and anything that deletes, removes, blocks or bans unticked.
+
+A mistake on that page can't let Athena message a visitor unreviewed. On a server whose host is `api.crisp.chat`, every `send_conversation_message_*` tool except the note, and every tool whose name contains `delete`, `remove`, `block` or `ban`, runs at L3 or above (a person approves it), whatever level is picked. When every tool is allowed, the server's own level is at least L3 too. The note keeps the level the Admin chose. This guard covers servers added in the console. A server listed in athena.yaml runs at the levels written there, so set those the same way.
+
 ### Chatwoot
 
 In Chatwoot, go to **Settings → Integrations → Webhooks** and add `https://athena.example.com/webhooks/<name>` with the **Message created** event. Copy the webhook's secret into `webhook_secret`. Athena checks `X-Chatwoot-Signature` and refuses requests more than 5 minutes old. Without `webhook_secret` the webhook answers 401, so Chatwoot versions that don't sign webhooks can't send to it.
