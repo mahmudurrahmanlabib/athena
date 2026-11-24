@@ -109,9 +109,9 @@ build before swapping, restart, check `/healthz`. Each plan's "Deploy notes" lis
 | 016 | A person's own Codex or Claude run cannot read the server's secrets | P1 | M | — | DONE |
 | 017 | "Draft a reply" works with the clicking person's own AI | P1 | M | 005, 006 | DONE |
 | 018 | One page to teach Athena every product, and a truthful checklist | P1 | M | 002, 006 | DONE |
-| 019 | New tickets get an owner without any AI | P2 | M | 015 | TODO |
-| 020 | Auto-send is safe to switch on | P2 | M | 010, 012 | TODO |
-| 021 | The chat app opens in two round trips instead of six | P2 | M | 003, 014 | TODO |
+| 019 | New tickets get an owner without any AI | P2 | M | 015 | DONE |
+| 020 | Auto-send is safe to switch on | P2 | M | 010, 012 | DONE |
+| 021 | The chat app opens in two round trips instead of six | P2 | M | 003, 014 | DONE |
 | 022 | Six everyday chat app bugs | P3 | M | 010, 014, 021 | TODO |
 | 023 | Athena shows only what can work on this install | P3 | M | 004, 012 | TODO |
 | 024 | A weekly message to the owner that shows whether Athena helps | P3 | M | 012, 017, 018 | TODO |
@@ -122,7 +122,7 @@ build before swapping, restart, check `/healthz`. Each plan's "Deploy notes" lis
 | 029 | Each person's own FreeScout in chat gets every safe tool the FreeScout MCP server offers | P2 | S–M | — | DONE |
 | 030 | Each person signs in to Crisp with their own account; Athena works their chats as them, and adds its own notes through Crisp's official MCP server | P2 | L | 001, 016, 023, 032; owner's Step 0 | TODO |
 | 031 | Each person connects their own Slack; their chat can search, read and post as them | P2 | M–L | 010, 016, 023, 030, 032 | TODO |
-| 032 | A person's own Claude Code or Codex calls Athena's tools through its run: confirmations work, the helper holds no secrets | P1 | M–L | 016 | TODO |
+| 032 | A person's own Claude Code or Codex calls Athena's tools through its run: confirmations work, the helper holds no secrets | P1 | M–L | 016 | DONE |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (one-line reason) | REJECTED (one-line reason)
 

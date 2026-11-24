@@ -46,6 +46,10 @@ release only.
 | 018 | DONE | 969bf00 | 1348p 1s / chat 291p+1 known | /products/teach: one page for every product's website and docs (3 reads at once); checklist counts verified knowledge, 'Teach Athena N of M products'. |
 | 027 | DONE | eb8d51a | 1348p 1s / chat 291p+1 known | A GitHub source can be a whole repository: skips AGENTS.md/CLAUDE.md, splits long Markdown by heading, leave-out patterns, plain error sentences. |
 | 029 | DONE | 62c25f3 | 1348p 1s / chat 291p+1 known | Twelve more FreeScout read tools per person (reports, folders, tags...), SERVER_TOOLS table; delete/email tools refused before reaching FreeScout. |
+| 019 | DONE | 61dfc04 | 1384p 1s / chat 302p+1 known | Auto-assign without AI (suggest mode everywhere, D3): picks an on-shift inbox member with the least waiting work; Assign / Take it in the chat app; routine auto_assign called from runtime.tick before owner_sla. |
+| 020 | DONE | 2605558 | 1384p 1s / chat 302p+1 known | Auto-send guards: Admin pause/resume, held when requested in chat, min_confidence 0.8 (supervisor templates exempt), team_daily_cap 100, strict helpdesk check before approval. Flag stays off. |
+| 021 | DONE | 87def0b | 1384p 1s / chat 302p+1 known | GET /api/bootstrap (one request to open), home reuses its loads, chat list ETag/304 and one share query, versions in one pass, content-hashed asset versions, splash 1.2 MB → 340 KB (target 300 KB not reachable at equal quality; plan allows best result), migration 1202 indexes. |
+| 032 | DONE | 061e9bb | 1384p 1s / chat 302p+1 known | Run bridge: loopback per-run token; mcp-serve is a proxy with no config/secrets; tool calls run in the chat process with its permission callback, so Allow cards work on Claude Code/Codex; Codex tool_timeout_sec=900 + required=true, Claude MCP_TOOL_TIMEOUT=900000. |
 
 ## Checkpoint: wave 1 merged (2116958)
 
@@ -58,7 +62,14 @@ All of 010–018, 027, 029 DONE. After merging: console 1348 passed, 1 skipped (
 read its log path from the environment that 016 now strips); chat app 291 passed + the known macOS failure; JS 26 passed;
 ruff clean. Conflict resolved: `health.py` (012 `down()` and 013 `_intake()` both kept).
 
+## Checkpoint: wave 3 merged (8c3d537)
+
+019, 020, 021, 032 DONE. Console 1384 passed, 1 skipped; chat app 302 passed + known macOS failure; JS 29; ruff clean.
+
 ## Corrections made to plans
+
+- 019: the routine is called from `runtime.tick` (the Supervisor has no Athena object), not `supervisor.tick`.
+- 032: test files are `test_providers.py`/`test_personal_ai_r4.py`/`test_draft_on_demand.py` (not test_cli.py/test_mcp.py); 016's private `.env` also removed; bridge variables travel in the helper's MCP settings, not 016's allowlist.
 
 - 014: `node --test webui/tests/js/` does not accept a directory on Node 24; use `node --test webui/tests/js/*.test.mjs` (EXECUTOR.md still shows the old form).
 - 018: the product list template is `projects.html`, not `products.html`.
@@ -68,6 +79,10 @@ ruff clean. Conflict resolved: `health.py` (012 `down()` and 013 `_intake()` bot
 - 006 step 5: `KnowledgeReview` has no note field; the note goes in the `knowledge.verified` audit (plan text updated on its branch).
 
 ## Noticed, not fixed
+
+- `tests/test_webhook_auth.py::test_crisp_refuses_an_old_timestamp[+10 min]` fixes its timestamps at collection; can flake when a serial run takes > ~5 min.
+- `Config.for_mcp_serve` (016) has no callers after 032.
+- Auto-assign mode `assign` can only be set by editing product settings directly (019).
 
 - Knowledge → Sources → "Add a source": the form has two inputs named `url` (one hidden by CSS only), the server keeps the last, so a website/docs source added from a browser arrives with an empty URL (pre-existing; found by 027).
 - Owner SLA: with `owner_sla` on and `sla_warnings_live` off (shadow), customers get no acknowledgment at all (intake skips it, owner_sla only audits). `test_shadow_mode_only_audits_acknowledgments` asserts this, so it is current intent; decide before turning owner_sla on (found by 015).
