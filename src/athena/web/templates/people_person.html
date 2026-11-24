@@ -333,7 +333,7 @@
       <div class="pp-line"><span class="pp-line-text"><span>None connected</span><span class="meta">{% if d.ai.allowed %}{{ first }} can’t chat with Athena until they connect their own {{ d.ai.allowed_names }} in Connect your AI.{% else %}Personal AI is turned off for the team (Settings → Background → Team AI), so nobody can chat with Athena.{% endif %}</span></span></div>
       {%- endfor %}
     </div>
-    <p class="pp-note">Only {{ first }} can connect or disconnect these. Athena never shows anyone the token, and background work never uses it.</p>
+    <p class="pp-note">Only {{ first }} can connect or disconnect these. Athena never shows anyone the token. Background work uses it only in “Each owner's own AI”, for {{ first }}’s own tickets, while {{ first }}’s switch is on.</p>
   </section>
 
   {#- ---------- their own FreeScout (round 5): state only, never the sign-in ---------- #}

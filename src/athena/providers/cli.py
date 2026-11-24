@@ -3,7 +3,8 @@
 Two ways to run them:
 - a person's own AI (`personal`, the usual way): each person connects their own Claude or ChatGPT plan
   (ai_connections.py) and a run for them gets their sign-in only, through RunRequest.env, with the server's own
-  sign-in variables removed. It runs only that person's chats, never background work.
+  sign-in variables removed. It runs only that person's work: their chats, a draft they start, and background drafts
+  for tickets they own (Background mode "Each owner's own AI", while their switch is on).
 - the team's model (`model.provider: claude-code | codex`): the CLI the server itself is signed in to.
 
 Either way the CLI gets Athena's tools over MCP (`athena mcp-serve`) and nothing else. That helper is a proxy to the
@@ -112,9 +113,10 @@ class CliProvider(Provider):
         return f"{self.name} · your account" if self.personal else super().describe()
 
     def own_run(self, req: RunRequest) -> None:
-        """A person's own AI runs only with that person's sign-in (never the server's, never for background work)."""
+        """A person's own AI runs only with that person's own sign-in, never the server's. Who may pass one: their chats,
+        a draft they start, and, in Background mode "Each owner's own AI", background drafts for tickets they own."""
         if self.personal and req.env is None:
-            raise BrainUnavailable("a person's own AI runs only that person's chats")
+            raise BrainUnavailable("a person's own AI runs only with that person's own sign-in")
 
     @staticmethod
     def run_environment(req: RunRequest) -> dict[str, str]:

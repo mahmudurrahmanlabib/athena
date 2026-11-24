@@ -15,12 +15,15 @@ Pages (signed in; every POST carries the CSRF token; `back` may send the person 
 - POST /account/ai/{provider}/disconnect   forget it (row, encrypted secret and the person's folder for it)
 - POST /account/ai/use                     what the person's chats use: claude-code | codex (round 8: a person's
                                            chats run only on their own AI; "team" is refused)
+- POST /account/ai/background              "Draft my waiting tickets on my AI" (background_ai) and its daily limit
+                                           (background_daily_cap), for the signed-in person only (plan 026)
 JSON (the person's own only; POST bodies are application/json):
 - GET  /api/me/ai                          allowed, connections (words first, never a secret), use (claude-code,
                                            codex, or null when none is connected), team (background work), page
 - POST /api/me/ai/claude {token} · /api/me/ai/codex/device · /api/me/ai/codex/cancel · /api/me/ai/codex/key {key}
 - GET  /api/me/ai/codex/device             where Sign in with ChatGPT is (waiting with link and code, connected, …)
 - POST /api/me/ai/{provider}/test · /api/me/ai/{provider}/disconnect · /api/me/ai/use {use}
+- POST /api/me/ai/background {on, cap}     the same switch and limit; `background` in GET /api/me/ai says today's count
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from .. import ai_connections as personal
+from ..profile import ProfileError, get_profile, update_profile
 
 if TYPE_CHECKING:
     from ..identity import Principal
@@ -56,6 +60,18 @@ def team_ai(athena: Athena) -> dict[str, Any]:
     return {"none": False, "label": words, "available": brain.available}
 
 
+def background(athena: Athena, p: Principal) -> dict[str, Any]:
+    """Background drafts on the person's own AI (Background mode "Each owner's own AI"): their switch, their daily
+    limit, today's count, on which AI, whether an Admin chose the mode, and why it is paused, if it is."""
+    profile = get_profile(athena.db, p.id, default_timezone=athena.config.timezone)
+    use = personal.preferred(athena, p.id)
+    paused = personal.background_paused(athena, p.id)
+    mode = athena.background.settings().mode if athena.background is not None else None
+    return {"on": profile.background_ai, "cap": profile.background_daily_cap, "today": personal.background_runs_today(athena, p.id),
+            "ai": personal.PERSONAL_LABELS[use] if use else None, "mode_on": mode == "owner_ai",
+            "paused": (paused or {}).get("why") if paused else None}
+
+
 def view(athena: Athena, p: Principal) -> dict[str, Any]:
     """Everything the cards and "Use for my chats" show (templates/_ai_cards.html)."""
     cards = personal.status_for(athena, p.id)
@@ -70,7 +86,7 @@ def view(athena: Athena, p: Principal) -> dict[str, Any]:
         admins = sorted((u.name or u.email or u.id).strip() for u in athena.accounts.admins())
     return {"cards": cards, "allowed": allowed, "connected": usable, "use": personal.preferred(athena, p.id),
             "use_options": options, "need_connect": any(o[2] for o in options), "team": team, "admins": admins, "waiting": any(
-                (c.get("login") or {}).get("state") == "waiting" for c in cards)}
+                (c.get("login") or {}).get("state") == "waiting" for c in cards), "background": background(athena, p)}
 
 
 def body(athena: Athena, p: Principal) -> dict[str, Any]:
@@ -78,7 +94,7 @@ def body(athena: Athena, p: Principal) -> dict[str, Any]:
     cards = personal.status_for(athena, p.id)
     return {"allowed": personal.allowed(athena.db), "connections": cards, "connected": personal.connected(athena.db, p.id),
             "use": personal.preferred(athena, p.id), "team": team_ai(athena), "page": personal.PAGE,
-            "chat_link": personal.CHAT_LINK}
+            "chat_link": personal.CHAT_LINK, "background": background(athena, p)}
 
 
 def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], require: Callable[..., Principal],
@@ -166,6 +182,23 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return back_to(form, error=str(e), anchor="ai-use")
         return back_to(form, done="use", anchor="ai-use")
 
+    def save_background(p: Principal, on: Any, cap: Any) -> None:
+        """The signed-in person's own switch and limit: never anyone else's (no user id is read from the request)."""
+        try:
+            update_profile(athena.db, p.id, by=p.id, org_id=athena.config.organization_id, background_ai=bool(on),
+                           background_daily_cap=cap)
+        except ProfileError as e:
+            raise personal.ConnectError(str(e)) from None
+
+    @app.post("/account/ai/background", include_in_schema=False)
+    async def ai_background(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await form_of(request, p)
+        try:
+            save_background(p, form.get("background_ai") == "on", form.get("background_daily_cap", "").strip() or 30)
+        except personal.ConnectError as e:
+            return back_to(form, error=str(e), anchor="ai-background")
+        return back_to(form, done="background", anchor="ai-background")
+
     @app.post("/account/ai/{provider}/test", include_in_schema=False)
     async def ai_test(provider: str, request: Request, p: Principal = Depends(require)) -> Response:
         provider_or_404(provider)
@@ -235,6 +268,20 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         data = await json_of(request)
         try:
             personal.set_preferred(athena, p.id, str(data.get("use") or ""), by=p.id)
+        except personal.ConnectError as e:
+            raise refused(e) from None
+        return body(athena, p)
+
+    @app.post("/api/me/ai/background", tags=["me"])
+    async def api_ai_background(request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        """Your own switch for background drafts on your AI (`on`) and their daily limit (`cap`, 0–200)."""
+        data = await json_of(request)
+        current = get_profile(athena.db, p.id)
+        on = data.get("on", current.background_ai)
+        if not isinstance(on, bool):
+            raise HTTPException(422, "on is true or false")
+        try:
+            save_background(p, on, data.get("cap", current.background_daily_cap))
         except personal.ConnectError as e:
             raise refused(e) from None
         return body(athena, p)

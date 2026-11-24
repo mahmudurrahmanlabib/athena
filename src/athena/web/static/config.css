@@ -151,6 +151,7 @@
 .bg-when-model { display: flex; flex-direction: column; gap: 8px; }
 @supports selector(:has(*)) {
   .bgm-desc, .bgm-fields { display: none; }
+  .bgm:has(input[name=mode][value="owner_ai"]:checked) .bgm-desc[data-mode="owner_ai"],
   .bgm:has(input[name=mode][value="default"]:checked) .bgm-desc[data-mode="default"],
   .bgm:has(input[name=mode][value="org_api_key"]:checked) .bgm-desc[data-mode="org_api_key"],
   .bgm:has(input[name=mode][value="local_model"]:checked) .bgm-desc[data-mode="local_model"],

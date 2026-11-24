@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -402,8 +403,11 @@ class Athena:
         if self.background is not None and await self.background.hold(cases):
             return 0  # supervisor-only, waiting for an engineer, or over the org budget (Settings → Background)
         cases = self._worth_working(cases)
+        owners = self.background is not None and self.background.settings().mode == "owner_ai"
         provider = self.brain.provider_for(self._proactive_model())
-        if not provider.available:
+        if owners:
+            self.brain_down(None)  # this mode never runs the team's AI, so its being down holds nothing up
+        elif not provider.available:
             reason = provider.unavailable_reason or "no model access"
             self.brain_down(reason, waiting=len(cases))
             today = now().date().isoformat()
@@ -419,6 +423,11 @@ class Athena:
         cutoff = (now() - timedelta(hours=1)).isoformat()
         recent = [t for t in self.db.kv_get("proactive", "starts", []) or [] if t >= cutoff]
         room = max(0, min(self.config.proactive.max_starts_per_tick, self.config.proactive.max_starts_per_hour - len(recent)))
+        if owners:
+            started = self._start_on_owners(cases, room, recent)
+            if started:
+                self.db.kv_set("proactive", "starts", recent)
+            return started
         work: list[tuple[str, Callable[[], Any]]] = [
             (f"incident:{inc.id}", lambda i=inc.id: self.work_incident(i))
             for inc in (incidents if self.config.proactive.investigate_incidents else [])]
@@ -433,6 +442,57 @@ class Athena:
         if started:
             self.db.kv_set("proactive", "starts", recent)
         return started
+
+    def _start_on_owners(self, cases: list[Case], room: int, recent: list[str]) -> int:
+        """Background mode "Each owner's own AI": each waiting ticket is drafted on its owner's own AI, as them. A ticket
+        whose owner can't take it now (nobody owns it, no AI connected, their switch off, paused, over their daily cap)
+        stays queued without a notice; kv("background", "waiting_on") counts them for Health and the weekly message.
+        One run per person at a time, so a backlog can't spend someone's plan in a minute. Incidents and other work
+        have no owner here: they wait for a person."""
+        waiting_on: dict[str, Any] = {"no_owner": 0, "owner_has_no_ai": {}, "owner_switched_off": {}, "owner_paused": {},
+                                      "over_cap": {}}
+        started = 0
+        for case in cases:
+            if case.kind != "customer" or case.waiting_since is None:
+                continue  # only a waiting ticket gets a draft on someone's plan
+            person = self._owner_for(case)
+            if person is None:
+                waiting_on["no_owner"] += 1
+                continue
+            why = ai_connections.background_block(self, person)
+            if why is not None:
+                waiting_on[why][person] = waiting_on[why].get(person, 0) + 1
+                continue
+            if started >= room or f"person:{person}" in self._tasks or f"case:{case.id}" in self._tasks:
+                continue
+            if not self._spawn(f"case:{case.id}", self.draft_for(case.id, person, background=True)):
+                continue
+            task = self._tasks[f"case:{case.id}"]
+            self._tasks[f"person:{person}"] = task
+
+            def done(t: asyncio.Task[Any], key: str = f"person:{person}") -> None:
+                if self._tasks.get(key) is t:
+                    self._tasks.pop(key, None)
+
+            task.add_done_callback(done)
+            ai_connections.count_background_run(self, person)
+            started += 1
+            recent.append(now().isoformat())
+        self.db.kv_set("background", "waiting_on", waiting_on)
+        return started
+
+    def _owner_for(self, case: Case) -> str | None:
+        """Whose AI drafts this ticket: its assignee; else whoever took it on (I'm on it); else the person Athena
+        suggested for it (assign.py); else nobody, and it waits. Never an arbitrary person's AI. Someone Athena doesn't
+        know, or whose role doesn't work cases (a Viewer), drafts nothing: their run could only read."""
+        from .assign import suggested_owner
+
+        claim = owner_sla.claim_of(self, case) or {}
+        for person in (case.assignee, claim.get("user"), suggested_owner(self, case)):
+            who = self.identity.get(str(person)) if person else None
+            if who is not None and not permissions.lacks(who, "work_cases"):
+                return who.id
+        return None
 
     def _worth_working(self, cases: list[Case]) -> list[Case]:
         """The cases worth a run, most urgent first, then the newest wait first.
@@ -508,7 +568,8 @@ class Athena:
     def draft_ai(self, person: str) -> tuple[str | None, dict[str, str | None] | None, str]:
         """The AI a draft someone started runs on: (model id, run env, its name for them). The team's AI when it can
         run now, else the person's own Claude Code or Codex (their plan pays). Raises PersonalAIError, in one line for
-        them, when neither can. Only person-started work comes here: the loop never runs on a person's own AI."""
+        them, when neither can. Only person-started work comes here: the loop's background drafts (owner_ai) run on the
+        owner's own AI in draft_for."""
         team = self._proactive_model()
         provider = self.brain.provider_for(team)
         if provider.available:
@@ -600,16 +661,32 @@ class Athena:
             task += f"\n\n<product_style>\n{style}\n</product_style>\nWrite customer-facing drafts on this case in that style."
         return task
 
-    async def draft_for(self, case_id: str, person: str, *, listener: Listener | None = None) -> RunResult | None:
+    async def draft_for(self, case_id: str, person: str, *, listener: Listener | None = None,
+                        background: bool = False) -> RunResult | None:
         """Someone pressed "Draft a reply": work this case now, as them. On the team's AI when there is one, else on
-        their own Claude Code or Codex. Person-started, never from the background loop.
+        their own Claude Code or Codex.
+
+        `background`: the loop drafts a waiting ticket this person owns (Background mode "Each owner's own AI"), on their
+        own AI only, with their own sign-in (run_env). Nobody asked for that draft (ctx.extra["background"]), and a
+        sign-in that stopped working pauses their background drafts quietly (_background_failed) instead of a line here.
 
         Start it through queue_case (or _spawn with the key "case:<id>"), so one run per case and the hourly budget hold.
         The run sees what the person may see (their products), and its draft waits for approval like any other."""
+        provider: str | None = None
         try:
-            model_id, run_env, _ = self.draft_ai(person)
+            if background:
+                provider = ai_connections.preferred(self, person)
+                if provider is None:
+                    raise ai_connections.PersonalAIError("You haven't connected Claude Code or Codex. "
+                                                         f"{ai_connections.connect_line()}")
+                model_id, run_env = ai_connections.model_id_for(provider), ai_connections.run_env(self, person, provider)
+            else:
+                model_id, run_env, _ = self.draft_ai(person)
         except ai_connections.PersonalAIError as e:
-            await self._draft_failed(case_id, person, str(e), listener)
+            if background:  # run_env already noted a problem on their card where there is one to note
+                await self._background_failed(case_id, person, provider, str(e), noted=True)
+            else:
+                await self._draft_failed(case_id, person, str(e), listener)
             return None
         with self.db.session() as s:
             case = s.get(Case, case_id)
@@ -617,19 +694,36 @@ class Athena:
                 return None
             product_id = case.product_id
             before = set(s.scalars(select(Draft.id).where(Draft.case_id == case_id)))
+            if background:
+                case.needs_attention = False  # claimed, as work_case claims it; new activity raises the flag again
         who = self.identity.get(person)
         name = (who.display_name if who is not None else "") or person
-        reason = (f"{name} asked for a draft reply on this case. Search the product's knowledge, then write one "
-                  "customer-facing draft with `draft_reply`, citing the knowledge entries you used. If the knowledge has no "
-                  "answer, write an `info_request` draft that asks the customer for what is missing, and say in your summary "
-                  "that no knowledge matched. Do not send anything.")
-        task = self._case_task(case_id, reason, work=f"Draft requested by {name}")
-        ctx = ToolContext(origin="draft", actor=f"athena (for {person})", operator=person, case_id=case_id, product_id=product_id)
+        if background:
+            reason = (f"This ticket is waiting and {name} owns it. Write the draft they would send: search the product's "
+                      "knowledge, then write one customer-facing draft with `draft_reply`, citing the knowledge entries you "
+                      "used. If the knowledge has no answer, write an `info_request` draft that asks the customer for what is "
+                      "missing, and say in your summary that no knowledge matched. Do not send anything.")
+            work = f"Background draft for {name}"
+        else:
+            reason = (f"{name} asked for a draft reply on this case. Search the product's knowledge, then write one "
+                      "customer-facing draft with `draft_reply`, citing the knowledge entries you used. If the knowledge has no "
+                      "answer, write an `info_request` draft that asks the customer for what is missing, and say in your summary "
+                      "that no knowledge matched. Do not send anything.")
+            work = f"Draft requested by {name}"
+        task = self._case_task(case_id, reason, work=work)
+        # origin "draft" with the person as operator keeps their scope (tools.tool_scope); "proactive" would see every product
+        ctx = ToolContext(origin="draft", actor=f"athena (for {person})", operator=person, case_id=case_id, product_id=product_id,
+                          extra={"background": True} if background else {})
         try:
             result = await self._guarded_run(f"case:{case_id}", task, ctx, listener=listener, case_id=case_id,
                                              model_id=model_id, run_env=run_env)
         except BrainUnavailable as e:  # their own AI didn't start or sign in: their card says so, and so does the case
             provider = ai_connections.provider_of(model_id)
+            if background:
+                personal = isinstance(e, ai_connections.PersonalAIError) or provider is None
+                await self._background_failed(case_id, person, provider,
+                                              str(e) if personal else ai_connections.explain(provider, str(e)), noted=personal)
+                return None
             failed = e if isinstance(e, ai_connections.PersonalAIError) or provider is None \
                 else ai_connections.run_failed(self, person, provider, str(e))
             await self._draft_failed(case_id, person, str(failed), listener)
@@ -642,11 +736,36 @@ class Athena:
                 case = s.get(Case, case_id)
                 if drafted and case is not None:
                     case.needs_attention = False  # a draft waits for a person now; new activity raises the flag again
-            self.db.audit(self.config.organization_id, person, "case.drafted", case_id, model=model_id or "team", drafted=drafted)
-        else:
+            if background:
+                self.db.audit(self.config.organization_id, "athena", "case.drafted", case_id, model=model_id, drafted=drafted,
+                              background=True, owner=person)
+            else:
+                self.db.audit(self.config.organization_id, person, "case.drafted", case_id, model=model_id or "team", drafted=drafted)
+        elif not background:  # a background run that failed is retried by _guarded_run's own counting, quietly
             await self._draft_failed(case_id, person, "the run stopped before it finished. The case stays flagged for the next try.",
                                      listener)
         return result
+
+    async def _background_failed(self, case_id: str, person: str, provider: str | None, words: str, *, noted: bool = False) -> None:
+        """A background draft on someone's own AI couldn't sign in or start: their card says so (note_problem), their
+        background drafts pause until a test or reconnect works, the ticket goes back on the queue (uncounted), and they
+        alone hear it, once a day. No team notice: it is their sign-in, and nobody else's AI stands in."""
+        words = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", words)  # a chat line's link, as plain words for a DM and the bell
+        if provider is not None and not noted:
+            ai_connections.note_problem(self, person, provider, words)
+        tell = ai_connections.pause_background(self, person, provider, words)
+        self._requeue(f"case:{case_id}")
+        self.db.audit(self.config.organization_id, "athena", "case.background_draft_failed", case_id, owner=person,
+                      reason=words[:300])
+        if tell:
+            name = ai_connections.label_for(provider) if provider else "own AI"
+            why = forget_known(words)[:400]
+            text = f"Athena couldn't use your {name} for your waiting tickets: {why}" + \
+                ("" if "Connect your AI" in why else " Reconnect it in Connect your AI.")
+            try:
+                await owner_sla.send_private(self, person, text)  # not sent: the bell shows it while paused
+            except Exception:  # noqa: BLE001 - telling them is best effort; the bell and their card still say it
+                log.exception("telling %s their background drafts paused failed", person)
 
     async def _draft_failed(self, case_id: str, person: str, words: str, listener: Listener | None) -> None:
         """A person-started draft couldn't run: one line on the case (the page they pressed it on) and to them."""

@@ -41,8 +41,10 @@ class Brain:
     """Every model Athena may use (`model` plus `models` in athena.yaml), each with its own provider, and each person's
     own AI (ai_connections.py: `personal:claude-code`, `personal:codex`) when an Admin allows it.
 
-    The proactive loop always uses the team's models. Chat clients may pick another one per conversation; a person's
-    own AI runs only with that person's sign-in (`run_env`, which only Athena.ask passes), never for background work.
+    The proactive loop uses the team's models, except in Background mode "Each owner's own AI". Chat clients may pick
+    another one per conversation; a person's own AI runs only with that person's own sign-in (`run_env`): their chats
+    (Athena.ask), a draft they start, and in that mode background drafts for tickets they own while their switch is on
+    (Athena.draft_for).
     A person's chat in the chat app offers only their own AI (`menu(personal=True, team=False)`, acp/server.py).
     """
 
@@ -141,11 +143,12 @@ class Brain:
         run_env: dict[str, str | None] | None = None,
     ) -> RunResult:
         """`run_env` is a person's own sign-in (ai_connections.run_env) for a run on their own AI. Without it a
-        personal model refuses to run, so background work (which never passes one) can't use anyone's plan."""
+        personal model refuses to run. Only that person's work passes one: their chats, a draft they start, and, in
+        Background mode "Each owner's own AI", background drafts for tickets they own while their switch is on."""
         provider = self.provider_for(model_id)
         own = personal_ai.is_personal(model_id)
         if own and run_env is None:
-            raise BrainUnavailable("a person's own AI runs only that person's chats")
+            raise BrainUnavailable("a person's own AI runs only with that person's own sign-in")
         if not own:
             run_env = None  # a team model never gets a person's sign-in
         result = RunResult(text="", stop_reason="end_turn", messages=list(history or []))

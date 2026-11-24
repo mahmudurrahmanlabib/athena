@@ -310,8 +310,9 @@ Each engineer's AI work runs on their own Claude plan, while Athena supplies the
   - **Context:** it serves the case, the customer history and the knowledge for that work.
   - **Guardrail:** every tool call passes the L0–L5 gate under that engineer's identity and scope. Customer sends still need approval, and every call is audited.
 - **Tools exposed** are filtered by the user's role, products and level (R18): `my_queue`, `get_case`, `search_knowledge`, `draft_reply`, `draft_issue`, `approve_draft` (only up to their level), `add_note`, `my_goals`.
-- **Compliance.** Athena never asks for, stores or proxies claude.ai credentials, and never runs one person's plan for other people's work. Anthropic's terms forbid third-party apps from offering claude.ai login or routing requests through Free, Pro or Max credentials on behalf of their users ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)).
-- **Background work** (overnight triage, proactive drafts for unassigned cases) can't use personal plans. A team chooses one of:
+- **Compliance.** Athena never asks for, stores or proxies claude.ai credentials, and never runs one person's plan for other people's work. A person's AI only ever runs with that person's own sign-in, only for tickets they own, only while they allow it, and never more than their daily cap. This is the Background mode *Each owner's own AI*; an Admin chooses it in Settings → Background, and each person can switch it off for themselves. Choosing this mode is the Admin's decision and responsibility under those terms. Anthropic's terms forbid third-party apps from offering claude.ai login or routing requests through Free, Pro or Max credentials on behalf of their users ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)).
+- **Background work** (overnight triage, proactive drafts for waiting tickets) uses a personal plan only in *Each owner's own AI*, for the tickets that person owns, as above. A team chooses one of:
+  - each owner's own AI (Claude Code or Codex), within each person's switch and daily limit; tickets nobody owns wait for a person
   - supervisor-only mode, with no model
   - an organization API key with a budget
   - a local model

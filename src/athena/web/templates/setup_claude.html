@@ -67,7 +67,7 @@
       <div class="consent-actions" aria-hidden="true"><span class="btn sm">Deny</span><span class="btn sm primary">Allow</span></div>
     </figure>
     <p class="muted">They sign in on Athena's own page. Athena never sees or stores their Claude login, and keeps only hashes of the tokens it issues.</p>
-    <p class="muted mb-0">A person's plan only does their own work. Overnight triage runs on the organization's {% if background_href %}<a href="{{ background_href }}">background mode</a>{% else %}<a href="/setup/brain#bg-head">background mode</a>{% endif %}, never on anyone's personal plan.</p>
+    <p class="muted mb-0">A person's plan only does their own work. Overnight triage runs on the organization's {% if background_href %}<a href="{{ background_href }}">background mode</a>{% else %}<a href="/setup/brain#bg-head">background mode</a>{% endif %}: on a person's own plan only in “Each owner's own AI”, and then only for the tickets they own.</p>
   </aside>
 </div>
 {% call ui.dev_details() %}

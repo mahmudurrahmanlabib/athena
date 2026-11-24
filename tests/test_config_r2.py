@@ -400,8 +400,8 @@ def test_brain_and_settings_background_share_one_panel(tmp_path, monkeypatch):
         assert c.get("/setup/brain", follow_redirects=False).headers["location"] == "/settings/background#team-ai"
         settings = c.get("/settings/background").text
         for page in (settings,):
-            assert 'class="bgm-seg"' in page and page.count('name="mode"') == 5
-            assert "Same model" in page and "Org key + budget" in page and "Supervisor only" in page
+            assert 'class="bgm-seg"' in page and page.count('name="mode"') == 6  # plan 026 added Each owner's own AI
+            assert "Same model" in page and "Org key + budget" in page and "Supervisor only" in page and "own AI" in page
             assert 'data-mode="local_model"' in page and "qwen3:32b" in page or "local" in page
         assert settings.count('class="bgm-seg"') == 1 and 'id="team-ai"' in settings  # Team AI sits above the modes
         assert 'name="usd_per_million_input"' in settings and "Tokens per day" in settings and "This month" in settings

@@ -16,6 +16,8 @@ Derived at the moment a person looks, only from records they may see; nothing is
                every Admin), until a check finds it back (freescout_people.py)
 - role         someone changed their role or approval level in the last 14 days (Settings → People, the API, or
                athena.yaml at start), from the audit log: who did it and what they approve now
+- own_ai       Athena paused drafting their waiting tickets on their own AI (Background mode "Each owner's own AI")
+               because its sign-in stopped working (that person only), until a test or reconnect works
 - system       something is down (Admins, and whoever manages connections): a team channel whose notices haven't
                arrived for 10 minutes, the team's AI unreachable for 10 minutes, a background step failing
                (health.down). It stays unread until the condition clears.
@@ -118,7 +120,7 @@ def _collect(athena: Athena, principal: Principal, *, at: datetime | None = None
     principal = athena.identity.get(principal.id) or principal
     items: list[dict[str, Any]] = []
     for source in (_approvals, _new_cases, _assigned, _incidents, _auto_sends, _failed_sends, _knowledge, _passwords, _freescout,
-                   _roles, _system):
+                   _roles, _own_ai, _system):
         try:
             items += source(athena, principal, at)[:PER_KIND]
         except Exception:  # one source failing leaves the others
@@ -378,6 +380,23 @@ def _roles(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
                              f"{who} changed your approval level from L{d.get('from_level')} to L{level}.", "/account",
                              r.created_at, "ok" if level > (d.get("from_level") or 0) else "warn"))
     return out[:5]
+
+
+def _own_ai(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    """Their background drafts are paused (ai_connections.pause_background): theirs alone, unread while it lasts."""
+    from .ai_connections import PAGE, background_paused
+
+    row = background_paused(athena, p.id)
+    if not row:
+        return []
+    try:
+        since = _naive(datetime.fromisoformat(str(row.get("since") or "").replace("Z", "+00:00")))
+    except ValueError:
+        since = at
+    item = _item("own_ai", p.id, "Athena paused drafting your tickets on your AI",
+                 f"{str(row.get('why') or '')[:160]} Test or reconnect it in Connect your AI.", PAGE, since, "warn")
+    item["sticky"] = True
+    return [item]
 
 
 def _system(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:

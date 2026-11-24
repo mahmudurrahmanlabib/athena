@@ -264,10 +264,10 @@ async def test_background_work_never_uses_a_personal_connection(athena, clis):
     assert result is not None and result.text == "Triaged."
     assert len(clis.calls()) == before  # no claude or codex ran
     for origin in ("proactive", "onboarding", "supervisor"):
-        with pytest.raises(BrainUnavailable, match="only that person's chats"):
+        with pytest.raises(BrainUnavailable, match="only with that person's own sign-in"):
             await athena.brain.run("x", ctx=ToolContext(origin=origin, operator=sam), model_id="personal:claude-code")
     provider = athena.brain.provider_for("personal:claude-code")
-    with pytest.raises(BrainUnavailable, match="only that person's chats"):  # even calling the provider directly
+    with pytest.raises(BrainUnavailable, match="only with that person's own sign-in"):  # even calling the provider directly
         await provider.run(RunRequest(task="x", ctx=ToolContext(origin="proactive"), history=[], listener=NullListener(),
                                       permission=None, cancel=None, extra_tools=None), RunResult(text="", stop_reason=""))
     assert len(clis.calls()) == before

@@ -1,7 +1,10 @@
-"""Background work (PRD R17): what runs Athena's proactive work when nobody's personal Claude plan may.
+"""Background work (PRD R17): what runs Athena's proactive work.
 
-Personal plans can't do overnight triage or proactive drafts for other people's cases, so an Admin picks one mode
-(`features: {background_work: true}`; Settings → Background or /api/background):
+An Admin picks one mode (`features: {background_work: true}`; Settings → Background or /api/background):
+- owner_ai: each waiting ticket is drafted on the own AI (Claude Code or Codex) of the person who owns it: its
+  assignee, else the person Athena suggested for it (assign.py). A person's AI only ever runs with that person's own
+  sign-in, only for tickets they own, only while they allow it, and never more than their daily cap (Connect your AI;
+  runtime._dispatch_work, ai_connections.background_ok). Tickets nobody owns wait for a person;
 - default: today's behaviour, the configured model (`model:` in athena.yaml) runs proactive work;
 - supervisor_only: no model at all; the supervisor still runs SLAs, follow-ups and reminders;
 - org_api_key: the configured model on the organization's own key, with a monthly budget (tokens and, given prices,
@@ -24,8 +27,9 @@ from .db import AgentRun, Case, now
 if TYPE_CHECKING:
     from .runtime import Athena
 
-Mode = Literal["default", "supervisor_only", "org_api_key", "local_model", "wait_for_engineer"]
+Mode = Literal["owner_ai", "default", "supervisor_only", "org_api_key", "local_model", "wait_for_engineer"]
 MODES: dict[str, str] = {
+    "owner_ai": "Each ticket is drafted on its owner's own AI (Claude Code or Codex); tickets whose owner has none wait for a person",
     "default": "The configured model runs proactive work (as before)",
     "supervisor_only": "No model: the supervisor keeps SLAs, follow-ups and reminders going; people do the work",
     "org_api_key": "The configured model on the organization's API key, with a monthly budget",
@@ -35,6 +39,8 @@ MODES: dict[str, str] = {
 
 # The modes as people see them (Setup → Connect AI and Settings → Background), in this order.
 MODE_CHOICES: tuple[tuple[str, str, str], ...] = (
+    ("owner_ai", "Each owner's own AI", "A waiting ticket is drafted on the AI of the person who owns it, within their daily "
+                                        "limit. Nobody's plan is used for someone else's tickets."),
     ("default", "Same model", "Overnight triage and proactive drafts use Athena's model, on the same key."),
     ("org_api_key", "Org key + budget", "Athena's model on the organization's own key, with a monthly budget. "
                                         "The team hears at 80% and at 100%."),
@@ -120,7 +126,8 @@ class Background:
         return s.model_id if s.mode == "local_model" else None
 
     async def hold(self, cases: list[Case]) -> str | None:
-        """Called before the proactive loop starts runs. A reason means: don't run the model this tick."""
+        """Called before the proactive loop starts runs. A reason means: don't run the model this tick. owner_ai holds
+        nothing here: the loop decides per ticket whose AI may draft it."""
         s = self.settings()
         if s.mode == "supervisor_only":
             return "supervisor_only"
@@ -219,7 +226,8 @@ class Background:
         s = self.settings()
         usage = self.month_usage()
         return {"settings": s.model_dump(), "modes": MODES, "usage": usage, "budget_used": self.budget_used(s, usage),
-                "waiting": self.waiting(), "models": sorted(self.athena.brain.choices)}
+                "waiting": self.waiting(), "models": sorted(self.athena.brain.choices),
+                "waiting_on": self.db.kv_get("background", "waiting_on") if s.mode == "owner_ai" else None}
 
 
 def _team_runs() -> Any:
