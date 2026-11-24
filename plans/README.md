@@ -91,15 +91,15 @@ build before swapping, restart, check `/healthz`. Each plan's "Deploy notes" lis
 
 | Plan | Title | Priority | Effort | Depends on | Status |
 |------|-------|----------|--------|------------|--------|
-| 001 | Webhooks refuse unsigned requests when no secret is set | P1 | S | — | TODO |
-| 002 | A Lead can no longer make Athena run a program or send out a server secret | P1 | M | — | TODO |
-| 003 | The chat app's file manager, Git and products respect roles everywhere | P1 | M | — | TODO |
-| 004 | Risk flags mark the few tickets at risk, not every ticket | P1 | S | — | TODO |
-| 005 | The proactive loop survives a model outage and a failing step | P1 | M | — | TODO |
-| 006 | Knowledge search finds the product's own pages; a flaky crawl does not un-verify them | P1 | M | — | TODO |
-| 007 | Nightly backups that restore, and a deploy that names its commit | P1 | S–M | — | TODO |
-| 008 | CI runs on every branch, builds are repeatable, agents have a guide | P2 | M | — | TODO |
-| 009 | Tests that prove the whole support loop and a real upgrade | P1 | M | — | TODO |
+| 001 | Webhooks refuse unsigned requests when no secret is set | P1 | S | — | DONE |
+| 002 | A Lead can no longer make Athena run a program or send out a server secret | P1 | M | — | DONE |
+| 003 | The chat app's file manager, Git and products respect roles everywhere | P1 | M | — | DONE |
+| 004 | Risk flags mark the few tickets at risk, not every ticket | P1 | S | — | DONE |
+| 005 | The proactive loop survives a model outage and a failing step | P1 | M | — | DONE |
+| 006 | Knowledge search finds the product's own pages; a flaky crawl does not un-verify them | P1 | M | — | DONE |
+| 007 | Nightly backups that restore, and a deploy that names its commit | P1 | S–M | — | DONE |
+| 008 | CI runs on every branch, builds are repeatable, agents have a guide | P2 | M | — | DONE |
+| 009 | Tests that prove the whole support loop and a real upgrade | P1 | M | — | DONE |
 | 010 | A chat with no known person gets no one else's access; approvals honor per-product levels | P1 | M | 005 | TODO |
 | 011 | Six small authorization and data-exposure fixes | P2 | M | — | TODO |
 | 012 | Team notices are retried and never lost; Admins see when something is down | P1 | M | 005 | TODO |
