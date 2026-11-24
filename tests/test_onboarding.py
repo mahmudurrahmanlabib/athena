@@ -89,11 +89,12 @@ async def test_sync_stores_pages_then_revises_in_place_then_marks_gone(tmp_path)
     del web.routes[f"{DOCS}/docs/billing"]
     web.routes[f"{DOCS}/docs/"] = html("Klasio docs", "Klasio runs online classes for schools.", ("/docs/limits",))
     second = await athena.sources.sync(src.id)
-    assert (second.added, second.changed, second.unchanged, second.gone) == (0, 2, 0, 1)  # home lost its billing link
+    assert (second.added, second.changed, second.unchanged, second.gone) == (0, 2, 0, 0)  # home lost its billing link
     assert set(second.changed_entries) == {entries["Limits"].id, entries["Klasio docs"].id}
-    assert second.gone_entries == [entries["Billing"].id]
+    assert second.gone_entries == []  # a page is gone once two complete syncs in a row missed it
     third = await athena.sources.sync(src.id)
-    assert (third.changed, third.unchanged) == (0, 2)
+    assert (third.changed, third.unchanged, third.gone) == (0, 2, 1)
+    assert third.gone_entries == [entries["Billing"].id]
     with athena.db.session() as s:
         assert "5 classrooms" in s.get(Knowledge, entries["Limits"].id).body  # same id, so citations still resolve
         assert s.scalars(select(SourcePage).where(SourcePage.url == f"{DOCS}/docs/billing")).one().status == "gone"

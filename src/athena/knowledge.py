@@ -15,10 +15,11 @@ the current text stays live.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Collection
 from typing import Any
 
-from sqlalchemy import false, or_, select, text
+from sqlalchemy import column, false, or_, select, table, text
 
 from .db import Database, Knowledge, Product, now
 from .db_everyday import KnowledgeVersion
@@ -27,8 +28,15 @@ from .products import product_named
 VISIBILITIES = ("public", "internal")
 NO_PRODUCT = "Every knowledge entry belongs to a product. Pick the product it's about first."
 
-_FTS_TOKEN = re.compile(r"[A-Za-z0-9_]{2,}")
 _WORD = re.compile(r"\w+")
+# Words too common to say what a question is about. Dropped before the first 12 terms are taken, unless that leaves none.
+_STOPWORDS = frozenset("""
+a an and are as at be but by can could do does for from get got hello hey hi how i in is it me my not of on or our please
+should so thank thanks that the their there this to was we what when where which why will with would you your
+""".split())
+# Statuses that never come back from search: their text leaves the full-text index (it returns if they are restored).
+UNSEARCHABLE = ("rejected", "deprecated")
+_FTS = table("knowledge_fts", column("kid"))
 # A draft that repeats this many consecutive words of an internal entry is quoting it.
 INTERNAL_QUOTE_WORDS = 12
 
@@ -237,6 +245,7 @@ class KnowledgeStore:
                 return None
             entry.status = status
             entry.updated_at = now()
+            self._index(s, entry)
         self.db.audit(self.org_id, actor, f"knowledge.{status}", knowledge_id=entry_id)
         return entry
 
@@ -277,47 +286,52 @@ class KnowledgeStore:
         """
         # needs_review: its source page changed or vanished (PRD R7), so it is only returned alongside proposals
         statuses = ["verified", "proposed", "needs_review"] if include_proposed else ["verified"]
+        where = [Knowledge.org_id == self.org_id, Knowledge.status.in_(statuses), product_clause(product_id, products)]
+        if customer_id:
+            where.append(or_(Knowledge.customer_id.is_(None), Knowledge.customer_id == customer_id))
+        else:
+            where.append(Knowledge.customer_id.is_(None))
+        if audience == "customer":
+            where.append(or_(Knowledge.visibility.is_(None), Knowledge.visibility != "internal"))
+        terms = fts_terms(query)
         with self.db.session() as s:
-            ids = self._fts_ids(s, query, limit * 4) if self.db.is_sqlite else None
-            stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.status.in_(statuses),
-                                           product_clause(product_id, products))
-            if customer_id:
-                stmt = stmt.where(or_(Knowledge.customer_id.is_(None), Knowledge.customer_id == customer_id))
-            else:
-                stmt = stmt.where(Knowledge.customer_id.is_(None))
-            if audience == "customer":
-                stmt = stmt.where(or_(Knowledge.visibility.is_(None), Knowledge.visibility != "internal"))
-            if ids is not None:
-                if not ids:
+            if self.db.is_sqlite:
+                if not terms:
                     return []
-                rows = {k.id: k for k in s.scalars(stmt.where(Knowledge.id.in_(ids)))}
-                ordered = [rows[i] for i in ids if i in rows]
+                # Every filter applies before ranking, so one large product's pages can't crowd out the one asked about.
+                match = text("knowledge_fts MATCH :q").bindparams(q=" OR ".join(f'"{t}"' for t in terms))
+                stmt = (select(Knowledge).join(_FTS, _FTS.c.kid == Knowledge.id).where(match, *where)
+                        .order_by(text("bm25(knowledge_fts)")).limit(limit))
             else:
-                terms = _FTS_TOKEN.findall(query)[:6]
+                stmt = select(Knowledge).where(*where)
                 if terms:
-                    stmt = stmt.where(or_(*[Knowledge.body.ilike(f"%{t}%") | Knowledge.title.ilike(f"%{t}%") for t in terms]))
-                ordered = list(s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(limit)))
-            names = product_names(s, ordered[:limit])
-            return [_as_citation(k, names) for k in ordered[:limit]]
-
-    def _fts_ids(self, s: Any, query: str, limit: int) -> list[str]:
-        terms = _FTS_TOKEN.findall(query)
-        if not terms:
-            return []
-        match = " OR ".join(f'"{t}"' for t in terms[:12])
-        rows = s.execute(
-            text("SELECT kid FROM knowledge_fts WHERE knowledge_fts MATCH :q ORDER BY bm25(knowledge_fts) LIMIT :n"),
-            {"q": match, "n": limit},
-        )
-        return [r[0] for r in rows]
+                    stmt = stmt.where(or_(*[Knowledge.body.ilike(f"%{t}%") | Knowledge.title.ilike(f"%{t}%") for t in terms[:6]]))
+                stmt = stmt.order_by(Knowledge.updated_at.desc()).limit(limit)
+            ordered = list(s.scalars(stmt))
+            names = product_names(s, ordered)
+            return [_as_citation(k, names) for k in ordered]
 
     def _index(self, s: Any, entry: Knowledge) -> None:
+        """Rewrite the entry's full-text row; a rejected or deprecated entry has none."""
         if self.db.is_sqlite:
             s.execute(text("DELETE FROM knowledge_fts WHERE kid = :k"), {"k": entry.id})
+            if entry.status in UNSEARCHABLE:
+                return
             s.execute(
                 text("INSERT INTO knowledge_fts (kid, title, body) VALUES (:k, :t, :b)"),
                 {"k": entry.id, "t": entry.title, "b": entry.body},
             )
+
+
+def fts_terms(query: str) -> list[str]:
+    """The words of a query to search for, in any script: at most 12, common English words dropped unless that's all
+    there is. A word is a run of letters, digits and combining marks (Bengali vowel signs belong to their word, as they
+    do in the full-text index), so the result never holds a quote or an operator."""
+    chars = (c if unicodedata.category(c)[0] in "LNM" else " " for c in query)
+    words = [w for w in "".join(chars).replace('"', " ").split() if len(w) >= 2]
+    words = list(dict.fromkeys(words))
+    kept = [w for w in words if w.lower() not in _STOPWORDS]
+    return (kept or words)[:12]
 
 
 def product_names(s: Any, entries: list[Knowledge]) -> dict[str, str]:

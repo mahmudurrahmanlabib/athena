@@ -145,7 +145,7 @@ every entry still `verified`).
 
 In `_store`, when `page.content_hash == digest` and the entry's status is `needs_review` because of an open
 `page_gone` review, set the entry back to `verified` and close that review (`status="done"`: the model's values are `open | done`,
-`src/athena/db_sources.py:80`; put "the page is back, unchanged" in its note field). Read `upkeep.py` `flag()` for
+`src/athena/db_sources.py:80`; the review has no note field, so set `outcome="verified"` and put "the page is back, unchanged" in the `knowledge.verified` audit record). Read `upkeep.py` `flag()` for
 the review model's fields.
 
 **Verify**: new test `test_a_page_that_returns_unchanged_is_verified_again`.
