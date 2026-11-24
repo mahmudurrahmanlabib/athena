@@ -17,7 +17,7 @@ from . import routines
 from .connectors.base import ConnectorSet, Delivery
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .db_notices import Notice
-from .helpdesk import ATHENA, team_answered
+from .helpdesk import ATHENA, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
 from .redact import forget_known
@@ -154,12 +154,67 @@ class Dispatcher:
                 log.warning("auto-dispatch of %s failed: %s", draft.id, e)
         else:
             await self.notify_team(self._headline(draft), draft=self.describe(draft), kind="approval")
+            scheduled = False
             for hook in self.on_review:  # auto-send may schedule it for the assignee (features.auto_send)
                 try:
-                    await hook(draft)
+                    scheduled = bool(await hook(draft)) or scheduled
                 except Exception:
                     log.exception("on_review hook failed for %s", draft.id)
+            if not scheduled:  # a reply Athena is about to send itself must not also wait in the helpdesk
+                await self.save_in_helpdesk(draft)
         return self.get(draft.id) or draft
+
+    async def save_in_helpdesk(self, draft: Draft) -> str | None:
+        """features.helpdesk_drafts (plan 025, a prototype; docs/build/HELPDESK-DRAFTS.md): a reply waiting for review
+        is also saved as a draft in its FreeScout ticket, written as the ticket's owner, so they can send it from there.
+        Once per wait of the customer: FreeScout can't change or delete the draft, so a later revision stays in Athena.
+        A failure is audited and never holds up the draft in Athena. Returns the FreeScout thread id, or None."""
+        if not self.config.feature("helpdesk_drafts") or draft.kind not in ANSWER_KINDS or not draft.case_id:
+            return None
+        with self.db.session() as s:
+            case = s.get(Case, draft.case_id)
+            conn = self.connectors.get(case.connector) if case is not None else None
+            if case is None or conn is None or getattr(conn, "type", None) != "freescout" or not case.assignee or not case.thread_ref:
+                return None
+            if case.status == "closed":
+                return None  # closed in the helpdesk: a draft there could reopen it or sit unseen
+            wait = (case.waiting_since or case.last_inbound_at or case.created_at).isoformat()
+            if ((case.meta or {}).get("helpdesk_draft") or {}).get("wait") == wait:
+                return None  # one was saved (or is being saved) for this wait already
+            owner, thread_ref, connector = case.assignee, case.thread_ref, case.connector
+        user = freescout_user_id(self.db, connector or "", owner)
+        if user is None or not str(user).isdigit():
+            self.db.audit(self.org_id, "athena", "draft.helpdesk_save_skipped", draft.case_id, draft_id=draft.id,
+                          owner=owner, reason="the owner's FreeScout user isn't known")
+            return None
+        with self.db.session() as s:  # claimed before the call, so two drafts racing save one between them
+            case = s.get(Case, draft.case_id)
+            if case is None or ((case.meta or {}).get("helpdesk_draft") or {}).get("wait") == wait:
+                return None
+            case.meta = {**(case.meta or {}), "helpdesk_draft": {"wait": wait, "draft_id": draft.id, "thread": None}}
+        try:
+            thread = await conn.save_draft(thread_ref, draft.body, user=int(user))  # type: ignore[attr-defined]
+            if not thread:
+                raise DispatchError("FreeScout didn't say which thread it saved")
+        except Exception as e:  # noqa: BLE001 - the draft in Athena carries on whatever the helpdesk did
+            with self.db.session() as s:  # let a later draft for this wait try again
+                case = s.get(Case, draft.case_id)
+                if case is not None and ((case.meta or {}).get("helpdesk_draft") or {}).get("draft_id") == draft.id:
+                    case.meta = {k: v for k, v in (case.meta or {}).items() if k != "helpdesk_draft"}
+            self.db.audit(self.org_id, "athena", "draft.helpdesk_save_failed", draft.case_id, draft_id=draft.id,
+                          owner=owner, error=f"{type(e).__name__}: {str(e)[:200]}")
+            return None
+        at = now().isoformat(timespec="seconds") + "Z"
+        with self.db.session() as s:
+            row = s.get(Draft, draft.id)
+            if row is not None:
+                row.meta = {**(row.meta or {}), "helpdesk_draft": {"thread": str(thread), "at": at}}
+            case = s.get(Case, draft.case_id)
+            if case is not None:
+                case.meta = {**(case.meta or {}), "helpdesk_draft": {"wait": wait, "draft_id": draft.id, "thread": str(thread), "at": at}}
+        self.db.audit(self.org_id, "athena", "draft.saved_in_helpdesk", draft.case_id, draft_id=draft.id, owner=owner,
+                      fs_user=str(user), thread=str(thread), revision=draft.revision)
+        return str(thread)
 
     async def acknowledge(self, case_id: str, *, stage: str = "new", act_as: str | None = None) -> Draft | None:
         """A templated acknowledgment (L2). `stage`: "new" (a case just opened, the old way), "late" (round 10, D11: the

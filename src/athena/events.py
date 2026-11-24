@@ -514,6 +514,8 @@ class Intake:
                                                        Draft.kind.in_(CUSTOMER_FACING_KINDS))):
                     d.status = "superseded"
                     superseded.append(d.id)
+                    if (d.meta or {}).get("helpdesk_draft"):  # it also waited in the helpdesk (features.helpdesk_drafts)
+                        d.meta = {**d.meta, "helpdesk_outcome": "sent"}
                 for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case.id, ScheduledJob.status == "pending")):
                     if job.kind in ("followup_1", "followup_2", "auto_close"):
                         job.status = "cancelled"  # the teammate who answered owns what happens next

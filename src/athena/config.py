@@ -190,6 +190,7 @@ FEATURES: dict[str, str] = {
     "owner_sla": "Round 10 SLA (owner_sla.py): a real-time clock with targets by severity; everyone sees the queue, one person at a time is nudged (Take it / I'm on it / Not me), backlog alerts, late acknowledgments; policy.sla_warnings_live off = audit only",
     "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the product and the person allow it (autosend.py)",
     "weekly_digest": "A short weekly message to each Admin: drafts written and approved, reply times with and without a draft, against the baseline (adoption.py)",
+    "helpdesk_drafts": "Athena's customer-facing drafts are also saved as a draft reply in the helpdesk ticket (FreeScout), for the ticket's owner",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -229,6 +230,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "owner_sla": (),
     "auto_send": ("feature:accounts", "product_setting:auto_send"),
     "weekly_digest": (),
+    "helpdesk_drafts": ("connector:freescout",),
 }
 
 
