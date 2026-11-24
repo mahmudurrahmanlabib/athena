@@ -120,6 +120,7 @@ else
 fi
 
 remote "unpack into $NEW with the server-only files and DEPLOYED_REV" <<EOF
+if [ -e '$PREV' ]; then echo "$PREV exists: $SHORT was released here before and that folder is its rollback point. Move it aside, then run again." >&2; exit 1; fi
 rm -rf '$NEW'
 mkdir -p '$NEW'
 tar -xzf '$TARBALL' -C '$NEW'
@@ -143,7 +144,6 @@ EOF
 
 remote "swap folders: the running one becomes $PREV" <<EOF
 cd '$ROOT'
-rm -rf '$PREV'
 mv app '$PREV'
 mv '$NEW' app
 EOF
