@@ -11,7 +11,8 @@ import { Icon } from './icons.js';
 import { ath, label } from './athena-kit.js';
 import { useSetup, counts, stepHref } from './athena-setup.js';
 import { pageHref } from './athena-embed.js';
-import { isAdmin, athenaAgent, startAthenaChat, itemLink, Meetings, AutoSend, takeLoaded, rememberMorning } from './athena-home.js';
+import { isAdmin, athenaAgent, startAthenaChat, itemLink, Meetings, AutoSend, takeLoaded, rememberMorning,
+  morningAsked } from './athena-home.js';
 import { ProductLogo, ProductPicker, showAllProducts } from './athena-product.js';
 
 const EVERY = 60000;
@@ -123,7 +124,9 @@ export function AthenaHomeSections({ project, temporary, starters }) {
     allOn: !!s.athenaAll, admin: isAdmin(s.athenaUser), agent: !!athenaAgent(s.config) }));
   const several = (products?.length || 0) > 1;
   const product = several && !allOn ? products.find((p) => p.id === current) || null : null;
-  const morningPath = temporary ? null : product ? `me/morning?project=${encodeURIComponent(product.id)}` : 'me/morning';
+  // Until the products are in (athenaProjects is unset), the morning the loader is already asking for.
+  const morningPath = temporary ? null : products === undefined ? morningAsked() || 'me/morning'
+    : product ? `me/morning?project=${encodeURIComponent(product.id)}` : 'me/morning';
   const morning = useLive(morningPath);
   useEffect(() => rememberMorning(morningPath), [morningPath]);
   const m = morning.data && typeof morning.data === 'object' && !Array.isArray(morning.data) ? morning.data : null;

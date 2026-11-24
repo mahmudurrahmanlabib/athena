@@ -32,6 +32,8 @@ export function takeLoaded(path) {
 // Which morning the home showed last (all products, or one product's), so the loader asks for the one it will show.
 const MORNING = 'athenaMorningPath';
 export const rememberMorning = (path) => { if (path) local.set(MORNING, path); };
+let asked = null; // the morning the loader asked for, which the home shows until the products are in
+export const morningAsked = () => asked;
 function morningPath() {
   const path = local.get(MORNING, '');
   return typeof path === 'string' && /^me\/morning(\?project=[\w%.~-]+)?$/.test(path) ? path : 'me/morning';
@@ -45,7 +47,7 @@ export async function loadAthena() {
     handed.set(path, { at: Date.now(), answer });
     return answer.catch(() => null);
   };
-  const mornings = morningPath(); // the count beside the tab is all products' (needs_you_all), whichever this is
+  const mornings = asked = morningPath(); // the count beside the tab is all products' (needs_you_all), whichever this is
   const [projects, me, ai, morning] = await Promise.all([get('me/projects'), get('me/profile'), get('me/ai'), get(mornings)]);
   const list = Array.isArray(projects) ? projects.filter((p) => p && p.id != null && p.name) : null;
   const selection = selectionFor(list);
