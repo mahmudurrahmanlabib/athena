@@ -13,36 +13,75 @@ function safeUrl(url, image = false) {
   if (!image && /^#\/[\w\-./?=&%]*$/.test(u)) return esc(u);
   if (image && /^data:image\/(png|jpe?g|gif|webp|avif);base64,[a-z0-9+/=]+$/i.test(u)) return esc(u);
   if (resolveLocal && (/^file:\/\//i.test(u) || !/^[a-z][a-z0-9+.-]*:/i.test(u)) && !u.startsWith('#')) {
-    const local = resolveLocal(decodeURI(u.replace(/^file:\/\//i, '')));
+    let path;
+    try { path = decodeURI(u.replace(/^file:\/\//i, '')); } catch { return null; } // a broken %-escape is text, not a crash
+    const local = resolveLocal(path);
     return local ? esc(local) : null;
   }
   return null;
 }
 
-function inline(text) {
-  const codes = [];
-  let s = text.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_, __, code) => {
-    codes.push(`<code>${esc(code.trim() ? code.replace(/^ (.*) $/, '$1') : code)}</code>`);
-    return `\u0000${codes.length - 1}\u0000`;
-  });
-  s = esc(s);
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (m, alt, url) => {
-    const u = safeUrl(url.replace(/&amp;/g, '&'), true);
-    return u ? `<img src="${u}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer" data-zoom="1">` : m;
-  });
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (m, label, url) => {
-    const u = safeUrl(url.replace(/&amp;/g, '&'));
-    if (u?.startsWith('#/')) return `<a href="${u}">${label}</a>`;
-    return u ? `<a href="${u}" target="_blank" rel="noopener noreferrer">${label}</a>` : m;
-  });
-  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, (m, pre, url) =>
-    `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
+// An image from another site waits for a click, so a reply can't send anything out in an image address on its own.
+function remoteHost(url) {
+  if (!/^https?:/i.test(url)) return '';
+  try {
+    const host = new URL(url).host;
+    return host === globalThis.location?.host ? '' : host;
+  } catch { return ''; }
+}
+
+function image(alt, url) {
+  const u = safeUrl(url.replace(/&amp;/g, '&'), true);
+  if (!u) return null;
+  const host = remoteHost(u.replace(/&amp;/g, '&'));
+  if (!host) return `<img src="${u}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer" data-zoom="1">`;
+  return `<img data-src="${u}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer" data-zoom="1">`
+    + `<button type="button" class="img-hold">Image from ${esc(host)} · Show</button>`;
+}
+
+// Bold, italic, strike and math: only ever over text and placeholders, never over a tag made here.
+function decorate(s) {
   s = s.replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_, a, b) => `<strong>${a || b}</strong>`);
   s = s.replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)|(^|[^_\w])_([^_\s][^_]*?)_(?!\w)/g,
     (_, p1, a, p2, b) => `${p1 ?? p2 ?? ''}<em>${a ?? b}</em>`);
   s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-  s = s.replace(/\$\$([^$]+)\$\$|\\\((.+?)\\\)/g, (_, a, b) => `<code class="math">${a || b}</code>`);
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[+i]);
+  return s.replace(/\$\$([^$]+)\$\$|\\\((.+?)\\\)/g, (_, a, b) => `<code class="math">${a || b}</code>`);
+}
+
+// Images, links and bare addresses, found in one pass over the escaped text (the image and link patterns allow a
+// title in quotes; a link's label may hold an image). Addresses never contain a placeholder.
+const IMAGE = String.raw`!\[([^\]]*)\]\(([^)\s\u0000]+)(?:\s+&quot;[^&]*&quot;)?\)`;
+const IMAGE_IN_LABEL = String.raw`!\[[^\]]*\]\([^)\s\u0000]+(?:\s+&quot;[^&]*&quot;)?\)`;
+const LINK = String.raw`\[((?:${IMAGE_IN_LABEL}|[^\]])+)\]\(([^)\s\u0000]+)(?:\s+&quot;[^&]*&quot;)?\)`;
+const BARE = String.raw`(^|[\s(])(https?:\/\/[^\s<)\u0000]+[^\s<).,;:!?'"\u0000])`;
+const TOKENS = new RegExp(`${IMAGE}|${LINK}|${BARE}`, 'g');
+const IMAGES = new RegExp(IMAGE, 'g');
+
+// Tokenize, then render: every tag is made once, from its token, and stands in the text as a placeholder until the
+// end, so nothing that runs later (emphasis, math, another address) can reach inside it.
+function inline(text) {
+  const made = []; // [html, plain text] per placeholder
+  const hold = (html, plainText = html) => { made.push([html, plainText]); return `\u0000${made.length - 1}\u0000`; };
+  const put = (s, asText = false) => s.replace(/\u0000(\d+)\u0000/g, (_, i) => made[+i][asText ? 1 : 0]);
+  let s = String(text).replace(/\u0000/g, '').replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_, __, code) => {
+    const shown = esc(code.trim() ? code.replace(/^ (.*) $/, '$1') : code);
+    return hold(`<code>${shown}</code>`, shown);
+  });
+  s = esc(s);
+  s = s.replace(TOKENS, (m, alt, imageUrl, label, linkUrl, pre, bare) => {
+    if (imageUrl !== undefined) {
+      const img = image(put(alt, true), imageUrl);
+      return img ? hold(img) : m;
+    }
+    if (linkUrl !== undefined) {
+      const u = safeUrl(linkUrl.replace(/&amp;/g, '&'));
+      if (!u) return m;
+      const inner = put(decorate(label.replace(IMAGES, (im, a, url) => { const img = image(put(a, true), url); return img ? hold(img) : im; })));
+      return hold(u.startsWith('#/') ? `<a href="${u}">${inner}</a>` : `<a href="${u}" target="_blank" rel="noopener noreferrer">${inner}</a>`);
+    }
+    return `${pre}${hold(`<a href="${bare}" target="_blank" rel="noopener noreferrer">${bare}</a>`)}`;
+  });
+  return put(decorate(s));
 }
 
 function table(lines) {
