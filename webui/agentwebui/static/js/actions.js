@@ -23,16 +23,32 @@ export function followChecks(config, tries = 0) {
   }, 1000);
 }
 
+// The chat list is asked for again every 15 seconds and after each change. It is sent with the tag of the list on
+// screen, so while nothing changed the server answers an empty 304. The tag only stands for the list it came with:
+// once anything else puts a list in the store, the next ask is a plain one. Answers can arrive out of order on a slow
+// link, so only the newest ask's answer is used.
+let listed = { chats: null, etag: '' };
+let asked = 0;
+
+export function setChats(chats, etag = '') {
+  const chat = store.get().chat;
+  const fresh = chat && chats.find((c) => c.id === chat.id);
+  const patch = fresh && (fresh.title !== chat.title || fresh.pinned !== chat.pinned || fresh.archived !== chat.archived || fresh.project_id !== chat.project_id)
+    ? { chats, chat: { ...chat, title: fresh.title, pinned: fresh.pinned, archived: fresh.archived, project_id: fresh.project_id } } : { chats };
+  store.set(patch);
+  listed = { chats, etag };
+}
+
 export async function loadChats() {
+  const mine = ++asked;
   try {
-    const chats = await api('/api/chats');
-    const chat = store.get().chat;
-    const fresh = chat && chats.find((c) => c.id === chat.id);
-    const patch = fresh && (fresh.title !== chat.title || fresh.pinned !== chat.pinned || fresh.archived !== chat.archived || fresh.project_id !== chat.project_id)
-      ? { chats, chat: { ...chat, title: fresh.title, pinned: fresh.pinned, archived: fresh.archived, project_id: fresh.project_id } } : { chats };
-    store.set(patch);
+    const etag = store.get().chats === listed.chats ? listed.etag : '';
+    const response = await api('/api/chats', { raw: true, etag });
+    if (mine !== asked || response.status === 304) return;
+    const chats = await response.json();
+    if (mine === asked) setChats(chats, response.headers.get('ETag') || '');
   }
-  catch (e) { if (e.status !== 401) store.set({ offline: e.status === 0 }); }
+  catch (e) { if (e.status !== 401 && mine === asked) store.set({ offline: e.status === 0 }); }
 }
 
 export async function loadProjects() {

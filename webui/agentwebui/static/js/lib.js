@@ -8,8 +8,11 @@ export class ApiError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }
 }
 
-export async function api(path, { method = 'GET', body, raw = false } = {}) {
+// `etag`: the tag of what the caller already has (If-None-Match). The server's 304 then means "no change", and comes
+// back as null (or as the response itself with `raw`).
+export async function api(path, { method = 'GET', body, raw = false, etag = '' } = {}) {
   const init = { method, headers: {} };
+  if (etag) init.headers['If-None-Match'] = etag;
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -25,6 +28,7 @@ export async function api(path, { method = 'GET', body, raw = false } = {}) {
     store.set({ signedIn: false });
     throw new ApiError(401, data.error || 'Sign in first.', data.code);
   }
+  if (response.status === 304) return raw ? response : null;
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     // Athena accounts (AUTH_MODE=athena): a temporary password has to be replaced before anything else works.

@@ -209,6 +209,16 @@ class Store:
         return [row["person"] for row in self.db.execute(
             "SELECT person FROM chat_shares WHERE chat_id = ? ORDER BY created_at, person", (chat_id,))]
 
+    def shares_for(self, chat_ids: list[str]) -> dict[str, list[str]]:
+        """The people each of these chats is shared with, in one query (the chat list asks for all of a person's)."""
+        out: dict[str, list[str]] = {chat_id: [] for chat_id in chat_ids}
+        if not chat_ids:
+            return out
+        for row in self.db.execute("SELECT chat_id, person FROM chat_shares WHERE chat_id IN (SELECT value FROM json_each(?)) "
+                                   "ORDER BY created_at, person", (json.dumps(chat_ids),)):
+            out[row["chat_id"]].append(row["person"])
+        return out
+
     def set_shares(self, chat_id: str, people: list[str]) -> list[str]:
         """Share the chat with exactly these people (never its owner)."""
         chat = self.get_chat(chat_id)
@@ -251,9 +261,11 @@ class Store:
             thread.append(node)
             node = by_id.get(node["parent"])
         thread.reverse()
+        versions: dict[tuple[int, str], list[int]] = {}  # one pass, so a long chat isn't scanned once per message
+        for m in everything:
+            versions.setdefault((m["parent"], m["role"]), []).append(m["id"])
         for message in thread:
-            message["siblings"] = [m["id"] for m in everything
-                                   if m["parent"] == message["parent"] and m["role"] == message["role"]]
+            message["siblings"] = versions[(message["parent"], message["role"])]
         return thread
 
     def get_message(self, chat_id: str, message_id: int) -> dict[str, Any] | None:
@@ -264,10 +276,12 @@ class Store:
                     meta: dict | None = None, parent: int | None = None) -> dict[str, Any]:
         """Add a message after `parent` (the end of the thread on screen when None) and show its thread."""
         now = time.time()
-        if parent is None:
-            chat = self.get_chat(chat_id)
-            thread = self.messages(chat_id) if chat else []
-            parent = thread[-1]["id"] if thread else 0
+        if parent is None:  # the chat's leaf when it is one of its messages, else its newest message
+            row = self.db.execute("SELECT m.id FROM chats c JOIN messages m ON m.id = c.leaf AND m.chat_id = c.id "
+                                  "WHERE c.id = ?", (chat_id,)).fetchone()
+            if row is None:
+                row = self.db.execute("SELECT MAX(id) AS id FROM messages WHERE chat_id = ?", (chat_id,)).fetchone()
+            parent = row["id"] or 0
         cursor = self.db.execute(
             "INSERT INTO messages (chat_id, role, content, parts, meta, parent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (chat_id, role, content, json.dumps(parts or []), json.dumps(meta or {}), parent, now))
