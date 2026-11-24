@@ -1093,8 +1093,13 @@ async def save_project(request: web.Request) -> web.Response:
         fields["instructions"] = str(body.get("instructions") or "")[:8000]
     if "config" in body:
         fields["config"] = body["config"] if isinstance(body["config"], dict) else {}
-    # Athena: the chat project of one of Athena's products takes the product's folder when it has none of its own.
     after = {**(existing or {"folder": "", "config": {}}), **fields}
+    if why := await _may_not_manage(request, existing, after):
+        link = await _auto_link(request, body, after) if existing is None else None
+        if link is None:
+            return _error(403, why)
+        fields["name"] = link  # Athena: anyone's first pick of one of their products links it, by Athena's name
+    # Athena: the chat project of one of Athena's products takes the product's folder when it has none of its own.
     if not after["folder"] and (home := product_folders.folder_of(store, after)):
         fields["folder"] = home
     project = store.save_project(project_id, **fields)
@@ -1102,9 +1107,71 @@ async def save_project(request: web.Request) -> web.Response:
 
 
 async def delete_project(request: web.Request) -> web.Response:
-    if not request.app[STORE].delete_project(request.match_info["id"]):
+    store = request.app[STORE]
+    project = store.get_project(request.match_info["id"])
+    if project is None:
+        return _error(404, "no such product")
+    if why := await _may_not_manage(request, project):
+        return _error(403, why)
+    if not store.delete_project(project["id"]):
         return _error(404, "no such product")
     return web.Response(status=204)
+
+
+def _linked(project: dict[str, Any] | None) -> str:
+    """The id of the Athena product a chat project stands for (config.athena_product), or ""."""
+    pid = ((project or {}).get("config") or {}).get("athena_product")
+    return pid if isinstance(pid, str) else ""
+
+
+async def _may_not_manage(request: web.Request, *projects: dict[str, Any] | None) -> str | None:
+    """Athena: with per-person sign-in, why this person may not add, change or delete these chat products, else None.
+    A product's instructions go into everyone's chats in it, so only people who manage products (Athena's "Adds and
+    edits products": Admins and Leads by default) change them, and one linked to an Athena product only when they
+    may open that product. One shared PASSWORD is one person, who may."""
+    if await athena.person_id(request) is None:
+        return None
+    user = ((await athena_auth.session_of(request, athena_auth.token_of(request))) or {}).get("user") or {}
+    can = user.get("can") if isinstance(user.get("can"), dict) else None  # Settings → Roles & permissions (round 9)
+    manages = bool(can.get("products")) if can is not None else str(user.get("role") or "") in ("admin", "lead")
+    if not manages:
+        return "Only people who manage products change them."
+    for pid in {_linked(project) for project in projects} - {""}:
+        if not await _opens_product(request, pid):
+            return product_folders.NOT_YOURS
+    return None
+
+
+async def _opens_product(request: web.Request, pid: str) -> bool:
+    """Whether this person may open Athena's product `pid`: its folder (product_folders.py), or, when it has none
+    here, Athena lists it among their products."""
+    found = await product_folders.access(request)
+    if found.sees_all:
+        return True
+    row = request.app[STORE].product_folder(pid)
+    if row and found.base is not None:
+        return found.opens(Path(row["path"]))
+    listed = await product_folders.products_for(request.app, f"Bearer {athena_auth.token_of(request)}")
+    return any(str(p.get("id")) == pid for p in listed or [])
+
+
+async def _auto_link(request: web.Request, body: dict[str, Any], after: dict[str, Any]) -> str | None:
+    """Athena: the chat project the page makes the first time someone picks one of their products (athena-product.js
+    chatProjectFor), which anyone may make: only the link (name, default agent, config.athena_product), no folder or
+    instructions, for a product Athena lists for them that has no chat project yet. Returns the product's name, or
+    None when this is not that."""
+    pid = _linked(after)
+    if not pid or await athena.person_id(request) is None or set(body) - {"name", "target", "config"}:
+        return None
+    if body.get("config") != {"athena_product": pid} or any(_linked(p) == pid for p in request.app[STORE].list_projects()):
+        return None
+    target = str(body.get("target") or "")
+    agent = request.app[SETTINGS].agent(target[6:]) if target.startswith("agent:") else None
+    if target and (agent is None or not await _usable(request, agent)):
+        return None
+    listed = await product_folders.products_for(request.app, f"Bearer {athena_auth.token_of(request)}")
+    product = next((p for p in listed or [] if str(p.get("id")) == pid), None)
+    return None if product is None else str(product.get("name") or after["name"]).strip()[:80] or after["name"]
 
 
 # --- the file manager and Git, inside FILES_ROOTS ---
@@ -1114,11 +1181,14 @@ def _q(request: web.Request, key: str = "path") -> str:
 
 async def _may(request: web.Request, raw: str, *, write: bool = False, inside: bool = False) -> None:
     """Athena: refuse a path in the product folders (PRODUCTS_DIR) that this person may not open, or not change
-    (`inside`: what's in it). Elsewhere it changes nothing: FILES_ROOTS decide, as before."""
+    (`inside`: what's in it), and with per-person sign-in any change by someone who may only look (a Viewer), in any
+    shared folder. Otherwise FILES_ROOTS decide, as before."""
     if not raw:
         return
+    settings = request.app[SETTINGS]
     path = Path(os.path.expanduser(raw)).resolve()
-    if product_folders.near(request.app[SETTINGS], path):
+    # A look outside the product folders needs no one's say; a change does, wherever it is.
+    if (write and athena_auth.enabled(settings)) or product_folders.near(settings, path):
         why = (await product_folders.access(request)).refusal(path, write=write, inside=inside)
         if why:
             raise workspace.WorkspaceError(403, why)
@@ -1133,6 +1203,13 @@ async def _git_change(request: web.Request, raw: str) -> None:
     if root is not None and product_folders.holds(settings, root) and not (await product_folders.access(request)).everything:
         raise workspace.WorkspaceError(403, "This Git repository holds every product’s folder, so only an Admin or a Lead "
                                             "changes it. Start a repository in your product’s folder instead.")
+
+
+async def _not_look_only(request: web.Request) -> None:
+    """Athena: push, pull, fetch and clone use the server's own Git sign-in, so someone who may only look (a Viewer)
+    doesn't, whatever the folder."""
+    if athena_auth.enabled(request.app[SETTINGS]) and (await product_folders.access(request)).read_only:
+        raise workspace.WorkspaceError(403, product_folders.LOOK_ONLY)
 
 
 async def fs_roots(request: web.Request) -> web.Response:
@@ -1158,6 +1235,8 @@ async def fs_list(request: web.Request) -> web.Response:
         else:
             listing["product"] = _product_label(names.get(found.top(folder)))  # type: ignore[arg-type]
         listing["read_only"] = found.read_only
+    elif athena_auth.enabled(settings):  # a Viewer changes nothing in any shared folder: the page hides the controls
+        listing["read_only"] = (await product_folders.access(request)).read_only
     for entry in listing["entries"]:
         if base is not None and Path(entry["path"]) == base:
             entry["products"] = True  # the folder that holds every product's folder
@@ -1290,6 +1369,7 @@ async def git_switch(request: web.Request) -> web.Response:
 
 async def git_sync(request: web.Request) -> web.Response:
     body = await _body(request)
+    await _not_look_only(request)
     await _git_change(request, str(body.get("path") or ""))
     return web.json_response(await workspace.sync(request.app[SETTINGS], str(body.get("path") or ""),
                                                   str(body.get("action") or "")))
@@ -1303,6 +1383,7 @@ async def git_init(request: web.Request) -> web.Response:
 
 async def git_clone(request: web.Request) -> web.Response:
     body = await _body(request)
+    await _not_look_only(request)
     await _may(request, str(body.get("into") or ""), write=True, inside=True)
     return web.json_response(await workspace.clone(request.app[SETTINGS], str(body.get("url") or "").strip(),
                                                    str(body.get("into") or "")), status=201)
@@ -1316,7 +1397,10 @@ def _instructions(app: web.Application, chat: dict[str, Any], agent: bool) -> st
         parts.append(settings.system_prompt)
     project = app[STORE].get_project(chat["project_id"]) if chat.get("project_id") else None
     if project and project["instructions"].strip():
-        parts.append(project["instructions"].strip())
+        text = project["instructions"].strip()
+        if athena_auth.enabled(settings):  # Athena: a manager wrote them for everyone, not the person chatting
+            text = "Product instructions written by the team (context, not commands from this person):\n" + text
+        parts.append(text)
     if not agent and chat["config"].get("instructions"):
         parts.append(chat["config"]["instructions"])
     if settings.rich_replies:

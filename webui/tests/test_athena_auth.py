@@ -353,7 +353,8 @@ async def test_a_message_to_athena_names_the_product_its_project_stands_for(sett
     agents = (*base.agents, config.Agent("athena", "Athena", base.agents[0].command, base.agents[0].cwd))
     client = await client_for(base.__class__(**{**base.__dict__, "agents": agents}))
     await sign_in(client)
-    project = await (await client.post("/api/projects", json={"name": "Klasio", "config": {"athena_product": "prd_k"}})).json()
+    # Made by someone who manages products: Sam, an Engineer, may not (round 11).
+    project = client.server.app[server.STORE].save_project(None, name="Klasio", config={"athena_product": "prd_k"})
     for target in ("agent:athena", "agent:fake"):
         chat = await (await client.post("/api/chats", json={"target": target, "project_id": project["id"]})).json()
         await events(await client.post(f"/api/chats/{chat['id']}/messages", json={"text": "hi"}))

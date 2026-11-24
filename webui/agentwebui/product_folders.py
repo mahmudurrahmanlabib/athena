@@ -14,7 +14,7 @@ Who may open what is checked here, on the server, for every Files, Git and attac
 PRODUCTS_DIR (the page only follows). With AUTH_MODE=athena a person opens the folders of the products Athena lists for
 them (me/projects: an Engineer's assigned products; every product for Admins, Leads and Viewers). Anything else in
 PRODUCTS_DIR (the folder of a product that went away, something put there by hand) only Admins, Leads and Viewers open
-(Athena's identity.SEE_ALL_ROLES). Viewers look and change nothing. Nobody puts files in PRODUCTS_DIR itself or renames
+(Athena's identity.SEE_ALL_ROLES). Viewers look and change nothing, here or in any other shared folder. Nobody puts files in PRODUCTS_DIR itself or renames
 or deletes a product's folder; what's inside one is for its people to change. With PASSWORD there is one shared
 sign-in, which may do all of it.
 """
@@ -219,7 +219,8 @@ async def _ask_every_while(app: web.Application) -> None:
 
 @dataclass(frozen=True)
 class Access:
-    """What one person may do in PRODUCTS_DIR."""
+    """What one person may do in PRODUCTS_DIR, and whether they may change anything at all (Viewers don't, in any
+    shared folder)."""
     base: Path | None
     folders: dict[Path, str] = field(default_factory=dict)  # every product's folder -> its product id
     mine: frozenset[str] | None = None  # the products they work on; None: everything (the one shared sign-in)
@@ -245,6 +246,8 @@ class Access:
 
     def refusal(self, path: Path, *, write: bool = False, inside: bool = False) -> str | None:
         """Why this person may not open `path` (`write`: change it; with `inside`: change what's in it), else None."""
+        if write and self.read_only:  # anywhere under FILES_ROOTS, not only in the product folders
+            return LOOK_ONLY
         base = self.base
         if base is None:
             return None
@@ -255,8 +258,6 @@ class Access:
             return HOLDS_ALL if write and not inside and path in base.parents else None
         if not self.opens(top):
             return self.why
-        if write and self.read_only:
-            return LOOK_ONLY
         if write and not inside and path == top:
             return KEEP_FOLDER if top in self.folders else ONLY_FOLDERS
         return None
@@ -268,15 +269,13 @@ class Access:
 
 
 async def access(request: web.Request) -> Access:
-    """What the person making this request may do in PRODUCTS_DIR."""
+    """What the person making this request may do in PRODUCTS_DIR, and whether they may change anything at all."""
     settings, store = _parts(request.app)
     base = base_of(settings)
-    if base is None:
-        return Access(None)
     from . import athena_auth
 
-    if not athena_auth.enabled(settings):
-        return Access(base, _folders(store))  # PASSWORD (or this machine only): one person, who may do everything
+    if not athena_auth.enabled(settings):  # PASSWORD (or this machine only): one person, who may do everything
+        return Access(None) if base is None else Access(base, _folders(store))
     token = athena_auth.token_of(request)
     session = await athena_auth.session_of(request, token)  # the guard asked already: cached
     user = (session or {}).get("user") or {}
@@ -284,11 +283,13 @@ async def access(request: web.Request) -> Access:
     can = user.get("can") if isinstance(user.get("can"), dict) else None  # Settings → Roles & permissions (round 9)
     sees_all = bool(can.get("see_all")) if can is not None else role in SEE_ALL
     read_only = not can.get("change", False) if can is not None else role in READ_ONLY
+    if base is None:  # no product folders: what the role allows still holds in every shared folder
+        return Access(None, sees_all=sees_all, read_only=read_only)
     if sees_all:
         return Access(base, _folders(store), frozenset(), sees_all=True, read_only=read_only)
     products = await products_for(request.app, f"Bearer {token}")
     if products is None:
-        return Access(base, _folders(store), frozenset(), sees_all=False, why=UNKNOWN)
+        return Access(base, _folders(store), frozenset(), sees_all=False, read_only=read_only, why=UNKNOWN)
     return Access(base, _folders(store), frozenset(str(p["id"]) for p in products), sees_all=False, read_only=read_only)
 
 
@@ -324,7 +325,7 @@ async def listed(request: web.Request) -> dict[str, Any]:
     settings, store = _parts(request.app)
     base = base_of(settings)
     if base is None:
-        return {"base": None, "products": [], "read_only": False}
+        return {"base": None, "products": [], "read_only": (await access(request)).read_only}
     from . import athena_auth
     from .athena import BRIDGE
 
