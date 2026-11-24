@@ -9,10 +9,11 @@ import shutil
 import subprocess
 
 import pytest
+from aiohttp import web
+
 from agentwebui import config, product_folders, server
 from agentwebui.config import Settings
 from agentwebui.store import Store
-from aiohttp import web
 
 from .conftest import events
 from .test_athena_home import STATIC

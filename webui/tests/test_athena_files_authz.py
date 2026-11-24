@@ -12,8 +12,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from agentwebui import product_folders, server, workspace
 from aiohttp import web
+
+from agentwebui import product_folders, server, workspace
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 

@@ -32,7 +32,7 @@ postgres = ["psycopg[binary]>=3.2"]
 pdf = ["pypdf>=5.0"]  # PDF uploads to product knowledge
 kuma = ["python-socketio[asyncio_client]>=5.11"]   # creating Uptime Kuma monitors (Settings → Services)
 browser = ["playwright>=1.45"]                      # webwatch render_js (then: playwright install chromium)
-dev = ["pytest>=8.0", "pytest-asyncio>=0.24"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "pytest-xdist>=3.6"]  # -n auto runs the suite in parallel
 
 [project.scripts]
 athena = "athena.cli:main"
@@ -49,7 +49,7 @@ pythonpath = ["src"]  # this checkout's code, even when the venv's editable inst
 [tool.ruff]
 line-length = 140
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "webui", "webui/tests"]  # webui/: the chat app (agentwebui) and its tests are first-party too
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]

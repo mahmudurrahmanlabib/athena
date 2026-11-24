@@ -2,8 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]  # every branch, including the ones production runs, not only main
   pull_request:
+  schedule:
+    - cron: "0 6 * * 1"  # Mondays: the "upstream" job installs today's releases instead of the lockfiles
 
 permissions:
   contents: read
@@ -14,6 +16,7 @@ concurrency:
 
 jobs:
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -27,17 +30,21 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e ".[dev]" ruff
-      - run: ruff check src tests
-      - run: pytest -q
+          cache: pip
+          cache-dependency-path: requirements.lock
+      # The pinned, hash-checked versions from the lockfile, then Athena itself (its dev extras are in the lockfile).
+      - run: pip install -r requirements.lock && pip install --no-deps -e ".[dev]" && pip install ruff==0.17.5
+      - run: ruff check src tests webui
+      - run: pytest -q -n auto
 
   webui:  # the chat app in webui/ (Athena's copy of AgentWebUI) keeps its own package and tests
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.13"]
+        python: ["3.11", "3.12", "3.13"]  # 3.12 is what the image runs
     defaults:
       run:
         working-directory: webui
@@ -48,5 +55,23 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: webui/requirements.lock
+      - run: pip install -r requirements.lock && pip install --no-deps -e ".[dev]"
+      - run: pytest -q -n auto
+
+  upstream:  # weekly: today's releases of every dependency, unpinned, to notice upstream breakage before a lockfile bump
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
       - run: pip install -e ".[dev]"
-      - run: pytest -q
+      - run: pytest -q -n auto
+      - run: pip install -e ".[dev]" && pytest -q -n auto
+        working-directory: webui

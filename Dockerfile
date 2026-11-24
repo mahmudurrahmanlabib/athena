@@ -1,4 +1,5 @@
-FROM python:3.12-slim
+# python:3.12-slim, pinned by digest (2026-11-24)
+FROM python:3.12-slim@sha256:37fc60d303cb9294d3718b5b48998a0210bb1c73611c1399ef5eb7964c0536e5
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 
@@ -16,9 +17,12 @@ RUN if [ -n "$AGENTS" ]; then \
     fi
 
 WORKDIR /app
+# The exact, hash-checked versions from requirements.lock (base, postgres and dev extras), then Athena itself.
+COPY requirements.lock ./
+RUN pip install --require-hashes -r requirements.lock
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install ".[postgres]" \
+RUN pip install --no-deps . \
  && useradd --create-home --uid 10001 athena \
  && mkdir -p /data /config && chown athena /data
 

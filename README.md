@@ -251,7 +251,7 @@ src/athena/
 
 ```bash
 pip install -e ".[dev]"
-pytest            # 123 tests, SQLite, no network or API key needed
+pytest            # about 1,400 tests across both packages (webui/ has its own), SQLite, no network or API key needed
 ruff check src tests
 ```
 
