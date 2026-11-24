@@ -192,12 +192,14 @@ def test_intake_records_the_mailbox_and_pulls_only_mapped_mailboxes(tmp_path, mo
     assert all(r.url.params.get("sortOrder") == "asc" and r.url.params.get("updatedSince") for r in fake.listed())
     # The webhook brings 21's message: the case moves with it (and the webhook ignores mailboxes not brought in).
     conn = athena.connectors.get("freescout")
+    conn.settings["webhook_secret"] = "fs-hook-secret"  # a webhook without a secret is closed
+    signed = {"x-athena-secret": "fs-hook-secret"}
     events = asyncio.run(conn.handle_webhook(json.dumps({"conversation": {**fake.head(fake.convs[21]), "_embedded": {
-        "threads": fake.convs[21]["threads"]}}}).encode(), {}))
+        "threads": fake.convs[21]["threads"]}}}).encode(), signed))
     assert events == []  # mailbox 3 isn't brought in
     athena.connectors.get("freescout").settings["bring_in"] = ["1", "2", "3"]
     events = asyncio.run(conn.handle_webhook(json.dumps({"conversation": {**fake.head(fake.convs[21]), "_embedded": {
-        "threads": fake.convs[21]["threads"]}}}).encode(), {}))
+        "threads": fake.convs[21]["threads"]}}}).encode(), signed))
     assert events[0].payload["mailbox"] == {"id": "3", "name": "Billing"}
     asyncio.run(athena.ingest(events[0]))
     assert (cases_by_ref(athena)["21"].mailbox_id, cases_by_ref(athena)["21"].mailbox) == ("3", "Billing")

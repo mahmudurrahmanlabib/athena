@@ -80,6 +80,13 @@ class Connector:
             raise ValueError(f"connector '{self.name}' ({self.type}) needs setting '{key}'")
         return value
 
+    def webhook_secret(self, key: str = "webhook_secret") -> str:
+        """The secret a webhook must prove it knows. No secret set means no webhook: the caller gets 401."""
+        secret = self.setting(key)
+        if not secret:
+            raise PermissionError(f"connector '{self.name}' has no {key.replace('_', ' ')}: set one before using its webhook")
+        return str(secret)
+
     @property
     def http(self) -> httpx.AsyncClient:
         if self._http is None:

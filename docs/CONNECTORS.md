@@ -12,6 +12,13 @@ Every connector implements a small contract (`src/athena/connectors/base.py`):
 
 The intake dedupes every event by `source + idempotency_key`, so redelivered webhooks and overlapping polls are harmless.
 
+**A webhook without a secret is closed.** `POST /webhooks/<name>` is reachable from the internet, so every connector with
+a webhook checks the caller against its secret (`webhook_secret`; `token` for `monitoring` and `manual`) and answers 401
+when the connection has none set, as it does for a missing or wrong signature. Health warns about each such connection
+("no webhook secret, so its webhook is closed"). Polling doesn't need the secret: FreeScout and Crisp keep bringing
+messages in by poll without it. The FreeScout webhook takes only the conversation id from the post and reads the
+conversation from FreeScout itself, and Crisp's webhook, like Chatwoot's, refuses requests more than 5 minutes old.
+
 Admins and Operators set connectors up in the console at **Settings → Connections** (`/settings/connections`, with
 `features: {connector_store: true}`): one page per kind, a form that saves with secrets encrypted, Test connection, and
 the webhook URLs under "For developers". Connectors in athena.yaml show there read-only. `/settings/connectors` keeps the
@@ -174,7 +181,7 @@ Athena reaches Crisp through its REST API (`CrispRest` in `connectors/crisp.py`)
 
 ### Chatwoot
 
-In Chatwoot, go to **Settings → Integrations → Webhooks** and add `https://athena.example.com/webhooks/<name>` with the **Message created** event. Copy the webhook's secret into `webhook_secret`. Athena checks `X-Chatwoot-Signature` and refuses requests more than 5 minutes old. Chatwoot versions that don't sign webhooks need `webhook_secret` left empty, and the endpoint is then unauthenticated.
+In Chatwoot, go to **Settings → Integrations → Webhooks** and add `https://athena.example.com/webhooks/<name>` with the **Message created** event. Copy the webhook's secret into `webhook_secret`. Athena checks `X-Chatwoot-Signature` and refuses requests more than 5 minutes old. Without `webhook_secret` the webhook answers 401, so Chatwoot versions that don't sign webhooks can't send to it.
 
 - **Intake** takes incoming customer messages only. Agent replies, private notes, and Athena's own messages are ignored. Set `inbox_ids` to limit it to some inboxes.
 - **Delivery** posts an outgoing message to the conversation, so Chatwoot sends it on the conversation's own channel (web widget, email, WhatsApp, and so on). It is posted as the owner of `api_token`. Use an agent bot's token to have replies show as the bot.

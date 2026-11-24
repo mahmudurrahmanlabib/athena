@@ -454,17 +454,18 @@ class FreeScout(Connector):
         """FreeScout's webhooks (convo.customer.reply.created, convo.agent.reply.created, convo.status, convo.assigned,
         ...). Whatever the event, the conversation is read with its threads and everything new in it is reported, the
         same way a poll does; a closed conversation only when Athena already has its case."""
-        secret = self.setting("webhook_secret")
-        if secret and not hmac.compare_digest(headers.get("x-athena-secret", ""), secret):
+        secret = self.webhook_secret()
+        if not hmac.compare_digest(headers.get("x-athena-secret", ""), secret):
             raise PermissionError("bad webhook secret")
         data = json.loads(body or b"{}")
         conv = data.get("conversation") or data
         if "id" not in conv:
             return []
-        if not (conv.get("_embedded") or {}).get("threads"):
-            r = await self.http.get(f"{self.base}/api/conversations/{conv['id']}", params={"embed": "threads"}, headers=self.headers)
-            r.raise_for_status()
-            conv = r.json()
+        # Only the id is taken from the post: threads in the body could be anyone's words under a customer's name, so the
+        # conversation is always read from FreeScout itself.
+        r = await self.http.get(f"{self.base}/api/conversations/{conv['id']}", params={"embed": "threads"}, headers=self.headers)
+        r.raise_for_status()
+        conv = r.json()
         wanted = included_mailboxes(self.settings)
         if wanted is not None and str(conv.get("mailboxId") or "") not in wanted:
             return []  # a mailbox this connector doesn't bring in (Settings → Connections → FreeScout)

@@ -17,6 +17,13 @@ if TYPE_CHECKING:
     from .runtime import Athena
 
 
+# The setting each webhook checks callers against (connectors/base.py webhook_secret). Without it the webhook answers
+# 401. Slack and Mattermost sign with their own required settings, so they aren't listed. The check uses area "web",
+# which the Health page shows under Webhooks (health_report.AREA_GROUP).
+WEBHOOK_SECRETS = {"freescout": "webhook_secret", "chatwoot": "webhook_secret", "crisp": "webhook_secret",
+                   "github": "webhook_secret", "elevenlabs": "webhook_secret", "monitoring": "token", "manual": "token"}
+
+
 @dataclass
 class Check:
     level: str  # ok | warn | bad
@@ -66,6 +73,9 @@ def collect(athena: Athena) -> dict[str, Any]:
             checks.append(Check("bad", "connectors", f"{c.name}: last poll failed ({poll.get('error')})"))
         if test and test.get("ok") is False:
             checks.append(Check("bad", "connectors", f"{c.name}: last test failed ({test.get('summary')})"))
+        key = WEBHOOK_SECRETS.get(c.type)
+        if key and "webhook" in c.capabilities and not c.setting(key):
+            checks.append(Check("warn", "web", f"{c.name}: no webhook secret, so its webhook is closed"))
         connectors.append({"name": c.name, "type": c.type, "capabilities": sorted(c.capabilities),
                            "source": "database" if athena.connector_store and athena.connector_store.get(c.name) else "athena.yaml",
                            "webhook_url": f"{cfg.web.public_url.rstrip('/')}/webhooks/{c.name}" if "webhook" in c.capabilities else None,
