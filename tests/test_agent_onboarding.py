@@ -13,7 +13,7 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from athena.agent_setup import OperatorLink, briefing_at, next_step, step_state, sync_team_member, unfinished, week_summary
+from athena.agent_setup import OperatorLink, briefing_at, next_step, step_state, steps_for, sync_team_member, unfinished, week_summary
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent, TeamMember, now
 from athena.db_mcp import OAuthClient, OAuthToken
@@ -259,6 +259,27 @@ def test_crisp_respects_an_inbox_assignment_and_says_when_crisp_is_missing(tmp_p
         assert "Crisp isn&#39;t connected yet" in page and 'name="inboxes"' not in page
         r = client.post("/welcome/crisp", data={"token": token(client, "/welcome/crisp")}, follow_redirects=False)
         assert r.headers["location"] == "/welcome/claude"
+
+
+def test_no_crisp_step_without_a_crisp_connection(tmp_path, monkeypatch):
+    athena, _ = build(tmp_path, monkeypatch, crisp=False)
+    assert steps_for(athena) == ("claude", "hours", "slack")
+    _, temp = new_agent(athena)
+    with TestClient(create_app(athena, run_loop=False)) as client:
+        client.post("/login", data={"email": "sam@example.com", "password": temp})
+        page = client.get("/account/password").text  # the first sign-in shows the steps ahead: no Crisp among them
+        assert "Your setup" in page and "Connect your AI" in page and "Your operator account" not in page
+        assert first_password(client, "sam@example.com", temp) == "/welcome"
+        assert client.get("/welcome", follow_redirects=False).headers["location"] == "/welcome/claude"
+        steps = client.get("/api/me/morning").json()["my_setup"]["steps"]
+        assert [s["key"] for s in steps] == ["claude", "hours", "slack"]
+        page = client.get("/welcome/claude").text
+        assert 'href="/welcome/crisp"' not in page and "Step 2 of 4" in page
+    # and no Slack step without the team's Slack bot (a configured one that is switched off doesn't count)
+    athena, _ = build(tmp_path / "b", monkeypatch, crisp=False, slack_bot=False)
+    assert steps_for(athena) == ("claude", "hours")
+    athena, _ = build(tmp_path / "c", monkeypatch, slack=False)
+    assert steps_for(athena) == ("crisp", "claude", "hours")
 
 
 # ----- A4 Your Claude ---------------------------------------------------------------------------------------------
