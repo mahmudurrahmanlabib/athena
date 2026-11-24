@@ -73,3 +73,13 @@ def test_the_policy_follows_an_edit_to_the_inline_script(tmp_path, monkeypatch):
     (tmp_path / "index.html").write_text("<script>a()</script><script>b()</script>", encoding="utf-8")
     with pytest.raises(RuntimeError, match="exactly one inline script"):
         server._inline_script_hash()
+
+
+async def test_a_code_preview_runs_its_scripts_only_in_a_sandbox_of_its_own(settings_for, client_for):
+    client = await client_for(settings_for())
+    response = await client.get("/preview")
+    header = response.headers["Content-Security-Policy"]
+    assert response.status == 200 and response.content_type == "text/html"
+    assert header.startswith("sandbox allow-scripts;") and "allow-same-origin" not in header
+    assert "script-src 'self' 'sha256-" not in header  # its own policy, not the app's
+    assert header.endswith("frame-ancestors 'self'")

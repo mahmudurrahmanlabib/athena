@@ -94,6 +94,7 @@ def create_app(settings: Settings) -> web.Application:
     app.add_routes([
         web.get("/", index),
         web.get("/embed", embed),
+        web.get("/preview", code_preview),
         web.get("/manifest.webmanifest", manifest),
         web.get("/brand/logo", brand_logo),
         web.get("/api/health", health),
@@ -384,6 +385,25 @@ async def index(request: web.Request) -> web.Response:
 
 def _html(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+# A reply's HTML or SVG code, previewed with its own scripts running. The app's pages allow only the app's scripts, and
+# a frame written from inside the page (srcdoc) would inherit that, so the preview is this separate page instead: the
+# chat sends it the code once it loads (messages.js Code). It is sandboxed by its own header as well as by the frame,
+# so whatever the code does, it runs in an origin of its own, never in the app's.
+PREVIEW_PAGE = """<!doctype html><meta charset="utf-8"><script>
+addEventListener('message', function show(e) {
+  if (e.source !== parent || typeof e.data !== 'string') return;
+  removeEventListener('message', show);
+  document.open(); document.write(e.data); document.close();
+});
+</script>"""
+
+
+async def code_preview(request: web.Request) -> web.Response:
+    return web.Response(text=PREVIEW_PAGE, content_type="text/html", headers={
+        "Content-Security-Policy": "sandbox allow-scripts; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"})
 
 
 async def manifest(request: web.Request) -> web.Response:

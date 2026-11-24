@@ -205,6 +205,14 @@ function CodeBlock({ block, chat, streaming, open }) {
   return html`<${Code} lang=${lang} code=${code} canSave=${roots.length > 0} chat=${chat} name=${fileName(info)} />`;
 }
 
+// The preview page (server.py /preview) runs in an origin of its own, so the code goes to it by message, once: if the
+// code moves the frame elsewhere, the next page never gets it.
+function showPreview(frame, code) {
+  if (frame.dataset.sent) return;
+  frame.dataset.sent = '1';
+  frame.contentWindow?.postMessage(code, '*');
+}
+
 function Code({ lang, code, canSave, chat, name }) {
   const highlighted = useMemo(() => highlight(code, lang), [code, lang]);
   const previewable = /^(html|svg|xml)$/i.test(lang) && /<(svg|html|body|div|!doctype)/i.test(code);
@@ -217,7 +225,7 @@ function Code({ lang, code, canSave, chat, name }) {
         <button class="btn" onClick=${() => saveFile(name || `snippet.${extFor(lang)}`, code)} aria-label="Download"><${Icon} name="download" /></button>
         <button class="btn" onClick=${() => copyText(code)}><${Icon} name="copy" />Copy</button>
       </span></div>
-    ${preview ? html`<iframe class="code-preview" sandbox="allow-scripts" title="Preview" srcdoc=${code}></iframe>`
+    ${preview ? html`<iframe class="code-preview" sandbox="allow-scripts" title="Preview" src="/preview" onLoad=${(e) => showPreview(e.target, code)}></iframe>`
       : html`<pre><code dangerouslySetInnerHTML=${{ __html: highlighted }}></code></pre>`}
   </div>`;
 }

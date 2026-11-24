@@ -8,6 +8,20 @@ change settings or behavior, and its entry says how.
 
 ### Security
 
+- Replies, shared chats and Markdown files can't add markup to the page: the renderer finds images, links and web
+  addresses first and makes each tag once, so an address in an image's description or a link's label stays text, and
+  a broken `%` sequence in a path shows as text instead of breaking the chat. A reply that still can't be drawn shows
+  as plain text. Pages carry a script policy (`Content-Security-Policy`): only the app's own scripts and its one inline
+  theme script run (images from any https site, Google Fonts, and frames from this server and `ATHENA_CONSOLE_URL`).
+  An HTML or SVG code preview runs in a sandboxed page of its own (`/preview`).
+- An image from another site in a reply waits for a click ("Image from <site> · Show"), so a reply can't send
+  anything out in an image address by itself.
+- A model's ```file block named `.svg` or `.html` downloads, and an SVG shows only as an image: neither opens as a page.
+  The image viewer has no **Open** for images made in the page.
+- A `#/?ask=` link fills in the question and waits for you to send it; only Athena's console, from inside the Athena
+  tab, still sends a question at once. The Athena tab shows only pages on Athena's console, and its frame no longer
+  asks to read the clipboard.
+
 - Files and Git: nothing is written, moved or deleted inside a repository's `.git` folder through the Files view, and
   `git` runs with only `PATH`, `HOME`, `LANG`, `SSH_AUTH_SOCK` and `GIT_SSH_COMMAND` from the server's environment,
   with hooks, the file system monitor, `ext::` remotes and bare repositories found by looking around turned off, and

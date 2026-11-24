@@ -95,7 +95,7 @@ attributes are within an allowed list: `a: href,target,rel`; `img: src,alt,loadi
 6. `javascript:`, `data:text/html`, `vbscript:` addresses in links and images → rendered as text;
 7. raw HTML in the source → escaped text.
 
-Cases 2–5 fail today. Run: `node --test webui/tests/js/` → the snapshots pass, the new cases fail.
+Cases 2–5 fail today. Run: `node --test webui/tests/js/*.test.mjs` → the snapshots pass, the new cases fail.
 
 ### Step 2: Tokenize, then render
 
@@ -106,7 +106,7 @@ decides which addresses are allowed, and wrap its `decodeURI` in `try/catch` ret
 values where they are written (`esc` already escapes quotes; verify by reading it). Keep the exported API and the
 block-level parser unchanged.
 
-**Verify**: `node --test webui/tests/js/` → all pass; `node --check webui/agentwebui/static/js/markdown.js`.
+**Verify**: `node --test webui/tests/js/*.test.mjs` → all pass; `node --check webui/agentwebui/static/js/markdown.js`.
 
 ### Step 3: Remote images wait for a click
 
@@ -163,10 +163,10 @@ violations on sign-in, home and one chat. If no browser is available, say so in 
 
 ## Done criteria
 
-- [ ] `node --test webui/tests/js/` passes (snapshots + all new cases)
+- [ ] `node --test webui/tests/js/*.test.mjs` passes (snapshots + all new cases)
 - [ ] Chat app suite passes (known failure aside), including the header test
 - [ ] `grep -n "clipboard-read" webui/agentwebui/static/js/athena-embed.js` → no match
-- [ ] CI runs `node --test webui/tests/js/` in the `webui` job
+- [ ] CI runs `node --test webui/tests/js/*.test.mjs` in the `webui` job
 - [ ] `plans/README.md` row updated
 
 ## STOP conditions
