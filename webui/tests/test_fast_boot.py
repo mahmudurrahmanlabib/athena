@@ -138,9 +138,12 @@ def test_a_long_chat_reads_quickly(tmp_path: Path):
     for i in range(1000):
         store.add_message(chat["id"], "user", f"question {i}")
         store.add_message(chat["id"], "assistant", f"answer {i}")
-    started = time.perf_counter()
-    thread = store.messages(chat["id"])
-    assert time.perf_counter() - started < 0.1
+    took = []
+    for _ in range(3):  # the best of three, so a busy machine doesn't decide it (one pass takes about 10 ms)
+        started = time.perf_counter()
+        thread = store.messages(chat["id"])
+        took.append(time.perf_counter() - started)
+    assert min(took) < 0.1
     assert len(thread) == 2000 and all(m["siblings"] == [m["id"]] for m in thread)
     assert [m["parent"] for m in thread[:3]] == [0, thread[0]["id"], thread[1]["id"]]
 
