@@ -18,7 +18,7 @@ Open **Connect your AI**: in the chat app, the account menu (bottom left) → Co
 
 What's stored: your Claude Code token (and an OpenAI key, if you use one), encrypted with the server key; Codex's own sign-in file in your private folder on the server (`<data_dir>/ai/<you>/codex`, mode 700). Nobody sees your token again, not even you, and Admins see only whether it's connected and working. An Admin chooses which of the two people may connect (Settings → Background → Team AI); turning one off stops it being used at once.
 
-Your plan runs only what you start yourself: your chats, and a draft when you press **Draft a reply** on a case (when the team has no AI that can run, the draft runs on yours, as you, and waits for approval like any other). Background work never uses it (see below).
+Your plan runs only what you start yourself: your chats, and a draft when you press **Draft a reply** on a case (when the team has no AI that can run, the draft runs on yours, as you, and waits for approval like any other). In the Background mode *Each owner's own AI* it also drafts the waiting tickets you own, so a draft is ready when you open them: up to your daily limit (30 unless you change it), and only while **Draft my waiting tickets on my AI** is on in Connect your AI. Every other kind of background work never uses it (see below).
 
 - **Router.** `my_queue` and `my_goals` say what to work on next: your cases, SLA risk, drafts you can approve, today's quests, and cases waiting for a person.
 - **Context.** `get_case`, `search_cases` and `search_knowledge` serve the case, the customer history and the knowledge. Customer text is marked untrusted.
@@ -26,12 +26,12 @@ Your plan runs only what you start yourself: your chats, and a draft when you pr
 
 ## Compliance
 
-Athena never runs one person's plan for other people's work, and background work never uses a personal plan.
+Athena never runs one person's plan for other people's work. A person's AI only ever runs with that person's own sign-in, only for tickets they own, only while they allow it, and never more than their daily cap. This is the Background mode *Each owner's own AI*; an Admin chooses it in Settings → Background, and each person can switch it off for themselves (**Draft my waiting tickets on my AI** and its daily limit, on Connect your AI). Nothing else in the background ever uses a personal plan.
 
 - **Athena in your Claude app:** Athena never asks for or stores claude.ai credentials. You sign in to Athena on Athena's own sign-in page, your Claude app holds the OAuth tokens Athena issues (Athena keeps only hashes of them), and Claude's reasoning runs in your session and counts against your plan.
-- **Connect your AI:** Athena does store your Claude Code token (`claude setup-token`) or OpenAI key, encrypted with the server key, and runs the official CLI with it for your own chats only. Codex keeps its ChatGPT sign-in in your own folder on the server.
+- **Connect your AI:** Athena does store your Claude Code token (`claude setup-token`) or OpenAI key, encrypted with the server key, and runs the official CLI with it for your own work only: your chats, drafts you ask for, and, in *Each owner's own AI*, drafts for the tickets you own. Codex keeps its ChatGPT sign-in in your own folder on the server.
 
-**Terms.** Anthropic's and OpenAI's terms govern using personal Claude or ChatGPT subscriptions in tools like this. Anthropic's terms restrict third-party apps from offering claude.ai login or routing requests through Free, Pro or Max credentials on behalf of their users; see [legal and compliance](https://code.claude.com/docs/en/legal-and-compliance). OpenAI has its own terms for each ChatGPT plan. The Admin should check them for their own use before allowing personal connections (Settings → Background → Team AI lets them turn either off). An OpenAI API key, or the team's model on an API key, avoids the question.
+**Terms.** Anthropic's and OpenAI's terms govern using personal Claude or ChatGPT subscriptions in tools like this. Anthropic's terms restrict third-party apps from offering claude.ai login or routing requests through Free, Pro or Max credentials on behalf of their users; see [legal and compliance](https://code.claude.com/docs/en/legal-and-compliance). OpenAI has its own terms for each ChatGPT plan. The Admin should check them for their own use before allowing personal connections (Settings → Background → Team AI lets them turn either off). An OpenAI API key, or the team's model on an API key, avoids the question. Choosing this mode is the Admin's decision and responsibility under those terms.
 
 ## Turning it on (Admins)
 
