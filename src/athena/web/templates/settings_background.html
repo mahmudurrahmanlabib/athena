@@ -6,7 +6,7 @@
 {% block title %}Background work{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/config.css?v={{ static_v() }}"><script src="/static/config.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block content %}
-{{ ui.page_head('Background work', "Who does Athena's work when nobody is watching: overnight triage and drafts for unassigned cases. People's own Claude Code and Codex never do it.") }}
+{{ ui.page_head('Background work', "Who does Athena's work when nobody is watching: overnight triage and drafts for waiting tickets. People's own Claude Code and Codex do it only in “Each owner's own AI”, for the tickets each person owns, while their own switch is on.") }}
 {% if request.query_params.get('done') %}{{ ui.callout('Saved. The proactive loop uses it from its next round.', 'ok', role='status') }}{% endif %}
 {% if request.query_params.get('error') %}{{ ui.callout(request.query_params.get('error'), 'bad', role='alert') }}{% endif %}
 
@@ -53,6 +53,18 @@
     {% endif %}
   </section>
 </div>
+
+{%- if waiting_on %}
+<section class="section" aria-labelledby="bg-owners">
+  {{ ui.section_head('Waiting tickets no AI is drafting', id='bg-owners') }}
+  {%- set parts = [] %}
+  {%- if waiting_on.no_owner %}{% set _ = parts.append(waiting_on.no_owner ~ ' with no owner') %}{% endif %}
+  {%- for key, words in (('owner_has_no_ai', 'whose owner has no AI connected'), ('owner_switched_off', 'whose owner switched it off'), ('owner_paused', 'whose owner’s sign-in stopped working'), ('over_cap', 'whose owner reached their daily limit')) %}
+  {%- set n = (waiting_on[key] or {}).values()|sum %}{% if n %}{% set _ = parts.append(n ~ ' ' ~ words) %}{% endif %}
+  {%- endfor %}
+  <p class="meta">At the last check: {{ parts|join(', ') if parts else 'none. Every waiting ticket with an owner could be drafted.' }}</p>
+</section>
+{%- endif %}
 
 {% if waiting %}
 <section class="section">

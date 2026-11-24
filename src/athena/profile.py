@@ -85,6 +85,10 @@ class Profile:
     auto_send: str = "off"  # their own choice
     auto_send_permitted: bool = True  # set by Admins (Settings → People): False keeps auto-send off for this person
     daily_send_cap: int = 50
+    # Background mode "Each owner's own AI" (background.py): Athena may draft their waiting tickets on their own AI, at
+    # most this many runs per day in their time zone. On by default (the owner's decision); each person can turn it off.
+    background_ai: bool = True
+    background_daily_cap: int = 30
     avatar_source: str = "gravatar"
     gravatar_url: str = ""  # a pasted Gravatar profile or avatar link
     gravatar_hash: str = ""  # resolved from gravatar_url (a profile link is looked up once when saved)
@@ -582,7 +586,7 @@ def _clean(key: str, value: Any) -> Any:
         days = [d for d in DAYS if d in {str(x).lower()[:3] for x in (value or [])}]
         allowed = WEEKDAYS if key == "days" else DAYS[5:]
         return [d for d in days if d in allowed]
-    if key in ("weekends", "auto_send_permitted"):
+    if key in ("weekends", "auto_send_permitted", "background_ai"):
         return bool(value)
     if key == "auto_send":
         if value not in AUTO_SEND:
@@ -592,6 +596,14 @@ def _clean(key: str, value: Any) -> Any:
         n = int(value)
         if not 0 <= n <= 500:
             raise ProfileError("the daily cap is between 0 and 500")
+        return n
+    if key == "background_daily_cap":
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            raise ProfileError("the daily limit for background drafts is a number") from None
+        if not 0 <= n <= 200:
+            raise ProfileError("the daily limit for background drafts is between 0 and 200")
         return n
     if key == "avatar_source":
         if value not in AVATAR_SOURCES:

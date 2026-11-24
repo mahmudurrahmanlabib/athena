@@ -516,7 +516,9 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         not_internal(i["body"])
         kind = i.get("kind") or "reply"
         # Someone asked for this draft (a chat, the CLI, an MCP client): it waits for a person and never goes out on its own.
-        asked = {"requested_by": ctx.operator or ctx.origin} if ctx.operator or ctx.origin != "proactive" else {}
+        # A background draft on its owner's AI names the owner, but nobody asked for it (runtime.draft_for, background).
+        asked = {"requested_by": ctx.operator or ctx.origin} \
+            if (ctx.operator or ctx.origin != "proactive") and not ctx.extra.get("background") else {}
         draft = athena.dispatcher.create_draft(
             kind=kind, body=i["body"], case_id=i["case_id"], subject=i.get("subject"),
             internal_summary=i.get("internal_summary", ""), evidence=i.get("evidence") or [],

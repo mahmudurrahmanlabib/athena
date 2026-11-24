@@ -1,5 +1,7 @@
 {#- Connect your AI: one card per personal AI an Admin allows (Claude Code first, then Codex), then "Use for my chats"
-    (which of the two new chats start on). Round 8: a person's chats run only on their own AI, so there is no team choice.
+    (which of the two new chats start on), then "Draft my waiting tickets on my AI" (plan 026: the person's own switch and
+    daily limit for Background mode "Each owner's own AI"). Round 8: a person's chats run only on their own AI, so there
+    is no team choice.
     Used by /account/ai (account_ai.html) and the support agent's onboarding step /welcome/claude.
     Context: `ai` from web/personal_ai.py view(), `back` (the page forms return to), csrf. Tokens are never shown back,
     not even in part. -#}
@@ -103,10 +105,25 @@
   </form>
 </section>
 {%- endif %}
+
+{%- set bg = ai.background %}
+<section class="ev-section" id="ai-background" aria-labelledby="pa-bg">
+  <div class="ev-lead"><h2 id="pa-bg" class="ev-h2">Your waiting tickets</h2><span>Athena can draft replies to the tickets you own on your own AI, so a draft is ready when you open them. Only your tickets, only with your sign-in, and every draft waits for approval.</span></div>
+  <form class="card form pa-use" method="post" action="/account/ai/background">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+    {{ ui.toggle('background_ai', checked=bg.on, label='Draft my waiting tickets on my AI', hint='On unless you turn it off. It uses your own plan.') }}
+    {{ ui.field('Daily limit', 'background_daily_cap', value=bg.cap, type='number', id='pa-bg-cap', hint='Background drafts a day on your AI, 0 to 200. Counted in your time zone.', attrs='min="0" max="200" step="1" inputmode="numeric"') }}
+    <p class="pa-line meta mb-0">{{ ui.icon('activity', 16) }}<span>Today: {{ bg.today }} background draft{{ '' if bg.today == 1 else 's' }}{% if bg.ai %} on your {{ bg.ai }}{% endif %} (limit {{ bg.cap }})</span></p>
+    {%- if bg.paused %}{{ ui.callout('Paused: ' ~ bg.paused ~ ' Test or reconnect your AI above to resume.', 'warn', title='Athena stopped using your AI for your tickets') }}{% endif %}
+    {%- if not bg.mode_on %}<p class="meta mb-0">Your Admin hasn’t turned this on for the team yet (Settings → Background → Each owner’s own AI). Your choice applies once they do.</p>{% endif %}
+    {%- if not bg.ai %}<p class="meta mb-0">Connect Claude Code or Codex above first: until then your tickets wait for you.</p>{% endif %}
+    <div class="cluster"><button class="sm">Save</button></div>
+  </form>
+</section>
 {%- endif %}
 
 <div class="pa-notes">
-  <p class="hint-line">{{ ui.icon('moon', 16) }}<span>Your plan only runs your own chats. Overnight triage, follow-ups and everything else Athena does in the background run on the team’s AI, never on anyone’s plan.</span></p>
+  <p class="hint-line">{{ ui.icon('moon', 16) }}<span>Your plan only runs your own work: your chats, drafts you ask for, and, when your Admin chose it and your switch above is on, drafts for the tickets you own. Never anyone else’s tickets, and nothing else Athena does in the background.</span></p>
   <p class="hint-line">{{ ui.icon('shield', 16) }}<span>Anthropic’s and OpenAI’s terms decide how a personal plan may be used in a tool like Athena. Your Admin checks they fit how your team works{% if ai.admins %} ({{ ai.admins|join(', ') }}){% endif %}.</span></p>
 </div>
 {% call ui.dev_details() %}<p class="mb-0">Claude Code: the token is encrypted with the server key in <code>ai_connections</code>; a run for you sets <code>CLAUDE_CODE_OAUTH_TOKEN</code> and <code>CLAUDE_CONFIG_DIR=&lt;data_dir&gt;/ai/&lt;you&gt;/claude</code> and removes the server’s own sign-in. Codex: its own sign-in in <code>CODEX_HOME=&lt;data_dir&gt;/ai/&lt;you&gt;/codex</code> (folders mode 700). JSON: <code>GET /api/me/ai</code>. See docs/PROVIDERS.md.</p>{% endcall %}

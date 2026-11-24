@@ -1,8 +1,10 @@
 """Each person connects their own AI (Claude Code with their Claude plan, Codex with their ChatGPT plan).
 
 An Admin decides which of these people may connect (Settings → Background → Team AI). The team's own AI (OpenRouter, a local model,
-the Anthropic API, or none: supervisor only) is separate: it runs background work. A person's connection only ever
-runs that person's own chats; background work never uses it.
+the Anthropic API, or none: supervisor only) is separate. A person's AI only ever runs with that person's own sign-in
+(run_env), only for what is theirs: their own chats, a draft they start, and, when an Admin picks the Background mode
+"Each owner's own AI", drafts for the waiting tickets they own, only while they allow it, and never more than their
+daily cap (background_ok). Every other kind of background work never uses it.
 
 Round 8: a person's chats in the chat app (ACP naming the signed-in person: CHAT_ORIGINS) run only on their own
 Claude Code or Codex, never on the team's AI. A chat set to a team model before ("sonnet") runs on their own AI
@@ -37,7 +39,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -470,6 +472,82 @@ def explain(provider: str, error: str) -> str:
     return tail or "it stopped without saying why."
 
 
+# ----- background drafts on the owner's own AI (Background mode owner_ai) ---------------------------------------------
+
+RUNS_NS = "background_runs"  # "<user id>:<their local date>" -> how many background drafts started for them that day
+PAUSED_NS = "background_paused"  # user id -> {"since", "why", "provider", "told": local date they were last told}
+
+
+def local_day(athena: Athena, user_id: str) -> str:
+    """Today in the person's own time zone (the install's when they never chose one), as YYYY-MM-DD."""
+    from .profile import get_profile
+
+    zone = get_profile(athena.db, user_id, default_timezone=athena.config.timezone).zone()
+    return now().replace(tzinfo=UTC).astimezone(zone).date().isoformat()
+
+
+def background_runs_today(athena: Athena, user_id: str) -> int:
+    return int(athena.db.kv_get(RUNS_NS, f"{user_id}:{local_day(athena, user_id)}", 0) or 0)
+
+
+def count_background_run(athena: Athena, user_id: str) -> int:
+    """One background draft started on the person's AI: counted against their daily cap. Returns today's count."""
+    key = f"{user_id}:{local_day(athena, user_id)}"
+    n = int(athena.db.kv_get(RUNS_NS, key, 0) or 0) + 1
+    athena.db.kv_set(RUNS_NS, key, n)
+    return n
+
+
+def background_paused(athena: Athena, user_id: str) -> dict[str, Any] | None:
+    """Why background drafts on the person's AI are paused (a sign-in stopped working), or None."""
+    row = athena.db.kv_get(PAUSED_NS, user_id)
+    return row if isinstance(row, dict) else None
+
+
+def pause_background(athena: Athena, user_id: str, provider: str | None, why: str) -> bool:
+    """A background run on the person's AI couldn't sign in or start: stop using it until they test or reconnect it.
+    Returns whether they should be told now (once per day, in their time zone)."""
+    row = background_paused(athena, user_id) or {"since": now().isoformat() + "Z"}
+    today = local_day(athena, user_id)
+    tell = row.get("told") != today
+    athena.db.kv_set(PAUSED_NS, user_id, {**row, "why": why[:500], "provider": provider, "told": today})
+    if tell:
+        athena.db.audit(athena.config.organization_id, "athena", "ai.background_paused", user_id=user_id, provider=provider,
+                        why=why[:300])
+    return tell
+
+
+def resume_background(athena: Athena, user_id: str) -> None:
+    """A test or a new sign-in worked on Connect your AI: background drafts on their AI may run again."""
+    if background_paused(athena, user_id) is not None:
+        athena.db.kv_set(PAUSED_NS, user_id, None)
+        athena.db.audit(athena.config.organization_id, user_id, "ai.background_resumed", user_id=user_id)
+
+
+def background_block(athena: Athena, user_id: str) -> str | None:
+    """Why Athena may not draft this person's waiting tickets on their own AI now, or None when it may:
+    owner_has_no_ai (nothing connected), owner_switched_off (their own switch), owner_paused (a sign-in stopped
+    working), over_cap (today's background drafts reached their daily limit)."""
+    from .profile import get_profile
+
+    if preferred(athena, user_id) is None:
+        return "owner_has_no_ai"
+    profile = get_profile(athena.db, user_id, default_timezone=athena.config.timezone)
+    if not profile.background_ai:
+        return "owner_switched_off"
+    if background_paused(athena, user_id) is not None:
+        return "owner_paused"
+    if background_runs_today(athena, user_id) >= profile.background_daily_cap:
+        return "over_cap"
+    return None
+
+
+def background_ok(athena: Athena, user_id: str) -> bool:
+    """Whether a background draft may start on this person's own AI now: connected, their switch on, not paused, and
+    under their daily cap. The run itself still gets their sign-in only through run_env."""
+    return background_block(athena, user_id) is None
+
+
 # ----- connecting -----------------------------------------------------------------------------------------------------
 
 
@@ -576,6 +654,8 @@ async def test(athena: Athena, user_id: str, provider: str) -> dict[str, Any]:
             ok, words = await _test_codex(exe, full, Path(tmp))
     _save(athena.db, user_id, provider, status="connected" if ok else "problem", detail="" if ok else words, checked_at=now())
     athena.db.audit(athena.config.organization_id, user_id, "ai.tested", provider=provider, ok=ok, user_id=user_id)
+    if ok:
+        resume_background(athena, user_id)
     return _entry(athena, user_id, provider)
 
 
@@ -784,6 +864,7 @@ async def _finish_device_login(athena: Athena, login: DeviceLogin) -> None:
                   checked_at=now())
             athena.db.audit(athena.config.organization_id, login.user_id, "ai.connected", provider="codex", via="chatgpt",
                             user_id=login.user_id)
+            resume_background(athena, login.user_id)
             _prefer_if_unset(athena, login.user_id, "codex")
             return
         login.state = "failed"
