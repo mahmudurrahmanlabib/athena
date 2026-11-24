@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -34,6 +35,11 @@ PROTOCOL_VERSION = 1
 PROVIDER_GROUPS = {"anthropic": "Anthropic API", "openrouter": "OpenRouter", "openai": "OpenAI-compatible",
                    "claude-code": "Claude account", "codex": "ChatGPT account"}
 MAX_CARRY = 24_000  # characters of an earlier conversation carried over when the model changes
+# The chat app opens a session just to read the model menu, and an editor may open one it never uses. A session never
+# prompted is dropped this long after it was last touched, and beyond MAX_SESSIONS the least recently touched of them
+# go first. A session that has had a prompt is a chat, and stays.
+IDLE_EMPTY_SECONDS = 30 * 60
+MAX_SESSIONS = 200
 ReadLine = Callable[[], Awaitable[bytes]]
 Write = Callable[[bytes], Awaitable[None]]
 
@@ -55,6 +61,8 @@ class AcpSession:
     busy: bool = False
     model_id: str | None = None  # None = the default model
     person: str | None = None  # the chat app's signed-in person: their chat runs only on their own AI
+    prompted: bool = False  # it has had a prompt: a chat, never dropped as idle
+    last_used: float = field(default_factory=lambda: time.monotonic())
     # A conversation held by a model the operator switched away from: replayed as text to the next one.
     carry: list[tuple[str, str]] = field(default_factory=list)
 
@@ -198,6 +206,7 @@ class AcpServer:
         return {}
 
     async def session_new(self, params: dict[str, Any]) -> dict[str, Any]:
+        await self._tidy()
         self._counter += 1
         sid = f"athena-{self._counter}-{id(self) % 100000}"
         session = AcpSession(id=sid, cwd=params.get("cwd", ""))
@@ -221,6 +230,23 @@ class AcpServer:
                 log.warning("client MCP server %s unavailable: %s", cfg.name, e)
         self.sessions[sid] = session
         return {"sessionId": sid, "configOptions": self._config_options(session)}
+
+    async def _tidy(self) -> None:
+        """Drop the sessions nobody prompted: those untouched for IDLE_EMPTY_SECONDS, and the least recently touched
+        beyond MAX_SESSIONS (one place is kept for the session being opened). Their MCP connections are closed."""
+        now = time.monotonic()
+        spare = sorted((s for s in self.sessions.values() if not s.prompted and not s.busy), key=lambda s: s.last_used)
+        idle = [s for s in spare if now - s.last_used >= IDLE_EMPTY_SECONDS]
+        over = len(self.sessions) - len(idle) - (MAX_SESSIONS - 1)
+        if over > 0:
+            idle += spare[len(idle):len(idle) + over]
+        for session in idle:
+            self.sessions.pop(session.id, None)
+            for conn in session.mcp:
+                try:
+                    await conn.close()
+                except Exception as e:  # a server that is already gone is closed enough
+                    log.warning("closing an MCP server of idle session %s: %s", session.id, e)
 
     def _config_options(self, session: AcpSession) -> list[dict[str, Any]]:
         """The model menu (ACP `configOptions`). A person's chat: only their own Claude Code and Codex. Otherwise the
@@ -297,6 +323,7 @@ class AcpServer:
 
     async def session_set_config_option(self, params: dict[str, Any]) -> dict[str, Any]:
         session = self._session(params)
+        session.last_used = time.monotonic()
         if params.get("configId") != "model":
             raise RpcError(-32602, f"unknown option '{params.get('configId')}'")
         self._switch_model(session, str(params.get("value") or ""))
@@ -326,6 +353,8 @@ class AcpServer:
         text = _prompt_text(params.get("prompt") or [])
         person = _person(params)
         session.busy = True
+        session.prompted = True
+        session.last_used = time.monotonic()
         session.cancel = asyncio.Event()
         listener = _AcpListener(self, session.id)
         try:
