@@ -228,8 +228,8 @@ class AcpServer:
         brain = self.athena.brain
         if session.person is not None:
             return [{"id": "model", "name": "Model", "category": "model", "type": "select",
-                     "description": "Your own Claude Code or Codex, connected in Connect your AI. Only your own chats "
-                                    "use it; Athena's background work never does.",
+                     "description": "Your own Claude Code or Codex, connected in Connect your AI. Only your own work "
+                                    "uses it: your chats, and drafts for the tickets you own.",
                      "currentValue": session.model_id or personal_ai.own_model(self.athena, session.person),
                      "options": self._own_choices()}]
         groups: dict[str, list[dict[str, str]]] = {}

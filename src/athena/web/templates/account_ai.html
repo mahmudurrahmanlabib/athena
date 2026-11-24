@@ -12,7 +12,7 @@
 {%- set done = request.query_params.get('done', '') %}
 {%- set error = request.query_params.get('error', '') %}
 <div class="ev-page pa-page">
-{% call ui.page_head("Your accounts", "Connect your AI and your FreeScout. Each works only as you, in your own chats: nobody else’s chats and no background work ever use them.") %}
+{% call ui.page_head("Your accounts", "Connect your AI and your FreeScout. Each works only as you, for your own work: nobody else’s chats or tickets ever use them.") %}
   {{ ui.pill('Private to you', 'info', dot=true, cls='lg') }}
 {% endcall %}
 
@@ -26,7 +26,8 @@
 {%- elif done.endswith('-problem') %}{{ ui.callout("Saved, but the test didn’t work. The card below says what went wrong.", 'warn', role='status') }}
 {%- elif done.endswith('-tested') %}{{ ui.callout("Test passed: it answered with your account.", 'ok', role='status') }}
 {%- elif done.endswith('-removed') %}{{ ui.callout("Disconnected. Athena deleted your sign-in for it.", 'ok', role='status') }}
-{%- elif done == 'use' %}{{ ui.callout("Saved. New chats use your choice.", 'ok', role='status') }}{% endif %}
+{%- elif done == 'use' %}{{ ui.callout("Saved. New chats use your choice.", 'ok', role='status') }}
+{%- elif done == 'background' %}{{ ui.callout("Saved. Athena uses it for your waiting tickets from its next round.", 'ok', role='status') }}{% endif %}
 
 {%- if fs %}
 <section class="ev-section" aria-labelledby="acc-fs">
