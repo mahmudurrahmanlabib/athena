@@ -76,7 +76,7 @@ def test_the_policy_follows_an_edit_to_the_inline_script(tmp_path, monkeypatch):
 
 
 async def test_a_code_preview_runs_its_scripts_only_in_a_sandbox_of_its_own(settings_for, client_for):
-    client = await client_for(settings_for())
+    client = await client_for(settings_for(password="secret"))  # a fixed page with nothing of anyone's: no sign-in
     response = await client.get("/preview")
     header = response.headers["Content-Security-Policy"]
     assert response.status == 200 and response.content_type == "text/html"

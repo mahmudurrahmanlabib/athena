@@ -234,10 +234,11 @@ const EXT = { python: 'py', py: 'py', javascript: 'js', js: 'js', typescript: 't
   bash: 'sh', sh: 'sh', shell: 'sh', yaml: 'yml', yml: 'yml', markdown: 'md', md: 'md', sql: 'sql', go: 'go', rust: 'rs', java: 'java', svg: 'svg', csv: 'csv', toml: 'toml' };
 const extFor = (lang) => EXT[(lang || '').toLowerCase()] || 'txt';
 
-// An image, recording or file an agent sent or named, or a file a model wrote out in a ```file block.
 // A model wrote the text of a file block, so an SVG or HTML one must never open as a page in this app's origin (a blob:
 // address keeps it): its blob is a plain download, and an SVG shows only as an <img> from a data: address.
 const PAGE_TYPES = /^(image\/svg\+xml|text\/html)\b/i;
+
+// An image, recording or file an agent sent or named, or a file a model wrote out in a ```file block.
 export function FileCard({ name, mime, size: bytes, url, download, path, text, chat }) {
   const [blobUrl, setBlobUrl] = useState(null);
   const asPage = text != null && PAGE_TYPES.test(mime || '');
