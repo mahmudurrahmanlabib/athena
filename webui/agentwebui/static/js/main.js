@@ -18,7 +18,7 @@ import { loadAthena } from './athena-home.js';
 import { loadVoice } from './athena-voice.js';
 import { createLanding } from './athena-landing.js';
 import { VoiceMode } from './voice.js';
-import { loadConfig, loadChats, loadProjects, onRoute, newChat, openPalette, openPicker, toggleSidebar, stop, renameChat, chatTarget, switchModel } from './actions.js';
+import { followChecks, setChats, loadChats, onRoute, newChat, openPalette, openPicker, toggleSidebar, stop, renameChat, chatTarget, switchModel } from './actions.js';
 
 const prefs = loadPrefs();
 store.set({ prefs, chatPrefs: loadChatPrefs(), sidebar: local.get('sidebar', 'open') });
@@ -148,17 +148,20 @@ function App() {
   return html`<${Shell} /><${Overlay} /><${Voice} /><${Toasts} />`;
 }
 
+// One request (GET /api/bootstrap) before the home screen: the sign-in state and, once signed in, the config, the
+// chats and the projects. Each request is about a second on a distant link, so they are not asked one after another.
 async function boot() {
   try {
-    const session = await api('/api/session');
+    const { session, config, chats: listed, chats_etag: etag, projects } = await api('/api/bootstrap');
     store.set({ passwordRequired: session.password_required, emailRequired: session.email_required, signedIn: session.signed_in,
       authMode: session.mode || 'password', athenaUser: session.user || null, consoleUrl: session.console_url || null,
       oneSignIn: !!session.one_sign_in, mustChange: !!session.must_change_password });
     if (session.signed_in) store.set({ authView: null });
     if (!session.signed_in || session.must_change_password) return;
-    const config = await loadConfig();
+    setChats(listed, etag); // the list first, so the screens that the config opens never show an empty sidebar
+    store.set({ projects, config });
+    followChecks(config);
     brandDefaults(config.brand);
-    await Promise.all([loadChats(), loadProjects()]);
     if (config.athena?.enabled) loadAthena().catch(() => {}); // the person's projects, profile and what needs them; not waited for
     if (config.athena?.enabled) loadVoice(); // the team's ElevenLabs voice for read aloud and dictation, if set up
     const { chats, chatPrefs } = store.get();

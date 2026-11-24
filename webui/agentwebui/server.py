@@ -33,7 +33,8 @@ log = logging.getLogger("agentwebui")
 STATIC = Path(__file__).parent / "static"
 COOKIE = "awl_session"
 CANCEL_GRACE = 15
-OPEN_PATHS = {"/", "/embed", "/preview", "/api/health", "/api/session", "/api/login", "/manifest.webmanifest", "/brand/logo"}
+OPEN_PATHS = {"/", "/embed", "/preview", "/api/health", "/api/session", "/api/bootstrap", "/api/login", "/manifest.webmanifest",
+              "/brand/logo"}
 EMBED_MAX_AGE = 300  # seconds an /embed link may live
 TEXT_INLINE = 200 * 1024  # a text attachment up to this size goes into a model chat as text
 LOGIN_TRIES, LOGIN_WINDOW = 8, 600
@@ -99,6 +100,7 @@ def create_app(settings: Settings) -> web.Application:
         web.get("/brand/logo", brand_logo),
         web.get("/api/health", health),
         web.get("/api/session", session_state),
+        web.get("/api/bootstrap", bootstrap),
         web.post("/api/login", login),
         web.post("/api/logout", logout),
         web.get("/api/config", config),
@@ -178,14 +180,15 @@ async def _lifetime(app: web.Application):
     app[TEMP].close()
 
 
-def _assets_version() -> str:
+def _assets_version(root: Path | None = None) -> str:
     """Changes whenever a client file does. The page loads the client from /assets/<version>/, so after an update
-    no browser can reuse a module it cached from the old one."""
+    no browser can reuse a module it cached from the old one. Taken from each file's contents, not its time: a deploy
+    unpacks every file afresh, and a deploy that changed no client file keeps every browser's copy."""
+    root = root or STATIC
     digest = hashlib.sha256()
-    for path in sorted(STATIC.rglob("*")):
+    for path in sorted(root.rglob("*")):
         if path.is_file():
-            stat = path.stat()
-            digest.update(f"{path.relative_to(STATIC)}:{stat.st_size}:{stat.st_mtime_ns}\n".encode())
+            digest.update(f"{path.relative_to(root).as_posix()}:{hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
     return digest.hexdigest()[:12]
 
 
@@ -441,10 +444,35 @@ async def health(request: web.Request) -> web.Response:
 async def session_state(request: web.Request) -> web.Response:
     if athena_auth.enabled(request.app[SETTINGS]):
         return await athena_auth.session_state(request)
+    return web.json_response(_password_session(request))
+
+
+def _password_session(request: web.Request) -> dict[str, Any]:
     token = request.app[TOKEN]
     signed_in = not token or hmac.compare_digest(request.cookies.get(COOKIE, ""), token)
-    return web.json_response({"password_required": bool(token), "email_required": bool(request.app[SETTINGS].login_email),
-                              "signed_in": signed_in})
+    return {"password_required": bool(token), "email_required": bool(request.app[SETTINGS].login_email), "signed_in": signed_in}
+
+
+async def bootstrap(request: web.Request) -> web.Response:
+    """Everything the page needs to open, in one request instead of four one after another (each is about a second
+    on a distant link): the sign-in state, then, once signed in, the config, the person's chats and the projects.
+    Signed out, or while a new password is due, it is only the sign-in state, as GET /api/session gives it. Never
+    cached: it is one person's."""
+    settings = request.app[SETTINGS]
+    if athena_auth.enabled(settings):
+        try:
+            session = athena_auth._public(await athena_auth.session_of(request, athena_auth.token_of(request)), settings)
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            return athena_auth._unreachable(exc)
+    else:
+        session = _password_session(request)
+    if not session["signed_in"] or session.get("must_change_password"):
+        return web.json_response({"session": session}, headers={"Cache-Control": "no-store"})
+    person = await athena.person_id(request)
+    chats = _chats(request.app, person)
+    return web.json_response({"session": session, "config": await _config(request), "chats": chats,
+                              "chats_etag": _chats_etag(person, chats), "projects": _projects(request)},
+                             headers={"Cache-Control": "no-store"})
 
 
 async def login(request: web.Request) -> web.Response:
@@ -482,14 +510,18 @@ async def logout(request: web.Request) -> web.Response:
 
 
 async def config(request: web.Request) -> web.Response:
+    if request.query.get("refresh"):
+        request.app[PROVIDERS].forget()
+    return web.json_response(await _config(request))
+
+
+async def _config(request: web.Request) -> dict[str, Any]:
     settings = request.app[SETTINGS]
     agents = request.app[AGENTS]
     store = request.app[STORE]
     person = await athena.person_id(request)
     usable = [a for a in settings.agents if await _usable(request, a)]
-    if request.query.get("refresh"):
-        request.app[PROVIDERS].forget()
-    return web.json_response({
+    return {
         "models": await request.app[PROVIDERS].models(),
         "providers": await request.app[PROVIDERS].summary(),
         "agents": [{"id": a.id, "name": a.name, "cwd": a.cwd, "command": " ".join(a.command), "model": a.model,
@@ -511,7 +543,7 @@ async def config(request: web.Request) -> web.Response:
         "athena": athena.client_config(settings),
         "product_folders": bool(settings.products_dir),  # each of Athena's products has a folder (product_folders.py)
         "version": __version__,
-    })
+    }
 
 
 async def agent_options(request: web.Request) -> web.Response:
@@ -543,28 +575,60 @@ async def agent_options(request: web.Request) -> web.Response:
     return web.json_response({"options": options})
 
 
-def _live(app: web.Application, chat: dict[str, Any], person: str | None = None) -> dict[str, Any]:
+def _live(app: web.Application, chat: dict[str, Any], person: str | None = None,
+          shared_with: list[str] | None = None) -> dict[str, Any]:
     """A chat as the page gets it. `mine`: this person owns it (else it was shared with them to read); its owner
-    also gets `shared_with`, the people it is shared with."""
+    also gets `shared_with`, the people it is shared with (read here unless the caller already has it)."""
     turn = app[TURNS].get(chat["id"])
     mine = person is None or chat.get("owner") == person
     out = {**chat, "running": turn is not None, "waiting": bool(turn and turn.waiting),
            "temporary": chat["id"].startswith("t"), "mine": mine}
     if mine and person is not None and not out["temporary"]:
-        out["shared_with"] = app[STORE].shares(chat["id"])
+        out["shared_with"] = app[STORE].shares(chat["id"]) if shared_with is None else shared_with
     return out
 
 
+def _live_all(app: web.Application, chats: list[dict[str, Any]], person: str | None) -> list[dict[str, Any]]:
+    """Many chats as the page gets them, with whom each is shared read in one query rather than one per chat."""
+    shares = app[STORE].shares_for([c["id"] for c in chats if c.get("owner") == person]) if person is not None else {}
+    return [_live(app, chat, person, shares.get(chat["id"], [])) for chat in chats]
+
+
+def _chats(app: web.Application, person: str | None) -> list[dict[str, Any]]:
+    return _live_all(app, app[STORE].list_chats(person), person)
+
+
+def _chats_etag(person: str | None, chats: list[dict[str, Any]]) -> str:
+    """A tag for exactly this list as this person gets it: a rename, a new message, a share or a reply starting or
+    ending changes it. Taken from the list itself, so no change can slip past it."""
+    digest = hashlib.sha256(f"{person or ''}\n".encode())
+    digest.update(json.dumps(chats, sort_keys=True, default=str).encode())
+    return f'"{digest.hexdigest()[:32]}"'
+
+
+def _matches(request: web.Request, etag: str) -> bool:
+    """If-None-Match names this tag. A proxy that compresses the answer (nginx, Cloudflare) hands the browser a weak
+    W/ copy of it, which the browser sends back."""
+    sent = request.headers.get("If-None-Match", "")
+    return any(tag.strip().removeprefix("W/") in (etag, "*") for tag in sent.split(",")) if sent else False
+
+
 async def list_chats(request: web.Request) -> web.Response:
+    """The person's chats. The page asks every 15 seconds with the tag it last got, and while nothing changed the
+    answer is an empty 304 instead of the whole list again."""
     person = await athena.person_id(request)
-    return web.json_response([_live(request.app, chat, person) for chat in request.app[STORE].list_chats(person)])
+    chats = _chats(request.app, person)
+    etag = _chats_etag(person, chats)
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if _matches(request, etag):
+        return web.Response(status=304, headers=headers)
+    return web.json_response(chats, headers=headers)
 
 
 async def search(request: web.Request) -> web.Response:
     query = request.query.get("q", "")[:200]
     person = await athena.person_id(request)
-    return web.json_response([_live(request.app, chat, person)
-                              for chat in request.app[STORE].search(query, person=person)])
+    return web.json_response(_live_all(request.app, request.app[STORE].search(query, person=person), person))
 
 
 def _model_params(raw: Any) -> dict[str, Any]:
@@ -1119,7 +1183,11 @@ async def chat_local_file(request: web.Request) -> web.StreamResponse:
 
 # --- projects: a folder, a default agent or model with its options, and standing instructions ---
 async def list_projects(request: web.Request) -> web.Response:
-    return web.json_response(request.app[STORE].list_projects())
+    return web.json_response(_projects(request))
+
+
+def _projects(request: web.Request) -> list[dict[str, Any]]:
+    return request.app[STORE].list_projects()
 
 
 async def save_project(request: web.Request) -> web.Response:
