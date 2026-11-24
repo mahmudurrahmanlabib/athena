@@ -1093,13 +1093,13 @@ async def save_project(request: web.Request) -> web.Response:
         fields["instructions"] = str(body.get("instructions") or "")[:8000]
     if "config" in body:
         fields["config"] = body["config"] if isinstance(body["config"], dict) else {}
-    # Athena: the chat project of one of Athena's products takes the product's folder when it has none of its own.
     after = {**(existing or {"folder": "", "config": {}}), **fields}
     if why := await _may_not_manage(request, existing, after):
         link = await _auto_link(request, body, after) if existing is None else None
         if link is None:
             return _error(403, why)
         fields["name"] = link  # Athena: anyone's first pick of one of their products links it, by Athena's name
+    # Athena: the chat project of one of Athena's products takes the product's folder when it has none of its own.
     if not after["folder"] and (home := product_folders.folder_of(store, after)):
         fields["folder"] = home
     project = store.save_project(project_id, **fields)
