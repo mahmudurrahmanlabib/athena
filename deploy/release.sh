@@ -4,7 +4,7 @@
 #   deploy/release.sh [--dry-run] <ssh-target> <git-ref>      e.g. deploy/release.sh deploy@athena.example.com main
 #
 # On the server, as root (the ssh user needs passwordless sudo, or log in as root and set ATHENA_SUDO=""):
-#   1. back up both databases (deploy/backup/athena-backup.sh from this commit)
+#   1. back up both databases (this checkout's deploy/backup/athena-backup.sh)
 #   2. unpack `git archive <commit>` into a fresh folder beside the running one, with the server-only files
 #      (.env, agentwebui.env, athena.yaml) copied in and DEPLOYED_REV written as "<ref> @ <UTC time> (<full sha>)"
 #   3. tag the running images :pre-<short sha>, then build the new ones (the running stack keeps serving meanwhile)
@@ -88,7 +88,7 @@ rollback() {
         return
     fi
     cat >&2 <<EOF
-release: FAILED after the swap (exit $status): $REF ($SHORT) is not answering 200 on /healthz.
+release: FAILED after the swap (exit $status): $REF ($SHORT) did not come up answering 200 on /healthz.
 To roll back to the previous version, on $TARGET:
     cd $ROOT && sudo mv app app.failed-$SHORT && sudo mv app.prev-$SHORT app
     cd $ROOT/app && for img in \$(sudo docker compose config --images); do sudo docker image inspect "\${img%:*}:pre-$SHORT" >/dev/null 2>&1 && sudo docker image tag "\${img%:*}:pre-$SHORT" "\$img"; done
@@ -105,7 +105,7 @@ else
     echo "Releasing $REF ($SHA) to $TARGET"
 fi
 
-say "back up both databases before anything changes (deploy/backup/athena-backup.sh from $SHORT)"
+say "back up both databases before anything changes (this checkout's deploy/backup/athena-backup.sh)"
 if [ "$DRY" = yes ]; then
     echo "{ echo \"ATHENA_APP_DIR='$ROOT/app'; export ATHENA_APP_DIR\"; cat deploy/backup/athena-backup.sh; } | ssh $TARGET \"$SUDO sh -s\"" | show '$'
 else
