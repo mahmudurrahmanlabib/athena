@@ -62,7 +62,7 @@ reads, and keeps out, on purpose, every tool that emails or deletes.
   `https://github.com/ma-04/freescout-mcp.git#36f6c17fb16bd8808812cd0b75d055c316c3717f`. `FREESCOUT_REPLY_ENABLED`
   and `FREESCOUT_FORWARD_ALLOW` are not set, so the server registers neither `send_reply` nor
   `forward_conversation`.
-- The module docstring (`:22-27`) and `docs/CONNECTORS.md` ("Each person's own FreeScout", from line 115) list the
+- The module docstring (`:21-26`) and `docs/CONNECTORS.md` ("Each person's own FreeScout", from line 115) list the
   tools and say nothing here can send a customer reply.
 - Tests: `tests/test_freescout_people_r5.py`. `FakeFreeScoutMcp` (`:45-176`) is the fake server; its `tool` method
   answers a few tools by name and returns `{"tool": name}` for any other; `self.calls` records

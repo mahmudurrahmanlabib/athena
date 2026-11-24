@@ -146,15 +146,32 @@ approved replies. On top of it, each support agent, Lead and Admin can connect *
   someone lost access they had, or their sign-in stopped working, the bell tells them and every Admin until a check
   finds it back.
 - **Chat, as the person.** When someone chats with Athena (the chat app, a team-chat DM, their own Claude Code or Codex
-  through `athena mcp-serve`), their run gets `my_freescout` plus tools that go through freescout-mcp with **their**
-  identity: `my_freescout_get_conversation`, `_search_conversations`, `_customer_history`,
-  `_waiting_conversations` (L0); `_add_note`, `_add_tag`, `_save_draft` (L2; a draft only, they send it from FreeScout);
-  `_close_conversation` (L3: an approval card in the chat, so it's refused where there are no cards). One MCP session per
-  run, opened on first use and closed when the run ends. Writes are audited (`freescout_people.note`, `.tag`, `.draft`,
-  `.close`). Without a connection only `my_freescout` is offered, and it says where to connect.
-- **Never.** Background work (the proactive loop, intake, approved actions, voice) never gets a person's FreeScout, and
-  nothing here sends a customer reply: keep `FREESCOUT_REPLY_ENABLED` unset on freescout-mcp. Customer replies are still
+  through `athena mcp-serve`), their run gets `my_freescout` plus the tools in the table below, which go through
+  freescout-mcp with **their** identity, so they see only what their FreeScout account sees. One MCP session per run,
+  opened on first use and closed when the run ends. Writes are audited (`freescout_people.note`, `.tag`, `.draft`,
+  `.close`); reads are not. Without a connection only `my_freescout` is offered, and it says where to connect.
+- **Never.** Background work (the proactive loop, intake, approved actions, voice) never gets a person's FreeScout.
+  Athena never offers freescout-mcp's tools that email someone or delete something: `send_reply`,
+  `forward_conversation`, `create_conversation`, `remove_tag`, `remove_note`, `discard_draft`. Keep
+  `FREESCOUT_REPLY_ENABLED` and `FREESCOUT_FORWARD_ALLOW` unset on freescout-mcp as well. Customer replies are still
   approved in Athena and delivered by the API connector.
+
+| Tool (`my_freescout_…`) | What it does, as the person | Level |
+| --- | --- | --- |
+| `get_conversation`, `search_conversations` | read one conversation; search by text, mailbox, status, dates, customer, assignee, state, type, attachments, subject, body, tag, followed, number or id | L0 |
+| `list_conversations` | one folder of a mailbox (unassigned, mine, starred, assigned, closed, drafts, spam, deleted), 50 a page | L0 |
+| `customer_history`, `get_customer` | a customer's profile and recent conversations | L0 |
+| `waiting_conversations` | active conversations waiting on the team's reply, longest wait first | L0 |
+| `list_saved_replies`, `list_tags`, `list_assignees` | a mailbox's saved replies; the tags in use; the users the `assigned` filter takes | L0 |
+| `ticket_volume` | conversations created per day, week or month, optionally by status, assignee or mailbox | L0 |
+| `list_report_users`, `productivity_report`, `satisfaction_report`, `agent_stats`, `conversations_report`, `time_tracking_report` | FreeScout's Reports module: who can be reported on, and each report for a date range | L0 |
+| `add_note`, `add_tag`, `save_draft` | an internal note; add tags (never removes one); a reply draft they send from FreeScout | L2 |
+| `close_conversation` | close it (status only; nothing is emailed): an approval card in the chat, refused where there are no cards | L3 |
+
+The report tools need FreeScout's paid Reports module and a FreeScout account allowed to open it (`list_report_users`
+says so when either is missing). `SERVER_TOOLS` in `freescout_people.py` classifies every tool freescout-mcp has at the commit docker-compose.yml
+builds (offered, internal or never), and a test checks that list against what Athena offers; when the pinned commit
+changes, classify the new tools there.
 
 | Endpoint | Who | What |
 | --- | --- | --- |

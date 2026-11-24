@@ -5,8 +5,9 @@ freescout-mcp is faked at the HTTP level (FakeFreeScoutMcp below, an httpx2 tran
 with JSON responses, as freescout-mcp does (enableJsonResponse), checks the bearer token on every request, takes the
 person's identity from X-FreeScout-User/-Password or X-FreeScout-Cookie on initialize, refuses a later request whose
 identity headers differ (403, like the real server), and answers whoami, list_mailboxes, get_conversation,
-search_conversations, add_note, add_tag, save_draft and close_conversation for two FreeScout accounts. Athena's side is
-the real MCP SDK client, so the protocol and the headers are what a real freescout-mcp sees.
+search_conversations, add_note, add_tag, save_draft and close_conversation for two FreeScout accounts (the pinned
+server's other read tools answer with their own name). Athena's side is the real MCP SDK client, so the protocol and the
+headers are what a real freescout-mcp sees.
 """
 
 from __future__ import annotations
@@ -62,6 +63,8 @@ class FakeFreeScoutMcp:
         self.notes: list[tuple[int, str, str]] = []
         self.drafts: list[tuple[int, str, str]] = []
         self.closed_conversations: list[tuple[int, str]] = []
+        self.errors: dict[str, str] = {}  # tool → the text of an error result (isError), as freescout-mcp answers one
+        self.protocol_errors: dict[str, str] = {}  # tool → a JSON-RPC error message instead of a result
         self.transport = httpx2.MockTransport(self.handle)
 
     # --- HTTP ---
@@ -109,9 +112,15 @@ class FakeFreeScoutMcp:
         if method == "tools/list":
             tools = [{"name": n, "inputSchema": {"type": "object"}} for n in
                      ("whoami", "list_mailboxes", "get_conversation", "search_conversations", "customer_history",
-                      "waiting_conversations", "add_note", "add_tag", "save_draft", "close_conversation")]
+                      "waiting_conversations", "add_note", "add_tag", "save_draft", "close_conversation",
+                      "list_conversations", "get_customer", "list_saved_replies", "list_tags", "list_assignees",
+                      "ticket_volume", "list_report_users", "productivity_report", "satisfaction_report", "agent_stats",
+                      "conversations_report", "time_tracking_report")]
             return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"tools": tools}})
         if method == "tools/call":
+            if body["params"]["name"] in self.protocol_errors:
+                error = {"code": -32602, "message": self.protocol_errors[body["params"]["name"]]}
+                return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": error})
             result = self.tool(ident, body["params"]["name"], body["params"].get("arguments") or {})
             return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
         return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32601, "message": "no such method"}})
@@ -144,6 +153,8 @@ class FakeFreeScoutMcp:
         user, boxes = account
         boxes = self.mailboxes_for.get(user["id"], boxes)
         self.calls.append((user["email"], name, args))
+        if name in self.errors:
+            return {"isError": True, "content": [{"type": "text", "text": self.errors[name]}]}
 
         def ok(data: dict[str, Any]) -> dict[str, Any]:
             return {"content": [{"type": "text", "text": json.dumps(data)}], "structuredContent": data}
@@ -490,6 +501,155 @@ def test_the_mcp_subprocess_offers_the_persons_tools_for_their_own_ai(athena, fa
     assert session is not None and "my_freescout_save_draft" in {t["name"] for t in athena.toolbox.definitions(tools)}
     monkeypatch.setenv("ATHENA_ORIGIN", "proactive")
     assert fsp.chat_tools(athena, context_from_env().operator, context_from_env().origin) == ([], None)
+
+
+# ----- every safe tool the pinned freescout-mcp has (plan 029) ----------------------------------------------------------------
+
+PINNED_SERVER_TOOLS = {  # freescout-mcp at 36f6c17, the commit docker-compose.yml builds
+    "whoami", "list_mailboxes", "get_conversation", "search_conversations", "customer_history", "waiting_conversations",
+    "add_note", "add_tag", "save_draft", "close_conversation", "list_conversations", "get_customer", "list_saved_replies",
+    "list_tags", "list_assignees", "ticket_volume", "list_report_users", "productivity_report", "satisfaction_report",
+    "agent_stats", "conversations_report", "time_tracking_report", "remove_tag", "remove_note", "discard_draft",
+    "forward_conversation", "create_conversation", "send_reply",
+}
+EMAILS_OR_DELETES = ("remove_tag", "remove_note", "discard_draft", "forward_conversation", "create_conversation", "send_reply")
+NEW_READS = ("list_conversations", "get_customer", "list_saved_replies", "list_tags", "list_assignees", "ticket_volume",
+             "list_report_users", "productivity_report", "satisfaction_report", "agent_stats", "conversations_report",
+             "time_tracking_report")
+
+
+def last_tool_result(athena: Athena) -> str:
+    return str(athena.brain.provider._client.requests[-1]["messages"][-1]["content"][0])  # type: ignore[attr-defined]
+
+
+def test_every_server_tool_is_classified_and_only_offered_ones_are_in_TOOLS():
+    assert set(fsp.SERVER_TOOLS) == PINNED_SERVER_TOOLS and len(fsp.SERVER_TOOLS) == 28
+    assert set(fsp.SERVER_TOOLS.values()) == {"offered", "internal", "never"}
+    remotes = [remote for _, remote, *_ in fsp.TOOLS]
+    assert len(remotes) == len(set(remotes))
+    assert set(remotes) == {name for name, what in fsp.SERVER_TOOLS.items() if what == "offered"}
+    assert not [r for r in remotes if fsp.SERVER_TOOLS[r] in ("never", "internal")]
+    assert {name for name, what in fsp.SERVER_TOOLS.items() if what == "never"} == set(EMAILS_OR_DELETES)
+    for name, remote, level, *_ in fsp.TOOLS:
+        assert name == f"my_freescout_{remote}"
+        if remote in NEW_READS:
+            assert level == 0
+
+
+async def test_no_tool_that_emails_or_deletes_is_ever_offered(athena, fake):
+    team_on(athena)
+    await connect_sam(athena)
+    tools, session = fsp.chat_tools(athena, athena.ids["sam"], "acp")
+    offered = {t["name"] for t in athena.toolbox.definitions(tools)}
+    assert {f"my_freescout_{n}" for n in NEW_READS} <= offered
+    for name in EMAILS_OR_DELETES:
+        assert name not in offered and f"my_freescout_{name}" not in offered
+    assert session is not None
+    await session.close()
+
+
+async def test_the_read_tools_are_offered_at_level_0_and_run_as_the_person(athena, fake):
+    team_on(athena)
+    await connect_sam(athena)
+    fake.calls.clear()
+    asked: list[str] = []
+
+    async def record(tool: Any, *_args: Any) -> str:
+        asked.append(tool.name)
+        return "allow"
+
+    with athena.db.session() as s:
+        audited_before = s.scalars(select(AuditEvent).where(AuditEvent.action.like("freescout_people.%"))).all()
+    script(athena, response(tool_block("my_freescout_list_conversations", {"mailbox_id": 1, "folder": "mine"}, "a"),
+                            tool_block("my_freescout_get_customer", {"email": "pat@customer.example", "limit": 5}, "b"),
+                            tool_block("my_freescout_productivity_report",
+                                       {"from": "2026-11-01", "to": "2026-11-07", "group_by": "day", "type": "email"}, "c")),
+           response(text_block("Done.")))
+    await athena.ask("My folder, a customer, and last week's numbers", operator=athena.ids["sam"], origin="acp", permission=record)
+    assert fake.calls == [("sam@fs.example", "list_conversations", {"mailbox_id": 1, "folder": "mine"}),
+                          ("sam@fs.example", "get_customer", {"email": "pat@customer.example", "limit": 5}),
+                          ("sam@fs.example", "productivity_report",
+                           {"from": "2026-11-01", "to": "2026-11-07", "group_by": "day", "type": "email"})]
+    assert asked == []  # reads: nobody is asked to confirm anything
+    offered = {t.name: t for t in fsp.chat_tools(athena, athena.ids["sam"], "acp")[0]}
+    assert all(offered[f"my_freescout_{n}"].level == 0 and not offered[f"my_freescout_{n}"].confirm for n in NEW_READS)
+    with athena.db.session() as s:
+        audited_after = s.scalars(select(AuditEvent).where(AuditEvent.action.like("freescout_people.%"))).all()
+        assert len(audited_after) == len(audited_before)  # reads are not audited
+        assert s.scalars(select(Draft)).all() == []
+
+
+async def test_search_passes_the_new_filters_and_drops_following_false(athena, fake):
+    team_on(athena)
+    await connect_sam(athena)
+    fake.calls.clear()
+    filters = {"q": "refund", "assigned": "unassigned", "state": ["published"], "type": "email", "has_attachments": True,
+               "subject": "Refund", "body": "order 1042", "tag": "vip", "number": 1042, "id": 11}
+    script(athena, response(tool_block("my_freescout_search_conversations", {**filters, "following": False}, "a"),
+                            tool_block("my_freescout_search_conversations", {"assigned": 7, "following": True}, "b")),
+           response(text_block("Done.")))
+    await athena.ask("Search", operator=athena.ids["sam"], origin="acp", permission=allow)
+    assert fake.calls == [("sam@fs.example", "search_conversations", filters),
+                          ("sam@fs.example", "search_conversations", {"assigned": 7, "following": True})]
+    script(athena, response(tool_block("my_freescout_search_conversations", {"type": "fax"}, "c")), response(text_block("Ok.")))
+    await athena.ask("Search faxes", operator=athena.ids["sam"], origin="acp", permission=allow)
+    assert "must be one of" in last_tool_result(athena) and len(fake.calls) == 2  # refused before the call
+
+
+async def test_an_older_server_without_a_tool_is_explained_in_words(athena, fake):
+    team_on(athena)
+    await connect_sam(athena)
+    fake.errors["list_tags"] = "MCP error -32602: Unknown tool: list_tags"  # an error result
+    script(athena, response(tool_block("my_freescout_list_tags", {}, "a")), response(text_block("Ok.")))
+    await athena.ask("Which tags exist?", operator=athena.ids["sam"], origin="acp", permission=allow)
+    assert "older than Athena expects and has no list_tags" in last_tool_result(athena)
+    fake.protocol_errors["ticket_volume"] = "Tool ticket_volume not found"  # a protocol error, as older SDKs answer
+    script(athena, response(tool_block("my_freescout_ticket_volume", {"from": "2026-11-16", "to": "2026-11-22",
+                                                                       "breakdown": "assignee"}, "b")),
+           response(text_block("Ok.")))
+    await athena.ask("Ticket volume last week by assignee", operator=athena.ids["sam"], origin="acp", permission=allow)
+    assert "older than Athena expects and has no ticket_volume" in last_tool_result(athena)
+
+
+async def test_a_freescout_not_found_error_is_passed_on_unchanged(athena, fake):
+    team_on(athena)
+    await connect_sam(athena)
+    fake.errors["get_customer"] = "NotFoundError: customer not found"
+    script(athena, response(tool_block("my_freescout_get_customer", {"id": 404}, "a")), response(text_block("Ok.")))
+    await athena.ask("Who is customer 404?", operator=athena.ids["sam"], origin="acp", permission=allow)
+    result = last_tool_result(athena)
+    assert "NotFoundError: customer not found" in result and "older than Athena" not in result
+
+
+async def test_a_never_tool_cannot_be_wired_by_mistake(athena, fake):
+    from athena.tooling import ToolContext
+
+    team_on(athena)
+    await connect_sam(athena)
+    fake.calls.clear(); fake.requests.clear()  # noqa: E702
+    session = fsp.PersonSession(athena, athena.ids["sam"])
+    for remote in (*EMAILS_OR_DELETES, "whoami"):
+        run = fsp._handler(athena, session, athena.ids["sam"], remote)
+        with pytest.raises(RuntimeError, match="not available from Athena"):
+            await run({"conversation_id": 11, "body": "Hello"}, ToolContext(origin="acp", operator=athena.ids["sam"]))
+    await session.close()
+    assert fake.calls == [] and fake.requests == [] and session.calls == []  # not even a session was opened
+
+
+async def test_background_work_still_gets_none_of_them(athena, fake):
+    team_on(athena)
+    await connect_sam(athena)
+    fake.calls.clear()
+    for origin in fsp.BACKGROUND:
+        assert fsp.chat_tools(athena, athena.ids["sam"], origin) == ([], None)
+    athena.db.kv_set(fsp.NS, "daily", fsp.now().date().isoformat())  # today's re-check is done
+    script(athena, response(text_block("Nothing to do.")))
+    from athena.tooling import ToolContext
+
+    await athena.brain.run("Report on last week", ctx=ToolContext(origin="proactive"))
+    offered = {t["name"] for t in athena.brain.provider._client.requests[-1]["tools"]}  # type: ignore[attr-defined]
+    assert not offered & {f"my_freescout_{n}" for n in (*NEW_READS, *EMAILS_OR_DELETES)}
+    assert not offered & set(NEW_READS) and fake.calls == []
 
 
 # ----- pages: the card, the step, People, the team card; CSRF and roles -----------------------------------------------------
