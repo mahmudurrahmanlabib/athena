@@ -6,8 +6,10 @@ Two ways to run them:
   sign-in variables removed. It runs only that person's chats, never background work.
 - the team's model (`model.provider: claude-code | codex`): the CLI the server itself is signed in to.
 
-Either way the CLI gets Athena's tools over MCP (`athena mcp-serve`) and nothing else. Every tool call still passes
-through Athena's autonomy gate inside that MCP server, so L3+ actions become drafts for human approval.
+Either way the CLI gets Athena's tools over MCP (`athena mcp-serve`) and nothing else. That helper is a proxy to the
+run's bridge (run_bridge.py): every tool call runs here, in the process that runs the chat, through Athena's autonomy
+gate, as the chat's person and with its `permission` callback. So L3+ actions become drafts for human approval, and
+a change the person must confirm shows its card in the chat app, as with any other model.
 """
 
 from __future__ import annotations
@@ -20,30 +22,20 @@ import os
 import shutil
 import sys
 import tempfile
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, ClassVar
 
+from .. import run_bridge
 from .base import BrainUnavailable, Provider, ProviderError, RunRequest, RunResult
 
 log = logging.getLogger("athena.providers.cli")
 
 MCP_SERVER_NAME = "athena"
 AUTH_HINTS = ("not logged in", "please log in", "/login", "invalid api key", "authentication", "unauthorized", "codex login")
-# The server's variables `athena mcp-serve` needs for the chat's tools: the key that decrypts stored secrets (connectors
-# and MCP servers added in the console, people's own FreeScout sign-ins), the team's freescout-mcp, and the N8N_
-# secrets of n8n workflow tools. Nothing else of the server's environment reaches the helper.
-HELPER_ENV = ("ATHENA_SECRET_KEY", "FREESCOUT_MCP_URL", "FREESCOUT_MCP_TOKEN")
-HELPER_ENV_PREFIX = "N8N_"
-
-
-def helper_env() -> dict[str, str]:
-    """HELPER_ENV and N8N_* from the server's environment, where set."""
-    return {k: v for k, v in os.environ.items() if v and (k in HELPER_ENV or k.startswith(HELPER_ENV_PREFIX))}
-
-
-def _env_value(value: str) -> str:
-    """A .env value that config.parse_env_value reads back exactly."""
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+# How long one Athena tool call may take before the CLI gives up on it: long enough for a person to read a confirmation
+# card and press Allow. Claude Code reads MCP_TOOL_TIMEOUT (milliseconds), Codex mcp_servers.<name>.tool_timeout_sec.
+TOOL_TIMEOUT_SECONDS = 900
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -55,7 +47,9 @@ def _write_private(path: Path, text: str) -> None:
 
 class CliProvider(Provider):
     binary: ClassVar[str] = ""
-    supports_permission = False
+    # Tool calls run in this process through the run bridge, with the chat's permission callback: cards work.
+    supports_permission = True
+    cli_env: ClassVar[dict[str, str]] = {}  # set in the CLI's own environment, on top of run_environment
     personal: bool = False  # a person's own AI: runs only with their RunRequest.env, and a failure is theirs alone
     locate: Any = None  # for a person's own AI: finds the CLI each time (ai_connections.binary)
 
@@ -74,35 +68,30 @@ class CliProvider(Provider):
             return self.locate()
         return shutil.which(self.config.model.cli_path or self.binary)
 
-    def mcp_launch(self, req: RunRequest, secrets_dir: Path) -> tuple[str, list[str], dict[str, str]]:
-        """How the CLI should start Athena's MCP server for this run.
+    def mcp_launch(self, secrets_dir: Path, host: str, port: int, token: str) -> tuple[str, list[str], dict[str, str]]:
+        """How the CLI should start Athena's MCP helper for this run: a proxy to the run's bridge.
 
-        The server gets the already-interpolated config, without the secrets it never uses (Config.for_mcp_serve),
-        and a `.env` beside it with the few server variables its tools need (helper_env), both in a private 0700
-        directory that is not the CLI's working directory. So it works although neither CLI passes the server's
-        environment through (a person's run doesn't even have it), and no secret ever appears in a command line.
-        The directory goes when the run ends: a CLI may start the helper more than once in a run.
+        It gets the bridge's address and a file with the run's token (0600, in a private 0700 directory that is not
+        the CLI's working directory), and nothing else: no configuration, no key, not even whose run it is. Who the
+        person is, their tools and their cards stay in this process. The token works only until the run ends, and
+        the directory goes with it; a CLI may start the helper more than once in a run.
         """
-        cfg_path = secrets_dir / "athena-config.json"
-        _write_private(cfg_path, json.dumps(self.config.for_mcp_serve()))
-        if extra := helper_env():
-            _write_private(secrets_dir / ".env", "".join(f"{k}={_env_value(v)}\n" for k, v in extra.items()))
-        env = {
-            "ATHENA_CONFIG": str(cfg_path),
-            "ATHENA_ORIGIN": req.ctx.origin,
-            "ATHENA_ACTOR": f"athena ({self.name})",
-        }
-        if req.ctx.case_id:
-            env["ATHENA_CASE_ID"] = req.ctx.case_id
-        if req.ctx.incident_id:
-            env["ATHENA_INCIDENT_ID"] = req.ctx.incident_id
-        if req.ctx.run_id:
-            env["ATHENA_RUN_ID"] = req.ctx.run_id
-        if req.ctx.operator:  # whose chat this is, so the MCP tools apply their scope (PRD R18)
-            env["ATHENA_OPERATOR"] = req.ctx.operator
-        if req.ctx.product_id:  # the product the chat is about: its knowledge only
-            env["ATHENA_PRODUCT_ID"] = req.ctx.product_id
+        token_file = secrets_dir / "run-token"
+        _write_private(token_file, token)
+        env = {run_bridge.BRIDGE_ENV: f"{host}:{port}", run_bridge.TOKEN_FILE_ENV: str(token_file)}
         return sys.executable, ["-m", "athena", "mcp-serve"], env
+
+    @contextlib.asynccontextmanager
+    async def run_folders(self, req: RunRequest, prefix: str) -> AsyncIterator[tuple[Path, Path, tuple[str, list[str], dict[str, str]]]]:
+        """For one run: the CLI's empty working directory, a private directory, and how to start the helper, with the
+        run open on the bridge (its person, its tools, its permission callback) until the run ends."""
+        with tempfile.TemporaryDirectory(prefix=prefix) as tmp, tempfile.TemporaryDirectory(prefix="athena-cfg-") as secret:
+            bridge = run_bridge.bridge()
+            host, port, token = await bridge.open(self.toolbox, req.ctx, req.extra_tools, req.permission)
+            try:
+                yield Path(tmp), Path(secret), self.mcp_launch(Path(secret), host, port, token)
+            finally:
+                bridge.close(token)
 
     def prompt(self, req: RunRequest) -> str:
         """CLI sessions don't persist; an ACP conversation is replayed as a transcript."""
@@ -138,7 +127,7 @@ class CliProvider(Provider):
         return apply_env(req.env)
 
     async def spawn(self, args: list[str], stdin_text: str, cwd: Path, req: RunRequest, on_line: Any) -> tuple[int, str]:
-        env = self.run_environment(req)
+        env = {**self.run_environment(req), **self.cli_env}
         proc = await asyncio.create_subprocess_exec(*args, cwd=str(cwd), env=env, stdin=asyncio.subprocess.PIPE,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                     limit=64 * 1024 * 1024)
@@ -203,6 +192,7 @@ class ClaudeCodeProvider(CliProvider):
     name = "claude-code"
     binary = "claude"
     login_hint = "claude auth login"
+    cli_env: ClassVar[dict[str, str]] = {"MCP_TOOL_TIMEOUT": str(TOOL_TIMEOUT_SECONDS * 1000)}
     LOGIN_ENV: ClassVar[tuple[str, ...]] = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
     def check(self) -> None:
@@ -224,9 +214,7 @@ class ClaudeCodeProvider(CliProvider):
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
         self.own_run(req)
-        with tempfile.TemporaryDirectory(prefix="athena-claude-") as tmp, tempfile.TemporaryDirectory(prefix="athena-cfg-") as secret:
-            work = Path(tmp)
-            command, args, env = self.mcp_launch(req, Path(secret))
+        async with self.run_folders(req, "athena-claude-") as (work, _, (command, args, env)):
             mcp_config = {"mcpServers": {MCP_SERVER_NAME: {"type": "stdio", "command": command, "args": args, "env": env}}}
             argv = [
                 self.executable() or self.binary, "-p",
@@ -258,7 +246,8 @@ class ClaudeCodeProvider(CliProvider):
                             name = self.short(block.get("name", ""))
                             names[block.get("id", "")] = name
                             result.tool_calls += 1
-                            await req.listener.tool_start(block.get("id", ""), self.lookup(name, None), name, block.get("input") or {})
+                            await req.listener.tool_start(block.get("id", ""), self.lookup(name, req.extra_tools), name,
+                                                          block.get("input") or {})
                 elif kind == "user":
                     for block in content if isinstance(content, list) else []:
                         if block.get("type") == "tool_result":
@@ -320,10 +309,8 @@ class CodexProvider(CliProvider):
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
         self.own_run(req)
-        with tempfile.TemporaryDirectory(prefix="athena-codex-") as tmp, tempfile.TemporaryDirectory(prefix="athena-cfg-") as secret:
-            work = Path(tmp)  # Codex's sandbox root: stays empty
-            command, args, env = self.mcp_launch(req, Path(secret))
-            last = Path(secret) / "last-message.txt"
+        async with self.run_folders(req, "athena-codex-") as (work, secret, (command, args, env)):  # work: Codex's sandbox root, stays empty
+            last = secret / "last-message.txt"
             argv = [
                 self.executable() or self.binary, "exec", "--json",
                 "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
@@ -334,6 +321,10 @@ class CodexProvider(CliProvider):
                 "-c", f"mcp_servers.{MCP_SERVER_NAME}.command={_toml(command)}",
                 "-c", f"mcp_servers.{MCP_SERVER_NAME}.args={_toml(args)}",
                 "-c", f"mcp_servers.{MCP_SERVER_NAME}.env={_toml(env)}",
+                # Wait for Athena's helper before the first turn (else that turn may have no Athena tools; plan 016's
+                # finding in docs/build/CODEX-SANDBOX.md), and give a call time for the person to answer its card.
+                "-c", f"mcp_servers.{MCP_SERVER_NAME}.required=true",
+                "-c", f"mcp_servers.{MCP_SERVER_NAME}.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}",
                 # Codex asks before every MCP call; Athena's own gate decides instead (L3+ become drafts).
                 "-c", f'mcp_servers.{MCP_SERVER_NAME}.default_tools_approval_mode="approve"',
             ]
@@ -355,7 +346,7 @@ class CodexProvider(CliProvider):
                     name = item.get("tool", "")
                     result.tool_calls += 1
                     args_ = item.get("arguments") if isinstance(item.get("arguments"), dict) else {}
-                    await req.listener.tool_start(item.get("id", ""), self.lookup(name, None), name, args_)
+                    await req.listener.tool_start(item.get("id", ""), self.lookup(name, req.extra_tools), name, args_)
                 elif kind == "item.completed":
                     if itype == "agent_message" and item.get("text"):
                         result.text = item["text"]

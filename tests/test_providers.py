@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
@@ -139,6 +140,10 @@ async def test_bad_tool_arguments_are_reported_back(tmp_path, monkeypatch):
 
 
 def fake_cli(tmp_path, flavor, monkeypatch, mode="ok") -> tuple[str, Path]:
+    import athena
+
+    # The helper the fake CLI starts is this checkout's code (the shared venv's editable install may be another's).
+    monkeypatch.setenv("PYTHONPATH", str(Path(athena.__file__).parents[1]))
     script = tmp_path / f"fake-{flavor}"
     script.write_text(f"#!/bin/sh\nexec {sys.executable} {FAKE_CLI} \"$@\"\n")
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -181,7 +186,7 @@ async def test_cli_provider_uses_athena_tools_over_mcp(tmp_path, monkeypatch, fl
     assert result.stop_reason == "end_turn"
     assert result.text.startswith("Drafted an info request") and result.tool_calls == 1
     assert ("tool_start", "draft_reply") in rec.events and ("tool_end", "draft_reply", False) in rec.events
-    with athena.db.session() as s:  # written by the MCP server process, gated like any other call
+    with athena.db.session() as s:  # written through the run bridge, gated like any other call
         draft = s.scalars(select(Draft).where(Draft.kind == "info_request")).one()
         assert draft.status == "pending" and draft.case_id == case_id
         run = s.scalars(select(AgentRun)).one()
@@ -191,13 +196,18 @@ async def test_cli_provider_uses_athena_tools_over_mcp(tmp_path, monkeypatch, fl
         assert argv[argv.index("--tools") + 1] == "" and "--strict-mcp-config" in argv
         assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
         assert argv[argv.index("--allowedTools") + 1] == "mcp__athena"
+        assert json.loads(record.read_text())["tool_timeout"] == "900000"  # time to answer a card (MCP_TOOL_TIMEOUT, ms)
     else:
         assert argv[argv.index("--sandbox") + 1] == "read-only" and "--ignore-user-config" in argv
         assert 'approval_policy="never"' in argv
+        # Codex waits for Athena's helper before the first turn, and gives a call time to answer a card
+        assert "mcp_servers.athena.required=true" in argv and "mcp_servers.athena.tool_timeout_sec=900" in argv
     recorded = json.loads(record.read_text())
     assert recorded["cwd_files"] == []  # the CLI's working dir holds nothing it could read
     assert not Path(recorded["cwd"]).exists()  # and is cleaned up
-    assert not any("sqlite://" in a or "token" in a.lower() for a in argv)  # no secrets on the command line
+    # No secrets on the command line: the run's token is only named by its file (ATHENA_RUN_TOKEN_FILE=.../run-token)
+    named = [a.replace("ATHENA_RUN_TOKEN_FILE", "").replace("/run-token", "") for a in argv]
+    assert not any("sqlite://" in a or "token" in a.lower() for a in named)
 
 
 @pytest.mark.parametrize("flavor,provider", [("claude", "claude-code"), ("codex", "codex")])
@@ -214,9 +224,9 @@ def test_cli_missing_binary(tmp_path):
     assert "not found" in a.brain.provider.unavailable_reason
 
 
-def test_cli_providers_do_not_take_acp_permission(tmp_path):
+def test_cli_providers_take_the_chats_permission_through_the_run_bridge(tmp_path):
     a = Athena(plain_config(tmp_path, provider="codex"))
-    assert a.brain.supports_permission is False
+    assert a.brain.supports_permission is True
 
 
 def test_toml_values_round_trip():
@@ -259,63 +269,65 @@ def chat_request(env=None) -> RunRequest:
                       permission=None, cancel=None, extra_tools=None, env=env)
 
 
-def test_the_helper_config_carries_no_reviewer_tokens_or_model_keys(tmp_path, monkeypatch):
+def test_the_helper_gets_no_configuration_no_env_file_and_no_secret(tmp_path, monkeypatch):
+    """Plan 016 trimmed the helper's configuration and gave it a private .env; with the run bridge (plan 032) it gets
+    neither: only the bridge's address and a 0600 file with the run's token."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-model-key-111")
     monkeypatch.setenv("OPENROUTER_API_KEY", "fake-model-key-222")
     monkeypatch.setenv("ATHENA_SECRET_KEY", "fake-server-key-" + "x" * 32)
     monkeypatch.setenv("FREESCOUT_MCP_TOKEN", "fake-fsmcp-token-333")
     monkeypatch.setenv("N8N_REFUND_TOKEN", "fake-n8n-444")
     cfg = plain_config(tmp_path, provider="codex")
-    cfg.data_dir = "data"  # relative, as in many athena.yaml files: the helper starts in another folder
     cfg.reviewers = [Reviewer(id="agent", max_level=3, token="fake-reviewer-token-555")]
     cfg.web.intake_token = "fake-intake-666"
     cfg.connectors = [
         ConnectorConfig(type="freescout", name="desk", url="https://desk.example", api_key="fake-fs-api-777",
                         webhook_secret="fake-fs-hook-888"),
-        ConnectorConfig(type="monitoring", name="alerts", token="fake-monitor-999"),
         ConnectorConfig(type="slack", name="team", bot_token="fake-slack-bot-121", signing_secret="fake-slack-sign-131"),
     ]
     secrets = tmp_path / "secrets"
     secrets.mkdir(mode=0o700)
 
-    command, args, env = CodexProvider(cfg, None, "").mcp_launch(chat_request(), secrets)
+    command, args, env = CodexProvider(cfg, None, "").mcp_launch(secrets, "127.0.0.1", 4321, "fake-run-token-999")
 
-    written = Path(env["ATHENA_CONFIG"]).read_text()
-    dotenv = (secrets / ".env").read_text()
-    for fake in ("fake-model-key-111", "fake-model-key-222", "fake-reviewer-token-555", "fake-intake-666", "fake-fs-hook-888",
-                 "fake-monitor-999", "fake-slack-sign-131"):
-        assert fake not in written and fake not in dotenv, fake
-    # What the chat's tools still use: replies and FreeScout tools, team notices, and stored secrets (helper only)
-    assert "fake-fs-api-777" in written and "fake-slack-bot-121" in written
-    assert "fake-server-key" not in written and "fake-server-key" in dotenv
-    assert "fake-fsmcp-token-333" in dotenv and "fake-n8n-444" in dotenv
-    assert not any(s in json.dumps([command, args, env]) for s in ("fake-", "sqlite"))  # nothing secret on a command line
-    for f in (Path(env["ATHENA_CONFIG"]), secrets / ".env"):
-        assert stat.S_IMODE(f.stat().st_mode) == 0o600
-    data = json.loads(written)
-    assert Path(data["data_dir"]).is_absolute() and data["database_url"] == cfg.db_url
+    assert (command, args) == (sys.executable, ["-m", "athena", "mcp-serve"])
+    assert env == {"ATHENA_BRIDGE": "127.0.0.1:4321", "ATHENA_RUN_TOKEN_FILE": str(secrets / "run-token")}
+    assert [f.name for f in secrets.iterdir()] == ["run-token"]  # no athena-config.json, no .env
+    token_file = secrets / "run-token"
+    assert token_file.read_text() == "fake-run-token-999" and stat.S_IMODE(token_file.stat().st_mode) == 0o600
+    assert "fake-" not in json.dumps([command, args, env]) and "sqlite" not in json.dumps(env)  # nothing secret on a command line
 
 
-def test_the_helper_still_decrypts_stored_secrets_without_the_servers_environment(tmp_path, monkeypatch):
-    import subprocess
+async def test_the_helper_still_uses_stored_secrets_without_the_servers_environment_or_key(tmp_path, monkeypatch):
+    """A tool that needs the server key (a stored connector secret, a person's FreeScout sign-in) still works for a
+    run's helper started with nothing of the server's: it runs in the process that runs the chat."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
 
-    import athena
-    from athena.secretbox import SecretBox
+    import athena as athena_pkg
+    from athena.tooling import Tool, schema
 
-    key = "fake-server-key-" + "y" * 32
-    monkeypatch.setenv("ATHENA_SECRET_KEY", key)
-    stored = SecretBox([key]).encrypt("a stored connector secret")
-    secrets = tmp_path / "secrets"
-    secrets.mkdir(mode=0o700)
-    _, _, env = CodexProvider(plain_config(tmp_path), None, "").mcp_launch(chat_request(), secrets)
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "fake-server-key-" + "y" * 32)
+    hub = Athena(plain_config(tmp_path))
+    stored = hub.secret_box.encrypt("a stored connector secret")
+
+    async def reveal(i, ctx):
+        return hub.secret_box.decrypt(stored)
+
+    provider = CodexProvider(hub.config, hub.toolbox, "")
+    req = RunRequest(task="t", ctx=ToolContext(origin="acp", operator="agent"), history=[], listener=NullListener(),
+                     permission=None, cancel=None, extra_tools=[Tool("use_stored_secret", "x", schema({}), reveal)], env={})
     elsewhere = tmp_path / "cli-folder"
     elsewhere.mkdir()
-    code = ("import sys; from athena.config import load_config; from athena.secretbox import SecretBox; "
-            "c = load_config(sys.argv[1]); print(SecretBox.from_env(c.data_dir).decrypt(sys.argv[2]))")
-    out = subprocess.run([sys.executable, "-c", code, env["ATHENA_CONFIG"], stored], capture_output=True, text=True,
-                         cwd=elsewhere, env={"PATH": os.environ["PATH"], "PYTHONPATH": str(Path(athena.__file__).parents[1])})
-    assert out.stdout.strip() == "a stored connector secret", out.stderr
-    assert not (elsewhere / "data").exists() and not (tmp_path / "data" / "secret.key").exists()  # no stray key file
+    async with provider.run_folders(req, "athena-test-") as (_, _, (command, args, env)):
+        params = StdioServerParameters(command=command, args=args, cwd=str(elsewhere),
+                                       env={**env, "PATH": os.environ["PATH"], "HOME": str(elsewhere),
+                                            "PYTHONPATH": str(Path(athena_pkg.__file__).parents[1])})
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            result = await session.call_tool("use_stored_secret", {})
+    assert result.content[0].text == "a stored connector secret" and not result.is_error
+    assert list(elsewhere.iterdir()) == []  # the helper wrote no key file and opened no database there
 
 
 def write_cli(tmp_path, name: str, body: str) -> str:
@@ -419,3 +431,86 @@ async def test_a_personal_run_does_not_inherit_the_servers_environment(tmp_path,
     assert not leaked and "ATHENA_SECRET_KEY" not in env and "FREESCOUT_API_KEY" not in env
     assert not any(k.startswith("ATHENA_") for k in env)  # the helper's variables reach it through its own MCP settings
     assert "fake-" not in json.dumps(recorded["argv"]).replace("fake-sam-token", "")
+
+
+# ----- plan 032: a personal run reaches Athena's tools through its run bridge ----------------------------------------
+
+BRIDGE_CLI = """
+import json, os, socket, stat, sys, tomllib
+sys.stdin.read()
+args = sys.argv[1:]
+if %(flavor)r == "claude":
+    server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["athena"]
+else:
+    server = {}
+    for i, a in enumerate(args):
+        if a == "-c" and args[i + 1].startswith("mcp_servers.athena."):
+            key, _, value = args[i + 1][len("mcp_servers.athena."):].partition("=")
+            server[key] = tomllib.loads(f"v = {value}")["v"]
+token_file = server["env"]["ATHENA_RUN_TOKEN_FILE"]
+host, _, port = server["env"]["ATHENA_BRIDGE"].rpartition(":")
+token = open(token_file).read()
+with socket.create_connection((host, int(port))) as s:  # what the helper does with them: this run's tools, live
+    s.sendall(json.dumps({"id": 1, "token": token, "op": "list"}).encode() + b"\\n")
+    listed = json.loads(s.makefile().readline())
+folder = os.path.dirname(token_file)
+open(%(out)r, "w").write(json.dumps({
+    "server": server, "token_file": token_file, "token": token, "token_mode": stat.S_IMODE(os.stat(token_file).st_mode),
+    "folder_mode": stat.S_IMODE(os.stat(folder).st_mode), "folder_files": os.listdir(folder), "cwd": os.getcwd(),
+    "listed": [t["name"] for t in listed.get("tools", [])], "cli_env": dict(os.environ)}))
+def emit(o): print(json.dumps(o), flush=True)
+if %(flavor)r == "claude":
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "hi", "usage": {}})
+else:
+    emit({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "hi"}})
+"""
+
+
+@pytest.mark.parametrize("flavor", ["claude", "codex"])
+async def test_a_personal_run_gives_the_helper_only_the_bridge_and_a_token_file(tmp_path, monkeypatch, flavor):
+    from athena.tooling import Tool, schema
+
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "fake-server-key-" + "z" * 32)
+    monkeypatch.setenv("FREESCOUT_MCP_TOKEN", "fake-fsmcp-token")
+    seen = tmp_path / "seen.json"
+    path = write_cli(tmp_path, flavor, BRIDGE_CLI % {"out": str(seen), "flavor": flavor})
+    hub = Athena(plain_config(tmp_path))
+    provider = (ClaudeCodeProvider if flavor == "claude" else CodexProvider)(hub.config, hub.toolbox, "")
+    provider.personal, provider.locate = True, lambda: path
+    folder = tmp_path / "data" / "ai" / "sam" / flavor
+    run_env = {"CLAUDE_CONFIG_DIR": str(folder)} if flavor == "claude" else {"CODEX_HOME": str(folder)}
+
+    async def sams_tool(i, ctx):
+        return "sam's"
+
+    req = RunRequest(task="hello", ctx=ToolContext(origin="acp", operator="sam", case_id="cas_1", product_id="prd_1"),
+                     history=[], listener=NullListener(), permission=None, cancel=None,
+                     extra_tools=[Tool("my_freescout", "Sam's FreeScout", schema({}), sams_tool)], env=run_env)
+
+    await provider.run(req, RunResult(text="", stop_reason="end_turn"))
+
+    recorded = json.loads(seen.read_text())
+    server = recorded["server"]
+    assert server["command"] == sys.executable and server["args"] == ["-m", "athena", "mcp-serve"]
+    assert set(server["env"]) == {"ATHENA_BRIDGE", "ATHENA_RUN_TOKEN_FILE"}  # no config, no operator, no case, no key
+    assert server["env"]["ATHENA_BRIDGE"].startswith("127.0.0.1:")
+    assert recorded["token_mode"] == 0o600 and recorded["folder_mode"] == 0o700
+    assert recorded["folder_files"] == ["run-token"]  # no athena-config.json, no .env (plan 016's files are gone)
+    assert Path(recorded["cwd"]) != Path(recorded["token_file"]).parent
+    assert "my_freescout" in recorded["listed"] and "search_knowledge" in recorded["listed"]  # the run's own tools, live
+    assert not Path(recorded["token_file"]).exists()  # gone with the run
+    cli_env = recorded["cli_env"]
+    assert not any(k.startswith("ATHENA_") for k in cli_env) and "fake-" not in json.dumps(cli_env)
+    if flavor == "claude":
+        assert cli_env["MCP_TOOL_TIMEOUT"] == "900000" and server.get("type") == "stdio"
+    else:
+        assert server["required"] is True and server["tool_timeout_sec"] == 900
+    host, _, port = server["env"]["ATHENA_BRIDGE"].rpartition(":")
+    try:  # the run is over: its token no longer works (and with no run open, nothing listens there)
+        reader, writer = await asyncio.open_connection(host, int(port))
+    except OSError:
+        return
+    writer.write(json.dumps({"id": 1, "token": recorded["token"], "op": "list"}).encode() + b"\n")
+    answer = await asyncio.wait_for(reader.readline(), 10)
+    writer.close()
+    assert "tools" not in answer.decode()

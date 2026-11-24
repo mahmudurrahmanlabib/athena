@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .run_bridge import BRIDGE_ENV, TOKEN_FILE_ENV
 from .tooling import ToolContext
 
 INSTRUCTIONS = ("Athena's support desk tools: cases, knowledge, incidents, diagnostics, drafts, escalation. "
@@ -81,7 +82,6 @@ async def serve(athena: Any) -> None:
 
 # ----- a run's helper: a proxy to the run bridge ---------------------------------------------------------------------
 
-BRIDGE_ENV, TOKEN_FILE_ENV = "ATHENA_BRIDGE", "ATHENA_RUN_TOKEN_FILE"
 READ_LIMIT = 64 * 1024 * 1024  # the tool list of a run with many tools is one line
 RUN_ENDED = "This chat's run has ended, so Athena's tools aren't reachable from it any more. Ask again."
 

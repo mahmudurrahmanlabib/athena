@@ -52,7 +52,8 @@ def test_menu_lists_every_model_with_its_state(tmp_path):
     assert list(menu) == ["default", "luna", "opus-account"]
     assert menu["default"]["default"] and menu["default"]["available"]
     assert not menu["luna"]["available"] and "OPENROUTER_API_KEY" in menu["luna"]["reason"]
-    assert not menu["opus-account"]["available"] and not menu["opus-account"]["approvals_in_chat"]
+    # Claude Code and Codex run Athena's tools through the run bridge, with the chat's cards (plan 032)
+    assert not menu["opus-account"]["available"] and menu["opus-account"]["approvals_in_chat"]
     with pytest.raises(KeyError, match="unknown model"):
         athena.brain.provider_for("nope")
 

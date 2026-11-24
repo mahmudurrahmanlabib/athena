@@ -33,6 +33,9 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.run_bridge")
 
 HOST = "127.0.0.1"
+# How a run tells its helper where the bridge is (address) and where its token is (a 0600 file), in the helper's MCP
+# settings: never the token itself, which would show in the process list.
+BRIDGE_ENV, TOKEN_FILE_ENV = "ATHENA_BRIDGE", "ATHENA_RUN_TOKEN_FILE"
 MAX_LINE = 1024 * 1024
 UNKNOWN_RUN = "unknown run"
 
