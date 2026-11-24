@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from . import ai_connections, freescout_mailboxes, freescout_people, helpdesk_sync, owner_sla, permissions, scope
+from . import adoption, ai_connections, freescout_mailboxes, freescout_people, helpdesk_sync, owner_sla, permissions, scope
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
 from .access import Access
 from .accounts import Accounts, DbIdentityProvider
@@ -314,6 +314,9 @@ class Athena:
             if ok:
                 stats[key] = value
         await self._step("daily_briefing", self._maybe_daily_briefing)
+        ok, digest = await self._step("weekly_digest", lambda: adoption.tick(self))  # features.weekly_digest, Mondays
+        if ok and digest is not None:
+            stats["weekly_digest"] = digest
         ok, notices = await self._step("notices", self.dispatcher.drain_notices)  # team notices a channel refused before
         if ok:
             stats["notices"] = notices

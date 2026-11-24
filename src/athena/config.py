@@ -189,6 +189,7 @@ FEATURES: dict[str, str] = {
     "webwatch_js": "webwatch pages with render_js: fetched with a headless browser (needs Playwright installed)",
     "owner_sla": "Round 10 SLA (owner_sla.py): a real-time clock with targets by severity; everyone sees the queue, one person at a time is nudged (Take it / I'm on it / Not me), backlog alerts, late acknowledgments; policy.sla_warnings_live off = audit only",
     "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the product and the person allow it (autosend.py)",
+    "weekly_digest": "A short weekly message to each Admin: drafts written and approved, reply times with and without a draft, against the baseline (adoption.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -227,6 +228,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "webwatch_js": (),
     "owner_sla": (),
     "auto_send": ("feature:accounts", "product_setting:auto_send"),
+    "weekly_digest": (),
 }
 
 
@@ -316,6 +318,16 @@ class AutoSendConfig(BaseModel):
     team_daily_cap: int = Field(100, ge=0)  # auto-sends for the whole team per day (config.timezone), scheduled ones included
 
 
+class BaselineConfig(BaseModel):
+    """The team's numbers from before Athena, so the weekly digest (`features: {weekly_digest: true}`) and /api/metrics
+    can show them next to this week's. All optional; copy them from the helpdesk's own reports."""
+
+    first_response_median_minutes: float | None = Field(None, ge=0)
+    under_30_min_share: float | None = Field(None, ge=0, le=1)  # 0 to 1: first replies within 30 minutes
+    close_median_minutes: float | None = Field(None, ge=0)
+    measured: str | None = None  # what the numbers cover, e.g. "FreeScout, 30 days to 2026-11-18"
+
+
 class EmbeddingsConfig(BaseModel):
     """The embeddings endpoint for hybrid search (`features: {hybrid_search: true}`): any OpenAI-compatible
     POST /embeddings, such as OpenAI, Ollama (http://localhost:11434/v1), vLLM, LiteLLM or Voyage."""
@@ -390,6 +402,7 @@ class Config(BaseModel):
     risk_flags: RiskFlagsConfig = Field(default_factory=RiskFlagsConfig)
     auto_send: AutoSendConfig = Field(default_factory=AutoSendConfig)
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
+    baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
 
     _source_path: str | None = PrivateAttr(default=None)
     _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in

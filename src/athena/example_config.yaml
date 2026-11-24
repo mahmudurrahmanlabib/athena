@@ -283,6 +283,7 @@ connectors:
 #   companion_services: true  # Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors per product
 #   watched_pages: true    # Watched pages in the console, checked by the built-in webwatch on their own schedules
 #   webwatch_js: true      # webwatch pages with render_js (needs: pip install "athena-support[browser]")
+#   weekly_digest: true    # Mondays from 09:00 local time: a short "is Athena helping?" message to each Admin (see baseline: below)
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.
@@ -323,6 +324,14 @@ connectors:
 #   base_url: https://api.openai.com/v1      # Ollama: http://localhost:11434/v1
 #   model: text-embedding-3-small            # Ollama: nomic-embed-text
 #   api_key_env: OPENAI_API_KEY              # null for a local endpoint
+
+# The team's numbers from before Athena, shown next to this week's in /api/metrics (adoption) and the weekly digest
+# (features.weekly_digest). All optional; copy them from your helpdesk's own reports.
+# baseline:
+#   first_response_median_minutes: 740   # median first reply before Athena
+#   under_30_min_share: 0.229            # 0 to 1: first replies within 30 minutes
+#   close_median_minutes: 804            # median time to close
+#   measured: "FreeScout, 30 days to 2026-11-18"
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.
