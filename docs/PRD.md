@@ -94,7 +94,7 @@ The agent core is built; what's missing is mostly packaging, UI-based setup, two
 | Uptime monitors | athena | Partial | Uptime Kuma, Alertmanager, generic JSON webhook; not bundled |
 | n8n | athena | Partial | Can post to `/api/events`; not bundled; no outbound workflow tools |
 | Change detection | athena | Partial | Built-in `webwatch` page diffs; no changedetection.io integration |
-| Knowledge from website, docs, internal KB | athena | Partial | `athena kb add` for markdown, MCP servers; no crawler or product sources |
+| Knowledge from website, docs, internal KB | athena | Built | Product sources crawled by `src/athena/crawl.py` (sitemap first, robots.txt, a page cap per source: 100 pages for a website, 300 for docs by default, `page_cap` up to 2,000), internal KB import, `athena kb add`, MCP servers |
 | Products and multi-team routing | athena | Partial | `products` list and KB filter; no product object with its own channels or SLAs |
 | Metrics and reporting | athena | Partial | `/api/metrics`, daily briefing; not per product |
 

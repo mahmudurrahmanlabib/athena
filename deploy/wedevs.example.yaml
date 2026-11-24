@@ -11,10 +11,11 @@ products: [Klasio, FlyWP, Dokan, WP User Frontend, WP ERP]   # Klasio first; the
 timezone: Asia/Dhaka
 # The database comes from ATHENA_DATABASE_URL (deploy/agentwebui), or data_dir.
 
-model:                               # any provider works (docs/PROVIDERS.md); the pilot uses OpenRouter
-  provider: openrouter
-  name: anthropic/claude-sonnet-5.5
-  effort: high
+# Supervisor only: no team model. Each person connects their own AI (Claude Code or Codex, Connect your AI), and their
+# chats and "Draft a reply" run on it. To add an optional team model later, use an Anthropic API key:
+#   model: {provider: anthropic}   with ANTHROPIC_API_KEY in .env (docs/PROVIDERS.md)
+model:
+  provider: none
 
 policy:
   # Read and draft freely; humans approve every customer-facing message (PRD "Autonomy").
