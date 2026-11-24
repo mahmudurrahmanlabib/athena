@@ -191,6 +191,7 @@ FEATURES: dict[str, str] = {
     "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the product and the person allow it (autosend.py)",
     "weekly_digest": "A short weekly message to each Admin: drafts written and approved, reply times with and without a draft, against the baseline (adoption.py)",
     "helpdesk_drafts": "Athena's customer-facing drafts are also saved as a draft reply in the helpdesk ticket (FreeScout), for the ticket's owner",
+    "slack_people": "Each person connects their own Slack: their chat can search, read and post as them (each post confirmed)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -231,6 +232,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "auto_send": ("feature:accounts", "product_setting:auto_send"),
     "weekly_digest": (),
     "helpdesk_drafts": ("connector:freescout",),
+    "slack_people": ("connector:slack",),
 }
 
 

@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {#- Your account → Your accounts (redesign round 4, round 5): each person's own Claude Code or Codex, for their own chats,
     and their own FreeScout. Rendered by web/personal_ai.py; the cards are templates/_ai_cards.html (also on /welcome/claude)
-    and templates/_freescout_card.html (also on /welcome/freescout). The address stays /account/ai. -#}
+    and templates/_freescout_card.html (also on /welcome/freescout), and their own Slack (plan 031, templates/_slack_card.html).
+    The address stays /account/ai. -#}
 {% import "_ui.html" as ui %}
 {% set side_on = true %}
 {% block title %}Your accounts{% endblock %}
@@ -20,6 +21,9 @@
 {%- elif done == 'fs-connected' %}{{ ui.callout("FreeScout is connected, and your account sees every mailbox of your products.", 'ok', role='status') }}
 {%- elif done == 'fs-missing' %}{{ ui.callout("FreeScout is connected, but your account can’t see every mailbox of your products. The FreeScout card says which.", 'warn', role='status') }}
 {%- elif done == 'fs-problem' %}{{ ui.callout("Saved, but FreeScout didn’t accept it. The FreeScout card says what went wrong.", 'warn', role='status') }}
+{%- elif done == 'slack-removed' %}{{ ui.callout("Disconnected. Athena revoked its access to your Slack and deleted it.", 'ok', role='status') }}
+{%- elif done == 'slack-tested' %}{{ ui.callout("Test passed: Slack answered as you.", 'ok', role='status') }}
+{%- elif done == 'slack-problem' %}{{ ui.callout("Slack didn't accept Athena's access as you. The Slack card says what to do.", 'warn', role='status') }}
 {%- elif done == 'fs-removed' %}{{ ui.callout("Disconnected. Athena deleted your FreeScout sign-in.", 'ok', role='status') }}
 {%- elif done == 'claude-code' %}{{ ui.callout("Claude Code is connected and answered a test. Your chats can use it now.", 'ok', role='status') }}
 {%- elif done == 'codex' %}{{ ui.callout("Codex is connected and answered a test. Your chats can use it now.", 'ok', role='status') }}
@@ -33,6 +37,13 @@
 <section class="ev-section" aria-labelledby="acc-fs">
   <div class="ev-lead"><h2 id="acc-fs" class="ev-h2">Your FreeScout</h2><span>Your own FreeScout account. In your chats Athena reads and works conversations as you: what your account sees, nothing more.</span></div>
   {% include "_freescout_card.html" %}
+</section>
+{%- endif %}
+
+{%- if slack %}
+<section class="ev-section" aria-labelledby="acc-slack">
+  <div class="ev-lead"><h2 id="acc-slack" class="ev-h2">Your Slack</h2><span>Your own Slack account. In your own chat Athena searches, reads and posts as you, each post confirmed by you.</span></div>
+  {% include "_slack_card.html" %}
 </section>
 {%- endif %}
 

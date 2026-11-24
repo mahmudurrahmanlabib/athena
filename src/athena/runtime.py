@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from . import adoption, ai_connections, freescout_mailboxes, freescout_people, helpdesk_sync, owner_sla, permissions, scope
+from . import adoption, ai_connections, freescout_mailboxes, freescout_people, helpdesk_sync, owner_sla, permissions, person_tools, scope
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
 from .access import Access
 from .accounts import Accounts, DbIdentityProvider
@@ -878,11 +878,12 @@ class Athena:
             product_id = None  # not a product, or not theirs: no way into another team's knowledge
         ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id, product_id=product_id)
         model_id, run_env = ai_connections.for_chat(self, operator, model_id, origin=origin)
-        # Their own FreeScout (freescout_people.py): tools that act as them, one MCP session for this run, closed after.
-        fs_tools, fs_session = freescout_people.chat_tools(self, operator, origin)
+        # Tools that act as them (person_tools.py): their own FreeScout (one MCP session for this run, closed after) and,
+        # in their own chat, their own Slack.
+        own_tools, own_sessions = person_tools.chat_tools(self, operator, origin)
         try:
             return await self.brain.run(prompt, ctx=ctx, history=history, listener=listener, permission=permission,
-                                        cancel=cancel, extra_tools=[*(extra_tools or []), *fs_tools] if fs_tools else extra_tools,
+                                        cancel=cancel, extra_tools=[*(extra_tools or []), *own_tools] if own_tools else extra_tools,
                                         model_id=model_id, run_env=run_env)
         except ai_connections.PersonalAIError:
             raise
@@ -892,8 +893,7 @@ class Athena:
                 raise ai_connections.run_failed(self, operator, provider, str(e)) from e
             raise
         finally:
-            if fs_session is not None:
-                await fs_session.close()
+            await person_tools.close_all(own_sessions)
 
     # ----- hooks ------------------------------------------------------------------
 

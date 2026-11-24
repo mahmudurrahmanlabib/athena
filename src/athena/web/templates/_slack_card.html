@@ -1,0 +1,48 @@
+{#- Connect your Slack (plan 031): the person's own Slack account, through the team's Slack app (OAuth, a user token).
+    Used by /account/ai (account_ai.html, "Your accounts"). Context: `slack` from web/slack_people.py card(), csrf.
+    The token is never shown back. Connect opens slack.com in a new tab: this page is framed in the chat app, and
+    slack.com refuses to be framed. -#}
+{%- set slack_pill = {'connected': ('Connected', 'ok'), 'problem': ('Problem', 'bad'), 'none': ('Not connected', 'muted')} %}
+{%- set pill = slack_pill.get(slack.state, ('', 'muted')) if slack.available or slack.state != 'none' else ('Not set up', 'muted') %}
+<div class="card ev-src pa-card slack-card" id="slack">
+  <div class="ev-src-head">
+    {{ ui.brand_tile('slack', 44) }}
+    <span class="ev-src-title"><b>Slack</b><span>Signed in as you, through your team’s Slack app.</span></span>
+    {{ ui.pill(pill[0], pill[1], dot=true) }}
+  </div>
+
+  {%- if not slack.roles_ok %}
+  <p class="pa-line">{{ ui.icon('info', 16) }}<span>Admins, Leads and Engineers connect their own Slack. Viewers change nothing, so they work without it.</span></p>
+  {%- else %}
+
+  <p class="pa-line">{{ ui.icon('shield', 16) }}<span>{{ slack.promise }}</span></p>
+
+  {%- if slack.state == 'problem' %}
+  {{ ui.callout(slack.detail, 'bad', title='Problem') }}
+  {%- elif slack.state == 'connected' %}
+  <p class="pa-line">{{ ui.icon('check-circle', 16) }}<span>{{ slack.words }}{% if slack.checked %} · checked {{ slack.checked }}{% endif %}</span></p>
+  {%- endif %}
+
+  {%- if slack.state != 'none' %}
+  <div class="pa-actions">
+    {%- if slack.state == 'connected' %}
+    <form method="post" action="/account/slack/test"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('refresh', 14) }}Test</button></form>
+    {%- endif %}
+    <form method="post" action="/account/slack/disconnect" data-confirm="Disconnect your Slack? Athena revokes its access at Slack and deletes it, and your chats can't use Slack as you."><input type="hidden" name="token" value="{{ csrf }}"><button class="sm danger">Disconnect</button></form>
+    {%- if slack.state == 'connected' %}<span class="meta">Test asks Slack who you are. It never changes anything.</span>{% endif %}
+  </div>
+  {%- endif %}
+
+  {%- if slack.state != 'connected' %}
+  {%- if slack.available %}
+  <form class="cluster" method="post" action="/account/slack/connect" target="_blank">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <button class="primary">{{ ui.icon('link', 16) }}{{ 'Connect Slack' if slack.state == 'none' else 'Connect Slack again' }}</button>
+    <span class="meta">Slack opens in a new tab. Allow there, then come back and reload this page.</span>
+  </form>
+  {%- else %}
+  <p class="pa-line">{{ ui.icon('info', 16) }}<span>{{ slack.why_not }}</span></p>
+  {%- endif %}
+  {%- endif %}
+  {%- endif %}
+</div>

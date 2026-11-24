@@ -28,6 +28,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from .. import agent_setup as setup
 from .. import morning as mornings
+from .. import slack_people
 from ..accounts import ROLE_LABELS, AccountError
 from ..db import now
 from ..identity import read_only
@@ -420,6 +421,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         form = await request.form()
         check_csrf(p, str(form.get("token", "")))
         person(p)
+        await slack_people.disconnect(athena, p.id, by=p.id)  # their own Slack was connected as this member: revoke it too
         accounts.update(p.id, by=p.id, slack_user_id=None)
         for name in setup.links(athena.db, p.id, "slack"):
             setup.remove_link(athena.db, p.id, name, by=p.id, org_id=org)

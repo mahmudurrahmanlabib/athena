@@ -75,6 +75,26 @@ class Slack(ChatBot):
         r = await self.http.get(f"{API}/{method}", headers=self._auth, params={k: v for k, v in params.items() if v is not None})
         return self._check(method, r)
 
+    # A person's own Slack (slack_people.py): the same Web API with their user token instead of the bot's. The token is
+    # only ever a header here; it is never logged, and errors carry only Slack's error code.
+
+    async def call_with(self, token: str, method: str, **payload: Any) -> dict[str, Any]:
+        r = await self.http.post(f"{API}/{method}", headers={"Authorization": f"Bearer {token}",
+                                                             "Content-Type": "application/json; charset=utf-8"},
+                                 json={k: v for k, v in payload.items() if v is not None})
+        return self._check(method, r)
+
+    async def read_with(self, token: str, method: str, **params: Any) -> dict[str, Any]:
+        r = await self.http.get(f"{API}/{method}", headers={"Authorization": f"Bearer {token}"},
+                                params={k: v for k, v in params.items() if v is not None})
+        return self._check(method, r)
+
+    async def exchange_code(self, *, client_id: str, client_secret: str, code: str, redirect_uri: str) -> dict[str, Any]:
+        """OAuth v2: the code Slack sent the person back with, for their tokens (a form POST, as Slack requires)."""
+        r = await self.http.post(f"{API}/oauth.v2.access", data={"client_id": client_id, "client_secret": client_secret,
+                                                                  "code": code, "redirect_uri": redirect_uri})
+        return self._check("oauth.v2.access", r)
+
     @staticmethod
     def _check(method: str, r: Any) -> dict[str, Any]:
         r.raise_for_status()

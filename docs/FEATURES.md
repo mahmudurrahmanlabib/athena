@@ -329,6 +329,8 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 - `/athena inbox | approvals | case <id> | briefing`.
 - Chat users map to reviewers by Slack user id or email.
 
+**Each person's own Slack** (behind `features.slack_people`, with the Slack bot's Client ID and secret; see [CONNECTORS.md](CONNECTORS.md#each-persons-own-slack-featuresslack_people)): a person connects their Slack account on Your accounts, and their own chat in the chat app searches, reads and posts in Slack as them. Every post waits for their confirmation on a card; team bot threads and background work never get these tools.
+
 **Mattermost bot** (`type: mattermost`, behind `features.mattermost_bot`; see [CONNECTORS.md](CONNECTORS.md#mattermost-bot)): the same, on a Mattermost bot account.
 
 ## Connectors

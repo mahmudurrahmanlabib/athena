@@ -13,8 +13,9 @@
 - **Effort**: M–L
 - **Risk**: MEDIUM (stores each person's Slack user token, which can read their private messages; encrypted, offered
   only to that person's own chat runs, posting confirmed each time)
-- **Depends on**: 010 (Slack connector changes), 016, 023, 030 (creates `src/athena/person_tools.py`), 032 (tool
-  calls from a person's own Claude Code or Codex run in Athena's process, with confirmation cards)
+- **Depends on**: 010 (Slack connector changes), 016, 023, 032 (tool calls from a person's own Claude Code or Codex
+  run in Athena's process, with confirmation cards). Plan 030 was to create `src/athena/person_tools.py` in its
+  Part B, which is blocked (correction 2026-11-24, see below): this plan creates it.
 - **Category**: direction
 - **Planned at**: commit `e867427`, 2026-11-24
 
@@ -60,8 +61,11 @@ for anyone until an Admin installs the app.
   words, `chat_tools` / `_handler` / `_status_tool` (`:734-796`), web routes in `src/athena/web/freescout_people.py`
   (installed from `web/app.py:593-595` only when `athena.accounts` is set), the card `templates/_freescout_card.html`
   included by `templates/account_ai.html:34`.
-- `src/athena/person_tools.py` (created by plan 030): `chat_tools(athena, operator, origin)` gathers every "as you"
-  tool set; `close_all(sessions)`.
+- `src/athena/person_tools.py` does **not** exist on this base (correction 2026-11-24): plan 030 Part B, which was to
+  create it, is blocked on its Step 0. This plan creates it as plan 030 describes it: `chat_tools(athena, operator,
+  origin)` gathers every "as you" tool set (today `freescout_people.chat_tools`, exactly as `runtime.py` `ask` builds
+  it, plus this plan's `slack_people`; each module gates its own origins) and `close_all(sessions)`. `runtime.py`
+  `ask` calls it instead of `freescout_people.chat_tools`; FreeScout's behaviour and tests stay unchanged.
 - `src/athena/db.py:401-412` `kv_get` / `kv_set`; `:414` `audit(...)`.
 - Migrations: `src/athena/migrations/0901_freescout_people.py` is the pattern (import the model, `create_tables`).
   Plans 004, 012, 013 and 021 use `1201`–`1204`; this plan uses `1301`.
@@ -77,7 +81,8 @@ for anyone until an Admin installs the app.
   `src/athena/web/agent.py` (the unlink route also disconnects), `src/athena/web/connections.py` (`SLACK_MANIFEST`,
   the copy of the manifest shown in Settings; `tests/test_connections.py:316-320` requires both to list the same scopes)
 - `src/athena/connectors/slack.py` (two helpers that call with a given token)
-- `src/athena/person_tools.py` (add `slack_people`)
+- new `src/athena/person_tools.py` (FreeScout's tools as `runtime.py` builds them today, plus `slack_people`) and
+  `src/athena/runtime.py` (`ask` uses `person_tools.chat_tools`; correction 2026-11-24: plan 030 Part B is blocked)
 - `src/athena/connector_forms.py` (Slack: `client_id`, `client_secret`), `src/athena/config.py` (`FEATURES`) and plan 023's `FEATURE_NEEDS` (one row)
 - `deploy/slack-app-manifest.yaml` (user scopes, redirect URL)
 - new `tests/test_slack_people.py`
@@ -92,6 +97,8 @@ Slack in background work; changing the bot's own behavior or the existing link f
 
 - `deploy/slack-app-manifest.yaml` **and** `SLACK_MANIFEST` in `src/athena/web/connections.py:202`: under
   `oauth_config`, **before** `scopes:`, add `redirect_urls:` with one item `https://athena.example.com/oauth/slack/callback`
+  (in `SLACK_MANIFEST`, a format string the Settings page fills from `web.public_url`, the item is a `{callback}`
+  placeholder filled with the public `/oauth/slack/callback`, as `{url}` is with the webhook; correction 2026-11-24)
   (it must come before `scopes:`: the test's regex reads list items from `scopes:` on and would otherwise read
   `https:` as a scope); then add `scopes.user`: `search:read`, `channels:history`, `groups:history`, `im:history`, `mpim:history`,
   `channels:read`, `groups:read`, `im:read`, `mpim:read`, `users:read`, `chat:write` — each with a short comment as the
@@ -216,7 +223,8 @@ callback returning `"allow"` or `"deny"`. Tests:
 9. `test_disconnect_and_unlink_revoke_and_forget_the_token`
 10. `test_a_personal_ai_run_gets_slack_tools_through_the_bridge` (open plan 032's bridge for an `acp` run and list its tools)
 
-**Verify**: `$PY -m pytest -q -p no:cacheprovider tests/test_slack_people.py tests/test_slack.py tests/test_crisp_people.py tests/test_freescout_people_r5.py`
+**Verify**: `$PY -m pytest -q -p no:cacheprovider tests/test_slack_people.py tests/test_slack.py tests/test_freescout_people_r5.py`
+(`tests/test_crisp_people.py` comes with plan 030 and is not on this base; correction 2026-11-24)
 all pass; then the full console suite: baseline plus the new tests.
 
 ### Step 7 — docs
@@ -234,7 +242,7 @@ internal", what a person's chat can do, and that posts are confirmed. `docs/FEAT
 
 ## STOP conditions
 
-- Plan 030 or plan 032 is not merged: stop. Without 032, `my_slack_post` can never be confirmed in a personal chat,
+- Plan 032 is not merged: stop (plan 030 is not needed: this plan creates `person_tools.py`). Without 032, `my_slack_post` can never be confirmed in a personal chat,
   and the helper process would need the server key to decrypt user tokens.
 - In the deployed layout the console is not same-site with the chat app (the card's CSRF form would then arrive
   without the session): stop and report.

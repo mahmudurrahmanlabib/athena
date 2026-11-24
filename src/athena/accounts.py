@@ -52,7 +52,7 @@ log = logging.getLogger("athena.accounts")
 # What belongs only to one person and goes when their account is deleted: (table, column holding the user id).
 _OWN_ROWS = (
     ("user_sessions", "user_id"), ("project_members", "user_id"), ("inbox_members", "user_id"), ("team_users", "user_id"),
-    ("ai_connections", "user_id"), ("freescout_people", "user_id"), ("operator_links", "user_id"),
+    ("ai_connections", "user_id"), ("freescout_people", "user_id"), ("slack_people", "user_id"), ("operator_links", "user_id"),
     ("calendar_events", "user_id"), ("calendar_sources", "user_id"), ("oauth_codes", "user_id"), ("oauth_tokens", "user_id"),
     ("github_links", "principal_id"), ("team_members", "principal_id"), ("quest_log", "principal_id"),
 )
@@ -404,7 +404,7 @@ class Accounts:
 
     def delete(self, user_id: str, *, by: str) -> dict[str, int]:
         """Delete an account for good: the user row and what belongs only to them (sessions, project and team
-        membership, their own AI and FreeScout sign-ins, calendars, MCP tokens, per-project levels, chat links).
+        membership, their own AI, FreeScout and Slack sign-ins, calendars, MCP tokens, per-project levels, chat links).
         History keeps their id as written: the audit log, sign-in log, approvals and sent messages. Cases assigned
         to them become unassigned. Returns rows removed per table."""
         from sqlalchemy import inspect, text

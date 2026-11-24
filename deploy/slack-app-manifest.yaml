@@ -3,6 +3,9 @@
 #   1. Install the app to your workspace and copy the Bot User OAuth Token (xoxb-...) into SLACK_BOT_TOKEN.
 #   2. Copy Basic Information > Signing Secret into SLACK_SIGNING_SECRET.
 #   3. Invite the bot to the team channel: /invite @Athena
+#   4. For people to connect their own Slack (features.slack_people): copy Basic Information > Client ID and
+#      Client Secret into the Slack connector (Settings > Connections > Slack).
+# Keep this app internal to your workspace: a distributed app gets Slack's 1-per-minute history limit.
 # The connector's name in athena.yaml must match the URL path: /webhooks/slack is the connector named "slack".
 display_information:
   name: Athena
@@ -23,6 +26,8 @@ features:
       usage_hint: inbox | approvals | case <id> | briefing | help
       should_escape: false
 oauth_config:
+  redirect_urls:
+    - https://athena.example.com/oauth/slack/callback   # where Slack sends a person back after "Connect Slack"
   scopes:
     bot:
       - chat:write          # post notices, approval cards, and answers
@@ -34,6 +39,19 @@ oauth_config:
       - users:read          # who clicked
       - users:read.email    # map people to reviewers by email
       - commands            # /athena
+    # Each person's own Slack (features.slack_people): their chat in the chat app acts as them, and only for them.
+    user:
+      - search:read         # search the messages they can see
+      - channels:history    # read a public channel's messages and threads
+      - groups:history      # read a private channel they are in
+      - im:history          # read their direct messages
+      - mpim:history        # read their group direct messages
+      - channels:read       # list public channels they are in
+      - groups:read         # list private channels they are in
+      - im:read             # list their direct messages
+      - mpim:read           # list their group direct messages
+      - users:read          # names of the people in what they read
+      - chat:write          # post as them, each post confirmed by them in the chat
 settings:
   event_subscriptions:
     request_url: https://athena.example.com/webhooks/slack
