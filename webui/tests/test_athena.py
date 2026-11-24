@@ -115,6 +115,48 @@ async def test_posts_send_the_json_body_and_keep_athenas_status(settings_for, cl
     assert missing.status == 404 and await missing.json() == {"detail": "Not Found"}
 
 
+async def test_draft_a_reply_is_forwarded_with_the_persons_session(settings_for, client_for, aiohttp_server):
+    """Draft a reply (plan 017) runs on the team's AI or the person's own: Athena must hear who pressed it, so in athena
+    mode the bridge sends that person's own session, and passes back which AI it used or how to connect one."""
+    tokens: dict[str, str] = {}
+    seen: list[dict] = []
+
+    async def handle(request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else None
+        if request.path == "/api/auth/login":
+            token = f"session-{body['email'].split('@')[0]}"
+            tokens[token] = body["email"]
+            return web.json_response({"signed_in": True, "must_change_password": False, "expires_at": "2099-01-01T00:00:00Z",
+                                      "token": token, "user": {"id": body["email"].split("@")[0], "email": body["email"],
+                                                               "name": "Sam", "role": "engineer"}})
+        auth = request.headers.get("Authorization", "")
+        email = tokens.get(auth[7:]) if auth.startswith("Bearer ") else None
+        if email is None:
+            return web.json_response({"error": "sign in first"}, status=401)
+        if request.path == "/api/auth/session":
+            return web.json_response({"signed_in": True, "must_change_password": False, "expires_at": "2099-01-01T00:00:00Z",
+                                      "user": {"id": email.split("@")[0], "email": email, "name": "Sam", "role": "engineer"}})
+        seen.append({"method": request.method, "path": request.path, "auth": auth, "body": body})
+        if request.path == "/api/cases/c1/work":
+            return web.json_response({"queued": True, "with": "Your Claude Code"}, status=202)
+        if request.path == "/api/cases/c2/work":
+            return web.json_response({"queued": False, "reason": "Connect your own Claude Code or Codex in Connect your AI.",
+                                      "connect": "/account/ai"}, status=202)
+        return web.json_response({"detail": "Not Found"}, status=404)
+
+    app = web.Application()
+    app.router.add_route("*", "/api/{tail:.+}", handle)
+    server = await aiohttp_server(app)
+    client = await client_for(settings_for(athena_url=str(server.make_url("")).rstrip("/"), auth_mode="athena"))
+    assert (await client.post("/api/athena/cases/c1/work", json={})).status == 401 and seen == []  # no session, no draft
+    assert (await client.post("/api/login", json={"email": "sam@example.com", "password": "a-good-password-1"})).status == 200
+    started = await client.post("/api/athena/cases/c1/work", json={})
+    assert started.status == 202 and await started.json() == {"queued": True, "with": "Your Claude Code"}
+    assert seen[-1] == {"method": "POST", "path": "/api/cases/c1/work", "auth": "Bearer session-sam", "body": {}}
+    refused = await client.post("/api/athena/cases/c2/work", json={})
+    assert (await refused.json())["connect"] == "/account/ai" and seen[-1]["auth"] == "Bearer session-sam"
+
+
 async def test_an_admin_places_knowledge_in_a_product_through_the_bridge(settings_for, client_for, fake_athena):
     """Knowledge is per product: the Knowledge view's Unassigned list moves an entry with POST knowledge/{id}/product."""
     client = await client_for(athena_settings(settings_for, fake_athena))
