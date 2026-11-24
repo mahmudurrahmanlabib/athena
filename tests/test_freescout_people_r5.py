@@ -751,3 +751,70 @@ def test_the_team_card_saves_tests_and_removes_the_server(athena, fake):
     assert r.headers["location"].endswith("done=people-removed#people-access") and not fsp.available(athena)
     admin.__exit__(None, None, None)
     sam.__exit__(None, None, None)
+
+
+# ----- plan 032: a person's own Claude Code reaches their FreeScout through the run bridge, with its card ----------------
+
+CLOSING_CLAUDE = """
+import asyncio, json, os, sys
+sys.stdin.read()
+args = sys.argv[1:]
+server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["athena"]
+open(%(record)r, "a").write(json.dumps(server["env"]) + "\\n")
+def emit(o): print(json.dumps(o), flush=True)
+async def main():
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    # Claude Code passes its environment on to the helper; PYTHONPATH makes it this checkout's code
+    params = StdioServerParameters(command=server["command"], args=server["args"], env={**server["env"], "PYTHONPATH": %(src)r})
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        tool_input = {"conversation_id": 11}
+        emit({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "tu_1", "name": "mcp__athena__my_freescout_close_conversation", "input": tool_input}]}})
+        result = await session.call_tool("my_freescout_close_conversation", tool_input)
+        text = result.content[0].text
+        emit({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "tu_1", "content": [{"type": "text", "text": text}], "is_error": result.is_error}]}})
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": text, "usage": {}})
+asyncio.run(main())
+"""
+
+
+async def test_close_conversation_in_a_personal_chat_now_shows_the_card(athena, fake, tmp_path, monkeypatch):
+    import stat
+    import sys
+    import types
+    from pathlib import Path
+
+    import athena as athena_pkg
+    from athena.brain import Brain
+
+    team_on(athena)
+    await connect_sam(athena)
+    record = tmp_path / "helper-env.jsonl"
+    body = tmp_path / "claude.py"
+    body.write_text(CLOSING_CLAUDE % {"record": str(record), "src": str(Path(athena_pkg.__file__).parents[1])})
+    wrapper = tmp_path / "claude"
+    wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {body} \"$@\"\n")
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("ATHENA_CLAUDE_CLI", str(wrapper))
+    monkeypatch.setattr(athena.brain, "_personal", types.MethodType(Brain._personal, athena.brain))  # the real CLI provider
+    asked: list[tuple[str, str | None]] = []
+
+    def answering(answer: str) -> Any:
+        async def permission(tool: Any, tool_input: dict[str, Any], summary: str | None = None) -> str:
+            asked.append((tool.name, summary))
+            return answer
+        return permission
+
+    result = await athena.ask("Close it", operator=athena.ids["sam"], origin="acp", permission=answering("reject"))
+    assert athena.brain.provider_for("personal:claude-code").personal  # Sam's own Claude Code ran it, not a scripted model
+    assert asked == [("my_freescout_close_conversation", "Close FreeScout conversation 11 as you (status only; nothing is emailed)")]
+    assert fake.closed_conversations == [] and "declined" in result.text  # the card was declined: still open
+    result = await athena.ask("Close it", operator=athena.ids["sam"], origin="acp", permission=answering("allow"))
+    assert len(asked) == 2 and fake.closed_conversations == [(11, "sam@fs.example")]  # allowed: closed, as Sam
+    with athena.db.session() as s:
+        assert s.scalars(select(Draft)).all() == []  # a card, never an approval draft for someone else
+    for line in record.read_text().splitlines():  # the helper knew only where the bridge is and where the token is
+        assert set(json.loads(line)) == {"ATHENA_BRIDGE", "ATHENA_RUN_TOKEN_FILE"}

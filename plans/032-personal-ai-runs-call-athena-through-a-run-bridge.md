@@ -5,7 +5,7 @@
 > the whole console suite after each step. If a STOP condition occurs, stop and report. When done, update this
 > plan's row in `plans/README.md`.
 >
-> **Drift check (run first)**: `git diff --stat e867427..HEAD -- src/athena/providers/cli.py src/athena/mcp_server.py src/athena/brain.py src/athena/runtime.py src/athena/tools.py src/athena/ai_connections.py tests/test_cli.py tests/test_mcp.py tests/test_personal_ai_r4.py tests/test_freescout_people_r5.py`
+> **Drift check (run first)**: `git diff --stat e867427..HEAD -- src/athena/providers/cli.py src/athena/mcp_server.py src/athena/brain.py src/athena/runtime.py src/athena/tools.py src/athena/ai_connections.py src/athena/cli.py tests/test_providers.py tests/test_mcp.py tests/test_personal_ai_r4.py tests/test_freescout_people_r5.py tests/test_draft_on_demand.py`
 
 ## Status
 
@@ -22,14 +22,15 @@ In the chat app every chat runs on the person's own Claude Code or Codex (`src/a
 `CHAT_ORIGINS = ("acp",)`). Those CLIs reach Athena's tools by starting a helper, `athena mcp-serve`, which today:
 
 1. **Cannot ask the person to confirm anything.** `CliProvider.supports_permission = False`
-   (`src/athena/providers/cli.py:36`), so `brain.py:158` drops the chat's `permission` callback, and the helper calls
+   (`src/athena/providers/cli.py:58`), so `brain.py:158` drops the chat's `permission` callback, and the helper calls
    `athena.toolbox.call` without one (`src/athena/mcp_server.py:48`). Every tool with `confirm=True` is refused with
-   `_no_card` (`src/athena/tools.py:101-107`, `:201-209`). Today that already means each person's
+   `_no_card` (`src/athena/tools.py:107-112`, `:207-222`). Today that already means each person's
    `my_freescout_close_conversation` can never run in the chat app. Plans 030 (send a Crisp reply as you) and 031
    (post in Slack as you) would be refused the same way.
-2. **Holds the whole configuration and acts as whoever its environment names.** `mcp_launch`
-   (`providers/cli.py:55-80`) writes the full config (connector secrets, the database URL) to a file and passes
-   `ATHENA_OPERATOR`; `mcp_server.context_from_env()` trusts it, and `serve()` builds that person's FreeScout tools
+2. **Holds the configuration and acts as whoever its environment names.** `mcp_launch`
+   (`providers/cli.py:77-105`) writes the config (after plan 016 `Config.for_mcp_serve`: still the connector secrets
+   the chat's tools use and the database URL) to a file, a private `.env` beside it (`ATHENA_SECRET_KEY`,
+   `FREESCOUT_MCP_*`, `N8N_*`), and passes `ATHENA_OPERATOR`; `mcp_server.context_from_env()` trusts it, and `serve()` builds that person's FreeScout tools
    from it (`mcp_server.py:54-60`). Anything that can start `athena mcp-serve` with another operator id gets their
    tools. Plan 016 trims the file and the environment, but a helper that needs the server key to decrypt a person's
    FreeScout sign-in (`freescout_people.identity_headers`) cannot work without it, and plans 030 and 031 add more
@@ -43,28 +44,34 @@ then run in the parent with the chat's `permission` callback, so confirmation ca
 ## Current state
 
 - `src/athena/providers/cli.py`:
-  - `:36` `supports_permission = False` on `CliProvider` (Claude Code and Codex subclasses).
-  - `:55-80` `mcp_launch(req, secrets_dir)` → `(sys.executable, ["-m", "athena", "mcp-serve"], env)` with
-    `ATHENA_CONFIG` (a 0600 file in a private temp dir), `ATHENA_ORIGIN`, `ATHENA_ACTOR`, `ATHENA_CASE_ID`,
+  - `:58` `supports_permission = False` on `CliProvider` (Claude Code and Codex subclasses).
+  - `:77-105` `mcp_launch(req, secrets_dir)` → `(sys.executable, ["-m", "athena", "mcp-serve"], env)` with
+    `ATHENA_CONFIG` (a 0600 file in a private temp dir, plus a 0600 `.env` from `helper_env()`; plan 016), `ATHENA_ORIGIN`, `ATHENA_ACTOR`, `ATHENA_CASE_ID`,
     `ATHENA_INCIDENT_ID`, `ATHENA_RUN_ID`, `ATHENA_OPERATOR`, `ATHENA_PRODUCT_ID`.
-  - Claude Code (`:192-210`): the MCP config is JSON on the command line (`--mcp-config`), so anything in `env` is
-    visible in the process list. Codex (`:278-290`): `-c mcp_servers.athena.command/args/env=...`.
+  - Claude Code (`:224-241`): the MCP config is JSON on the command line (`--mcp-config`), so anything in `env` is
+    visible in the process list. Codex (`:320-339`): `-c mcp_servers.athena.command/args/env=...`.
 - `src/athena/brain.py:158`: `permission=permission if provider.supports_permission else None`.
 - `src/athena/mcp_server.py`: `context_from_env()` (`:20-30`), `build_server(athena, extra)` (`:32-51`),
   `serve(athena)` (`:54-68`, builds Athena from `ATHENA_CONFIG`, adds the person's FreeScout tools).
 - `src/athena/tools.py:72-73` `Toolbox.call(name, tool_input, ctx, *, permission=None, extra=None)`;
   `:67-70` `definitions(extra)`.
-- `src/athena/acp/server.py:341-344`: the chat app's `ask(...)` passes a `permission` callback that shows the card.
-- `src/athena/runtime.py:504-519`: `Athena.ask` builds the person's extra tools and passes them as `extra_tools`
+- `src/athena/acp/server.py:345-350`: the chat app's `ask(...)` passes a `permission` callback that shows the card.
+- `src/athena/runtime.py:731-767`: `Athena.ask` builds the person's extra tools and passes them as `extra_tools`
   (plan 030 moves this into `person_tools.chat_tools`).
-- Tests: `tests/test_cli.py` (fake CLI binaries), `tests/test_mcp.py`, `tests/test_personal_ai_r4.py`,
-  `tests/test_freescout_people_r5.py:187-212` (how a personal run is scripted with monkeypatches).
+- Tests: `tests/test_providers.py` (the fake CLI binaries in `tests/fixtures/fake_cli.py`, `test_mcp_serve_exposes_gated_tools`,
+  and plan 016's tests at the end), `tests/test_personal_ai_r4.py` and `tests/test_draft_on_demand.py` (the fake
+  personal CLI, `tests/fixtures/fake_personal_cli.py`), `tests/test_freescout_people_r5.py:198-222` (how a personal
+  run is scripted with monkeypatches). `tests/test_mcp.py` covers Athena's MCP client (`McpHub`), not the helper;
+  `tests/test_cli.py` covers the command line, not the fake CLIs.
+- `src/athena/cli.py` `cmd_mcp_serve`: the `mcp-serve` entry.
 
 ## Scope
 
 **In scope**: new `src/athena/run_bridge.py`; `src/athena/providers/cli.py`; `src/athena/mcp_server.py`;
-`src/athena/brain.py` (only if `RunRequest` must carry `permission` and `extra_tools` to the provider; it already
-does); new `tests/test_run_bridge.py`; the existing tests above where they assert the old environment.
+`src/athena/cli.py` (`cmd_mcp_serve` picks the bridged helper); `src/athena/brain.py` (only if `RunRequest` must
+carry `permission` and `extra_tools` to the provider; it already does); new `tests/test_run_bridge.py`; the existing
+tests above (and `tests/test_models.py`, whose model menu reports `approvals_in_chat`) where they assert the old
+environment or that CLI providers show no cards.
 
 **Out of scope**: the remote MCP endpoint (`remote_mcp.py`, people's own claude.ai connector); `athena mcp-serve`
 started by hand without a bridge (keep it working exactly as today); the chat app (`webui/`); the tools themselves.
@@ -115,20 +122,27 @@ In `CliProvider`:
 - `supports_permission = True`.
 - Tool timeouts, so a person has time to press Allow: Codex `-c mcp_servers.athena.tool_timeout_sec=900`; Claude
   Code: `MCP_TOOL_TIMEOUT=900000` in the CLI's environment.
+- Codex also gets `-c mcp_servers.athena.required=true` (plan 016's finding in `docs/build/CODEX-SANDBOX.md`:
+  without it Codex 0.163 may start its first turn before the helper is ready, with no Athena tools).
 
 `runtime.py`'s per-run extra tools (FreeScout today, `person_tools` after plan 030) now reach the CLI through the
 bridge; `mcp_server.serve()` no longer builds them for bridged runs.
 
-**Verify**: `$PY -m pytest -q -p no:cacheprovider tests/test_cli.py tests/test_personal_ai_r4.py tests/test_freescout_people_r5.py`
+**Verify**: `$PY -m pytest -q -p no:cacheprovider tests/test_providers.py tests/test_personal_ai_r4.py tests/test_draft_on_demand.py tests/test_freescout_people_r5.py`
 all pass, after updating assertions that checked the old environment (keep each test's intent). Add
 `test_a_personal_run_gives_the_helper_only_the_bridge_and_a_token_file` and
 `test_close_conversation_in_a_personal_chat_now_shows_the_card` (the FreeScout L3 tool reaches `permission`).
 
 ### Step 4 — plan 016's leftovers
 
-If plan 016 added `Config.for_mcp_serve` and uses it in `mcp_launch`, remove that use (the helper no longer reads a
-config). Keep 016's environment allowlist and add `ATHENA_BRIDGE`, `ATHENA_RUN_TOKEN_FILE` and `MCP_TOOL_TIMEOUT` to
-it. Do not remove 016's tests; adjust them to assert that no config file is written at all.
+Plan 016 added `Config.for_mcp_serve` and a private `.env` (`helper_env()`: `ATHENA_SECRET_KEY`, `FREESCOUT_MCP_*`,
+`N8N_*`), both written by `mcp_launch`: remove both writes (the helper no longer reads a config or a key). Keep 016's
+environment allowlist (`ai_connections.AGENT_ENV_KEEP`, used by `clean_env` / `apply_env`) unchanged: it lists the
+*server's* variables a person's CLI keeps, so the new variables do not belong in it. `ATHENA_BRIDGE` and
+`ATHENA_RUN_TOKEN_FILE` reach the helper through the MCP server's own `env` setting (Claude Code's `--mcp-config`,
+Codex's `-c mcp_servers.athena.env`), and the provider sets `MCP_TOOL_TIMEOUT` itself in Claude Code's environment.
+Keep 016's other protections (Codex commands and `view_image` off, the short CLI environment). Do not remove 016's
+tests; adjust them to assert that no config file and no `.env` is written at all.
 
 **Verify**: the full console suite: baseline plus new tests; `ruff` clean.
 

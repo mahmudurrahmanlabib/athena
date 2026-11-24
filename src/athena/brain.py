@@ -120,7 +120,8 @@ class Brain:
             mid = personal_ai.model_id_for(name)
             p = self.provider_for(mid)
             out.append({"id": mid, "label": self.label(mid), "provider": name, "name": None, "available": p.available,
-                        "reason": p.unavailable_reason, "default": False, "approvals_in_chat": False, "personal": True})
+                        "reason": p.unavailable_reason, "default": False, "approvals_in_chat": p.supports_permission,
+                        "personal": True})
         return out
 
     def seal(self, messages: list[Any], model_id: str | None = None) -> list[Any]:
