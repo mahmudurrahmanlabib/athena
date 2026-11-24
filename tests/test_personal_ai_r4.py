@@ -47,14 +47,14 @@ OPENAI_KEY = "sk-proj-" + "o" * 40
 def clis(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    log = tmp_path / "cli-log.jsonl"
     for name in ("claude", "codex"):
         script = bin_dir / name
-        script.write_text(f"#!/bin/sh\nFAKE_AI_FLAVOR={name} exec {sys.executable} {FAKE} \"$@\"\n")
+        # The log's path is in the script: a person's run gets only a few of the server's variables (plan 016).
+        script.write_text(f"#!/bin/sh\nFAKE_AI_FLAVOR={name} FAKE_AI_LOG='{log}' exec {sys.executable} {FAKE} \"$@\"\n")
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    log = tmp_path / "cli-log.jsonl"
     monkeypatch.setenv("ATHENA_CLAUDE_CLI", str(bin_dir / "claude"))
     monkeypatch.setenv("ATHENA_CODEX_CLI", str(bin_dir / "codex"))
-    monkeypatch.setenv("FAKE_AI_LOG", str(log))
     # The server's own sign-ins: a person's run must never see any of them.
     monkeypatch.setenv("ANTHROPIC_API_KEY", "server-anthropic-key")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "server-oauth-token")

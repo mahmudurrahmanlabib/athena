@@ -187,14 +187,27 @@ def private_dir(config: Config, user_id: str, provider: str) -> Path:
     return path
 
 
+# What a person's own CLI run (clean_env, apply_env) and agent process (`athena ai-exec`) keep of the server's
+# environment: only what a CLI needs to run and reach its service (a proxy, extra CA certificates), never the server's
+# keys (ATHENA_SECRET_KEY, connector tokens, model keys) that sit beside them in .env. LC_* variables are kept too.
+AGENT_ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR",
+                  "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy",
+                  "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS")
+
+
 def clean_env(provider: str) -> dict[str, str]:
-    """The server's environment without any of its own AI sign-ins (for this provider or the other one)."""
-    return {k: v for k, v in os.environ.items() if k not in SCRUB_ALL}
+    """What a CLI run for a person keeps of the server's environment (AGENT_ENV_KEEP and LC_*): never the server's
+    own AI sign-ins (for this provider or the other one), its keys, or anything else in its .env."""
+    return {k: v for k, v in os.environ.items() if (k in AGENT_ENV_KEEP or k.startswith("LC_")) and k not in SCRUB_ALL}
 
 
 def apply_env(changes: dict[str, str | None]) -> dict[str, str]:
-    """The server's environment with a run_env applied: None removes a variable, a string sets it."""
-    env = {**os.environ, "NO_COLOR": "1"}
+    """The whole environment of a person's run: clean_env, HOME in their own folder (the one their sign-in lives in),
+    then a run_env applied: None removes a variable, a string sets it."""
+    env = {**clean_env(""), "NO_COLOR": "1"}
+    folder = changes.get("CLAUDE_CONFIG_DIR") or changes.get("CODEX_HOME")
+    if folder:
+        env["HOME"] = folder
     for k, v in changes.items():
         if v is None:
             env.pop(k, None)
@@ -416,16 +429,11 @@ def run_env(athena: Athena, user_id: str, provider: str) -> dict[str, str | None
     return env
 
 
-# What a person's own agent process keeps of the server's environment (`athena ai-exec`): only what a CLI needs to
-# run, never the server's keys (ATHENA_SECRET_KEY, connector tokens, model keys) that sit beside them in .env.
-AGENT_ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR")
-
-
 def agent_env(athena: Athena, user_id: str, provider: str) -> dict[str, str]:
     """The whole environment for an agent that runs as one person (the chat app's own Claude Code agent, started by
     `athena ai-exec`): a few plain variables of the server's, then that person's sign-in and folder (run_env).
     Raises PersonalAIError, in words for the person, when they can't use it."""
-    env = {k: v for k, v in os.environ.items() if k in AGENT_ENV_KEEP or k.startswith("LC_")}
+    env = clean_env(provider)
     env.update({k: v for k, v in run_env(athena, user_id, provider).items() if v is not None})
     return env
 
