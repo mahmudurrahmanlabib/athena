@@ -9,6 +9,8 @@ snippet for them instead.
   start from each tool's own hints: read-only tools low, destructive ones at L5. Tool output stays untrusted data.
 - Setup.apply() appends these servers to config.mcp_servers (athena.yaml wins on a name clash), so `athena serve`
   starts them with the rest; the Tools & MCP page also starts or stops one at once.
+- Crisp's official MCP server (CRISP_OFFICIAL_HOST) is for Athena's own notes. Its workspace token can also message a
+  visitor or delete and block, so those tools stay at L3 or above whatever level is picked here (`guarded`).
 """
 
 from __future__ import annotations
@@ -18,10 +20,12 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 from .config import McpServerConfig
 from .connectors.mcp import McpConnection
 from .db import now
+from .policy import Level
 from .redact import remember
 from .secretbox import SecretBoxError
 
@@ -33,6 +37,12 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.mcp")
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 LEVELS = range(0, 6)
+
+# Crisp's official MCP server: one workspace token, and everything it sends is the workspace's. Athena uses it for its
+# own private notes. A message to a visitor, or deleting or blocking, is customer-facing, so it always waits for a person.
+CRISP_OFFICIAL_HOST = "api.crisp.chat"
+CRISP_NOTE_TOOL = "send_conversation_message_note"
+CRISP_RISKY_WORDS = ("delete", "remove", "block", "ban")
 
 
 class McpStoreError(ValueError):
@@ -49,20 +59,57 @@ class ToolInfo:
     suggested: int  # the level its hints suggest, given the server's default
 
 
-def suggested_level(tool: Any, default: int) -> tuple[str, int]:
-    """(hint, level) from a tool's MCP annotations: destructive → L5, read-only → at most L1, else the default."""
+def is_crisp_official(url: str | None) -> bool:
+    return (urlparse(url or "").hostname or "").rstrip(".") == CRISP_OFFICIAL_HOST
+
+
+def guarded(url: str | None, tool: str, level: int) -> int:
+    """The level a tool may run at on this server: on Crisp's official server, a message to a visitor (any
+    send_conversation_message_* but the note) or a delete, remove, block or ban is never below L3."""
+    if not is_crisp_official(url):
+        return level
+    name = tool.lower()
+    if (name.startswith("send_conversation_message") and name != CRISP_NOTE_TOOL) or any(w in name for w in CRISP_RISKY_WORDS):
+        return max(level, int(Level.CUSTOMER))
+    return level
+
+
+def _guard_levels(url: str | None, level: int, allow: list[str] | None, levels: dict[str, int]) -> tuple[int, dict[str, int]]:
+    """(server level, per-tool levels) with the guard applied. A tool with no level of its own runs at the server's,
+    so each allowed tool the guard raises gets its own; with every tool allowed, the server's level rises to L3 too."""
+    if not is_crisp_official(url):
+        return level, dict(levels)
+    out = dict(levels)
+    for name in {*levels, *(allow or [])}:
+        current = out.get(name, level)
+        if (raised := guarded(url, name, current)) != current:
+            out[name] = raised
+    return (max(level, int(Level.CUSTOMER)) if allow is None else level), out
+
+
+def guard_config(cfg: McpServerConfig) -> McpServerConfig:
+    """The server's config with the guard applied, as it is started and registered."""
+    level, levels = _guard_levels(cfg.url, cfg.level, cfg.allow, dict(cfg.levels))
+    if level == cfg.level and levels == cfg.levels:
+        return cfg
+    return cfg.model_copy(update={"level": level, "levels": levels})
+
+
+def suggested_level(tool: Any, default: int, url: str | None = None) -> tuple[str, int]:
+    """(hint, level) from a tool's MCP annotations: destructive → L5, read-only → at most L1, else the default.
+    On Crisp's official server, the guard can raise it (`guarded`)."""
     notes = getattr(tool, "annotations", None)
     if notes is not None and getattr(notes, "destructiveHint", None) and not getattr(notes, "readOnlyHint", None):
         return "destructive", 5
     if notes is not None and getattr(notes, "readOnlyHint", None):
-        return "read-only", min(default, 1)
-    return "", default
+        return "read-only", guarded(url, tool.name, min(default, 1))
+    return "", guarded(url, tool.name, default)
 
 
-def tool_infos(tools: list[Any], default: int) -> list[ToolInfo]:
+def tool_infos(tools: list[Any], default: int, url: str | None = None) -> list[ToolInfo]:
     out = []
     for t in tools:
-        hint, level = suggested_level(t, default)
+        hint, level = suggested_level(t, default, url)
         out.append(ToolInfo(name=t.name, description=(getattr(t, "description", None) or "").strip()[:300], hint=hint,
                             suggested=level))
     return out
@@ -99,9 +146,12 @@ class McpStore:
 
     def list(self) -> list[dict[str, Any]]:
         """The stored servers as the page shows them: never a header's value."""
-        return [{"name": r["name"], "url": r["url"], "headers": sorted(r.get("headers") or {}), "level": r.get("level", 3),
-                 "allow": r.get("allow"), "levels": dict(r.get("levels") or {}), "added_by": r.get("added_by"),
-                 "added_at": r.get("added_at")} for r in self._rows()]
+        out = []
+        for r in self._rows():
+            level, levels = _guard_levels(r["url"], r.get("level", 3), r.get("allow"), dict(r.get("levels") or {}))
+            out.append({"name": r["name"], "url": r["url"], "headers": sorted(r.get("headers") or {}), "level": level,
+                        "allow": r.get("allow"), "levels": levels, "added_by": r.get("added_by"), "added_at": r.get("added_at")})
+        return out
 
     def get(self, name: str) -> dict[str, Any] | None:
         return next((r for r in self.list() if r["name"] == name), None)
@@ -115,8 +165,9 @@ class McpStore:
                 log.warning("MCP server %s: its stored header can't be decrypted with ATHENA_SECRET_KEY; skipped", r["name"])
                 continue
             remember(*headers.values())
-            out.append(McpServerConfig(name=r["name"], url=r["url"], headers=headers, level=r.get("level", 3),
-                                       allow=r.get("allow"), levels=dict(r.get("levels") or {})))
+            # Read back through the guard: a level saved before it existed, or edited in the database, can't lower it.
+            out.append(guard_config(McpServerConfig(name=r["name"], url=r["url"], headers=headers, level=r.get("level", 3),
+                                                    allow=r.get("allow"), levels=dict(r.get("levels") or {}))))
         return out
 
     def config(self, name: str) -> McpServerConfig | None:
@@ -137,6 +188,7 @@ class McpStore:
 
     def add(self, cfg: McpServerConfig, *, by: str, taken: set[str]) -> None:
         self.check(name=cfg.name, url=cfg.url or "", level=cfg.level, taken=taken)
+        cfg = guard_config(cfg)
         rows = self._rows()
         remember(*cfg.headers.values())
         rows.append({"name": cfg.name, "url": cfg.url, "headers": {k: self.box.encrypt(v) for k, v in cfg.headers.items()},
@@ -153,7 +205,8 @@ class McpStore:
         row = next((r for r in rows if r["name"] == name), None)
         if row is None:
             raise McpStoreError(f"no MCP server named {name} was added here")
-        row["allow"], row["levels"] = allow, dict(levels)
+        row["level"], levels = _guard_levels(row["url"], row.get("level", 3), allow, dict(levels))
+        row["allow"], row["levels"] = allow, levels
         self._save(rows)
         self.db.audit(self.org_id, by, "mcp.tools_changed", server=name, allowed=None if allow is None else sorted(allow),
                       levels=dict(levels))
@@ -177,6 +230,7 @@ class McpStore:
     # ----- a server waiting for its tools to be reviewed (between "Find tools" and "Add server") -----
 
     def stash(self, user_id: str, cfg: McpServerConfig, tools: list[ToolInfo]) -> None:
+        tools = [ToolInfo(**{**vars(t), "suggested": guarded(cfg.url, t.name, t.suggested)}) for t in tools]
         self.db.kv_set("mcp", f"pending:{user_id}", {"at": now().isoformat(), "config": self.box.encrypt_json(cfg.model_dump()),
                                                      "tools": [vars(t) for t in tools]})
 
@@ -202,6 +256,7 @@ def connection(athena: Athena, name: str) -> McpConnection | None:
 
 async def start(athena: Athena, cfg: McpServerConfig) -> int:
     """Connect a server now and register its allowed tools. Returns how many; raises McpStoreError if it won't start."""
+    cfg = guard_config(cfg)
     await stop(athena, cfg.name)
     before = len(athena.mcp.connections)
     tools = await athena.mcp.start([cfg])
@@ -218,7 +273,7 @@ def retool(athena: Athena, cfg: McpServerConfig) -> int:
     conn = connection(athena, cfg.name)
     if conn is None:
         return 0
-    conn.cfg = cfg
+    conn.cfg = guard_config(cfg)
     tools = conn.as_tools()
     for tool in tools:
         athena.toolbox.register(tool)
