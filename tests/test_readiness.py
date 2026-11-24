@@ -106,6 +106,7 @@ def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_wai
         "n8n_tools": ["an n8n workflow tool"],
         "hybrid_search": ["knowledge for at least one product"],
         "auto_send": ["a product that allows auto-send (its auto_send setting)"],
+        "knowledge_repo": ["a GitHub connection"],
     }
     assert readiness_of(athena)["owner_sla"] == {"ready": True, "waiting_for": []}  # nothing to wait for
     off = build(tmp_path / "off", monkeypatch, features={"review_prompts": True})
