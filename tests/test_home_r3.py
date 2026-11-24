@@ -87,8 +87,14 @@ def test_quests_left_today(tmp_path, monkeypatch):
 
 
 def test_my_setup_lists_the_persons_own_steps_until_they_are_handled(tmp_path):
+    from athena.connectors.base import REGISTRY
+
     athena = build(tmp_path)
     client = signed_in(athena)
+    mine = client.get("/api/me/morning").json()["my_setup"]
+    assert [s["key"] for s in mine["steps"]] == ["claude", "hours"]  # no Crisp website or Slack bot yet: no step for them
+    athena.connectors.add(REGISTRY["crisp"]("klasio-crisp", {"website_id": "w", "identifier": "i", "key": "k"}, athena.connectors.ctx))
+    athena.connectors.add(REGISTRY["slack"]("slack", {"bot_token": "xoxb-test", "signing_secret": "s"}, athena.connectors.ctx))
     mine = client.get("/api/me/morning").json()["my_setup"]
     assert [s["key"] for s in mine["steps"]] == ["crisp", "claude", "hours", "slack"]
     assert all(s["state"] == "" and s["href"] == f"/welcome/{s['key']}" and s["title"] for s in mine["steps"])
