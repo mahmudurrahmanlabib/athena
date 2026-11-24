@@ -7,6 +7,7 @@ on demand from the page and are remembered in kv so the page shows when each was
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -22,6 +23,9 @@ if TYPE_CHECKING:
 # which the Health page shows under Webhooks (health_report.AREA_GROUP).
 WEBHOOK_SECRETS = {"freescout": "webhook_secret", "chatwoot": "webhook_secret", "crisp": "webhook_secret",
                    "github": "webhook_secret", "elevenlabs": "webhook_secret", "monitoring": "token", "manual": "token"}
+
+
+BELL_AFTER = timedelta(minutes=10)  # down() for the bell: how long something is down before Admins hear of it
 
 
 @dataclass
@@ -65,6 +69,9 @@ def collect(athena: Athena) -> dict[str, Any]:
     if not athena.connectors.with_capability("deliver"):
         checks.append(Check("warn", "connectors", "no customer channel that can send replies"))
 
+    for d in down(athena):  # the same conditions the bell shows Admins (notifications._system), here at once
+        checks.append(Check("bad", d["area"], f"{d['title']}: {d['detail']}"))
+
     connectors = []
     for c in athena.connectors.all():
         poll = athena.db.kv_get("connector_poll", c.name)
@@ -101,6 +108,54 @@ def collect(athena: Athena) -> dict[str, Any]:
 
         logging.getLogger("athena.health").exception("health report failed")
     return out
+
+
+def down(athena: Athena, *, at: datetime | None = None, bell: bool = False) -> list[dict[str, Any]]:
+    """What is down right now, worded for a person: a team channel whose notices aren't arriving, the team's AI being
+    unreachable (runtime.brain_down), a background step failing (runtime._step). Each: {key, area, title, detail, since}.
+
+    For the bell (`bell=True`) a channel or the AI counts once it has been down for BELL_AFTER, so a blip isn't news,
+    and a step once it failed within BELL_AFTER (a failing step fails again every tick; an older entry is stale)."""
+    from .db import now
+
+    at = at or now()
+    out: list[dict[str, Any]] = []
+    for c in athena.connectors.with_capability("notify"):
+        state = athena.dispatcher.notify_health(c.name)
+        since = _when(state.get("failing_since"))
+        if since is None or (bell and at - since < BELL_AFTER):
+            continue
+        waiting = athena.dispatcher.notices_waiting(c.name)
+        out.append({"key": f"notify:{c.name}", "area": "connectors", "since": since,
+                    "title": f"Team notices aren't arriving on {c.name}",
+                    "detail": f"{waiting} waiting since {time_words(since, at)} · {state.get('last_error') or 'no reason given'}"})
+    brain = athena.db.kv_get("health", "brain_down") or {}
+    since = _when(brain.get("since"))
+    if since is not None and not (bell and at - since < BELL_AFTER):
+        n = int(brain.get("waiting") or 0)
+        out.append({"key": "brain_down", "area": "model", "since": since,
+                    "title": f"Athena's AI has been unreachable since {time_words(since, at)}",
+                    "detail": f"{n} ticket{'s' if n != 1 else ''} waiting for it · {brain.get('reason') or 'no reason given'}"})
+    for step, err in sorted((athena.db.kv_get("health", "tick_errors") or {}).items()):
+        when = _when((err or {}).get("at"))
+        if when is None or (bell and at - when > BELL_AFTER):
+            continue
+        out.append({"key": f"step:{step}", "area": "supervisor", "since": when, "title": f"A background step is failing: {step}",
+                    "detail": str((err or {}).get("error") or "no reason given")})
+    return out
+
+
+def _when(value: Any) -> datetime | None:
+    """A kv timestamp ("2026-11-20T10:00:00Z") as naive UTC, or None."""
+    try:
+        return datetime.fromisoformat(str(value).removesuffix("Z")) if value else None
+    except ValueError:
+        return None
+
+
+def time_words(when: datetime, at: datetime) -> str:
+    """'14:05 UTC' today, '20 Nov 14:05 UTC' before."""
+    return when.strftime("%H:%M UTC") if when.date() == at.date() else when.strftime("%d %b %H:%M UTC").lstrip("0")
 
 
 async def test_connector(athena: Athena, name: str, *, send: bool = False) -> dict[str, Any]:
