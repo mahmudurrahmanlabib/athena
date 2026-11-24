@@ -20,7 +20,7 @@ from sqlalchemy import or_, select
 from . import permissions
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
 from .helpdesk import is_team_reply
-from .identity import read_only, read_only_words
+from .identity import Principal, read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
 from .scope import Scope, scope_for
@@ -94,10 +94,14 @@ class Toolbox:
                 return ToolOutcome(str(e), is_error=True)
 
         athena = self.athena
-        level = athena.levels.for_tool(tool, ctx.case_id)  # the product's override, never below the floor
+        # The case the call is about: the one in its input, else the chat's. Its product's levels apply (PRD R18).
+        case_id = tool_input["case_id"] if isinstance(tool_input.get("case_id"), str) and tool_input["case_id"] else ctx.case_id
+        level = athena.levels.for_tool(tool, case_id)  # the product's override, never below the floor
         if tool.confirm or athena.policy.needs_human(level):
-            operator = athena.identity.get(ctx.operator or next((r.id for r in athena.config.reviewers if r.acp), None))
-            if permission is not None and operator is not None and athena.policy.can_approve(operator, level) \
+            operator = driver(athena, ctx)
+            case = _case_row(athena, case_id) if case_id and operator is not None else None
+            if permission is not None and operator is not None \
+                    and athena.policy.can_approve(operator, level, case.product_id if case is not None else None) \
                     and athena.policy.approvals_required(level) == 1:
                 decision = await (permission(tool, tool_input, summary) if summary else permission(tool, tool_input))
                 athena.db.audit(athena.config.organization_id, operator.id, f"permission.{decision}", ctx.case_id,
@@ -150,13 +154,15 @@ class Toolbox:
 
 
 def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: bool) -> str | None:
-    """Why the person driving this chat (ctx.operator, else the ACP operator) may not run a tool that changes something,
-    or None: read-only people (Viewers by default), people whose role doesn't chat with tools that change things, and,
-    for a tool on a case, people whose role doesn't work cases (Settings → Roles & permissions)."""
-    who = ctx.operator or next((r.id for r in athena.config.reviewers if r.acp), None)
-    p = athena.identity.get(who) if who else None
+    """Why the person driving this chat (driver()) may not run a tool that changes something, or None: nobody known
+    outside the operator's own editor or terminal (an unmapped Slack user, say), read-only people (Viewers by default),
+    people whose role doesn't chat with tools that change things, and, for a tool on a case, people whose role doesn't
+    work cases (Settings → Roles & permissions)."""
+    p = driver(athena, ctx)
     if p is None:
-        return None
+        if ctx.origin in OPERATOR_ORIGINS:  # the operator's own tools with no `acp: true` reviewer: the gate decides
+            return None
+        return UNKNOWN_DRIVER
     if read_only(p):
         return (f"{read_only_words(p)}, so {name} can't run for them. Answer from what you can read, and tell them "
                 f"{permissions.holders_words('change').replace(' and ', ' or ')} can make the change.")
@@ -220,14 +226,29 @@ def _iso(dt: datetime | None) -> str | None:
 
 # Athena's own work (the proactive loop, approved actions, voice calls) sees everything; a person's chat sees their scope.
 UNSCOPED_ORIGINS = ("proactive", "approved", "voice")
+# A developer's own editor or terminal: with no person named, the reviewer marked `acp: true` drives it. Every other
+# origin (a chat bot, an MCP client, the web chat) with no person named is nobody: it gets nobody's access. A new
+# origin belongs in exactly one of these two lists, or it is treated as an unknown person.
+OPERATOR_ORIGINS = frozenset({"acp", "cli"})
+UNKNOWN_DRIVER = ("I can't tell who you are in Athena, so I can only answer from what everyone may see. "
+                  "Ask an Admin to link your chat account.")
+
+
+def driver(athena: Athena, ctx: ToolContext) -> Principal | None:
+    """Who is driving this run: the named person; for the operator's own editor or terminal, the `acp: true`
+    reviewer; otherwise nobody."""
+    who = ctx.operator
+    if not who and ctx.origin in OPERATOR_ORIGINS:
+        who = next((r.id for r in athena.config.reviewers if r.acp), None)
+    return athena.identity.get(who) if who else None
 
 
 def tool_scope(athena: Athena, ctx: ToolContext) -> Scope:
-    """Whose view a tool call gets: the person driving it (ctx.operator, else the ACP operator), or all of it."""
+    """Whose view a tool call gets: the person driving it (driver()), or all of it for Athena's own work. Nobody
+    driving sees what scope_for(None) allows: nothing, once access is per team."""
     if ctx.origin in UNSCOPED_ORIGINS:
         return Scope(None)
-    who = ctx.operator or next((r.id for r in athena.config.reviewers if r.acp), None)
-    return scope_for(athena.identity.get(who) if who else None)
+    return scope_for(driver(athena, ctx))
 
 
 def knowledge_product(athena: Athena, ctx: ToolContext, asked: str | None = None, *,
@@ -252,6 +273,11 @@ def knowledge_product(athena: Athena, ctx: ToolContext, asked: str | None = None
             raise ValueError(f"there's no product “{asked[:80]}” you can see. Products: {names or 'none yet'}.")
         return found.id, None
     return None, allowed
+
+
+def is_web_link(url: Any) -> bool:
+    """Whether a link the model or a person supplied is an http(s) address, the only kind the console links to."""
+    return isinstance(url, str) and url.lower().startswith(("http://", "https://"))
 
 
 def _case_row(athena: Athena, case_id: str) -> Case | None:
@@ -537,6 +563,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                 "A reviewer verifies it before it becomes authoritative.")
 
     async def link_dev_issue(i: dict[str, Any], ctx: ToolContext) -> Any:
+        if not is_web_link(i["url"]):  # the console shows it as a link: another scheme would run when clicked
+            raise ValueError("the issue link must be a web address")
         with db.session() as s:
             issue = s.scalars(select(DevIssue).where(DevIssue.case_id == i["case_id"], DevIssue.url == i["url"])).first()
             if issue is None:
@@ -565,10 +593,14 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         return f"Escalation draft {draft.id} is {draft.status}."
 
     async def update_incident(i: dict[str, Any], ctx: ToolContext) -> Any:
+        scope = tool_scope(athena, ctx)
         with db.session() as s:
             inc = s.get(Incident, i["incident_id"])
             if inc is None:
                 raise ValueError("unknown incident")
+            for cid in i.get("case_ids") or []:  # another team's case can't be pulled into an incident from chat
+                if not scope.everything and not scope.allows_case(s.get(Case, cid)):
+                    raise ValueError(f"unknown case {cid}")
             if i.get("status") == "resolved" and not i.get("evidence"):
                 raise ValueError("resolving an incident needs recovery evidence")
             for f in ("summary", "severity", "title"):

@@ -178,6 +178,8 @@ class Issues:
         return await self.athena.dispatcher.submit(draft)
 
     def _link(self, case_id: str, url: str, *, title: str = "") -> None:
+        if not url.lower().startswith(("http://", "https://")):  # the case page links to it: only a web address
+            raise ValueError("the issue link must be a web address")
         with self.db.session() as s:
             if s.scalars(select(DevIssue).where(DevIssue.case_id == case_id, DevIssue.url == url)).first() is None:
                 s.add(DevIssue(case_id=case_id, url=url, title=title, state="open", updated_at=now()))

@@ -146,7 +146,12 @@ class Mattermost(ChatBot):
                  p.get("message", "")) for p in posts]
 
     async def lookup_email(self, user: str) -> str | None:
-        return (await self.api("GET", f"/users/{user}")).get("email") or None
+        """The email Mattermost reports, when the server verified it and the user isn't a guest. An unverified
+        address is only what someone typed, so it can't say who they are in Athena."""
+        u = await self.api("GET", f"/users/{user}")
+        if not u.get("email_verified") or "system_guest" in str(u.get("roles") or "").split():
+            return None
+        return u.get("email") or None
 
     async def open_reject_dialog(self, trigger: str, value: str, channel: str, message_id: str, thread: str | None) -> bool:
         return await self.open_dialog(trigger, REJECT_DIALOG, "Reject draft",
