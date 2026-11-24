@@ -22,6 +22,7 @@ from urllib.parse import quote, urlparse
 import httpx
 from sqlalchemy import select
 
+from . import knowledge_repo
 from .crawl import Crawler, CrawlError, CrawlLimits, Progress, normalize
 from .db import Knowledge, Product, QuestLog, now
 from .db_sources import CRAWLED_KINDS, SCHEDULES, SOURCE_KINDS, TRUST_LEVELS, KnowledgeReview, ProductSource, SourcePage
@@ -80,6 +81,7 @@ class _Doc:
     url: str
     title: str
     body: str
+    entry_id: str | None = None  # a file Athena saved for this entry (knowledge_repo): tied to it, not imported again
 
 
 class Sources:
@@ -244,9 +246,13 @@ class Sources:
                         unchanged, restored = True, self._trust_again(s, entry)
                     else:
                         page.content_hash, page.changed_at, page.title = digest, now(), doc.title[:500]
+                        # Athena's own (redacted) copy merged back: the entry keeps its unredacted text.
+                        unchanged = doc.entry_id == entry.id and knowledge_repo.copy_of(entry) == (doc.title[:500], body)
                     entry_id = entry.id
                 else:
                     entry_id = None
+            if page is None and doc.entry_id and self._tie(src, product, doc, body, digest, report):
+                continue
             if unchanged:
                 report.unchanged += 1
                 if restored:
@@ -278,7 +284,10 @@ class Sources:
             was = dict((row.settings or {}).get("missing") or {})
             missing = {url: n for url, n in was.items() if url not in seen}
             if complete:
-                for page in s.scalars(select(SourcePage).where(SourcePage.source_id == src.id, SourcePage.status == "live")):
+                live = list(s.scalars(select(SourcePage).where(SourcePage.source_id == src.id, SourcePage.status == "live")))
+                # A person moved or renamed a file Athena saved: its entry lives on at the new place, so it isn't sent to review.
+                kept = {page.knowledge_id for page in live if page.url in seen and page.knowledge_id}
+                for page in live:
                     if page.url in seen:
                         continue
                     missing[page.url] = int(missing.get(page.url, 0)) + 1
@@ -287,11 +296,31 @@ class Sources:
                     del missing[page.url]
                     page.status, page.changed_at = "gone", now()
                     report.gone += 1
-                    if page.knowledge_id:
+                    if page.knowledge_id and page.knowledge_id not in kept:
                         report.gone_entries.append(page.knowledge_id)
             if missing != was:
                 settings = {k: v for k, v in (row.settings or {}).items() if k != "missing"}
                 row.settings = {**settings, "missing": missing} if missing else settings
+
+    def _tie(self, src: ProductSource, product: Product, doc: _Doc, body: str, digest: str, report: SyncReport) -> bool:
+        """A file Athena saved (knowledge_repo), merged by a person, is the entry its marker names: from now on its page.
+        Only an entry Athena made for this same product is trusted; any other marker is an ordinary file (False)."""
+        with self.db.session() as s:
+            entry = s.get(Knowledge, doc.entry_id)
+            if (entry is None or entry.org_id != self.org_id or entry.product_id != product.id
+                    or (entry.created_by or "").startswith("source:")):
+                return False
+            s.add(SourcePage(source_id=src.id, url=doc.url, title=doc.title[:500], content_hash=digest, knowledge_id=entry.id))
+            same = knowledge_repo.copy_of(entry) == (doc.title[:500], body)
+            entry_id, title = entry.id, entry.title
+        if same:  # Athena's own copy: the entry keeps its unredacted text
+            report.unchanged += 1
+            return True
+        # A person changed the file before merging it: their text wins, and Athena's is kept as an earlier version.
+        self.athena.knowledge.revise(entry_id, title=doc.title[:500] or title, body=body, actor=f"source:{src.id}")
+        report.changed += 1
+        report.changed_entries.append(entry_id)
+        return True
 
     @staticmethod
     def _trust_again(s: Any, entry: Knowledge) -> str | None:
@@ -414,7 +443,10 @@ class Sources:
                 continue
             text, blob = r.text, f"https://github.com/{owner}/{repo}/blob/{ref}/{path}"
             title = _title(text, PurePosixPath(path).stem)
-            if path.lower().endswith(SPLIT_EXTENSIONS):
+            mine = knowledge_repo.parse(text) if path.lower().endswith(SPLIT_EXTENSIONS) else None
+            if mine is not None:  # a file Athena saved: one entry however long it is, tied to the entry it came from
+                docs.append(_Doc(blob, mine[1] or PurePosixPath(path).stem, mine[2], entry_id=mine[0]))
+            elif path.lower().endswith(SPLIT_EXTENSIONS):
                 docs.extend(_Doc(f"{blob}#{anchor}" if anchor else blob, name, body) for anchor, name, body in _sections(text, title))
             else:
                 docs.append(_Doc(blob, title, text))

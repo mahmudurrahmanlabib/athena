@@ -38,6 +38,7 @@ from .hybrid import HybridSearch
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .issues import Issues
 from .knowledge import KnowledgeStore
+from .knowledge_repo import KnowledgeRepo
 from .learning import Learning
 from .onboarding import Onboarding
 from .overview import note_tick
@@ -134,6 +135,7 @@ class Athena:
         for tool in self.chatsetup.tools():
             self.toolbox.register(tool)
         self.upkeep = Upkeep(self)  # re-syncs sources on schedule and flags knowledge whose pages changed
+        self.knowledge_repo = KnowledgeRepo(self)  # verified knowledge saved to the product's repository (feature: knowledge_repo)
         # Engineering issues drafted by Athena and filed by a person (feature: github_drafts)
         self.github_links = GitHubLinks(self.db, config)
         for conn in self.connectors.all():
@@ -307,7 +309,9 @@ class Athena:
             ok, team = await self._step("team", self.team.tick)
             if ok:
                 stats["team"] = team
-        for key, step in (("source_syncs", self.upkeep.tick), ("docs_gaps", lambda: len(self.docs_gaps.tick())),
+        for key, step in (("source_syncs", self.upkeep.tick),
+                          ("knowledge_repo", self.knowledge_repo.tick),  # draft pull requests, at most one per source a day
+                          ("docs_gaps", lambda: len(self.docs_gaps.tick())),
                           ("release_quests", self.releases.tick), ("learning", self.learning.tick),
                           ("learn_requested", self.chatsetup.tick)):  # learn_requested: products added from a chat start learning
             ok, value = await self._step(key, step)

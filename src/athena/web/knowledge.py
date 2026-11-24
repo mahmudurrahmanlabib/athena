@@ -16,7 +16,7 @@ Who may do what
   text that reads like instructions to an AI (audit: prompt injection through knowledge).
 
 Routes: GET /knowledge · POST /knowledge/entries · /knowledge/upload · /knowledge/sources ·
-/knowledge/sources/{id}/{sync|approve} · /knowledge/{id}/edit · /knowledge/{id}/status/{verified|rejected|deprecated} ·
+/knowledge/sources/{id}/{sync|approve|export|settings} · /knowledge/{id}/edit · /knowledge/{id}/status/{verified|rejected|deprecated} ·
 /knowledge/changes/{id}/{apply|reject} · /knowledge/{id}/product (Admins) · /ui/knowledge/{id}/{verb} (the older form, kept) ·
 GET /api/knowledge/{id}/versions.
 """
@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
@@ -37,6 +38,8 @@ from .. import permissions
 from ..db import Knowledge, Product, now
 from ..db_sources import ProductSource, SourcePage
 from ..identity import Principal, sees_all
+from ..knowledge_repo import FEATURE as REPO_FEATURE
+from ..knowledge_repo import KnowledgeRepo, clean_folder
 from ..policy import Level
 from ..scope import scope_for
 from ..sources import SourceError
@@ -293,7 +296,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     kinds=KINDS, write_kinds=WRITE_KINDS, site_kinds=SITE_KINDS, schedules=SCHEDULES, sources=source_rows,
                     mcp_servers=[m.name for m in athena.config.mcp_servers], drafts=drafts, name_of=name_of,
                     hybrid={"flag": athena.config.feature("hybrid_search"), "on": athena.hybrid.enabled},
-                    products_on=athena.config.feature("product_onboarding"), leads=lead_names(), page_size=PAGE_SIZE)
+                    products_on=athena.config.feature("product_onboarding"), leads=lead_names(), page_size=PAGE_SIZE,
+                    repo_store={"on": athena.config.feature(REPO_FEATURE), "admin": principal.role == "admin"})
 
     def lead_names() -> list[str]:
         people = athena.identity.all()
@@ -333,8 +337,23 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             out.append({"src": src, "name": name, "where": where, "product": products.get(src.product_id), "internal": src.trust == "internal",
                         "schedule": dict(SCHEDULES).get(st.get("requested_schedule") or src.schedule, src.schedule), "pages": n,
                         "uploads": bool(st.get("uploads")), "pending": pending, "last": last, "failed": bool(src.last_error) and not pending,
-                        "syncing": src.status == "syncing", "github": _is_github(src), "exclude": ", ".join(st.get("exclude") or [])})
+                        "syncing": src.status == "syncing", "github": _is_github(src), "exclude": ", ".join(st.get("exclude") or []),
+                        "store": bool(st.get("store")), "store_folder": st.get("store_folder") or "athena",
+                        "store_public": bool(st.get("store_public")), "saved": saved_view(src)})
         return out
+
+    def saved_view(src: ProductSource) -> dict[str, Any] | None:
+        """What the last save to GitHub did, for a source that saves knowledge there (feature: knowledge_repo)."""
+        if not athena.config.feature(REPO_FEATURE) or not KnowledgeRepo.stores_to(src):
+            return None
+        last = athena.knowledge_repo.last(src.id)
+        if last.get("error"):
+            return {"text": f"Couldn't save to GitHub: {last['error']}", "url": "", "failed": True}
+        if last.get("pr"):
+            n = int(last.get("count") or 0)
+            when = ago(_parse_at(last.get("at"))).lower()
+            return {"text": f"Saved to GitHub {when}: {n} entr{'y' if n == 1 else 'ies'}", "url": last["pr"], "failed": False}
+        return {"text": "Saves new knowledge to GitHub as draft pull requests.", "url": "", "failed": False}
 
     def internal_drafts(principal: Principal) -> list[dict[str, Any]]:
         """Drafts waiting for approval that cite an internal entry: the reviewer must check the reply says it in its own
@@ -430,6 +449,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 exclude = _patterns(str(form.get("exclude") or ""))
                 if exclude:
                     settings["exclude"] = exclude
+                if athena.config.feature(REPO_FEATURE) and form.get("store"):
+                    settings.update({"store": True, "store_folder": "athena"})
             elif how == "mcp":
                 kind, url, server = "internal_kb", None, str(form.get("mcp_server") or "")
                 tool = str(form.get("tool") or "").strip()
@@ -454,23 +475,30 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     # Registered before source_action, whose "/{verb}" would otherwise take this path.
     @app.post("/knowledge/sources/{source_id}/settings")
     async def source_settings(source_id: str, request: Request, p: Principal = Depends(require)) -> Response:
-        """A lead changes which files of a GitHub repository Athena leaves out; the source syncs again at once."""
+        """A lead changes which files of a GitHub repository Athena leaves out, and (feature: knowledge_repo) whether Athena saves
+        knowledge there and in which folder; only an Admin allows a public repository. The source syncs again at once."""
         form = await request.form()
         check_csrf(p, str(form.get("token") or ""))
         lead(p)
         src = athena.sources.get(source_id)
         if src is None or src.product_id not in {x.id for x in visible_products(p)} or not _is_github(src):
             raise HTTPException(404, "no such source")
+        saving: dict[str, Any] = {}
         try:
             exclude = _patterns(str(form.get("exclude") or ""))
+            if athena.config.feature(REPO_FEATURE):
+                saving = {"store": bool(form.get("store")), "store_folder": clean_folder(form.get("store_folder"))}
+                if p.role == "admin":  # internal knowledge in a public repository: an Admin's call alone
+                    saving["store_public"] = bool(form.get("store_public"))
         except ValueError as e:
             return RedirectResponse(back(tab="sources", error=str(e)), status_code=303)
         with athena.db.session() as s:
             row = s.get(ProductSource, source_id)
             settings = {k: v for k, v in (row.settings or {}).items() if k != "exclude"}
+            settings.update(saving)
             row.settings = {**settings, "exclude": exclude} if exclude else settings
             pending = bool(settings.get("pending_approval"))
-        athena.db.audit(org, p.id, "source.settings_changed", source_id=source_id, exclude=exclude)
+        athena.db.audit(org, p.id, "source.settings_changed", source_id=source_id, exclude=exclude, **saving)
         if pending:  # approving it starts the first sync
             return RedirectResponse(back(tab="sources", done="Saved. Approve the source to start its first sync."), status_code=303)
         spawn(athena.sources.sync(source_id, actor=p.id))
@@ -483,6 +511,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         src = athena.sources.get(source_id)
         if src is None or src.product_id not in {x.id for x in visible_products(p)}:
             raise HTTPException(404, "no such source")
+        if verb == "export":
+            return await send_to_github(src, p)
         if verb == "approve":
             settings = dict(src.settings or {})
             schedule = settings.pop("requested_schedule", "nightly")
@@ -497,6 +527,21 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(409, "approve it first")
         spawn(athena.sources.sync(source_id, actor=p.id))
         return RedirectResponse(back(tab="sources", done="Sync started. Every entry keeps its id, so citations stay valid."), status_code=303)
+
+    async def send_to_github(src: ProductSource, p: Principal) -> Response:
+        """Send to GitHub: one draft pull request with the source's new and changed entries now, instead of with the loop."""
+        if not athena.config.feature(REPO_FEATURE) or not KnowledgeRepo.stores_to(src):
+            raise HTTPException(404)
+        before = athena.knowledge_repo.last(src.id).get("at")
+        url = await athena.knowledge_repo.export(src, actor=p.id)
+        last = athena.knowledge_repo.last(src.id)
+        if url:
+            n = int(last.get("count") or 0)
+            return RedirectResponse(back(tab="sources", done=f"Opened a draft pull request with {n} entr{'y' if n == 1 else 'ies'}: {url}"),
+                                    status_code=303)
+        if last.get("at") != before and last.get("error"):
+            return RedirectResponse(back(tab="sources", error=f"Couldn't save to GitHub: {last['error']}"), status_code=303)
+        return RedirectResponse(back(tab="sources", done="Nothing new to send."), status_code=303)
 
     # ----- reviewing and editing ---------------------------------------------------------------------------------------
 
@@ -592,6 +637,13 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 def _is_github(src: ProductSource) -> bool:
     """An internal source read from a GitHub repository (not an MCP server or the uploads)."""
     return src.kind == "internal_kb" and bool(src.url) and not src.mcp_server and not (src.settings or {}).get("uploads")
+
+
+def _parse_at(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def _patterns(text: str) -> list[str]:
