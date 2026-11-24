@@ -440,3 +440,47 @@ def test_people_directory_names_active_people_for_anyone_signed_in(athena, clien
     people = {p["id"]: p for p in r.json()["people"]}
     assert set(people) >= {"ada", user.id} and gone.id not in people
     assert people[user.id] == {"id": user.id, "name": "Sam", "email": "sam@example.com"}
+
+
+@pytest.mark.parametrize("how", ["reset", "disable", "sign_out_everywhere"])
+def test_ending_someones_sessions_also_ends_their_connected_claude_apps(athena, how):
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    from athena.db import AuditEvent
+    from athena.remote_mcp import AthenaOAuthProvider
+
+    _admin(athena)
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", by="ada")
+    athena.accounts.change_password(user.id, temp, GOOD)
+    provider = AthenaOAuthProvider(athena, "http://127.0.0.1:8088/mcp")
+    app = OAuthClientInformationFull(client_id="claude-app", redirect_uris=["http://localhost:33418/callback"])
+    tokens = provider._issue("claude-app", user.id, "grant-1", ["athena"], None)
+    assert asyncio.run(provider.load_access_token(tokens.access_token)) is not None
+    assert asyncio.run(provider.load_refresh_token(app, tokens.refresh_token)) is not None
+
+    if how == "reset":  # and then the person picks a new password: the old connection must not come back with it
+        temp = athena.accounts.reset_password(user.id, by="ada")
+        athena.accounts.change_password(user.id, temp, "another long passphrase here")
+    elif how == "disable":  # and enabled again later
+        athena.accounts.update(user.id, by="ada", disabled=True)
+        athena.accounts.update(user.id, by="ada", disabled=False)
+    else:
+        athena.accounts.sign_out_everywhere(user.id, by="ada")
+
+    assert asyncio.run(provider.load_access_token(tokens.access_token)) is None
+    assert asyncio.run(provider.load_refresh_token(app, tokens.refresh_token)) is None
+    with athena.db.session() as s:
+        audit = s.scalars(select(AuditEvent).where(AuditEvent.action == "user.mcp_grants_revoked")).one()
+        assert audit.actor == "ada" and audit.detail["grants"] == 1
+
+
+def test_signing_yourself_out_elsewhere_keeps_your_connected_claude_apps(athena):
+    from athena.remote_mcp import AthenaOAuthProvider
+
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", by="test")
+    athena.accounts.change_password(user.id, temp, GOOD)
+    token = athena.accounts.login("sam@example.com", GOOD).token
+    provider = AthenaOAuthProvider(athena, "http://127.0.0.1:8088/mcp")
+    tokens = provider._issue("claude-app", user.id, "grant-1", ["athena"], None)
+    athena.accounts.sign_out_everywhere(user.id, by=user.id, keep=token)
+    assert asyncio.run(provider.load_access_token(tokens.access_token)) is not None
