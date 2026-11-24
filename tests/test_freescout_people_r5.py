@@ -686,22 +686,22 @@ def test_the_card_connects_tests_and_disconnects_and_never_shows_the_password(at
     client.__exit__(None, None, None)
 
 
-def test_the_first_day_step_comes_after_crisp_once_the_team_set_it_up(athena, fake):
+def test_the_first_day_step_comes_first_once_the_team_set_it_up(athena, fake):
     client = signed_in(athena, "sam@example.com")
-    t = csrf(client, "/welcome/crisp")
-    assert client.post("/welcome/crisp", data={"token": t}, follow_redirects=False).headers["location"] == "/welcome/claude"
+    t = csrf(client, "/welcome/claude")
+    assert client.get("/welcome", follow_redirects=False).headers["location"] == "/welcome/claude"  # no Crisp connected here
     assert client.get("/welcome/freescout", follow_redirects=False).status_code == 303  # not set up: no step
     team_on(athena)
-    page = client.get("/welcome/crisp").text
+    page = client.get("/welcome/claude").text
     assert 'href="/welcome/freescout"' in page
-    assert client.post("/welcome/crisp", data={"token": t}, follow_redirects=False).headers["location"] == "/welcome/freescout"
+    assert client.get("/welcome", follow_redirects=False).headers["location"] == "/welcome/freescout"  # FreeScout first
     page = client.get("/welcome/freescout").text
     assert "<h1>Connect your FreeScout</h1>" in page and "Klasio" in page and 'value="/welcome/freescout"' in page
     r = client.post("/account/freescout", data={"token": t, "back": "/welcome/freescout", "method": "cookie", "fs_cookie": "nope"},
                     follow_redirects=False)
     assert r.headers["location"].startswith("/welcome/freescout?error=")
     steps = client.get("/api/me/morning").json()["my_setup"]["steps"]
-    assert [s["key"] for s in steps] == ["crisp", "freescout", "claude", "hours", "slack"]
+    assert [s["key"] for s in steps] == ["freescout", "claude", "hours"]  # no Crisp website or Slack bot on this install
     assert client.post("/welcome/freescout", data={"token": t}, follow_redirects=False).headers["location"] == "/welcome/claude"
     assert step_state(get_profile(athena.db, athena.ids["sam"]), "freescout") == "done"
     client.__exit__(None, None, None)

@@ -148,12 +148,21 @@ def gradient_for(key: str | None) -> str:
 
 AGENT_SETUP_STEPS = [
     {"key": "password", "title": "Your password", "sub": "Choose your own", "icon": "key"},
-    {"key": "crisp", "title": "Crisp", "sub": "Your operator account", "icon": "message-circle"},
     {"key": "freescout", "title": "FreeScout", "sub": "Your own FreeScout account", "icon": "inbox"},  # when set up (round 5)
+    {"key": "crisp", "title": "Crisp", "sub": "Your operator account", "icon": "message-circle"},  # with a Crisp connection
     {"key": "claude", "title": "Connect your AI", "sub": "Claude Code or Codex, your own plan", "icon": "sparkles"},
     {"key": "hours", "title": "Working hours", "sub": "Days, hours, places", "icon": "clock"},
     {"key": "slack", "title": "Slack", "sub": "Athena in your DMs", "icon": "hash"},
 ]
+
+
+def _agent_setup_steps(athena: Any) -> list[dict[str, Any]]:
+    """The first-password page's preview of a person's setup: only the steps this install offers (agent_setup.steps_for)."""
+    from ..agent_setup import steps_for
+
+    order = ("password", *steps_for(athena))
+    return [x for x in AGENT_SETUP_STEPS if x["key"] in order]
+
 
 # ----- Settings nav ----------------------------------------------------------------------------------------------------
 
@@ -389,7 +398,7 @@ def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require
         avatar_info=lambda user, size=36, photo=True: avatar_info(athena, user, size, photo),
         shell_projects=shell_projects, settings_links=settings_links, settings_label=settings_label,
         settings_groups=settings_groups,
-        route_exists=lambda request, path: route_exists(request.app, path), agent_setup_steps=[x for x in AGENT_SETUP_STEPS if x["key"] != "freescout"],
+        route_exists=lambda request, path: route_exists(request.app, path), agent_setup_steps=lambda: _agent_setup_steps(athena),
         can=_can,  # {% if can(me, 'people') %}: Settings → Roles & permissions (permissions.allows)
     )
 
