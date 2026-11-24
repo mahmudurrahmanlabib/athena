@@ -51,16 +51,17 @@ All in `src/athena/sources.py` unless noted.
   ```
 
   `_GH_TREE` already matches a bare repository URL (`https://github.com/acme/handbook`): branch and folder are optional.
-- `:68-72`: a document is `_Doc(url, title, body)`.
-- `:111-119` in `add`: an `internal_kb` source needs a GitHub URL or an MCP server; the error says
+- `:72-76` (after plan 006): a document is `_Doc(url, title, body)`.
+- `:116-119` in `add`: an `internal_kb` source needs a GitHub URL or an MCP server; the error says
   `"internal_kb urls are GitHub folders, like https://github.com/acme/handbook/tree/main/support"`.
-- `:205-250` `_store`: one knowledge entry per `_Doc`, keyed by `SourcePage(source_id, url)`; `body = doc.body[:MAX_ENTRY_CHARS]`
-  cuts silently; after a complete sync, pages not seen are marked `gone`.
-- `:316-321` `_github_headers`: uses the first `github` connector **that has a `token` setting**. A connector set
+- `:218-290` `_store` (after plan 006): one knowledge entry per `_Doc`, keyed by `SourcePage(source_id, url)`;
+  `body = doc.body[:MAX_ENTRY_CHARS]` cuts silently; a page is marked `gone` only after `GONE_AFTER` (2) complete syncs
+  in a row did not see it (`settings["missing"]` counts them); an incomplete sync marks nothing gone.
+- `:366-371` `_github_headers`: uses the first `github` connector **that has a `token` setting**. A connector set
   up as a GitHub App (`app_id`, `installation_id`, `private_key`) is skipped, so the request goes out with no
   authorization. The connector has the right method already: `src/athena/connectors/github.py:50`
   `async def auth_headers(self, user_token=None)` (static token or App installation token) and `:47` `uses_app`.
-- `:323-349` `_from_github`: lists the tree (`git/trees/<ref>?recursive=1`), keeps blobs under the folder with a
+- `:373-399` `_from_github`: lists the tree (`git/trees/<ref>?recursive=1`), keeps blobs under the folder with a
   doc extension, fetches each file (`contents/<path>?ref=`, raw), returns one `_Doc` per file with URL
   `https://github.com/<owner>/<repo>/blob/<ref>/<path>` and the first heading as title. `r.raise_for_status()`
   on the repository and tree calls turns a 404 into `HTTPStatusError: Client error '404 Not Found' for url ...`.
@@ -73,10 +74,10 @@ All in `src/athena/sources.py` unless noted.
 - A source's row and its buttons: `knowledge.html:264-270` (the "Sync now" form posts to
   `/knowledge/sources/<id>/sync`); the route is `web/knowledge.py:451-470` `source_action` (CSRF check, `lead(p)`,
   404 for a source of a product the person cannot see). **No route edits or removes a source**, and
-  `Sources.add` refuses a second source with the same URL (`sources.py:123-127`).
-- Two tests assert the words `GitHub folders` in the `add` error: `tests/test_onboarding.py:123` and
+  `Sources.add` refuses a second source with the same URL (`sources.py:126-131`).
+- Two tests assert the words `GitHub folders` in the `add` error: `tests/test_onboarding.py:124` and
   `tests/test_knowledge_page.py:275`.
-- Existing test to model after: `tests/test_onboarding.py:201-216` `test_github_docs_folder_import` (a `Web` fake
+- Existing test to model after: `tests/test_onboarding.py:202-217` `test_github_docs_folder_import` (a `Web` fake
   keyed by full URL, `athena.sources._http = web.client`).
 - An internal source's entries are `visibility: internal`: the team reads them, Athena uses them to reason, and
   they are never quoted to customers. That stays.
@@ -182,7 +183,8 @@ Never put the token or an `Authorization` header in an error, a log line or a te
   only when the list is not empty.
 - `sources_view`: the fallback name `"GitHub folder"` becomes `"GitHub repository"`, and each GitHub source's row
   carries its current `exclude` patterns joined with `", "`.
-- **Changing it later.** Add `POST /knowledge/sources/{source_id}/settings` beside `source_action`, with the same
+- **Changing it later.** Add `POST /knowledge/sources/{source_id}/settings` beside `source_action` (register it before
+  `source_action`: that route's `/knowledge/sources/{source_id}/{verb}` would otherwise take the request and answer 404), with the same
   guards (CSRF, `lead(p)`, 404 for a source the person cannot see, 404 for a source that is not a GitHub
   `internal_kb` source). It reads the `exclude` field with the same parsing and limits as `add_source`, stores the
   list (or removes the key when empty) in the source's `settings`, audits `source.settings_changed`, starts a sync
