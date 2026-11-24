@@ -234,6 +234,36 @@ The connector's name is the URL path: a connector named `slack` listens at `/web
 - **Shared channels get counts.** With `shared_counts: true`, a case notice that would land in the shared team channel (its project has no channel and no route matched) says only what is waiting and for which project, with a console link: no title, no customer text, no approval card. Approve those in the console or in the project's channel.
 - **Security.** Every request must carry a valid `X-Slack-Signature`, and requests more than 5 minutes old are refused. Slack's retries are ignored because the first delivery was answered at once, and repeated events are dropped. Slow work runs in the background, because Slack gives up after 3 seconds.
 
+#### Each person's own Slack (`features.slack_people`)
+
+Each person can connect their own Slack account to the team's Slack app. Their own chat in the chat app can then search
+their Slack, read the channels, threads and DMs they are in, and post as them. Nothing changes for anyone until an Admin
+sets it up and the flag is on.
+
+- **Setup.** Create (or update) the app from the newest [`deploy/slack-app-manifest.yaml`](../deploy/slack-app-manifest.yaml):
+  it asks for the user scopes `search:read`, `channels:history`, `groups:history`, `im:history`, `mpim:history`,
+  `channels:read`, `groups:read`, `im:read`, `mpim:read`, `users:read` and `chat:write`, and sets the redirect URL
+  `https://<your Athena>/oauth/slack/callback` (Settings → Connections → Slack shows the manifest with your address
+  filled in). Copy **Basic Information → Client ID** and **Client Secret** into the Slack connection, then turn on
+  `features: {slack_people: true}`.
+- **Keep the app internal to your workspace.** Never distribute it or submit it to the Slack Marketplace: Slack limits
+  a distributed app's `conversations.history` and `conversations.replies` to one request a minute.
+- **Connecting.** Your accounts → Your Slack → **Connect Slack** opens Slack in a new tab; the person clicks **Allow**.
+  Athena keeps the user token (`xoxp-…`) encrypted with the server key and never shows it. The Slack account must be
+  theirs: the member already linked to their Athena account, or, with none yet, a member of the same workspace whose
+  Slack email is their Athena email (then it is linked too). Otherwise Athena keeps nothing and revokes the token.
+  **Test** asks Slack who they are; **Disconnect** (and unlinking Slack on the first-day step, or deleting the account)
+  revokes the token at Slack and deletes it.
+- **What their chat can do.** Only in the person's own chat in the chat app, never in a team bot's thread or in
+  background work: `my_slack` (status), `my_slack_search`, `my_slack_read` and `my_slack_channels` (L0), and
+  `my_slack_post` (L3). **Every post waits for the person's own confirmation on a card**, including when their own
+  Claude Code or Codex runs the chat (the run bridge). Messages written by anyone else are marked untrusted. Audit
+  events: `slack_people.connected`, `.checked`, `.post` (channel and time stamp, never the text), `.disconnected`.
+- **What the person is told.** "Athena reads your Slack only when you ask in your own chat, and only to answer you.
+  What it reads goes to the AI that answers you. It never posts without your confirmation."
+- A token Slack no longer accepts (revoked, or the account deactivated) shows as a problem on the card, and the chat
+  offers only `my_slack` until they connect again.
+
 ### Mattermost bot
 
 The same as the Slack bot (threads, approval cards, @Athena and DMs, `/athena`, "Hello Athena"), on a Mattermost bot account. It needs `features: {mattermost_bot: true}`. The `chat_webhook` connector stays available as simple mode.
