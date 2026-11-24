@@ -371,6 +371,12 @@ class AgentProcess:
         self._cache(session)
         return new_id, session, bool(session_id)
 
+    def forget(self, session_id: str) -> None:
+        """Stop keeping a session this side no longer uses (the agent may keep it until it tidies up itself)."""
+        session = self.sessions.get(session_id)
+        if session is not None and session.turn is None:
+            del self.sessions[session_id]
+
     def _cache(self, session: Session) -> None:
         if session.config is not None and self.on_options:
             self.on_options(self.spec.id, session.config)

@@ -7,17 +7,28 @@ import { Icon } from './icons.js';
 import { Logo, targetLogo } from './logos.js';
 import { BrandLogo } from './brand.js';
 import { Menu, MenuItem, MenuSep, confirm, useToggle } from './ui.js';
-import { renameChat, deleteChat, openPalette, openPicker, toggleSidebar, newChat, pinChat, archiveChat, cloneChat, exportChat } from './actions.js';
+import { renameChat, deleteChat, openPalette, openPicker, toggleSidebar, newChat, pinChat, archiveChat, cloneChat, exportChat, resetSession } from './actions.js';
 import { startInProject } from './projects.js';
 import { OwlMark, consoleHref } from './athena-kit.js';
 import { ProductPicker, ProductLogo, pickProduct, chatProjectFor, linkedTo } from './athena-product.js';
 import { canShare, leaveChat, personName, loadPeople } from './athena-share.js';
 import { productOfChat } from './athena-pick.js';
 
+// Of the replies under way, only what the list shows: whether each is running or waiting for you, as a short string per
+// chat id. A streaming reply changes the store every frame, and this stays equal, so the sidebar doesn't re-render.
+function liveFlags(s) {
+  const flags = {};
+  for (const [id, l] of Object.entries(s.live || {})) {
+    if (l?.running || l?.waiting) flags[id] = `${l.running ? 'running' : ''} ${l.waiting ? 'waiting' : ''}`.trim();
+  }
+  return flags;
+}
+
 export function Sidebar({ drawer = false }) {
-  const { chats, route, config, live, projects, athenaProjects, athenaProject, needs } = useStore((s) => ({ chats: s.chats, route: s.route,
-    config: s.config, live: s.live, projects: s.projects, athenaProjects: s.config?.athena?.enabled ? s.athenaProjects : null,
+  const { chats, route, config, projects, athenaProjects, athenaProject, needs } = useStore((s) => ({ chats: s.chats, route: s.route,
+    config: s.config, projects: s.projects, athenaProjects: s.config?.athena?.enabled ? s.athenaProjects : null,
     athenaProject: s.athenaProject, needs: s.athenaNeeds ?? s.athenaPending }));
+  const live = useStore(liveFlags);
   const folders = useStore((s) => s.productFolders?.products);
   const [showArchived, setShowArchived] = useState(false);
   const [open, setOpen] = useState(() => local.get('openProjects', {}));
@@ -147,23 +158,30 @@ function AthenaProjectRow({ product, current, open, count, folder, onToggle, onN
   </div>`;
 }
 
-function ChatRow({ chat, on, live, go, product }) {
+// `live`: what liveFlags says of this chat's reply ('running', 'waiting', both, or nothing).
+function ChatRow({ chat, on, live = '', go, product }) {
   const menu = useToggle();
   const [renaming, setRenaming] = useState(false);
+  // What is typed in the rename box is its own: the list re-renders on every poll, and must not put the old title back.
+  const [draft, setDraft] = useState('');
+  const ended = useRef(false); // Enter or Escape ends it, and the blur that follows must not end it a second time
   const input = useRef(null);
   useEffect(() => { if (renaming) { input.current?.focus(); input.current?.select(); } }, [renaming]);
-  const running = chat.running || live?.running;
-  const waiting = (chat.waiting || live?.waiting) && chat.mine !== false; // a shared chat waits on its owner, not you
+  const running = chat.running || live.includes('running');
+  const waiting = (chat.waiting || live.includes('waiting')) && chat.mine !== false; // a shared chat waits on its owner, not you
   const people = useStore((s) => s.people);
+  const startRename = () => { setDraft(chat.title || ''); ended.current = false; setRenaming(true); };
   const finish = async (save) => {
-    const title = input.current?.value.trim();
+    if (ended.current) return;
+    ended.current = true;
+    const title = draft.trim();
     setRenaming(false);
     if (save && title && title !== chat.title) await renameChat(chat.id, title);
   };
   if (renaming) {
     return html`<div class="rename">
       <label class="sr" for=${`rn-${chat.id}`}>Chat title</label>
-      <input id=${`rn-${chat.id}`} ref=${input} class="bare" value=${chat.title}
+      <input id=${`rn-${chat.id}`} ref=${input} class="bare" value=${draft} onInput=${(e) => setDraft(e.target.value)}
         onKeyDown=${(e) => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') { e.stopPropagation(); finish(false); } }}
         onBlur=${() => finish(true)} />
     </div>`;
@@ -190,7 +208,7 @@ function ChatRow({ chat, on, live, go, product }) {
       <${MenuItem} icon="close" onClick=${() => leaveChat(chat)}>Remove from my list<//>
     <//>`}
     ${menu.open && chat.mine !== false && html`<${Menu} anchor=${menu.ref} onClose=${menu.close} label="Chat actions" width=${210}>
-      <${MenuItem} icon="edit" onClick=${() => setRenaming(true)}>Rename<//>
+      <${MenuItem} icon="edit" onClick=${startRename}>Rename<//>
       ${canShare(chat) && html`<${MenuItem} icon="users" onClick=${() => store.set({ overlay: { type: 'share', chat } })}>${chat.shared_with.length ? `Shared with ${chat.shared_with.length}…` : 'Share…'}<//>`}
       <${MenuItem} icon="pin" onClick=${() => pinChat(chat.id, !chat.pinned)}>${chat.pinned ? 'Unpin' : 'Pin'}<//>
       <${MenuItem} icon="layers" onClick=${() => store.set({ overlay: { type: 'move', chat } })}>Move to product…<//>
@@ -219,6 +237,7 @@ function Account() {
   const profile = athenaUser && pageHref('/account/profile');
   const signOut = async () => {
     await api('/api/logout', { method: 'POST' }).catch(() => {});
+    resetSession(); // the next person on this browser starts from a blank page
     store.set({ signedIn: false });
     toast('Signed out.');
   };

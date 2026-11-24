@@ -18,7 +18,7 @@ import { loadAthena } from './athena-home.js';
 import { loadVoice } from './athena-voice.js';
 import { createLanding } from './athena-landing.js';
 import { VoiceMode } from './voice.js';
-import { followChecks, setChats, loadChats, onRoute, newChat, openPalette, openPicker, toggleSidebar, stop, renameChat, chatTarget, switchModel } from './actions.js';
+import { followChecks, setChats, loadChats, onRoute, newChat, openPalette, openPicker, toggleSidebar, stop, renameChat, chatTarget, switchModel, resetSession } from './actions.js';
 
 const prefs = loadPrefs();
 store.set({ prefs, chatPrefs: loadChatPrefs(), sidebar: local.get('sidebar', 'open') });
@@ -153,10 +153,14 @@ function App() {
 async function boot() {
   try {
     const { session, config, chats: listed, chats_etag: etag, projects } = await api('/api/bootstrap');
+    // Someone else signed in on this browser (the last person's session ran out rather than being signed out): start
+    // from a blank page, so nothing of theirs shows. The default instructions are each person's own (prefs.js).
+    const before = store.get().athenaUser?.id ?? null;
+    if (before !== null && before !== (session.user?.id ?? null)) resetSession();
     store.set({ passwordRequired: session.password_required, emailRequired: session.email_required, signedIn: session.signed_in,
       authMode: session.mode || 'password', athenaUser: session.user || null, consoleUrl: session.console_url || null,
       oneSignIn: !!session.one_sign_in, mustChange: !!session.must_change_password });
-    if (session.signed_in) store.set({ authView: null });
+    if (session.signed_in) store.set({ authView: null, chatPrefs: loadChatPrefs() });
     if (!session.signed_in || session.must_change_password) return;
     setChats(listed, etag); // the list first, so the screens that the config opens never show an empty sidebar
     store.set({ projects, config });

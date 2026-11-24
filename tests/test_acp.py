@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
+from sqlalchemy import select
+
+from athena.acp import server as acp_server
 from athena.acp.server import AcpServer
+from athena.db import AuditEvent
 from athena.tooling import Tool, schema
 
 from conftest import FakeClient, message_event, response, text_block, tool_block
@@ -167,4 +172,91 @@ async def test_a_session_is_its_first_persons(athena):
     assert said(pipe)[-1] != "This chat belongs to someone else."
     await prompt(pipe, editor, "hi", "junior")
     assert said(pipe)[-1] == "This chat belongs to someone else."
+    task.cancel()
+
+
+def _flush_tool(athena, ran: list[str]) -> None:
+    async def flush_cache(i, ctx):
+        ran.append(i.get("site", ""))
+        return "cache flushed"
+
+    athena.toolbox.register(Tool("flush_cache", "Flush a site's page cache.", schema({"site": {"type": "string"}}),
+                                 flush_cache, level=4, kind="execute"))
+
+
+async def test_cancel_ends_a_waiting_approval(athena):
+    """Stopping a reply while its approval card waits ends the reply, runs nothing, and frees the chat."""
+    ran: list[str] = []
+    _flush_tool(athena, ran)
+    athena.brain.provider._client = FakeClient([
+        response(tool_block("flush_cache", {"site": "shop.example.com"}, "call_1")),
+        response(text_block("Stopped.")),
+        response(text_block("Next answer.")),
+    ])
+    pipe, task, _, sid = await _start(athena)
+    rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "flush the cache"}]})
+    await pipe.wait_for(lambda m: m.get("method") == "session/request_permission")
+    pipe.send("session/cancel", {"sessionId": sid})
+    await pipe.wait_for(lambda m: m.get("id") == rid)
+    assert ran == []
+    rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "and now?"}]})
+    done = await pipe.wait_for(lambda m: m.get("id") == rid)
+    assert "error" not in done  # not "a prompt is already running in this session"
+    with athena.db.session() as s:
+        assert s.scalars(select(AuditEvent).where(AuditEvent.action == "permission.cancelled")).one()
+    task.cancel()
+
+
+async def test_an_unanswered_approval_expires(athena, monkeypatch):
+    """A card nobody answers is "not allowed" once its time is up: the tool never runs and the chat is free again."""
+    monkeypatch.setattr(acp_server, "PERMISSION_SECONDS", 0.05)
+    ran: list[str] = []
+    _flush_tool(athena, ran)
+    athena.brain.provider._client = FakeClient([
+        response(tool_block("flush_cache", {"site": "shop.example.com"}, "call_1")),
+        response(text_block("Nobody answered, so I left it.")),
+        response(text_block("Next answer.")),
+    ])
+    pipe, task, _, sid = await _start(athena)
+    rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "flush the cache"}]})
+    ask = await pipe.wait_for(lambda m: m.get("method") == "session/request_permission")
+    done = await pipe.wait_for(lambda m: m.get("id") == rid)
+    assert done["result"]["stopReason"] == "end_turn" and ran == []
+    pipe.reply(ask["id"], {"outcome": {"outcome": "selected", "optionId": "allow"}})  # too late: ignored
+    rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "and now?"}]})
+    assert "error" not in await pipe.wait_for(lambda m: m.get("id") == rid)
+    assert ran == []
+    with athena.db.session() as s:
+        assert s.scalars(select(AuditEvent).where(AuditEvent.action == "permission.expired")).one()
+    task.cancel()
+
+
+async def test_idle_empty_sessions_are_dropped(athena, monkeypatch):
+    """A session nobody prompted (the chat app asking for the model menu) is dropped once idle, and the oldest such go
+    beyond the cap; a session that has had a prompt is a chat and stays."""
+    clock = [1000.0]
+    monkeypatch.setattr(acp_server, "time", SimpleNamespace(monotonic=lambda: clock[0]))  # this module's clock only
+    athena.brain.provider._client = FakeClient([response(text_block("Hello."))])
+    pipe, task, _, chat = await _start(athena)
+
+    async def new() -> str:
+        clock[0] += 1
+        rid = pipe.send("session/new", {"cwd": "/tmp", "mcpServers": []})
+        return (await pipe.wait_for(lambda m: m.get("id") == rid))["result"]["sessionId"]
+
+    async def known(sid: str) -> bool:
+        rid = pipe.send("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "no-such-model"})
+        return (await pipe.wait_for(lambda m: m.get("id") == rid))["error"]["message"] != "unknown session"
+
+    rid = pipe.send("session/prompt", {"sessionId": chat, "prompt": [{"type": "text", "text": "hi"}]})
+    await pipe.wait_for(lambda m: m.get("id") == rid)
+    menu = await new()
+    clock[0] += acp_server.IDLE_EMPTY_SECONDS
+    fresh = await new()
+    assert not await known(menu) and await known(chat) and await known(fresh)
+
+    monkeypatch.setattr(acp_server, "MAX_SESSIONS", 3)
+    later = [await new() for _ in range(3)]
+    assert not await known(fresh) and not await known(later[0])  # the least recently used went first
+    assert await known(chat) and await known(later[1]) and await known(later[2])
     task.cancel()

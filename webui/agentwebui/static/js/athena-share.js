@@ -9,11 +9,14 @@ let asked = null;
 // Everyone a chat can be shared with: [{id, name, email}], kept in store.people. Asked once per page load.
 export function loadPeople(force = false) {
   if (asked && !force) return asked;
-  asked = api('/api/athena/people/directory')
-    .then((d) => { store.set({ people: d.people || [] }); return d.people || []; })
-    .catch(() => { asked = null; return store.get().people || []; });
-  return asked;
+  const mine = asked = api('/api/athena/people/directory')
+    .then((d) => { if (asked === mine) store.set({ people: d.people || [] }); return d.people || []; })
+    .catch(() => { if (asked === mine) asked = null; return store.get().people || []; });
+  return mine;
 }
+
+// Signing out: the next person asks for the directory again, as themselves.
+export function forget() { asked = null; }
 
 export const personName = (id, people = store.get().people) => people?.find((p) => p.id === id)?.name || id;
 

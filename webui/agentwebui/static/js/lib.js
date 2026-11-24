@@ -39,46 +39,60 @@ export async function api(path, { method = 'GET', body, raw = false, etag = '' }
   return response.status === 204 || response.status === 202 ? null : response.json();
 }
 
-// Read a server-sent event stream from a fetch response, calling onEvent for each `data:` frame.
-export async function readEvents(response, onEvent) {
+// Read a server-sent event stream from a fetch response, calling onEvent for each `data:` frame. Aborting `signal`
+// stops reading and closes the connection; the reply itself goes on running on the server.
+export async function readEvents(response, onEvent, signal) {
   if (!response || !response.body) return;
   const reader = response.body.getReader();
+  if (signal?.aborted) { reader.cancel().catch(() => {}); return; }
+  const stop = () => reader.cancel().catch(() => {});
+  signal?.addEventListener('abort', stop, { once: true });
   const decoder = new TextDecoder();
   let buffer = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let cut;
-    while ((cut = buffer.indexOf('\n\n')) >= 0) {
-      const frame = buffer.slice(0, cut);
-      buffer = buffer.slice(cut + 2);
-      if (frame.startsWith('data: ')) onEvent(JSON.parse(frame.slice(6)));
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done || signal?.aborted) break;
+      buffer += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buffer.indexOf('\n\n')) >= 0) {
+        const frame = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        if (frame.startsWith('data: ')) onEvent(JSON.parse(frame.slice(6)));
+      }
     }
+  } finally {
+    signal?.removeEventListener('abort', stop);
   }
 }
 
-// A tiny global store: set() merges, components re-render through useStore().
+// A tiny global store: set() merges, reset() replaces everything (keys added later go too), components re-render
+// through useStore().
 function createStore(initial) {
   let state = initial;
   const listeners = new Set();
+  const tell = () => listeners.forEach((fn) => fn(state));
   return {
     get: () => state,
     set(patch) {
       state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
-      listeners.forEach((fn) => fn(state));
+      tell();
     },
+    reset(next) { state = { ...next }; tell(); },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
 }
 
-export const store = createStore({
+// What the page starts with, and what signing out goes back to (actions.js resetSession).
+export const initialState = Object.freeze({
   signedIn: null, passwordRequired: false,
   authMode: 'password', athenaUser: null, consoleUrl: null, mustChange: false, changingPassword: false,
   config: null, chats: [], projects: [], route: { name: 'home' },
   chat: null, live: {}, sidebar: 'open', drawer: false,
   inspector: null, overlay: null, toasts: [], offline: false, voice: null,
 });
+
+export const store = createStore({ ...initialState });
 
 function shallowEqual(a, b) {
   if (Object.is(a, b)) return true;

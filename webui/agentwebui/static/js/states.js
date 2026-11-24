@@ -4,7 +4,7 @@ import { html, useState, useEffect, store, useStore, api, copyText, toast } from
 import { Icon } from './icons.js';
 import { BrandLogo } from './brand.js';
 import { OwlMark } from './athena-kit.js';
-import { newChat, openPalette } from './actions.js';
+import { newChat, openPalette, resetSession } from './actions.js';
 
 const brandName = () => document.title || 'AgentWebUI';
 
@@ -231,7 +231,8 @@ export function ChangePassword({ forced }) {
   };
   const signOut = async () => {
     await api('/api/logout', { method: 'POST' }).catch(() => {});
-    store.set({ signedIn: false, mustChange: false, changingPassword: false });
+    resetSession(); // nothing of this person stays for the next one (it also clears mustChange and changingPassword)
+    store.set({ signedIn: false });
   };
   const email = user?.email || '';
   const local = email.split('@')[0].toLowerCase();

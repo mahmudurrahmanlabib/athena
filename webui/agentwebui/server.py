@@ -63,6 +63,9 @@ LOGINS = web.AppKey("logins", dict)
 ASSETS = web.AppKey("assets", str)
 EMBEDS = web.AppKey("embeds", dict)  # nonce → expiry of every /embed link already used
 PAGE_POLICY = web.AppKey("page_policy", str)  # the script policy for this app's pages (_page_policy)
+OPTION_SESSIONS = web.AppKey("option_sessions", dict)  # (agent, person) → (session id, opened at): agent_options
+OPTION_LOCKS = web.AppKey("option_locks", dict)  # (agent, person) → the lock that keeps two asks from opening two
+OPTIONS_REFRESH_SECONDS = 10  # one new session per person and agent at most this often; sooner asks get the last menu
 
 
 def create_app(settings: Settings) -> web.Application:
@@ -84,6 +87,8 @@ def create_app(settings: Settings) -> web.Application:
         if agent.models and cached is not None:
             app[STORE].set_agent_options(agent.id, restrict_models(cached, agent.models))
     app[TURNS] = {}
+    app[OPTION_SESSIONS] = {}
+    app[OPTION_LOCKS] = {}
     app[LOGINS] = {}
     app[EMBEDS] = {}
     app[TOKEN] = session_token(settings) if settings.password and not athena_auth.enabled(settings) else ""
@@ -560,15 +565,29 @@ async def agent_options(request: web.Request) -> web.Response:
     cached = store.agent_options(key) if fresh else None
     if cached is not None and not request.query.get("refresh"):
         return web.json_response({"options": cached})
-    process = request.app[AGENTS].get(agent.id, await athena.person_id(request))
+    person = await athena.person_id(request)
+    process = request.app[AGENTS].get(agent.id, person)
     if process is None:
         return _error(404, "no such agent")
-    _own_folder(process.spec.cwd)
-    try:
-        _, session, _ = await process.open(process.spec.cwd if os.path.isdir(process.spec.cwd) else settings.workspace,
-                                           meta=await athena.person_meta(request, agent.id))
-    except AgentError as exc:
-        return _error(502, str(exc))
+    # Each ask used to open a session that nobody closed. Now each person has one menu session per agent, which a new
+    # one replaces, so the menu is current (Athena's says which of the person's AI is connected). A refresh within
+    # OPTIONS_REFRESH_SECONDS of the last one opened gets that session's menu instead of opening another.
+    slot = (agent.id, person or "")
+    async with request.app[OPTION_LOCKS].setdefault(slot, asyncio.Lock()):
+        held = request.app[OPTION_SESSIONS].get(slot)
+        session = process.sessions.get(held[0]) if held else None
+        recent = session is not None and time.monotonic() - held[1] < OPTIONS_REFRESH_SECONDS
+        if not (recent and request.query.get("refresh")):
+            _own_folder(process.spec.cwd)
+            try:
+                session_id, session, _ = await process.open(
+                    process.spec.cwd if os.path.isdir(process.spec.cwd) else settings.workspace,
+                    meta=await athena.person_meta(request, agent.id))
+            except AgentError as exc:
+                return _error(502, str(exc))
+            if held and held[0] != session_id:
+                process.forget(held[0])
+            request.app[OPTION_SESSIONS][slot] = (session_id, time.monotonic())
     options = session.config or []
     if key is not None:
         store.set_agent_options(key, options)
