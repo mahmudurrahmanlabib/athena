@@ -531,6 +531,19 @@ class FreeScout(Connector):
                                 json={"byUser": int(fs_user_id), "assignTo": int(fs_user_id)})
         r.raise_for_status()
 
+    async def save_draft(self, thread_ref: str, body: str, *, user: int | None) -> str | None:
+        """Save a reply as a draft in the conversation, written by one FreeScout user (the ticket's owner), and return
+        the new thread's id, or None when FreeScout didn't say. Nothing is sent: the owner sends, edits or discards it in
+        FreeScout. The API can't change or delete a thread afterwards (docs/build/HELPDESK-DRAFTS.md). No `status`, so
+        the conversation's status stays as it is. Only features.helpdesk_drafts calls this (plan 025, a prototype)."""
+        if not str(thread_ref).isdigit():
+            raise ValueError("not a FreeScout conversation id")
+        payload = {"type": "message", "state": "draft", "text": body.replace("\n", "<br>"),
+                   "user": int(user if user is not None else self.setting("user_id", required=True))}
+        r = await self.http.post(f"{self.base}/api/conversations/{thread_ref}/threads", json=payload, headers=self.headers)
+        r.raise_for_status()
+        return r.headers.get("Resource-ID") or None
+
     def tools(self) -> list[Tool]:
         async def get_conversation(i: dict[str, Any], ctx: ToolContext) -> Any:
             r = await self.http.get(f"{self.base}/api/conversations/{i['conversation_id']}", params={"embed": "threads"}, headers=self.headers)
