@@ -337,6 +337,46 @@ def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
     asyncio.run(go())
 
 
+def cmd_backup(args: argparse.Namespace) -> None:
+    """A consistent copy of Athena's SQLite database (and the console's override file), safe while Athena runs.
+    Never copies .env: it holds the secrets, so it is backed up separately (docs/DEPLOYMENT.md, Backups)."""
+    import time
+
+    from sqlalchemy.engine import make_url
+
+    from .backup import BackupError, backup_sqlite, copy_private, prune, verify
+
+    cfg = load_config(args.config)
+    url = make_url(cfg.db_url)  # never printed whole: a Postgres URL can carry its password
+    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
+        sys.exit(f"athena backup copies SQLite databases only; this one is {url.get_backend_name()}, so back it up "
+                 "with pg_dump (docs/DEPLOYMENT.md, Backups).")
+    if args.keep < 1:
+        sys.exit("--keep must be 1 or more")
+    out = Path(args.out) if args.out else Path(args.config).resolve().parent / "backups"
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    target = out / f"athena-{stamp}.db"
+    try:
+        backup_sqlite(Path(url.database), target)
+        if args.verify:
+            try:
+                verify(target)
+            except BackupError:
+                target.unlink(missing_ok=True)  # a bad copy must not count as one of the newest when pruning
+                raise
+    except BackupError as e:
+        sys.exit(f"athena backup failed: {e}")
+    copied = [target]
+    if cfg.override_path and Path(cfg.override_path).is_file():
+        copied.append(copy_private(Path(cfg.override_path), out / f"athena.override-{stamp}.yaml"))
+    # Only names this command writes are rotated, so backups made by hand in the same folder are left alone.
+    prune(out, "athena-*T*Z.db", args.keep)
+    prune(out, "athena.override-*T*Z.yaml", args.keep)
+    for path in copied:
+        print(path)
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
 
     cfg = load_config(args.config)
@@ -546,6 +586,12 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
     k.add_argument("--limit", type=int, default=None, help="at most this many conversations")
     k.set_defaults(fn=cmd_sync_helpdesk)
+
+    p = sub.add_parser("backup", help="a consistent copy of the SQLite database, safe while Athena runs (not .env)")
+    p.add_argument("--out", help="folder for the copies (default: backups/ beside athena.yaml)")
+    p.add_argument("--keep", type=int, default=14, help="how many copies to keep in that folder (default 14)")
+    p.add_argument("--verify", action="store_true", help="check the copy opens and passes SQLite's integrity check")
+    p.set_defaults(fn=cmd_backup)
 
     p = sub.add_parser("doctor", help="check configuration, credentials, connectors")
     p.set_defaults(fn=cmd_doctor)
