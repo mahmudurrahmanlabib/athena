@@ -105,14 +105,14 @@
     </div>
     <div class="ev-how" data-how="web">
       <div class="grid-2">
-        {{ ui.field("Website or docs URL", "url", type="url", placeholder="https://docs.example.com/", id="src-url-web") }}
+        {{ ui.field("Website or docs URL", "url_web", type="url", placeholder="https://docs.example.com/", id="src-url-web") }}
         <div class="field"><label class="field-label" for="src-what">What it is</label>
           <select id="src-what" name="what">{% for k, label in site_kinds %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
       </div>
       <p class="field-hint">Athena follows robots.txt, stays inside this folder and reads up to 300 pages (a website 100, a pricing page 3). Each page becomes knowledge cited by its URL, labelled Official.</p>
     </div>
     <div class="ev-how" data-how="github">
-      {{ ui.field("GitHub repository or folder URL", "url", type="url", placeholder="https://github.com/acme/handbook", id="src-url-gh",
+      {{ ui.field("GitHub repository or folder URL", "url_github", type="url", placeholder="https://github.com/acme/handbook", id="src-url-gh",
                   hint="A whole repository or one folder of it, read through your team's GitHub connection. Markdown, MDX, text and reStructuredText files; a long file becomes one entry per section. Files for coding agents (AGENTS.md, CLAUDE.md) are left out. Always internal: never quoted to customers.") }}
       {{ ui.field("Leave out (optional)", "exclude", placeholder="drafts/*, scripts/*", id="src-exclude-gh",
                   hint="Folders or files Athena should not read, separated by commas.") }}

@@ -361,3 +361,20 @@ def _titles(html: str) -> list[str]:
     import re
 
     return re.findall(r'<div class="ev-entry-title"><b>([^<]+)</b>', html)
+
+
+def test_a_browser_post_of_the_source_form_keeps_the_address_of_the_kind_picked(lead, athena, klasio, syncs):
+    """The form holds a URL field for each kind; the browser sends them all, the hidden one empty. The address used is the
+    one of the kind picked, whichever field comes last."""
+    page = lead.get("/knowledge?tab=sources&panel=source").text
+    assert 'name="url_web"' in page and 'name="url_github"' in page and 'name="url"' not in page
+    base = {"token": token(lead), "product_id": klasio.id, "schedule": "nightly"}
+    r = lead.post("/knowledge/sources", data={**base, "how": "web", "what": "docs", "url_web": "https://docs.klasio.example/",
+                                              "url_github": ""}, follow_redirects=False)
+    assert "first sync is running" in done(r)
+    r = lead.post("/knowledge/sources", data={**base, "how": "github", "url_web": "", "url_github": "https://github.com/acme/handbook"},
+                  follow_redirects=False)
+    assert "first sync is running" in done(r)
+    with athena.db.session() as s:
+        urls = {src.kind: src.url for src in s.scalars(select(ProductSource))}
+    assert urls == {"docs": "https://docs.klasio.example/", "internal_kb": "https://github.com/acme/handbook"}

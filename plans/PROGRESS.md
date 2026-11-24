@@ -106,7 +106,7 @@ known macOS failure; JS 34; ruff (src, tests, webui) clean. Also merged: r11/cla
 - `Config.for_mcp_serve` (016) has no callers after 032.
 - Auto-assign mode `assign` can only be set by editing product settings directly (019).
 
-- Knowledge → Sources → "Add a source": the form has two inputs named `url` (one hidden by CSS only), the server keeps the last, so a website/docs source added from a browser arrives with an empty URL (pre-existing; found by 027).
+- Knowledge → Sources → "Add a source": the form has two inputs named `url` (one hidden by CSS only), the server keeps the last, so a website/docs source added from a browser arrives with an empty URL (pre-existing; found by 027). **Fixed 2026-11-24 after deploy:** each kind has its own field (`url_web`, `url_github`); a plain `url` still works for the API.
 - Owner SLA: with `owner_sla` on and `sla_warnings_live` off (shadow), customers get no acknowledgment at all (intake skips it, owner_sla only audits). `test_shadow_mode_only_audits_acknowledgments` asserts this, so it is current intent; decide before turning owner_sla on (found by 015).
 - Voice tool route: on an intake failure it now gets an empty case id and would say "Your reference is None" (013).
 - The "intake" Health check has no group in `health_report.AREA_GROUP`; shows under Features (013).

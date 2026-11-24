@@ -441,11 +441,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 raise ValueError("pick how often Athena reads it")
             settings: dict[str, Any] = {}
             if how == "web":
-                kind, url, server = str(form.get("what") or "docs"), str(form.get("url") or ""), None
+                kind, url, server = str(form.get("what") or "docs"), _source_url(form, how), None
                 if kind not in dict(SITE_KINDS):
                     raise ValueError("pick what it is")
             elif how == "github":
-                kind, url, server = "internal_kb", str(form.get("url") or ""), None
+                kind, url, server = "internal_kb", _source_url(form, how), None
                 exclude = _patterns(str(form.get("exclude") or ""))
                 if exclude:
                     settings["exclude"] = exclude
@@ -661,3 +661,8 @@ def _upload_exists(athena: Athena, product_id: str, filename: str) -> bool:
         return bool(ids) and s.scalars(select(SourcePage.id).where(SourcePage.source_id.in_(ids), SourcePage.url == f"upload:{name}")).first() is not None
 
 
+def _source_url(form: Any, how: str) -> str:
+    """The address for the kind of source picked. The page has one field per kind (url_web, url_github) and a browser sends
+    them all, the hidden ones empty, so each kind reads its own. A plain `url` (the API, older pages) still works."""
+    own = str(form.get(f"url_{how}") or "").strip()
+    return own or next((u for u in (str(v).strip() for v in form.getlist("url")) if u), "")
