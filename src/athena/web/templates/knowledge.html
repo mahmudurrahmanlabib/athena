@@ -116,6 +116,8 @@
                   hint="A whole repository or one folder of it, read through your team's GitHub connection. Markdown, MDX, text and reStructuredText files; a long file becomes one entry per section. Files for coding agents (AGENTS.md, CLAUDE.md) are left out. Always internal: never quoted to customers.") }}
       {{ ui.field("Leave out (optional)", "exclude", placeholder="drafts/*, scripts/*", id="src-exclude-gh",
                   hint="Folders or files Athena should not read, separated by commas.") }}
+      {% if repo_store.on %}{{ ui.toggle("store", label="Also save knowledge added in Athena to this repository", id="src-store-gh",
+                                         hint="Athena opens a draft pull request with new and changed entries. A person reviews and merges it; Athena never merges.") }}{% endif %}
     </div>
     {% if mcp_servers %}
     <div class="ev-how" data-how="mcp">
@@ -262,6 +264,7 @@
           <div class="ev-entry-title"><b>{{ s.name }}</b>{% if s.internal %}<span class="ev-internal">{{ ui.icon('lock', 12) }}Internal</span>{% else %}{{ ui.tag('Official', 'ok') }}{% endif %}</div>
           <div class="ev-entry-meta"><span class="mono">{{ s.where }}</span><span>{{ s.schedule }}</span><span>{{ s.pages }} page{{ '' if s.pages == 1 else 's' }}</span>{% if s.product %}<span>{{ s.product.name }}</span>{% endif %}</div>
           <p class="ev-entry-note{% if s.pending or s.failed %} warn{% endif %}">{{ s.last }}</p>
+          {% if s.saved %}<p class="ev-entry-note{% if s.saved.failed %} warn{% endif %}">{{ s.saved.text }}{% if s.saved.url %} (<a href="{{ s.saved.url }}" target="_blank" rel="noopener">pull request</a>){% endif %}</p>{% endif %}
         </div>
         <div class="ev-entry-end"><div class="ev-actions">
           {% if is_lead and s.pending %}
@@ -269,11 +272,22 @@
           {% elif is_lead and not s.uploads %}
           <form method="post" action="/knowledge/sources/{{ s.src.id }}/sync"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm"{% if s.syncing %} disabled{% endif %} aria-label="Sync {{ s.name }} now">{{ 'Syncing…' if s.syncing else 'Sync now' }}</button></form>
           {% endif %}
+          {% if is_lead and s.saved %}
+          <form method="post" action="/knowledge/sources/{{ s.src.id }}/export"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm" aria-label="Send {{ s.name }}'s new knowledge to GitHub">Send to GitHub</button></form>
+          {% endif %}
           {% if is_lead and s.github and not s.pending %}
-          <details class="ev-expand"><summary class="btn sm ghost">Leave out…</summary>
+          <details class="ev-expand"><summary class="btn sm ghost">{{ 'Settings…' if repo_store.on else 'Leave out…' }}</summary>
             <form class="form" method="post" action="/knowledge/sources/{{ s.src.id }}/settings"><input type="hidden" name="token" value="{{ csrf }}">
               {{ ui.field("Leave out", "exclude", value=s.exclude, placeholder="drafts/*, scripts/*", id="src-exclude-" ~ s.src.id,
                           hint="Folders or files Athena should not read, separated by commas. Saving syncs it again.") }}
+              {% if repo_store.on %}
+              {{ ui.toggle("store", checked=s.store, label="Also save knowledge added in Athena to this repository", id="src-store-" ~ s.src.id,
+                           hint="Athena opens a draft pull request with new and changed entries. A person reviews and merges it; Athena never merges.") }}
+              {{ ui.field("Folder for saved knowledge", "store_folder", value=s.store_folder, placeholder="athena", id="src-store-folder-" ~ s.src.id,
+                          hint="Inside this source's folder, so the next sync reads what was merged.") }}
+              {% if repo_store.admin %}{{ ui.toggle("store_public", checked=s.store_public, label="This repository is public; save there anyway",
+                                                     id="src-store-public-" ~ s.src.id) }}{% endif %}
+              {% endif %}
               <button class="sm primary">Save and sync</button></form>
           </details>
           {% endif %}

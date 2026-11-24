@@ -41,7 +41,8 @@ is the entry's home: an edit made on GitHub updates the entry, and an edit made 
 - `src/athena/sources.py` after plan 027: `_from_github` lists and fetches a repository's doc files, `_sections`
   splits long Markdown files, `_store` (excerpt below, from `e867427`) keeps one `SourcePage(source_id, url)` per
   document with `knowledge_id` and `content_hash` (sha256 of the stored body), revises an entry in place when its
-  page's hash changes, and marks unseen pages `gone` after a complete sync.
+  page's hash changes, and marks unseen pages `gone` (after plan 006: only once `GONE_AFTER` = 2 complete syncs in a
+  row have missed a page, counted in `settings["missing"]`; a page that comes back unchanged is trusted again).
 
   ```python
   with self.db.session() as s:
@@ -60,7 +61,7 @@ is the entry's home: an edit made on GitHub updates the entry, and an edit made 
       self.athena.knowledge.revise(entry_id, title=doc.title[:500], body=body, actor=f"source:{src.id}")
   ```
 - `src/athena/db.py:243-266` `Knowledge`: `id` (`kb_…`), `title`, `body`, `kind`, `status`
-  (`verified | proposed | rejected | deprecated`), `customer_id` (None = not about one customer), `created_by`
+  (`verified | proposed | needs_review | rejected | deprecated`; `needs_review` is set by `upkeep.py`), `customer_id` (None = not about one customer), `created_by`
   (entries made by a source have `source:<source id>`), `product_id`, `visibility` (`public | internal`).
 - `src/athena/knowledge.py:103` `revise(entry_id, *, title, body, actor)` replaces text in place and keeps the old
   text as a version; `:116` `edit(...)` is a person's edit.
@@ -102,9 +103,10 @@ renaming files in the repository; `src/athena/docsgap.py` behavior (its test mus
 - **Switching it on for a source that already exists** (the usual case: the source is added after plan 027, long
   before this flag is on). Extend plan 027's `POST /knowledge/sources/{source_id}/settings` route and the row's
   `<details>` form: when the flag is on, the form also has the `store` checkbox and a `store_folder` text field
-  (default `athena`), and the route stores both. An Admin (`is_admin(p)`, already in `web/knowledge.py`) also sees
-  and may set a checkbox `store_public`, label `This repository is public; save there anyway`; from anyone else
-  the field is ignored.
+  (default `athena`), and the route stores both. An Admin (`p.role == "admin"`, the check `require_owner` in
+  `web/auth.py` makes; **not** `is_admin(p)` in `web/knowledge.py`, which is `sees_all` and so also true for Leads and
+  Viewers) also sees and may set a checkbox `store_public`, label `This repository is public; save there anyway`;
+  from anyone else the field is ignored.
 - The files are written under the source's own folder: a source for `…/tree/main/support` with `store_folder`
   `athena` writes to `support/athena/…`, because the source reads only that folder and would never see files
   written elsewhere. A source whose URL names a branch other than the repository's default branch cannot store:
@@ -238,6 +240,9 @@ In `runtime.py`: build `self.knowledge_repo = KnowledgeRepo(self)` next to `self
 add one step after the `source_syncs` step: `stats["knowledge_repo"] = await self.knowledge_repo.tick()`. Plan 005
 wraps each tick step so that one failing step is recorded under its own name and the rest still run: give this
 step its own guard in exactly that style, named `knowledge_repo` (do not put it inside the `source_syncs` guard).
+In the code that style is `Athena._step(name, run)`, and `source_syncs` is the first entry of a tuple of
+`(key, step)` pairs that one loop runs through `_step`: add `("knowledge_repo", self.knowledge_repo.tick)` as the
+entry right after it.
 
 **Merge note**: several plans edit `Athena.tick` (005, 012, 013, 017, 024, 026). This plan adds exactly one step
 after the `source_syncs` one; on a conflict keep every plan's step.
