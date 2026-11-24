@@ -360,6 +360,7 @@ class Athena:
         cases, incidents = self.attention_queue()
         if self.background is not None and await self.background.hold(cases):
             return 0  # supervisor-only, waiting for an engineer, or over the org budget (Settings → Background)
+        cases = self._worth_working(cases)
         provider = self.brain.provider_for(self._proactive_model())
         if not provider.available:
             reason = provider.unavailable_reason or "no model access"
@@ -372,12 +373,47 @@ class Athena:
                     "for it. Fix it in Settings → Health.", kind="agent_offline")
             return 0
         self.brain_down(None)
+        # A few starts per tick and per rolling hour: when the model comes back to a backlog, the newest waits go first
+        # and the rest follow over the next ticks, instead of every queued case at once.
+        cutoff = (now() - timedelta(hours=1)).isoformat()
+        recent = [t for t in self.db.kv_get("proactive", "starts", []) or [] if t >= cutoff]
+        room = max(0, min(self.config.proactive.max_starts_per_tick, self.config.proactive.max_starts_per_hour - len(recent)))
+        work: list[tuple[str, Callable[[], Any]]] = [
+            (f"incident:{inc.id}", lambda i=inc.id: self.work_incident(i))
+            for inc in (incidents if self.config.proactive.investigate_incidents else [])]
+        work += [(f"case:{c.id}", lambda i=c.id: self.work_case(i)) for c in cases]
         started = 0
-        for inc in incidents if self.config.proactive.investigate_incidents else []:
-            started += self._spawn(f"incident:{inc.id}", self.work_incident(inc.id))
-        for c in cases:
-            started += self._spawn(f"case:{c.id}", self.work_case(c.id))
+        for key, run in work:
+            if started >= room:
+                break
+            if self._spawn(key, run()):
+                started += 1
+                recent.append(now().isoformat())
+        if started:
+            self.db.kv_set("proactive", "starts", recent)
         return started
+
+    def _worth_working(self, cases: list[Case]) -> list[Case]:
+        """The cases worth a run, most urgent first, then the newest wait first.
+
+        A customer case nobody is waiting on (the team already answered) has nothing to draft: it leaves the queue,
+        and new activity from the customer puts it back. A closed case's last learning pass still runs."""
+        keep: list[Case] = []
+        idle: list[str] = []
+        for c in cases:
+            if c.kind == "customer" and c.waiting_since is None and not (c.meta or {}).get("learning_pending"):
+                idle.append(c.id)
+            else:
+                keep.append(c)
+        if idle:
+            with self.db.session() as s:
+                for c in s.scalars(select(Case).where(Case.id.in_(idle))):
+                    c.needs_attention = False
+            for case_id in idle:
+                self.db.audit(self.config.organization_id, "athena", "case.unqueued", case_id, reason="nobody is waiting on the team")
+        keep.sort(key=lambda c: c.waiting_since or c.last_inbound_at or c.created_at, reverse=True)
+        keep.sort(key=lambda c: SEVERITY_ORDER.get(c.severity, 9))  # stable: newest first within each severity
+        return keep
 
     def brain_down(self, reason: str | None, *, waiting: int = 0) -> None:
         """Record that the team's AI is unreachable (Settings → Health shows it), or clear that with `reason=None`.
@@ -432,7 +468,13 @@ class Athena:
             finally:
                 self._tasks.pop(key, None)
 
+        def done(task: asyncio.Task[Any]) -> None:
+            coro.close()  # stopped before the run began (Athena stopping): close it rather than leave it never awaited
+            if self._tasks.get(key) is task:
+                self._tasks.pop(key, None)
+
         self._tasks[key] = asyncio.create_task(runner())
+        self._tasks[key].add_done_callback(done)
         return 1
 
     def _within_budget(self, key: str) -> bool:

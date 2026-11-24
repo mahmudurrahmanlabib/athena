@@ -130,6 +130,10 @@ class ProactiveConfig(BaseModel):
     max_concurrent_runs: int = 3
     daily_briefing_hour: int | None = 8  # local hour; None disables
     investigate_incidents: bool = True
+    # How many runs the loop starts, so a backlog (the model back after an outage) is worked a few cases at a time,
+    # newest wait first, instead of all at once. Cases a person starts by hand don't count.
+    max_starts_per_tick: int = 5
+    max_starts_per_hour: int = 60  # a rolling hour
 
 
 class WebConfig(BaseModel):

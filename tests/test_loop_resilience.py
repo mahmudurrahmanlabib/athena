@@ -178,3 +178,34 @@ async def test_out_of_credits_marks_the_provider_down(tmp_path, monkeypatch):
     with pytest.raises(BrainUnavailable, match="out of credits"):
         await a.ask("hi")
     assert not a.brain.available and a.brain.provider.unavailable_reason == "openrouter is out of credits (402)"
+
+
+async def test_a_backlog_is_worked_gradually_newest_first(athena):
+    from datetime import timedelta
+
+    from athena.db import now
+
+    ids = [(await athena.ingest(message_event(f"Problem {i}", thread=f"t{i}", key=f"m{i}"))).case_id for i in range(50)]
+    start = now() - timedelta(days=3)
+    with athena.db.session() as s:
+        for n, case_id in enumerate(ids):
+            c = s.get(Case, case_id)
+            c.waiting_since = start + timedelta(minutes=n)  # later in the list: waiting since later
+            c.last_inbound_at = start + timedelta(minutes=n)
+            if n % 5 == 4:  # ten the team already answered: nobody is waiting on them
+                c.waiting_since = None
+    answered = {case_id for n, case_id in enumerate(ids) if n % 5 == 4}
+    waiting = [case_id for case_id in ids if case_id not in answered]
+    athena.config.proactive.max_starts_per_hour = 7
+    athena.brain.provider._client = SlowClient()
+    try:
+        assert (await athena.tick())["started"] == 5
+        assert set(athena._tasks) == {f"case:{case_id}" for case_id in waiting[-5:]}  # the newest waits first
+        assert not any(flagged(athena, case_id) for case_id in answered)  # nothing to draft: off the queue
+        assert len(athena.db.kv_get("proactive", "starts")) == 5
+        assert (await athena.tick())["started"] == 2  # 7 an hour: two more this hour
+        assert set(athena._tasks) == {f"case:{case_id}" for case_id in waiting[-7:]}
+        assert (await athena.tick())["started"] == 0
+    finally:
+        await athena.stop()
+    assert all(flagged(athena, case_id) for case_id in waiting)  # the stopped runs are queued again
