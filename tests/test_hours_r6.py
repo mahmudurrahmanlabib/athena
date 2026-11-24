@@ -362,7 +362,7 @@ def test_the_first_day_step_is_the_same_editor(sam, athena):
     assert "Enable working hours" in html and "/static/hours.css" in html and "data-tz-detect" in html
     r = sam.post("/welcome/hours", data=form(token(html), mon=[("08:00", "12:00"), ("13:00", "17:00")], sat=([("10:00", "14:00")], "home")),
                  follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"].startswith("/welcome/")
+    assert r.status_code == 303 and r.headers["location"] == "/morning?done=welcome"  # hours is the last step without a Slack bot
     p = get_profile(athena.db, uid(athena, "sam"))
     assert p.working_days() == ["mon", "sat"] and p.onboarding_done("hours") and p.weekly_hours() == 12
     r = sam.post("/welcome/hours", data=form(token(html), mon=[("08:00", "08:00")]))

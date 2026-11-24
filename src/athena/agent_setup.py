@@ -1,5 +1,5 @@
-"""A person's own setup after their first sign-in (/welcome, web/agent.py): Crisp, their own FreeScout (round 5, when
-the team set it up), their own AI, hours, Slack.
+"""A person's own setup after their first sign-in (/welcome, web/agent.py): their own FreeScout (round 5, when the team
+set it up), Crisp (when a Crisp website is connected), their own AI, hours, Slack (when the team's Slack bot is).
 
 The steps (ui.AGENT_SETUP_STEPS, keys from profile.ONBOARDING_STEPS) each save through profile.mark_onboarding and can
 be skipped and revisited. What each one changes:
@@ -37,9 +37,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("athena.agent_setup")
 
-STEPS = ("crisp", "claude", "hours", "slack")  # the steps after the password, in order
-# Round 5: "Connect your FreeScout" comes after Crisp once the team's freescout-mcp is set up (freescout_people.py).
-WITH_FREESCOUT = ("crisp", "freescout", "claude", "hours", "slack")
+STEPS = ("crisp", "claude", "hours", "slack")  # the steps after the password, in order, when every one applies
+# Round 5: "Connect your FreeScout" once the team's freescout-mcp is set up (freescout_people.py). The order the owner
+# chose: FreeScout, Crisp, your AI, hours (then Slack). steps_for() keeps only the ones this install can use.
+WITH_FREESCOUT = ("freescout", "crisp", "claude", "hours", "slack")
 NOTIFY_LEVELS = ("all", "important", "briefing")  # team.NOTIFY_LEVELS
 NOTIFY_LABELS = {"all": "Everything", "important": "Important only", "briefing": "Briefing only"}
 DAY_LABELS = DAY_SHORT  # profile.py has the day names; kept here for older imports
@@ -95,10 +96,14 @@ def wizard_steps(profile: Profile, base: list[dict[str, Any]]) -> list[dict[str,
 
 
 def steps_for(athena: Athena) -> tuple[str, ...]:
-    """The steps this team's people see: Connect your FreeScout only once an Admin set up the team's freescout-mcp."""
+    """The steps this team's people see, from what the install has: Connect your FreeScout once an Admin set up the
+    team's freescout-mcp, Crisp once a Crisp website is connected, Slack once the team's Slack bot is (the step links a
+    Slack account only, so a Mattermost bot doesn't bring it). Your AI and your hours always apply."""
     from .freescout_people import available
 
-    return WITH_FREESCOUT if available(athena) else STEPS
+    kinds = {c.type for c in athena.connectors.all()}
+    has = {"freescout": available(athena), "crisp": "crisp" in kinds, "slack": "slack" in kinds}
+    return tuple(s for s in WITH_FREESCOUT if has.get(s, True))
 
 
 def next_step(profile: Profile, after: str | None = None, steps: tuple[str, ...] = STEPS) -> str | None:

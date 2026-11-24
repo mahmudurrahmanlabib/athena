@@ -26,6 +26,7 @@ from .. import restart
 from ..config import FEATURES, REMOVE_KEY, item_key
 from ..config_layer import ITEM_FIELD, LIVE, ConfigError, FieldSpec, Form, Item, path_str, raw_get
 from ..identity import Principal
+from ..readiness import waiting_for
 from .ui import ICONS, SettingsLink, add_settings_link
 
 if TYPE_CHECKING:
@@ -276,7 +277,12 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
             elif spec.kind == "features":
                 flags = self.eff.get("features") or {}
                 f["flags"] = [{"name": n, "desc": d, "on": bool(flags.get(n)), "id": slug(f"features.{n}"),
-                               "source": self.source(["features", n])} for n, d in FEATURES.items()]
+                               "source": self.source(["features", n]), "waiting": waiting_for(athena, n) if flags.get(n) else []}
+                              for n, d in FEATURES.items()]
+                # Working first, then what is on but has nothing to work on yet (and what for), then what is off.
+                f["groups"] = [(title, [x for x in f["flags"] if test(x)]) for title, test in (
+                    ("Working", lambda x: x["on"] and not x["waiting"]), ("On, waiting for something", lambda x: x["on"] and x["waiting"]),
+                    ("Off", lambda x: not x["on"]))]
                 f["unknown"] = sorted(set(flags) - set(FEATURES))
             if spec.key_ref:
                 f["key"] = layer.key_status(segs, self.cfg)

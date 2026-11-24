@@ -29,6 +29,7 @@ from .db import Approval, Case, Customer, Draft, Knowledge, Product, now
 from .db_learning import DraftEdit
 from .knowledge import product_clause
 from .policy import Level
+from .readiness import ready
 from .redact import redact_personal
 from .tooling import Tool, ToolContext, schema
 
@@ -326,7 +327,7 @@ class Learning:
     async def tick(self) -> dict[str, int]:
         """Weekly: propose style profiles. Daily: look for saved replies."""
         out = {"profiles": 0, "saved_replies": 0}
-        if not self.enabled:
+        if not self.enabled or not ready(self.athena, FEATURE):  # nothing to learn from before a first approved reply
             return out
         today, week = now().date().isoformat(), now().strftime("%G-W%V")
         if self.db.kv_get("learning", "saved_replies_day") != today:

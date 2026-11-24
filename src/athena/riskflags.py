@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from .db import AuditEvent, Case, Customer, Message, now
 from .db_flags import CaseFlag
 from .events import OPEN_STATUSES
+from .owner_sla import send_private
 from .ownership import owner_now
 from .policy import Level
 from .signals import detect
@@ -189,7 +190,8 @@ class RiskFlags:
             case_id = case.id
         if long_wait:
             return
-        # TODO(phase1): DM the lead or on-call person (team_members) once Hello Athena DMs exist.
+        if person is not None and await send_private(self.athena, person.id, text):
+            return  # the lead (or the on-call person) heard it in their own DM; the team channel doesn't need it
         await self.athena.dispatcher.notify_team(text, case=case_id, kind="risk_flag")
 
     # ----- rules, every tick ------------------------------------------------------------

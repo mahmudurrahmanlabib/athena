@@ -26,6 +26,7 @@ from .db import Case, Customer, Draft, Knowledge, Message, Product, now
 from .db_sources import ProductSource
 from .issues import _repo_from_url
 from .policy import Level
+from .readiness import ready
 from .redact import redact_personal
 from .tooling import Tool, ToolContext, schema
 
@@ -218,8 +219,8 @@ class DocsGaps:
                      handler, Level.TEMPLATED, "edit")]
 
     def tick(self) -> list[str]:
-        """Scan once a day."""
-        if not self.enabled:
+        """Scan once a day, once there is something to scan (readiness.py)."""
+        if not self.enabled or not ready(self.athena, FEATURE):
             return []
         today = now().date().isoformat()
         if self.db.kv_get("docs_gaps", "last_scan") == today:

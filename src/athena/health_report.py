@@ -299,6 +299,8 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
          f"{len(unknown)} unknown" if unknown else "No unknown flags", "warn" if unknown else "ok")
     if not unknown:
         _check(g, "ok", "every flag is known")
+    for name, needs in (collected.get("features_waiting") or {}).items():  # on, with nothing to work on yet (readiness.py)
+        _row(g, name.replace("_", " ").capitalize(), "Waiting for " + " and ".join(needs), "Waiting", "muted")
 
     # statuses, summary
     order = {"bad": 0, "warn": 1, "ok": 2}

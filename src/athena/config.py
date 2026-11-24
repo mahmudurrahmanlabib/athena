@@ -191,6 +191,44 @@ FEATURES: dict[str, str] = {
     "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the product and the person allow it (autosend.py)",
 }
 
+# What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
+# One row per flag in FEATURES; () when switching it on is enough. A new flag gets its row in the same commit. Needs:
+#   "team_ai"  "knowledge"  "sent_drafts"  "resolved_cases"  "triaged_cases"  "n8n_tool"
+#   "connector:<type>"  "setting:<dotted.path>"  "product_setting:<dotted.path>"  "feature:<flag>"
+# and "a|b" when either will do.
+FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
+    "slack_bot": ("connector:slack",),
+    "chat_routing": (),
+    "crisp_history": ("connector:crisp",),
+    "hello_athena": ("connector:slack|connector:mattermost",),
+    "mattermost_bot": ("connector:mattermost",),
+    "accounts": (),
+    "team_scope": ("feature:accounts",),
+    "connector_store": (),
+    "product_onboarding": (),
+    "marketplace": ("connector:marketplace",),
+    "github_drafts": (),
+    "docs_drafts": ("resolved_cases|knowledge",),
+    "release_followups": (),
+    "edit_learning": ("sent_drafts",),
+    "vuln_watch": (),
+    "csat_survey": ("resolved_cases",),
+    "voice_of_customer": ("triaged_cases",),
+    "review_prompts": ("setting:feedback.reviews.invite_url|product_setting:feedback.invite_url",),
+    "risk_flags": (),
+    "n8n_tools": ("n8n_tool",),
+    "product_levels": (),
+    "hybrid_search": ("knowledge",),
+    "setup_ui": ("feature:accounts",),
+    "remote_mcp": ("feature:accounts",),
+    "background_work": (),
+    "companion_services": (),
+    "watched_pages": (),
+    "webwatch_js": (),
+    "owner_sla": (),
+    "auto_send": ("feature:accounts", "product_setting:auto_send"),
+}
+
 
 class TeamConfig(BaseModel):
     """"Hello Athena" DMs (features.hello_athena)."""

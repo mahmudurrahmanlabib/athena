@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from .config import FEATURES
 from .db import Event
 from .events import MAX_ATTEMPTS
+from .readiness import readiness
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -67,6 +68,9 @@ def collect(athena: Athena) -> dict[str, Any]:
         checks.append(Check("warn", "features", f"features.{name} isn't a feature this version knows (typo?)"))
     for name, flag in athena.connectors.gated.items():
         checks.append(Check("warn", "connectors", f"{name} is off until `features: {{{flag}: true}}`"))
+    waiting = {name: r["waiting_for"] for name, r in readiness(athena).items() if not r["ready"]}
+    for name, needs in waiting.items():  # information, never a failure: the feature simply has nothing to work on yet
+        checks.append(Check("ok", "features", f"{name} is on but waiting for {' and '.join(needs)}"))
     if not athena.connectors.with_capability("notify"):
         checks.append(Check("warn", "connectors", "no team channel: approvals and alerts only show in the console"))
     if not athena.connectors.with_capability("deliver"):
@@ -101,7 +105,7 @@ def collect(athena: Athena) -> dict[str, Any]:
     out = {"checks": [asdict(c) for c in sorted(checks, key=lambda c: order[c.level])],
            "model": {"describe": brain.describe(), "available": brain.available, "reason": reason},
            "connectors": connectors, "mcp_servers": mcp,
-           "features": {k: bool(cfg.features.get(k)) for k in FEATURES},
+           "features": {k: bool(cfg.features.get(k)) for k in FEATURES}, "features_waiting": waiting,
            "public_url": cfg.web.public_url, "webhooks": athena.db.kv_get("health", "webhooks")}
     from .health_report import report
 

@@ -112,7 +112,7 @@ Behind `features: {auto_send: true}` (and accounts). A person can let Athena sen
 - **Case memory.** Past resolutions (root cause and fix) are searchable with `search_cases`.
 - **Learning from edits** (flag `edit_learning`). Reviewers' edits are kept and tagged. They feed proposed corrections, saved replies, and a weekly style profile per product that a lead approves. `/api/metrics` reports how many drafts went out unedited, per product and per reviewer. See [PRODUCTS.md](PRODUCTS.md).
 - **Docs gaps and releases** (flags `docs_drafts` and `release_followups`). Recurring problems with no docs open a gap with a draft, and `open_docs_pr` opens draft PRs only. Releases are matched to the cases and known issues they fix. Follow-ups wait until a release is deployed, and each release has a readiness checklist. See [PRODUCTS.md](PRODUCTS.md).
-- **Products and onboarding** (flag `product_onboarding`). Athena crawls each product's sources and imports its internal KB. Internal entries are never quoted to customers. She then writes a brief where every line is cited and proposes settings, which a lead approves. See [PRODUCTS.md](PRODUCTS.md).
+- **Products and onboarding** (flag `product_onboarding`). Athena crawls each product's sources and imports its internal KB. The crawler is `src/athena/crawl.py`: sitemap first, then same-site links, robots.txt obeyed, private addresses refused, and a page cap per source (`page_cap` in the source's settings; by default 100 pages for a website, 300 for docs, 20 for a changelog, 3 for pricing and 1 for a status page, at most 2,000). Internal entries are never quoted to customers. She then writes a brief where every line is cited and proposes settings, which a lead approves. See [PRODUCTS.md](PRODUCTS.md).
 
 ## Engineering coordination
 
@@ -155,7 +155,7 @@ Three flags, switched on separately. Per-product switches live in the product's 
   - the satisfaction trend over four weeks
 - **Review invites** (`review_prompts`) follow [Trustpilot's guidelines for businesses](https://ca.corporate.trustpilot.com/legal/for-businesses/guidelines-for-businesses):
   - **Who:** every customer whose case closes is considered once. The eligibility check takes no rating, sentiment or flag, by design.
-  - **Skipped:** customers who opted out, customers invited within `cooldown_days` (default 180), products with invites off, and cases with no review link or no channel. Each skip is recorded with its reason.
+  - **Skipped:** customers who opted out, customers invited within `cooldown_days` (default 180), products with invites off, and cases with no review link or no channel. Each skip is recorded with its reason. With no review link anywhere (`feedback.reviews.invite_url` or a product's `invite_url`), invites aren't considered at all and nothing is recorded; Settings shows the flag as waiting for one.
   - **Approval:** the invite is drafted at L3 for the engineer who handled the case, and goes out only when approved (`review_prompt` notice with the draft).
   - **Template lint:** templates are checked at config load and again after rendering. Asking for a positive or 5-star review, inviting only happy customers, or offering any incentive fails the check, and every template must carry `{invite_url}` and `{opt_out_url}`.
   - **Opting out:** the customer replies "stop" or uses the opt-out page.
@@ -400,13 +400,13 @@ All of these are computed from operational records, never estimated by the model
 - **Databases.** SQLite (WAL) by default, PostgreSQL optional.
 - **Packaging.** A Docker image with a health check, Docker Compose with an optional Postgres profile, a systemd unit with sandboxing, and a CI workflow running lint and tests on Python 3.11–3.13.
 - **One config file.** Everything lives in `athena.yaml`, with an annotated example (`athena init`). Secrets stay in `.env`.
+- **What each flag waits for.** Every flag says what it needs on this install (`FEATURE_NEEDS` in `src/athena/config.py`, worded by `src/athena/readiness.py`): a Crisp or Slack connection, the team's AI, knowledge, a first approved reply, a case resolved with evidence, a review link. Settings → Configuration → Features groups the flags into *Working*, *On, waiting for something* (with what for) and *Off*, and the Health page lists the waiting ones. Nothing here is a failure. The feedback, docs gap and learning routines skip their run until what they need is there (checked every five minutes).
 - **Operational commands.** `athena doctor` for setup checks, `athena demo` to try it, `GET /healthz` for monitoring.
 - **Tests.** 123 tests covering intake, approvals, delivery, the supervisor, the agent loop, ACP, the browser chat (Vercel AI SDK and AG-UI), the terminal UI, webhooks, voice, MCP, knowledge, redaction, and every model provider. No network or API key is needed.
 
 ## Not included yet
 
 - **Meetings:** live meeting attendance and transcript connectors. Calendars are read-only and limited: Your account → Calendar reads a private iCal address (Google Calendar's secret address, and TidyCal bookings through it) for single events in the next 7 days, reminds people by DM before each meeting and holds nudges during meetings. Repeating and all-day events aren't read yet.
-- **Retrieval:** a documentation-site crawler. (Vector retrieval is `hybrid_search`, above.)
 - **Trackers and deploys:** Linear and Jira connectors, and deploy-event ingestion to distinguish *released* from *deployed* automatically.
 - **Facebook Pages:** direct publishing through the Graph API. Use an MCP server or a custom connector in the meantime.
 - **Teams and evaluation:** per-team queues and assignment rules, RBAC by team, and an agent evaluation suite.

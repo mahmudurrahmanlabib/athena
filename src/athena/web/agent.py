@@ -206,7 +206,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         user, profile = person(p)
         ctx.setdefault("profile", profile)
         order = setup.steps_for(athena)
-        i = order.index(step)
+        i = order.index(step) if step in order else 0  # a step this install doesn't offer still opens from a saved link
         steps = setup.wizard_steps(profile, [s for s in ui.AGENT_SETUP_STEPS if s["key"] in ("password", *order)])
         from .. import ai_connections, freescout_people
 
