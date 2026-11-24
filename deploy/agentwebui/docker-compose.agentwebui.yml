@@ -15,6 +15,12 @@
 #   ATHENA_CONSOLE_COOKIE=athena_session        # one sign-in for the chat and the console
 #   ATHENA_CONSOLE_URL=https://athena.example.com/account
 # and in athena.yaml, web.trusted_proxies: [<this project's Docker network>] so sign-in limits see the real address.
+# Claude Code itself as a second agent, for the people named, each on their own connected Claude sign-in (Connect
+# your AI) and in their own folder; also in agentwebui.env:
+#   AGENT_CLAUDE_COMMAND=/opt/athena/bin/athena ai-exec --person {person} claude-code -- claude-agent-acp
+#   AGENT_CLAUDE_NAME=Claude Code
+#   AGENT_CLAUDE_CWD=/work/people/{person}
+#   AGENT_CLAUDE_PEOPLE=sam@example.com          # comma list of emails or account ids
 services:
   agentwebui:
     build:

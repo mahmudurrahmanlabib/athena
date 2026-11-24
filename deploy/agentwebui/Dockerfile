@@ -1,6 +1,9 @@
 # Athena's chat app: webui/ (Athena's copy of github.com/HackersHostel/AgentWebUI, see webui/UPSTREAM.md) with
 # Athena as its ACP agent. Build context: this repository; webui/ comes in as the `agentwebui` build context
-# (docker-compose.agentwebui.yml and docker-compose.yml set it). Its only agent is Athena.
+# (docker-compose.agentwebui.yml and docker-compose.yml set it). Its agents: Athena, and Claude Code as each person's
+# own (AGENT_CLAUDE_*: `athena ai-exec` runs claude-agent-acp on that person's connected Claude sign-in).
+# Node 22 for the agent CLIs (claude-agent-acp needs 22 or later; Debian's own is 20).
+FROM node:22.23.5-trixie-slim AS node
 FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates openssh-client \
@@ -11,15 +14,21 @@ RUN useradd --create-home --uid 10001 agentwebui \
  && mkdir -p /data /work /athena-data && chown agentwebui /data /work /athena-data
 
 # The agent CLIs people connect their own AI to (Connect your AI): Claude Code and Codex. Their chats run in this
-# container (`athena acp`), each with that person's own sign-in.
+# container (`athena acp`), each with that person's own sign-in. With claude, also claude-agent-acp: Claude Code
+# itself as a chat app agent (AGENT_CLAUDE_COMMAND), one process per person.
 ARG AGENTS="claude"
 ARG CLAUDE_CODE_VERSION=2.1.322
+ARG CLAUDE_AGENT_ACP_VERSION=0.106.0
 ARG CODEX_VERSION=0.163.0
-RUN if [ -n "$AGENTS" ]; then \
-      apt-get update && apt-get install -y --no-install-recommends nodejs npm \
-      && case ",$AGENTS," in *",claude,"*) npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION";; esac \
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && if [ -n "$AGENTS" ]; then \
+      case ",$AGENTS," in *",claude,"*) npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" \
+                                           "@agentclientprotocol/claude-agent-acp@$CLAUDE_AGENT_ACP_VERSION";; esac \
       && case ",$AGENTS," in *",codex,"*) npm install -g "@openai/codex@$CODEX_VERSION";; esac \
-      && npm cache clean --force && rm -rf /var/lib/apt/lists/*; \
+      && npm cache clean --force; \
     fi
 
 # Athena in its own virtualenv, so its dependencies stay apart from AgentWebUI's.

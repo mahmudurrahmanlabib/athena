@@ -22,7 +22,7 @@ from aiohttp import web
 
 from . import __version__, athena, athena_auth, product_folders, workspace
 from .acp import AgentError, AgentProcess, Agents, Session, choices_of, restrict_models
-from .config import Settings, is_loopback
+from .config import Agent, Settings, is_loopback
 from .providers import ProviderError, Providers
 from .store import Store
 from .turns import Turn
@@ -426,15 +426,17 @@ async def config(request: web.Request) -> web.Response:
     settings = request.app[SETTINGS]
     agents = request.app[AGENTS]
     store = request.app[STORE]
+    person = await athena.person_id(request)
+    usable = [a for a in settings.agents if await _usable(request, a)]
     if request.query.get("refresh"):
         request.app[PROVIDERS].forget()
     return web.json_response({
         "models": await request.app[PROVIDERS].models(),
         "providers": await request.app[PROVIDERS].summary(),
         "agents": [{"id": a.id, "name": a.name, "cwd": a.cwd, "command": " ".join(a.command), "model": a.model,
-                    "running": agents.get(a.id).running,
+                    "running": bool((process := agents.get(a.id, person)) and process.running),
                     "options": store.agent_options(a.id) if athena.shared_menu(request.app, a.id) else None}
-                   for a in settings.agents],
+                   for a in usable],
         "workspace": settings.workspace,
         "roots": workspace.roots(settings),
         "user_name": settings.user_name,
@@ -457,7 +459,7 @@ async def agent_options(request: web.Request) -> web.Response:
     """What an agent offers (models, effort, toggles). From the cache, or by starting it once and asking."""
     settings = request.app[SETTINGS]
     agent = settings.agent(request.match_info["id"])
-    if agent is None:
+    if agent is None or not await _usable(request, agent):
         return _error(404, "no such agent")
     store = request.app[STORE]
     key = await athena.options_key(request, agent.id)
@@ -467,10 +469,12 @@ async def agent_options(request: web.Request) -> web.Response:
     cached = store.agent_options(key) if fresh else None
     if cached is not None and not request.query.get("refresh"):
         return web.json_response({"options": cached})
-    process = request.app[AGENTS].get(agent.id)
-    assert process is not None
+    process = request.app[AGENTS].get(agent.id, await athena.person_id(request))
+    if process is None:
+        return _error(404, "no such agent")
+    _own_folder(process.spec.cwd)
     try:
-        _, session, _ = await process.open(agent.cwd if os.path.isdir(agent.cwd) else settings.workspace,
+        _, session, _ = await process.open(process.spec.cwd if os.path.isdir(process.spec.cwd) else settings.workspace,
                                            meta=await athena.person_meta(request, agent.id))
     except AgentError as exc:
         return _error(502, str(exc))
@@ -535,8 +539,11 @@ async def create_chat(request: web.Request) -> web.Response:
         chat_config = _model_params(body.get("config"))
     elif kind == "agent":
         agent = settings.agent(target)
-        if agent is None:
+        if agent is None or not await _usable(request, agent):
             return _error(422, f"unknown agent {target!r}")
+        if agent.per_person:  # its folder is the person's own: /work/people/{person}
+            agent = agent.for_person(await athena.person_id(request) or "")
+            _own_folder(agent.cwd)
         chosen = None if settings.lock_folder else body.get("cwd") or (project and project["folder"])
         cwd = os.path.expanduser(str(chosen or agent.cwd))
         if own := _product_home(request.app, project):  # Athena: a product's chats work in its folder
@@ -565,6 +572,35 @@ async def create_chat(request: web.Request) -> web.Response:
         kind, target, cwd, str(body.get("title") or "")[:200], chat_config, project_id, "t" if temporary else "",
         owner=person or "")
     return web.json_response(_live(request.app, chat, person), status=201)
+
+
+async def _usable(request: web.Request, agent: Agent) -> bool:
+    """Whether the signed-in person sees and may use this agent (AGENT_<ID>_PEOPLE)."""
+    if not agent.people:
+        return True
+    return agent.allows(await athena.person_id(request), await athena.person_email(request))
+
+
+def _own_folder(cwd: str) -> None:
+    """A per-person agent's folder (AGENT_<ID>_CWD with {person}) is made the first time its person needs it."""
+    if cwd and not os.path.isdir(cwd):
+        with contextlib.suppress(OSError):
+            Path(cwd).mkdir(parents=True, exist_ok=True)
+
+
+def _process(app: web.Application, chat: dict[str, Any]) -> AgentProcess | None:
+    """The process that runs an agent chat: for an agent per person, its owner's own."""
+    if chat["kind"] != "agent":
+        return None
+    return app[AGENTS].get(chat["target"], chat.get("owner") or None)
+
+
+async def _may_use(request: web.Request, chat: dict[str, Any]) -> None:
+    """Refuse a message to an agent this person may no longer use (taken off AGENT_<ID>_PEOPLE)."""
+    agent = request.app[SETTINGS].agent(chat["target"]) if chat["kind"] == "agent" else None
+    if agent is not None and not await _usable(request, agent):
+        raise web.HTTPForbidden(text=json.dumps({"error": f"{agent.name} isn't available to you"}),
+                                content_type="application/json")
 
 
 def _product_home(app: web.Application, project: dict[str, Any] | None) -> str:
@@ -605,7 +641,7 @@ async def get_chat(request: web.Request) -> web.Response:
     store = _store(request.app, chat["id"])
     body = {**_live(request.app, chat, await athena.person_id(request)), "messages": store.messages(chat["id"])}
     if chat["kind"] == "agent":
-        process = request.app[AGENTS].get(chat["target"])
+        process = _process(request.app, chat)
         state = process.state(chat["session_id"]) if process else None
         if state is not None and state["config"] is None:
             state["config"] = _overlay(request.app[STORE].agent_options(chat["target"]), chat["config"])
@@ -722,6 +758,7 @@ def _attachments(app: web.Application, raw: Any, person: str | None = None) -> l
 async def send_message(request: web.Request) -> web.StreamResponse:
     """Send a message. With `edit`, it is a new version of that earlier message: the thread forks there."""
     chat = await _chat_for(request)
+    await _may_use(request, chat)
     body = await _body(request)
     text = str(body.get("text") or "").strip()
     files = _attachments(request.app, body.get("files"), await athena.person_id(request))
@@ -755,6 +792,7 @@ async def send_message(request: web.Request) -> web.StreamResponse:
 async def retry_reply(request: web.Request) -> web.StreamResponse:
     """Answer a message again. The new reply is another version beside the old one."""
     chat = await _chat_for(request)
+    await _may_use(request, chat)
     if chat["id"] in request.app[TURNS]:
         return _error(409, "a reply is still running in this chat")
     store = _store(request.app, chat["id"])
@@ -798,7 +836,7 @@ def _start(app: web.Application, chat: dict[str, Any], message: dict[str, Any], 
 
 async def set_mode(request: web.Request) -> web.Response:
     chat = await _chat_for(request)
-    process = request.app[AGENTS].get(chat["target"]) if chat["kind"] == "agent" else None
+    process = _process(request.app, chat)
     if process is None:
         return _error(422, "only an agent chat has modes")
     try:
@@ -821,7 +859,7 @@ async def set_config(request: web.Request) -> web.Response:
     if not isinstance(value, (str, bool)):
         return _error(422, "the value must be text or true/false")
     store = _store(request.app, chat["id"])
-    process = request.app[AGENTS].get(chat["target"])
+    process = _process(request.app, chat)
     session = process.sessions.get(chat["session_id"]) if process and process.running else None
     if request.app[SETTINGS].lock_model and _is_model_option(
             (session.config if session is not None else None) or request.app[STORE].agent_options(chat["target"]),
@@ -879,7 +917,7 @@ async def cancel_chat(request: web.Request) -> web.Response:
         return web.Response(status=204)
     turn.cancelled = True
     turn.cancel_questions()
-    process = request.app[AGENTS].get(chat["target"]) if chat["kind"] == "agent" else None
+    process = _process(request.app, chat)
     if process is None:
         turn.task.cancel()
     else:
@@ -1401,7 +1439,7 @@ async def _run(app: web.Application, chat: dict[str, Any], message: dict[str, An
                 else:
                     turn.add_text("text" if kind == "delta" else "thought", value)
         else:
-            process = app[AGENTS].get(chat["target"])
+            process = _process(app, chat)
             if process is None:
                 raise AgentError(f"the agent {chat['target']!r} is no longer in .env")
             session_id, session, lost = await process.open(chat["cwd"], chat["session_id"], meta=acp_meta)

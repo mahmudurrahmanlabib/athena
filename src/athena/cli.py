@@ -124,6 +124,34 @@ def cmd_acp(args: argparse.Namespace) -> None:
     asyncio.run(serve_stdio(_athena(args), proactive=args.proactive))
 
 
+def cmd_ai_exec(args: argparse.Namespace) -> None:
+    """Run a command as one person's own AI: their connected sign-in and their own folder, and none of the server's
+    secrets in its environment. The chat app starts its per-person Claude Code agent this way
+    (AGENT_CLAUDE_COMMAND=athena ai-exec --person {person} claude-code -- claude-agent-acp)."""
+    import shutil
+
+    from . import ai_connections as ai
+
+    command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+    if not command:
+        sys.exit("athena ai-exec: give the command to run after --")
+    if args.provider not in ai.PERSONAL:
+        sys.exit(f"athena ai-exec: {args.provider} is not a personal AI ({', '.join(ai.PERSONAL)})")
+    athena = _athena(args)
+    user = athena.accounts.get(args.person) if athena.accounts is not None else None
+    if athena.accounts is not None and (user is None or user.disabled):
+        sys.exit(f"athena ai-exec: no account {args.person!r}, or it is turned off")
+    try:
+        env = ai.agent_env(athena, args.person, args.provider)
+    except ai.PersonalAIError as exc:
+        sys.exit(str(exc))
+    exe = shutil.which(command[0], path=env.get("PATH"))
+    if exe is None:
+        sys.exit(f"athena ai-exec: {command[0]} was not found")
+    sys.stdout.flush()
+    os.execve(exe, command, env)
+
+
 def cmd_mcp_serve(args: argparse.Namespace) -> None:
     if getattr(args, "http", False):
         _mcp_http(args)
@@ -448,6 +476,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--proactive", action="store_true", help="also run the proactive loop in this process")
     p.set_defaults(fn=cmd_acp)
 
+    p = sub.add_parser("ai-exec", help="run a command as a person's own Claude Code or Codex (the chat app's own agent)")
+    p.add_argument("--person", required=True, help="their account id")
+    p.add_argument("provider", help="claude-code or codex")
+    p.add_argument("argv", nargs=argparse.REMAINDER, help="-- then the command")
+    p.set_defaults(fn=cmd_ai_exec)
+
     p = sub.add_parser("mcp-serve", help="expose Athena's tools as a stdio MCP server (used by the claude-code and codex providers)")
     p.add_argument("--http", action="store_true", help="serve the remote MCP endpoint (/mcp, OAuth) for people's own Claude apps instead")
     p.add_argument("--host")
@@ -526,7 +560,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.config is None and args.command != "init":  # init picks its own target
         args.config = str(config_path())
-    quiet = args.command is None  # an interactive session: keep service logs out of the conversation
+    quiet = args.command in (None, "ai-exec")  # a session, or an agent's stdio: keep service logs out of it
     logging.basicConfig(stream=sys.stderr, level=logging.DEBUG if args.verbose else logging.WARNING if quiet else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     getattr(args, "fn", cmd_chat)(args)

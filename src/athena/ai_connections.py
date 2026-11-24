@@ -416,6 +416,20 @@ def run_env(athena: Athena, user_id: str, provider: str) -> dict[str, str | None
     return env
 
 
+# What a person's own agent process keeps of the server's environment (`athena ai-exec`): only what a CLI needs to
+# run, never the server's keys (ATHENA_SECRET_KEY, connector tokens, model keys) that sit beside them in .env.
+AGENT_ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR")
+
+
+def agent_env(athena: Athena, user_id: str, provider: str) -> dict[str, str]:
+    """The whole environment for an agent that runs as one person (the chat app's own Claude Code agent, started by
+    `athena ai-exec`): a few plain variables of the server's, then that person's sign-in and folder (run_env).
+    Raises PersonalAIError, in words for the person, when they can't use it."""
+    env = {k: v for k, v in os.environ.items() if k in AGENT_ENV_KEEP or k.startswith("LC_")}
+    env.update({k: v for k, v in run_env(athena, user_id, provider).items() if v is not None})
+    return env
+
+
 def note_problem(athena: Athena, user_id: str, provider: str, words: str) -> None:
     if get(athena.db, user_id, provider) is not None:
         _save(athena.db, user_id, provider, status="problem", detail=words[:500], checked_at=now())

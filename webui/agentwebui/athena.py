@@ -82,8 +82,9 @@ CONFIG_POLL_SECONDS = 60  # also asked of /healthz this often, so agents catch u
 
 def athena_agents(settings: Settings) -> tuple[str, ...]:
     """The configured agents that run Athena itself (`athena acp`), whose settings follow Athena's config files."""
-    return tuple(a.id for a in settings.agents
-                 if a.id == "athena" or any(Path(part).name.startswith("athena") for part in a.command[:2]))
+    return tuple(a.id for a in settings.agents  # an agent per person (`athena ai-exec … claude-agent-acp`) isn't Athena
+                 if not a.per_person
+                 and (a.id == "athena" or any(Path(part).name.startswith("athena") for part in a.command[:2])))
 
 
 def setup(app: web.Application, settings: Settings) -> None:
@@ -127,7 +128,16 @@ def shared_menu(app: web.Application, agent_id: str) -> bool:
     her menu is each person's own Claude Code and Codex (round 8), so one person's menu is never shown to another,
     and a menu saved before that change (the team's OpenRouter models) is never shown at all."""
     bridge = app.get(BRIDGE)
+    if bridge is not None and bridge.per_person and _runs_per_person(app, agent_id):
+        return False  # each person runs their own (Agent.per_person): their menu is theirs
     return bridge is None or not bridge.per_person or agent_id not in bridge.agents
+
+
+def _runs_per_person(app: web.Application, agent_id: str) -> bool:
+    from .server import SETTINGS
+
+    agent = app[SETTINGS].agent(agent_id)
+    return agent is not None and agent.per_person
 
 
 async def options_key(request: web.Request, agent_id: str) -> str | None:
@@ -135,8 +145,11 @@ async def options_key(request: web.Request, agent_id: str) -> str | None:
     ("athena@sam"). None: Athena's menu with nobody signed in, which isn't saved."""
     if shared_menu(request.app, agent_id):
         return agent_id
-    meta = await person_meta(request, agent_id)
-    person = ((meta or {}).get("athena") or {}).get("person")
+    if _runs_per_person(request.app, agent_id):
+        person = await person_id(request)
+    else:
+        meta = await person_meta(request, agent_id)
+        person = ((meta or {}).get("athena") or {}).get("person")
     return f"{agent_id}@{person}" if person else None
 
 
@@ -165,6 +178,16 @@ async def person_id(request: web.Request) -> str | None:
     if not person:  # the guard let a session through, so Athena named nobody: never fall back to "everyone"
         raise web.HTTPUnauthorized(text='{"error": "sign in first"}', content_type="application/json")
     return str(person)
+
+
+async def person_email(request: web.Request) -> str:
+    """The signed-in person's email with AUTH_MODE=athena (for AGENT_<ID>_PEOPLE), else ""."""
+    bridge = request.app.get(BRIDGE)
+    if bridge is None or not bridge.per_person:
+        return ""
+    from .athena_auth import session_of, token_of
+
+    return str((((await session_of(request, token_of(request))) or {}).get("user") or {}).get("email") or "")
 
 
 async def directory_ids(request: web.Request) -> set[str] | None:

@@ -560,8 +560,23 @@ class Agents:
         self.idle = idle_minutes * 60
         self._reaper: asyncio.Task[None] | None = None
 
-    def get(self, agent_id: str) -> AgentProcess | None:
-        return self.processes.get(agent_id)
+    def get(self, agent_id: str, person: str | None = None) -> AgentProcess | None:
+        """The agent's process. An agent with {person} in its command (Agent.per_person) has one per person, made
+        the first time that person needs it ("claude@sam"); without a person (or with one that isn't a plain account
+        id) there is none."""
+        process = self.processes.get(agent_id)
+        if process is None or not process.spec.per_person:
+            return process
+        key = f"{agent_id}@{person}"
+        own = self.processes.get(key)
+        if own is None:
+            try:
+                spec = process.spec.for_person(person or "")
+            except ValueError:
+                return None
+            own = self.processes[key] = AgentProcess(spec)
+            own.on_options = process.on_options
+        return own
 
     def start_reaper(self) -> None:
         self._reaper = asyncio.create_task(self._reap())
@@ -569,7 +584,7 @@ class Agents:
     async def _reap(self) -> None:
         while True:
             await asyncio.sleep(min(30, max(self.idle / 4, 1)))
-            for process in self.processes.values():
+            for process in list(self.processes.values()):  # get() may add one while this waits
                 if process.running and not process.busy and time.monotonic() - process.last_used > self.idle:
                     log.info("stopping idle agent %s", process.spec.id)
                     await process.stop()
@@ -594,4 +609,4 @@ class Agents:
     async def close(self) -> None:
         if self._reaper:
             self._reaper.cancel()
-        await asyncio.gather(*(process.stop() for process in self.processes.values()))
+        await asyncio.gather(*(process.stop() for process in list(self.processes.values())))
