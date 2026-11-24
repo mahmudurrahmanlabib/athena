@@ -74,8 +74,36 @@ whether Codex then refuses commands or runs them unsandboxed, could not be check
 
 With question 2's flags this matters much less: Codex has no command tool at all, whatever the sandbox does. To
 check the sandbox anyway, run inside the production container as the server's user:
-`codex sandbox linux -- /bin/cat /etc/hostname` (or `codex sandbox -- ...` in this version) and read whether it runs,
-fails with a sandbox error, or prints a warning.
+`codex sandbox -- /bin/cat /etc/hostname` (in 0.163.0, `codex sandbox [COMMAND]` runs a command in Codex's own
+sandbox for the platform) and read whether it runs, fails with a sandbox error, or prints a warning.
+
+## What changed in Athena (plan 016)
+
+- Codex runs with `--disable shell_tool --disable unified_exec --disable view_image`. A `command_execution` event is
+  treated as a violation anyway: the run stops, `agent_runs.error` says "Codex tried to run a command", and the person
+  gets one line saying so.
+- `athena mcp-serve` gets a configuration without reviewer tokens, the intake token, or connector settings that only
+  check incoming webhooks (`Config.for_mcp_serve`). The few server variables it needs (`ATHENA_SECRET_KEY`, the team's
+  freescout-mcp address and token, `N8N_*` workflow secrets) go in a `.env` beside that file, in a private folder,
+  instead of in the CLI's environment.
+- A person's run starts from a short list of the server's variables (`PATH`, `LANG`, `TZ`, proxies and CA files...)
+  with `HOME` set to their own folder, plus their own sign-in, instead of the whole server environment. The team's
+  model (the server's own `claude` or `codex` sign-in) still gets the server's environment: its sign-in may need any
+  provider variable.
+- Checked end to end with the real `codex` 0.163.0 and Athena's own command line against the fake endpoint: the
+  `athena` tools work through the reduced configuration (`search_knowledge` answered), and `exec_command` and `shell`
+  are `unsupported call`, with no `command_execution` event.
+
+
+## Found on the way: Codex may start its first turn before Athena's tools are ready
+
+In these runs Codex 0.163.0 sent the model its first request **without** the `mcp__athena` tools whenever the MCP
+server took a moment to start (`athena mcp-serve` takes one to two seconds to import and open the database; a stand-in
+server that waits three seconds before answering showed the same). The turn then ran with no Athena tools at all; the
+same happened with the code before this plan. Adding `-c mcp_servers.athena.required=true` made Codex wait for the
+server (and fail the run if it can't start), after which the tools were there. Whether the real OpenAI backend gives
+the server time to start was not checked. Not changed here (outside this plan); worth checking in production with one
+Codex chat that needs a tool, and adding `required=true` if the tools are missing.
 
 ## What the MCP helper inherits (checked with the stand-in MCP server)
 

@@ -29,6 +29,28 @@ log = logging.getLogger("athena.providers.cli")
 
 MCP_SERVER_NAME = "athena"
 AUTH_HINTS = ("not logged in", "please log in", "/login", "invalid api key", "authentication", "unauthorized", "codex login")
+# The server's variables `athena mcp-serve` needs for the chat's tools: the key that decrypts stored secrets (connectors
+# and MCP servers added in the console, people's own FreeScout sign-ins), the team's freescout-mcp, and the N8N_
+# secrets of n8n workflow tools. Nothing else of the server's environment reaches the helper.
+HELPER_ENV = ("ATHENA_SECRET_KEY", "FREESCOUT_MCP_URL", "FREESCOUT_MCP_TOKEN")
+HELPER_ENV_PREFIX = "N8N_"
+
+
+def helper_env() -> dict[str, str]:
+    """HELPER_ENV and N8N_* from the server's environment, where set."""
+    return {k: v for k, v in os.environ.items() if v and (k in HELPER_ENV or k.startswith(HELPER_ENV_PREFIX))}
+
+
+def _env_value(value: str) -> str:
+    """A .env value that config.parse_env_value reads back exactly."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Created with mode 600 from the start, so it is never readable by anyone else, not even for a moment."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
 
 
 class CliProvider(Provider):
@@ -55,13 +77,16 @@ class CliProvider(Provider):
     def mcp_launch(self, req: RunRequest, secrets_dir: Path) -> tuple[str, list[str], dict[str, str]]:
         """How the CLI should start Athena's MCP server for this run.
 
-        The server gets the already-interpolated config (with an absolute database URL) in a private 0700
-        directory that is not the CLI's working directory, so it works even when the CLI doesn't pass our
-        environment through, and no secret ever appears in a command line.
+        The server gets the already-interpolated config, without the secrets it never uses (Config.for_mcp_serve),
+        and a `.env` beside it with the few server variables its tools need (helper_env), both in a private 0700
+        directory that is not the CLI's working directory. So it works although neither CLI passes the server's
+        environment through (a person's run doesn't even have it), and no secret ever appears in a command line.
+        The directory goes when the run ends: a CLI may start the helper more than once in a run.
         """
         cfg_path = secrets_dir / "athena-config.json"
-        cfg_path.write_text(self.config.model_copy(update={"database_url": self.config.db_url}).model_dump_json())
-        os.chmod(cfg_path, 0o600)
+        _write_private(cfg_path, json.dumps(self.config.for_mcp_serve()))
+        if extra := helper_env():
+            _write_private(secrets_dir / ".env", "".join(f"{k}={_env_value(v)}\n" for k, v in extra.items()))
         env = {
             "ATHENA_CONFIG": str(cfg_path),
             "ATHENA_ORIGIN": req.ctx.origin,
@@ -102,13 +127,18 @@ class CliProvider(Provider):
         if self.personal and req.env is None:
             raise BrainUnavailable("a person's own AI runs only that person's chats")
 
+    @staticmethod
+    def run_environment(req: RunRequest) -> dict[str, str]:
+        """A person's run: a few plain variables of the server's, their own folder as HOME and their own sign-in, and
+        nothing else (ai_connections.apply_env). The team's model: the server's environment, whose sign-in it uses."""
+        if req.env is None:
+            return {**os.environ, "NO_COLOR": "1"}
+        from ..ai_connections import apply_env
+
+        return apply_env(req.env)
+
     async def spawn(self, args: list[str], stdin_text: str, cwd: Path, req: RunRequest, on_line: Any) -> tuple[int, str]:
-        env = {**os.environ, "NO_COLOR": "1"}
-        for key, value in (req.env or {}).items():  # the person's own sign-in; None removes the server's
-            if value is None:
-                env.pop(key, None)
-            else:
-                env[key] = value
+        env = self.run_environment(req)
         proc = await asyncio.create_subprocess_exec(*args, cwd=str(cwd), env=env, stdin=asyncio.subprocess.PIPE,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                     limit=64 * 1024 * 1024)
@@ -151,6 +181,8 @@ class CliProvider(Provider):
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
+        if (stopped := pump.exception()) is not None:  # an event handler stopped the run (a refused command)
+            raise stopped
         return proc.returncode or 0, b"".join(stderr_chunks).decode(errors="replace")
 
     def fail(self, code: int, stderr: str, detail: str = "") -> None:
@@ -263,12 +295,27 @@ def _toml(value: Any) -> str:
     return json.dumps(value)
 
 
+# Codex's command tools off (docs/build/CODEX-SANDBOX.md): its read-only sandbox still lets a command read any file the
+# server can, so the model gets no command tool at all. view_image would read an image from any path. MCP tools stay.
+NO_COMMANDS = ("--disable", "shell_tool", "--disable", "unified_exec", "--disable", "view_image")
+COMMAND_REFUSED = "Codex tried to run a command on the Athena server, which it may not do, so I stopped it. Ask again."
+
+
 class CodexProvider(CliProvider):
-    """`codex exec` in a read-only sandbox in an empty directory, with Athena's MCP server added."""
+    """`codex exec` with no command tools, in a read-only sandbox in an empty directory, with Athena's MCP server added."""
 
     name = "codex"
     binary = "codex"
     login_hint = "codex login"
+
+    def command_refused(self) -> Exception:
+        """A command event despite NO_COMMANDS: the run stops. For a person, one line in their chat (not a problem with
+        their sign-in); for the team's model, a failed run."""
+        if self.personal:
+            from ..ai_connections import PersonalAIError
+
+            return PersonalAIError(COMMAND_REFUSED)
+        return ProviderError(COMMAND_REFUSED)
 
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
@@ -281,6 +328,7 @@ class CodexProvider(CliProvider):
                 self.executable() or self.binary, "exec", "--json",
                 "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
                 "--sandbox", "read-only", "-C", str(work), "-o", str(last),
+                *NO_COMMANDS,
                 "-c", 'approval_policy="never"',
                 "-c", 'shell_environment_policy.inherit="none"',
                 "-c", f"mcp_servers.{MCP_SERVER_NAME}.command={_toml(command)}",
@@ -293,13 +341,16 @@ class CodexProvider(CliProvider):
                 argv += ["-m", self.config.model.name]
             argv.append("-")  # prompt on stdin
             prompt = (f"<athena_operating_instructions>\n{self.system_prompt}\n</athena_operating_instructions>\n\n"
-                      "Use only the `athena` MCP tools to act. Do not run shell commands.\n\n" + self.prompt(req))
+                      "Use only the `athena` MCP tools to act.\n\n" + self.prompt(req))
             errors: list[str] = []
 
             async def on_event(ev: dict[str, Any]) -> None:
                 kind = ev.get("type", "")
                 item = ev.get("item") or {}
                 itype = item.get("type") or item.get("item_type") or ""
+                if itype == "command_execution":  # turned off (NO_COMMANDS): if one shows up anyway, the run ends here
+                    log.warning("codex tried to run a command (run %s): %s", req.ctx.run_id, str(item.get("command", ""))[:200])
+                    raise self.command_refused()
                 if kind == "item.started" and itype == "mcp_tool_call":
                     name = item.get("tool", "")
                     result.tool_calls += 1
@@ -318,8 +369,6 @@ class CodexProvider(CliProvider):
                             result.queued_drafts.append(text.split("Queued as draft ")[1].split(";")[0].strip())
                         await req.listener.tool_end(item.get("id", ""), item.get("tool", ""), text[:6000],
                                                     item.get("status") == "failed" or bool(item.get("error")))
-                    elif itype == "command_execution":
-                        await req.listener.thought(f"(codex ran a shell command: {item.get('command', '')})")
                 elif kind == "turn.completed":
                     usage = ev.get("usage") or {}
                     result.input_tokens += int(usage.get("input_tokens") or 0)
