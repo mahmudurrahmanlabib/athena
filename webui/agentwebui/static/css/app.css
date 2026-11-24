@@ -336,6 +336,12 @@ a.crumb-root:hover { background: var(--bg-hover); color: var(--tx); }
 .out-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; border-top: 1px solid var(--line); font-size: 12.5px; }
 .out-row .g { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prose img[data-zoom] { cursor: zoom-in; }
+/* an image from another site waits for a click (markdown.js): its placeholder until then */
+.prose img[data-src]:not([src]) { display: none; }
+.prose .img-hold { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px; border: 1px dashed var(--line-2); border-radius: 8px;
+  background: var(--bg-raised); color: var(--tx-2); font: inherit; font-size: 12.5px; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
+.prose .img-hold:hover { background: var(--bg-hover); color: var(--tx); }
+.prose .img-hold:focus-visible { outline: 2px solid var(--ac-line); outline-offset: 1px; }
 .code-preview { display: block; width: 100%; height: 360px; border: 0; background: #fff; }
 .read-aloud { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 10px 6px 4px; border-radius: 10px; background: var(--bg-raised); border: 1px solid var(--line); }
 .read-aloud .stop-sq { width: 10px; height: 10px; border-radius: 2px; background: var(--tx-2); }

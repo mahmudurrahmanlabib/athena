@@ -4,6 +4,7 @@ import { html, useState, useMemo, useEffect, useRef, store, useStore, cx, copyTe
 import { Icon } from './icons.js';
 import { Logo, targetLogo, agentLogo } from './logos.js';
 import { Menu, MenuItem, MenuSep, useToggle } from './ui.js';
+import { Component } from '../vendor/preact-htm.js';
 import { parse, highlight } from './markdown.js';
 import { Choices } from './choices.js';
 import { ReadAloud, useVoiceSupport } from './voice.js';
@@ -94,8 +95,29 @@ function AgentHead({ chat }) {
     <span style="color: var(--tx-3)">external agent · in ${basename(chat.cwd)}</span></div>`;
 }
 
+// If a reply (or a Markdown file's preview) can't be drawn, it shows as plain text instead of taking the whole chat
+// down with it: nothing else catches an error while rendering.
+export class ShowAsText extends Component {
+  constructor(props) { super(props); this.state = { failed: false }; }
+  componentDidCatch(error) {
+    console.error(error);
+    this.setState({ failed: true });
+  }
+  render({ text, note, children }, { failed }) {
+    if (!failed) return children;
+    return html`<div class="prose"><p class="meta">${note || 'This reply couldn’t be shown as formatted text.'}</p><pre>${text || ''}</pre></div>`;
+  }
+}
+
 // One assistant reply: saved (message) or streaming (live).
-export function Reply({ chat, message, live, last }) {
+export function Reply(props) {
+  const { message, live } = props;
+  const parts = live ? live.parts : message?.parts || [];
+  const text = parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n') || message?.content || '';
+  return html`<${ShowAsText} text=${text}><${ReplyBody} ...${props} /><//>`;
+}
+
+function ReplyBody({ chat, message, live, last }) {
   const parts = live ? live.parts : (message.parts.length ? message.parts : [{ type: 'text', text: message.content }]);
   const meta = message?.meta || {};
   const running = !!live?.running;
@@ -145,8 +167,18 @@ export function Markdown({ text, streaming, chat, open }) {
   const resolve = chat?.kind === 'agent' ? (path) => localUrl(chat, path.startsWith('/') ? path : `${chat.cwd}/${path}`) : null;
   const blocks = useMemo(() => parse(text, resolve), [text, chat?.id]);
   const onClick = (e) => {
+    // An image from another site (markdown.js) loads only now, when the person asks for it.
+    const hold = e.target.closest('button.img-hold');
+    if (hold) {
+      e.preventDefault();
+      e.stopPropagation();
+      const img = hold.previousElementSibling;
+      if (img?.matches('img[data-src]')) img.src = img.dataset.src;
+      hold.remove();
+      return;
+    }
     const img = e.target.closest('img[data-zoom]');
-    if (img) store.set({ overlay: { type: 'image', src: img.src, alt: img.alt } });
+    if (img?.getAttribute('src')) store.set({ overlay: { type: 'image', src: img.src, alt: img.alt } });
   };
   return html`<div class=${cx('prose', streaming && 'streaming')} onClick=${onClick}>
     ${blocks.map((b, i) => (b.type === 'code'
@@ -173,6 +205,14 @@ function CodeBlock({ block, chat, streaming, open }) {
   return html`<${Code} lang=${lang} code=${code} canSave=${roots.length > 0} chat=${chat} name=${fileName(info)} />`;
 }
 
+// The preview page (server.py /preview) runs in an origin of its own, so the code goes to it by message, once: if the
+// code moves the frame elsewhere, the next page never gets it.
+function showPreview(frame, code) {
+  if (frame.dataset.sent) return;
+  frame.dataset.sent = '1';
+  frame.contentWindow?.postMessage(code, '*');
+}
+
 function Code({ lang, code, canSave, chat, name }) {
   const highlighted = useMemo(() => highlight(code, lang), [code, lang]);
   const previewable = /^(html|svg|xml)$/i.test(lang) && /<(svg|html|body|div|!doctype)/i.test(code);
@@ -185,7 +225,7 @@ function Code({ lang, code, canSave, chat, name }) {
         <button class="btn" onClick=${() => saveFile(name || `snippet.${extFor(lang)}`, code)} aria-label="Download"><${Icon} name="download" /></button>
         <button class="btn" onClick=${() => copyText(code)}><${Icon} name="copy" />Copy</button>
       </span></div>
-    ${preview ? html`<iframe class="code-preview" sandbox="allow-scripts" title="Preview" srcdoc=${code}></iframe>`
+    ${preview ? html`<iframe class="code-preview" sandbox="allow-scripts" title="Preview" src="/preview" onLoad=${(e) => showPreview(e.target, code)}></iframe>`
       : html`<pre><code dangerouslySetInnerHTML=${{ __html: highlighted }}></code></pre>`}
   </div>`;
 }
@@ -194,21 +234,27 @@ const EXT = { python: 'py', py: 'py', javascript: 'js', js: 'js', typescript: 't
   bash: 'sh', sh: 'sh', shell: 'sh', yaml: 'yml', yml: 'yml', markdown: 'md', md: 'md', sql: 'sql', go: 'go', rust: 'rs', java: 'java', svg: 'svg', csv: 'csv', toml: 'toml' };
 const extFor = (lang) => EXT[(lang || '').toLowerCase()] || 'txt';
 
+// A model wrote the text of a file block, so an SVG or HTML one must never open as a page in this app's origin (a blob:
+// address keeps it): its blob is a plain download, and an SVG shows only as an <img> from a data: address.
+const PAGE_TYPES = /^(image\/svg\+xml|text\/html)\b/i;
+
 // An image, recording or file an agent sent or named, or a file a model wrote out in a ```file block.
 export function FileCard({ name, mime, size: bytes, url, download, path, text, chat }) {
   const [blobUrl, setBlobUrl] = useState(null);
+  const asPage = text != null && PAGE_TYPES.test(mime || '');
   useEffect(() => {
     if (text == null) return undefined;
-    const made = URL.createObjectURL(new Blob([text], { type: mime || 'text/plain' }));
+    const made = URL.createObjectURL(new Blob([text], { type: asPage ? 'application/octet-stream' : mime || 'text/plain' }));
     setBlobUrl(made);
     return () => URL.revokeObjectURL(made);
-  }, [text]);
-  const href = url || blobUrl;
+  }, [text, asPage]);
+  const svgData = asPage && /svg/i.test(mime) ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}` : null;
+  const href = url || svgData || blobUrl;
   const kind = isImage(mime) || /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(name) ? 'image' : /^audio\//.test(mime || '') ? 'audio' : /^video\//.test(mime || '') ? 'video' : 'file';
   const inFiles = path && store.get().config?.roots?.length;
-  const save = () => (text != null ? saveFile(name, text, mime) : null);
+  const save = () => (text != null ? saveFile(name, text, asPage ? 'application/octet-stream' : mime) : null);
   return html`<div class="filecard">
-    ${kind === 'image' && href && html`<button class="fc-image" onClick=${() => store.set({ overlay: { type: 'image', src: href, alt: name } })} aria-label=${`Open ${name}`}>
+    ${kind === 'image' && href && html`<button class="fc-image" onClick=${() => store.set({ overlay: { type: 'image', src: href, alt: name, noOpen: text != null } })} aria-label=${`Open ${name}`}>
       <img src=${href} alt=${name} loading="lazy" /></button>`}
     ${kind === 'audio' && href && html`<audio controls src=${href} style="width: 100%"></audio>`}
     ${kind === 'video' && href && html`<video controls src=${href} style="width: 100%; border-radius: 8px"></video>`}

@@ -46,11 +46,14 @@ function Overlay() {
   }
 }
 
-function Lightbox({ src, alt, onClose }) {
+// An image made in this page (blob:) keeps the page's origin when opened on its own, and an SVG opened as a page runs
+// its script, so those never get Open (a data: address can't be opened from a link anyway).
+function Lightbox({ src, alt, noOpen, onClose }) {
+  const canOpen = !noOpen && !/^(blob|data):/i.test(String(src || ''));
   return html`<${Dialog} onClose=${onClose} label=${alt || 'Image'} width=${1100} class="lightbox">
     <div class="lb-head"><span class="g">${alt || 'Image'}</span>
       <a class="btn btn-g btn-sm" href=${src} download=${alt || 'image'}><${Icon} name="download" size=${14} />Download</a>
-      <a class="btn btn-g btn-sm" href=${src} target="_blank" rel="noopener">Open</a>
+      ${canOpen && html`<a class="btn btn-g btn-sm" href=${src} target="_blank" rel="noopener">Open</a>`}
       <button class="ib" aria-label="Close" onClick=${onClose} data-autofocus><${Icon} name="close" /></button></div>
     <div class="lb-body"><img src=${src} alt=${alt || ''} /></div>
   <//>`;
@@ -164,7 +167,7 @@ async function boot() {
     const ask = (new URLSearchParams(location.hash.split('?')[1] || '').get('ask') || '').trim();
     if (ask && !location.hash.replace(/^#\/?/, '').split('?')[0]) {
       history.replaceState(null, '', '#/');
-      store.set({ pendingAsk: ask.slice(0, 4000) });
+      store.set({ pendingAsk: ask.slice(0, 4000), pendingAskSend: false }); // a link fills the box, never sends
     } else if (!landed && !location.hash.replace(/^#\/?/, '') && chatPrefs.startPage === 'last' && chats.find((c) => !c.archived)) {
       history.replaceState(null, '', `#/c/${chats.find((c) => !c.archived).id}`);
     }

@@ -59,6 +59,7 @@ jobs:
           cache-dependency-path: webui/requirements.lock
       - run: pip install -r requirements.lock && pip install --no-deps -e ".[dev]"
       - run: pytest -q -n auto
+      - run: node --test tests/js/*.test.mjs  # the reply renderer (static/js/markdown.js); no npm, Node's own runner
 
   upstream:  # weekly: today's releases of every dependency, unpinned, to notice upstream breakage before a lockfile bump
     if: github.event_name == 'schedule'
