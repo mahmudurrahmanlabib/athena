@@ -7,11 +7,18 @@ import email
 import email.policy
 import imaplib
 import smtplib
+import ssl
 from email.message import EmailMessage
 from email.utils import make_msgid, parseaddr
 
 from ..events import InboundEvent
 from .base import Connector, Delivery, register
+
+
+def tls_context(conn: Connector) -> ssl.SSLContext:
+    """Verify the mail server's certificate and name (Python doesn't for IMAP and SMTP unless told to). `ca_file`: the
+    CA bundle for a mail server with a private certificate."""
+    return ssl.create_default_context(cafile=conn.setting("ca_file") or None)
 
 
 @register
@@ -24,7 +31,7 @@ class Email(Connector):
 
     def _fetch(self) -> list[InboundEvent]:
         host = self.setting("imap_host", required=True)
-        imap = imaplib.IMAP4_SSL(host, int(self.setting("imap_port", 993)))
+        imap = imaplib.IMAP4_SSL(host, int(self.setting("imap_port", 993)), ssl_context=tls_context(self))
         events = []
         try:
             imap.login(self.setting("username", required=True), self.setting("password", required=True))
@@ -68,11 +75,11 @@ class Email(Connector):
             msg["In-Reply-To"] = d.thread_ref
             msg["References"] = d.thread_ref
         msg.set_content(d.body)
-        port = int(self.setting("smtp_port", 587))
-        cls = smtplib.SMTP_SSL if port == 465 else smtplib.SMTP
-        with cls(self.setting("smtp_host", required=True), port, timeout=30) as smtp:
+        port, context = int(self.setting("smtp_port", 587)), tls_context(self)
+        host = self.setting("smtp_host", required=True)
+        with (smtplib.SMTP_SSL(host, port, timeout=30, context=context) if port == 465 else smtplib.SMTP(host, port, timeout=30)) as smtp:
             if port != 465:
-                smtp.starttls()
+                smtp.starttls(context=context)
             smtp.login(self.setting("username", required=True), self.setting("password", required=True))
             smtp.send_message(msg)
         return msg_id

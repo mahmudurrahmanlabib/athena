@@ -562,3 +562,53 @@ def test_voice_tools_without_a_voice_connection_still_refuse(tmp_path, monkeypat
     with signed_in(athena) as c:
         assert c.post("/voice/tools/get_case_status", json={}, headers={"x-athena-voice-secret": "x"}).status_code == 401
         assert json.loads(c.get("/healthz").text)["ok"] is True
+
+
+async def test_the_email_connector_verifies_certificates(tmp_path, monkeypatch):
+    import imaplib
+    import smtplib
+    import ssl
+
+    from athena import connector_tests
+    from athena.connector_forms import form_for
+    from athena.connectors.base import Delivery
+
+    contexts: list[tuple[str, ssl.SSLContext | None]] = []
+
+    class FakeImap:
+        def __init__(self, host: str, port: int, *, ssl_context: ssl.SSLContext | None = None, **_: Any):
+            contexts.append(("imap", ssl_context))
+
+        def login(self, *_: Any) -> None: ...
+        def select(self, *_: Any, **__: Any) -> tuple[str, list[Any]]: return "OK", []
+        def search(self, *_: Any) -> tuple[str, list[bytes]]: return "OK", [b""]
+        def logout(self) -> None: ...
+
+    class FakeSmtp:
+        def __init__(self, host: str, port: int, *, context: ssl.SSLContext | None = None, **_: Any):
+            if context is not None:
+                contexts.append(("smtp_ssl", context))
+
+        def __enter__(self) -> FakeSmtp: return self
+        def __exit__(self, *_: Any) -> None: ...
+        def starttls(self, *, context: ssl.SSLContext | None = None) -> None: contexts.append(("starttls", context))
+        def login(self, *_: Any) -> None: ...
+        def send_message(self, *_: Any) -> None: ...
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(smtplib, "SMTP", FakeSmtp)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSmtp)
+    settings = {"imap_host": "imap.example.test", "smtp_host": "smtp.example.test", "username": "support",
+                "password": "fake-password", "from_address": "support@example.test"}
+    athena = build(tmp_path, monkeypatch, connectors=[ConnectorConfig(type="email", name="mail", **settings),
+                                                      ConnectorConfig(type="email", name="mail465", smtp_port=465, **settings)])
+    mail, mail465 = athena.connectors.get("mail"), athena.connectors.get("mail465")
+    assert await mail.poll() == []
+    reply = Delivery(draft_id="d1", kind="reply", body="Hi", idempotency_key="k1", destination="priya@example.com")
+    await mail.deliver(reply)
+    await mail465.deliver(reply)
+    assert (await connector_tests.run(mail)).ok
+    assert [kind for kind, _ in contexts] == ["imap", "starttls", "smtp_ssl", "imap", "starttls"]
+    for _, context in contexts:
+        assert context is not None and context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert "ca_file" in [f.key for f in form_for("email")]  # a mail server with a private certificate sets its CA bundle

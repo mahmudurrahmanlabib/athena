@@ -70,6 +70,7 @@ CUSTOMER_TYPES = {
         FormField("username", "Username", "text", True),
         FormField("password", "Password", "secret", True),
         FormField("from_address", "From address", "text", True, "", "support@example.com"),
+        FormField("ca_file", "CA bundle path", "text", False, "Only for a mail server with a private certificate."),
     ]),
 }
 
