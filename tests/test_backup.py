@@ -58,7 +58,9 @@ def test_the_command_writes_a_private_verified_copy_and_the_override_but_never_e
     home = tmp_path / "home"
     home.mkdir()
     (home / "athena.yaml").write_text(f"organization_id: test\ndata_dir: {home / 'data'}\n")
-    (home / ".env").write_text("ATHENA_SECRET_KEY=not-a-real-key\n")
+    (home / ".env").write_text("ATHENA_BACKUP_TEST_SECRET=not-a-real-key\n")
+    # Already set, so loading that .env changes nothing that outlives this test (variables in the environment win).
+    monkeypatch.setenv("ATHENA_BACKUP_TEST_SECRET", "set-by-the-test")
     monkeypatch.setenv("ATHENA_OVERRIDE", str(home / "athena.override.yaml"))
     (home / "athena.override.yaml").write_text("organization_name: Test Desk\n")
     Athena(cli.load_config(home / "athena.yaml"))  # creates the database and its tables
