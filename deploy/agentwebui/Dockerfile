@@ -3,8 +3,10 @@
 # (docker-compose.agentwebui.yml and docker-compose.yml set it). Its agents: Athena, and Claude Code as each person's
 # own (AGENT_CLAUDE_*: `athena ai-exec` runs claude-agent-acp on that person's connected Claude sign-in).
 # Node 22 for the agent CLIs (claude-agent-acp needs 22 or later; Debian's own is 20).
-FROM node:22.23.5-trixie-slim AS node
-FROM python:3.12-slim
+# node:22.23.5-trixie-slim, pinned by digest (2026-11-24)
+FROM node:22.23.5-trixie-slim@sha256:68c76cfad89921b927eae28ba21407475e29d0ce450afcdbe70c1532db042b64 AS node
+# python:3.12-slim, pinned by digest (2026-11-24)
+FROM python:3.12-slim@sha256:37fc60d303cb9294d3718b5b48998a0210bb1c73611c1399ef5eb7964c0536e5
 
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates openssh-client \
  && rm -rf /var/lib/apt/lists/*
@@ -31,15 +33,23 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
       && npm cache clean --force; \
     fi
 
-# Athena in its own virtualenv, so its dependencies stay apart from AgentWebUI's.
+# Athena in its own virtualenv, so its dependencies stay apart from AgentWebUI's: the exact, hash-checked versions
+# from requirements.lock, then Athena itself.
+COPY requirements.lock /tmp/athena/
+RUN python -m venv /opt/athena && /opt/athena/bin/pip install --no-cache-dir --require-hashes -r /tmp/athena/requirements.lock
 COPY pyproject.toml README.md /tmp/athena/
 COPY src /tmp/athena/src
-RUN python -m venv /opt/athena && /opt/athena/bin/pip install --no-cache-dir "/tmp/athena[postgres]" && rm -rf /tmp/athena
+RUN /opt/athena/bin/pip install --no-cache-dir --no-deps /tmp/athena && rm -rf /tmp/athena
 
+# AgentWebUI from its own requirements.lock. An upstream AgentWebUI checkout (install.sh --webui-src) may have none
+# (the [k] matches the file only when it's there), and then pip resolves its dependencies itself.
 WORKDIR /app
-COPY --from=agentwebui pyproject.toml README.md ./
+COPY --from=agentwebui pyproject.toml README.md requirements.loc[k] ./
 COPY --from=agentwebui agentwebui ./agentwebui
-RUN pip install --no-cache-dir . && mkdir -p /app/brand
+RUN if [ -f requirements.lock ]; then \
+      pip install --no-cache-dir --require-hashes -r requirements.lock && pip install --no-cache-dir --no-deps .; \
+    else pip install --no-cache-dir .; fi \
+ && mkdir -p /app/brand
 COPY src/athena/web/static/owl.svg /app/brand/athena.svg
 
 USER agentwebui
