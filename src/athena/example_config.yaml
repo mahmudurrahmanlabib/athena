@@ -47,6 +47,11 @@ policy:
   first_response_minutes: 30
   stall_hours: 24
   approval_ttl_hours: 48
+  # An owner for each waiting ticket nobody owns: someone on its inbox, on shift, with the fewest waiting tickets.
+  # suggest: shown on the case, nobody is assigned. assign: also assigned in Athena and the helpdesk. off: nothing.
+  # A product may choose its own with `auto_assign` in its settings.
+  auto_assign: suggest
+  auto_assign_max_open: 15      # nobody gets another ticket while they hold this many waiting ones
 
 proactive:
   interval_seconds: 60

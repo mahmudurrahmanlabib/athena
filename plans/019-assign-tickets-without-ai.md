@@ -61,7 +61,7 @@ def in_working_hours(athena: Athena, principal: Principal | None) -> bool:
 
 ## Scope
 
-**In scope**: `src/athena/assign.py` (create), `src/athena/supervisor.py` (one call in `tick`),
+**In scope**: `src/athena/assign.py` (create), `src/athena/runtime.py` (one guarded call in `tick`; corrected from `supervisor.py`),
 `src/athena/ownership.py` (`in_working_hours`), `src/athena/routines.py` (register the routine),
 `src/athena/config.py` (one `policy` setting), `src/athena/web/app.py` or `src/athena/web/views_api.py` (expose
 `suggested_owner` on the case JSON the chat app already reads, and one new route `POST /api/cases/{id}/assign`),
@@ -112,8 +112,9 @@ async def tick(athena: Athena, at: datetime | None = None) -> dict[str, int] | N
   and continue.
 - Return `{"suggested": n, "assigned": m}` or None when every product is `off`.
 
-Call it from `supervisor.tick` (`stats.update(...)`), guarded with try/except like the other optional steps in
-`runtime.tick`.
+Call it from `runtime.tick` (before `owner_sla.tick`), guarded with try/except like the other optional steps there.
+(Correction: the plan first said `supervisor.tick`, but the `Supervisor` holds only the database, config and
+dispatcher, not the `Athena` that `people()`, `take()` and the connectors need.)
 
 **Verify**: new tests `test_a_waiting_ticket_is_suggested_to_the_least_loaded_person_on_shift`,
 `test_nobody_on_shift_means_no_suggestion`, `test_assign_mode_assigns_in_athena_and_the_helpdesk` (fake FreeScout

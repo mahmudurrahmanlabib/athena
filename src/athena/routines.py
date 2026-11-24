@@ -165,6 +165,12 @@ ROUTINES: tuple[Routine, ...] = (
             2, _briefing_schedule, config_on=lambda c: c.proactive.daily_briefing_hour is not None,
             config_key="proactive.daily_briefing_hour",
             fixed="One briefing covers every product. Set its hour, or turn it off, in athena.yaml.", notice="briefing"),
+    Routine("auto_assign", "team", "Owners for unowned tickets",
+            lambda c: "Gives each waiting ticket nobody owns an owner: someone on its inbox, on shift, with the fewest waiting "
+                      + {"off": "tickets. Off by default for this Athena; a product may turn it on in its settings (auto_assign).",
+                         "suggest": "tickets. Suggested on the case for a person to accept; nobody is assigned.",
+                         "assign": "tickets, assigned in Athena and the helpdesk."}[c.policy.auto_assign],
+            lambda c: 2 if c.policy.auto_assign == "assign" else 1, lambda c: f"Every {c.proactive.interval_seconds:g} s"),
     # ----- watching -----
     Routine("tech_watch", "watch", "Tech and vulnerability watch",
             "Checks the product's stack against advisory databases once a day, opens a case for what applies and posts a digest.",

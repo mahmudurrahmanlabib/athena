@@ -191,6 +191,7 @@ export function CaseDetail({ id }) {
   const agent = useStore((s) => s.config?.agents?.find((a) => a.id === ATHENA_AGENT));
   // { busy } | { queued: true, with, known: pending draft ids then, until } (+ ready | late) | { queued: false, reason, connect } | { error }
   const [work, setWork] = useState(null);
+  const [assigning, setAssigning] = useState(false);
   const ready = !!work?.known && (snap.data?.drafts_pending || []).some((d) => !work.known.includes(d.id));
   const watching = !!work?.known && !ready && !work.late;
   useEffect(() => {
@@ -223,6 +224,17 @@ export function CaseDetail({ id }) {
   const detail = work?.error || work?.reason || (work?.queued && !ready && (work.late
     ? 'It’s taking longer than usual. The draft appears below when it’s done; if it can’t, a note on this case says why.'
     : 'The draft appears below and in Approvals in a minute or two.'));
+  // Athena's pick for an unowned ticket (on its inbox, on shift, fewest waiting): their own Take it, or a Lead assigns them.
+  const suggested = !c.assignee ? snap.data.suggested_owner : null;
+  const assign = async () => {
+    setAssigning(true);
+    try {
+      const path = `cases/${encodeURIComponent(c.id)}/${suggested.you ? 'sla/take' : 'assign'}`;
+      const out = await ath(path, { method: 'POST', body: suggested.you ? {} : { user: suggested.id } }) || {};
+      toast(out.said || `Assigned to ${suggested.name}.`);
+      snap.reload();
+    } catch (e) { if (e.status !== 401) toast(e.message); } finally { setAssigning(false); }
+  };
   const chat = () => send(`/case ${c.id}`, { target: `agent:${ATHENA_AGENT}`, config: startingConfig(ATHENA_AGENT), title: `Case ${c.id}: ${c.title || ''}`.slice(0, 200) });
   return html`
     <${Back} href="#/athena/inbox">Inbox<//>
@@ -283,6 +295,12 @@ export function CaseDetail({ id }) {
             ${Object.entries(customer.meta || {}).map(([k, v]) => html`<div key=${k}><span>${label(k)}</span><span title=${show(v)}>${show(v)}</span></div>`)}
           </div>` : html`<p class="sub">No customer on this case.</p>`}
         </div>
+        ${suggested && html`<div class="card ath-pad ath-stack-sm" aria-label="Suggested owner">
+          <div class="ath-line ath-wrap"><${Icon} name="info" size=${14} /><span>Suggested owner: <b>${suggested.you ? 'you' : suggested.name}</b></span></div>
+          <p class="sub">Nobody owns this ticket yet. ${suggested.you ? 'You are' : `${suggested.name} is`} on its inbox, on shift, with the fewest waiting tickets.</p>
+          ${suggested.may_assign && html`<div><button class="btn btn-p" disabled=${assigning} onClick=${assign}
+            title=${suggested.you ? 'You own it, here and in FreeScout when Athena knows your FreeScout user' : `${suggested.name} owns it, here and in FreeScout when Athena knows their FreeScout user`}>${assigning ? 'Assigning…' : suggested.you ? 'Take it' : 'Assign'}</button></div>`}
+        </div>`}
         <div class="card ath-pad"><h2 class="h3">Case</h2><div class="kv-list ath-kv">
           ${[['Category', c.category], ['Assignee', c.assignee], ['Source', c.source], ['Channel', c.channel], ...(c.mailbox ? [['Mailbox', c.mailbox]] : [])].map(([k, v]) => html`<div key=${k}><span>${k}</span><span title=${show(v)}>${show(v)}</span></div>`)}
           ${[['Created', c.created_at], ['First response', c.first_response_at], ['Last from customer', c.last_inbound_at], ['Last sent', c.last_outbound_at], ['Resolved', c.resolved_at]]

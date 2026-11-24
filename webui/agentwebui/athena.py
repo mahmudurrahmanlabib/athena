@@ -57,6 +57,8 @@ ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern
 # SLA (round 10, owner_sla.py): "Waiting on us" on the person's inboxes, and Take it / I'm on it / Not me.
 ALLOWED["GET"] = re.compile(ALLOWED["GET"].pattern + r"|sla/queue")
 ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern + rf"|cases/{_ID}/sla/(?:take|claim|pass)")
+# Owners for unowned tickets (Athena's assign.py): a case's suggested owner is assigned from its page ({user}).
+ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern + rf"|cases/{_ID}/assign")
 # Private chats (round 10): who a person can share a chat with, names only (any signed-in person may ask).
 ALLOWED["GET"] = re.compile(ALLOWED["GET"].pattern + r"|people/directory")
 STREAMED = re.compile(r"voice/speak")  # answers that may be audio: streamed, not read whole
