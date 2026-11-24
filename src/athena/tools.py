@@ -37,7 +37,7 @@ CASE_STATUSES = ("new", "triaged", "investigating", "awaiting_customer", "escala
 DEV_STATES = ("open", "fix_proposed", "merged", "released", "deployed", "verified", "closed")
 MAX_RESULT_CHARS = 20000
 # Runs that read untrusted documents (crawled pages, imported KBs) may only read: a page can't talk Athena into acting.
-# The origin reaches CLI providers' MCP server through ATHENA_ORIGIN, so this holds for every provider.
+# A Claude Code or Codex run's tool calls run here too (run_bridge.py, with the run's own origin): every provider.
 READ_ONLY_ORIGINS = ("onboarding",)
 
 
@@ -211,8 +211,7 @@ def _no_card(operator: Any, level: int, *, interactive: bool) -> str:
                 "app and ask there, or make the change in the Athena tab.")
     if not interactive:
         return ("I can't show a confirmation card in this conversation, so I haven't changed anything. Make the change in "
-                "the Athena tab, or ask in Athena's chat app with a model that shows approval cards (Claude Code and "
-                "Codex run their own tools, so they can't).")
+                "the Athena tab, or ask in Athena's chat app, where you can confirm it on a card.")
     if getattr(operator, "role", None) in NOT_REVIEWERS:  # a live view: "Approves customer replies" is off for them
         return ("Your role doesn't confirm changes in chat, so I haven't changed anything. Make the change in the Athena "
                 "tab, or ask an Admin.")
