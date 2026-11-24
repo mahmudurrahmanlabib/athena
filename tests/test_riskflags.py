@@ -289,3 +289,24 @@ def test_signal_phrases(text, expected):
     from athena.signals import detect
 
     assert set(detect(text)) == expected
+
+
+async def test_the_migration_clears_old_long_wait_flags_once(tmp_path):
+    import importlib
+
+    athena, desk = build(tmp_path)
+    case_id = (await athena.ingest(message_event(body="Any update?", product="Klasio"))).case_id
+    other = (await athena.ingest(message_event(body="Any update?", thread="o", key="o0", product="Klasio"))).case_id
+    with athena.db.session() as s:
+        s.add_all([CaseFlag(org_id="test", case_id=case_id, type="at_risk", reason="The customer has waited 300h for our reply.",
+                            evidence=["x"], source="rule"),
+                   CaseFlag(org_id="test", case_id=case_id, type="refund", reason="The customer mentions a refund.",
+                            evidence=["x"], source="rule"),
+                   CaseFlag(org_id="test", case_id=other, type="at_risk", reason="Mentioned a competitor on a call",
+                            evidence=["x"], source="person")])
+    migration = importlib.import_module("athena.migrations.1203_clear_stale_wait_flags")
+    migration.upgrade(athena.db.engine)
+    migration.upgrade(athena.db.engine)  # safe to run twice
+    with athena.db.session() as s:
+        cleared = {(f.case_id, f.type): f.cleared_by for f in s.scalars(select(CaseFlag))}
+    assert cleared == {(case_id, "at_risk"): "migration:1203", (case_id, "refund"): None, (other, "at_risk"): None}
