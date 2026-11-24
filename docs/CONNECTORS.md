@@ -146,7 +146,7 @@ approved replies. On top of it, each support agent, Lead and Admin can connect *
   someone lost access they had, or their sign-in stopped working, the bell tells them and every Admin until a check
   finds it back.
 - **Chat, as the person.** When someone chats with Athena (the chat app, a team-chat DM, their own Claude Code or Codex
-  through `athena mcp-serve`), their run gets `my_freescout` plus the tools in the table below, which go through
+  through its run bridge), their run gets `my_freescout` plus the tools in the table below, which go through
   freescout-mcp with **their** identity, so they see only what their FreeScout account sees. One MCP session per run,
   opened on first use and closed when the run ends. Writes are audited (`freescout_people.note`, `.tag`, `.draft`,
   `.close`); reads are not. Without a connection only `my_freescout` is offered, and it says where to connect.

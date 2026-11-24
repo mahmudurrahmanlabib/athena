@@ -105,6 +105,18 @@ server (and fail the run if it can't start), after which the tools were there. W
 the server time to start was not checked. Not changed here (outside this plan); worth checking in production with one
 Codex chat that needs a tool, and adding `required=true` if the tools are missing.
 
+## What changed in Athena (plan 032)
+
+- `athena mcp-serve` under a run no longer gets a configuration or a `.env` at all: it is a proxy to the run's bridge
+  (`src/athena/run_bridge.py`), with only `ATHENA_BRIDGE` (a `127.0.0.1` address) and `ATHENA_RUN_TOKEN_FILE` (a 0600
+  file with a token for that run only, gone when it ends). The tools, the key and the person stay in the process that
+  runs the chat. The "Follow-up" below asked for this narrow channel; the CLI itself still runs as the server's user.
+- Codex now gets `-c mcp_servers.athena.required=true` (the finding above) and `tool_timeout_sec=900`; Claude Code gets
+  `MCP_TOOL_TIMEOUT=900000`, so a person has time to answer a confirmation card. Both settings exist in the checked
+  versions: Codex 0.163.0 lists `required` and `tool_timeout_sec` in its MCP server settings (`codex mcp get athena
+  --json` shows `"tool_timeout_sec": 900.0` with the override), and Claude Code 2.1.331 reads `MCP_TOOL_TIMEOUT`
+  (milliseconds; its help text says values under 1000 are ignored).
+
 ## What the MCP helper inherits (checked with the stand-in MCP server)
 
 - **Codex** starts MCP servers with only `HOME`, `PATH`, `LC_CTYPE`, `__CF_USER_TEXT_ENCODING` (macOS) and the

@@ -260,15 +260,14 @@ Codex normally asks before every MCP tool call. Athena's server is set to `defau
 
 `athena mcp-serve` runs Athena's toolbox as a stdio MCP server. During a CLI provider run, the CLI launches it as its only MCP server.
 
-Athena gives that server an already-resolved copy of its config, including an absolute database URL. The copy is written to a private `0700` temp directory that is not the CLI's working directory, and it is deleted after the run. As a result, no secret appears on a command line, and the server works even when the CLI doesn't pass Athena's environment through. Case context travels in environment variables:
+Under a run it is only a proxy. The process that runs the chat (`athena serve` or `athena acp`) opens a **run bridge** for that run: a socket on `127.0.0.1` and a random token that works only for this run, and only until it ends. The helper gets two variables and nothing else: no configuration, no key, no database, not even whose run it is.
 
 | Variable | Meaning |
 |---|---|
-| `ATHENA_CASE_ID` | the case being worked, if any |
-| `ATHENA_INCIDENT_ID` | the incident being worked, if any |
-| `ATHENA_ORIGIN` | what started the run: `proactive`, `acp`, `cli`, or `voice` (`mcp` when unset) |
+| `ATHENA_BRIDGE` | the bridge's address, `127.0.0.1:<port>` |
+| `ATHENA_RUN_TOKEN_FILE` | a `0600` file with the run's token, in a private `0700` temp directory that is not the CLI's working directory, deleted after the run |
 
-Every tool call still goes through Athena's autonomy gate. L0–L2 run by policy, L3+ actions are queued as drafts for human approval exactly as with the API providers, and every call is audited.
+The helper forwards every tool list and tool call to the bridge, so each call runs inside Athena as the chat's person, on the chat's case and product, with that run's own tools (a person's FreeScout, for example). Every tool call goes through Athena's autonomy gate. L0–L2 run by policy, L3+ actions are queued as drafts for human approval exactly as with the API providers, and every call is audited. A change the person must confirm shows its approval card in the chat app, as with any other model. So a person has time to answer a card, Claude Code runs with `MCP_TOOL_TIMEOUT=900000` and Codex with `mcp_servers.athena.tool_timeout_sec=900`; Codex also gets `mcp_servers.athena.required=true`, so its first turn waits for Athena's tools. A card still open when the run ends is withdrawn: a late Allow runs nothing.
 
 ### Using Athena's tools from your own MCP client
 
@@ -309,8 +308,8 @@ Desktop apps don't inherit your shell's `PATH`, so give the full path to the ven
 
 | Feature | `anthropic` | `openrouter` / `openai` | `claude-code` | `codex` |
 |---|---|---|---|---|
-| Athena autonomy gate and approvals | yes | yes | yes (inside the MCP server) | yes (inside the MCP server) |
-| ACP permission prompts for L3+ | yes | yes | no: queued as drafts | no: queued as drafts |
+| Athena autonomy gate and approvals | yes | yes | yes (inside Athena, through the run bridge) | yes (inside Athena, through the run bridge) |
+| ACP permission prompts for L3+ | yes | yes | yes (through the run bridge) | yes (through the run bridge) |
 | Streamed reasoning to ACP (`show_thinking`) | summaries | when the model returns reasoning | thinking blocks, when present | reasoning items, and a note for each shell command |
 | Streamed tool calls and text to ACP/CLI | yes | yes | yes (from stream-json) | best-effort (from JSONL events) |
 | Refusal fallback | yes | no | n/a | n/a |
