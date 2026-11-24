@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from agentwebui import config
+from agentwebui import config, server
 from agentwebui.acp import AgentProcess, RpcError, Session
 from agentwebui.config import Agent
 from agentwebui.server import AGENTS, SETTINGS
@@ -423,6 +423,23 @@ async def test_the_probe_caches_options_and_a_second_call_starts_nothing(setting
     assert log.read_text().split().count("session/new") == 1
     assert _option((await (await client.get("/api/config")).json())["agents"][0]["options"], "effort")
     assert (await client.get("/api/agents/nobody/options")).status == 404
+
+
+async def test_asking_for_options_twice_opens_one_session(settings_for, client_for, monkeypatch, tmp_path):
+    """A refresh within OPTIONS_REFRESH_SECONDS answers the menu already read; a later one opens a new session and the
+    old one is let go, so asking for the menu never piles up sessions."""
+    monkeypatch.setenv("FAKE_CONFIG", "options")
+    log = tmp_path / "methods.log"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    client = await client_for(settings_for())
+    first = await (await client.get("/api/agents/fake/options?refresh=1")).json()
+    second = await (await client.get("/api/agents/fake/options?refresh=1")).json()
+    assert first == second and _option(first["options"], "model")["currentValue"] == "opus"
+    assert log.read_text().split().count("session/new") == 1
+    monkeypatch.setattr(server, "OPTIONS_REFRESH_SECONDS", 0)
+    assert (await client.get("/api/agents/fake/options?refresh=1")).status == 200
+    assert log.read_text().split().count("session/new") == 2
+    assert len(client.app[AGENTS].get("fake").sessions) == 1
 
 
 async def test_changing_the_model_during_a_reply_is_refused(settings_for, client_for, monkeypatch):
