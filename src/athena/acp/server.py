@@ -40,6 +40,8 @@ MAX_CARRY = 24_000  # characters of an earlier conversation carried over when th
 # go first. A session that has had a prompt is a chat, and stays.
 IDLE_EMPTY_SECONDS = 30 * 60
 MAX_SESSIONS = 200
+# An approval card nobody answers ends as "not allowed" after this (the chat app's card says so: 10 min).
+PERMISSION_SECONDS = 10 * 60
 ReadLine = Callable[[], Awaitable[bytes]]
 Write = Callable[[bytes], Awaitable[None]]
 
@@ -418,14 +420,28 @@ class AcpServer:
         # The card asks "Allow Athena to <title>?": a change Athena can put in words says exactly what it will do.
         title = summary or f"L{tool.level} · {listener.current_tool.get('title', tool.name)}"
         extra = {"content": [{"type": "content", "content": {"type": "text", "text": summary}}]} if summary else {}
-        result = await self.request("session/request_permission", {
+        ask = asyncio.ensure_future(self.request("session/request_permission", {
             "sessionId": session.id,
             "toolCall": {"toolCallId": listener.current_call or "call", **listener.current_tool, "title": title, **extra},
             "options": [
                 {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
                 {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
             ],
-        })
+        }))
+        # Whichever comes first: the answer, the person stopping the reply, or the card running out. Without this a
+        # card nobody answers kept the chat busy for good ("a prompt is already running"). A late answer is ignored.
+        stopped = asyncio.ensure_future(session.cancel.wait())
+        try:
+            await asyncio.wait({ask, stopped}, timeout=PERMISSION_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiting in (ask, stopped):
+                if not waiting.done():
+                    waiting.cancel()
+        if session.cancel.is_set():
+            return "cancelled"
+        if not ask.done() or ask.cancelled():
+            return "expired"
+        result = ask.result()
         outcome = (result or {}).get("outcome") or {}
         if outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow":
             return "allow"
