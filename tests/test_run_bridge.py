@@ -193,3 +193,89 @@ async def test_the_socket_listens_only_while_a_run_is_open(athena):
     await asyncio.sleep(0)
     with pytest.raises(OSError):
         await asyncio.open_connection(host, port)
+
+
+# ----- step 2: the helper is a proxy ------------------------------------------------------------------------------------
+
+
+async def test_the_helpers_forwarding_lists_and_calls_through_the_bridge(athena):
+    from athena.mcp_server import RUN_ENDED, BridgeClient
+
+    calls: list[Any] = []
+    b = RunBridge()
+    host, port, token = await b.open(athena.toolbox, ToolContext(origin="acp", operator="lead"),
+                                     [recording_tool("my_echo", calls)], None)
+    client = BridgeClient(f"{host}:{port}", token)
+    try:
+        assert "my_echo" in {t["name"] for t in await client.list_tools()}
+        assert await client.call_tool("my_echo", {"x": "hi"}) == ("my_echo ran for lead (acp)", False)
+        content, is_error = await client.call_tool("no_such_tool", {})
+        assert is_error and "Unknown tool" in content
+        b.close(token)
+        assert await client.call_tool("my_echo", {}) == (RUN_ENDED, True)
+        with pytest.raises(RuntimeError, match="run has ended"):
+            await client.list_tools()
+        assert len(calls) == 1
+    finally:
+        b.close(token)
+        await client.close()
+
+
+async def test_a_call_waiting_on_a_card_does_not_hold_up_the_runs_other_calls(athena):
+    from athena.mcp_server import BridgeClient
+
+    calls: list[Any] = []
+    answer: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+
+    async def permission(tool: Tool, tool_input: dict[str, Any], summary: str | None = None) -> str:
+        return await answer
+
+    b = RunBridge()
+    host, port, token = await b.open(athena.toolbox, ToolContext(origin="acp", operator="lead"),
+                                     [recording_tool("my_close", calls, confirm=True, level=3), recording_tool("my_echo", calls)],
+                                     permission)
+    client = BridgeClient(f"{host}:{port}", token)
+    try:
+        closing = asyncio.ensure_future(client.call_tool("my_close", {}))
+        assert await asyncio.wait_for(client.call_tool("my_echo", {}), 10) == ("my_echo ran for lead (acp)", False)
+        assert not closing.done()
+        answer.set_result("allow")
+        assert await asyncio.wait_for(closing, 10) == ("my_close ran for lead (acp)", False)
+    finally:
+        b.close(token)
+        await client.close()
+
+
+async def test_athena_mcp_serve_under_a_run_reads_no_configuration_and_opens_no_database(athena, tmp_path):
+    import os
+    import sys
+    from pathlib import Path
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    import athena as athena_pkg
+
+    calls: list[Any] = []
+    b = RunBridge()
+    host, port, token = await b.open(athena.toolbox, ToolContext(origin="acp", operator="lead"),
+                                     [recording_tool("my_echo", calls)], None)
+    token_file = tmp_path / "run-token"
+    token_file.write_text(token)
+    empty = tmp_path / "cli-folder"
+    empty.mkdir()
+    env = {"ATHENA_BRIDGE": f"{host}:{port}", "ATHENA_RUN_TOKEN_FILE": str(token_file), "HOME": str(empty),
+           "ATHENA_CONFIG": str(tmp_path / "no-such-athena.yaml"),  # reading any configuration would fail
+           "PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(Path(athena_pkg.__file__).parents[1])}
+    params = StdioServerParameters(command=sys.executable, args=["-m", "athena", "mcp-serve"], env=env, cwd=str(empty))
+    try:
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            names = {t.name for t in (await session.list_tools()).tools}
+            assert {"my_echo", "search_knowledge", "draft_reply"} <= names
+            result = await session.call_tool("my_echo", {"x": "hi"})
+            assert result.content[0].text == "my_echo ran for lead (acp)" and not result.is_error
+    finally:
+        b.close(token)
+    assert len(calls) == 1 and calls[0][1].operator == "lead"
+    assert list(empty.iterdir()) == []  # no data folder, no database, no key file

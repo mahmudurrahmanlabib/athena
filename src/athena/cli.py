@@ -156,8 +156,11 @@ def cmd_mcp_serve(args: argparse.Namespace) -> None:
     if getattr(args, "http", False):
         _mcp_http(args)
         return
-    from .mcp_server import serve
+    from .mcp_server import bridged_from_env, serve, serve_bridged
 
+    if (bridged := bridged_from_env()) is not None:  # under a Claude Code or Codex run: no configuration, no database
+        asyncio.run(serve_bridged(*bridged))
+        return
     asyncio.run(serve(_athena(args)))
 
 
