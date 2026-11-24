@@ -245,11 +245,28 @@ class Athena:
 
     async def ingest(self, event: InboundEvent) -> IngestResult:
         result = await self.intake.ingest(event)
-        if event.event_type == "web.changed" and not result.deduped:
-            self.upkeep.on_web_changed(event.payload.get("url"))  # a docs page a source holds is re-crawled now
-        if event.event_type == "release.published" and not result.deduped:
-            await self.releases.on_published(event.payload, case_id=result.case_id)  # what it fixes, and for whom
+        await self._after_ingest(event, result)
         return result
+
+    async def retry_unprocessed(self) -> int:
+        """Incoming events whose handling failed get another go (events.py). Returns how many landed this time."""
+        landed = 0
+        for event, result in await self.intake.retry_unprocessed():
+            await self._after_ingest(event, result)
+            landed += 0 if result.failed else 1
+        return landed
+
+    async def _after_ingest(self, event: InboundEvent, result: IngestResult) -> None:
+        """What follows an event handled just now (not a duplicate, not a failure that will be retried)."""
+        if result.deduped or result.failed:
+            return
+        try:
+            if event.event_type == "web.changed":
+                self.upkeep.on_web_changed(event.payload.get("url"))  # a docs page a source holds is re-crawled now
+            if event.event_type == "release.published":
+                await self.releases.on_published(event.payload, case_id=result.case_id)  # what it fixes, and for whom
+        except Exception:  # the event itself landed; one follow-up failing mustn't stop the rest of a batch
+            log.exception("a follow-up to %s event %s failed", event.source, event.event_id)
 
     async def poll_connectors(self, force: bool = False) -> int:
         count = 0
@@ -266,8 +283,9 @@ class Athena:
             self.db.kv_set("connector_poll", conn.name, {"at": now().isoformat() + "Z", "ok": True, "events": len(events)})
             for ev in events:
                 result = await self.ingest(ev)
-                # a status report (round 10, helpdesk.py) is bookkeeping, not something new that came in
-                count += 0 if result.deduped or ev.event_type == "case.status.changed" else 1
+                # a status report (round 10, helpdesk.py) is bookkeeping, not something new that came in; a failed one
+                # is counted when its retry lands
+                count += 0 if result.deduped or result.failed or ev.event_type == "case.status.changed" else 1
         return count
 
     # ----- the proactive tick -----------------------------------------------------
@@ -279,6 +297,9 @@ class Athena:
         ok, ingested = await self._step("polling", lambda: self.poll_connectors(force=force_poll))
         if ok:
             stats["ingested"] = ingested
+        ok, retried = await self._step("intake_retry", self.retry_unprocessed)  # events that failed before (events.py)
+        if ok:
+            stats["retried"] = retried
         ok, supervised = await self._step("supervisor", self.supervisor.tick)
         if ok:
             stats.update(supervised)

@@ -5,17 +5,18 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .helpdesk import display_name, parse_time, person_for, status_after
 from .products import ProductStore, product_for_repo
+from .redact import forget_known
 
 if TYPE_CHECKING:
     from .config import Config
@@ -23,6 +24,13 @@ if TYPE_CHECKING:
     from .knowledge import KnowledgeStore
 
 log = logging.getLogger("athena.intake")
+
+# An event whose handling failed is tried again on later ticks, once it is a minute old (so a retry never races the
+# first attempt), up to five times in all. After that Health shows it and a person decides.
+MAX_ATTEMPTS = 5
+RETRY_AFTER = timedelta(seconds=60)
+# Only an email address is guarded against a silent change (a marketplace reply goes to the post it answers).
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 class InboundEvent(BaseModel):
@@ -47,6 +55,10 @@ class IngestResult:
     case_id: str | None = None
     incident_id: str | None = None
     created: bool = False
+    failed: bool = False  # handling failed: the event is kept and tried again (Intake.retry_unprocessed)
+    # What a handler does outside the database (an acknowledgment, a team notice). It runs once the event is recorded as
+    # handled, so a retry can never send it twice.
+    then: list[Callable[[], Awaitable[Any]]] = field(default_factory=list, repr=False, compare=False)
 
 
 OPEN_STATUSES = ("new", "triaged", "investigating", "awaiting_customer", "escalated")
@@ -72,18 +84,100 @@ class Intake:
         self.dispatcher = dispatcher
         self.knowledge = knowledge
         self.interceptors: list[Callable[[InboundEvent], Awaitable[IngestResult | None]]] = []
+        self._in_flight: set[str] = set()  # events being handled right now, by idempotency key
 
     async def ingest(self, ev: InboundEvent) -> IngestResult:
+        """Record an incoming event and handle it. Never raises: a failure is kept on the event and retried later, so one
+        bad event can't stop the rest of a batch. The same event again is a duplicate only once it was handled."""
+        key = f"{ev.source}:{ev.idempotency_key}"
+        if key in self._in_flight:
+            return IngestResult(event_id=ev.event_id, deduped=True)  # the same event, still being handled
+        try:
+            todo = self._record(ev, key)
+        except Exception:
+            log.exception("could not record %s event %s", ev.source, key)
+            return IngestResult(event_id=ev.event_id, failed=True)
+        if todo is None:
+            return IngestResult(event_id=ev.event_id, deduped=True)
+        return await self._handle(todo)
+
+    def _record(self, ev: InboundEvent, key: str) -> InboundEvent | None:
+        """Store the event. None when it was stored and handled before; the stored one when an earlier attempt never
+        finished (it failed, or Athena stopped half way), so this delivery handles it."""
         try:
             with self.db.session() as s:
                 s.add(Event(
                     id=ev.event_id, event_type=ev.event_type, org_id=ev.organization_id or self.org_id,
-                    source=ev.source, idempotency_key=f"{ev.source}:{ev.idempotency_key}",
+                    source=ev.source, idempotency_key=key,
                     correlation_id=ev.correlation_id, case_id=ev.case_id, payload=ev.payload,
                 ))
+            return ev
         except IntegrityError:
-            return IngestResult(event_id=ev.event_id, deduped=True)
+            pass
+        with self.db.session() as s:
+            row = s.scalars(select(Event).where(Event.idempotency_key == key)).first()
+            if row is None or row.processed_at is not None:
+                return None
+            return ev.model_copy(update={"event_id": row.id})
 
+    async def retry_unprocessed(self, limit: int = 50) -> list[tuple[InboundEvent, IngestResult]]:
+        """Handle again the events that didn't finish: at least a minute old, fewer than five attempts, oldest first."""
+        with self.db.session() as s:
+            rows = s.scalars(select(Event).where(
+                Event.processed_at.is_(None), func.coalesce(Event.attempts, 0) < MAX_ATTEMPTS,
+                Event.created_at <= now() - RETRY_AFTER).order_by(Event.created_at).limit(limit)).all()
+            todo = [InboundEvent(event_id=r.id, event_type=r.event_type, source=r.source,
+                                 idempotency_key=r.idempotency_key.removeprefix(f"{r.source}:"), organization_id=r.org_id,
+                                 correlation_id=r.correlation_id, case_id=r.case_id, payload=r.payload or {}) for r in rows]
+        done: list[tuple[InboundEvent, IngestResult]] = []
+        for ev in todo:
+            if f"{ev.source}:{ev.idempotency_key}" not in self._in_flight:
+                done.append((ev, await self._handle(ev)))
+        return done
+
+    async def _handle(self, ev: InboundEvent) -> IngestResult:
+        """Run the event's handler. The event is done (processed_at) only once it finished; handlers are safe to run
+        again on the same event, because a failure part way is retried."""
+        key = f"{ev.source}:{ev.idempotency_key}"
+        self._in_flight.add(key)
+        try:
+            result = await self._dispatch(ev)
+            with self.db.session() as s:
+                row = s.get(Event, ev.event_id)
+                if row:
+                    row.processed_at = now()
+                    if result.case_id:
+                        row.case_id = result.case_id
+        except Exception as e:
+            log.exception("handling %s event %s failed", ev.source, ev.event_id)
+            return self._failed(ev, e)
+        finally:
+            self._in_flight.discard(key)
+        for step in result.then:
+            try:
+                await step()
+            except Exception:
+                log.exception("a follow-up to %s event %s failed", ev.source, ev.event_id)
+        return result
+
+    def _failed(self, ev: InboundEvent, e: Exception) -> IngestResult:
+        """Keep the failure on the event for the next try; after the last one, say so in the audit log (and on Health)."""
+        error = forget_known(f"{type(e).__name__}: {e}")[:500]
+        try:
+            with self.db.session() as s:
+                row = s.get(Event, ev.event_id)
+                attempts = 0
+                if row is not None:
+                    row.attempts = attempts = (row.attempts or 0) + 1
+                    row.last_error = error
+            if attempts == MAX_ATTEMPTS:
+                self.db.audit(self.org_id, "intake", "intake.gave_up", ev.case_id, event_id=ev.event_id, source=ev.source,
+                              event_type=ev.event_type, error=error)
+        except Exception:
+            log.exception("could not record the failure of %s event %s", ev.source, ev.event_id)
+        return IngestResult(event_id=ev.event_id, failed=True)
+
+    async def _dispatch(self, ev: InboundEvent) -> IngestResult:
         # A feature can claim an event before the usual handling (a "4" answering a survey shouldn't reopen the case).
         claimed = None
         for intercept in self.interceptors:
@@ -102,13 +196,7 @@ class Intake:
             "case.reply.sent": self._on_team_reply,
             "case.status.changed": self._on_status,
         }.get(ev.event_type, self._on_generic)
-        result = claimed if claimed is not None else await handler(ev)
-        if result.case_id:
-            with self.db.session() as s:
-                row = s.get(Event, ev.event_id)
-                if row:
-                    row.case_id = result.case_id
-        return result
+        return claimed if claimed is not None else await handler(ev)
 
     # ----- customer conversations -------------------------------------------------
 
@@ -120,15 +208,20 @@ class Intake:
         box = p.get("mailbox") if isinstance(p.get("mailbox"), dict) and p["mailbox"].get("id") not in (None, "") else None
         mailbox_id = str(box["id"])[:40] if box else None
         mailbox_name = (str(box.get("name") or "").strip() or f"Mailbox {mailbox_id}")[:200] if box else None
+        # The message's own id at the source, or this event's: a second run of the same event finds it recorded.
+        message_key = str(p.get("external_message_id") or "").strip() or ev.event_id
         reopened = False
+        held: tuple[str, str] | None = None  # (the address it came from, the one replies still go to)
         with self.db.session() as s:
-            customer = self._customer(s, p.get("customer") or {}, ev.source)
             case = s.get(Case, ev.case_id) if ev.case_id else None
             if case is None and thread_ref:
                 case = s.scalars(
                     select(Case).where(Case.org_id == self.org_id, Case.source == ev.source, Case.thread_ref == thread_ref)
                     .order_by(Case.created_at.desc())
                 ).first()
+            if (seen := self._recorded(s, ev, message_key, case, thread_ref)) is not None:
+                return IngestResult(event_id=ev.event_id, case_id=seen)  # handled before, all but the bookkeeping
+            customer = self._customer(s, p.get("customer") or {}, ev.source)
             if case and case.status == "closed" and case.closed_at and case.closed_at < now() - timedelta(days=self.config.policy.reopen_window_days):
                 related, case = case.id, None
             else:
@@ -167,7 +260,11 @@ class Intake:
                 elif case.status == "awaiting_customer":
                     case.status = "investigating"
                 if p.get("reply_to"):
-                    case.meta = {**(case.meta or {}), "destination": p["reply_to"]}
+                    if (kept := self._kept_destination(s, case, str(p["reply_to"]))) is None:
+                        case.meta = {**(case.meta or {}), "destination": p["reply_to"]}
+                    else:  # someone wrote from another address: replies don't follow it until a person says so
+                        held = (str(p["reply_to"]), kept)
+                        case.meta = {**(case.meta or {}), "destination_requested": held[0]}
                 if mailbox_id and (case.mailbox_id, case.mailbox) != (mailbox_id, mailbox_name):
                     case.mailbox_id, case.mailbox = mailbox_id, mailbox_name  # moved, renamed, or from before round 6
                 if not case.product_id and p.get("product"):  # its mailbox was mapped to a project since
@@ -177,7 +274,11 @@ class Intake:
             # Round 10: the helpdesk's own time for the message when it gives one, so replies sort around it truly.
             written = min(parse_time(p.get("at")) or now(), now())
             s.add(Message(case_id=case.id, direction="inbound", author=(customer.name or customer.email) if customer else "customer",
-                          body=body, connector=ev.source, external_id=p.get("external_message_id"), created_at=written))
+                          body=body, connector=ev.source, external_id=message_key, created_at=written))
+            if held is not None:
+                s.add(Message(case_id=case.id, direction="internal", author="athena",
+                              body=f"The customer wrote from a different address: {held[0]}. Replies still go to {held[1]}. "
+                                   "Change it on the case if this is really them."))
             case.last_inbound_at = case.last_activity_at = now()
             case.needs_attention = True
             # The customer waits from their first message after the team's last reply (helpdesk.py).
@@ -187,7 +288,7 @@ class Intake:
             if p.get("number") not in (None, ""):
                 case.external_number = str(p["number"])[:40]
             case_id = case.id
-            if not created:
+            if not created and held is None:
                 # The customer spoke; anything scheduled or drafted before now may no longer fit.
                 for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending")):
                     if job.kind in ("followup_1", "followup_2", "auto_close"):
@@ -195,11 +296,14 @@ class Intake:
                 for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
                     d.status = "superseded"
         self.db.audit(self.org_id, ev.source, "case.reopened" if reopened else ("case.created" if created else "case.message"), case_id, event_id=ev.event_id)
+        if held is not None:
+            self.db.audit(self.org_id, ev.source, "case.reply_address_held", case_id, event_id=ev.event_id, requested=held[0], kept=held[1])
+        result = IngestResult(event_id=ev.event_id, case_id=case_id, created=created)
         # Round 10 (D11): with the SLA clock on, the acknowledgment waits for the ticket's target (owner_sla.py), and
-        # goes only if nobody has replied by then. Without it, as before: right away.
+        # goes only if nobody has replied by then. Without it, as before: right away (once the event is recorded).
         if created and acknowledge and self.config.policy.auto_acknowledge and not self.config.feature("owner_sla"):
-            await self.dispatcher.acknowledge(case_id)
-        return IngestResult(event_id=ev.event_id, case_id=case_id, created=created)
+            result.then.append(lambda: self.dispatcher.acknowledge(case_id))
+        return result
 
     async def _on_voice_call(self, ev: InboundEvent) -> IngestResult:
         p = ev.payload
@@ -215,6 +319,29 @@ class Intake:
         }
         msg = ev.model_copy(update={"payload": payload, "case_id": p.get("case_id") or ev.case_id})
         return await self._on_message(msg, acknowledge=False)  # the caller already heard from us
+
+    def _recorded(self, s: Any, ev: InboundEvent, key: str, case: Case | None, thread_ref: str | None) -> str | None:
+        """The case this event's message is on already, when an earlier run of the same event got that far."""
+        stmt = select(Message.case_id).where(Message.direction == "inbound", Message.external_id == key)
+        if case is not None:
+            stmt = stmt.where(Message.case_id == case.id)
+        elif thread_ref or ev.case_id:
+            return None  # no case for its conversation yet, so nothing of it is recorded
+        else:
+            stmt = stmt.where(Message.connector == ev.source)
+        return s.scalars(stmt.limit(1)).first()
+
+    def _kept_destination(self, s: Any, case: Case, reply_to: str) -> str | None:
+        """Where replies keep going when a message on the case came from another email address, or None when the new
+        address may take over: the case has no address yet, it is the same one, or it is the customer's own."""
+        old = str((case.meta or {}).get("destination") or "").strip()
+        new = reply_to.strip().lower()
+        if not old or not _EMAIL.match(old) or old.lower() == new:
+            return None
+        customer = s.get(Customer, case.customer_id) if case.customer_id else None
+        if customer is not None and (customer.email or "").strip().lower() == new:
+            return None
+        return old
 
     def _customer(self, s: Any, info: dict[str, Any], source: str) -> Customer | None:
         email = (info.get("email") or "").strip().lower() or None
@@ -285,9 +412,11 @@ class Intake:
                 s.add(IncidentResource(incident_id=inc.id, resource=resource, status="down", last_message=message))
             incident_id = inc.id
         self.db.audit(self.org_id, ev.source, "incident.created" if created else "incident.correlated", incident_id=incident_id, resource=resource)
+        result = IngestResult(event_id=ev.event_id, incident_id=incident_id, created=created)
         if created:
-            await self.dispatcher.notify_team(f"Incident {incident_id}: {message or resource} ({resource}). Athena is investigating.")
-        return IngestResult(event_id=ev.event_id, incident_id=incident_id, created=created)
+            result.then.append(lambda: self.dispatcher.notify_team(
+                f"Incident {incident_id}: {message or resource} ({resource}). Athena is investigating."))
+        return result
 
     # ----- community, web, releases, engineering -----------------------------------
 
@@ -309,6 +438,9 @@ class Intake:
     async def _on_release(self, ev: InboundEvent) -> IngestResult:
         p = ev.payload
         title = f"Release {p.get('repo', '')} {p.get('tag', '')}".strip()
+        with self.db.session() as s:
+            if (seen := self._recorded(s, ev, ev.event_id, None, None)) is not None:
+                return IngestResult(event_id=ev.event_id, case_id=seen)  # a retry: its notes and case are in already
         product = ProductStore(self.db).find(p.get("product")) or product_for_repo(self.db, str(p.get("repo") or ""))
         if product is not None:  # release notes are knowledge of the product they ship; without one, the case still opens
             self.knowledge.add(title, p.get("body") or "", kind="release", source=p.get("url") or ev.source,
@@ -452,6 +584,8 @@ class Intake:
             if thread_ref:
                 case = s.scalars(select(Case).where(Case.org_id == self.org_id, Case.kind == kind, Case.thread_ref == thread_ref,
                                                     Case.status.in_(OPEN_STATUSES))).first()
+            if (seen := self._recorded(s, ev, ev.event_id, case, thread_ref)) is not None:
+                return IngestResult(event_id=ev.event_id, case_id=seen)  # a second run of the same event
             created = case is None
             if created:
                 case = Case(org_id=self.org_id, kind=kind, title=title[:480], status="new", source=ev.source,
@@ -463,7 +597,8 @@ class Intake:
                     case.product_id, case.product = owner.id, owner.name
                 s.add(case)
                 s.flush()
-            s.add(Message(case_id=case.id, direction="inbound", author=ev.source, body=body, connector=ev.source))
+            s.add(Message(case_id=case.id, direction="inbound", author=ev.source, body=body, connector=ev.source,
+                          external_id=ev.event_id))
             case.needs_attention, case.last_activity_at = True, now()
             case_id = case.id
         self.db.audit(self.org_id, ev.source, f"{kind}.received", case_id, event_id=ev.event_id)
