@@ -32,7 +32,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import access as access_mod
 from .. import permissions
-from ..accounts import ROLE_LABELS, AccountError
+from ..accounts import ROLE_LABELS, AccountError, NotAllowed
 from ..config import Reviewer
 from ..db import Case, Knowledge, Product, now
 from ..dispatch import DispatchError
@@ -265,16 +265,28 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                     seen.append(str(ch))
         return seen
 
-    def assign_members(product_id: str, wanted: set[str], by: str) -> None:
-        """Add or remove this project from each person's projects (the people contract); unchanged people are left alone."""
+    def assign_members(product_id: str, wanted: set[str], r: Reviewer) -> None:
+        """Add or remove this project from each person's projects (the people contract); unchanged people are left alone.
+        Who works a product is People's business: it needs the people permission, and goes through the People guards
+        (access.Access: a Lead never changes an Admin's access, nor gives products beyond their own reach)."""
         current = set(access_mod.project_members(athena.db, product_id))
         direct = {uid for uid in current if product_id in access_mod.user_projects(athena.db, uid)}
-        for uid in wanted - current:
-            access_mod.set_user_projects(athena.db, uid, [*access_mod.user_projects(athena.db, uid), product_id], by=by,
-                                         org_id=athena.config.organization_id)
-        for uid in direct - wanted:
-            access_mod.set_user_projects(athena.db, uid, [x for x in access_mod.user_projects(athena.db, uid) if x != product_id],
-                                         by=by, org_id=athena.config.organization_id)
+        adding, dropping = wanted - current, direct - wanted
+        if not adding and not dropping:
+            return
+        if permissions.lacks(principal(r), "people"):
+            raise NotAllowed("Only people who manage People change who works a product")
+
+        def give(uid: str, products: list[str]) -> None:
+            if athena.access is not None:
+                athena.access.set_user_projects(uid, products, by=r.id)
+            else:  # reviewers in athena.yaml: no accounts, so no account to guard
+                access_mod.set_user_projects(athena.db, uid, products, by=r.id, org_id=athena.config.organization_id)
+
+        for uid in sorted(adding):
+            give(uid, [*access_mod.user_projects(athena.db, uid), product_id])
+        for uid in sorted(dropping):
+            give(uid, [x for x in access_mod.user_projects(athena.db, uid) if x != product_id])
 
     def attach_inboxes(product_id: str, names: set[str], by: str) -> None:
         store = athena.connector_store
@@ -886,7 +898,10 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                     wanted |= set(t["members"])
             known = {x["id"] for x in people()}
             try:
-                assign_members(product_id, {u for u in wanted if u in known}, r.id)
+                assign_members(product_id, {u for u in wanted if u in known}, r)
+            except AccountError as e:
+                notices.append(str(e))
+            try:
                 attach_inboxes(product_id, set(lists["inboxes"]), r.id)
             except AccountError as e:
                 notices.append(str(e))
@@ -1047,7 +1062,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         try:
             if form.get("people") == "1":
                 known = {x["id"] for x in people()}
-                assign_members(p.id, {str(u) for u in form.getlist("members") if str(u) in known}, r.id)
+                assign_members(p.id, {str(u) for u in form.getlist("members") if str(u) in known}, r)
             if form.get("inbox_list") == "1":
                 attach_inboxes(p.id, {str(x) for x in form.getlist("inboxes")}, r.id)
             save_project_fields(p, {k: form.get(k) for k in ("auto_send", "slack_channel", "brand_guidelines_url") if k in form}, r.id)
