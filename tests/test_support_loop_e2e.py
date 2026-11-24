@@ -40,14 +40,15 @@ def world(tmp_path, monkeypatch) -> tuple[Athena, str]:
     return athena, entry.id
 
 
-def script_reply(athena: Athena, case_id: str, entry_id: str, body: str = ANSWER) -> None:
+def script_reply(athena: Athena, case_id: str, entry_id: str, body: str = ANSWER) -> FakeClient:
     """The model looks the question up, drafts a reply that cites what it found, and says what it did."""
-    athena.brain.provider._client = FakeClient([
+    athena.brain.provider._client = client = FakeClient([
         response(tool_block("search_knowledge", {"query": "quiz export"}, "t1")),
         response(tool_block("draft_reply", {"case_id": case_id, "body": body, "kind": "reply", "confidence": 0.9,
                                             "evidence": [f"{entry_id}: export is a Pro plan feature"]}, "t2")),
         response(text_block("Answered from the export article; draft waiting for approval.")),
     ])
+    return client
 
 
 def pending_drafts(athena: Athena, case_id: str) -> list[Draft]:
@@ -75,9 +76,10 @@ def test_a_ticket_is_drafted_from_knowledge_approved_and_sent_once(tmp_path, mon
     acks = [d.kind for d in channel.sent]
     assert acks in ([], ["ack"])  # the automatic acknowledgment, when the config sends one, is all that went out
 
-    script_reply(athena, case_id, entry_id)
+    model = script_reply(athena, case_id, entry_id)
     result = asyncio.run(athena.work_case(case_id))
     assert result.stop_reason == "end_turn" and result.tool_calls == 2
+    assert entry_id in str(model.requests[1]["messages"][-1]), "the knowledge search handed the model the verified entry"
     [draft] = pending_drafts(athena, case_id)
     assert draft.kind == "reply" and draft.body == ANSWER and draft.revision == 1
     assert any(entry_id in str(e) for e in draft.evidence), "the reply cites the knowledge it rests on"
