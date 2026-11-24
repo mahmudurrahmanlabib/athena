@@ -124,6 +124,49 @@ def test_first_admin_with_domains_and_two_factor(tmp_path, monkeypatch):
         assert r.headers["location"] == "/setup/workspace" and athena.accounts.settings().allowed_email_domains == []
 
 
+def test_setup_is_closed_when_a_yaml_admin_exists(tmp_path, monkeypatch):
+    from athena.config import Reviewer
+    from athena.setup import announce_token
+
+    athena = fresh(tmp_path, monkeypatch)
+    token = athena.setup.issue_token()  # a link from before the Admin was added to athena.yaml
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    cfg = make_config(tmp_path, features={"accounts": True, "setup_ui": True},
+                      reviewers=[Reviewer(id="boss", max_level=5, role="admin", email="boss@example.com")])
+    athena = Athena(cfg, client=FakeClient([]))  # a restart: the yaml Admin is copied in, without a password
+    athena.accounts.hasher = FAST
+    assert [u.id for u in athena.accounts.admins()] == ["boss"] and not athena.accounts.admins_with_password()
+    assert announce_token(athena) is None and athena.db.kv_get("setup", "token") is None  # no new link, the old one burnt
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        assert "Needs the setup link" not in c.get(f"/setup?token={token}").text
+        r = c.post("/setup/admin", data={"setup_token": token, "email": "eve@example.com", "password": PW, "confirm": PW},
+                   follow_redirects=False)
+        assert r.status_code == 303 and "already" in r.headers["location"]
+    assert athena.accounts.by_email("eve@example.com") is None
+    # Even a link made after the Admin exists (`athena setup-token`) doesn't work.
+    assert not athena.setup.token_ok(athena.setup.issue_token())
+
+
+def test_the_setup_token_expires_after_a_day(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    from athena.db import now
+
+    athena = fresh(tmp_path, monkeypatch)
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        token = athena.setup.issue_token()
+        assert athena.setup.token_ok(token)
+        stored = athena.db.kv_get("setup", "token")
+        athena.db.kv_set("setup", "token", {**stored, "at": (now() - timedelta(hours=23)).isoformat()})
+        assert athena.setup.token_ok(token)
+        athena.db.kv_set("setup", "token", {**stored, "at": (now() - timedelta(hours=25)).isoformat()})
+        assert not athena.setup.token_ok(token)
+        r = c.post("/setup/admin", data={"setup_token": token, "email": "ada@example.com", "password": PW, "confirm": PW})
+        assert r.status_code == 403 and athena.accounts.count() == 0
+        athena.db.kv_set("setup", "token", stored["hash"])  # an older install's token, stored without its time
+        assert not athena.setup.token_ok(token)
+
+
 def test_old_step_links_land_on_the_new_pages(admin):
     for old, new in (("model", "/setup/brain"), ("organization", "/setup/workspace"), ("users", "/setup/workspace"),
                      ("tools", "/setup/tools"), ("product", "/setup/product"), ("done", "/setup/done")):

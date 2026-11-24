@@ -217,7 +217,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         return p
 
     def first_run() -> bool:
-        return not accounts.admins_with_password()
+        """No enabled Admin at all. An Admin copied from athena.yaml without a password closes it too: they get a
+        password from `athena users reset-password`, not from a setup link."""
+        return not accounts.admins()
 
     async def form(request: Request, p: Principal) -> dict[str, str]:
         data = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
