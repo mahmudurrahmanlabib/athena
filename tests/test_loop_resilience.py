@@ -209,3 +209,66 @@ async def test_a_backlog_is_worked_gradually_newest_first(athena):
     finally:
         await athena.stop()
     assert all(flagged(athena, case_id) for case_id in waiting)  # the stopped runs are queued again
+
+
+async def test_mcp_serve_does_not_start_connector_listeners(tmp_path, monkeypatch):
+    import contextlib
+
+    import mcp.server.stdio
+
+    from athena import mcp_server
+    from athena.config import ConnectorConfig
+    from athena.connectors.base import Connector, register
+    from athena.runtime import Athena
+    from athena.tooling import Tool, schema
+
+    from conftest import FakeClient, make_config
+
+    @register
+    class ListeningChannel(Connector):
+        """A connector with a long-lived listener (a chat WebSocket): it records each start()."""
+
+        type = "listening_fake"
+        capabilities = frozenset({"tools"})
+        starts: list[str] = []
+
+        async def start(self) -> None:
+            ListeningChannel.starts.append(self.name)
+
+        def tools(self) -> list[Tool]:
+            async def ping(i: dict[str, Any], ctx: Any) -> Any:
+                return "pong"
+
+            return [Tool(f"{self.name}_ping", "Ping the chat service.", schema({}, []), ping, 0, "read")]
+
+    cfg = make_config(tmp_path, connectors=[ConnectorConfig(type="fake", name="desk"), ConnectorConfig(type="listening_fake", name="chat")])
+    athena = Athena(cfg, client=FakeClient([]))
+    mcp_started: list[Any] = []
+
+    async def start_mcp(servers: list[Any]) -> list[Tool]:
+        mcp_started.append(servers)
+        return []
+
+    @contextlib.asynccontextmanager
+    async def stdio_server() -> Any:
+        yield None, None
+
+    class Server:
+        def create_initialization_options(self) -> None:
+            return None
+
+        async def run(self, *_: Any) -> None:
+            assert "chat_ping" in athena.toolbox.tools  # the connector's tools still work in the helper
+
+    monkeypatch.setattr(athena.mcp, "start", start_mcp)
+    monkeypatch.setattr(mcp.server.stdio, "stdio_server", stdio_server)
+    monkeypatch.setattr(mcp_server, "build_server", lambda *_: Server())
+    await mcp_server.serve(athena)
+    assert ListeningChannel.starts == [] and mcp_started == [cfg.mcp_servers]  # MCP servers still start; listeners don't
+
+    server = Athena(make_config(tmp_path / "server", connectors=cfg.connectors), client=FakeClient([]))
+    await server.start()  # the server itself still listens
+    try:
+        assert ListeningChannel.starts == ["chat"]
+    finally:
+        await server.stop()

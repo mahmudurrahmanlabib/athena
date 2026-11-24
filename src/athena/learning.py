@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import re
 from collections import Counter
@@ -330,7 +331,9 @@ class Learning:
         today, week = now().date().isoformat(), now().strftime("%G-W%V")
         if self.db.kv_get("learning", "saved_replies_day") != today:
             self.db.kv_set("learning", "saved_replies_day", today)
-            out["saved_replies"] = len(self.saved_reply_scan())
+            # In a worker thread: the scan compares up to 500 answers pairwise, and the loop must stay free meanwhile.
+            # It opens its own database sessions (db.session), so nothing is shared across threads.
+            out["saved_replies"] = len(await asyncio.to_thread(self.saved_reply_scan))
         if self.db.kv_get("learning", "profiles_week") != week:
             self.db.kv_set("learning", "profiles_week", week)
             for p in self.athena.products.all():

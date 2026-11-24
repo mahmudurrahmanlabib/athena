@@ -161,6 +161,7 @@ class Athena:
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
+        self._listening = False
 
     @property
     def secret_box(self) -> SecretBox:
@@ -191,18 +192,24 @@ class Athena:
             return
         self.connectors.add(fresh)
         if self._started:
-            await fresh.start()
+            if self._listening:
+                await fresh.start()
             for tool in fresh.tools():
                 tool.source = f"connector:{name}"
                 self.toolbox.register(tool)
 
     # ----- lifecycle --------------------------------------------------------------
 
-    async def start(self) -> None:
+    async def start(self, *, listen: bool = True) -> None:
+        """Start connectors and MCP servers. `listen=False` is for helper processes (`athena acp`, `athena mcp-serve`):
+        their tools work, but connectors' long-lived listeners (a chat WebSocket, a helpdesk session) are left to the
+        server, so each helper does not open its own. Connector tools connect on first use."""
         if self._started:
             return
         self._started = True
-        await self.connectors.start()
+        self._listening = listen
+        if listen:
+            await self.connectors.start()
         for conn in self.connectors.all():
             for tool in conn.tools():
                 tool.source = f"connector:{conn.name}"

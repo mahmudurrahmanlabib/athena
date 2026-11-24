@@ -446,7 +446,7 @@ async def serve_stdio(athena: Any, *, proactive: bool = False) -> None:
         writer.write(data)
         await writer.drain()
 
-    await athena.start()
+    await athena.start(listen=proactive)  # without the proactive loop it is a helper: the server keeps the listeners
     stop = asyncio.Event()
     background = asyncio.create_task(athena.run_forever(stop)) if proactive else None
     try:

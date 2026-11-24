@@ -59,7 +59,7 @@ async def serve(athena: Any) -> None:
     base = context_from_env()  # a person's chat on their own Claude Code or Codex: their FreeScout, as them, this run only
     extra, session = chat_tools(athena, base.operator, base.origin)
     server = build_server(athena, extra)
-    await athena.start()
+    await athena.start(listen=False)  # a helper for one chat: the server keeps the connectors' listeners
     try:
         async with stdio_server() as (read, write):
             await server.run(read, write, server.create_initialization_options())
