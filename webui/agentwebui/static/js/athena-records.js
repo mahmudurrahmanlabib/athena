@@ -1,7 +1,7 @@
 // The Athena tab's records: the Inbox (tickets, live chats and queries, with the week's numbers and the open cases),
 // a case, incidents and knowledge. Athena-specific (this fork). Customer messages are untrusted and stay plain text;
 // links leave the page only when they are http(s). The Inbox follows the sidebar's project; Knowledge, the picked product.
-import { html, useState, useStore, cx, navigate, toast } from './lib.js';
+import { html, useState, useEffect, useStore, cx, navigate, toast } from './lib.js';
 import { Icon } from './icons.js';
 import { confirm } from './ui.js';
 import { send } from './actions.js';
@@ -9,6 +9,7 @@ import { startingConfig } from './composer.js';
 import { ath, useAthena, When, fullTime, epoch, label, show, webUrl, Text, Pill, Attention, Section, Empty, Skeleton, Failure, Stale,
   DraftCard, Title, Severity, Status, KindGlyph, ProjectScope, useProjectScope, num, draftKind, CaseLink } from './athena-kit.js';
 import { Columns, Trend, Segments, durationWords } from './athena-charts.js';
+import { pageHref } from './athena-embed.js';
 
 const ATHENA_AGENT = 'athena'; // AGENT_ATHENA_COMMAND in .env: the agent "Chat about this case" opens
 export const caseHref = (id) => `#/athena/inbox/${encodeURIComponent(id)}`;
@@ -176,15 +177,30 @@ export const Cases = Inbox; // #/athena/cases is the Inbox's old name
 const ACTIVITY = { 'case.created': 'Case opened', 'case.message': 'The customer wrote', 'case.reopened': 'The customer reopened it',
   'draft.created': 'Draft written', 'draft.approved': 'Draft approved', 'draft.rejected': 'Draft sent back', 'draft.edit_learned': 'Edit learned',
   'dispatch.sent': 'Sent', 'dispatch.failed': 'Sending failed', 'case.resolved': 'Resolved', 'case.closed': 'Closed', 'case.updated': 'Updated',
-  'case.work_requested': 'Asked Athena to work it', 'autosend.scheduled': 'Auto-send scheduled', 'autosend.sent': 'Sent on its own',
+  'case.work_requested': 'Asked for a draft', 'case.drafted': 'Draft run finished', 'case.draft_failed': 'Draft didn’t run',
+  'autosend.scheduled': 'Auto-send scheduled', 'autosend.sent': 'Sent on its own',
   'autosend.cancelled': 'Auto-send cancelled', 'flag.raised': 'Risk flag raised', 'flag.cleared': 'Risk flag cleared', 'approval.denied': 'Approval refused' };
 const actor = (who) => (!who || who === 'athena' || who === 'supervisor' ? 'Athena' : who);
 const DIRECTION = { inbound: ['person', 'Customer'], outbound: ['arrow-right', 'Sent'], internal: ['locked', 'Internal note'] };
+// "Draft a reply" runs for a minute or two: the case is read again every few seconds until its draft is there.
+const DRAFT_POLL_MS = 5000;
+const DRAFT_WAIT_MS = 3 * 60 * 1000;
 
 export function CaseDetail({ id }) {
   const snap = useAthena(`cases/${encodeURIComponent(id)}`);
   const agent = useStore((s) => s.config?.agents?.find((a) => a.id === ATHENA_AGENT));
-  const [work, setWork] = useState(null); // { busy } | { queued, reason } | { error }
+  // { busy } | { queued: true, with, known: pending draft ids then, until } (+ ready | late) | { queued: false, reason, connect } | { error }
+  const [work, setWork] = useState(null);
+  const ready = !!work?.known && (snap.data?.drafts_pending || []).some((d) => !work.known.includes(d.id));
+  const watching = !!work?.known && !ready && !work.late;
+  useEffect(() => {
+    if (!watching) return undefined;
+    const timer = setInterval(() => {
+      if (Date.now() < work.until) snap.reload();
+      else setWork((w) => (w?.known ? { ...w, late: true } : w));
+    }, DRAFT_POLL_MS);
+    return () => clearInterval(timer);
+  }, [watching, work]);
   if (!snap.data) {
     return html`<${Back} href="#/athena/inbox">Inbox<//>${snap.error
       ? html`<${Failure} error=${snap.error} what=${`case ${id}`} onRetry=${snap.reload} />` : html`<${Skeleton} rows=${4} />`}`;
@@ -193,11 +209,20 @@ export function CaseDetail({ id }) {
     engineering_issues: issues = [], recent_activity: activity = [] } = snap.data;
   const pendingIds = new Set(pending.map((d) => d.id));
   const settled = others.filter((d) => d.status !== 'pending' && !pendingIds.has(d.id));
-  const workIt = async () => {
+  const draftIt = async () => {
     setWork({ busy: true });
-    try { setWork(await ath(`cases/${encodeURIComponent(c.id)}/work`, { method: 'POST', body: {} }) || { queued: true }); }
-    catch (e) { setWork(e.status === 401 ? null : { error: e.message }); }
+    try {
+      const out = await ath(`cases/${encodeURIComponent(c.id)}/work`, { method: 'POST', body: {} }) || {};
+      setWork(out.queued ? { ...out, known: pending.map((d) => d.id), until: Date.now() + DRAFT_WAIT_MS } : out);
+    } catch (e) { setWork(e.status === 401 ? null : { error: e.message }); }
   };
+  const connect = typeof work?.connect === 'string' && work.connect.startsWith('/') ? pageHref(work.connect) : null;
+  const tone = work?.error ? 'err' : work?.queued ? 'ok' : 'warn';
+  const headline = work?.error ? 'Couldn’t start a draft' : !work?.queued ? 'No draft started'
+    : ready ? 'Your draft is ready. It waits below and in Approvals.' : `Drafting on ${work.with || 'Athena’s AI'}.`;
+  const detail = work?.error || work?.reason || (work?.queued && !ready && (work.late
+    ? 'It’s taking longer than usual. The draft appears below when it’s done; if it can’t, a note on this case says why.'
+    : 'The draft appears below and in Approvals in a minute or two.'));
   const chat = () => send(`/case ${c.id}`, { target: `agent:${ATHENA_AGENT}`, config: startingConfig(ATHENA_AGENT), title: `Case ${c.id}: ${c.title || ''}`.slice(0, 200) });
   return html`
     <${Back} href="#/athena/inbox">Inbox<//>
@@ -212,15 +237,14 @@ export function CaseDetail({ id }) {
         </div>
       </div>
       <div class="ath-actions">
-        <button class="btn" disabled=${work?.busy} onClick=${workIt}><${Icon} name="play" size=${14} />${work?.busy ? 'Asking…' : 'Work this case'}</button>
+        <button class="btn" disabled=${work?.busy || watching} onClick=${draftIt} title="Athena drafts a reply for your approval, on the team’s AI or your own"><${Icon} name="sparkle" size=${14} />${work?.busy || watching ? 'Drafting…' : 'Draft a reply'}</button>
         ${agent && html`<button class="btn btn-p" onClick=${chat} title="Opens a chat with Athena and shows it this case"><${Icon} name="chat" />Chat about this case</button>`}
       </div>
     </div>
-    ${work && !work.busy && html`<div class=${cx('nt', work.error ? 'err' : work.queued ? 'ok' : 'warn')} role="status">
-      <${Icon} name=${work.error ? 'error' : work.queued ? 'success' : 'waiting'} />
-      <div class="ath-grow"><b>${work.error ? 'Couldn’t ask Athena to work it' : work.queued ? 'Queued. Athena is working this case now.' : 'Not queued right now'}</b>
-        ${(work.error || work.reason) && html`<p>${work.error || work.reason}</p>`}
-        ${!work.error && !work.queued && html`<p>It’s marked as needing attention, so the next cycle picks it up.</p>`}</div>
+    ${work && !work.busy && html`<div class=${cx('nt', tone)} role="status">
+      <${Icon} name=${work.error ? 'error' : work.queued ? (ready ? 'success' : 'waiting') : 'info'} />
+      <div class="ath-grow"><b>${headline}</b>${detail && html`<p>${detail}</p>`}</div>
+      ${connect && html`<a class="btn" href=${connect}><${Icon} name="plug" size=${14} />Connect your AI</a>`}
       <button class="ib" aria-label="Dismiss" onClick=${() => setWork(null)}><${Icon} name="close" /></button></div>`}
     <${Stale} error=${snap.error} />
     <div class="ath-detail">

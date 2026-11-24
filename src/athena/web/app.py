@@ -255,11 +255,13 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     async def api_work_case(case_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         acting(r, "work_cases")
         visible_case(r, case_id)
-        queued, reason = athena.queue_case(case_id)
-        if reason == "no such case":
-            raise HTTPException(404, reason)
-        athena.db.audit(athena.config.organization_id, r.id, "case.work_requested", case_id=case_id, via="api", queued=queued)
-        return {"queued": queued, "reason": reason}
+        # "Draft a reply": a run as this person, on the team's AI or else their own Claude Code or Codex (draft_for).
+        started = athena.queue_case(case_id, r.id)
+        if started.get("reason") == "no such case":
+            raise HTTPException(404, "no such case")
+        athena.db.audit(athena.config.organization_id, r.id, "case.work_requested", case_id=case_id, via="api",
+                        queued=started["queued"], **{"with": started.get("with")})
+        return started
 
     @app.get("/api/incidents")
     async def api_incidents(status: str | None = None, r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
@@ -602,11 +604,15 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         check_csrf(r, token)
         acting(r, "work_cases")
         visible_case(r, case_id)
-        with athena.db.session() as s:
-            c = s.get(Case, case_id)
-            if c is not None:
-                c.needs_attention = True
-        return RedirectResponse(f"/cases/{case_id}", status_code=303)
+        started = athena.queue_case(case_id, r.id)
+        if started.get("reason") == "no such case":
+            raise HTTPException(404, "no such case")
+        athena.db.audit(athena.config.organization_id, r.id, "case.work_requested", case_id=case_id, via="web",
+                        queued=started["queued"], **{"with": started.get("with")})
+        if not started["queued"]:
+            return RedirectResponse(f"/cases/{case_id}?{urlencode({'error': started['reason']})}", status_code=303)
+        msg = f"Drafting on {started['with']}. The draft appears here and in Approvals in a minute or two."
+        return RedirectResponse(f"/cases/{case_id}?{urlencode({'msg': msg})}", status_code=303)
 
     # Products, sources, and onboarding (Phase 2; feature: product_onboarding).
     products_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)

@@ -18,7 +18,7 @@ Open **Connect your AI**: in the chat app, the account menu (bottom left) → Co
 
 What's stored: your Claude Code token (and an OpenAI key, if you use one), encrypted with the server key; Codex's own sign-in file in your private folder on the server (`<data_dir>/ai/<you>/codex`, mode 700). Nobody sees your token again, not even you, and Admins see only whether it's connected and working. An Admin chooses which of the two people may connect (Settings → Background → Team AI); turning one off stops it being used at once.
 
-Your plan runs only your own chats. Background work never uses it (see below).
+Your plan runs only what you start yourself: your chats, and a draft when you press **Draft a reply** on a case (when the team has no AI that can run, the draft runs on yours, as you, and waits for approval like any other). Background work never uses it (see below).
 
 - **Router.** `my_queue` and `my_goals` say what to work on next: your cases, SLA risk, drafts you can approve, today's quests, and cases waiting for a person.
 - **Context.** `get_case`, `search_cases` and `search_knowledge` serve the case, the customer history and the knowledge. Customer text is marked untrusted.

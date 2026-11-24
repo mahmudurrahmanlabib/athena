@@ -201,7 +201,7 @@ def test_case_page_shows_minutes_not_raw_iso_times(athena):
     c = signed_in(athena, "ada")
     html = c.get(f"/cases/{res.case_id}").text
     assert not re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", html.split("<main", 1)[1].split("Activity", 1)[-1])
-    assert "Ask Athena to look again" in html
+    assert "Draft a reply" in html
     c.__exit__(None, None, None)
 
 
