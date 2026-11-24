@@ -157,9 +157,13 @@ def _iso(value: Any) -> str | None:
 
 
 class Accounts:
-    def __init__(self, db: Database, org_id: str, box: SecretBox, *, hasher: PasswordHasher | None = None):
+    def __init__(self, db: Database, org_id: str, box: SecretBox, *, hasher: PasswordHasher | None = None,
+                 timezone: str = "UTC"):
         self.db = db
         self.org_id = org_id
+        # The install's time zone (config.timezone): a new account starts in it, so their working hours are local
+        # until they choose another (round 11).
+        self.timezone = timezone or "UTC"
         self.box = box
         self.hasher = hasher or PasswordHasher()  # argon2id, RFC 9106 low-memory profile
         self._dummy: str | None = None
@@ -280,7 +284,7 @@ class Accounts:
                         password_hash=self.hasher.hash(temp), must_change_password=must_change or not password, source=source,
                         created_by=by, password_changed_at=None if must_change else now(),
                         temp_password_at=now() if (must_change or not password) else None,
-                        **self._chat_fields(s, chat))
+                        profile={"timezone": self.timezone}, **self._chat_fields(s, chat))
             s.add(user)
         self.db.audit(self.org_id, by, "user.created", user_id=user.id, email=email, role=role, max_level=level)
         return user, temp
@@ -522,7 +526,8 @@ class Accounts:
                            password_hash=None, must_change_password=True, source="athena.yaml", created_by="athena.yaml",
                            telegram_id=str(r.telegram_id) if getattr(r, "telegram_id", None) else None,
                            slack_user_id=getattr(r, "slack_user_id", None) or None,
-                           mattermost_user_id=getattr(r, "mattermost_user_id", None) or None))
+                           mattermost_user_id=getattr(r, "mattermost_user_id", None) or None,
+                           profile={"timezone": self.timezone}))
                 if email:
                     emails.add(email)
                 added.append(r.id)

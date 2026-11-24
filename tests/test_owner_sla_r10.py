@@ -15,16 +15,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 from sqlalchemy import select
 
 from athena import owner_sla
 from athena.config import PolicyConfig
 from athena.db import AuditEvent, Case, Draft, now
-from athena.profile import update_profile
+from athena.db_accounts import User
+from athena.profile import get_profile, update_profile
 from athena.reply_stats import by_person, replies
 from athena.tooling import ToolContext
 from test_approvals_e2e_r9 import signed_in
@@ -206,6 +209,19 @@ def test_the_pick_spreads_the_work(tmp_path, monkeypatch, fake):
     assert sorted(to for to, _ in to_people(athena)) == ["sam", "tom"]  # one ticket each
 
 
+def test_someone_who_never_set_a_time_zone_works_local_hours(tmp_path, monkeypatch, fake):
+    athena, _ = world(tmp_path, monkeypatch, fake)
+    athena.config.timezone = "Asia/Dhaka"  # UTC+6
+    with athena.db.session() as s:  # an account from before round 11: hours, but no time zone of their own
+        s.get(User, "tom").profile = {"schedule": WORKDAYS, "hours_enabled": True}
+    tom = owner_sla._profile(athena, "tom", None)
+    assert tom.timezone == "Asia/Dhaka"
+    assert owner_sla.on_shift(tom, datetime(2026, 11, 18, 4, 0))  # 10:00 in Dhaka
+    assert not owner_sla.on_shift(tom, datetime(2026, 11, 18, 14, 0))  # 20:00 in Dhaka (14:00 UTC, inside 9–17 UTC)
+    assert owner_sla._profile(athena, "sam", None).timezone == "UTC"  # a time zone someone chose stays theirs
+    assert get_profile(athena.db, "tom").timezone == "UTC"  # every other reader: as before
+
+
 # ----- Take it, I'm on it, Not me ---------------------------------------------------------------------------------------
 
 
@@ -251,6 +267,65 @@ def test_not_me_asks_the_next_person_at_once(tmp_path, monkeypatch, fake):
     third = to_people(athena)[2][0]
     said = asyncio.run(owner_sla.pass_on(athena, case_id, third, WED + timedelta(minutes=34)))
     assert said.startswith("OK. Nobody else on that inbox is on shift") and len({first, second, third}) == 3
+
+
+def test_two_people_cannot_both_take_a_ticket(tmp_path, monkeypatch, fake):
+    athena, case_id = world(tmp_path, monkeypatch, fake, owner=None)
+    assert asyncio.run(owner_sla.take(athena, case_id, "tom")).startswith("It's yours: #11.")
+    said = asyncio.run(owner_sla.take(athena, case_id, "sam"))
+    assert re.fullmatch(r"tom already took #11 \d+ min ago\.", said)
+    assert owner_sla.claim(athena, case_id, "sam") == said  # I'm on it can't step over a Take it either
+    assert case_of(athena, case_id).assignee == "tom" and owner_sla.claim_of(athena, case_of(athena, case_id))["user"] == "tom"
+    # someone's I'm on it gives way only to a Take it from the ticket's owner or a Lead or Admin
+    set_wait(athena, case_id, "sam", WED + timedelta(minutes=1))  # a new wait: the old claim is over
+    assert owner_sla.claim(athena, case_id, "tom") == "Got it. Nobody else will be nudged about #11."
+    assert asyncio.run(owner_sla.take(athena, case_id, "alex")).startswith("It's yours: #11.")  # an Admin
+    set_wait(athena, case_id, "sam", WED + timedelta(minutes=2))
+    owner_sla.claim(athena, case_id, "tom")
+    assert asyncio.run(owner_sla.take(athena, case_id, "sam")).startswith("It's yours: #11.")  # its owner
+    set_wait(athena, case_id, None, WED + timedelta(minutes=3))
+    owner_sla.claim(athena, case_id, "tom")
+    assert re.fullmatch(r"tom already took #11 \d+ min ago\.", asyncio.run(owner_sla.take(athena, case_id, "sam")))
+    assert owner_sla.claim_of(athena, case_of(athena, case_id))["user"] == "tom"
+
+
+def test_taking_twice_is_harmless(tmp_path, monkeypatch, fake):
+    athena, case_id = world(tmp_path, monkeypatch, fake, owner=None)
+    connect_own_freescout(athena, "sam", [1])
+    assert asyncio.run(owner_sla.take(athena, case_id, "sam")) == "It's yours: #11."
+    assert asyncio.run(owner_sla.take(athena, case_id, "sam")) == "It's yours: #11."
+    assert len([r for r in fake.calls if r.method == "PUT"]) == 1  # assigned in FreeScout once
+    assert owner_sla.claim(athena, case_id, "sam") == "Got it. Nobody else will be nudged about #11."
+    assert owner_sla.claim_of(athena, case_of(athena, case_id))["how"] == "take"  # their Take it stands
+    with athena.db.session() as s:
+        taken = s.scalars(select(AuditEvent).where(AuditEvent.action.in_(("sla.taken", "sla.claimed")))).all()
+    assert [a.action for a in taken] == ["sla.taken"]
+
+
+def test_a_button_press_during_delivery_does_not_lose_the_count(tmp_path, monkeypatch, fake):
+    athena, case_id = world(tmp_path, monkeypatch, fake, owner=None, live=True)
+    other = second_case(athena, fake)
+    at = WED + timedelta(minutes=31)
+    everyone = owner_sla.people(athena)
+    to = owner_sla.pick(everyone, case_of(athena, case_id), at, {}, {"sam", ""}, {})  # whom sam's "Not me" goes to
+    told: list[str] = []
+
+    async def dm(_athena, user_id: str, text: str, rows: Any = None) -> bool:
+        await asyncio.sleep(0.01)  # the chat surface takes a moment
+        told.append(user_id)
+        return True
+
+    monkeypatch.setattr(owner_sla, "send_private", dm)
+    plan = owner_sla.Plan()
+    plan.add(to.id, owner_sla.Item(other, "nudge", "#12 needs a look"))
+
+    async def both() -> None:
+        await asyncio.gather(owner_sla._deliver(athena, plan, {p.id: p for p in everyone}, at),
+                             owner_sla.pass_on(athena, case_id, "sam", at))
+
+    asyncio.run(both())
+    assert told == [to.id, to.id]
+    assert athena.db.kv_get(owner_sla.OUT_NS, to.id)["sent"] == 2
 
 
 # ----- quiet when it's handled ----------------------------------------------------------------------------------------
@@ -391,7 +466,7 @@ def posted(fake) -> list[dict[str, Any]]:
 
 
 def test_no_instant_ack_then_late_ack_as_the_owner_and_a_second_reply_when_overdue(tmp_path, monkeypatch, fake):
-    athena, case_id = world(tmp_path, monkeypatch, fake, ack=True)
+    athena, case_id = world(tmp_path, monkeypatch, fake, ack=True, live=True)  # shadow mode sends customers nothing
     assert posted(fake) == []  # nothing the moment the ticket came in
     connect_own_freescout(athena, "sam", [1])
     tick(athena, WED + timedelta(minutes=59))
@@ -409,7 +484,7 @@ def test_no_instant_ack_then_late_ack_as_the_owner_and_a_second_reply_when_overd
 
 
 def test_athenas_own_ack_in_freescout_does_not_end_the_wait(tmp_path, monkeypatch, fake):
-    athena, case_id = world(tmp_path, monkeypatch, fake, ack=True)
+    athena, case_id = world(tmp_path, monkeypatch, fake, ack=True, live=True)
     tick(athena, WED + timedelta(minutes=61))
     assert len(posted(fake)) == 1  # FreeScout answers with thread 9001
     conv = fake.convs[11]
@@ -430,6 +505,59 @@ def test_no_ack_when_someone_replied_or_acks_are_off(tmp_path, monkeypatch, fake
         s.get(Case, case_id).waiting_since = None  # a teammate replied
     tick(athena, WED + timedelta(hours=13))
     assert posted(fake) == []
+
+
+def test_no_late_ack_while_a_teammate_is_drafting(tmp_path, monkeypatch, fake):
+    athena, case_id = world(tmp_path, monkeypatch, fake, ack=True, live=True)
+    with athena.db.session() as s:
+        s.get(Case, case_id).meta = {"helpdesk_draft_by": "Tom"}
+    tick(athena, WED + timedelta(minutes=61))
+    assert posted(fake) == []
+    with athena.db.session() as s:
+        s.get(Case, case_id).meta = {}
+    d = athena.dispatcher.create_draft(kind="reply", body="Fixed in 2.4.1.", case_id=case_id)  # an Athena draft waits
+    tick(athena, WED + timedelta(hours=12, minutes=1))
+    assert posted(fake) == []
+    with athena.db.session() as s:
+        assert s.get(Draft, d.id).status == "pending"
+
+
+def test_no_late_ack_after_a_helpdesk_reply(tmp_path, monkeypatch, fake):
+    athena, case_id = world(tmp_path, monkeypatch, fake, ack=True, live=True)
+    conv = fake.convs[11]  # tom answered in FreeScout a moment ago; Athena's last poll hasn't seen it yet
+    conv["threads"].append({"id": 1150, "type": "message", "state": "published", "createdAt": stamp(WED + timedelta(minutes=60)),
+                            "createdBy": {"id": 9, "type": "user", "firstName": "Tom"}, "body": "Fixed it"})
+    tick(athena, WED + timedelta(minutes=61))
+    assert posted(fake) == [] and "11" in fake.reads()
+    with athena.db.session() as s:
+        [skipped] = s.scalars(select(AuditEvent).where(AuditEvent.action == "sla.ack_skipped")).all()
+    assert skipped.case_id == case_id and skipped.detail["reason"] == "answered"
+
+
+def test_a_failed_helpdesk_check_means_no_ack(tmp_path, monkeypatch, fake):
+    athena, case_id = world(tmp_path, monkeypatch, fake, ack=True, live=True)
+    conn = athena.connectors.get(case_of(athena, case_id).connector)
+
+    async def down(*_: Any) -> str | None:
+        raise httpx.ConnectError("FreeScout is down")
+
+    monkeypatch.setattr(conn, "answered_since", down)
+    tick(athena, WED + timedelta(minutes=61))
+    assert posted(fake) == []
+    with athena.db.session() as s:
+        [skipped] = s.scalars(select(AuditEvent).where(AuditEvent.action == "sla.ack_skipped")).all()
+    assert skipped.detail["reason"] == "helpdesk_check_failed"
+
+
+def test_shadow_mode_only_audits_acknowledgments(tmp_path, monkeypatch, fake):
+    athena, case_id = world(tmp_path, monkeypatch, fake, ack=True, live=False)
+    tick(athena, WED + timedelta(minutes=61))
+    tick(athena, WED + timedelta(hours=12, minutes=1))
+    assert posted(fake) == []
+    with athena.db.session() as s:
+        assert not s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "ack")).all()
+        would = s.scalars(select(AuditEvent).where(AuditEvent.action == "sla.would_ack").order_by(AuditEvent.id)).all()
+    assert [(a.case_id, a.detail["stage"]) for a in would] == [(case_id, "late"), (case_id, "still")]
 
 
 # ----- what people see ------------------------------------------------------------------------------------------------------

@@ -205,10 +205,15 @@ class Profile:
 # ----- the service -----------------------------------------------------------------------
 
 
-def get_profile(db: Database, user_id: str) -> Profile:
+def get_profile(db: Database, user_id: str, *, default_timezone: str | None = None) -> Profile:
+    """Someone's profile. `default_timezone` stands in when they never set one (the install's, config.timezone); without
+    it such a profile reads as UTC, as it always did."""
     with db.session() as s:
         u = s.get(User, user_id)
-        return Profile.from_dict(u.profile if u else None)
+        data = dict(u.profile or {}) if u else {}
+    if not data.get("timezone") and default_timezone:
+        data["timezone"] = default_timezone
+    return Profile.from_dict(data)
 
 
 def update_profile(db: Database, user_id: str, *, by: str, org_id: str = "default", **changes: Any) -> Profile:
