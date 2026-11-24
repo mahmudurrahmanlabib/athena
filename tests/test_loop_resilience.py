@@ -133,3 +133,48 @@ async def test_a_failing_step_does_not_stop_the_tick(athena, monkeypatch):
     monkeypatch.setattr(athena.upkeep, "tick", lambda: 0)  # fixed: its entry clears
     stats = await athena.tick()
     assert stats["source_syncs"] == 0 and athena.db.kv_get("health", "tick_errors") == {}
+
+
+async def test_unavailable_expires_after_five_minutes(athena, monkeypatch):
+    from athena.providers import base
+
+    clock = [1000.0]
+    monkeypatch.setattr(base.time, "monotonic", lambda: clock[0])
+    provider = athena.brain.provider
+    provider.mark_unavailable("Claude credentials were rejected")
+    clock[0] += 299
+    assert not provider.available and provider.unavailable_reason == "Claude credentials were rejected"
+    clock[0] += 2  # five minutes on: the next run tries again (a real failure marks it again)
+    assert provider.available and provider.unavailable_reason is None
+    provider.mark_unavailable("Claude credentials were rejected")
+    assert not provider.available
+
+
+async def test_out_of_credits_marks_the_provider_down(tmp_path, monkeypatch):
+    import httpx
+    import pytest
+
+    from athena.config import Config, Reviewer
+    from athena.providers import ProviderError
+    from athena.runtime import Athena
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fake-key")
+    cfg = Config(organization_id="test", data_dir=str(tmp_path / "data"), reviewers=[Reviewer(id="agent", max_level=3, token="t")],
+                 proactive={"daily_briefing_hour": None})
+    cfg.model.provider = "openrouter"
+    a = Athena(cfg)
+    status = [403]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if status[0] == 403:
+            return httpx.Response(403, json={"error": {"message": "This model is not available in your region"}})
+        return httpx.Response(402, json={"error": {"message": "Insufficient credits"}})
+
+    a.brain.provider._transport = httpx.MockTransport(handler)
+    with pytest.raises(ProviderError):  # one refused request does not take the team's AI down
+        await a.ask("hi")
+    assert a.brain.available
+    status[0] = 402
+    with pytest.raises(BrainUnavailable, match="out of credits"):
+        await a.ask("hi")
+    assert not a.brain.available and a.brain.provider.unavailable_reason == "openrouter is out of credits (402)"

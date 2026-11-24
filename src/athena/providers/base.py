@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar
@@ -14,6 +15,10 @@ if TYPE_CHECKING:
     from ..tools import PermissionFn, Toolbox, ToolOutcome
 
 T = TypeVar("T")
+
+# A provider marked unavailable (a rejected key, no credits) is tried again after this long: a real failure marks it
+# again, and a fixed key or a top-up starts working without a restart.
+UNAVAILABLE_FOR = 300.0
 
 
 class Listener(Protocol):
@@ -78,7 +83,8 @@ class Provider:
         self.config = config
         self.toolbox = toolbox
         self.system_prompt = system_prompt
-        self._unavailable: str | None = None
+        self._marked: str | None = None
+        self._unavailable_at = 0.0
 
     @property
     def model(self) -> str | None:
@@ -102,6 +108,18 @@ class Provider:
             return None
         except BrainUnavailable as e:
             return str(e)
+
+    @property
+    def _unavailable(self) -> str | None:
+        """Why this provider was marked down, until UNAVAILABLE_FOR seconds have passed (then the next run tries again)."""
+        if self._marked is not None and time.monotonic() - self._unavailable_at > UNAVAILABLE_FOR:
+            self._marked = None
+        return self._marked
+
+    @_unavailable.setter
+    def _unavailable(self, reason: str | None) -> None:
+        self._marked = reason
+        self._unavailable_at = time.monotonic()
 
     def mark_unavailable(self, reason: str) -> None:
         self._unavailable = reason

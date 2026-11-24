@@ -147,9 +147,14 @@ class OpenAICompatProvider(Provider):
                 await asyncio.sleep(delay)
                 delay *= 2
                 continue
-            if r.status_code in (401, 403):
+            # A rejected key or no credits left stops every run, so the provider is marked down (it is tried again after
+            # a few minutes). A 403 about one request (a model or content refused) fails only that request.
+            if r.status_code == 401 or (r.status_code == 403 and any(w in r.text.lower() for w in ("key", "auth"))):
                 self.mark_unavailable(f"{self.name} rejected the API key ({r.status_code})")
                 raise BrainUnavailable(f"{self.name} rejected the API key: {r.text[:300]}")
+            if r.status_code == 402:
+                self.mark_unavailable(f"{self.name} is out of credits (402)")
+                raise BrainUnavailable(f"{self.name} is out of credits: {r.text[:300]}")
             if r.status_code in RETRYABLE and attempt < 3:
                 await asyncio.sleep(float(r.headers.get("retry-after") or delay))
                 delay *= 2
