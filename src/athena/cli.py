@@ -371,8 +371,8 @@ def cmd_backup(args: argparse.Namespace) -> None:
     if cfg.override_path and Path(cfg.override_path).is_file():
         copied.append(copy_private(Path(cfg.override_path), out / f"athena.override-{stamp}.yaml"))
     # Only names this command writes are rotated, so backups made by hand in the same folder are left alone.
-    prune(out, "athena-*T*Z.db", args.keep)
-    prune(out, "athena.override-*T*Z.yaml", args.keep)
+    prune(out, "athena-[0-9]*T[0-9]*Z.db", args.keep)
+    prune(out, "athena.override-[0-9]*T[0-9]*Z.yaml", args.keep)
     for path in copied:
         print(path)
 
