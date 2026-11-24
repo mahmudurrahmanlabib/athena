@@ -1,13 +1,14 @@
 """Product sources: add them, and sync them into product-scoped knowledge (PRD R5, R6).
 
 Crawled sites (website, docs, changelog, status, pricing) go through `crawl.Crawler`. Internal knowledge comes from an
-MCP server's read tool, a GitHub docs folder, or an upload, and is stored with visibility "internal": the team reads
+MCP server's read tool, a GitHub repository (or one folder of it), or an upload, and is stored with visibility "internal": the team reads
 it, customers never get it quoted. Every page keeps its knowledge entry id across re-syncs, so citations stay valid.
 """
 
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import hashlib
 import io
 import json
@@ -36,6 +37,11 @@ DOC_EXTENSIONS = (".md", ".mdx", ".markdown", ".txt", ".rst")
 UPLOAD_TYPES = (".md", ".markdown", ".txt", ".pdf")
 MAX_UPLOAD_BYTES = 10_000_000
 MAX_ENTRY_CHARS = 100_000
+# Files written for coding agents or for the repository itself: instructions and housekeeping, not product knowledge.
+SKIP_NAMES = ("agents.md", "claude.md", "gemini.md", "copilot-instructions.md", "license.md", "code_of_conduct.md",
+              "contributing.md", "security.md")
+SPLIT_OVER = 12_000  # characters: a longer Markdown file becomes one entry per "## " section
+SPLIT_EXTENSIONS = (".md", ".mdx", ".markdown")
 # Pages per crawl when a source doesn't set page_cap: a status page is one page, docs can be many.
 DEFAULT_PAGE_CAPS = {"website": 100, "docs": 300, "changelog": 20, "status": 1, "pricing": 3}
 # A page is gone only after this many complete syncs in a row did not find it (settings["missing"] counts them), so one
@@ -116,7 +122,8 @@ class Sources:
             if bool(url) == bool(mcp_server):
                 raise SourceError("an internal_kb source needs either a GitHub docs-folder url or an mcp_server (not both)")
             if url and not _GH_TREE.match(url):
-                raise SourceError("internal_kb urls are GitHub folders, like https://github.com/acme/handbook/tree/main/support")
+                raise SourceError("internal_kb urls are GitHub repositories or GitHub folders, like https://github.com/acme/handbook "
+                                  "or https://github.com/acme/handbook/tree/main/support")
             if mcp_server and mcp_server not in {m.name for m in self.athena.config.mcp_servers}:
                 raise SourceError(f"no MCP server named '{mcp_server}' in mcp_servers")
             if mcp_server and not (settings or {}).get("tool"):
@@ -219,11 +226,13 @@ class Sources:
         """Add new pages, revise changed ones in place, and (after a complete sync) mark missing ones gone."""
         visibility = "internal" if src.trust == "internal" else "public"
         seen: set[str] = set()
+        cut = 0
         for doc in docs:
             if not doc.body.strip() or doc.url in seen:
                 continue
             seen.add(doc.url)
             body = doc.body[:MAX_ENTRY_CHARS]
+            cut += len(doc.body) > MAX_ENTRY_CHARS
             digest = hashlib.sha256(body.encode()).hexdigest()
             unchanged, restored = False, None
             with self.db.session() as s:
@@ -260,6 +269,8 @@ class Sources:
                     page.title, page.content_hash, page.knowledge_id, page.status, page.last_seen = \
                         doc.title[:500], digest, entry.id, "live", now()
             report.added += 1
+        if cut:  # say so: a silently shortened entry looks complete to whoever reads it
+            report.note = "; ".join(x for x in (report.note, f"{cut} over {MAX_ENTRY_CHARS:,} characters, cut") if x)
         with self.db.session() as s:
             row = s.get(ProductSource, src.id)
             if row is None:
@@ -363,40 +374,52 @@ class Sources:
         return _documents(text, default_title=st.get("title") or f"{src.mcp_server}: {tool.name}",
                           default_url=f"mcp:{src.mcp_server}/{tool.name}")[:1000]
 
-    def _github_headers(self) -> dict[str, str]:
-        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-        gh = next((c for c in self.athena.connectors.all() if c.type == "github" and c.setting("token")), None)
-        if gh is not None:
-            headers["Authorization"] = f"Bearer {gh.setting('token')}"
-        return headers
+    async def _github_headers(self) -> dict[str, str]:
+        """The team's GitHub connection (a token or a GitHub App installation); without one, public repositories still work."""
+        gh = next((c for c in self.athena.connectors.all() if c.type == "github" and (c.setting("token") or getattr(c, "uses_app", False))),
+                  None)
+        if gh is None:
+            return {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        return await gh.auth_headers()
 
     async def _from_github(self, src: ProductSource) -> tuple[list[_Doc], bool, int]:
+        """A repository, or one folder of it: one document per file, or per "## " section of a long Markdown file."""
         m = _GH_TREE.match(src.url or "")
         if m is None:
-            raise SourceError("not a GitHub folder url")
+            raise SourceError("not a GitHub repository or folder url")
         owner, repo, ref, folder = m.group(1), m.group(2), m.group(3), (m.group(4) or "").strip("/")
-        headers = self._github_headers()
+        st = src.settings or {}
+        headers = await self._github_headers()
         if not ref:
             r = await self.http.get(f"{GITHUB_API}/repos/{owner}/{repo}", headers=headers)
-            r.raise_for_status()
+            _github_ok(r, owner, repo)
             ref = r.json()["default_branch"]
         r = await self.http.get(f"{GITHUB_API}/repos/{owner}/{repo}/git/trees/{quote(ref, safe='')}",
                                 params={"recursive": "1"}, headers=headers)
-        r.raise_for_status()
+        _github_ok(r, owner, repo)
         tree = r.json()
-        cap = max(1, min(int((src.settings or {}).get("file_cap") or 200), 1000))
-        paths = [e["path"] for e in tree.get("tree", []) if e.get("type") == "blob"
-                 and (not folder or e["path"].startswith(folder + "/")) and e["path"].lower().endswith(DOC_EXTENSIONS)]
-        docs = []
+        cap = max(1, min(int(st.get("file_cap") or 200), 1000))
+        # Documents in the folder that were left out (their name, a dot-folder, the patterns) count as skipped; others don't.
+        in_folder = [e["path"] for e in tree.get("tree", []) if e.get("type") == "blob"
+                     and (not folder or e["path"].startswith(folder + "/")) and e["path"].lower().endswith(DOC_EXTENSIONS)]
+        paths = [p for p in in_folder if _wanted(p, folder, st)]
+        skipped = len(in_folder) - len(paths) + max(0, len(paths) - cap)
+        docs: list[_Doc] = []
+        failed = 0
         for path in sorted(paths)[:cap]:
             r = await self.http.get(f"{GITHUB_API}/repos/{owner}/{repo}/contents/{quote(path)}", params={"ref": ref},
                                     headers={**headers, "Accept": "application/vnd.github.raw"})
             if r.status_code != 200:
+                failed += 1  # a rate limit or an outage: the file may well still be there, so this sync can't mark anything gone
                 continue
-            text = r.text
-            docs.append(_Doc(f"https://github.com/{owner}/{repo}/blob/{ref}/{path}", _title(text, PurePosixPath(path).stem), text))
-        complete = not tree.get("truncated") and len(paths) <= cap
-        return docs, complete, max(0, len(paths) - cap)
+            text, blob = r.text, f"https://github.com/{owner}/{repo}/blob/{ref}/{path}"
+            title = _title(text, PurePosixPath(path).stem)
+            if path.lower().endswith(SPLIT_EXTENSIONS):
+                docs.extend(_Doc(f"{blob}#{anchor}" if anchor else blob, name, body) for anchor, name, body in _sections(text, title))
+            else:
+                docs.append(_Doc(blob, title, text))
+        complete = not tree.get("truncated") and len(paths) <= cap and not failed
+        return docs, complete, skipped + failed
 
     async def import_upload(self, product_id: str, filename: str, data: bytes, *, visibility: str = "internal",
                             actor: str = "") -> Knowledge:
@@ -432,6 +455,71 @@ class Sources:
                                 settings={"uploads": True}, created_by=actor)
             s.add(src)
             return src
+
+
+def _github_ok(r: httpx.Response, owner: str, repo: str) -> None:
+    """GitHub's refusals in words a lead can act on (never the request's headers: they carry the connection's token)."""
+    if r.status_code == 404:
+        raise SourceError(f"GitHub can't find {owner}/{repo}, or the team's GitHub connection can't read it. Give that connection read "
+                          "access to the repository (Contents: Read), then Sync again.")
+    if r.status_code in (401, 403):
+        raise SourceError(f"GitHub refused the team's GitHub connection for {owner}/{repo} ({r.status_code}). "
+                          "Check its token in Settings → Connections.")
+    if r.status_code >= 400:
+        raise SourceError(f"GitHub answered {r.status_code} for {owner}/{repo}.")
+
+
+def _wanted(path: str, folder: str, settings: dict[str, Any]) -> bool:
+    """Whether a repository file is knowledge: a document inside the source's folder, not in a dot-folder, not written for
+    coding agents or for the repository itself, and allowed by the source's `exclude` and `include` patterns (matched
+    against the path from the repository root, case-sensitively; `*` also crosses "/", so `drafts/*` is a whole folder)."""
+    if folder and not path.startswith(folder + "/"):
+        return False
+    if not path.lower().endswith(DOC_EXTENSIONS):
+        return False
+    parts = path.split("/")
+    if any(part.startswith(".") for part in parts) or parts[-1].lower() in SKIP_NAMES:
+        return False
+    if any(fnmatch.fnmatchcase(path, pattern) for pattern in settings.get("exclude") or []):
+        return False
+    include = settings.get("include") or []
+    return not include or any(fnmatch.fnmatchcase(path, pattern) for pattern in include)
+
+
+def _slug(heading: str) -> str:
+    """A heading's anchor as GitHub makes it: lower-case, punctuation dropped, spaces to hyphens."""
+    return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+
+
+def _sections(text: str, title: str) -> list[tuple[str, str, str]]:
+    """(anchor, title, body) for each "## " section of a long Markdown file; a short file, or one without such headings, is one.
+    Headings inside fenced code blocks are text (shell and config blocks have lines that start with "#")."""
+    if len(text) <= SPLIT_OVER:
+        return [("", title, text)]
+    starts: list[tuple[int, str]] = []  # (line index, heading)
+    lines = text.splitlines(keepends=True)
+    fenced = False
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and line.startswith("## "):
+            starts.append((i, re.sub(r"\s+#+\s*$", "", line[3:]).strip()))
+    if not starts:
+        return [("", title, text)]
+    out: list[tuple[str, str, str]] = []
+    used: dict[str, int] = {}
+    opening = "".join(lines[:starts[0][0]])
+    if len(re.sub(r"\s", "", opening)) >= 200:
+        out.append(("", title, opening))
+        used[""] = 1  # a heading GitHub can't slug (all punctuation) then gets "-1", not the file's own URL
+    for n, (i, heading) in enumerate(starts):
+        end = starts[n + 1][0] if n + 1 < len(starts) else len(lines)
+        base = _slug(heading)
+        anchor = f"{base}-{used[base]}" if base in used else base
+        used[base] = used.get(base, 0) + 1
+        out.append((anchor, f"{title}: {heading}"[:300], "".join(lines[i:end])))
+    return out
 
 
 def _title(text: str, fallback: str) -> str:

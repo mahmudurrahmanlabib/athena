@@ -100,7 +100,7 @@
     <input type="hidden" name="token" value="{{ csrf }}">
     <div class="seg" role="radiogroup" aria-label="Kind of source">
       <label><input type="radio" name="how" value="web" checked><span>{{ ui.icon('globe', 14) }}Website or docs</span></label>
-      <label><input type="radio" name="how" value="github"><span>{{ ui.brand_tile('github', 18) }}GitHub folder</span></label>
+      <label><input type="radio" name="how" value="github"><span>{{ ui.brand_tile('github', 18) }}GitHub repository</span></label>
       {% if mcp_servers %}<label><input type="radio" name="how" value="mcp"><span>{{ ui.icon('plug', 14) }}MCP server</span></label>{% endif %}
     </div>
     <div class="ev-how" data-how="web">
@@ -112,8 +112,10 @@
       <p class="field-hint">Athena follows robots.txt, stays inside this folder and reads up to 300 pages (a website 100, a pricing page 3). Each page becomes knowledge cited by its URL, labelled Official.</p>
     </div>
     <div class="ev-how" data-how="github">
-      {{ ui.field("GitHub folder URL", "url", type="url", placeholder="https://github.com/acme/handbook/tree/main/support", id="src-url-gh",
-                  hint="Reads Markdown, MDX, text and reStructuredText files in this folder through your team's GitHub connection. Always internal: never quoted to customers.") }}
+      {{ ui.field("GitHub repository or folder URL", "url", type="url", placeholder="https://github.com/acme/handbook", id="src-url-gh",
+                  hint="A whole repository or one folder of it, read through your team's GitHub connection. Markdown, MDX, text and reStructuredText files; a long file becomes one entry per section. Files for coding agents (AGENTS.md, CLAUDE.md) are left out. Always internal: never quoted to customers.") }}
+      {{ ui.field("Leave out (optional)", "exclude", placeholder="drafts/*, scripts/*", id="src-exclude-gh",
+                  hint="Folders or files Athena should not read, separated by commas.") }}
     </div>
     {% if mcp_servers %}
     <div class="ev-how" data-how="mcp">
@@ -266,6 +268,14 @@
           <form method="post" action="/knowledge/sources/{{ s.src.id }}/approve"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ok">Approve and sync</button></form>
           {% elif is_lead and not s.uploads %}
           <form method="post" action="/knowledge/sources/{{ s.src.id }}/sync"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm"{% if s.syncing %} disabled{% endif %} aria-label="Sync {{ s.name }} now">{{ 'Syncing…' if s.syncing else 'Sync now' }}</button></form>
+          {% endif %}
+          {% if is_lead and s.github and not s.pending %}
+          <details class="ev-expand"><summary class="btn sm ghost">Leave out…</summary>
+            <form class="form" method="post" action="/knowledge/sources/{{ s.src.id }}/settings"><input type="hidden" name="token" value="{{ csrf }}">
+              {{ ui.field("Leave out", "exclude", value=s.exclude, placeholder="drafts/*, scripts/*", id="src-exclude-" ~ s.src.id,
+                          hint="Folders or files Athena should not read, separated by commas. Saving syncs it again.") }}
+              <button class="sm primary">Save and sync</button></form>
+          </details>
           {% endif %}
         </div></div>
       </div>
