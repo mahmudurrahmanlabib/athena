@@ -66,6 +66,9 @@ class CrawlResult:
     pages: list[Page] = field(default_factory=list)
     skipped: dict[str, str] = field(default_factory=dict)  # url -> why
     capped: bool = False  # stopped at page_cap, so pages not seen may still exist
+    # Pages skipped for a reason that may pass (a timeout, a dropped connection, HTTP 429 or 5xx). Pages not seen may
+    # still exist, so the crawl doesn't count as complete.
+    transient: int = 0
 
 
 @dataclass
@@ -179,10 +182,14 @@ class Crawler:
                 got = await self._get(url, origin=start)
             except CrawlError as e:
                 result.skipped[url] = str(e)
+                if isinstance(e.__cause__, (httpx.HTTPError, OSError)):  # not a refusal or an off-site redirect
+                    result.transient += 1
                 emit("skip", url=url, why=str(e))
                 continue
             if got.status != 200:
                 result.skipped[url] = f"HTTP {got.status}"
+                if got.status == 429 or got.status >= 500:
+                    result.transient += 1
                 emit("skip", url=url, why=f"HTTP {got.status}")
                 continue
             if got.url != url:

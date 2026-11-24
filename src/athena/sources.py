@@ -7,6 +7,7 @@ it, customers never get it quoted. Every page keeps its knowledge entry id acros
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -21,8 +22,8 @@ import httpx
 from sqlalchemy import select
 
 from .crawl import Crawler, CrawlError, CrawlLimits, Progress, normalize
-from .db import Knowledge, Product, now
-from .db_sources import CRAWLED_KINDS, SCHEDULES, SOURCE_KINDS, TRUST_LEVELS, ProductSource, SourcePage
+from .db import Knowledge, Product, QuestLog, now
+from .db_sources import CRAWLED_KINDS, SCHEDULES, SOURCE_KINDS, TRUST_LEVELS, KnowledgeReview, ProductSource, SourcePage
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -37,6 +38,9 @@ MAX_UPLOAD_BYTES = 10_000_000
 MAX_ENTRY_CHARS = 100_000
 # Pages per crawl when a source doesn't set page_cap: a status page is one page, docs can be many.
 DEFAULT_PAGE_CAPS = {"website": 100, "docs": 300, "changelog": 20, "status": 1, "pricing": 3}
+# A page is gone only after this many complete syncs in a row did not find it (settings["missing"] counts them), so one
+# odd sync (a link briefly dropped from a menu) doesn't send verified knowledge back to review.
+GONE_AFTER = 2
 
 
 class SourceError(ValueError):
@@ -166,6 +170,8 @@ class Sources:
             report.error = "already syncing"
             return report
         self._running.add(src.id)
+        # a source left "syncing" by a crash failed last time; never put "syncing" back
+        before = src.status if src.status != "syncing" else "failed"
         self._set(src.id, status="syncing")
         try:
             if (src.settings or {}).get("uploads"):
@@ -187,6 +193,13 @@ class Sources:
         except (SourceError, CrawlError) as e:
             report.error = str(e)[:500]
         except (httpx.HTTPError, RuntimeError, ValueError) as e:
+            report.error = f"{type(e).__name__}: {e}"[:500]
+        except asyncio.CancelledError:
+            # Paused or shut down: back to how it was, and not due again at once (someone may have just paused it).
+            self._set(src.id, status=before, last_synced_at=now())
+            raise
+        except Exception as e:  # noqa: BLE001  (a database error or a bug must not leave the source "syncing" for ever)
+            log.exception("sync of source %s failed", src.id)
             report.error = f"{type(e).__name__}: {e}"[:500]
         finally:
             self._running.discard(src.id)
@@ -212,18 +225,25 @@ class Sources:
             seen.add(doc.url)
             body = doc.body[:MAX_ENTRY_CHARS]
             digest = hashlib.sha256(body.encode()).hexdigest()
+            unchanged, restored = False, None
             with self.db.session() as s:
                 page = s.scalars(select(SourcePage).where(SourcePage.source_id == src.id, SourcePage.url == doc.url)).first()
                 entry = s.get(Knowledge, page.knowledge_id) if page and page.knowledge_id else None
                 if page is not None and entry is not None:
                     page.last_seen, page.status = now(), "live"
                     if page.content_hash == digest:
-                        report.unchanged += 1
-                        continue
-                    page.content_hash, page.changed_at, page.title = digest, now(), doc.title[:500]
+                        unchanged, restored = True, self._trust_again(s, entry)
+                    else:
+                        page.content_hash, page.changed_at, page.title = digest, now(), doc.title[:500]
                     entry_id = entry.id
                 else:
                     entry_id = None
+            if unchanged:
+                report.unchanged += 1
+                if restored:
+                    self.db.audit(self.org_id, f"source:{src.id}", "knowledge.verified", knowledge_id=entry_id, review_id=restored,
+                                  page=doc.url, note="the page is back, unchanged")
+                continue
             if entry_id is not None:
                 self.athena.knowledge.revise(entry_id, title=doc.title[:500], body=body, actor=f"source:{src.id}")
                 report.changed += 1
@@ -240,14 +260,43 @@ class Sources:
                     page.title, page.content_hash, page.knowledge_id, page.status, page.last_seen = \
                         doc.title[:500], digest, entry.id, "live", now()
             report.added += 1
-        if complete:
-            with self.db.session() as s:
+        with self.db.session() as s:
+            row = s.get(ProductSource, src.id)
+            if row is None:
+                return
+            was = dict((row.settings or {}).get("missing") or {})
+            missing = {url: n for url, n in was.items() if url not in seen}
+            if complete:
                 for page in s.scalars(select(SourcePage).where(SourcePage.source_id == src.id, SourcePage.status == "live")):
-                    if page.url not in seen:
-                        page.status, page.changed_at = "gone", now()
-                        report.gone += 1
-                        if page.knowledge_id:
-                            report.gone_entries.append(page.knowledge_id)
+                    if page.url in seen:
+                        continue
+                    missing[page.url] = int(missing.get(page.url, 0)) + 1
+                    if missing[page.url] < GONE_AFTER:
+                        continue
+                    del missing[page.url]
+                    page.status, page.changed_at = "gone", now()
+                    report.gone += 1
+                    if page.knowledge_id:
+                        report.gone_entries.append(page.knowledge_id)
+            if missing != was:
+                settings = {k: v for k, v in (row.settings or {}).items() if k != "missing"}
+                row.settings = {**settings, "missing": missing} if missing else settings
+
+    @staticmethod
+    def _trust_again(s: Any, entry: Knowledge) -> str | None:
+        """A page that was gone is back with the same text: its entry is verified again, and the review task and its quest
+        close. Returns the review's id (None when there was nothing to undo)."""
+        if entry.status != "needs_review":
+            return None
+        review = s.scalars(select(KnowledgeReview).where(KnowledgeReview.knowledge_id == entry.id, KnowledgeReview.status == "open",
+                                                         KnowledgeReview.reason == "page_gone")).first()
+        if review is None:
+            return None
+        entry.status, entry.updated_at = "verified", now()
+        review.status, review.closed_at, review.outcome = "done", now(), "verified"
+        for quest in s.scalars(select(QuestLog).where(QuestLog.quest_key == f"review:{entry.id}", QuestLog.status == "open")):
+            quest.status, quest.done_at = "done", now()
+        return review.id
 
     # ----- crawled sites ---------------------------------------------------------------
 
@@ -270,7 +319,8 @@ class Sources:
             first = next(iter(result.skipped.items()))
             raise CrawlError(f"no pages stored; {first[0]}: {first[1]}")
         docs = [_Doc(p.url, p.title, p.markdown) for p in result.pages]
-        return docs, not result.capped, len(result.skipped)
+        # A rate limit or an outage hid some pages: what wasn't seen may still be there, so nothing is marked gone.
+        return docs, not result.capped and result.transient == 0, len(result.skipped)
 
     async def recrawl_page(self, url: str, *, actor: str = "athena") -> SyncReport | None:
         """Re-fetch one known page right away (a web.changed event). None if no source holds that URL."""
