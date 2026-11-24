@@ -218,6 +218,8 @@ features:
       usage_hint: inbox | approvals | case <id> | briefing | help
       should_escape: false
 oauth_config:
+  redirect_urls:
+    - {callback}
   scopes:
     bot:
       - chat:write
@@ -229,6 +231,18 @@ oauth_config:
       - users:read
       - users:read.email
       - commands
+    user:
+      - search:read
+      - channels:history
+      - groups:history
+      - im:history
+      - mpim:history
+      - channels:read
+      - groups:read
+      - im:read
+      - mpim:read
+      - users:read
+      - chat:write
 settings:
   event_subscriptions:
     request_url: {url}
@@ -545,7 +559,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         return kind_page(request, p, "connections_slack.html", "slack", mode=mode, conn=current, cname=name,
                          read_only=read_only, channels=channels, channel_error=channel_error, users=users,
                          live=live is not None and live.type == "slack", products=products(),
-                         manifest=SLACK_MANIFEST.format(url=public(f"/webhooks/{name}")), feature_on=athena.config.feature("slack_bot"),
+                         manifest=SLACK_MANIFEST.format(url=public(f"/webhooks/{name}"), callback=public("/oauth/slack/callback")), feature_on=athena.config.feature("slack_bot"),
                          routing_on=athena.config.feature("chat_routing"))
 
     @app.post(f"{BASE}/slack", include_in_schema=False)

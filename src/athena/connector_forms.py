@@ -28,6 +28,8 @@ TEAM_TYPES = {
         FormField("bot_token", "Bot token", "secret", True, "xoxb-…, from your Slack app (deploy/slack-app-manifest.yaml)."),
         FormField("signing_secret", "Signing secret", "secret", True),
         FormField("channel", "Team channel id", "text", True, "", "C012AB3CD"),
+        FormField("client_id", "Client ID", "text", False, "For people to connect their own Slack."),
+        FormField("client_secret", "Client secret", "secret", False),
     ]),
     "mattermost": ("Mattermost bot", [
         FormField("url", "Mattermost URL", "text", True, "", "https://chat.example.com"),

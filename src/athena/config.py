@@ -189,6 +189,7 @@ FEATURES: dict[str, str] = {
     "webwatch_js": "webwatch pages with render_js: fetched with a headless browser (needs Playwright installed)",
     "owner_sla": "Round 10 SLA (owner_sla.py): a real-time clock with targets by severity; everyone sees the queue, one person at a time is nudged (Take it / I'm on it / Not me), backlog alerts, late acknowledgments; policy.sla_warnings_live off = audit only",
     "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the product and the person allow it (autosend.py)",
+    "slack_people": "Each person connects their own Slack: their chat can search, read and post as them (each post confirmed)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -227,6 +228,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "webwatch_js": (),
     "owner_sla": (),
     "auto_send": ("feature:accounts", "product_setting:auto_send"),
+    "slack_people": ("connector:slack",),
 }
 
 
