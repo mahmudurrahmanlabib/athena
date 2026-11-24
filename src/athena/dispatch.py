@@ -55,6 +55,7 @@ NOTICE_KINDS = (
     "voc",               # the weekly voice-of-the-customer report for a product (feedback)
     "review_prompt",     # a review invite is drafted for an engineer to approve (feedback)
     "risk_flag",         # a case was flagged VIP, at risk, refund, angry or legal (riskflags)
+    "weekly_digest",     # the weekly adoption numbers, when no Admin can be told in a DM (adoption.py)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
 # The team notice outbox (db_notices.py). A channel that failed CIRCUIT_AFTER times in a row isn't tried with every new

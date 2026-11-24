@@ -394,6 +394,54 @@ See [SECURITY.md](SECURITY.md).
 
 All of these are computed from operational records, never estimated by the model. Every agent run is stored in `agent_runs` with origin, stop reason, tool calls, tokens, and any error.
 
+### Is Athena helping? (adoption and the weekly digest)
+
+For people who see every product or change Settings, `/api/metrics` also has an `adoption` block for the same window
+(`adoption.py`), within their product scope. Everything is counted from what Athena already stores; a number with
+nothing behind it is `null` ("no data yet"), not 0.
+
+- `tickets_in`: new customer cases.
+- `products`: how many, how many have at least one verified knowledge entry, and the names of up to five with none
+  (busiest first).
+- `drafts`: customer drafts Athena wrote, and what became of each: approved as written, approved after an edit,
+  rejected, still pending, `ignored` (nobody opened, edited or decided on it for 48 hours), `replaced` (a newer draft,
+  or a teammate answered in the helpdesk first), and the share that cite at least one knowledge entry.
+- `replies`: the first reply on each case, split by whether one of Athena's drafts existed before it: how many, the
+  median wait in minutes, and the share within the first-reply target.
+- `people` (counts only, never names): signed in, pressed "Draft a reply", approved at least one draft, have their own
+  AI connected.
+- `ai`: runs, background and person-started, runs on someone's own AI, and failures.
+- `baseline`: the team's numbers from before Athena, when set (below).
+
+**The baseline** is configuration, not code. Copy the numbers from your helpdesk's reports (for the pilot install,
+`docs/build/R10-CHECKS.md`, section 4):
+
+```yaml
+baseline:
+  first_response_median_minutes: 740
+  under_30_min_share: 0.229
+  close_median_minutes: 804
+  measured: "FreeScout, 30 days to 2026-11-18"
+```
+
+**The weekly digest** (`features: {weekly_digest: true}`): once per ISO week, on the first check after Monday 09:00 in
+`timezone`, each Admin gets last week's numbers (Monday to Monday) in their own DM with Athena. When no Admin can be
+reached that way (nobody said Hello Athena), it goes once to the team channel instead, with counts only. The week is
+marked before sending, so a failure never sends it twice; the team channel's outbox retries a refused notice. A line
+with no numbers behind it is left out:
+
+```
+Athena, week of 2026-11-16
+Tickets in: 412. First reply, median: 48 min with a draft, 6 h 10 min without (before Athena: 12 h 20 min).
+Drafts: 96 written, 51 approved as written, 22 edited, 9 never looked at.
+Grounded in your docs: 71% of drafts. Products with no knowledge: Dokan, WP ERP.
+People: 6 signed in, 5 used Draft a reply, 4 approved.
+Needs you: Teach Athena 2 of 13 products (start with Dokan).
+```
+
+The last line is the Admin's first unfinished item on the home page's "Make Athena better" checklist. On a new install
+the message says "No data yet" instead of the number lines.
+
 ## Deployment and operations
 
 - **Runs anywhere.** One Python process on a VPS, a home server, or a laptop. It idles under 150 MB of RAM.

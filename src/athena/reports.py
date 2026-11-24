@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 
+from .adoption import adoption, shows_adoption
 from .db import AgentRun, Case, DevIssue, Draft, Incident, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .scope import Scope
@@ -68,6 +69,9 @@ def metrics(athena: Athena, days: int = 7, *, scope: Scope | None = None) -> dic
         # Phase 2 (R20): customer drafts sent exactly as Athena wrote them, per product and per reviewer
         **({"drafts_accepted_unedited": athena.learning.acceptance(days)}
            if getattr(athena, "learning", None) is not None and athena.learning.enabled else {}),
+        # Round 11 (adoption.py): whether Athena is used and whether it helps, for people who see every product or
+        # change Settings, within their product scope
+        **({"adoption": adoption(athena, since, scope=scope)} if shows_adoption(scope.principal) else {}),
     }
 
 
