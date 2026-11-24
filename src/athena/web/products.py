@@ -17,7 +17,9 @@ auto-send allowance are an Admin's.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -37,7 +39,9 @@ from ..config import Reviewer
 from ..db import Case, Knowledge, Product, now
 from ..dispatch import DispatchError
 from ..identity import read_only
+from ..knowledge_coverage import coverage
 from ..onboarding import ACK_FIELDS, FEATURE, source_rows, start_from
+from ..overview import ago
 from ..policy import Level
 from ..products import AUTO_SEND_MODES, auto_send_mode, slugify
 from ..projects import (
@@ -63,6 +67,8 @@ from .ui import SettingsLink, add_settings_link
 if TYPE_CHECKING:
     from ..runtime import Athena
 
+log = logging.getLogger("athena.web.products")
+
 PUBLIC_KINDS = (("website", "Website", "nightly"), ("docs", "Docs", "nightly"), ("status", "Status page", "hourly"),
                 ("pricing", "Pricing", "nightly"), ("changelog", "Changelog", "nightly"))
 EXTRA_KINDS = (("docs", "Docs"), ("website", "Website"), ("changelog", "Changelog or feed"), ("status", "Status page"),
@@ -85,6 +91,11 @@ SETUP_STEPS = (
     ("tools", "Tools & MCP", "What Athena may use", "wand", "/setup/tools", ("tools",)),
     ("product", "First product", "Learn it, then hand it over", "package", "/projects/new?setup=1", ("product",)),
 )
+# The teach page's two address columns: the first two kinds a product's own page offers (PUBLIC_KINDS).
+TEACH_KINDS = (("website", "Website"), ("docs", "Docs / help center"))
+TEACH_STATES = {"none": ("Not taught", "warn"), "reading": ("Reading", "info"), "failed": ("Couldn't read", "bad"), "ok": ("Taught", "ok")}
+TEACH_READS_AT_ONCE = 3  # products read at the same time after one Save; the rest wait their turn
+_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.I)
 _CITE = re.compile(r"\[?\s*(kb_[0-9a-f]{12}(?:\s*,\s*kb_[0-9a-f]{12})*)\s*\]?")
 _KB = re.compile(r"kb_[0-9a-f]{12}")
 
@@ -120,6 +131,38 @@ def brief_sections(brief: str) -> list[dict[str, Any]]:
         text = _CITE.sub("", line).lstrip("-*• ").strip().rstrip(".,;: ") or line
         sections[-1]["lines"].append({"text": text, "cites": list(dict.fromkeys(cites))})
     return [s for s in sections if s["lines"]]
+
+
+def web_address(value: str) -> str:
+    """An address someone typed, as https://… ("klasio.com" gains https://). Raises ValueError for anything that isn't a
+    plain http(s) address."""
+    value = value.strip()
+    url = value if _SCHEME.match(value) else f"https://{value}"
+    parts = urlparse(url)
+    try:
+        parts.port  # noqa: B018  ("javascript:alert(1)" gains https:// and then has a port that raises)
+        good_port = True
+    except ValueError:
+        good_port = False
+    if not good_port or parts.scheme not in ("http", "https") or not parts.hostname or any(c.isspace() for c in url):
+        raise ValueError(f"{value[:120]} isn't a web address (it starts with https://).")
+    return url
+
+
+def teach_progress(row: dict[str, Any]) -> str:
+    """What happened to a product's sources, in a few words: reading, pages read and when, or why reading failed."""
+    pages = row["pages"]
+    failed = f"Couldn't read: {row['last_error'] or 'the site did not answer'}"
+    if row["state"] == "none":
+        return "No website or docs yet"
+    if row["state"] == "failed":
+        return failed
+    if row["state"] == "reading":
+        words = f"Reading… {pages} {'page' if pages == 1 else 'pages'} so far" if pages else "Reading…"
+    else:
+        when = f" · read {ago(row['last_synced_at'])}" if row["last_synced_at"] else ""
+        words = f"{pages} {'page' if pages == 1 else 'pages'}{when}"
+    return f"{words} · {failed}" if row["sources_failed"] else words
 
 
 def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer], page: Callable[..., HTMLResponse],
@@ -718,6 +761,102 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
     @app.get("/products", response_class=HTMLResponse, dependencies=[Depends(enabled)])
     async def products_page(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         return list_page(request, r, "base.html")
+
+    # ----- teach Athena every product, on one page ------------------------------------------------------------------
+
+    teach_tasks: set[asyncio.Task[Any]] = set()  # reads started from the teach page (tests wait on them)
+    app.state.teach_tasks = teach_tasks
+    gate: dict[str, Any] = {}
+
+    def read_soon(product_ids: list[str], actor: str) -> None:
+        """Read the products' sources now rather than tonight, a few products at a time, without making the person wait."""
+        loop = asyncio.get_running_loop()
+        if gate.get("loop") is not loop:  # one semaphore per event loop (each test client runs its own)
+            gate.update(loop=loop, sem=asyncio.Semaphore(TEACH_READS_AT_ONCE))
+        sem: asyncio.Semaphore = gate["sem"]
+
+        async def read(product_id: str) -> None:
+            async with sem:
+                try:
+                    await athena.sources.sync_product(product_id, actor=actor)
+                except Exception:  # noqa: BLE001  (the nightly pass tries again; the page shows the source's error)
+                    log.exception("reading the sources of %s failed", product_id)
+
+        for product_id in product_ids:
+            task = asyncio.create_task(read(product_id))
+            teach_tasks.add(task)
+            task.add_done_callback(teach_tasks.discard)
+
+    def teach_page(request: Request, r: Reviewer, *, typed: dict[str, str] | None = None, errors: dict[str, str] | None = None,
+                   notice: str = "", status: int = 200) -> HTMLResponse:
+        rows = coverage(athena, scope_for(athena.identity.get(r.id)))
+        typed, errors = typed or {}, errors or {}
+        for row in rows:
+            row["pill"] = TEACH_STATES[row["state"]]
+            row["progress"] = teach_progress(row)
+            row["fields"] = [{"kind": kind, "label": label, "name": f"{kind}:{row['id']}", "error": errors.get(f"{kind}:{row['id']}", ""),
+                              "value": typed.get(f"{kind}:{row['id']}", (row["urls"].get(kind) or [""])[0])}
+                             for kind, label in TEACH_KINDS]
+        saved = str(request.query_params.get("saved") or "")
+        if not notice and saved.isdigit():
+            n = int(saved)
+            notice = f"Saved {n} {'address' if n == 1 else 'addresses'}. Athena is reading them now." if n else "Nothing new to save."
+        resp = page(request, "products_teach.html", r, rows=rows, kinds=TEACH_KINDS, notice=notice,
+                    reading=any(x["state"] == "reading" for x in rows), has_errors=bool(errors),
+                    all_count=len(athena.products.all()))
+        resp.status_code = status
+        return resp
+
+    @app.get("/products/teach", response_class=HTMLResponse, dependencies=[Depends(enabled)])
+    async def teach_products(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
+        """Every product's website and docs on one page, and how much Athena has read of each."""
+        lead(r)
+        return teach_page(request, r)
+
+    @app.post("/ui/products/teach", response_model=None, dependencies=[Depends(enabled)])
+    async def teach_save(request: Request, r: Reviewer = Depends(reviewer)) -> Response:
+        """Add each new address as a nightly source of its product, then start reading those products now."""
+        form = await request.form()
+        check_csrf(r, str(form.get("token") or ""))
+        lead(r)
+        scope = scope_for(athena.identity.get(r.id))
+        typed: dict[str, str] = {}
+        errors: dict[str, str] = {}
+        added = 0
+        changed: list[str] = []
+        for p in athena.products.all():
+            if not scope.allows(p.id):
+                continue  # a product they can't see is never changed, whatever the form says
+            have = {(x.kind, x.url) for x in athena.sources.list(p.id)}
+            for kind, _label in TEACH_KINDS:
+                name = f"{kind}:{p.id}"
+                value = str(form.get(name) or "").strip()
+                if not value:
+                    continue
+                try:
+                    url = web_address(value)
+                except ValueError as e:
+                    typed[name], errors[name] = value, str(e)
+                    continue
+                if (kind, url) in have or (kind, value) in have:
+                    continue
+                try:
+                    add_source(p, {"kind": kind, "url": url, "schedule": "nightly"}, r)
+                except HTTPException as e:
+                    typed[name], errors[name] = value, str(e.detail)
+                    continue
+                have.add((kind, url))
+                added += 1
+                if p.id not in changed:
+                    changed.append(p.id)
+        if changed:
+            read_soon(changed, r.id)
+        if errors:
+            n = len(errors)
+            saved = f"Saved {added} {'address' if added == 1 else 'addresses'}. " if added else ""
+            return teach_page(request, r, typed=typed, errors=errors, status=400,
+                              notice=f"{saved}{n} {'address needs' if n == 1 else 'addresses need'} a look, below.")
+        return RedirectResponse(f"/products/teach?saved={added}", status_code=303)
 
     # ----- add a product -----------------------------------------------------------------------------------------
 

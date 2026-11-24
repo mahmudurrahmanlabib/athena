@@ -10,6 +10,7 @@
 {% block content %}
 <div class="pj-stack fx-container">
   {% call ui.page_head("Products", "Each product Athena supports holds its inboxes, Slack channel, knowledge and the people who work on it.") %}
+    {% if is_lead and learning_on %}<a class="btn" href="/products/teach">{{ ui.icon('book', 16) }}Teach Athena your products</a>{% endif %}
     {% if is_lead and learning_on %}<a class="btn primary" href="/projects/new">{{ ui.icon('plus', 16) }}Add a product</a>{% endif %}
   {% endcall %}
 

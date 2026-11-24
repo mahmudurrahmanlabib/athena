@@ -32,6 +32,18 @@ athena product sync klasio
 
 Settings for crawled sources: `page_cap` (default 300 for docs, 100 for a website, 20 for a changelog, 3 for pricing, 1 for a status page), `delay_seconds` (default 1, raised by robots.txt `Crawl-delay`), `path_prefix` (default: the URL's folder), and `allow_query`.
 
+### Teach Athena your products in one sitting
+
+**Products → Teach Athena your products** (`/products/teach`) lists every product you can see, the ones Athena knows nothing about first and the busiest of those first (cases in the last 30 days). Each row has two addresses, **Website** and **Docs / help center**, filled in from the product's existing sources. Type the addresses (a bare `klasio.com` becomes `https://klasio.com`) and press **Save** once for the whole table. Leads and Admins (whoever has "Adds and edits products") use it; it needs `product_onboarding`.
+
+After Save:
+
+- Each new address becomes a `website` or `docs` source of its product, read again every night. An address the product already has is skipped, so saving twice adds nothing. An address that isn't `http://` or `https://` is reported next to its field, and the other rows are saved.
+- Athena starts reading the products whose sources you added right away, three products at a time, without waiting for the nightly pass. Pages are stored as verified knowledge, so drafts can use them as soon as they are read. Nothing is sent to customers from this page, and no model is involved.
+- Each row shows how it went: "Reading… 34 pages so far", "212 pages · read 2 h ago", or "Couldn't read: " and the reason. While a product is being read the page refreshes itself every 20 seconds.
+
+The home's **Make Athena better** checklist points here: "Teach Athena 9 of 13 products (start with Dokan)" until every product has a source, and "Athena has no knowledge yet" until at least one entry is verified.
+
 ### The crawler
 
 - It reads the sitemap first (from robots.txt, or `/sitemap.xml`), then follows links on the same site and under the path prefix.

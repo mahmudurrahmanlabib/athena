@@ -3,7 +3,7 @@
 > **Executor instructions**: Read `plans/EXECUTOR.md` first. Follow this plan step by step and run each
 > verification. If a STOP condition occurs, stop and report. When done, update this plan's row in `plans/README.md`.
 >
-> **Drift check (run first)**: `git diff --stat e867427..HEAD -- src/athena/overview.py src/athena/web/products.py src/athena/web/templates/product.html src/athena/web/templates/products.html`
+> **Drift check (run first)**: `git diff --stat e867427..HEAD -- src/athena/overview.py src/athena/web/products.py src/athena/web/templates/product.html src/athena/web/templates/projects.html`
 
 ## Status
 
@@ -60,12 +60,12 @@ async def products_page(request, r=Depends(reviewer)): return list_page(request,
   `SourcePage`, `Knowledge` (product_id, status) in `src/athena/db_sources.py` / `db.py`.
 - Template conventions: pages extend the layout via `layout_ctx(request, setup)`; UI macros are in
   `src/athena/web/templates/_ui.html` (`ui.field`, `ui.pill`, `ui.empty`, `ui.icon`); forms post a hidden
-  `token` field with `{{ csrf }}`. Model the new template on `products.html` (the list page).
+  `token` field with `{{ csrf }}`. Model the new template on `projects.html` (the list page).
 
 ## Scope
 
 **In scope**: `src/athena/overview.py` (`checklist` only), `src/athena/web/products.py` (two new routes and one
-helper), `src/athena/web/templates/products_teach.html` (create), `src/athena/web/templates/products.html` (one
+helper), `src/athena/web/templates/products_teach.html` (create), `src/athena/web/templates/projects.html` (one
 link), `src/athena/products.py` or a new `src/athena/knowledge_coverage.py` (one read-only helper),
 `tests/test_teach_products.py` (create), `docs/PRODUCTS.md` (one section).
 
@@ -117,7 +117,7 @@ three products at a time (use an `asyncio.Semaphore`), and redirect to `/product
 
 Never accept an address without `http://` or `https://`; add `https://` when the person typed a bare domain.
 
-Add a link "Teach Athena your products" at the top of `products.html` for leads.
+Add a link "Teach Athena your products" at the top of `projects.html` (the list page) for leads.
 
 **Verify**: new tests `test_one_save_adds_sources_for_several_products`,
 `test_a_bad_address_is_reported_on_its_row_and_the_rest_are_saved`,

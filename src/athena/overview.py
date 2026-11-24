@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 from . import permissions
 from .db import AgentRun, Case, Customer, Draft, Incident, Knowledge, Message, now
 from .identity import SEE_ALL_ROLES
+from .knowledge_coverage import coverage
 from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
@@ -333,8 +334,30 @@ def checklist(athena: Athena, principal: Principal, *, proposed: int | None = No
         with athena.db.session() as s:
             proposed = s.scalar(scope_for(principal).filter_knowledge(select(func.count()).select_from(Knowledge)
                                 .where(Knowledge.status == "proposed"))) or 0
-    items.append({"key": "knowledge", "done": proposed == 0, "href": "/knowledge",
-                  "label": f"Verify {proposed} proposed {'entry' if proposed == 1 else 'entries'}" if proposed else "Proposed knowledge verified"})
+    with athena.db.session() as s:
+        verified = s.scalar(scope_for(principal).filter_knowledge(select(func.count()).select_from(Knowledge)
+                            .where(Knowledge.status == "verified"))) or 0
+    # The teach page is for whoever adds products' sources, and only while products learn (product_onboarding).
+    teacher = permissions.allows(principal, "products") and athena.config.feature("product_onboarding")
+    if proposed:
+        items.append({"key": "knowledge", "done": False, "href": "/knowledge",
+                      "label": f"Verify {proposed} proposed {'entry' if proposed == 1 else 'entries'}"})
+    elif not verified:
+        items.append({"key": "knowledge", "done": False, "href": "/products/teach" if teacher else "/knowledge",
+                      "label": "Athena has no knowledge yet"})
+    else:
+        items.append({"key": "knowledge", "done": True, "href": "/knowledge", "label": "Proposed knowledge verified"})
+    has_products = bool(athena.products.all())
+    if teacher and has_products:
+        rows = coverage(athena, scope_for(principal))
+        untaught = [r for r in rows if r["state"] == "none"]  # busiest first
+        if rows:
+            items.append({"key": "teach", "done": not untaught, "href": "/products/teach",
+                          "label": f"Teach Athena {len(untaught)} of {len(rows)} products (start with {untaught[0]['name']})"
+                          if untaught else "Athena knows every product"})
+    elif teacher or admin:
+        items.append({"key": "project", "done": has_products, "href": "/products",
+                      "label": "Your first product is set up" if has_products else "Add your first product"})
     if admin:
         items.append({"key": "model", "done": bool(athena.brain.available), "href": "/settings/health",
                       "label": "Athena can reach her model" if athena.brain.available else "Give Athena a model"})
@@ -344,9 +367,6 @@ def checklist(athena: Athena, principal: Principal, *, proposed: int | None = No
         team = bool(athena.connectors.with_capability("notify"))
         items.append({"key": "team", "done": team, "href": "/settings/connectors",
                       "label": "A team channel is connected" if team else "Connect a team channel"})
-        has_products = bool(athena.products.all())
-        items.append({"key": "project", "done": has_products, "href": "/products",
-                      "label": "Your first product is set up" if has_products else "Add your first product"})
         accounts = getattr(athena, "accounts", None)
         if accounts is not None:
             users = accounts.list(include_disabled=False)
