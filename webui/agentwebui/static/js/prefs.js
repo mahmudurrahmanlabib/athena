@@ -117,13 +117,26 @@ export const CHAT_DEFAULTS = {
   hiddenModels: {},
 };
 
-export function loadChatPrefs() {
-  return { ...CHAT_DEFAULTS, ...local.get('chat', {}) };
+// The default instructions are the person's own words: with per-person sign-in (a user id) each person on this browser
+// has their own, so the next person to sign in here never gets the last one's. The rest is how this browser behaves.
+const instructionsKey = (userId) => `instructions:${userId}`;
+
+export function loadChatPrefs(userId = store.get().athenaUser?.id) {
+  const prefs = { ...CHAT_DEFAULTS, ...local.get('chat', {}) };
+  if (userId) prefs.instructions = local.get(instructionsKey(userId), '');
+  return prefs;
 }
 
 export function setChatPrefs(patch) {
   const next = { ...store.get().chatPrefs, ...patch };
-  local.set('chat', next);
+  const userId = store.get().athenaUser?.id;
+  if (userId) {
+    const { instructions, ...browser } = next;
+    local.set(instructionsKey(userId), instructions || '');
+    local.set('chat', browser);
+  } else {
+    local.set('chat', next);
+  }
   store.set({ chatPrefs: next });
 }
 

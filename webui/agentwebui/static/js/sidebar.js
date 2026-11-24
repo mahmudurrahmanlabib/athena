@@ -7,7 +7,7 @@ import { Icon } from './icons.js';
 import { Logo, targetLogo } from './logos.js';
 import { BrandLogo } from './brand.js';
 import { Menu, MenuItem, MenuSep, confirm, useToggle } from './ui.js';
-import { renameChat, deleteChat, openPalette, openPicker, toggleSidebar, newChat, pinChat, archiveChat, cloneChat, exportChat } from './actions.js';
+import { renameChat, deleteChat, openPalette, openPicker, toggleSidebar, newChat, pinChat, archiveChat, cloneChat, exportChat, resetSession } from './actions.js';
 import { startInProject } from './projects.js';
 import { OwlMark, consoleHref } from './athena-kit.js';
 import { ProductPicker, ProductLogo, pickProduct, chatProjectFor, linkedTo } from './athena-product.js';
@@ -237,6 +237,7 @@ function Account() {
   const profile = athenaUser && pageHref('/account/profile');
   const signOut = async () => {
     await api('/api/logout', { method: 'POST' }).catch(() => {});
+    resetSession(); // the next person on this browser starts from a blank page
     store.set({ signedIn: false });
     toast('Signed out.');
   };
