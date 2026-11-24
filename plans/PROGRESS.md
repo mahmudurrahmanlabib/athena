@@ -35,17 +35,48 @@ release only.
 | 007 | DONE | e21a252 | 1249p 1s / chat 282p+1 known | athena backup (verified, rotated), nightly systemd timer + rclone remote, deploy/release.sh (backup, archive, build, swap, healthz). |
 | 008 | DONE | 0af7122 | 1249p 1s / chat 282p+1 known | CI workflow, hashed lockfiles (uv, universal), digest-pinned images, AGENTS.md, template test DB; ruff now covers webui/. |
 | 009 | DONE | af8cce8 | 1249p 1s / chat 282p+1 known | End-to-end support loop tests and an upgrade test from a v0.2 SQL fixture (example.com data only). |
+| 010 | DONE | cfbab78 | 1348p 1s / chat 291p+1 known | No known person → nobody's access (fallback reviewer only for acp/cli origins); chat bots stop guessing identities (Slack guests/other workspaces, Mattermost unverified email); approval cards use the named case's product level; issue links http(s) only; chat app refuses an anonymous prompt before storing it. |
+| 011 | DONE | fdc06e0 | 1348p 1s / chat 291p+1 known | VIP needs a visible case; file-issue checks approval first; session revocation also ends MCP grants; setup closes once any Admin exists, setup link 24h; IMAP/SMTP verify certificates (ca_file); voice joins a case only for the matching customer email. |
+| 012 | DONE | d781ddf | 1348p 1s / chat 291p+1 known | Notice outbox (migration 1204) with retries, circuit breaker and 7-day cleanup; Telegram tries every chat, saves offsets, hides customer details; bell + Health show channels not arriving, AI down and failing steps. |
+| 013 | DONE | ea77b69 | 1348p 1s / chat 291p+1 known | Events recorded first, handled after (migration 1201: processed_at/attempts/last_error); retried by a tick step, given up after 5 with Health red; reply-address changes need a person. |
+| 014 | DONE | ffc563c | 1348p 1s / chat 291p+1 known | Chat app markdown renderer builds tags once; remote images wait for a click; error boundary; ?ask= only fills the box; Athena tab frames console pages only; script CSP with a /preview page; 26 JS tests. |
+| 015 | DONE | 3c2e5cd | 1348p 1s / chat 291p+1 known | Owner SLA: claims are atomic per case, shadow mode sends customers nothing, helpdesk re-checked before an ack, account time zone defaults to the install's. |
+| 016 | DONE | 7c51ca2 | 1348p 1s / chat 291p+1 known | Codex runs with commands and view_image disabled; helper gets Config.for_mcp_serve (no reviewer tokens/webhook secrets) and a private .env; person's CLI env is a short allowlist; ai-exec reuses it. |
+| 017 | DONE | c26e32d | 1348p 1s / chat 291p+1 known | Draft a reply runs on the team AI if it can, else on the clicking person's own Claude Code/Codex (origin draft, their scope); audited case.drafted / case.draft_failed; chat app polls for the draft. |
+| 018 | DONE | 969bf00 | 1348p 1s / chat 291p+1 known | /products/teach: one page for every product's website and docs (3 reads at once); checklist counts verified knowledge, 'Teach Athena N of M products'. |
+| 027 | DONE | eb8d51a | 1348p 1s / chat 291p+1 known | A GitHub source can be a whole repository: skips AGENTS.md/CLAUDE.md, splits long Markdown by heading, leave-out patterns, plain error sentences. |
+| 029 | DONE | 62c25f3 | 1348p 1s / chat 291p+1 known | Twelve more FreeScout read tools per person (reports, folders, tags...), SERVER_TOOLS table; delete/email tools refused before reaching FreeScout. |
 
 ## Checkpoint: wave 1 merged (2116958)
 
 All of 001–009 DONE. Console 1249 passed, 1 skipped (3.5 min alone, thanks to 008's template database); chat app 282 passed
 plus the known macOS failure; ruff (src, tests, webui) clean. Nothing blocked.
 
+## Checkpoint: wave 2 merged
+
+All of 010–018, 027, 029 DONE. After merging: console 1348 passed, 1 skipped (after fixing two 017 tests whose fake CLI
+read its log path from the environment that 016 now strips); chat app 291 passed + the known macOS failure; JS 26 passed;
+ruff clean. Conflict resolved: `health.py` (012 `down()` and 013 `_intake()` both kept).
+
 ## Corrections made to plans
+
+- 014: `node --test webui/tests/js/` does not accept a directory on Node 24; use `node --test webui/tests/js/*.test.mjs` (EXECUTOR.md still shows the old form).
+- 018: the product list template is `projects.html`, not `products.html`.
+- 027: line references moved; `_store` marks a page gone after two complete syncs (plan 006).
+- 029: module docstring lines 21–26.
 
 - 006 step 5: `KnowledgeReview` has no note field; the note goes in the `knowledge.verified` audit (plan text updated on its branch).
 
 ## Noticed, not fixed
+
+- Knowledge → Sources → "Add a source": the form has two inputs named `url` (one hidden by CSS only), the server keeps the last, so a website/docs source added from a browser arrives with an empty URL (pre-existing; found by 027).
+- Owner SLA: with `owner_sla` on and `sla_warnings_live` off (shadow), customers get no acknowledgment at all (intake skips it, owner_sla only audits). `test_shadow_mode_only_audits_acknowledgments` asserts this, so it is current intent; decide before turning owner_sla on (found by 015).
+- Voice tool route: on an intake failure it now gets an empty case id and would say "Your reference is None" (013).
+- The "intake" Health check has no group in `health_report.AREA_GROUP`; shows under Features (013).
+- Codex starts its first turn before Athena's MCP helper is ready unless `-c mcp_servers.athena.required=true` (016; passed to plan 032).
+- An action draft is still recorded on the chat's case, not the case named in the tool input (010).
+- `docs/PROVIDERS.md:56` and `docs/WEBUI.md:18` describe old behaviour (016, 014).
+- `ai_connections.py` docstring still says a person's connection only runs their own chats (017 now drafts on it).
 
 - GitHub docs-folder import (`sources._from_github`) skips a file it fails to fetch without marking the sync incomplete (006's two-miss rule now covers it).
 - Hybrid (vector) search needs the same filter-before-ranking as 006 if it is ever switched on.

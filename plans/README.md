@@ -100,15 +100,15 @@ build before swapping, restart, check `/healthz`. Each plan's "Deploy notes" lis
 | 007 | Nightly backups that restore, and a deploy that names its commit | P1 | S–M | — | DONE |
 | 008 | CI runs on every branch, builds are repeatable, agents have a guide | P2 | M | — | DONE |
 | 009 | Tests that prove the whole support loop and a real upgrade | P1 | M | — | DONE |
-| 010 | A chat with no known person gets no one else's access; approvals honor per-product levels | P1 | M | 005 | TODO |
-| 011 | Six small authorization and data-exposure fixes | P2 | M | — | TODO |
-| 012 | Team notices are retried and never lost; Admins see when something is down | P1 | M | 005 | TODO |
-| 013 | No customer message is lost at intake | P1 | M | 005 | TODO |
-| 014 | Replies, shared chats and links cannot inject markup or steer the chat app | P1 | M–L | 003 | TODO |
-| 015 | Owner SLA is safe to switch on | P2 | M | — | TODO |
-| 016 | A person's own Codex or Claude run cannot read the server's secrets | P1 | M | — | TODO |
-| 017 | "Draft a reply" works with the clicking person's own AI | P1 | M | 005, 006 | TODO |
-| 018 | One page to teach Athena every product, and a truthful checklist | P1 | M | 002, 006 | TODO |
+| 010 | A chat with no known person gets no one else's access; approvals honor per-product levels | P1 | M | 005 | DONE |
+| 011 | Six small authorization and data-exposure fixes | P2 | M | — | DONE |
+| 012 | Team notices are retried and never lost; Admins see when something is down | P1 | M | 005 | DONE |
+| 013 | No customer message is lost at intake | P1 | M | 005 | DONE |
+| 014 | Replies, shared chats and links cannot inject markup or steer the chat app | P1 | M–L | 003 | DONE |
+| 015 | Owner SLA is safe to switch on | P2 | M | — | DONE |
+| 016 | A person's own Codex or Claude run cannot read the server's secrets | P1 | M | — | DONE |
+| 017 | "Draft a reply" works with the clicking person's own AI | P1 | M | 005, 006 | DONE |
+| 018 | One page to teach Athena every product, and a truthful checklist | P1 | M | 002, 006 | DONE |
 | 019 | New tickets get an owner without any AI | P2 | M | 015 | TODO |
 | 020 | Auto-send is safe to switch on | P2 | M | 010, 012 | TODO |
 | 021 | The chat app opens in two round trips instead of six | P2 | M | 003, 014 | TODO |
@@ -117,9 +117,9 @@ build before swapping, restart, check `/healthz`. Each plan's "Deploy notes" lis
 | 024 | A weekly message to the owner that shows whether Athena helps | P3 | M | 012, 017, 018 | TODO |
 | 025 | (Design and prototype) Athena's drafts appear inside the FreeScout ticket | P3 | M | 017, 018 | TODO |
 | 026 | Background drafting runs on each ticket owner's own AI | P1 | M | 005, 017, 019 | TODO |
-| 027 | A product's knowledge can live in a GitHub repository, and Athena reads all of it | P1 | S–M | 006 | TODO |
+| 027 | A product's knowledge can live in a GitHub repository, and Athena reads all of it | P1 | S–M | 006 | DONE |
 | 028 | Athena saves what it learns into the product's GitHub repository, as draft pull requests | P2 | M–L | 001, 023, 027 | TODO |
-| 029 | Each person's own FreeScout in chat gets every safe tool the FreeScout MCP server offers | P2 | S–M | — | TODO |
+| 029 | Each person's own FreeScout in chat gets every safe tool the FreeScout MCP server offers | P2 | S–M | — | DONE |
 | 030 | Each person signs in to Crisp with their own account; Athena works their chats as them, and adds its own notes through Crisp's official MCP server | P2 | L | 001, 016, 023, 032; owner's Step 0 | TODO |
 | 031 | Each person connects their own Slack; their chat can search, read and post as them | P2 | M–L | 010, 016, 023, 030, 032 | TODO |
 | 032 | A person's own Claude Code or Codex calls Athena's tools through its run: confirmations work, the helper holds no secrets | P1 | M–L | 016 | TODO |
