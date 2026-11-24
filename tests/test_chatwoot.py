@@ -118,14 +118,18 @@ def test_only_customer_messages_become_cases(setup, payload):
 
 async def test_inbox_filter_email_subject_and_attachments(tmp_path):
     athena = Athena(make_config(tmp_path, connectors=[ConnectorConfig(
-        type="chatwoot", name="chat", url="https://chat.example.com", account_id=2, api_token="t", inbox_ids=[9])]),
-        client=FakeClient([]))
+        type="chatwoot", name="chat", url="https://chat.example.com", account_id=2, api_token="t", inbox_ids=[9],
+        webhook_secret=SECRET)]), client=FakeClient([]))
     conn = athena.connectors.get("chat")
-    unsigned = {"content-type": "application/json"}  # no webhook_secret configured
-    assert await conn.handle_webhook(json.dumps(message()).encode(), unsigned) == []
-    [ev] = await conn.handle_webhook(json.dumps(message(
+
+    async def post(payload: dict[str, Any]) -> list[Any]:
+        body, headers = signed(payload)  # the webhook route lowercases header names before the connector sees them
+        return await conn.handle_webhook(body, {k.lower(): v for k, v in headers.items()})
+
+    assert await post(message()) == []
+    [ev] = await post(message(
         inbox={"id": 9}, content=None, attachments=[{"file_type": "image"}],
-        conversation={"id": 42, "additional_attributes": {"mail_subject": "Invoice question"}})).encode(), unsigned)
+        conversation={"id": 42, "additional_attributes": {"mail_subject": "Invoice question"}}))
     assert ev.payload["subject"] == "Invoice question" and ev.payload["thread_ref"] == "42"
     assert ev.payload["body"] == "[1 attachment(s) in Chatwoot]"
 

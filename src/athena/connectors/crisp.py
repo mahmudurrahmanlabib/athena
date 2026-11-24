@@ -28,6 +28,15 @@ from .base import Connector, Delivery, register
 API = "https://api.crisp.chat/v1"
 
 
+# How far a webhook's timestamp may be from now, so a captured request can't be sent again later (as Chatwoot and Slack).
+WEBHOOK_TOLERANCE = 300
+
+
+def _seconds(ts: int) -> float:
+    """Crisp's timestamp in seconds: it may arrive in milliseconds."""
+    return ts / 1000 if ts > 10**11 else float(ts)
+
+
 def _when(ms: Any) -> str | None:
     """Crisp's millisecond timestamps as ISO time (raw, they look like card numbers to the redactor)."""
     try:
@@ -115,12 +124,13 @@ class Crisp(Connector):
         )
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
-        secret = self.setting("webhook_secret")
-        if secret:
-            ts, sig = headers.get("x-crisp-request-timestamp", ""), headers.get("x-crisp-signature", "")
-            expected = hmac.new(secret.encode(), f"[{ts};{body.decode()}]".encode(), hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(expected, sig):
-                raise PermissionError("bad Crisp signature")
+        secret = self.webhook_secret()
+        ts, sig = headers.get("x-crisp-request-timestamp", ""), headers.get("x-crisp-signature", "")
+        if not ts.isdigit() or abs(time.time() - _seconds(int(ts))) > WEBHOOK_TOLERANCE:
+            raise PermissionError("stale or missing Crisp timestamp")
+        expected = hmac.new(secret.encode(), f"[{ts};{body.decode()}]".encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, sig):
+            raise PermissionError("bad Crisp signature")
         data = json.loads(body or b"{}")
         if data.get("event") != "message:send":
             return []

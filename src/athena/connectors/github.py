@@ -106,11 +106,10 @@ class GitHub(Connector):
         )
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
-        secret = self.setting("webhook_secret")
-        if secret:
-            expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(expected, headers.get("x-hub-signature-256", "")):
-                raise PermissionError("bad GitHub signature")
+        secret = self.webhook_secret()
+        expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, headers.get("x-hub-signature-256", "")):
+            raise PermissionError("bad GitHub signature")
         kind, data = headers.get("x-github-event", ""), json.loads(body or b"{}")
         delivery = headers.get("x-github-delivery", "")
         if kind == "release" and data.get("action") == "published":

@@ -39,9 +39,7 @@ class Chatwoot(Connector):
         return {"api_access_token": self.setting("api_token", required=True), "Accept": "application/json"}
 
     def verify(self, body: bytes, headers: Mapping[str, str], tolerance: int = 300) -> None:
-        secret = self.setting("webhook_secret")
-        if not secret:
-            return
+        secret = self.webhook_secret()
         ts, sig = headers.get("x-chatwoot-timestamp", ""), headers.get("x-chatwoot-signature", "")
         if not ts.isdigit() or abs(time.time() - int(ts)) > tolerance:
             raise PermissionError("stale or missing Chatwoot timestamp")
