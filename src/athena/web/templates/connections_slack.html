@@ -37,6 +37,8 @@
           <div class="form-rows">
             <label class="frow" for="f-bot_token"><span class="frow-label">Bot token</span><input type="password" id="f-bot_token" name="bot_token" autocomplete="off" spellcheck="false" placeholder="{{ sec.get('bot_token') or 'xoxb-…' }}"{% if read_only %} disabled{% endif %}></label>
             <label class="frow" for="f-signing_secret"><span class="frow-label">Signing secret</span><input type="password" id="f-signing_secret" name="signing_secret" autocomplete="off" spellcheck="false" placeholder="{{ sec.get('signing_secret') or 'Paste it here' }}"{% if read_only %} disabled{% endif %}></label>
+            <label class="frow" for="f-client_id"><span class="frow-label">Client ID <span class="meta">optional</span></span><input type="text" id="f-client_id" name="client_id" autocomplete="off" spellcheck="false" value="{{ s.get('client_id') or '' }}" placeholder="For people to connect their own Slack"{% if read_only %} disabled{% endif %}></label>
+            <label class="frow" for="f-client_secret"><span class="frow-label">Client secret <span class="meta">optional</span></span><input type="password" id="f-client_secret" name="client_secret" autocomplete="off" spellcheck="false" placeholder="{{ sec.get('client_secret') or 'Basic Information → Client Secret' }}"{% if read_only %} disabled{% endif %}></label>
           </div>
         </form>
       </div>
