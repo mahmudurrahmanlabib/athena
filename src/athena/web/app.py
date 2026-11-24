@@ -249,7 +249,50 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             pending = s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending")
                                 .order_by(Draft.created_at.desc()).limit(20)).all()
         snap["drafts_pending"] = [athena.dispatcher.describe(d) for d in pending]
+        snap["suggested_owner"] = suggested_owner(r, case_id)
         return snap
+
+    def suggested_owner(r: Reviewer, case_id: str) -> dict[str, Any] | None:
+        """Who Athena suggests for this unowned ticket (assign.py), and whether this person may assign them."""
+        from ..assign import suggested_owner as suggested
+
+        with athena.db.session() as s:
+            uid = suggested(athena, s.get(Case, case_id))
+        person = athena.identity.get(uid) if uid else None
+        if person is None:
+            return None
+        may = not read_only(r) and not permissions.lacks(r, "work_cases")
+        return {"id": person.id, "name": person.name or person.id, "you": person.id == r.id, "may_assign": may}
+
+    @app.post("/api/cases/{case_id}/assign")
+    async def api_assign_case(case_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """Make someone on the ticket's inbox its owner, in Athena and (when Athena knows their FreeScout user) in
+        FreeScout, the way their own "Take it" does. Takes `work_cases` and the ticket in this person's products."""
+        from .. import owner_sla
+
+        acting(r, "work_cases")
+        visible_case(r, case_id)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        user_id = str((body if isinstance(body, dict) else {}).get("user") or "").strip()
+        person = athena.identity.get(user_id) if user_id else None
+        if person is None:
+            raise HTTPException(422, "say who: {\"user\": <their id>}")
+        try:
+            said = await owner_sla.take(athena, case_id, person.id)
+        except owner_sla.SlaError as e:
+            said = str(e) if person.id == r.id else str(e).replace("your inboxes", "their inboxes")
+            raise HTTPException(409, said) from e
+        with athena.db.session() as s:
+            assignee = s.get(Case, case_id).assignee
+        if assignee != person.id:  # someone else already took it: theirs stands
+            raise HTTPException(409, said)
+        athena.db.audit(athena.config.organization_id, r.id, "case.assigned", case_id, to=person.id)
+        if person.id != r.id:
+            said = f"{person.name or person.id} owns it now." + (" Assign it to them in FreeScout too." if "FreeScout" in said else "")
+        return {"said": said, "assignee": person.id}
 
     @app.post("/api/cases/{case_id}/work", status_code=202)
     async def api_work_case(case_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:

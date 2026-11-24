@@ -119,6 +119,11 @@ class PolicyConfig(BaseModel):
     backlog_threshold: int = 5  # this many tickets past target in one inbox: one backlog message to its people
     backlog_every_hours: float = 2  # at most this often per inbox
     sla_warnings_live: bool = False  # off: warnings are only written to the audit log (shadow), nobody is messaged
+    # Owners for waiting tickets nobody owns (assign.py): someone on the ticket's inbox, on shift, with the fewest
+    # waiting. "suggest" shows the pick on the case and assigns nobody; "assign" also assigns in Athena and the helpdesk.
+    # A product's own settings.auto_assign wins over this.
+    auto_assign: Literal["off", "suggest", "assign"] = "suggest"
+    auto_assign_max_open: int = 15  # nobody is given another ticket while they hold this many waiting ones
     still_working_template: str = (
         "Hi {customer_name},\n\nA quick update: we're still working on your request (reference {case_id}) and haven't "
         "forgotten you. We'll reply as soon as we have a proper answer.\n\n— {sender_name}, {team_name}"

@@ -225,6 +225,7 @@ def logo_url(product: Any) -> str | None:
 
 def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) -> list[Item]:
     """Everything that needs this person now, most urgent first (see the module notes for the rules)."""
+    from .assign import suggested_to
     from .scope import scope_for
 
     at = _naive(_aware(at or now()))
@@ -256,8 +257,10 @@ def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) 
             mine = or_(mine, Case.assignee.is_(None))
         waiting = set(athena.background.waiting()) if getattr(athena, "background", None) is not None and reviewer else set()
         stmt = scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES)))
+        suggested = suggested_to(athena, principal.id)  # unowned tickets Athena suggests them for (assign.py)
         candidates = list(s.scalars(stmt.where(or_(
             Case.assignee == principal.id,
+            Case.id.in_(sorted(suggested)) if suggested else Case.id.is_(None),
             Case.id.in_(sorted(waiting)) if waiting else Case.id.is_(None),
             (mine & Case.first_response_at.is_(None) & (Case.created_at <= at - sla / 2)),
         )).order_by(Case.created_at).limit(200))) if scope.cases else []
@@ -265,7 +268,7 @@ def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) 
         for c in candidates:
             if c.id in drafted:
                 continue
-            item = _case_item(c, more.get(c.customer_id or ""), at, sla, principal.id, waiting)
+            item = _case_item(c, more.get(c.customer_id or ""), at, sla, principal.id, waiting, suggested)
             if item is not None:
                 item.extra["link"] = athena.connectors.case_link(c)
                 items.append(item)
@@ -337,7 +340,8 @@ def _draft_item(d: Draft, case: Case | None, customer: Customer | None, at: date
                 extra={"case_id": d.case_id})
 
 
-def _case_item(c: Case, customer: Customer | None, at: datetime, sla: timedelta, me: str, waiting: set[str]) -> Item | None:
+def _case_item(c: Case, customer: Customer | None, at: datetime, sla: timedelta, me: str, waiting: set[str],
+               suggested: frozenset[str] | set[str] = frozenset()) -> Item | None:
     due, timer, tone = _sla(c, at, sla)
     their_turn = c.status != "awaiting_customer" and c.last_inbound_at is not None and (
         c.last_outbound_at is None or c.last_inbound_at > c.last_outbound_at)
@@ -349,6 +353,10 @@ def _case_item(c: Case, customer: Customer | None, at: datetime, sla: timedelta,
         title, action = f"Reply to {_who(customer)}", "Reply"
         why = (f"“{c.title[:80]}”. {_who(customer)} wrote {ago(c.last_inbound_at, at)}, and there's no draft for it, "
                "so it needs your words.")
+    elif c.id in suggested and not c.assignee:
+        title, action = f"Reply to {_who(customer)}", "Open"
+        why = (f"“{c.title[:80]}”. Nobody owns it yet, and Athena suggests you: you're on its inbox, on shift, with the "
+               "fewest waiting tickets. Take it, or pass it on.")
     elif due is not None:
         title, action = f"First response to {_who(customer)}", "Open"
         why = f"“{c.title[:80]}” came in {ago(c.created_at, at)} and nobody has answered yet."
