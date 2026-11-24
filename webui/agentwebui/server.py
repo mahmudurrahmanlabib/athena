@@ -569,14 +569,15 @@ async def agent_options(request: web.Request) -> web.Response:
     process = request.app[AGENTS].get(agent.id, person)
     if process is None:
         return _error(404, "no such agent")
-    # Each ask used to open a session that nobody closed. Now each person has one menu session per agent: asked
-    # again within OPTIONS_REFRESH_SECONDS (a refresh included), its menu is the answer; later, a new session
-    # replaces it, so the menu is current (Athena's says which of the person's AI is connected).
+    # Each ask used to open a session that nobody closed. Now each person has one menu session per agent, which a new
+    # one replaces, so the menu is current (Athena's says which of the person's AI is connected). A refresh within
+    # OPTIONS_REFRESH_SECONDS of the last one opened gets that session's menu instead of opening another.
     slot = (agent.id, person or "")
     async with request.app[OPTION_LOCKS].setdefault(slot, asyncio.Lock()):
         held = request.app[OPTION_SESSIONS].get(slot)
         session = process.sessions.get(held[0]) if held else None
-        if session is None or time.monotonic() - held[1] >= OPTIONS_REFRESH_SECONDS:
+        recent = session is not None and time.monotonic() - held[1] < OPTIONS_REFRESH_SECONDS
+        if not (recent and request.query.get("refresh")):
             _own_folder(process.spec.cwd)
             try:
                 session_id, session, _ = await process.open(
