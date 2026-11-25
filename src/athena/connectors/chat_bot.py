@@ -35,8 +35,9 @@ from .routing import Routes
 
 log = logging.getLogger("athena.chat")
 
-SLASH_COMMANDS = ("inbox", "approvals", "case", "briefing")
-HELP = ("Commands: `inbox` (what needs attention), `approvals` (drafts waiting), `case <id>`, `briefing`, `help`. "
+SLASH_COMMANDS = ("inbox", "approvals", "case", "briefing", "monitor")
+HELP = ("Commands: `inbox` (what needs attention), `approvals` (drafts waiting), `case <id>`, `briefing`, `monitor [name]` "
+        "(Uptime Kuma), `help`. "
         "Mention me or DM me to ask anything.")
 MAX_BODY = 2500  # draft text shown on a card; the console has the rest
 # The product setting that names a project's own channel, per surface (contract C5: settings.slack_channel).

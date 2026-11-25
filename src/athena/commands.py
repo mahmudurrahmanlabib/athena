@@ -22,6 +22,7 @@ COMMANDS = [
     ("work", "Have Athena work a case now", "case_id"),
     ("tick", "Run one proactive cycle (poll, supervise, work)", None),
     ("briefing", "Today's briefing from operational records", None),
+    ("monitor", "Uptime Kuma: what's down and what's up", "[name]"),
 ]
 SURFACES = {"acp": "ACP", "cli": "the terminal", "web": "the web chat", "slack": "Slack", "mattermost": "Mattermost"}
 TEAM_CHAT = ("slack", "mattermost")  # approvals there are buttons on the card, not /approve
@@ -30,6 +31,22 @@ CHANGES = ("approve", "reject", "work", "tick")  # what a Viewer (anyone read-on
 # (the dispatcher checks the level too); working a case and a proactive cycle, working cases.
 NEEDS = {"approve": "approve", "reject": "approve", "work": "work_cases", "tick": "work_cases"}
 NEEDS_WORDS = {"approve": "approve customer replies", "work_cases": "work cases"}
+
+
+async def monitor_report(athena: Any, query: str = "") -> str:
+    """/monitor [name]: Uptime Kuma's monitors (read-only), the ones not up first."""
+    from .accounts import AccountError
+    from .companions import format_kuma_status
+
+    kuma = getattr(athena, "kuma", None)
+    if kuma is None:
+        return "Uptime Kuma isn't part of this install (companion services are off)."
+    try:
+        return format_kuma_status(await kuma.status(), query.strip())
+    except AccountError as e:
+        return str(e)
+    except RuntimeError as e:
+        return f"Couldn't read Uptime Kuma: {e}"
 
 
 async def run_command(athena: Any, text: str, listener: Listener, *, via: str, operator: Any | None = None) -> str:
@@ -91,6 +108,8 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
             await say(f"Cycle complete: {stats}")
         elif name == "briefing":
             await say(daily_briefing(athena))
+        elif name == "monitor":
+            await say(await monitor_report(athena, " ".join(args)))
         else:
             await say("Commands: " + ", ".join(f"/{n}" for n, _, _ in COMMANDS))
     except (DispatchError, ValueError, IndexError) as e:
