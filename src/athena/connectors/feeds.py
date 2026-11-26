@@ -12,6 +12,7 @@ from .base import Connector, register
 
 _TAGS = re.compile(r"<[^>]+>")
 ATOM = "{http://www.w3.org/2005/Atom}"
+MAX_SEEN = 2000  # entries remembered per feed; feeds show their latest few dozen
 
 
 def parse_feed(xml_text: str) -> list[dict[str, str]]:
@@ -50,12 +51,23 @@ class Feeds(Connector):
             r = await self.http.get(feed["url"], follow_redirects=True)
             r.raise_for_status()
             primed = self.cursor(f"primed:{feed['url']}", False)
+            # What this feed has shown before. Without it, the poll after the first one announced every old entry again.
+            # A feed primed before this list existed learns what it shows now, quietly, like a first poll.
+            seen_list = self.cursor(f"seen:{feed['url']}", None)
+            learning = not primed or seen_list is None
+            seen = set(seen_list or [])
             keywords = [k.lower() for k in feed.get("keywords", [])]
-            for item in parse_feed(r.text):
+            items = parse_feed(r.text)
+            for item in items:
+                key = item["id"] or item["url"]
+                if key in seen:
+                    continue
+                seen.add(key)
+                seen_list = [*(seen_list or []), key]
                 hay = f"{item['title']} {item['body']}".lower()
                 if keywords and not any(k in hay for k in keywords):
                     continue
-                if not primed:
+                if learning:
                     continue  # first poll: learn what's there, don't flood the desk
                 kind = feed.get("kind", "community")
                 events.append(InboundEvent(
@@ -65,5 +77,6 @@ class Feeds(Connector):
                              "title": item["title"], "body": item["body"], "label": feed.get("platform", ""),
                              "diff": f"New entry: {item['title']}\n{item['body']}", "reply_connector": feed.get("reply_connector")},
                 ))
+            self.save_cursor(f"seen:{feed['url']}", list(seen_list or [])[-MAX_SEEN:])
             self.save_cursor(f"primed:{feed['url']}", True)
         return events

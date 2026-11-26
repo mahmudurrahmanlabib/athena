@@ -91,3 +91,35 @@ async def test_monitor_is_its_own_slash_command(tmp_path):
     await send(bot, form=form)
     assert "Uptime Kuma" in fake.of("response_url")[-1]["text"]
     assert "Commands:" not in fake.of("response_url")[-1]["text"]
+
+
+RSS = """<rss><channel>{items}</channel></rss>"""
+ITEM = "<item><guid>{g}</guid><title>{g}</title><link>https://wordpress.org/support/topic/{g}/</link><description>hi</description></item>"
+
+
+async def test_a_feed_announces_only_entries_it_has_not_shown_before(tmp_path):
+    import httpx
+
+    from athena.config import ConnectorConfig
+    from athena.runtime import Athena
+
+    from conftest import FakeClient, make_config
+
+    shown = ["old-1", "old-2"]
+    cfg = make_config(tmp_path, connectors=[ConnectorConfig(type="feeds", name="community-x", feeds=[
+        {"url": "https://wordpress.org/support/plugin/x/feed/", "platform": "wordpress.org", "kind": "community"}])])
+    athena = Athena(cfg, client=FakeClient([]))
+    feeds = athena.connectors.get("community-x")
+    feeds._http = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, text=RSS.format(items="".join(ITEM.format(g=g) for g in shown)))))
+    assert await feeds.poll() == []  # the first poll learns what's there
+    assert await feeds.poll() == []  # and the second doesn't announce it after all
+    shown.insert(0, "new-1")
+    assert [e.payload["title"] for e in await feeds.poll()] == ["new-1"]
+    assert await feeds.poll() == []
+
+    feeds.save_cursor("seen:https://wordpress.org/support/plugin/x/feed/", None)  # primed before the seen list existed
+    shown.insert(0, "new-2")
+    assert await feeds.poll() == []  # learns quietly once
+    shown.insert(0, "new-3")
+    assert [e.payload["title"] for e in await feeds.poll()] == ["new-3"]
