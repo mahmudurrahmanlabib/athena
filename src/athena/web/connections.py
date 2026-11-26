@@ -215,7 +215,12 @@ features:
     - command: /athena
       url: {url}
       description: The inbox, approvals, a case, or today's briefing
-      usage_hint: inbox | approvals | case <id> | briefing | help
+      usage_hint: inbox | approvals | case <id> | briefing | monitor [name] | help
+      should_escape: false
+    - command: /monitor
+      url: {url}
+      description: Uptime Kuma - what's down and what's up
+      usage_hint: "[name]"
       should_escape: false
 oauth_config:
   redirect_urls:
@@ -228,6 +233,8 @@ oauth_config:
       - im:write
       - channels:history
       - channels:read
+      - groups:history
+      - groups:read
       - users:read
       - users:read.email
       - commands

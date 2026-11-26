@@ -9,6 +9,8 @@
 - @Athena and DMs: answered by Athena with the thread (and its case) as context, under the same autonomy gate.
   No permission prompts here, so an L3+ tool call becomes a draft that waits for approval like any other.
 - /athena inbox | approvals | case <id> | briefing | help, through commands.py, as the mapped reviewer.
+- `routes_only: true` makes a bot post only what its `routes:` send it, plus later notices on cases it already
+  threaded (a watch channel for community posts and incidents, not every case).
 - Project channels (Slack): a product's `settings.slack_channel` takes its cases' notices to that channel. With
   `shared_counts: true`, a case notice that would land in the shared team channel (no project channel, no route) says
   only what kind of thing is waiting and where, never the case's title or text (audit: shared channels get counts).
@@ -271,8 +273,31 @@ class ChatBot(Connector):
 
     # ----- notices and case threads ----------------------------------------------------------
 
+    @property
+    def routes_only(self) -> bool:
+        """`routes_only: true`: this bot posts only what a route sends it (and later notices on a case it already
+        threaded), so a watch channel gets e.g. community posts and incidents, not every case's notices."""
+        return bool(self.setting("routes_only", False))
+
+    def _threaded_here(self, case: dict[str, Any] | None) -> tuple[str, str] | None:
+        """(channel, root id) of the case's thread when this bot already started one."""
+        if not case or not case.get("id"):
+            return None
+        with self.ctx.db.session() as s:
+            row = s.get(Case, case["id"])
+            known = dict(((row.meta or {}) if row else {}).get(self.surface) or {})
+        if known.get("connector") == self.name and known.get("ts") and known.get("channel"):
+            return str(known["channel"]), str(known["ts"])
+        return None
+
     async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
                      kind: str | None = None) -> None:
+        if self.routes_only and not self.routes.pick(case, kind):
+            threaded = self._threaded_here(case)
+            if threaded is None:
+                return  # not this channel's business: nothing posted, the notice counts as handled
+            await self.post(threaded[0], self.markup(self.escape(private(text))), thread=threaded[1], draft=draft)
+            return
         channel, shared = self._route(case, kind)
         if case is not None and shared and self.shared_counts:
             await self.post(channel, self.markup(self.escape(self.count_line(case, kind))) + self._link(case.get("console_url")))

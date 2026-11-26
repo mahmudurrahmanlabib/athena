@@ -1,0 +1,71 @@
+# Athena's Slack app for weDevs (athena.flywp.dev). Reinstall: api.slack.com/apps → Athena → App Manifest → paste this
+# file → Save → Reinstall to Workspace. Then:
+#   1. Copy the Bot User OAuth Token (xoxb-...) and Basic Information → Signing Secret into Athena
+#      (Settings → Connections → Slack, connector name "slack-wedevs").
+#   2. In #wedevs-nightowl (private): /invite @Athena
+#   3. Slash commands: /monitor [name] and /athena inbox | approvals | case <id> | briefing | monitor | help.
+# Generated from deploy/slack-app-manifest.yaml.
+display_information:
+  name: Athena
+  description: The AI support engineer on your desk. Approvals, case threads, and answers.
+  background_color: "#1f2937"
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: Athena
+    always_online: true
+  slash_commands:
+    - command: /athena
+      url: https://athena.flywp.dev/webhooks/slack-wedevs
+      description: The inbox, approvals, a case, or today's briefing
+      usage_hint: inbox | approvals | case <id> | briefing | monitor [name] | help
+      should_escape: false
+    - command: /monitor
+      url: https://athena.flywp.dev/webhooks/slack-wedevs
+      description: Uptime Kuma - what's down and what's up
+      usage_hint: "[name]"
+      should_escape: false
+oauth_config:
+  redirect_urls:
+    - https://athena.flywp.dev/oauth/slack/callback   # where Slack sends a person back after "Connect Slack"
+  scopes:
+    bot:
+      - chat:write          # post notices, approval cards, and answers
+      - app_mentions:read   # @Athena in channels
+      - im:history          # DMs to Athena, and their recent messages as context
+      - im:write            # open DMs
+      - channels:history    # a thread's earlier messages as context when someone asks in it
+      - channels:read       # list existing channels to pick from in Settings → Connections → Slack, and the test
+      - groups:history      # the same in a private channel Athena is invited to (a watch channel like #night-owl)
+      - groups:read         # list the private channels Athena is in
+      - users:read          # who clicked
+      - users:read.email    # map people to reviewers by email
+      - commands            # /athena
+    # Each person's own Slack (features.slack_people): their chat in the chat app acts as them, and only for them.
+    user:
+      - search:read         # search the messages they can see
+      - channels:history    # read a public channel's messages and threads
+      - groups:history      # read a private channel they are in
+      - im:history          # read their direct messages
+      - mpim:history        # read their group direct messages
+      - channels:read       # list public channels they are in
+      - groups:read         # list private channels they are in
+      - im:read             # list their direct messages
+      - mpim:read           # list their group direct messages
+      - users:read          # names of the people in what they read
+      - chat:write          # post as them, each post confirmed by them in the chat
+settings:
+  event_subscriptions:
+    request_url: https://athena.flywp.dev/webhooks/slack-wedevs
+    bot_events:
+      - app_mention
+      - message.im
+  interactivity:
+    is_enabled: true
+    request_url: https://athena.flywp.dev/webhooks/slack-wedevs
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
