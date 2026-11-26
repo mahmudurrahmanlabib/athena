@@ -66,6 +66,6 @@ settings:
   interactivity:
     is_enabled: true
     request_url: https://athena.flywp.dev/webhooks/slack-wedevs
-  org_deploy_enabled: false
+  org_deploy_enabled: true   # this app was org-deployed (Enterprise Grid); Slack can't turn that off
   socket_mode_enabled: false
   token_rotation_enabled: false
