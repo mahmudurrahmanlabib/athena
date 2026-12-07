@@ -1,0 +1,445 @@
+"""Plan 026: in Background mode "Each owner's own AI" a waiting ticket is drafted on the own Claude Code or Codex of the
+person who owns it, as them. Only their tickets, only with their sign-in, only while their switch is on, and never more
+than their daily cap. Tickets nobody owns wait.
+
+The CLIs are faked (tests/fixtures/fake_personal_cli.py), as in test_draft_on_demand.py: no network, no real sign-in.
+The install has no team AI (supervisor only), like production.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import stat
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from argon2 import PasswordHasher
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from athena import ai_connections as ai
+from athena import notifications, owner_sla
+from athena.brain import BrainUnavailable, RunResult
+from athena.db import AgentRun, AuditEvent, Case, Draft, Message, now
+from athena.profile import get_profile, update_profile
+from athena.providers.base import NullListener, RunRequest
+from athena.runtime import Athena
+from athena.tooling import ToolContext
+from athena.web.app import create_app
+
+from conftest import FakeClient, make_config, message_event, response, text_block
+
+FAKE = Path(__file__).parent / "fixtures" / "fake_personal_cli.py"
+FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+PASSWORD = "correct horse battery staple"
+SAM_TOKEN = "sk-ant-oat01-" + "S" * 70 + "-sam-good"
+KIM_TOKEN = "sk-ant-oat01-" + "K" * 70 + "-kim-good"
+SAM_EXPIRED = "sk-ant-oat01-" + "S" * 70 + "-sam-expired"
+
+
+@pytest.fixture
+def clis(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "cli-log.jsonl"
+    for name in ("claude", "codex"):
+        script = bin_dir / name
+        # The log's path is in the script: a person's run gets only a few of the server's variables (plan 016).
+        script.write_text(f"#!/bin/sh\nFAKE_AI_FLAVOR={name} FAKE_AI_LOG='{log}' exec {sys.executable} {FAKE} \"$@\"\n")
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("ATHENA_CLAUDE_CLI", str(bin_dir / "claude"))
+    monkeypatch.setenv("ATHENA_CODEX_CLI", str(bin_dir / "codex"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "server-anthropic-key")  # the server's own: a person's run never sees it
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+
+    def calls(flavor: str | None = None) -> list[dict[str, Any]]:
+        rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return [r for r in rows if flavor is None or r["flavor"] == flavor]
+
+    def runs() -> list[str]:
+        """The tokens of the real runs (stream-json), not the connection tests."""
+        return [r["env"].get("CLAUDE_CODE_OAUTH_TOKEN", "") for r in calls("claude") if "stream-json" in r["argv"]]
+
+    return SimpleNamespace(calls=calls, runs=runs)
+
+
+def build(tmp_path, *, team_ai: bool = False, mode: str | None = "owner_ai") -> Athena:
+    """Sam and Kim (Engineers), Vic (Viewer) and Alex (Admin), on an install with no team AI unless `team_ai`."""
+    cfg = make_config(tmp_path, features={"accounts": True, "background_work": True})
+    if not team_ai:
+        cfg.model.provider = "none"
+    a = Athena(cfg, client=FakeClient([]) if team_ai else None)
+    a.accounts.hasher = FAST  # type: ignore[union-attr]
+    for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
+                              ("kim@example.com", "engineer", "Kim Lee"), ("vic@example.com", "viewer", "Vic Viewer")):
+        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        a.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
+    if mode is not None:
+        a.background.update({"mode": mode}, by="alex")  # type: ignore[union-attr]
+    return a
+
+
+async def ticket(athena: Athena, n: int, *, owner: str | None = None) -> str:
+    case_id = (await athena.ingest(message_event(f"Question {n}", thread=f"t{n}", key=f"m{n}"))).case_id
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        assert case.waiting_since is not None and case.needs_attention is True
+        case.assignee = owner
+    return case_id
+
+
+async def finish(athena: Athena) -> None:
+    if athena._tasks:
+        await asyncio.gather(*list(athena._tasks.values()), return_exceptions=True)
+    assert not athena._tasks
+
+
+def notes(athena: Athena, case_id: str) -> list[str]:
+    with athena.db.session() as s:
+        return list(s.scalars(select(Message.body).where(Message.case_id == case_id, Message.direction == "internal")))
+
+
+def flagged(athena: Athena, case_id: str) -> bool:
+    with athena.db.session() as s:
+        return bool(s.get(Case, case_id).needs_attention)
+
+
+def signed_in(athena: Athena, who: str) -> TestClient:
+    client = TestClient(create_app(athena, run_loop=False))
+    client.__enter__()
+    r = client.post("/api/auth/login", json={"email": f"{who}@example.com", "password": PASSWORD})
+    assert r.status_code == 200, r.text
+    return client
+
+
+# ----- step 1: the mode ------------------------------------------------------------------------------------------------
+
+
+async def test_owner_ai_is_a_mode_an_admin_can_choose(tmp_path, clis):
+    athena = build(tmp_path, mode=None)
+    alex, sam = signed_in(athena, "alex"), signed_in(athena, "sam")
+    try:
+        assert sam.put("/api/background", json={"mode": "owner_ai"}).status_code == 403  # an Engineer can't
+        r = alex.put("/api/background", json={"mode": "owner_ai"})
+        assert r.status_code == 200 and r.json()["settings"]["mode"] == "owner_ai"
+        assert "owner_ai" in r.json()["modes"]
+        page = alex.get("/settings/background").text
+        assert "Each owner&#39;s own AI" in page or "Each owner's own AI" in page
+        assert 'value="owner_ai" checked' in page
+        assert "Nobody&#39;s plan is used for someone else&#39;s tickets." in page or "Nobody's plan is used" in page
+        token = page.split('name="token" value="', 1)[1].split('"', 1)[0]
+        done = alex.post("/settings/background", data={"token": token, "mode": "owner_ai"}, follow_redirects=False)
+        assert done.status_code == 303 and "error" not in done.headers["location"]
+    finally:
+        alex.__exit__(None, None, None)
+        sam.__exit__(None, None, None)
+    assert await athena.background.hold([]) is None  # the loop runs; each ticket's owner decides
+    assert athena.background.model_id() is None and athena._proactive_model() is None
+
+
+# ----- step 2: whose ticket is this ------------------------------------------------------------------------------------
+
+
+async def test_a_waiting_ticket_is_drafted_on_its_owners_ai(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    assert await athena._dispatch_work() == 1
+    assert "person:sam" in athena._tasks
+    await finish(athena)
+    run = [r for r in clis.calls("claude") if "stream-json" in r["argv"]][-1]
+    assert run["env"] == {"CLAUDE_CODE_OAUTH_TOKEN": SAM_TOKEN, "CLAUDE_CONFIG_DIR": str(tmp_path / "ai" / "sam" / "claude")}
+    with athena.db.session() as s:
+        agent_run = s.scalars(select(AgentRun).where(AgentRun.case_id == case_id)).one()
+        assert (agent_run.model, agent_run.origin) == ("personal:claude-code", "draft")  # Sam's plan, Sam's scope
+        assert "This ticket is waiting and Sam Rivera owns it. Write the draft they would send" in agent_run.task
+        assert s.get(Case, case_id).needs_attention is False  # claimed; new activity raises it again
+        audit = s.scalars(select(AuditEvent).where(AuditEvent.action == "case.drafted")).one()
+    assert audit.actor == "athena" and audit.detail["owner"] == "sam" and audit.detail["background"] is True
+    assert notes(athena, case_id)[-1] == "Hello from Claude Code, token ending sam-good"
+    assert ai.background_runs_today(athena, "sam") == 1
+    assert athena.db.kv_get("health", "brain_down") is None  # no team AI is needed in this mode, so nothing is "down"
+    assert athena.db.kv_get("background", "waiting_on")["no_owner"] == 0
+
+
+async def test_a_ticket_with_no_owner_waits(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    await ai.connect_claude(athena, "kim", KIM_TOKEN)
+    tested = len(clis.calls())
+    case_id = await ticket(athena, 1)
+    with athena.db.session() as s:
+        s.get(Case, case_id).assignee = "someone-who-left"  # an owner Athena doesn't know is nobody's
+    assert await athena._dispatch_work() == 0
+    assert not athena._tasks and len(clis.calls()) == tested  # nobody's plan was picked for it
+    assert flagged(athena, case_id)  # still queued, no notice
+    assert athena.db.kv_get("background", "waiting_on") == {"no_owner": 1, "owner_has_no_ai": {}, "owner_switched_off": {},
+                                                            "owner_paused": {}, "over_cap": {}}
+    with athena.db.session() as s:
+        assert list(s.scalars(select(AgentRun))) == []
+
+
+async def test_a_suggested_owner_counts_as_the_owner(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "kim", KIM_TOKEN)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    suggested = await ticket(athena, 1)
+    stale = await ticket(athena, 2)
+    with athena.db.session() as s:
+        wait = owner_sla._wait(s.get(Case, suggested))
+    athena.db.kv_set("suggested_owner", suggested, {"user": "kim", "wait": wait, "at": now().isoformat()})
+    athena.db.kv_set("suggested_owner", stale, {"user": "sam", "wait": "an earlier wait", "at": now().isoformat()})
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert clis.runs() == [KIM_TOKEN]
+    assert notes(athena, suggested)[-1].endswith("kim-good")
+    assert flagged(athena, stale)  # a suggestion for an earlier wait doesn't stand: it waits
+    assert athena.db.kv_get("background", "waiting_on")["no_owner"] == 1
+
+
+async def test_one_background_run_per_person_at_a_time(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    first = await ticket(athena, 1, owner="sam")
+    second = await ticket(athena, 2, owner="sam")
+    assert await athena._dispatch_work() == 1
+    assert await athena._dispatch_work() == 0  # Sam's first run hasn't finished: his second ticket waits its turn
+    await finish(athena)
+    assert sum(not flagged(athena, c) for c in (first, second)) == 1
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert clis.runs() == [SAM_TOKEN, SAM_TOKEN]
+    assert not flagged(athena, first) and not flagged(athena, second)
+
+
+async def test_other_modes_behave_as_before(tmp_path, clis):
+    athena = build(tmp_path, mode="default")
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    tested = len(clis.calls())
+    case_id = await ticket(athena, 1, owner="sam")
+    assert await athena._dispatch_work() == 0  # no team AI: nothing runs, on anyone's plan
+    assert athena.db.kv_get("health", "brain_down") is not None
+    athena.background.update({"mode": "wait_for_engineer"}, by="alex")
+    assert await athena._dispatch_work() == 0 and athena.background.waiting() == [case_id]
+    athena.background.update({"mode": "supervisor_only"}, by="alex")
+    assert await athena._dispatch_work() == 0
+    assert len(clis.calls()) == tested and flagged(athena, case_id)
+    assert athena.db.kv_get("background", "waiting_on") is None
+
+    team = build(tmp_path / "team", team_ai=True, mode="default")  # with a team AI the loop runs on it, as before
+    team.brain.provider._client.script = [response(text_block("Triaged."))]
+    await ai.connect_claude(team, "sam", SAM_TOKEN)
+    team_case = await ticket(team, 1, owner="sam")
+    assert await team._dispatch_work() == 1
+    await finish(team)
+    with team.db.session() as s:
+        run = s.scalars(select(AgentRun).where(AgentRun.case_id == team_case)).one()
+    assert (run.origin, run.model.startswith("personal:")) == ("proactive", False)
+    assert clis.runs() == []
+
+
+# ----- step 3: each person's switch and cap ----------------------------------------------------------------------------
+
+
+async def test_switching_it_off_stops_background_runs_for_that_person(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    await ai.connect_claude(athena, "kim", KIM_TOKEN)
+    update_profile(athena.db, "sam", by="sam", background_ai=False)
+    sams = await ticket(athena, 1, owner="sam")
+    kims = await ticket(athena, 2, owner="kim")
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert clis.runs() == [KIM_TOKEN]
+    assert flagged(athena, sams) and not flagged(athena, kims)
+    assert athena.db.kv_get("background", "waiting_on")["owner_switched_off"] == {"sam": 1}
+    assert not ai.background_ok(athena, "sam") and ai.background_block(athena, "sam") == "owner_switched_off"
+
+
+async def test_the_daily_cap_is_respected(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    assert get_profile(athena.db, "sam").background_daily_cap == 30 and get_profile(athena.db, "sam").background_ai is True
+    update_profile(athena.db, "sam", by="sam", background_daily_cap=1)
+    first = await ticket(athena, 1, owner="sam")
+    second = await ticket(athena, 2, owner="sam")
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert await athena._dispatch_work() == 0  # today's one is used
+    assert athena.db.kv_get("background", "waiting_on")["over_cap"] == {"sam": 1}
+    assert clis.runs() == [SAM_TOKEN] and flagged(athena, first) != flagged(athena, second)
+    day = ai.local_day(athena, "sam")
+    assert athena.db.kv_get("background_runs", f"sam:{day}") == 1
+    athena.db.kv_set("background_runs", f"sam:{day}", 0)  # the next day (in Sam's time zone) starts at zero
+    assert ai.background_ok(athena, "sam")
+    with pytest.raises(ValueError, match="between 0 and 200"):
+        update_profile(athena.db, "sam", by="sam", background_daily_cap=201)
+
+
+async def test_a_person_changes_only_their_own_switch(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    sam = signed_in(athena, "sam")
+    try:
+        page = sam.get("/account/ai").text
+        assert "Draft my waiting tickets on my AI" in page and "Today: 0 background drafts on your Claude Code (limit 30)" in page
+        token = page.split('name="token" value="', 1)[1].split('"', 1)[0]
+        r = sam.post("/account/ai/background", data={"token": token, "background_daily_cap": "5", "user_id": "kim"},
+                     follow_redirects=False)  # the switch left off; a user id in the form is not read
+        assert r.status_code == 303 and r.headers["location"].endswith("?done=background#ai-background")
+        bad = sam.post("/account/ai/background", data={"token": token, "background_ai": "on", "background_daily_cap": "500"},
+                       follow_redirects=False)
+        assert "error=" in bad.headers["location"]
+        assert sam.post("/account/ai/background", data={"token": "wrong", "background_ai": "on"}).status_code in (400, 403)
+        r = sam.post("/api/me/ai/background", json={"on": True, "cap": 7, "user": "kim"})
+        assert r.status_code == 200 and r.json()["background"]["on"] is True and r.json()["background"]["cap"] == 7
+        assert sam.post("/api/me/ai/background", json={"on": "no"}).status_code == 422
+        r = sam.post("/api/me/ai/background", json={"on": False})
+        assert r.json()["background"] == {"on": False, "cap": 7, "today": 0, "ai": "Claude Code", "mode_on": True, "paused": None}
+    finally:
+        sam.__exit__(None, None, None)
+    assert (get_profile(athena.db, "sam").background_ai, get_profile(athena.db, "sam").background_daily_cap) == (False, 7)
+    kim = get_profile(athena.db, "kim")
+    assert (kim.background_ai, kim.background_daily_cap) == (True, 30)  # untouched
+    with athena.db.session() as s:
+        changed = [e.detail["user_id"] for e in s.scalars(select(AuditEvent).where(AuditEvent.action == "profile.updated"))]
+    assert set(changed) == {"sam"}
+
+
+# ----- step 4: a broken sign-in pauses that person, quietly ------------------------------------------------------------
+
+
+async def test_an_expired_sign_in_pauses_only_that_person(tmp_path, clis, monkeypatch):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_EXPIRED)  # Claude refuses it (401), as an expired token
+    await ai.connect_claude(athena, "kim", KIM_TOKEN)
+    told: list[tuple[str, str]] = []
+    team: list[str] = []
+
+    async def private(_athena: Any, user_id: str, text: str, rows: Any = None) -> bool:
+        told.append((user_id, text))
+        return False  # no chat DM: the bell shows it
+
+    async def notify_team(text: str, **_: Any) -> None:
+        team.append(text)
+
+    monkeypatch.setattr(owner_sla, "send_private", private)
+    monkeypatch.setattr(athena.dispatcher, "notify_team", notify_team)
+    sams = await ticket(athena, 1, owner="sam")
+    kims = await ticket(athena, 2, owner="kim")
+    assert await athena._dispatch_work() == 2
+    await finish(athena)
+    assert flagged(athena, sams) and not flagged(athena, kims)  # Sam's ticket is back on the queue; Kim's was drafted
+    paused = ai.background_paused(athena, "sam")
+    assert paused is not None and "Claude refused this token" in paused["why"] and paused["provider"] == "claude-code"
+    assert ai.background_paused(athena, "kim") is None
+    assert ai.get(athena.db, "sam", "claude-code").status == "problem"  # his card says so
+    assert len(told) == 1 and told[0][0] == "sam"
+    assert told[0][1].startswith("Athena couldn't use your Claude Code for your waiting tickets: Claude refused this token")
+    assert told[0][1].endswith("Reconnect it in Connect your AI.")
+    assert team == []  # no team-channel notice
+    assert not athena.db.kv_get("run_failures", f"case:{sams}", 0)  # the case's failure counter is untouched
+    assert SAM_EXPIRED not in json.dumps(paused) and SAM_EXPIRED not in told[0][1]
+    sam = athena.identity.get("sam")
+    bell = [i for i in notifications.for_principal(athena, sam) if i["kind"] == "own_ai"]
+    assert len(bell) == 1 and bell[0]["unread"] and bell[0]["href"] == "/account/ai"
+    assert not [i for i in notifications.for_principal(athena, athena.identity.get("kim")) if i["kind"] == "own_ai"]
+
+    before = len(clis.runs())
+    assert await athena._dispatch_work() == 0  # paused: Sam's plan isn't tried again every minute
+    assert len(clis.runs()) == before
+    assert athena.db.kv_get("background", "waiting_on")["owner_paused"] == {"sam": 1}
+    await athena._background_failed(sams, "sam", "claude-code", "Still refused.")
+    assert len(told) == 1  # told once a day
+
+
+async def test_reconnecting_resumes(tmp_path, clis, monkeypatch):
+    athena = build(tmp_path)
+
+    async def private(*_: Any, **__: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(owner_sla, "send_private", private)
+    await ai.connect_claude(athena, "sam", SAM_EXPIRED)
+    case_id = await ticket(athena, 1, owner="sam")
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert ai.background_paused(athena, "sam") is not None and not ai.background_ok(athena, "sam")
+    await ai.test(athena, "sam", "claude-code")  # a test that still fails keeps it paused
+    assert ai.background_paused(athena, "sam") is not None
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)  # a new token that works: the test inside clears the pause
+    assert ai.background_paused(athena, "sam") is None and ai.background_ok(athena, "sam")
+    with athena.db.session() as s:
+        assert [e.actor for e in s.scalars(select(AuditEvent).where(AuditEvent.action == "ai.background_resumed"))] == ["sam"]
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert clis.runs()[-1] == SAM_TOKEN and not flagged(athena, case_id)
+
+
+# ----- step 5: who asked -----------------------------------------------------------------------------------------------
+
+
+async def test_a_background_draft_is_not_marked_as_requested(tmp_path, clis):
+    athena = build(tmp_path)
+    case_id = await ticket(athena, 1, owner="sam")
+    body = {"case_id": case_id, "body": "Thanks, Priya. Could you tell us which page shows the error?"}
+    background = ToolContext(origin="draft", actor="athena (for sam)", operator="sam", case_id=case_id, extra={"background": True})
+    asked = ToolContext(origin="draft", actor="athena (for sam)", operator="sam", case_id=case_id)
+    assert not (await athena.toolbox.call("draft_reply", body, background)).is_error
+    assert not (await athena.toolbox.call("draft_reply", {**body, "body": "Second try."}, asked)).is_error
+    with athena.db.session() as s:
+        drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "reply").order_by(Draft.created_at)))
+    metas = {d.body: (d.meta or {}) for d in drafts}
+    assert "requested_by" not in metas[body["body"]]  # nobody asked for it: auto-send may treat it as Athena's own
+    assert metas["Second try."]["requested_by"] == "sam"  # a draft Sam pressed for stays his
+
+
+# ----- the guarantees --------------------------------------------------------------------------------------------------
+
+
+async def test_a_personal_model_never_runs_without_its_persons_sign_in(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    for ctx in (ToolContext(origin="proactive", operator="sam"),
+                ToolContext(origin="draft", operator="sam", extra={"background": True})):
+        with pytest.raises(BrainUnavailable, match="only with that person's own sign-in"):
+            await athena.brain.run("x", ctx=ctx, model_id="personal:claude-code")
+    provider = athena.brain.provider_for("personal:claude-code")
+    with pytest.raises(BrainUnavailable, match="only with that person's own sign-in"):
+        await provider.run(RunRequest(task="x", ctx=ToolContext(origin="draft", operator="sam", extra={"background": True}),
+                                      history=[], listener=NullListener(), permission=None, cancel=None, extra_tools=None),
+                           RunResult(text="", stop_reason=""))
+    assert clis.runs() == []
+    with athena.db.session() as s:
+        assert "personal:claude-code" not in set(s.scalars(select(AgentRun.model)))
+
+
+async def test_nobodys_plan_runs_someone_elses_ticket(tmp_path, clis):
+    """Sam's and Kim's tickets each run on their owner's own token; Alex's ticket (no AI connected) waits, even though
+    Sam's and Kim's AI are idle, and so does one assigned to Vic, a Viewer, who works no cases."""
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    await ai.connect_claude(athena, "kim", KIM_TOKEN)
+    sams = await ticket(athena, 1, owner="sam")
+    kims = await ticket(athena, 2, owner="kim")
+    alexs = await ticket(athena, 3, owner="alex")
+    vics = await ticket(athena, 4, owner="vic")
+    await ai.connect_claude(athena, "vic", "sk-ant-oat01-" + "V" * 70 + "-vic-good")
+    assert await athena._dispatch_work() == 2
+    await finish(athena)
+    assert sorted(clis.runs()) == sorted([SAM_TOKEN, KIM_TOKEN])
+    assert notes(athena, sams)[-1].endswith("sam-good") and notes(athena, kims)[-1].endswith("kim-good")
+    assert flagged(athena, alexs) and notes(athena, alexs) == []
+    assert flagged(athena, vics) and notes(athena, vics) == []
+    waiting_on = athena.db.kv_get("background", "waiting_on")
+    assert waiting_on["owner_has_no_ai"] == {"alex": 1} and waiting_on["no_owner"] == 1  # Vic's: nobody who works cases
+    with athena.db.session() as s:
+        runs = {r.case_id: r.task for r in s.scalars(select(AgentRun))}
+    assert set(runs) == {sams, kims}
+    assert "Sam Rivera owns it" in runs[sams] and "Kim Lee owns it" in runs[kims]
+    assert await athena._dispatch_work() == 0  # and again: Alex's ticket still waits for Alex
+    assert len(clis.runs()) == 2

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 
+from .adoption import adoption, shows_adoption
 from .db import AgentRun, Case, DevIssue, Draft, Incident, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .scope import Scope
@@ -63,10 +64,25 @@ def metrics(athena: Athena, days: int = 7, *, scope: Scope | None = None) -> dic
         "agent_runs": len(runs),
         "agent_errors": sum(1 for r in runs if r.error),
         "agent_tokens": {"input": sum(r.input_tokens for r in runs), "output": sum(r.output_tokens for r in runs)},
+        # Round 10 (reply_stats.py): who answered waiting customers, how fast, and how many inside the target
+        "replies_by_person": _replies_by_person(athena, since, scope),
         # Phase 2 (R20): customer drafts sent exactly as Athena wrote them, per product and per reviewer
         **({"drafts_accepted_unedited": athena.learning.acceptance(days)}
            if getattr(athena, "learning", None) is not None and athena.learning.enabled else {}),
+        # Round 11 (adoption.py): whether Athena is used and whether it helps, for people who see every product or
+        # change Settings, within their product scope
+        **({"adoption": adoption(athena, since, scope=scope)} if shows_adoption(scope.principal) else {}),
     }
+
+
+def _replies_by_person(athena: Athena, since: Any, scope: Scope) -> list[dict[str, Any]]:
+    from .reply_stats import by_person, replies
+
+    visible = None
+    if not scope.everything:
+        with athena.db.session() as s:
+            visible = set(s.scalars(scope.filter_cases(select(Case.id).where(Case.org_id == athena.config.organization_id))))
+    return by_person(athena, replies(athena, since, case_ids=visible))
 
 
 def daily_briefing(athena: Athena) -> str:

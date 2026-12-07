@@ -7,8 +7,10 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import ai_connections as personal_ai
 from .db import AgentRun, now
 from .providers import BrainUnavailable, Listener, NullListener, Provider, RunRequest, RunResult, make_provider
+from .redact import redact
 from .tooling import Tool, ToolContext
 
 if TYPE_CHECKING:
@@ -27,6 +29,9 @@ def load_system_prompt(config: Config) -> str:
     hats = sorted(p for p in SKILLS_DIR.glob("hat-*.md"))
     parts.append("# Your hats\n\nYou are one agent doing every support role. Put on whichever hats a task needs.")
     parts += [p.read_text() for p in hats]
+    if config.feature("customer_technical_level"):  # its rules join the customer-care hat; off, the hat reads as before
+        care = next(i for i, p in enumerate(hats, start=2) if p.name == "hat-03-customer-care.md")
+        parts[care] = parts[care].rstrip("\n") + "\n\n" + (SKILLS_DIR / "customer-technical-level.md").read_text()
     # Without organization_name Athena names no company, so it never invents one or repeats a placeholder.
     lines = [f"You work for {config.organization_name}."] if config.organization_name else []
     lines.append(f"Sign customer messages as \"{config.policy.team_name}\".")
@@ -37,9 +42,14 @@ def load_system_prompt(config: Config) -> str:
 
 
 class Brain:
-    """Every model Athena may use (`model` plus `models` in athena.yaml), each with its own provider.
+    """Every model Athena may use (`model` plus `models` in athena.yaml), each with its own provider, and each person's
+    own AI (ai_connections.py: `personal:claude-code`, `personal:codex`) when an Admin allows it.
 
-    The proactive loop always uses the default model. Chat clients may pick another one per conversation.
+    The proactive loop uses the team's models, except in Background mode "Each owner's own AI". Chat clients may pick
+    another one per conversation; a person's own AI runs only with that person's own sign-in (`run_env`): their chats
+    (Athena.ask), a draft they start, and in that mode background drafts for tickets they own while their switch is on
+    (Athena.draft_for).
+    A person's chat in the chat app offers only their own AI (`menu(personal=True, team=False)`, acp/server.py).
     """
 
     def __init__(self, config: Config, toolbox: Toolbox, db: Any, client: Any | None = None):
@@ -55,6 +65,8 @@ class Brain:
 
     def provider_for(self, model_id: str | None = None) -> Provider:
         mid = model_id or self.default_id
+        if personal_ai.is_personal(mid):
+            return self._personal(mid)
         if mid not in self.choices:
             raise KeyError(f"unknown model '{mid}'. Choose one of: {', '.join(self.choices)}")
         provider = self._providers.get(mid)
@@ -63,6 +75,26 @@ class Brain:
             provider = make_provider(cfg, self.toolbox, self.system_prompt, client=self._client if mid == self.default_id else None)
             self._providers[mid] = provider
         return provider
+
+    def _personal(self, mid: str) -> Provider:
+        """The CLI provider people's own AI runs on: one per CLI, with no sign-in of its own (each run brings one)."""
+        provider = self._providers.get(mid)
+        if provider is None:
+            name = personal_ai.provider_of(mid) or ""
+            model = self.config.model.model_copy(update={
+                "id": mid, "label": personal_ai.label_for(name), "provider": name, "name": None, "base_url": None,
+                "api_key_env": None, "cli_path": personal_ai.BINARIES[name]})
+            provider = make_provider(self.config.model_copy(update={"model": model}), self.toolbox, self.system_prompt)
+            provider.personal = True  # type: ignore[attr-defined]
+            provider.locate = lambda: personal_ai.binary(self.config, name)  # type: ignore[attr-defined]
+            self._providers[mid] = provider
+        return provider
+
+    def knows(self, model_id: str) -> bool:
+        """A model a chat may pick: one of the team's, or a person's own AI while an Admin allows it."""
+        if personal_ai.is_personal(model_id):
+            return personal_ai.provider_of(model_id) in personal_ai.allowed(self.db)
+        return model_id in self.choices
 
     @property
     def available(self) -> bool:
@@ -77,16 +109,25 @@ class Brain:
 
     def label(self, model_id: str | None = None) -> str:
         mid = model_id or self.default_id
+        if personal_ai.is_personal(mid):
+            return personal_ai.label_for(personal_ai.provider_of(mid) or "")
         return self.choices[mid].label or self.describe(mid)
 
-    def menu(self) -> list[dict[str, Any]]:
-        """Every model, for chat clients and the dashboard."""
+    def menu(self, *, personal: bool = False, team: bool = True) -> list[dict[str, Any]]:
+        """The team's models (`team`), for chat clients and the dashboard; then each person's own AI an Admin allows
+        (`personal`)."""
         out = []
-        for mid, m in self.choices.items():
+        for mid, m in self.choices.items() if team else ():
             p = self.provider_for(mid)
             out.append({"id": mid, "label": self.label(mid), "provider": m.provider, "name": p.model,
                         "available": p.available, "reason": p.unavailable_reason, "default": mid == self.default_id,
-                        "approvals_in_chat": p.supports_permission})
+                        "approvals_in_chat": p.supports_permission, "personal": False})
+        for name in personal_ai.allowed(self.db) if personal else []:
+            mid = personal_ai.model_id_for(name)
+            p = self.provider_for(mid)
+            out.append({"id": mid, "label": self.label(mid), "provider": name, "name": None, "available": p.available,
+                        "reason": p.unavailable_reason, "default": False, "approvals_in_chat": p.supports_permission,
+                        "personal": True})
         return out
 
     def seal(self, messages: list[Any], model_id: str | None = None) -> list[Any]:
@@ -103,17 +144,27 @@ class Brain:
         cancel: asyncio.Event | None = None,
         extra_tools: list[Tool] | None = None,
         model_id: str | None = None,
+        run_env: dict[str, str | None] | None = None,
     ) -> RunResult:
+        """`run_env` is a person's own sign-in (ai_connections.run_env) for a run on their own AI. Without it a
+        personal model refuses to run. Only that person's work passes one: their chats, a draft they start, and, in
+        Background mode "Each owner's own AI", background drafts for tickets they own while their switch is on."""
         provider = self.provider_for(model_id)
+        own = personal_ai.is_personal(model_id)
+        if own and run_env is None:
+            raise BrainUnavailable("a person's own AI runs only with that person's own sign-in")
+        if not own:
+            run_env = None  # a team model never gets a person's sign-in
         result = RunResult(text="", stop_reason="end_turn", messages=list(history or []))
+        # A person's own AI is recorded by its id (personal:…): their plan pays for it, not the team's budget.
         run = AgentRun(case_id=ctx.case_id, incident_id=ctx.incident_id, origin=ctx.origin, task=task[:4000],
-                       model=provider.describe()[:160])
+                       model=(model_id if own else provider.describe())[:160])
         with self.db.session() as s:
             s.add(run)
         ctx.run_id = run.id
-        req = RunRequest(task=task, ctx=ctx, history=list(history or []), listener=listener or NullListener(),
+        req = RunRequest(task=redact(task), ctx=ctx, history=list(history or []), listener=listener or NullListener(),
                          permission=permission if provider.supports_permission else None,
-                         cancel=cancel, extra_tools=extra_tools)
+                         cancel=cancel, extra_tools=extra_tools, env=run_env)
         try:
             await provider.run(req, result)
         except BaseException as e:

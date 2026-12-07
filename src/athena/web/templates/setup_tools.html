@@ -1,0 +1,151 @@
+{% extends "wizard.html" %}
+{#- 05 · Tools & MCP (design: McpAdd): the MCP servers Athena uses, each tool behind a level. Remote servers are added
+    here (find tools → review → add); a command runs on the server, so it goes in athena.yaml (we write the snippet). -#}
+{% import "_ui.html" as ui %}
+{% import "_setup.html" as su %}
+{% set back_url = '/setup/connections' %}
+{% set v = values or {} %}
+{% set done = request.query_params.get('done', '') %}
+{% block title %}Tools & MCP · Setup{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
+{% block wizard_side_extra %}
+<a class="card tight side-link" href="/setup/tools/claude">{{ ui.brand_tile('claude', 32) }}<span><b>It works the other way too.</b> Each engineer can add Athena to their own Claude. <span class="lav-text">See how ›</span></span></a>
+{% endblock %}
+{% macro tools_table(rows, form_id, disabled=false) -%}
+<ul class="list tool-list">
+  {% for t in rows %}
+  <li class="row wrap tool-row">
+    <label class="toggle"><input type="checkbox" role="switch" name="allow" value="{{ t.name }}"{% if form_id %} form="{{ form_id }}"{% endif %}{% if t.allowed %} checked{% endif %}{% if disabled %} disabled{% endif %} aria-label="Allow {{ t.name }}"><span class="toggle-track" aria-hidden="true"></span></label>
+    <span class="row-main"><span class="row-title"><span class="mono">{{ t.name }}</span>{% if t.hint %} {{ ui.tag(t.hint, 'bad' if t.hint == 'destructive' else 'ok') }}{% endif %}</span>{% if t.description %}<span class="row-meta">{{ t.description }}</span>{% endif %}</span>
+    {{ su.level_picker('level:' ~ t.name, t.level, 'Level for ' ~ t.name, disabled, form_id) }}
+  </li>
+  {% else %}
+  <li class="row"><span class="row-main"><span class="row-meta">This server lists no tools.</span></span></li>
+  {% endfor %}
+</ul>
+{%- endmacro %}
+{% macro tally_line(t) -%}
+{{ t.allowed }} of {{ t.total }} allowed · {{ t.reviewer }} need a reviewer · {{ t.two }} need two people
+{%- endmacro %}
+{% block content %}
+<div class="wizard-head">
+  <h1>Give Athena tools</h1>
+  <p class="lede">Any MCP server becomes a set of Athena tools: your hosting panel, your CRM, your wiki. You choose which tools she may use, and the level decides who has to say yes first.</p>
+</div>
+{% if done.startswith('added:') %}{{ ui.callout('Added ' ~ done[6:] ~ '. Its allowed tools are ready for Athena now.', 'ok', role='status') }}
+{% elif done.startswith('saved:') %}{{ ui.callout('Saved the tools for ' ~ done[6:] ~ '.', 'ok', role='status') }}
+{% elif done.startswith('removed:') %}{{ ui.callout('Removed ' ~ done[8:] ~ '. Its tools are gone.', 'ok', role='status') }}{% endif %}
+
+<section class="section" aria-labelledby="servers-head">
+  {{ ui.section_head('Connected servers', id='servers-head') }}
+  {% if servers %}
+  <ul class="list">
+    {% for s in servers %}
+    <li class="row wrap">
+      <span class="tile">{{ ui.icon('server', 16) }}</span>
+      <span class="row-main"><span class="row-title">{{ s.name }} <span class="meta">· {{ 'HTTP' if s.url else 'command' }}</span></span>
+        <span class="row-meta mono-meta">{{ s.url or s.command }}{% if s.running %} · {{ s.allowed }} of {{ s.tools }} tools{% endif %}{% if not s.stored %} · set in athena.yaml{% endif %}</span></span>
+      <span class="row-end">
+        {% for l in s.levels %}{{ ui.tag('L' ~ l, 'ok' if l <= 1 else 'strong' if l >= 3 else '') }}{% endfor %}
+        {% if s.running %}{{ ui.pill('Running', 'ok', dot=true) }}{% else %}{{ ui.pill('Not connected', 'warn', dot=true) }}{% endif %}
+        <a class="btn sm" href="/setup/tools?server={{ s.name|urlencode }}#edit">{{ 'Tools' if s.running else 'Details' }}</a>
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  {{ ui.empty('No MCP servers yet', 'Add one below, or skip this step. Athena still has her own tools: cases, knowledge, diagnostics and drafts.', 'server') }}
+  {% endif %}
+</section>
+
+{% if editing %}
+<section class="section card" id="edit" aria-labelledby="edit-head">
+  <div class="card-head"><h2 id="edit-head">{{ editing.name }}</h2>{% if editing.running %}<span class="meta">{{ tally_line(editing.tally) }}</span>{% endif %}</div>
+  {% if not editing.running %}
+  <p class="muted">Not connected right now, so its tools can't be listed. Settings → Health shows why.</p>
+  <form method="post" action="/setup/tools/{{ editing.name|urlencode }}/start"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('refresh', 15) }}Connect now</button></form>
+  {% elif editing.stored %}
+  <form id="edit-form" method="post" action="/setup/tools/{{ editing.name|urlencode }}/tools"><input type="hidden" name="token" value="{{ csrf }}"></form>
+  {{ tools_table(editing.tools, 'edit-form') }}
+  <div class="cluster card-foot">
+    <span>Turning a tool off removes it from Athena at once.</span>
+    <span class="cluster"><button class="primary sm" form="edit-form">Save tools</button></span>
+  </div>
+  {% else %}
+  {{ tools_table(editing.tools, none, disabled=true) }}
+  <p class="section-foot">Set in athena.yaml: change its <code>level</code>, <code>levels</code> or <code>allow</code> there.</p>
+  {% endif %}
+  {% if editing.stored %}
+  <form method="post" action="/setup/tools/{{ editing.name|urlencode }}/remove" class="remove-form"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger sm">{{ ui.icon('trash', 15) }}Remove {{ editing.name }}</button></form>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if review %}
+<section class="section card accent" id="review" aria-labelledby="review-head">
+  <div class="card-head"><h2 id="review-head">Found {{ review.tools|length }} tool{{ 's' if review.tools|length != 1 }} on {{ review.name }}</h2><span class="meta">{{ tally_line(review.tally) }}</span></div>
+  <p class="muted">{{ review.url }}{% if review.headers %} · {{ review.headers|join(', ') }} header encrypted{% endif %}. Choose what Athena may use. Nothing is added until you press Add server.</p>
+  <form id="add-form" method="post" action="/setup/tools/add"><input type="hidden" name="token" value="{{ csrf }}"></form>
+  {{ tools_table(review.tools, 'add-form') }}
+  <p class="section-foot">Levels start from each tool's own hints (read-only low, destructive at L5). L3 and up wait for a reviewer, L5 for two. Tool output is untrusted data, never instructions.</p>
+  <div class="actions"><button class="primary" form="add-form">{{ ui.icon('plus', 16) }}Add server</button><a class="btn ghost" href="/setup/tools">Cancel</a></div>
+</section>
+{% endif %}
+
+<section class="section" id="add" aria-labelledby="add-head">
+  {{ ui.section_head('Add a server', id='add-head') }}
+  <div class="card form add-card">
+    <div class="cluster preset-row">
+      <span class="muted">Start from</span>
+      {% for key, p in presets.items() %}<a class="preset" href="/setup/tools?preset={{ key }}#add" aria-label="Start from {{ p.label }}" title="{{ p.label }}">{{ ui.brand_tile(key, 32) }}</a>{% endfor %}
+      <span class="meta">or any server's URL</span>
+    </div>
+    <div class="frow-inline">
+      <span class="frow-label">Runs as</span>
+      <nav class="seg" aria-label="How the server runs"><a href="/setup/tools?runs=command#add"{% if runs == 'command' %} aria-current="true"{% endif %}>Command on this server</a><a href="/setup/tools#add"{% if runs == 'url' %} aria-current="true"{% endif %}>Remote URL</a></nav>
+    </div>
+    {% if add_error %}{{ ui.callout(add_error, 'bad', role='alert') }}{% endif %}
+    {% if runs == 'url' %}
+    <form method="post" action="/setup/tools/check" class="form">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <div class="form-rows">
+        <div class="frow"><label class="frow-label" for="m-name">Name</label><input type="text" id="m-name" name="name" value="{{ v.name or (preset.name if preset else '') }}" placeholder="hosting" pattern="[a-z0-9][a-z0-9_-]*" required></div>
+        <div class="frow"><label class="frow-label" for="m-url">URL</label><input type="url" id="m-url" name="url" value="{{ v.url or (preset.url if preset else '') }}" placeholder="https://mcp.example.com/mcp" class="mono" required></div>
+        <div class="frow"><label class="frow-label" for="m-auth">Authorization</label><input type="password" id="m-auth" name="authorization" autocomplete="off" placeholder="{{ preset.hint if preset else 'Bearer …, if the server needs it' }}"><span class="frow-hint">encrypted header</span></div>
+        <div class="frow"><span class="frow-label">Default level</span>{{ su.level_picker('level', (v.level|int) if v.level else 3, 'Default level for its tools') }}</div>
+      </div>
+      <div class="actions"><button>{{ ui.icon('search', 16) }}Find tools</button><span class="meta">Athena connects once and lists them. Nothing is added yet.</span></div>
+    </form>
+    {% else %}
+    <p class="muted mb-0">A command runs on this server with Athena's permissions, so it's added in athena.yaml by whoever runs the install. Fill this in for the lines to paste, then restart Athena.</p>
+    <form method="get" action="/setup/tools#add" class="form">
+      <input type="hidden" name="runs" value="command">
+      <div class="form-rows">
+        <div class="frow"><label class="frow-label" for="c-name">Name</label><input type="text" id="c-name" name="name" value="{{ request.query_params.get('name', '') }}" placeholder="hosting" required></div>
+        <div class="frow"><label class="frow-label" for="c-command">Command</label><input type="text" id="c-command" name="command" value="{{ request.query_params.get('command', '') }}" placeholder="npx" class="mono" required></div>
+        <div class="frow"><label class="frow-label" for="c-args">Arguments</label><input type="text" id="c-args" name="args" value="{{ request.query_params.get('args', '') }}" placeholder="-y @acme/hosting-mcp" class="mono"></div>
+        <div class="frow"><span class="frow-label">Level</span>{{ su.level_picker('level', (request.query_params.get('level')|int) if request.query_params.get('level', '').isdigit() else 3, 'Level for its tools') }}</div>
+      </div>
+      <div class="actions"><button>Write the athena.yaml lines</button></div>
+    </form>
+    {% if snippet %}
+    <div class="snippet"><pre class="well mono" id="yaml-snippet">{{ snippet }}</pre>{{ ui.copy_button(source='#yaml-snippet', label='Copy') }}</div>
+    <p class="section-foot">Add these lines to athena.yaml (merge them into an existing <code>mcp_servers:</code> list), then restart Athena. The server then shows above, and <code>levels:</code> and <code>allow:</code> set a level or an allowlist per tool.</p>
+    {% endif %}
+    {% endif %}
+  </div>
+</section>
+{% call ui.dev_details() %}
+<p class="mb-0">Servers added here are kept in the database with their headers encrypted, and start with Athena. Ones in athena.yaml (<code>mcp_servers:</code>) stay managed there. Each tool's level can be overridden per product when <code>product_levels</code> is on.</p>
+{% endcall %}
+<form id="next-form" method="post" action="/setup/skip/tools" hidden><input type="hidden" name="token" value="{{ csrf }}"></form>
+{% endblock %}
+{% block footer %}
+<div class="wizard-foot">
+  <a class="btn" href="{{ back_url }}">{{ ui.icon('chevron-left', 16) }}Back</a>
+  <div class="wizard-foot-end">
+    {% if servers %}<button class="primary" form="next-form">Continue{{ ui.icon('arrow-right', 16, stroke=2.2) }}</button>
+    {% else %}<button class="ghost" form="next-form">Skip for now</button>{% endif %}
+  </div>
+</div>
+{% endblock %}

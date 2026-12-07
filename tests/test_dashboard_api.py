@@ -85,16 +85,20 @@ def test_incidents_list_and_detail(setup):
 
 def test_knowledge_review(setup):
     athena, client = setup
+    athena.products.sync(["Hosting", "Shop"])
     proposed = athena.knowledge.add("Clear the CDN cache", "Purge from the dashboard, then wait 2 minutes.",
-                                    kind="procedure", status="proposed")
+                                    kind="procedure", status="proposed", product="Hosting")
+    elsewhere = athena.knowledge.add("Shop CDN cache", "Shop pages cache for an hour.", kind="procedure", status="verified", product="Shop")
     rows = client.get("/api/knowledge", auth=LEAD).json()
-    assert [k["id"] for k in rows] == [proposed.id] and rows[0]["status"] == "proposed"
+    assert [k["id"] for k in rows] == [proposed.id] and rows[0]["status"] == "proposed" and rows[0]["product"] == "Hosting"
     assert client.post(f"/api/knowledge/{proposed.id}/status", json={"status": "bogus"}, auth=LEAD).status_code == 422
     r = client.post(f"/api/knowledge/{proposed.id}/status", json={"status": "verified"}, auth=LEAD)
     assert r.json() == {"id": proposed.id, "status": "verified"}
     assert client.get("/api/knowledge", auth=LEAD).json() == []
-    assert [k["id"] for k in client.get("/api/knowledge?status=verified", auth=LEAD).json()] == [proposed.id]
-    assert [k["id"] for k in client.get("/api/knowledge?q=CDN cache", auth=LEAD).json()] == [proposed.id]
+    assert [k["id"] for k in client.get("/api/knowledge?status=verified&product=hosting", auth=LEAD).json()] == [proposed.id]
+    assert {k["id"] for k in client.get("/api/knowledge?q=CDN cache", auth=LEAD).json()} == {proposed.id, elsewhere.id}  # every product
+    assert [k["id"] for k in client.get("/api/knowledge?q=CDN cache&product=Hosting", auth=LEAD).json()] == [proposed.id]
+    assert client.get("/api/knowledge?product=nope", auth=LEAD).status_code == 404
     assert client.post("/api/knowledge/kb_nope/status", json={"status": "verified"}, auth=LEAD).status_code == 404
 
 

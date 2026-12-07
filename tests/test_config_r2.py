@@ -1,0 +1,444 @@
+"""The console's override of athena.yaml (config_layer.py), Settings → Configuration (web/config_page.py), restarting
+in place (restart.py), and the shared "Overnight and background work" panel."""
+
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+import pytest
+import yaml
+from argon2 import PasswordHasher
+from fastapi.testclient import TestClient
+
+from athena import config_layer as cl
+from athena import restart
+from athena.config import FEATURES, FILE_ENV, Config, load_config, merge_config, read_env_file
+from athena.runtime import Athena
+from athena.web.app import create_app
+
+from conftest import FakeClient
+
+FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+PW = "correct horse battery staple"
+
+YAML = """\
+organization_id: t
+organization_name: Acme
+data_dir: {data}
+timezone: Asia/Dhaka
+model:
+  provider: anthropic
+  name: claude-opus-5-5
+policy:
+  stall_hours: 24
+web:
+  public_url: ${{CFG_TEST_PUBLIC_URL:-http://localhost:8088}}
+  intake_token: ${{CFG_TEST_INTAKE}}
+  trusted_proxies: [127.0.0.1/32]
+reviewers:
+  - {{id: lead, name: Lead, max_level: 4, token: lead-token}}
+connectors:
+  - {{type: monitoring, name: monitoring, token: "${{CFG_TEST_MONITORING}}"}}
+  - {{type: manual, name: intake, token: plain-secret}}
+mcp_servers:
+  - {{name: hosting, command: npx, args: [-y, hosting-mcp], level: 1}}
+features: {{accounts: true, setup_ui: true}}
+proactive: {{daily_briefing_hour: null}}
+"""
+
+
+@pytest.fixture(autouse=True)
+def _environment_restored():
+    saved, loaded = dict(os.environ), set(FILE_ENV)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+    FILE_ENV.clear()
+    FILE_ENV.update(loaded)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    monkeypatch.delenv("ATHENA_OVERRIDE", raising=False)
+    (tmp_path / "athena.yaml").write_text(YAML.format(data=tmp_path / "data"))
+    (tmp_path / ".env").write_text("# mine\nCFG_TEST_INTAKE=intake-123\nKEEP_ME='spaced value'\n")
+    os.chmod(tmp_path / ".env", 0o644)
+    return tmp_path
+
+
+def make(home: Path) -> Athena:
+    athena = Athena(load_config(home / "athena.yaml"), client=FakeClient([]))
+    athena.accounts.hasher = FAST
+    return athena
+
+
+def client(athena: Athena, role: str = "admin", email: str = "ada@example.com") -> TestClient:
+    if athena.accounts.by_email(email) is None:
+        athena.accounts.create(email=email, name=email.split("@")[0], role=role, by="test", password=PW, must_change=False)
+    c = TestClient(create_app(athena, run_loop=False))
+    c.__enter__()
+    assert c.post("/api/auth/login", json={"email": email, "password": PW}).status_code == 200
+    return c
+
+
+def csrf_of(page: str) -> str:
+    return page.split('name="token" value="')[1].split('"')[0]
+
+
+# ----- merging --------------------------------------------------------------------------------------------------------
+
+
+def test_merge_rules():
+    base = {"policy": {"stall_hours": 24, "team_name": "A"}, "web": {"trusted_proxies": ["1.1.1.1", "2.2.2.2"]},
+            "connectors": [{"type": "crisp", "name": "chat", "key": "${K}", "poll_seconds": 60}, {"type": "monitoring"}],
+            "mcp_servers": [{"name": "a", "command": "x"}, {"name": "b", "command": "y"}]}
+    over = {"_dashboard": {"enabled": True}, "policy": {"stall_hours": 12},
+            "web": {"trusted_proxies": ["3.3.3.3"]},
+            "connectors": [{"name": "chat", "poll_seconds": 30}, {"name": "monitoring", "_remove": True},
+                           {"type": "email", "name": "mail"}],
+            "mcp_servers": [{"name": "b", "_remove": True}, {"name": "c", "url": "https://c"}]}
+    merged = merge_config(base, over)
+    assert merged["policy"] == {"stall_hours": 12, "team_name": "A"}  # mappings merge
+    assert merged["web"]["trusted_proxies"] == ["3.3.3.3"]  # lists replace
+    assert merged["connectors"] == [{"type": "crisp", "name": "chat", "key": "${K}", "poll_seconds": 30},
+                                    {"type": "email", "name": "mail"}]  # by name (a nameless one is its type)
+    assert [m["name"] for m in merged["mcp_servers"]] == ["a", "c"]
+    assert "_dashboard" not in merged and base["policy"]["stall_hours"] == 24  # nothing leaks, nothing changes
+
+
+def test_load_config_merges_the_override_and_its_switch(home):
+    (home / "athena.override.yaml").write_text("_dashboard: {enabled: true}\npolicy: {stall_hours: 6}\n")
+    cfg = load_config(home / "athena.yaml")
+    assert cfg.policy.stall_hours == 6 and cfg.override_path == str((home / "athena.override.yaml").resolve())
+    (home / "athena.override.yaml").write_text("_dashboard: {enabled: false}\npolicy: {stall_hours: 6}\n")
+    cfg = load_config(home / "athena.yaml")
+    assert cfg.policy.stall_hours == 24 and cfg.override_path is None  # switched off: athena.yaml alone
+
+
+def test_a_broken_override_never_stops_athena(home):
+    (home / "athena.override.yaml").write_text("policy: {stall_hours: soon}\n")
+    cfg = load_config(home / "athena.yaml")
+    assert cfg.policy.stall_hours == 24 and "left out" in cfg._override_error
+    layer = cl.ConfigLayer(cfg)
+    layer.effective()
+    assert "left out" in layer.error
+
+
+def test_override_goes_to_data_dir_when_athena_yaml_has_no_writable_folder(tmp_path, monkeypatch):
+    monkeypatch.delenv("ATHENA_OVERRIDE", raising=False)
+    cfg = Config(data_dir=str(tmp_path / "data"))
+    layer = cl.ConfigLayer(cfg)
+    assert layer.override_file == tmp_path / "data" / "athena.override.yaml" and layer.env_file.parent == tmp_path / "data"
+    monkeypatch.setenv("ATHENA_OVERRIDE", str(tmp_path / "elsewhere.yaml"))
+    assert cl.ConfigLayer(Config(data_dir=str(tmp_path))).override_file == tmp_path / "elsewhere.yaml"
+
+
+# ----- writing: secrets, validation, backups --------------------------------------------------------------------------
+
+
+def test_secrets_go_to_env_never_to_yaml(home):
+    athena = make(home)
+    layer = athena.config_layer
+    layer.set_secret("web.intake_token", "new-intake-token", by="ada")
+    layer.set_secret("connectors[monitoring].token", "mon's \"quoted\" token", by="ada")
+    over = (home / "athena.override.yaml").read_text()
+    env = (home / ".env").read_text()
+    assert "new-intake-token" not in over and "${ATHENA_CFG_WEB_INTAKE_TOKEN}" in over
+    assert "ATHENA_CFG_WEB_INTAKE_TOKEN=new-intake-token" in env
+    assert env.startswith("# mine\nCFG_TEST_INTAKE=intake-123\nKEEP_ME='spaced value'\n")  # other lines kept
+    assert stat.S_IMODE((home / ".env").stat().st_mode) == 0o600
+    assert read_env_file(home / ".env")["ATHENA_CFG_CONNECTORS_MONITORING_TOKEN"] == "mon's \"quoted\" token"
+    again = load_config(home / "athena.yaml")
+    assert again.web.intake_token == "new-intake-token"
+    # A literal secret written as YAML moves to .env on save (here, a whole list copied into the override).
+    layer.set_values({"reviewers[lead].name": "Lead Person"}, by="ada")
+    over = (home / "athena.override.yaml").read_text()
+    assert "lead-token" not in over and "${ATHENA_CFG_REVIEWERS_LEAD_TOKEN}" in over
+    assert load_config(home / "athena.yaml").reviewer("lead").token == "lead-token"
+    moved = layer.save_raw("policy: {stall_hours: 5}\nweb: {intake_token: typed-in-plain}\n", by="ada")
+    assert moved == 1 and "typed-in-plain" not in (home / "athena.override.yaml").read_text()
+    # Clearing a secret empties it and drops the console's variable.
+    layer.set_secret("connectors[monitoring].token", None, by="ada")
+    assert "ATHENA_CFG_CONNECTORS_MONITORING_TOKEN" not in read_env_file(home / ".env")
+
+
+def test_env_values_round_trip(tmp_path):
+    for value in ("plain", "with space", "it's", "a\"b'c\\d", "line1\nline2", "$HOME", "x=y=="):
+        (tmp_path / ".env").write_text(f"K={cl.quote_env(value)}\n")
+        assert read_env_file(tmp_path / ".env")["K"] == value, value
+
+
+def test_validation_refuses_and_writes_nothing(home):
+    athena = make(home)
+    layer = athena.config_layer
+    with pytest.raises(cl.ConfigError, match="model.effort"):
+        layer.set_values({"model.effort": "extreme"}, by="ada")
+    with pytest.raises(cl.ConfigError, match="feedback.reviews.template"):
+        layer.set_values({"feedback.reviews.template": "Leave a positive review for a discount!"}, by="ada")
+    with pytest.raises(cl.ConfigError):
+        layer.save_raw("policy: [not, a, mapping]\n", by="ada")
+    with pytest.raises(cl.ConfigError, match="YAML"):
+        layer.save_raw("policy: {stall_hours: 1\n", by="ada")
+    assert not (home / "athena.override.yaml").exists()
+
+
+def test_only_differences_are_saved_and_backups_keep_ten(home):
+    athena = make(home)
+    layer = athena.config_layer
+    assert layer.set_values({"policy.stall_hours": 24.0, "web.public_url": "http://localhost:8088"}, by="ada") == []
+    assert not (home / "athena.override.yaml").exists()
+    for hours in range(1, 14):
+        layer.set_values({"policy.stall_hours": float(hours)}, by="ada")
+    assert len(layer.backups()) == 10
+    assert yaml.safe_load((home / "athena.override.yaml").read_text())["policy"] == {"stall_hours": 13.0}
+    # Back to athena.yaml's value: the override forgets it.
+    layer.set_values({"policy.stall_hours": 24.0}, by="ada")
+    assert "policy" not in yaml.safe_load((home / "athena.override.yaml").read_text())
+    assert (home / "athena.yaml").read_text() == YAML.format(data=home / "data")  # never written
+
+
+def test_items_add_change_and_remove(home):
+    athena = make(home)
+    layer = athena.config_layer
+    layer.set_values({"connectors[monitoring].enabled": False}, by="ada")
+    layer.remove_item("connectors", "intake", by="ada")
+    layer.add_item("mcp_servers", {"name": "linear", "url": "https://mcp.linear.app/mcp", "level": 3}, by="ada")
+    layer.add_item("models", {"id": "haiku", "name": "claude-haiku-5-5"}, by="ada")
+    with pytest.raises(cl.ConfigError, match="already"):
+        layer.add_item("models", {"id": "haiku"}, by="ada")
+    over = yaml.safe_load((home / "athena.override.yaml").read_text())
+    assert {"name": "intake", "_remove": True} in over["connectors"]
+    cfg = load_config(home / "athena.yaml")
+    assert [c.name for c in cfg.connectors] == ["monitoring"] and cfg.connectors[0].enabled is False
+    assert [m.name for m in cfg.mcp_servers] == ["hosting", "linear"] and [m.id for m in cfg.models] == ["haiku"]
+    layer.remove_item("models", "haiku", by="ada")
+    assert "models" not in yaml.safe_load((home / "athena.override.yaml").read_text())
+
+
+def test_source_labels(home):
+    athena = make(home)
+    layer = athena.config_layer
+    layer.set_values({"policy.stall_hours": 12.0}, by="ada")
+    over, base = layer.read_override(), layer.read_base()
+
+    def src(path):
+        return layer.source(cl.parse_path(path), over=over, base=base, wizard=set())["source"]
+
+    assert src("policy.stall_hours") == "dashboard"
+    assert src("timezone") == "athena.yaml"
+    assert src("web.public_url") == "environment"
+    assert src("policy.first_followup_hours") == "default"
+    layer.set_secret("web.intake_token", "x" * 12, by="ada")
+    over = layer.read_override()
+    assert src("web.intake_token") == "dashboard"
+
+
+def test_live_settings_apply_and_the_rest_wait_for_a_restart(home):
+    athena = make(home)
+    layer = athena.config_layer
+    before = layer.effective().model_dump(mode="json")
+    layer.set_values({"organization_name": "Northwind", "policy.stall_hours": 3.0, "web.port": 9000,
+                      "features.vuln_watch": True}, by="ada")
+    assert sorted(layer.apply_live(athena, before)) == ["organization_name", "policy"]
+    assert athena.config.organization_name == "Northwind" and athena.config.policy.stall_hours == 3
+    assert "Northwind" in athena.brain.system_prompt
+    assert athena.config.web.port == 8088 and set(layer.pending_restart()) == {"web", "features"}
+
+
+def test_version_changes_with_any_file(home):
+    layer = make(home).config_layer
+    v1 = layer.version()
+    (home / "athena.yaml").write_text((home / "athena.yaml").read_text() + "\n# touched\n")
+    v2 = layer.version()
+    layer.set_values({"policy.stall_hours": 2.0}, by="ada")
+    v3 = layer.version()
+    assert len({v1, v2, v3}) == 3
+
+
+# ----- the page --------------------------------------------------------------------------------------------------------
+
+
+def test_configuration_page_every_section_and_saving(home):
+    athena = make(home)
+    c = client(athena)
+    try:
+        page = c.get("/settings/config").text
+        token = csrf_of(page)
+        assert "Overrides athena.yaml" in page and "Raw override" in page and "/settings/config?s=features" in page
+        for s in cl.sections():
+            r = c.get(f"/settings/config?s={s['key']}")
+            assert r.status_code == 200 and "Traceback" not in r.text, s["key"]
+        features = c.get("/settings/config?s=features").text
+        assert all(f'name="features.{n}"' in features for n in FEATURES)
+        web = c.get("/settings/config?s=web").text
+        assert "intake-123" not in web and "Not set" not in web.split("Intake token")[1][:600]  # masked: "Set"
+        r = c.post("/settings/config/section/policy", data={"token": token, "policy.stall_hours": "12",
+                                                            "policy.human_approval_from": "3", "policy.auto_allowed_up_to": "2",
+                                                            "policy.auto_acknowledge": "on"}, follow_redirects=False)
+        assert r.status_code == 303 and "saved=live" in r.headers["location"]
+        assert athena.config.policy.stall_hours == 12 and athena.config.policy.followups_require_approval is False
+        r = c.post("/settings/config/section/policy", data={"token": token, "policy.stall_hours": "soon"}, follow_redirects=False)
+        assert "error=" in r.headers["location"] and "field=policy.stall_hours" in r.headers["location"]
+        page = c.get(r.headers["location"]).text
+        assert "isn&#39;t a number" in page or "isn't a number" in page
+        r = c.post("/settings/config/section/web", data={"token": token, "web.port": "9001", "web.host": "127.0.0.1",
+                                                         "web.public_url": "http://localhost:8088"}, follow_redirects=False)
+        assert "saved=restart" in r.headers["location"]
+        page = c.get("/settings/config?s=web").text
+        assert "Restart needed" in page and "Restart Athena" in page and "dashboard" in page
+        # Reset to athena.yaml, and the raw view refusing bad YAML in place.
+        c.post("/settings/config/reset", data={"token": token, "path": "web.port"})
+        assert "web" not in yaml.safe_load((home / "athena.override.yaml").read_text())
+        r = c.post("/settings/config/raw", data={"token": token, "yaml": "policy: {stall_hours: [}"})
+        assert r.status_code == 422 and "valid YAML" in r.text and "stall_hours: [}" in r.text
+        r = c.post("/settings/config/secret", data={"token": token, "path": "web.intake_token", "value": "brand-new"},
+                   follow_redirects=False)
+        assert r.status_code == 303 and "ATHENA_CFG_WEB_INTAKE_TOKEN=brand-new" in (home / ".env").read_text()
+        r = c.post("/settings/config/secret", data={"token": token, "path": "model.api_key_env", "key": "1",
+                                                    "value": "sk-ant-key-123"}, follow_redirects=False)
+        assert athena.config.model.api_key_env == "ATHENA_CFG_MODEL_API_KEY"
+        audit = [a for a in _audit(athena) if a.action.startswith("config.")]
+        assert {"config.saved", "config.secret_replaced", "config.key_replaced", "config.reset"} <= {a.action for a in audit}
+        assert all("brand-new" not in str(a.detail) and "sk-ant" not in str(a.detail) for a in audit)
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_switch_off_makes_the_page_read_only_and_load_ignores_the_override(home):
+    athena = make(home)
+    c = client(athena)
+    try:
+        token = csrf_of(c.get("/settings/config").text)
+        c.post("/settings/config/section/policy", data={"token": token, "policy.stall_hours": "7"})
+        c.post("/settings/config/switch", data={"token": token})  # the switch unchecked = off
+        assert load_config(home / "athena.yaml").policy.stall_hours == 24
+        page = c.get("/settings/config?s=policy").text
+        assert '<fieldset class="cfg-body" disabled>' in page and "Save approvals" not in page
+        r = c.post("/settings/config/section/policy", data={"token": token, "policy.stall_hours": "8"}, follow_redirects=False)
+        assert "Dashboard" in r.headers["location"] or "error=" in r.headers["location"]
+        c.post("/settings/config/switch", data={"token": token, "enabled": "on"})
+        assert load_config(home / "athena.yaml").policy.stall_hours == 7
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_admins_and_leads_only_and_csrf(home):
+    athena = make(home)
+    admin = client(athena)
+    lead = client(athena, role="engineer", email="lee@example.com")  # an Engineer: no Settings (round 8)
+    try:
+        assert lead.get("/settings/config").status_code == 403
+        assert lead.post("/settings/config/restart", data={"token": "x"}).status_code == 403
+        assert lead.get("/api/config/version").status_code == 403
+        assert "/settings/config" not in lead.get("/").text
+        r = admin.post("/settings/config/section/policy", data={"token": "forged", "policy.stall_hours": "1"})
+        assert r.status_code == 403 and athena.config.policy.stall_hours == 24
+        assert admin.post("/settings/config/restart", data={"token": "forged"}).status_code == 403
+    finally:
+        admin.__exit__(None, None, None)
+        lead.__exit__(None, None, None)
+
+
+def test_restart_finishes_the_response_then_execs(home, monkeypatch):
+    athena = make(home)
+    c = client(athena)
+    calls = []
+    monkeypatch.setattr(restart, "DELAY_SECONDS", 0)
+    monkeypatch.setattr(restart, "_requested", False)
+    monkeypatch.setattr(restart, "_server", None)
+    monkeypatch.setattr(restart, "_running_uvicorn", lambda: None)
+    monkeypatch.setattr(restart, "exec_now", lambda: calls.append("exec"))
+    try:
+        token = csrf_of(c.get("/settings/config").text)
+        r = c.post("/settings/config/restart", data={"token": token}, headers={"X-Requested-With": "fetch"})
+        assert r.status_code == 200 and r.json()["boot"] == restart.BOOT_ID and calls == ["exec"]
+        assert any(e.action == "config.restart" for e in _audit(athena))
+        monkeypatch.setattr(restart, "_requested", False)
+        r = c.post("/settings/config/restart", data={"token": token})  # without JavaScript: the waiting page
+        assert "Restarting Athena" in r.text and "/healthz" in r.text and calls == ["exec", "exec"]
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_a_registered_server_is_stopped_and_the_command_kept(monkeypatch):
+    class Server:
+        should_exit = False
+        config = type("C", (), {"timeout_graceful_shutdown": None})()
+
+    server = Server()
+    monkeypatch.setattr(restart, "_requested", False)
+    monkeypatch.setattr(restart, "_server", server)
+    restart.request()
+    assert server.should_exit and restart.requested() and server.config.timeout_graceful_shutdown == restart.GRACE_SECONDS
+    monkeypatch.setattr("sys.orig_argv", ["/usr/bin/python3", "-m", "athena", "serve"])
+    assert restart.command()[1:] == ["-m", "athena", "serve"]
+    FILE_ENV.add("FROM_A_FILE")
+    monkeypatch.setenv("FROM_A_FILE", "old")
+    assert "FROM_A_FILE" not in restart.environment()
+
+
+def test_headers_carry_the_boot_and_config_version(home):
+    athena = make(home)
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        r = c.get("/healthz")
+        assert r.headers["x-athena-boot"] == restart.BOOT_ID
+        assert r.headers["x-athena-config"] == athena.config_layer.version()
+        assert "x-athena-config" not in c.get("/login").headers  # only on the API and /healthz
+
+
+def test_brain_and_settings_background_share_one_panel(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    (tmp_path / "athena.yaml").write_text(f"organization_id: t\ndata_dir: {tmp_path}\nfeatures: {{accounts: true, "
+                                          "setup_ui: true, background_work: true}\nproactive: {daily_briefing_hour: null}\n"
+                                          "models: [{id: local, provider: openai, name: qwen3:32b, base_url: 'http://localhost:11434/v1'}]\n")
+    athena = make(tmp_path)
+    c = client(athena)
+    try:
+        assert c.get("/setup/brain", follow_redirects=False).headers["location"] == "/settings/background#team-ai"
+        settings = c.get("/settings/background").text
+        for page in (settings,):
+            assert 'class="bgm-seg"' in page and page.count('name="mode"') == 6  # plan 026 added Each owner's own AI
+            assert "Same model" in page and "Org key + budget" in page and "Supervisor only" in page and "own AI" in page
+            assert 'data-mode="local_model"' in page and "qwen3:32b" in page or "local" in page
+        assert settings.count('class="bgm-seg"') == 1 and 'id="team-ai"' in settings  # Team AI sits above the modes
+        assert 'name="usd_per_million_input"' in settings and "Tokens per day" in settings and "This month" in settings
+        token = csrf_of(settings)
+        r = c.post("/settings/background", data={"token": token, "mode": "org_api_key", "monthly_token_budget": "3,000,000",
+                                                 "usd_per_million_input": "4", "usd_per_million_output": "20",
+                                                 "pause_when_over": "on"}, follow_redirects=False)
+        assert r.headers["location"].endswith("done=saved")
+        s = athena.background.settings()
+        assert (s.mode, s.monthly_token_budget, s.usd_per_million_output, s.pause_when_over) == ("org_api_key", 3_000_000, 20.0, True)
+        r = c.post("/setup/model", data={"token": token, "mode": "local_model", "model_id": "local"}, follow_redirects=False)
+        assert r.status_code == 303 and athena.background.settings().mode == "local_model"
+        assert len(athena.background.daily_usage()) >= 1
+    finally:
+        c.__exit__(None, None, None)
+
+
+def _audit(athena: Athena) -> list:
+    from sqlalchemy import select
+
+    from athena.db import AuditEvent
+
+    with athena.db.session() as s:
+        return list(s.scalars(select(AuditEvent)))
+
+
+def test_an_unreadable_env_or_override_is_skipped(home):
+    """A chat agent in its own container may not be allowed to read the console's files: Athena still starts."""
+    (home / "athena.override.yaml").write_text("policy: {stall_hours: 6}\n")
+    os.chmod(home / ".env", 0o000)
+    os.chmod(home / "athena.override.yaml", 0o000)
+    try:
+        if os.access(home / ".env", os.R_OK):  # running as root: permissions don't apply
+            pytest.skip("permissions aren't enforced for this user")
+        cfg = load_config(home / "athena.yaml")
+        assert cfg.policy.stall_hours == 24 and "left out" in cfg._override_error
+        assert read_env_file(home / ".env") == {}
+    finally:
+        os.chmod(home / ".env", 0o600)
+        os.chmod(home / "athena.override.yaml", 0o600)

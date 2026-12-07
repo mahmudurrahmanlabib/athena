@@ -1,0 +1,30 @@
+{#- The bell in the top bar (included by base.html): unread count and the newest notifications in a popover.
+    Self-contained: renders nothing when nobody is signed in, accounts are off, or web/inbox.py isn't installed.
+    Uses `me`, `request`, `csrf` and `accounts` from the page, and the `notifications(request, me)` global. Styles: the
+    "inbox slice" block at the end of static/athena.css. -#}
+{%- if me and accounts and notifications is defined and notifications is callable -%}
+{%- import "_ui.html" as nui -%}
+{%- set nn = notifications(request, me) -%}
+{%- set back = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') -%}
+<details class="menu nt-menu">
+  <summary class="btn icon nt-bell" aria-label="Notifications{% if nn.unread %}: {{ nn.unread }} unread{% endif %}">{{ nui.icon('bell', 20) }}{% if nn.unread %}<span class="nt-badge" aria-hidden="true">{{ nn.unread if nn.unread < 100 else '99+' }}</span>{% endif %}</summary>
+  <div class="menu-pop nt-pop">
+    <div class="nt-head"><b>Notifications</b><span>{% if nn.unread %}{{ nn.unread }} unread{% else %}All caught up{% endif %}</span></div>
+    {%- if nn['items'] %}
+    <ul class="nt-list">
+      {%- for i in nn['items'] %}
+      <li><a class="nt-item{% if i.unread %} unread{% endif %}" href="{{ i.href }}"><span class="tile sm {{ '' if i.tone == 'info' else i.tone }}">{{ nui.icon(i.icon, 14) }}</span><span class="nt-text"><span class="nt-title">{% if i.unread %}<span class="sr-only">Unread: </span>{% endif %}{{ i.title }}</span><span class="nt-detail">{{ i.detail }}</span><span class="nt-when">{{ i.when }}</span></span></a></li>
+      {%- endfor %}
+    </ul>
+    {%- else %}
+    <p class="nt-none">Nothing needs you right now. Approvals, new cases, incidents and sends show here.</p>
+    {%- endif %}
+    <div class="nt-foot">
+      {%- if nn.unread %}
+      <form method="post" action="/notifications/seen"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="next" value="{{ back }}"><button class="nt-link">{{ nui.icon('check', 14) }}Mark all read</button></form>
+      {%- endif %}
+      <a class="nt-link" href="/notifications">See all{{ nui.icon('arrow-right', 14) }}</a>
+    </div>
+  </div>
+</details>
+{%- endif -%}

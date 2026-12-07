@@ -1,7 +1,7 @@
 """Managed inbound webhooks (issue #78): `POST /webhooks/in/<id>` for senders, `/api/webhook-endpoints` and Settings → Webhooks
 for the people who set them up. Installed by web/app.py when `features: {inbound_webhooks: true}` is on.
 
-Admins and Operators manage endpoints. An endpoint on a personal connector is only visible to its owner and the team it is
+Those who manage connections (Admins always) manage endpoints. An endpoint on a personal connector is only visible to its owner and the team it is
 shared with (scope.hidden_connectors), like the connector itself. The secret is shown once, when it is created or rotated.
 """
 
@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from .. import permissions
 from ..accounts import AccountError
 from ..db_inbound import WebhookEndpoint
 from ..identity import Principal
@@ -20,11 +21,16 @@ from ..inbound import InboundError, describe
 from ..redact import forget_known
 from ..scope import scope_for
 from ..secretbox import SecretBoxError, mask
+from .ui import SettingsLink, add_settings_link
 
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-MANAGERS = ("admin", "operator")
+# Those who hold "Manages connections, services and Health" (Settings → Roles & permissions; Admins always): an endpoint is a way
+# into an inbox, so it follows the permission that adds connections.
+MANAGERS = permissions.RolesWith("connections")
+add_settings_link(SettingsLink("webhooks", "Webhooks", "/settings/webhooks", icon="plug", order=48, section="connections",
+                               roles=("admin", "lead"), desc="A URL and secret per sender, each feeding one inbox."))
 TEXTS = ("name", "connector", "preset", "signature", "product_id", "team_id")
 INTS = ("tolerance_seconds", "rate_limit_per_minute", "max_body_bytes")
 EDITABLE = ("name", "connector", "preset", "mapping", "signature", "product_id", "team_id", "enabled", *INTS)
@@ -78,13 +84,13 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     def manager(request: Request) -> Principal:
         p = require(request)
         if p.role not in MANAGERS:
-            raise HTTPException(403, "only Admins and Operators manage webhook endpoints")
+            raise HTTPException(403, f"only {permissions.holders_words('connections')} manage webhook endpoints")
         return p
 
     def visible(p: Principal, ep: WebhookEndpoint) -> bool:
         if ep.connector in scope_for(p).hidden_connectors:
             return False  # someone else's personal connector
-        if ep.team_id and p.role != "admin" and athena.access is not None:
+        if ep.team_id and not scope_for(p).everything and athena.access is not None:
             return ep.team_id in {t.id for t in athena.access.teams_of(p.id)}
         return True
 
@@ -107,7 +113,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if fields.get("connector") in scope.hidden_connectors:
             raise HTTPException(422, f"no running connector named '{fields['connector']}'")
         product = fields.get("product_id")
-        if product and not (scope.everything or p.role == "operator" or product in scope.products):
+        if product and not (scope.everything or product in scope.products):
             raise HTTPException(403, "that product isn't one of your teams'")
         team = fields.get("team_id")
         if team:
@@ -116,7 +122,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             found = athena.access.team(str(team))
             if found is None:
                 raise HTTPException(422, "no such team")
-            if p.role != "admin" and found.id not in {t.id for t in athena.access.teams_of(p.id)}:
+            if not scope.everything and found.id not in {t.id for t in athena.access.teams_of(p.id)}:
                 raise HTTPException(403, "you can only give an endpoint to a team you are on")
             fields["team_id"] = found.id
         return fields

@@ -1,0 +1,35 @@
+{#- Pieces the admin setup pages share (web/setup_routes.py). {% import "_setup.html" as su %} -#}
+{% import "_ui.html" as ui %}
+
+{#- The note under the step list: the supervisor runs before any model is set. -#}
+{% macro supervisor_note() -%}
+<div class="callout ok side-note">{{ ui.icon('activity', 18) }}<div class="callout-body"><span><b>The supervisor is already running.</b> SLAs, follow-ups and alerts work from minute one, before any model is set.</span></div></div>
+{%- endmacro %}
+
+{#- Who approves what: every role and the highest level it may approve. -#}
+{% macro approvers(rows, you_are_admin=true) -%}
+<aside class="card setup-aside" aria-labelledby="who-approves">
+  <h2 id="who-approves">Who approves what</h2>
+  <p class="muted">Every action Athena takes has a level. Roles cap the highest level a person can approve.</p>
+  <ul class="approver-list">
+    {% for r in rows %}
+    <li{% if r.role == 'admin' and you_are_admin %} class="you"{% endif %}><span>{{ r.label }}{% if r.role == 'admin' and you_are_admin %} <small>· you</small>{% endif %}</span>{% if r.level %}{{ ui.tag('up to L' ~ r.level, 'strong' if r.role == 'admin' else '') }}{% else %}<span class="meta">{{ r.note or 'never' }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {{ ui.callout('L5 actions, like deleting data or rotating credentials, always need two different people.', 'warn') }}
+</aside>
+{%- endmacro %}
+
+{#- A state pill for a step: done, skipped, or not yet. -#}
+{% macro state_pill(state) -%}
+{% if state == 'done' %}{{ ui.pill('Done', 'ok', dot=true) }}{% elif state == 'skipped' %}{{ ui.pill('Skipped', 'muted') }}{% else %}{{ ui.pill('Not yet', 'muted') }}{% endif %}
+{%- endmacro %}
+
+{#- A level picker for one tool: six radios L0–L5 in a segmented tray, words in the title. -#}
+{% macro level_picker(name, value, label, disabled=false, form=none) -%}
+<div class="seg level-seg" role="radiogroup" aria-label="{{ label }}">
+{%- for n in range(6) -%}
+<label class="lv{{ n }}"><input type="radio" name="{{ name }}" value="{{ n }}"{% if form %} form="{{ form }}"{% endif %}{% if n == value %} checked{% endif %}{% if disabled %} disabled{% endif %}><span>L{{ n }}</span></label>
+{%- endfor -%}
+</div>
+{%- endmacro %}

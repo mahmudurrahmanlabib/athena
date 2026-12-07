@@ -10,11 +10,61 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from .permissions import RolesWith, allows
+
 if TYPE_CHECKING:
     from .config import Config, Reviewer
 
-ROLES = ("admin", "operator", "lead", "support_engineer", "engineer", "viewer")
+# The four roles (round 8). Access is divided by product. What each may do is configurable since round 9 (Settings →
+# Roles & permissions, permissions.py); the defaults are:
+# - admin:    everything, every product and inbox; People, Settings, connections, Health; approves up to L5. Fixed.
+# - lead:     everything an Admin can (every product, People, Settings, connections, goals, routines, knowledge),
+#             approves up to L4, but never overrides an Admin: can't change, disable, delete or sign out an Admin's
+#             account, and can't make anyone an Admin (accounts.Accounts.check_actor).
+# - engineer: only the products (and inboxes) an Admin or Lead assigned them; works their cases, approves up to L3 there.
+# - viewer:   sees everything an Admin sees, changes nothing (web/auth.py refuses every write; tools.py every tool
+#             that changes anything).
+# Ask permissions.allows(person, "<permission>") (or the helpers below), never a role name.
+ROLES = ("admin", "lead", "engineer", "viewer")
+# The six role names from before round 8, still accepted wherever a role is read (athena.yaml reviewers, the CLI, a
+# database not migrated yet): what each one is now. Migration 1003 rewrites the users table the same way.
+ROLE_ALIASES = {"support_engineer": "engineer", "operator": "viewer"}
+# Live views of the configuration: `role in SEE_ALL_ROLES` follows Settings → Roles & permissions.
+MANAGE_ROLES = RolesWith("people")  # may change People (and, by default, Settings, connections, goals, routines…)
+SEE_ALL_ROLES = RolesWith("see_all")  # see every product and case, and the Admin pages
+READ_ONLY_ROLES = RolesWith("change", holding=False)  # see, never change
+READ_ONLY_WORDS = "Viewers can look but not change anything"
 CHAT_SURFACES = ("slack", "mattermost", "telegram")
+
+
+def normalize_role(role: str | None, default: str = "engineer") -> str:
+    """A role as it is now: old names become their new role; unknown or empty ones become `default`."""
+    role = (role or "").strip().lower()
+    role = ROLE_ALIASES.get(role, role)
+    return role if role in ROLES else default
+
+
+def can_manage(p: object | None) -> bool:
+    """Whether they manage People (by default Admins and Leads; a Lead never an Admin's account). Prefer
+    permissions.allows(p, "<the permission the check is about>")."""
+    return allows(p, "people")
+
+
+def sees_all(p: object | None) -> bool:
+    """Every product and case, and the Admin pages (by default Admins, Leads and Viewers; Viewers read-only)."""
+    return allows(p, "see_all")
+
+
+def read_only(p: object | None) -> bool:
+    """They see and change nothing (by default Viewers). Someone without a known role isn't read-only here."""
+    role = getattr(p, "role", None) if not isinstance(p, str) else p
+    return normalize_role(role, default="") in ("lead", "engineer", "viewer") and not allows(p, "change")
+
+
+def read_only_words(p: object | None) -> str:
+    """Why a change is refused to someone read-only: "Viewers can look but not change anything"."""
+    role = normalize_role(getattr(p, "role", None) if not isinstance(p, str) else p, default="viewer")
+    return READ_ONLY_WORDS if role == "viewer" else f"{role.capitalize()}s can look but not change anything"
 
 
 @dataclass(frozen=True)
@@ -22,11 +72,15 @@ class Principal:
     id: str
     name: str = ""
     email: str | None = None
-    role: str = "support_engineer"
+    role: str = "engineer"
     max_level: int = 3  # the highest autonomy level they may approve (policy.Policy.can_approve)
     slack_user_id: str | None = None
     mattermost_user_id: str | None = None
     telegram_id: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.role not in ROLES:  # an old role name (athena.yaml, a row not migrated yet) is read as its new role
+            object.__setattr__(self, "role", normalize_role(self.role))
 
     def chat_id(self, surface: str) -> str | None:
         """Their user id on a chat surface (slack, mattermost, telegram), as a string."""
@@ -50,7 +104,7 @@ class IdentityProvider(Protocol):
 
 
 def principal_from_reviewer(r: Reviewer) -> Principal:
-    role = r.role or ("lead" if r.max_level >= 4 else "support_engineer")
+    role = normalize_role(r.role) if r.role else ("lead" if r.max_level >= 4 else "engineer")
     return Principal(id=r.id, name=r.name, email=r.email, role=role, max_level=r.max_level,
                      slack_user_id=r.slack_user_id or None, mattermost_user_id=r.mattermost_user_id or None,
                      telegram_id=r.telegram_id or None)

@@ -7,7 +7,7 @@ import sys
 from typing import Any
 
 from .accounts import ROLE_LABELS, AccountError, Accounts, user_row
-from .identity import ROLES
+from .identity import ROLE_ALIASES, ROLES
 from .secretbox import ENV_KEY, SecretBox, new_key
 
 
@@ -17,7 +17,7 @@ def register(sub: Any) -> None:
 
     u = users.add_parser("add", help="create an account; prints its temporary password once")
     u.add_argument("email")
-    u.add_argument("--role", default="support_engineer", choices=ROLES)
+    u.add_argument("--role", default="engineer", choices=(*ROLES, *ROLE_ALIASES))  # old names still work
     u.add_argument("--name", default="")
     u.add_argument("--level", type=int, help="highest level they may approve (default: the role's most)")
     u.set_defaults(fn=cmd_users_add)
@@ -49,7 +49,7 @@ def _accounts(args: argparse.Namespace) -> Accounts:
     cfg = load_config(args.config)
     db = Database(cfg.db_url)
     db.create_all()
-    accounts = Accounts(db, cfg.organization_id, SecretBox.from_env(cfg.data_dir))
+    accounts = Accounts(db, cfg.organization_id, SecretBox.from_env(cfg.data_dir), timezone=cfg.timezone)
     accounts.seed_from_reviewers(cfg.reviewers)
     if not cfg.feature("accounts"):
         print("Note: sign-in with these accounts starts once athena.yaml has `features: {accounts: true}`.", file=sys.stderr)
@@ -119,8 +119,11 @@ def cmd_secret_key(args: argparse.Namespace) -> None:
         box = SecretBox.from_env(cfg.data_dir)
         connectors = ConnectorStore(db, cfg.organization_id, box).rotate_key()
         seeds = Accounts(db, cfg.organization_id, box).rotate_key()
+        from .setup import Setup
+
+        others = Setup(db, cfg, box).rotate_key()  # the setup wizard's model key and MCP server headers
         endpoints = rotate_endpoint_secrets(db, box)
-        print(f"Re-encrypted {connectors} connectors, {endpoints} webhook endpoints and {seeds} 2FA seeds with the first key. "
+        print(f"Re-encrypted {connectors} connectors, {endpoints} webhook endpoints, {seeds} 2FA seeds and {others} setup secrets with the first key. "
               "You can drop the old key now.")
         return
     print(new_key())

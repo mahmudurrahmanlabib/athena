@@ -1,8 +1,7 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'connectors' %}
 {% block title %}Connectors{% endblock %}
 {% block content %}
-<h1>Settings</h1>
-{% set tab = 'connectors' %}{% include "settings_nav.html" %}
+<h1>Connectors</h1>
 {% if key_source == 'file' %}<div class="banner">ATHENA_SECRET_KEY isn't set, so secrets are encrypted with <code>data/secret.key</code>, which sits next to the database. Set the variable (<code>athena secret-key</code> prints one) on a real deployment.</div>{% endif %}
 <p class="note">Secrets are encrypted at rest and only ever shown masked. Connectors from athena.yaml are managed there. Add or change the others with <code>POST/PATCH /api/connectors</code>; the setup wizard and Test connection come next.</p>
 <table>

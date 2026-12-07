@@ -29,6 +29,15 @@ from .base import Connector, Delivery, register
 API = "https://api.crisp.chat/v1"
 
 
+# How far a webhook's timestamp may be from now, so a captured request can't be sent again later (as Chatwoot and Slack).
+WEBHOOK_TOLERANCE = 300
+
+
+def _seconds(ts: int) -> float:
+    """Crisp's timestamp in seconds: it may arrive in milliseconds."""
+    return ts / 1000 if ts > 10**11 else float(ts)
+
+
 def _when(ms: Any) -> str | None:
     """Crisp's millisecond timestamps as ISO time (raw, they look like card numbers to the redactor)."""
     try:
@@ -67,6 +76,16 @@ class CrispRest:
         return await self._data("POST", f"/conversation/{quote(session_id, safe='')}/message", json={
             "type": "note" if note else "text", "from": "operator", "origin": "chat", "content": content}) or {}
 
+    async def resolve(self, session_id: str) -> None:
+        """Mark the chat resolved. Sends the visitor nothing; the token needs the scope website:conversation:states."""
+        await self._data("PATCH", f"/conversation/{session_id}/state", json={"state": "resolved"})
+
+    async def operators(self) -> list[dict[str, Any]]:
+        """The website's operators (user_id, email, first_name, last_name, role), so a person can say which one they are
+        (the agent onboarding's Crisp step)."""
+        rows = await self._data("GET", "/operators/list") or []
+        return [r.get("details") or r for r in rows if isinstance(r, dict)]
+
 
 @register
 class Crisp(Connector):
@@ -76,10 +95,19 @@ class Crisp(Connector):
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self.history = self.ctx.config.feature("crisp_history")
+
         if self.history:
             self.capabilities = frozenset({"deliver", "webhook", "intake", "tools"})  # type: ignore[misc]
             self.poll_seconds = float(self.settings.get("poll_seconds", 300))
         self.api = CrispRest(self)
+
+    def url_for(self, thread_ref: str) -> str | None:
+        """The chat in Crisp's operator inbox (round 10, D5): the address the Crisp app itself uses."""
+        website = str(self.setting("website_id") or "").strip()
+        return f"https://app.crisp.chat/website/{website}/inbox/{thread_ref}/" if website and thread_ref else None
+
+    def link_label(self, thread_ref: str, number: str | None = None) -> str:
+        return "Crisp chat"
 
     @property
     def headers(self) -> dict[str, str]:
@@ -101,12 +129,13 @@ class Crisp(Connector):
         )
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
-        secret = self.setting("webhook_secret")
-        if secret:
-            ts, sig = headers.get("x-crisp-request-timestamp", ""), headers.get("x-crisp-signature", "")
-            expected = hmac.new(secret.encode(), f"[{ts};{body.decode()}]".encode(), hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(expected, sig):
-                raise PermissionError("bad Crisp signature")
+        secret = self.webhook_secret()
+        ts, sig = headers.get("x-crisp-request-timestamp", ""), headers.get("x-crisp-signature", "")
+        if not ts.isdigit() or abs(time.time() - _seconds(int(ts))) > WEBHOOK_TOLERANCE:
+            raise PermissionError("stale or missing Crisp timestamp")
+        expected = hmac.new(secret.encode(), f"[{ts};{body.decode()}]".encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, sig):
+            raise PermissionError("bad Crisp signature")
         data = json.loads(body or b"{}")
         if data.get("event") != "message:send":
             return []
@@ -134,6 +163,25 @@ class Crisp(Connector):
     async def deliver(self, d: Delivery) -> str:
         data = await self.api.send(d.thread_ref or "", d.body)
         return str(data.get("fingerprint") or "sent")
+
+    async def close_conversation(self, thread_ref: str, *, by: str | None = None) -> None:
+        """Resolve the chat without a message (features.no_reply_needed, after a person approved)."""
+        if not thread_ref:
+            raise ValueError("no Crisp session to resolve")
+        await self.api.resolve(thread_ref)
+
+    async def activity_since(self, thread_ref: str, since: datetime) -> str | None:
+        """Right before resolving without a reply: did the visitor or an operator write in the chat after `since`? Says
+        what happened, or None. A failed read raises."""
+        after = since.replace(tzinfo=UTC).timestamp() * 1000
+        for m in await self.api.messages(thread_ref):
+            if float(m.get("timestamp") or 0) <= after or m.get("type") == "note":
+                continue
+            if m.get("from") == "user":
+                return "the customer wrote again in Crisp"
+            if m.get("from") == "operator":
+                return "someone replied in Crisp"
+        return None
 
     def tools(self) -> list[Tool]:
         if not self.history:

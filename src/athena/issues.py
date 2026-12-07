@@ -178,6 +178,8 @@ class Issues:
         return await self.athena.dispatcher.submit(draft)
 
     def _link(self, case_id: str, url: str, *, title: str = "") -> None:
+        if not url.lower().startswith(("http://", "https://")):  # the case page links to it: only a web address
+            raise ValueError("the issue link must be a web address")
         with self.db.session() as s:
             if s.scalars(select(DevIssue).where(DevIssue.case_id == case_id, DevIssue.url == url)).first() is None:
                 s.add(DevIssue(case_id=case_id, url=url, title=title, state="open", updated_at=now()))
@@ -196,6 +198,8 @@ class Issues:
             raise DispatchError("only a pending issue draft can be filed")
         if revision != d.revision:
             raise DispatchError("stale approval: the draft changed since you reviewed it")
+        # A change of filer supersedes the pending draft, so check first that this person could approve it at all.
+        self.athena.dispatcher.may_approve(d.id, approver)
         target = "athena" if as_ == "athena" else f"user:{approver}"
         if (d.action or {}).get("file_as") != target:
             d = self.athena.dispatcher.create_draft(

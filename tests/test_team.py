@@ -182,7 +182,7 @@ async def test_briefing_quests_nudges_and_handoff_respect_hours(tmp_path):
     case_id = (await athena.ingest(message_event())).case_id
     d1 = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Fixed it", case_id=case_id))
     with athena.db.session() as s:
-        s.add(Knowledge(org_id="test", title="Backups run at 02:00", body="...", status="proposed"))
+        s.add(Knowledge(org_id="test", title="Backups run at 02:00", body="...", status="proposed", product_id=_product(athena)))
     posted = lambda: [p for p in fake.of("chat.postMessage") if p["channel"] == "DULEAD"]  # noqa: E731
     start = len(posted())
 
@@ -194,7 +194,8 @@ async def test_briefing_quests_nudges_and_handoff_respect_hours(tmp_path):
     brief = posted()[start]
     blocks = json.dumps(brief["blocks"])
     assert "Your briefing for 2026-11-16" in blocks and "Streak: 0 days" in blocks
-    assert f"{d1.id}" in blocks and "Backups run at 02:00" in blocks and "10 pts" in blocks
+    assert f"{d1.id}" in blocks and "Backups run at 02:00" in blocks and "5 pts" in blocks  # verifying knowledge is an outcome
+    assert "10 pts" not in blocks  # approving a draft earns nothing on its own (decision 6)
     assert all(label in blocks for label in ("Open", "Approve", "Snooze", "Done"))
     assert (await athena.team.tick(at=dhaka(9, 40)))["briefings"] == 0  # once a day
 
@@ -225,7 +226,7 @@ async def test_quest_buttons_count_only_real_work(tmp_path):
     case_id = (await athena.ingest(message_event())).case_id
     d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Fixed it", case_id=case_id))
     with athena.db.session() as s:
-        s.add(Knowledge(org_id="test", title="Proposed fact", body="...", status="proposed"))
+        s.add(Knowledge(org_id="test", title="Proposed fact", body="...", status="proposed", product_id=_product(athena)))
     await athena.team.tick(at=dhaka(9, 30))
     with athena.db.session() as s:
         quests = {q.kind: q for q in s.scalars(select(QuestLog).where(QuestLog.principal_id == "lead"))}
@@ -238,7 +239,7 @@ async def test_quest_buttons_count_only_real_work(tmp_path):
     await press(bot, "athena_quest_done", quests["approval"].id, user="UJUN")
     assert "isn't yours" in last_text(fake)
     await press(bot, "athena_quest_approve", quests["approval"].id)
-    assert athena.dispatcher.get(d.id).status == "sent" and "+10 points" in last_text(fake)
+    assert athena.dispatcher.get(d.id).status == "sent" and "points" not in last_text(fake)  # approving earns nothing
     with athena.db.session() as s:
         rows = {q.kind: q for q in s.scalars(select(QuestLog).where(QuestLog.principal_id == "lead"))}
         assert rows["approval"].status == "done" and rows["knowledge"].status == "snoozed"
@@ -249,7 +250,7 @@ async def test_quest_buttons_count_only_real_work(tmp_path):
 
     await athena.team.tick(at=dhaka(9, 30, day=MONDAY + timedelta(days=1)))
     tuesday = json.dumps([p for p in fake.of("chat.postMessage") if p["channel"] == "DULEAD"][-1]["blocks"])
-    assert "Yesterday: 1 quests done (10 points), 1 drafts approved" in tuesday and "Streak: 1 day." in tuesday
+    assert "Yesterday: 1 quests done, 1 drafts approved" in tuesday and "Streak: 1 day." in tuesday
 
 
 async def test_hello_is_just_a_question_when_the_feature_is_off(tmp_path):
@@ -270,3 +271,9 @@ def test_parsers():
         parse_days("funday")
     with pytest.raises(ValueError):
         parse_time("25:00")
+
+
+def _product(athena) -> str:
+    """Knowledge belongs to a product: the one these tests' entries go in."""
+    athena.products.sync(["Hosting"])
+    return athena.products.find("Hosting").id

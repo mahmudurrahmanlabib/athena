@@ -1,20 +1,109 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'teams' %}
+{#- Settings → Teams (design: Teams, redrawn so access is per person and a team is only a shortcut). Context from
+    web/teams.py: cards, labels, settings, who, personal, teams, unworked, done. -#}
+{% import "_ui.html" as ui %}
 {% block title %}Teams{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/people.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block content %}
-<h1>Settings</h1>
-{% set tab = 'teams' %}{% include "settings_nav.html" %}
-{% if request.query_params.get('done') == 'deleted' %}<div class="banner ok">Team deleted.</div>{% endif %}
-<p class="note">Teams own products. People see the cases, customers, knowledge, metrics and approvals of the products their teams own; Admins see everything.</p>
-<form method="post" action="/settings/teams" class="actions" style="margin-bottom:14px">
-  <input type="hidden" name="token" value="{{ csrf }}"><input type="text" name="name" placeholder="New team name" required><button class="primary">Add team</button>
+{% call ui.page_head("Teams", "A team is a shortcut for giving many people the same products. Everyone in a team works the products it gives, on top of the ones you give each person in People. Admins see everything.") %}
+<form class="pp-new-team" method="post" action="/settings/teams">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <label class="sr-only" for="new-team">New team name</label>
+  <input id="new-team" type="text" name="name" placeholder="New team name" required maxlength="200">
+  <button>{{ ui.icon('plus', 16) }}New team</button>
 </form>
-<table>
-<tr><th>Team</th><th>People</th><th>Products</th></tr>
-{% for t in teams %}
-<tr><td><a href="/settings/teams/{{ t.id }}">{{ t.name or t.slug }}</a></td>
-<td>{% for m in t.members %}<span class="chip">{{ names.get(m, m) }}</span> {% else %}<span class="note">nobody</span>{% endfor %}</td>
-<td>{% for p in t.products %}<span class="chip">{{ p.name or p.slug }}</span> {% else %}<span class="note">none</span>{% endfor %}</td></tr>
-{% else %}<tr><td colspan="3" class="note">No teams yet. Until someone is in a team that owns a product, only Admins see that product's work.</td></tr>{% endfor %}
-</table>
-{% if unowned %}<p class="note">No team owns: {% for p in unowned %}<span class="chip">{{ p.name or p.slug }}</span> {% endfor %}. Only Admins see their cases.</p>{% endif %}
+{% endcall %}
+
+{% if done == 'deleted' %}{{ ui.callout("Team deleted. Its people keep the products you gave them directly in People.", 'ok') }}{% endif %}
+{% if unworked %}
+{% call ui.callout(tone='warn', title='Nobody works ' ~ (unworked|map(attribute='name')|join(', ')) ~ ' yet') %}<span>Only Admins see that work. Give it to a team here, or to people in <a href="/settings/users">People</a>.</span>{% endcall %}
+{% endif %}
+
+<section class="pp-teams" aria-label="Teams">
+  {%- for c in cards %}
+  {%- set t = c.team %}
+  <article class="card pp-team">
+    <div class="pp-team-head">
+      <span class="pp-team-tile" aria-hidden="true" style="background:linear-gradient(160deg, {{ gradient_for(t.id) }})">{{ (t.name or t.slug)[:1]|upper }}</span>
+      <span class="pp-team-name"><b>{{ t.name or t.slug }}</b><span class="mono">{{ t.slug }}</span></span>
+      <a class="btn icon sm" href="/settings/teams/{{ t.id }}" aria-label="Edit {{ t.name or t.slug }}">{{ ui.icon('edit', 16) }}</a>
+    </div>
+    <div class="pp-gives"><span>Gives</span>{% for x in c.gives %}<span class="pp-proj-chip">{{ ui.project_tile(x, 22) }}{{ x.name or x.slug }}</span>{% else %}<span>no products yet</span>{% endfor %}</div>
+    <ul class="pp-members" aria-label="People in {{ t.name or t.slug }}">
+      {%- for u in c.members %}
+      <li>{{ ui.avatar(u, 28) }}<span>{{ u.name or u.email or u.id }}</span><span class="meta">{{ labels.get(u.role, u.role) }}{% if u.disabled %} · disabled{% endif %}</span></li>
+      {%- endfor %}
+      <li><a href="/settings/teams/{{ t.id }}#members">{{ ui.icon('plus', 14) }} Add someone</a></li>
+    </ul>
+    <div class="pp-team-levels"><span>This team approves up to</span><span class="cluster">{% for name, lv in c.levels %}{{ ui.tag('L' ~ lv ~ ' on ' ~ name, 'strong') }}{% else %}<span>each person’s own level</span>{% endfor %}</span></div>
+  </article>
+  {%- endfor %}
+</section>
+<section class="pp-team-how" aria-label="How teams work">
+    <b>{{ ui.icon('users', 16) }}{% if cards %}Teams are a shortcut{% else %}No teams yet{% endif %}</b>
+    <p>Each person’s products, inboxes and approval levels live in <a href="/settings/users">People</a>. A team adds the products it gives to everyone in it, and a level set on the person beats the team’s.</p>
+    <p>Deleting a team takes away only the products it gave. Nothing else is deleted.</p>
+</section>
+
+<section class="pp-group pp-who" aria-labelledby="who-h" data-redraw id="pp-who">
+  <h2 class="eyebrow" id="who-h">Who sees what</h2>
+  <div class="list">
+    {%- for role, sees in who %}
+    <div class="row"><span class="row-title">{{ role }}</span><span class="row-meta">{{ sees }}</span></div>
+    {%- endfor %}
+  </div>
+</section>
+
+<section class="pp-group pp-who" aria-labelledby="un-h">
+  <div class="pp-group-head"><h2 class="eyebrow" id="un-h">Cases with no product yet</h2><span class="pp-saved" data-saved role="status" aria-live="polite">{% if done == 'saved' %}Saved{% endif %}</span></div>
+  <form method="post" action="/settings/teams/unassigned" data-autosave class="pp-box">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="pp-line">
+      <span class="pp-line-text"><span id="un-l">Engineers see them too</span><span class="meta">On: someone triages them. Off: only Admins, Leads and Viewers see them until a product is set, so make sure an Admin or Lead triages every day.</span></span>
+      <label class="toggle"><input type="checkbox" role="switch" name="visible" value="on" aria-labelledby="un-l"{% if settings.unassigned_cases_visible %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span></label>
+      <button class="sm save-btn">Save</button>
+    </div>
+  </form>
+</section>
+
+{% if personal %}
+<section class="pp-group pp-who" aria-labelledby="pc-h">
+  <h2 class="eyebrow" id="pc-h">Personal connectors</h2>
+  <p class="pp-note">Someone connects an inbox or account they can already reach, and Athena works it for them. It is private to them and Admins unless shared with a team. Sharing never widens what that account itself can reach, and unsharing takes its cases away from the team at once.</p>
+  <div class="list">
+    {%- for c in personal %}
+    <div class="row wrap">
+      {{ ui.brand_tile(c.brand, 32, c.type) }}
+      <span class="row-main"><span class="row-title">{{ c.name }}</span><span class="row-meta">Owner {{ c.owner_name }}{% if not c.editable %} · managed in athena.yaml{% endif %}</span></span>
+      <span class="row-end">
+        {%- if c.editable %}
+        <form method="post" action="/settings/teams/connectors/{{ c.name }}" data-autosave class="cluster">
+          <input type="hidden" name="token" value="{{ csrf }}">
+          <label class="sr-only" for="share-{{ loop.index }}">Share {{ c.name }} with</label>
+          <select id="share-{{ loop.index }}" name="team"><option value="">Private: {{ c.owner_first }} and Admins</option>{% for t in teams %}<option value="{{ t.id }}"{% if t.id == c.shared %} selected{% endif %}>Shared with {{ t.name or t.slug }}</option>{% endfor %}</select>
+          <button class="sm save-btn">Save</button>
+        </form>
+        {%- else %}
+        {{ ui.pill(('Shared with ' ~ c.shared_name) if c.shared_name else ('Private: ' ~ c.owner_first ~ ' and Admins'), 'ok' if c.shared_name else 'info') }}
+        {%- endif %}
+      </span>
+    </div>
+    {%- endfor %}
+  </div>
+</section>
+{% endif %}
+
+<div class="pp-folds">
+  <details class="fold">
+    <summary>{{ ui.icon('shield-check', 16) }}<span>How access is enforced</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <div class="fold-body">
+      <p class="mb-0">The same rule runs in the database queries and in the approval gate, everywhere a person reaches Athena: the console and the JSON API; approve, reject and edit, and again at the moment a send goes out; and Athena’s tools when a person drives them (web chat, ACP, and MCP from their own Claude).</p>
+      <p class="mb-0">A case or draft outside someone’s products reads as “not found”, the same as a case that doesn’t exist, so nothing leaks. If someone loses access after approving a draft, their approval no longer counts.</p>
+    </div>
+  </details>
+  {% call ui.dev_details() %}
+  <span>What the signed-in person can see and approve: <code>GET /api/me/scope</code>. Teams: <code>/api/teams</code>, <code>PUT /api/users/{id}/teams</code>, <code>/api/product-levels</code>. One person: <code>GET /api/users/{id}/access</code>, <code>POST /api/users/{id}/projects</code>, <code>POST /api/users/{id}/inboxes</code>.</span>
+  <span>Personal connectors in athena.yaml: <code>owner: &lt;account id&gt;</code> and <code>shared_with_team: &lt;team slug&gt;</code>. Cases with no product: <code>unassigned_cases_visible</code> in <code>/api/access</code>.</span>
+  {% endcall %}
+</div>
 {% endblock %}

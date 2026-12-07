@@ -34,10 +34,11 @@ def test_embed_settings_are_checked(tmp_path):
 
 
 async def test_only_this_server_may_frame_the_page_unless_told(settings_for, client_for):
+    # The page's policy also holds its script rules (test_security_headers.py); the frame rule is its last directive.
     plain = await client_for(settings_for())
-    assert (await plain.get("/")).headers["Content-Security-Policy"] == "frame-ancestors 'self'"
+    assert (await plain.get("/")).headers["Content-Security-Policy"].split("; ")[-1] == "frame-ancestors 'self'"
     framed = await client_for(settings_for(frame_ancestors=(DASHBOARD,)))
-    assert (await framed.get("/")).headers["Content-Security-Policy"] == f"frame-ancestors 'self' {DASHBOARD}"
+    assert (await framed.get("/")).headers["Content-Security-Policy"].split("; ")[-1] == f"frame-ancestors 'self' {DASHBOARD}"
 
 
 async def test_an_embed_link_signs_in_once(settings_for, client_for):

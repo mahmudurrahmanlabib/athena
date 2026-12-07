@@ -47,6 +47,14 @@ class WebhookReply:
     events: list[InboundEvent] = field(default_factory=list)
 
 
+class SendRefused(Exception):
+    """The connector would not send this item (a guardrail said no). Nothing left Athena: the draft goes back to review."""
+
+
+class DeliveryUnknown(Exception):
+    """The send may or may not have reached the customer, and the connector could not tell which. Never retried alone."""
+
+
 @dataclass
 class ConnectorContext:
     db: Database
@@ -64,6 +72,9 @@ class Connector:
     feature: ClassVar[str | None] = None
     # False for public threads (marketplace Q&A): they get a real answer, never an automatic acknowledgment.
     auto_acknowledge: ClassVar[bool] = True
+    # True where the helpdesk adds its own signature below every reply (FreeScout): drafts for it end with the closing
+    # line and no name (product_voice.py). A connector's `adds_signature` setting overrides its kind.
+    adds_signature: ClassVar[bool] = False
 
     def __init__(self, name: str, settings: dict[str, Any], ctx: ConnectorContext):
         self.name = name
@@ -80,6 +91,13 @@ class Connector:
             raise ValueError(f"connector '{self.name}' ({self.type}) needs setting '{key}'")
         return value
 
+    def webhook_secret(self, key: str = "webhook_secret") -> str:
+        """The secret a webhook must prove it knows. No secret set means no webhook: the caller gets 401."""
+        secret = self.setting(key)
+        if not secret:
+            raise PermissionError(f"connector '{self.name}' has no {key.replace('_', ' ')}: set one before using its webhook")
+        return str(secret)
+
     @property
     def http(self) -> httpx.AsyncClient:
         if self._http is None:
@@ -91,6 +109,16 @@ class Connector:
 
     def save_cursor(self, key: str, value: Any) -> None:
         self.ctx.db.kv_set(f"connector:{self.name}", key, value)
+
+    # -- links back to the conversation (round 10, D5) --
+    def url_for(self, thread_ref: str) -> str | None:
+        """The address of the conversation in the tool it lives in, for people to open (FreeScout's ticket, a Crisp
+        chat). None when the connector has no page for it."""
+        return None
+
+    def link_label(self, thread_ref: str, number: str | None = None) -> str:
+        """How a case reference reads next to its link: FreeScout's `#12345`, "Crisp chat"."""
+        return f"#{number}" if number else f"Open in {self.type}"
 
     def poll_due(self) -> bool:
         return "intake" in self.capabilities and time.monotonic() - self._last_poll >= self.poll_seconds
@@ -137,6 +165,10 @@ class Connector:
 REGISTRY: dict[str, type[Connector]] = {}
 
 
+# How the tools a conversation lives in are named on screen (case links).
+BRANDS = {"freescout": "FreeScout", "freescout_mcp": "FreeScout", "crisp": "Crisp", "chatwoot": "Chatwoot"}
+
+
 def register(cls: type[Connector]) -> type[Connector]:
     REGISTRY[cls.type] = cls
     return cls
@@ -174,6 +206,28 @@ class ConnectorSet:
 
     def all(self) -> list[Connector]:
         return list(self._by_name.values())
+
+    def case_link(self, case: Any) -> dict[str, str] | None:
+        """Round 10 (D5): where a case's conversation lives, for people to open: {"url", "label", "title"}, or None.
+        `case` is a Case or a dict with connector, source, thread_ref and external_number (or number)."""
+        def field(name: str) -> Any:
+            return case.get(name) if isinstance(case, dict) else getattr(case, name, None)
+
+        ref = field("thread_ref")
+        if not ref:
+            return None
+        conn = self.get(field("connector")) or self.get(field("source"))
+        if conn is None:
+            return None
+        try:
+            url = conn.url_for(str(ref))
+        except Exception:  # noqa: BLE001 - a link is a convenience; never let it break a page
+            url = None
+        if not url:
+            return None
+        number = field("external_number") or field("number")
+        brand = BRANDS.get(conn.type, conn.type.replace("_", " ").title())
+        return {"url": url, "label": conn.link_label(str(ref), str(number) if number else None), "title": f"Open in {brand}"}
 
     def with_capability(self, capability: str) -> list[Connector]:
         return [c for c in self._by_name.values() if capability in c.capabilities]

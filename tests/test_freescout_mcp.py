@@ -33,8 +33,16 @@ async def helpdesk(athena: Athena):
 
 
 async def test_poll_turns_new_customer_threads_into_events(helpdesk):
-    events = await helpdesk.poll()
+    everything = await helpdesk.poll()
+    events = [e for e in everything if e.event_type == "case.message.received"]
     assert [e.idempotency_key for e in events] == ["thread:70", "thread:72", "thread:90"]  # pending #8 and notes skipped
+    # Round 10: the team's reply (71) comes in its place in the conversation, without its text, and each conversation
+    # read reports its status once.
+    assert [e.idempotency_key for e in everything if e.payload.get("thread_ref") == "7"][:3] == ["thread:70", "reply:71", "thread:72"]
+    reply = next(e for e in everything if e.event_type == "case.reply.sent")
+    assert reply.payload["external_message_id"] == "71" and "body" not in reply.payload
+    status = {e.payload["thread_ref"]: e.payload for e in everything if e.event_type == "case.status.changed"}
+    assert set(status) == {"7", "9"} and status["7"]["number"] == 107 and status["7"]["status"] == "active"
     first = events[0]
     assert first.source == "helpdesk" and first.event_type == "case.message.received"
     assert first.payload["thread_ref"] == "7" and first.payload["body"] == "My site is down"
@@ -57,7 +65,7 @@ async def test_poll_only_opens_conversations_whose_thread_count_moved(helpdesk):
 async def test_poll_reads_every_mailbox_when_none_is_set(athena):
     conn = ConnectorSet([helpdesk_config(mailbox_id=None)], athena.ctx).get("helpdesk")
     try:
-        assert len(await conn.poll()) == 3
+        assert len([e for e in await conn.poll() if e.event_type == "case.message.received"]) == 3
         assert (await conn.call("call_counts", {}))["list_mailboxes"] == 1
     finally:
         await conn.stop()
@@ -99,12 +107,12 @@ async def test_polled_cases_get_their_ack_as_a_freescout_draft(tmp_path):
     athena = Athena(make_config(tmp_path, connectors=[helpdesk_config()]), client=FakeClient([]))
     await athena.start()
     try:
-        assert await athena.poll_connectors(force=True) == 3
+        assert await athena.poll_connectors(force=True) == 4  # three customer messages and the team's reply on #107
         with athena.db.session() as s:
             cases = {c.thread_ref: c.id for c in s.scalars(select(Case))}
         assert set(cases) == {"7", "9"}
         helpdesk = athena.connectors.get("helpdesk")
         drafts = [t for t in (await helpdesk.call("get_conversation", {"id": 7}))["threads"] if t["type"] == "draft"]
-        assert len(drafts) == 1 and cases["7"] in drafts[0]["body"]
+        assert len(drafts) == 1 and "(reference #107)" in drafts[0]["body"]  # round 10: the number the customer sees
     finally:
         await athena.stop()

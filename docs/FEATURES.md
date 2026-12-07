@@ -91,19 +91,63 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Closed cases.** Customer messages are refused on closed cases.
 - **Approval surfaces.** The web console, the JSON API, the browser chat (approval cards), Telegram buttons, the terminal UI, and ACP clients (`/approve`, or permission prompts). All of them go through the same checks.
 
+### Auto-send
+
+Behind `features: {auto_send: true}` (and accounts). A person can let Athena send their customer replies without a click (`src/athena/autosend.py` lists every rule).
+
+- **Who allows it.** The project sets the most it allows (`settings.auto_send`: off, routine or all), an Admin can withhold it from a person, and the person opts in for themselves. The lesser applies, for the case's assignee.
+- **What qualifies.** Only an L3 reply, question or follow-up that Athena wrote, that the person could approve themselves. Never L4+, resolutions or community posts. It must not touch a flagged case or customer, a VIP, a security matter, a customer asking for a refund, cancellation or legal action, or internal knowledge, and must not mention a refund, credit or discount or promise a date. *Routine* also needs every cited knowledge entry verified and public, no uncited evidence, and at most 1,200 characters. Each person has a daily cap (default 50).
+- **How it goes.** It is scheduled 60 seconds out and can be cancelled until then (`GET /api/me/auto-sends`, `POST /api/me/auto-sends/{draft_id}/cancel`). The supervisor then checks everything again and approves that exact revision *as the person* through the normal approval (via `auto_send`), so policy, scope, the audit log and idempotent delivery apply. Anything that changed or no longer qualifies waits for a person as usual. A flag still never changes what's sent: it only keeps a reply from going out on its own.
+
+### No reply needed
+
+Behind `features: {no_reply_needed: true}` (`src/athena/no_reply.py`, plan 034). Some messages need no answer: spam, marketing, bounces, automatic replies, a customer who said "thanks, all sorted". Athena can propose closing such a conversation without a reply instead of drafting one.
+
+- **What people see.** A card titled "No reply needed: <category>" with Athena's reason, on the same approval surfaces as a reply. The button reads "Approve and close without a reply"; there is no text to edit, because nothing is sent.
+- **Approve.** The conversation is closed in the helpdesk (FreeScout: status closed, as the approver's FreeScout user when Athena knows it; Crisp: resolved) and the case is closed in Athena. The customer is sent nothing, follow-ups and reminders are cancelled, and no review invite goes out. Audited as `case.closed_without_reply`. A helpdesk Athena can't close (`freescout_mcp`, the fake desk) is closed in Athena only, and the case note says to close it there too.
+- **Reject.** The case stays open and comes back to Athena with the reviewer's reason. Athena can't propose closing it again until the customer writes again.
+- **Always a person.** The proposal is created at L3, or the first level above it the policy holds for a person; a product's levels can't lower it. The close itself refuses to run without a person's recorded approval. A new customer message, a teammate's reply or a close in the helpdesk sets a waiting proposal aside. On approval Athena checks again, in its own record and live in FreeScout or Crisp (the poll can be minutes behind), that nobody wrote since; if someone did, or the helpdesk can't be read, nothing is closed and the case is flagged. A proposal can't be edited, only approved or rejected.
+- **Before turning it on.** Set `policy.auto_acknowledge: false` (or use `owner_sla`), or a new ticket is acknowledged at intake before Athena can judge it. Crisp's token needs the scope `website:conversation:states`.
+
+### Draft verification
+
+Behind `features: {draft_verification: true}` (`src/athena/verification.py`, plan 040). One model investigates and writes a reply, so a wrong claim could reach the reviewer unchallenged. With the flag on, a second model reads each new customer reply (reply, question, resolution, community post) before reviewers are told about it. It lists every factual claim and says whether the draft's own evidence supports it.
+
+- **What people see.** Each approval card (console, chat app, Slack, Mattermost, Telegram) shows how many claims are supported, unsupported and unverifiable, and quotes the unsupported ones. The console and chat app list every claim with the evidence numbers it rests on.
+- **Unsupported claims.** A claim with no evidence, or one marked supported without naming an evidence item, counts as unsupported. The draft's confidence is capped at `verification.confidence_ceiling` (default 0.5) and the card warns the reviewer. The draft is never rejected or held back.
+- **Not verified.** A failure, a timeout (`verification.timeout_seconds`, default 60) or an answer that isn't exactly the JSON asked for leaves the draft marked "Not verified", with the reason. It still goes to reviewers at once.
+- **Once per revision.** A new revision from Athena is checked again. A person's edit is shown as "not verified (edited)"; it is not sent to the model.
+- **Safe by design.** The checker has no tools. The draft, its evidence and the customer's messages are passed as marked data, and its claims are bounded (20 kept, 300 characters each) and escaped on every card. The check isn't part of the content hash, so approving and sending work as before.
+- **Which model.** `verification.model` names one of the `models:` ids (default: the main model, when it is an API model). It may be the team's Claude Code or Codex (plan 042): the check then runs with no tools at all (no Athena MCP server, built-in tools off), and a check that calls a tool anyway ends as "not verified". `verification.effort` sets how hard it thinks. Each check is an agent run with origin `verify`, so its model and tokens show in `/api/usage`; the adoption numbers leave it out.
+- **Each owner's own AI.** With `verification.checker: owner_ai`, each draft is checked on the own Claude Code, Codex or Antigravity of the person who owns the case, with their sign-in only, only while their "Draft my waiting tickets on my AI" switch is on, and counted against their daily limit (checks are counted apart from background drafts). Each person picks the model and effort for their checks on their account page. When their AI can't be used (not connected, switched off, paused, over the limit, no owner), the team checker runs if `verification.model` is set, else the draft is "not verified" with the reason.
+- **Who checked.** The card says which agent, model, effort and whose account ran the check, and says so when the checker is the model that wrote the draft. `verification.not_the_writer: true` refuses that: the draft is "not verified" instead (or, for an owner's AI, the team checker runs).
+- **Not checked.** Acknowledgments, surveys and follow-ups (templates), "no reply needed" proposals, internal notes, and drafts that policy sends without a person.
+
+```yaml
+features: {draft_verification: true}
+verification:
+  model: haiku             # an id from models:; unset = the main model
+  timeout_seconds: 60
+  confidence_ceiling: 0.5
+  # checker: owner_ai      # each case owner's own Claude Code, Codex or Antigravity; `model` is then the fallback
+  # effort: medium         # low | medium | high | xhigh | max; unset = the model's own
+  # not_the_writer: true   # never let the model that wrote a draft check it
+```
+
 ## Knowledge and memory
 
 - **Statuses.** `verified` entries are authoritative. `proposed` entries come from Athena and wait for review. `rejected` and `deprecated` are kept for history.
 - **Provenance.** Each entry has a source, product, version, kind (doc, procedure, known issue, resolution, release, policy), linked cases, author, and timestamps.
-- **Scoping.** Entries are org-wide, or scoped to one customer and returned only for that customer's cases. Product filters are supported.
+- **One knowledge base per product.** Every entry belongs to exactly one product (`knowledge.product_id`). Adding knowledge takes the product from the case, chat or source, else the one picked in the UI, and is refused without one. On a case or in a chat about a product, Athena searches that product's entries only; otherwise the products the person may see. Older entries with no product show only to Admins, under Knowledge → Unassigned, where they pick a product for each (`POST /api/knowledge/{id}/product`); nothing else shows or searches them.
+- **Scoping.** Within a product, entries are for everyone, or scoped to one customer and returned only for that customer's cases.
 - **Search.** SQLite FTS5 full-text search with stemming and BM25 ranking. PostgreSQL falls back to keyword search; *planned:* pgvector hybrid retrieval.
 - **Citations.** Search results carry entry ids, and Athena cites the ones it uses.
-- **Ingestion.** `athena kb add <files or folders> --product --version --kind` imports markdown as verified knowledge. Releases are stored automatically.
-- **Review.** The console's Knowledge page lists proposals to verify or reject, and searches everything.
+- **Ingestion.** `athena kb add <files or folders> --product <slug> --version --kind` imports markdown as verified knowledge of that product (`--product` is required). Release notes are stored automatically under the product they ship.
+- **Review and editing.** The console's Knowledge page (`/knowledge`) is not chat-based: write an entry, upload files, or add a source (website or docs, a GitHub folder, an MCP read tool), each with a trust label (Official or Internal). Support engineers propose and leads verify. Every edit keeps the entry's id and its earlier text (`knowledge_versions`), so citations keep working; a support engineer's change to verified knowledge waits for a lead while the current text stays live. The page warns when a draft waiting for approval cites an internal entry, and flags text that reads like instructions to an AI.
 - **Case memory.** Past resolutions (root cause and fix) are searchable with `search_cases`.
 - **Learning from edits** (flag `edit_learning`). Reviewers' edits are kept and tagged. They feed proposed corrections, saved replies, and a weekly style profile per product that a lead approves. `/api/metrics` reports how many drafts went out unedited, per product and per reviewer. See [PRODUCTS.md](PRODUCTS.md).
 - **Docs gaps and releases** (flags `docs_drafts` and `release_followups`). Recurring problems with no docs open a gap with a draft, and `open_docs_pr` opens draft PRs only. Releases are matched to the cases and known issues they fix. Follow-ups wait until a release is deployed, and each release has a readiness checklist. See [PRODUCTS.md](PRODUCTS.md).
-- **Products and onboarding** (flag `product_onboarding`). Athena crawls each product's sources and imports its internal KB. Internal entries are never quoted to customers. She then writes a brief where every line is cited and proposes settings, which a lead approves. See [PRODUCTS.md](PRODUCTS.md).
+- **Products and onboarding** (flag `product_onboarding`). Athena crawls each product's sources and imports its internal KB. The crawler is `src/athena/crawl.py`: sitemap first, then same-site links, robots.txt obeyed, private addresses refused, and a page cap per source (`page_cap` in the source's settings; by default 100 pages for a website, 300 for docs, 20 for a changelog, 3 for pricing and 1 for a status page, at most 2,000). Internal entries are never quoted to customers. She then writes a brief where every line is cited and proposes settings, which a lead approves. See [PRODUCTS.md](PRODUCTS.md).
 
 ## Engineering coordination
 
@@ -146,7 +190,7 @@ Three flags, switched on separately. Per-product switches live in the product's 
   - the satisfaction trend over four weeks
 - **Review invites** (`review_prompts`) follow [Trustpilot's guidelines for businesses](https://ca.corporate.trustpilot.com/legal/for-businesses/guidelines-for-businesses):
   - **Who:** every customer whose case closes is considered once. The eligibility check takes no rating, sentiment or flag, by design.
-  - **Skipped:** customers who opted out, customers invited within `cooldown_days` (default 180), products with invites off, and cases with no review link or no channel. Each skip is recorded with its reason.
+  - **Skipped:** customers who opted out, customers invited within `cooldown_days` (default 180), products with invites off, and cases with no review link or no channel. Each skip is recorded with its reason. With no review link anywhere (`feedback.reviews.invite_url` or a product's `invite_url`), invites aren't considered at all and nothing is recorded; Settings shows the flag as waiting for one.
   - **Approval:** the invite is drafted at L3 for the engineer who handled the case, and goes out only when approved (`review_prompt` notice with the draft).
   - **Template lint:** templates are checked at config load and again after rendering. Asking for a positive or 5-star review, inviting only happy customers, or offering any incentive fails the check, and every template must carry `{invite_url}` and `{opt_out_url}`.
   - **Opting out:** the customer replies "stop" or uses the opt-out page.
@@ -173,6 +217,18 @@ Behind `features: {risk_flags: true}`. Flags are internal badges (VIP, At risk, 
   - `flags` in the case record (the API, and what the model sees)
   - `GET /api/flags`, `POST /api/flags/cases/{id}` (a person flags), `POST /api/flags/{id}/clear`
   - `GET /api/flags/customers/{id}` (the customer's badges) and `POST /api/flags/customers/{id}/vip`
+
+## Customer technical level
+
+Behind `features: {customer_technical_level: true}` (`src/athena/technical_level.py`, plan 039). Some customers are developers, others are site owners who need plain steps. A person records each customer's level and Athena writes replies to match.
+
+- **Levels.** `beginner` (plain words, numbered click-by-click steps, no code), `intermediate` (exact settings and menus, a term explained once) and `expert` (settings, paths, commands, code and the root cause, no hand-holding). Not set: written as for an intermediate reader. The rules are part of the customer-care hat while the flag is on.
+- **Who sets it.** Anyone who works cases (Admins, Leads and Engineers by default; never a Viewer), for a customer with a case they may see. On the case page, under the customer, pick a level and Save; "Not set" clears it.
+- **What the model sees.** `customer.meta.technical_level` in the case record, only one of the three values.
+- **The model only suggests.** `suggest_technical_level` (L1) records a suggestion with a one-line reason (at most 200 characters, treated as untrusted). It changes nothing until a person presses Confirm on the case page; Dismiss drops it. Setting the level by hand settles a waiting suggestion. The model never sees the suggestion, and no other tool writes the level.
+- **Audited** as `customer.technical_level_set`, `_cleared`, `_suggested`, `_confirmed` and `_dismissed`.
+- **API.** `GET /api/customers/{id}/technical-level` (the level and any suggestion), `POST /api/customers/{id}/technical-level` with `{level}` (`null` clears), `POST .../confirm` with `{level}` (the level the person saw; refused with 409 if it changed) and `POST .../dismiss`. All answer 404 while the flag is off.
+- **Off.** No tool, no case-page section, no snapshot field (a saved level stays in the database but is not shown), and the customer-care hat reads as before. Changing the flag takes a restart, like other flags.
 
 ## Routine work at set levels
 
@@ -265,6 +321,8 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 
 **MCP server** (`athena mcp-serve`): Athena's tools for Claude Desktop, Claude Code, Codex, or Cursor, behind the same gate.
 
+**Remote MCP** (`features: {remote_mcp: true}`): `<public_url>/mcp` with OAuth against Athena accounts, so each person uses Athena as themselves from their own claude.ai, Claude Desktop, Claude Code, Codex, Cursor or Google Antigravity. Your account → Connected apps lists and disconnects them. See [BYO_CLAUDE.md](BYO_CLAUDE.md) and [BYO_ANTIGRAVITY.md](BYO_ANTIGRAVITY.md).
+
 **CLI**
 
 | Command | What it does |
@@ -301,6 +359,7 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 - **Setup.** Someone DMs the bot "Hello Athena".
   - Athena links them to a reviewer by Slack id or email. If neither matches, an admin runs `athena team invite <reviewer>` and gives them a one-time code.
   - They set time zone, working days, hours and briefing time (buttons and a form, or typed `set ...`), then a notification level: everything, important only, or briefing only. Then they confirm.
+  - With accounts on, the hours come from their profile (Your account → Working hours, the first-day step, or `set_my_hours` in a chat): any days of the week, each with one to three time ranges (a split shift; an end before the start runs past midnight) and where they work that day, plus an "Enable working hours" switch. Briefings, nudges and the handoff note follow every day's ranges; with hours off, Athena keeps no shift for them. Hours typed in the DM take over until the profile is saved again.
 - **Start of shift.** A briefing with yesterday's numbers (quests done, points, drafts approved, cases resolved, streak) and today's quests, each worth points, with **Open**, **Approve**, **Snooze** and **Done**. Quests come from the records:
   - drafts they may approve
   - their cases near the first-response SLA
@@ -319,6 +378,8 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 - @Athena and DMs are answered with the thread and its case as context. L3+ tool calls become drafts.
 - `/athena inbox | approvals | case <id> | briefing`.
 - Chat users map to reviewers by Slack user id or email.
+
+**Each person's own Slack** (behind `features.slack_people`, with the Slack bot's Client ID and secret; see [CONNECTORS.md](CONNECTORS.md#each-persons-own-slack-featuresslack_people)): a person connects their Slack account on Your accounts, and their own chat in the chat app searches, reads and posts in Slack as them. Every post waits for their confirmation on a card; team bot threads and background work never get these tools.
 
 **Mattermost bot** (`type: mattermost`, behind `features.mattermost_bot`; see [CONNECTORS.md](CONNECTORS.md#mattermost-bot)): the same, on a Mattermost bot account.
 
@@ -354,6 +415,7 @@ A new connector is a small Python class: `poll`, `handle_webhook`, `deliver`, `n
 | `openai` | OpenAI or any compatible endpoint, including fully local models through Ollama, vLLM, or LM Studio |
 | `claude-code` | your Claude Pro/Max plan, through the signed-in Claude Code CLI with its built-in tools disabled |
 | `codex` | your ChatGPT plan, through the signed-in Codex CLI in a read-only sandbox |
+| Antigravity | a person's own Google account, through Google's `agy` CLI with only Athena's tools allowed; each person's own AI only, off until an Admin turns it on |
 
 Approvals and the autonomy gate behave the same on every provider. Every run is recorded with token counts. See [PROVIDERS.md](PROVIDERS.md).
 
@@ -385,19 +447,67 @@ See [SECURITY.md](SECURITY.md).
 
 All of these are computed from operational records, never estimated by the model. Every agent run is stored in `agent_runs` with origin, stop reason, tool calls, tokens, and any error.
 
+### Is Athena helping? (adoption and the weekly digest)
+
+For people who see every product or change Settings, `/api/metrics` also has an `adoption` block for the same window
+(`adoption.py`), within their product scope. Everything is counted from what Athena already stores; a number with
+nothing behind it is `null` ("no data yet"), not 0.
+
+- `tickets_in`: new customer cases.
+- `products`: how many, how many have at least one verified knowledge entry, and the names of up to five with none
+  (busiest first).
+- `drafts`: customer drafts Athena wrote, and what became of each: approved as written, approved after an edit,
+  rejected, still pending, `ignored` (nobody opened, edited or decided on it for 48 hours), `replaced` (a newer draft,
+  or a teammate answered in the helpdesk first), and the share that cite at least one knowledge entry.
+- `replies`: the first reply on each case, split by whether one of Athena's drafts existed before it: how many, the
+  median wait in minutes, and the share within the first-reply target.
+- `people` (counts only, never names): signed in, pressed "Draft a reply", approved at least one draft, have their own
+  AI connected.
+- `ai`: runs, background and person-started, runs on someone's own AI, and failures.
+- `baseline`: the team's numbers from before Athena, when set (below).
+
+**The baseline** is configuration, not code. Copy the numbers from your helpdesk's reports (for the pilot install,
+`docs/build/R10-CHECKS.md`, section 4):
+
+```yaml
+baseline:
+  first_response_median_minutes: 740
+  under_30_min_share: 0.229
+  close_median_minutes: 804
+  measured: "FreeScout, 30 days to 2026-11-18"
+```
+
+**The weekly digest** (`features: {weekly_digest: true}`): once per ISO week, on the first check after Monday 09:00 in
+`timezone`, each Admin gets last week's numbers (Monday to Monday) in their own DM with Athena. When no Admin can be
+reached that way (nobody said Hello Athena), it goes once to the team channel instead, with counts only. The week is
+marked before sending, so a failure never sends it twice; the team channel's outbox retries a refused notice. A line
+with no numbers behind it is left out:
+
+```
+Athena, week of 2026-11-16
+Tickets in: 412. First reply, median: 48 min with a draft, 6 h 10 min without (before Athena: 12 h 20 min).
+Drafts: 96 written, 51 approved as written, 22 edited, 9 never looked at.
+Grounded in your docs: 71% of drafts. Products with no knowledge: Dokan, WP ERP.
+People: 6 signed in, 5 used Draft a reply, 4 approved.
+Needs you: Teach Athena 2 of 13 products (start with Dokan).
+```
+
+The last line is the Admin's first unfinished item on the home page's "Make Athena better" checklist. On a new install
+the message says "No data yet" instead of the number lines.
+
 ## Deployment and operations
 
 - **Runs anywhere.** One Python process on a VPS, a home server, or a laptop. It idles under 150 MB of RAM.
 - **Databases.** SQLite (WAL) by default, PostgreSQL optional.
 - **Packaging.** A Docker image with a health check, Docker Compose with an optional Postgres profile, a systemd unit with sandboxing, and a CI workflow running lint and tests on Python 3.11–3.13.
 - **One config file.** Everything lives in `athena.yaml`, with an annotated example (`athena init`). Secrets stay in `.env`.
+- **What each flag waits for.** Every flag says what it needs on this install (`FEATURE_NEEDS` in `src/athena/config.py`, worded by `src/athena/readiness.py`): a Crisp or Slack connection, the team's AI, knowledge, a first approved reply, a case resolved with evidence, a review link. Settings → Configuration → Features groups the flags into *Working*, *On, waiting for something* (with what for) and *Off*, and the Health page lists the waiting ones. Nothing here is a failure. The feedback, docs gap and learning routines skip their run until what they need is there (checked every five minutes).
 - **Operational commands.** `athena doctor` for setup checks, `athena demo` to try it, `GET /healthz` for monitoring.
 - **Tests.** 123 tests covering intake, approvals, delivery, the supervisor, the agent loop, ACP, the browser chat (Vercel AI SDK and AG-UI), the terminal UI, webhooks, voice, MCP, knowledge, redaction, and every model provider. No network or API key is needed.
 
 ## Not included yet
 
-- **Meetings:** live meeting attendance and calendar or transcript connectors. Coordination today is briefings and reminders.
-- **Retrieval:** a documentation-site crawler. (Vector retrieval is `hybrid_search`, above.)
+- **Meetings:** live meeting attendance and transcript connectors. Calendars are read-only and limited: Your account → Calendar reads a private iCal address (Google Calendar's secret address, and TidyCal bookings through it) for single events in the next 7 days, reminds people by DM before each meeting and holds nudges during meetings. Repeating and all-day events aren't read yet.
 - **Trackers and deploys:** Linear and Jira connectors, and deploy-event ingestion to distinguish *released* from *deployed* automatically.
 - **Facebook Pages:** direct publishing through the Graph API. Use an MCP server or a custom connector in the meantime.
 - **Teams and evaluation:** per-team queues and assignment rules, RBAC by team, and an agent evaluation suite.

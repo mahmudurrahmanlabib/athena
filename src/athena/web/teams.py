@@ -1,4 +1,9 @@
-"""Settings → Teams (PRD R18): teams, their people and products, and per-product approval levels. Admins only.
+"""Settings → Teams (PRD R18, design: Teams): a shortcut for giving many people the same projects. Admins only.
+
+Access is per person (Settings → People): each person has their own projects, inboxes and levels. A team adds the
+projects it gives to everyone in it, at the team's level unless the person has their own; a person works the union.
+The Teams page also holds who-sees-what, whether cases with no project yet are visible to everyone who triages, and
+which team a personal connector is shared with.
 
 Installed by web/auth.py when `features: {team_scope: true}` is on (with `accounts`).
 """
@@ -10,11 +15,13 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from .. import access as access_mod
 from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccountError
 from ..identity import Principal
 from ..scope import scope_for
+from .people import INBOX_TYPES, People, first_name, wants_json
 
 if TYPE_CHECKING:
     from ..access import Access
@@ -53,13 +60,80 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     # ----- console --------------------------------------------------------------------
 
+    def personal_connectors() -> list[dict[str, Any]]:
+        """Connectors with an owner: who owns each, which team it's shared with, and whether it can be changed here
+        (kept in the database) or lives in athena.yaml."""
+        store = getattr(athena, "connector_store", None)
+        stored = {c.record.name: c.record for c in store.all()} if store is not None else {}
+        types = {c.name: c.type for c in athena.connectors.all()}
+        types.update({n: r.type for n, r in stored.items()})
+        owners = dict(access.connector_access())
+        for n, r in stored.items():  # also ones that aren't running (turned off)
+            if r.owner_user_id and n not in owners:
+                team = access.team(r.shared_with_team_id) if r.shared_with_team_id else None
+                owners[n] = (r.owner_user_id, team.id if team else None)
+        out = []
+        for name, (owner, shared) in sorted(owners.items()):
+            user = accounts.get(owner) if owner else None
+            team = access.team(shared) if shared else None
+            ctype = types.get(name, "")
+            out.append({"name": name, "type": ctype, "brand": INBOX_TYPES.get(ctype, ("", ctype.replace("_", "-")))[1],
+                        "owner": owner, "owner_name": (user.name or user.email) if user else owner,
+                        "owner_first": first_name(user) if user else owner, "shared": team.id if team else "",
+                        "shared_name": (team.name or team.slug) if team else "", "editable": name in stored})
+        return out
+
+    def who_sees(unassigned: bool) -> list[tuple[str, str]]:
+        extra = ", plus cases with no product yet" if unassigned else ""
+        return [("Admin", "Everything, on every product. Approves up to L5."),
+                ("Lead", "Everything, on every product, but never an Admin’s account. Approves up to L4."),
+                ("Engineer", f"Only the products given to them or their teams{extra}. Approves up to L3."),
+                ("Viewer", "Everything, on every product, read-only.")]
+
     @app.get("/settings/teams", response_class=HTMLResponse, include_in_schema=False)
     async def teams_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
         prods = products()
-        names = {u.id: u.name or u.email or u.id for u in accounts.list()}
-        return page(request, "settings_teams.html", p, teams=[team_row(access, t, prods) for t in access.teams()], names=names,
-                    products=list(prods.values()), unowned=[x for x in prods.values() if not any(
-                        x.id in access.team_products(t.id) for t in access.teams())])
+        users = {u.id: u for u in accounts.list()}
+        cards = []
+        for t in access.teams():
+            gives = [prods[pid] for pid in access.team_products(t.id) if pid in prods]
+            levels = levels_by(f"team:{t.id}")
+            cards.append({"team": t, "members": [users[m] for m in access.members(t.id) if m in users], "gives": gives,
+                          "levels": [(x.name or x.slug, levels[x.id]) for x in gives if x.id in levels]})
+        settings = accounts.settings()
+        return page(request, "settings_teams.html", p, cards=cards, labels=ROLE_LABELS, settings=settings,
+                    who=who_sees(settings.unassigned_cases_visible), personal=personal_connectors(), teams=access.teams(),
+                    unworked=[x for x in prods.values() if not access_mod.project_members(athena.db, x.id)],
+                    done=request.query_params.get("done", ""))
+
+    @app.post("/settings/teams/unassigned", include_in_schema=False)
+    async def unassigned_form(request: Request, p: Principal = Depends(admin)) -> Response:
+        """Cases with no product yet: visible to Engineers too (so someone triages), or only to those who see every product."""
+        form = await form_of(request, p)
+        accounts.update_settings({"unassigned_cases_visible": (form.get("visible") or [""])[-1] == "on"}, by=p.id)
+        if wants_json(request):
+            return JSONResponse({"ok": True, "saved": "Saved"})
+        return RedirectResponse("/settings/teams?done=saved", status_code=303)
+
+    @app.post("/settings/teams/connectors/{name}", include_in_schema=False)
+    async def share_connector_form(name: str, request: Request, p: Principal = Depends(admin)) -> Response:
+        """Share a personal connector (kept in the database) with one team, or keep it private to its owner and Admins."""
+        form = await form_of(request, p)
+        store = getattr(athena, "connector_store", None)
+        team_id = (form.get("team") or [""])[-1]
+        try:
+            if store is None or store.get(name) is None:
+                raise AccountError("only connectors kept in Athena can be shared here; edit athena.yaml for the others")
+            if team_id and access.team(team_id) is None:
+                raise AccountError("no such team")
+            store.update(name, by=p.id, shared_with_team_id=team_id or None)
+        except AccountError as e:
+            if wants_json(request):
+                return JSONResponse({"ok": False, "error": str(e)}, status_code=422)
+            return RedirectResponse(f"/settings/teams?error={quote(str(e))}", status_code=303)
+        if wants_json(request):
+            return JSONResponse({"ok": True, "saved": "Saved"})
+        return RedirectResponse("/settings/teams?done=saved", status_code=303)
 
     @app.post("/settings/teams", include_in_schema=False)
     async def create_team_form(request: Request, p: Principal = Depends(admin)) -> Response:
@@ -76,8 +150,26 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if team is None:
             raise HTTPException(404, "no such team")
         prods = products()
-        return page(request, "settings_team.html", p, team=team_row(access, team, prods), users=accounts.list(include_disabled=False),
-                    products=list(prods.values()), levels=levels_by(f"team:{team.id}"), labels=ROLE_LABELS)
+        row = team_row(access, team, prods)
+        people = People(athena)
+        reach = []
+        for uid in row["members"]:
+            u = accounts.get(uid)
+            if u is None or u.disabled:
+                continue
+            own, teams_ = people.levels(uid)
+            cells = []
+            for x in row["products"]:
+                if ROLE_MAX_LEVEL.get(u.role, 0) == 0:
+                    cells.append({"name": x["name"] or x["slug"], "text": "never approves", "level": None})
+                    continue
+                level, source = people.level_on(u, x["id"], own, teams_)
+                cells.append({"name": x["name"] or x["slug"], "level": level,
+                              "text": {"own": "their own level", "team": "from a team", "account": "their usual level"}[source]})
+            reach.append({"user": u, "cells": cells})
+        return page(request, "settings_team.html", p, team=row, users=accounts.list(include_disabled=False),
+                    products=list(prods.values()), levels=levels_by(f"team:{team.id}"), labels=ROLE_LABELS, caps=ROLE_MAX_LEVEL,
+                    reach=reach, done=request.query_params.get("done", ""))
 
     @app.post("/settings/teams/{team_id}", include_in_schema=False)
     async def team_form(team_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
@@ -99,10 +191,16 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     async def user_access_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
         form = await form_of(request, p)
         try:
+            if accounts.get(user_id) is None:
+                raise AccountError("no such account")
             access.set_user_teams(user_id, form.get("teams", []), by=p.id)
             save_levels(form, by=p.id, user_id=user_id)
         except (AccountError, ValueError) as e:
+            if wants_json(request):
+                return JSONResponse({"ok": False, "error": str(e)}, status_code=422)
             return RedirectResponse(f"/settings/users/{user_id}?error={quote(str(e))}", status_code=303)
+        if wants_json(request):
+            return JSONResponse({"ok": True, "saved": "Saved"})
         return RedirectResponse(f"/settings/users/{user_id}?done=access", status_code=303)
 
     # ----- JSON -----------------------------------------------------------------------

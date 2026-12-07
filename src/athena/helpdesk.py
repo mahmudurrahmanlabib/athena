@@ -1,0 +1,158 @@
+"""Round 10: Athena keeps the state of a helpdesk conversation, not its text.
+
+The helpdesk (FreeScout today) holds the conversation. Athena keeps who owns it, its status, when the customer started
+waiting, and who replied when. Connectors report three things for every conversation:
+
+- a customer wrote (`case.message.received`, as before)
+- the team replied (`case.reply.sent`): no text, only who and when
+- the status changed (`case.status.changed`): status, assignee, number, waiting since
+
+This module holds what intake (events.py), sending (dispatch.py) and auto-send share about those: reading helpdesk
+times, finding the Athena person behind a helpdesk user, and asking whether a teammate already answered.
+
+A teammate's reply is stored as an outbound Message with an empty body (D1: Athena keeps no copy of the text). Athena's
+own sends always carry their text, so `body == ""` on an outbound message with an external id is how a reply made in
+the helpdesk is told apart from one Athena sent.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import select
+
+from .db import Message
+
+if TYPE_CHECKING:
+    from .db import Database
+
+log = logging.getLogger("athena.helpdesk")
+
+ATHENA = "athena"  # cases.last_reply_by when Athena sent the last reply
+
+
+def parse_time(value: Any) -> datetime | None:
+    """A helpdesk timestamp (ISO 8601, "Z" or an offset) as naive UTC, the way db.now() keeps times; None if unreadable."""
+    if isinstance(value, datetime):
+        return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo else value
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+def iso(value: datetime | None) -> str | None:
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ") if value else None
+
+
+def is_team_reply(m: Message) -> bool:
+    """A reply a teammate made in the helpdesk (recorded without its text), not one Athena sent."""
+    return m.direction == "outbound" and not (m.body or "") and bool(m.external_id)
+
+
+def team_answered(s: Any, case_id: str, fallback: datetime) -> Message | None:
+    """The reply a teammate made in the helpdesk after the customer's last message on this case, if any (session `s`).
+    Then whatever Athena drafted for that message is already answered. Without a customer message, `fallback` (when
+    the draft was written) is the line."""
+    last_in = s.scalars(select(Message.created_at).where(Message.case_id == case_id, Message.direction == "inbound")
+                        .order_by(Message.created_at.desc())).first()
+    since = last_in or fallback
+    rows = s.scalars(select(Message).where(Message.case_id == case_id, Message.direction == "outbound",
+                                           Message.created_at >= since).order_by(Message.created_at))
+    return next((m for m in rows if is_team_reply(m)), None)
+
+
+def status_after(current: str, helpdesk_status: str | None) -> str | None:
+    """The case status a helpdesk status leads to, or None when the case stays as it is.
+    closed (or spam) there → closed here; pending there (waiting on the customer) → awaiting_customer; active there
+    reopens a case that was resolved or closed here."""
+    from .events import OPEN_STATUSES
+
+    status = str(helpdesk_status or "").strip().lower()
+    if status in ("closed", "spam"):
+        return "closed" if current != "closed" else None
+    if status == "pending":
+        return "awaiting_customer" if current in OPEN_STATUSES and current != "awaiting_customer" else None
+    if status == "active":
+        return "investigating" if current in ("resolved", "closed") else None
+    return None
+
+
+def helpdesk_users(db: Database, connector: str) -> dict[str, dict[str, str]]:
+    """FreeScout's user list as the connector last read it: {user id: {"name", "email"}} (connectors/freescout.py)."""
+    found = db.kv_get("connections", f"freescout:{connector}") or {}
+    return {str(k): dict(v) for k, v in (found.get("users") or {}).items() if isinstance(v, dict)}
+
+
+def person_for(db: Database, identity: Any, source: str, by: dict[str, Any] | None) -> str | None:
+    """The Athena person behind a helpdesk user, or None.
+
+    `by` is what the connector knows: {"external_user_id", "name", "email"}. In order:
+    1. someone who connected their own FreeScout as that user (freescout_people.fs_user.id)
+    2. an Athena account or reviewer with that email (the event's email, else the connector's cached user list)
+    """
+    by = by or {}
+    ext = str(by.get("external_user_id") or "").strip()
+    if ext:
+        try:
+            from .freescout_people import FreeScoutPerson
+
+            with db.session() as s:
+                for row in s.scalars(select(FreeScoutPerson)):
+                    if str((row.fs_user or {}).get("id") or "") == ext:
+                        return row.user_id
+        except Exception:  # noqa: BLE001 - no freescout_people table (accounts off): fall back to the email
+            log.debug("freescout_people not available for %s", ext)
+    email = str(by.get("email") or "").strip().lower()
+    if not email and ext:
+        email = str(helpdesk_users(db, source).get(ext, {}).get("email") or "").strip().lower()
+    if email and identity is not None:
+        try:
+            person = identity.find_by_email(email)
+        except Exception:  # noqa: BLE001 - an identity provider without email lookup
+            person = None
+        if person is not None:
+            return str(person.id)
+    return None
+
+
+def freescout_user_id(db: Database, connector: str, user_id: str | None) -> str | None:
+    """The FreeScout user id of an Athena person, to send or assign as them (round 10), or None: the user they connected
+    their own FreeScout as (freescout_people), else the FreeScout user with their account's email (the cached list)."""
+    if not user_id:
+        return None
+    try:
+        from .freescout_people import FreeScoutPerson
+
+        with db.session() as s:
+            row = s.get(FreeScoutPerson, user_id)
+            if row is not None and (row.fs_user or {}).get("id") is not None:
+                return str(row.fs_user["id"])
+    except Exception:  # noqa: BLE001 - no freescout_people table (accounts off): fall back to the email
+        log.debug("freescout_people not available for %s", user_id)
+    try:
+        from .db_accounts import User
+
+        with db.session() as s:
+            account = s.get(User, user_id)
+            email = (account.email or "").strip().lower() if account is not None else ""
+    except Exception:  # noqa: BLE001 - no accounts table
+        email = ""
+    if not email:
+        return None
+    return next((uid for uid, u in helpdesk_users(db, connector).items() if str(u.get("email") or "").strip().lower() == email), None)
+
+
+def display_name(db: Database, source: str, by: dict[str, Any] | None) -> str:
+    """How to name the helpdesk user who replied, for the case record."""
+    by = by or {}
+    name = str(by.get("name") or "").strip()
+    if not name and by.get("external_user_id"):
+        name = str(helpdesk_users(db, source).get(str(by["external_user_id"]), {}).get("name") or "").strip()
+    return (name or f"{source} user {by.get('external_user_id') or ''}".strip())[:200]

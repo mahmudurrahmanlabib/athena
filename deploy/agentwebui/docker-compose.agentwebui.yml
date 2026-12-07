@@ -15,6 +15,12 @@
 #   ATHENA_CONSOLE_COOKIE=athena_session        # one sign-in for the chat and the console
 #   ATHENA_CONSOLE_URL=https://athena.example.com/account
 # and in athena.yaml, web.trusted_proxies: [<this project's Docker network>] so sign-in limits see the real address.
+# Claude Code itself as a second agent, for the people named, each on their own connected Claude sign-in (Connect
+# your AI) and in their own folder; also in agentwebui.env:
+#   AGENT_CLAUDE_COMMAND=/opt/athena/bin/athena ai-exec --person {person} claude-code -- claude-agent-acp
+#   AGENT_CLAUDE_NAME=Claude Code
+#   AGENT_CLAUDE_CWD=/work/people/{person}
+#   AGENT_CLAUDE_PEOPLE=sam@example.com          # comma list of emails or account ids
 services:
   agentwebui:
     build:
@@ -22,6 +28,8 @@ services:
       dockerfile: deploy/agentwebui/Dockerfile
       additional_contexts:
         agentwebui: ${AGENTWEBUI_SRC:-./webui}
+      args:
+        AGENTS: ${ATHENA_AGENTS:-claude}   # the CLIs people connect their own AI to (Claude Code, Codex); their chats run here
     restart: unless-stopped
     env_file: [.env, agentwebui.env]   # Athena's secrets reach `athena acp`, which AgentWebUI starts
     environment:
@@ -30,6 +38,9 @@ services:
       ATHENA_URL: http://athena:8088
       ATHENA_REVIEWER: lead
       ATHENA_REVIEWER_TOKEN: ${ATHENA_LEAD_TOKEN:?set ATHENA_LEAD_TOKEN in .env}
+      # `athena acp` runs here: the same data folder (people's own AI sign-ins) and console changes as the athena service.
+      ATHENA_DATA_DIR: /athena-data
+      ATHENA_OVERRIDE: /athena-data/athena.override.yaml
     ports:
       - "127.0.0.1:3000:3000"   # on the server only: ssh -L 3000:127.0.0.1:3000 <server>
     volumes:
@@ -37,7 +48,7 @@ services:
       - athena-data:/athena-data
       - agentwebui-data:/data
       - agentwebui-home:/home/agentwebui
-      - agentwebui-work:/work
+      - agentwebui-work:/work   # FILES_ROOTS; each Athena product's folder is /work/products/<slug> (PRODUCTS_DIR)
 
   web:
     image: nginxinc/nginx-unprivileged:1.31.7-alpine

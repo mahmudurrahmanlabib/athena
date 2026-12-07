@@ -1,9 +1,14 @@
 // Everything the screens do: load, send, stream, stop, answer, retry, switch, and move between screens.
-import { api, readEvents, store, local, navigate, toast, ApiError, readBase64, saveFile } from './lib.js';
+import { api, readEvents, store, local, navigate, toast, ApiError, readBase64, saveFile, initialState } from './lib.js';
 import { logoUrl } from './brand.js';
+import { loadChatPrefs } from './prefs.js';
+import { forget as forgetPeople } from './athena-share.js';
+import { forgetLoaded } from './athena-home.js';
 
 export async function loadConfig() {
+  const mine = session;
   const config = await api('/api/config');
+  if (mine !== session) return config;
   store.set({ config });
   followChecks(config);
   return config;
@@ -23,21 +28,68 @@ export function followChecks(config, tries = 0) {
   }, 1000);
 }
 
+// The chat list is asked for again every 15 seconds and after each change. It is sent with the tag of the list on
+// screen, so while nothing changed the server answers an empty 304. The tag only stands for the list it came with:
+// once anything else puts a list in the store, the next ask is a plain one. Answers can arrive out of order on a slow
+// link, so only the newest ask's answer is used.
+let listed = { chats: null, etag: '' };
+let asked = 0;
+
+// --- who is signed in ---
+
+// Each sign-out (or another person signing in on this browser) starts a new session here. Work begun in an earlier one
+// (a reply being read, a chat being made) checks this before it touches the screen.
+let session = 0;
+const streams = new Set(); // the AbortController of each reply this page is reading
+
+// Back to a blank page for the next person: their replies stop being read (they carry on running on the server), and
+// everything kept about them goes: the open chat, the list, the unsent draft, Athena's data, the people directory.
+// What this browser looks like (appearance, sidebar, the chat settings) and how sign-in works here are kept.
+export function resetSession() {
+  session++;
+  for (const reading of streams) reading.abort();
+  streams.clear();
+  clearTimeout(following);
+  asked++;
+  listed = { chats: null, etag: '' };
+  forgetPeople();
+  forgetLoaded();
+  const s = store.get();
+  store.reset({
+    ...structuredClone(initialState),
+    prefs: s.prefs, sidebar: s.sidebar, chatPrefs: { ...loadChatPrefs(null), instructions: '' }, toasts: s.toasts, offline: s.offline,
+    authMode: s.authMode, passwordRequired: s.passwordRequired, emailRequired: s.emailRequired, oneSignIn: s.oneSignIn,
+    consoleUrl: s.consoleUrl,
+  });
+}
+
+export function setChats(chats, etag = '') {
+  const chat = store.get().chat;
+  const fresh = chat && chats.find((c) => c.id === chat.id);
+  const patch = fresh && (fresh.title !== chat.title || fresh.pinned !== chat.pinned || fresh.archived !== chat.archived || fresh.project_id !== chat.project_id)
+    ? { chats, chat: { ...chat, title: fresh.title, pinned: fresh.pinned, archived: fresh.archived, project_id: fresh.project_id } } : { chats };
+  store.set(patch);
+  listed = { chats, etag };
+}
+
 export async function loadChats() {
+  const mine = ++asked;
   try {
-    const chats = await api('/api/chats');
-    const chat = store.get().chat;
-    const fresh = chat && chats.find((c) => c.id === chat.id);
-    const patch = fresh && (fresh.title !== chat.title || fresh.pinned !== chat.pinned || fresh.archived !== chat.archived || fresh.project_id !== chat.project_id)
-      ? { chats, chat: { ...chat, title: fresh.title, pinned: fresh.pinned, archived: fresh.archived, project_id: fresh.project_id } } : { chats };
-    store.set(patch);
+    const etag = store.get().chats === listed.chats ? listed.etag : '';
+    const response = await api('/api/chats', { raw: true, etag });
+    if (mine !== asked || response.status === 304) return;
+    const chats = await response.json();
+    if (mine === asked) setChats(chats, response.headers.get('ETag') || '');
   }
-  catch (e) { if (e.status !== 401) store.set({ offline: e.status === 0 }); }
+  catch (e) { if (e.status !== 401 && mine === asked) store.set({ offline: e.status === 0 }); }
 }
 
 export async function loadProjects() {
-  try { store.set({ projects: await api('/api/projects') }); }
-  catch { /* the sidebar shows none */ }
+  const mine = session;
+  try {
+    const projects = await api('/api/projects');
+    if (mine === session) store.set({ projects });
+  } catch { /* the sidebar shows none */ }
 }
 
 export function targets(config = store.get().config) {
@@ -109,17 +161,19 @@ export function newChat(target, { temporary = false, project = null } = {}) {
 }
 
 export async function openChat(id) {
+  const mine = session;
   if (store.get().chat?.id !== id) store.set({ chat: { id, loading: true, messages: [] } });
   try {
     const chat = await api(`/api/chats/${id}`);
-    if (store.get().route.id !== id) return;
+    if (mine !== session || store.get().route.id !== id) return;
     store.set({ chat });
     if (chat.running && !store.get().live[id]?.following) {
       setLive(id, { running: true, parts: [], following: true });
       const response = await api(`/api/chats/${id}/events`, { raw: true });
-      follow(id, response);
+      follow(id, response, mine);
     }
   } catch (e) {
+    if (mine !== session) return;
     if (e.status === 404) store.set({ chat: { id, missing: true, messages: [] } });
     else if (e.status !== 401) store.set({ chat: { id, error: e.message, messages: [] } });
   }
@@ -181,11 +235,15 @@ function agentState(chat, live) {
   return next;
 }
 
-async function follow(id, response) {
+async function follow(id, response, mine = session) {
+  if (mine !== session) { response?.body?.cancel().catch(() => {}); return; } // signed out while it was asked for
+  const reading = new AbortController();
+  streams.add(reading);
   let queue = [];
   let scheduled = false;
   const flush = () => {
     scheduled = false;
+    if (mine !== session) return;
     const events = queue;
     queue = [];
     let live = store.get().live[id] || { parts: [] };
@@ -216,10 +274,13 @@ async function follow(id, response) {
     await readEvents(response, (event) => {
       queue.push(event);
       if (!scheduled) { scheduled = true; requestAnimationFrame(flush); }
-    });
+    }, reading.signal);
   } catch {
     // The connection dropped; the reply keeps running on the server and the chat picks it up again on open.
+  } finally {
+    streams.delete(reading);
   }
+  if (mine !== session) return;
   if (queue.length) flush();
   const live = store.get().live[id];
   if (live?.running) {
@@ -233,6 +294,7 @@ async function follow(id, response) {
 // a new version of an earlier message.
 export async function send(text, { target, cwd, files = [], config, project, temporary, edit, title: name } = {}) {
   const state = store.get();
+  const mine = session;
   let chat = state.chat;
   try {
     if (!chat || state.route.name !== 'chat') {
@@ -244,6 +306,7 @@ export async function send(text, { target, cwd, files = [], config, project, tem
         ...(prefs.maxTokens ? { max_tokens: prefs.maxTokens } : {}),
       } : config;
       chat = await api('/api/chats', { method: 'POST', body: { target, cwd, config: modelConfig, project_id: project || undefined, temporary: !!temporary, title: name || undefined } });
+      if (mine !== session) return false;
       const title = name || (text || files[0]?.name || '').split('\n')[0].slice(0, 60);
       chat = { ...chat, title };
       store.set({ chat: { ...chat, messages: [], running: true }, draftTarget: null, draftTemporary: false });
@@ -257,10 +320,12 @@ export async function send(text, { target, cwd, files = [], config, project, tem
     }
     setLive(chat.id, { running: true, parts: [], error: null, following: true, sentAt: Date.now(), voice: state.voice?.active });
     const response = await api(`/api/chats/${chat.id}/messages`, { method: 'POST', body: { text, files: files.map((f) => f.id), edit: edit ?? undefined }, raw: true });
+    if (mine !== session) { response?.body?.cancel().catch(() => {}); return false; }
     if (!chat.temporary) loadChats();
-    await follow(chat.id, response);
+    await follow(chat.id, response, mine);
     return true;
   } catch (e) {
+    if (mine !== session) return false;
     if (chat?.id) setLive(chat.id, { running: false, following: false });
     toast(e instanceof ApiError ? e.message : 'Couldn’t send the message.');
     if (edit != null && chat?.id) openChat(chat.id);
@@ -283,10 +348,12 @@ export async function retry(chatId) {
     store.set({ chat: { ...chat, messages } });
   }
   setLive(chatId, { running: true, parts: [], error: null, following: true, sentAt: Date.now() });
+  const mine = session;
   try {
     const response = await api(`/api/chats/${chatId}/retry`, { method: 'POST', raw: true });
-    await follow(chatId, response);
+    await follow(chatId, response, mine);
   } catch (e) {
+    if (mine !== session) return;
     setLive(chatId, { running: false, following: false });
     toast(e.message);
     openChat(chatId);
@@ -366,7 +433,10 @@ export async function switchModel(chatId, target) {
   } catch (e) { toast(e.message); }
 }
 
+// A rename, pin, archive or move: a chat list asked for before the change shows the chat as it was, so its answer is
+// dropped (`asked` moves on) and the list is asked for again once the change is in.
 export async function updateChat(id, patch, done) {
+  asked++;
   try {
     const updated = await api(`/api/chats/${id}`, { method: 'PATCH', body: patch });
     const chat = store.get().chat;
@@ -380,7 +450,7 @@ export async function updateChat(id, patch, done) {
 export const renameChat = (id, title) => updateChat(id, { title });
 export const pinChat = (id, pinned) => updateChat(id, { pinned }, pinned ? 'Pinned.' : 'Unpinned.');
 export const archiveChat = (id, archived) => updateChat(id, { archived }, archived ? 'Archived. Find it under Archived in the sidebar.' : 'Moved back to your chats.');
-export const moveToProject = (id, projectId) => updateChat(id, { project_id: projectId || '' }, projectId ? 'Moved to the project.' : 'Removed from the project.');
+export const moveToProject = (id, projectId) => updateChat(id, { project_id: projectId || '' }, projectId ? 'Moved to the product.' : 'Removed from the product.');
 
 export async function cloneChat(id) {
   try {
@@ -427,7 +497,7 @@ export async function saveProject(id, fields) {
   try {
     const project = await api(id ? `/api/projects/${id}` : '/api/projects', { method: id ? 'PATCH' : 'POST', body: fields });
     await loadProjects();
-    toast(id ? 'Project saved.' : `Created ${project.name}.`);
+    toast(id ? 'Product saved.' : `Created ${project.name}.`);
     return project;
   } catch (e) { toast(e.message); return null; }
 }
@@ -436,7 +506,7 @@ export async function deleteProject(id) {
   try {
     await api(`/api/projects/${id}`, { method: 'DELETE' });
     await Promise.all([loadProjects(), loadChats()]);
-    toast('Project deleted. Its chats are kept.');
+    toast('Product deleted. Its chats are kept.');
   } catch (e) { toast(e.message); }
 }
 

@@ -28,7 +28,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     cfg.models = [ModelChoice(id="local", provider="openai", name="llama3", base_url="http://127.0.0.1:11434/v1")]
     a = Athena(cfg, client=FakeClient([]))
     a.accounts.hasher = FAST
-    for email, role in (("ada@example.com", "admin"), ("kim@example.com", "lead")):
+    for email, role in (("ada@example.com", "admin"), ("kim@example.com", "lead"), ("eve@example.com", "engineer")):
         user, temp = a.accounts.create(email=email, role=role, by="test")
         a.accounts.change_password(user.id, temp, PW)
     return a
@@ -110,10 +110,13 @@ def test_settings_validation(athena):
         athena.background.update({"colour": "blue"}, by="ada")
 
 
-def test_settings_page_and_api_are_for_admins(athena):
+def test_settings_page_and_api_are_for_admins_and_leads(athena):
     with TestClient(create_app(athena, run_loop=False)) as c:
+        c.post("/api/auth/login", json={"email": "eve@example.com", "password": PW})
+        assert c.get("/api/background").status_code == 403  # an Engineer
+        c.cookies.clear()
         c.post("/api/auth/login", json={"email": "kim@example.com", "password": PW})
-        assert c.get("/api/background").status_code == 403
+        assert c.get("/api/background").status_code == 200  # a Lead (round 8)
         c.cookies.clear()
         c.post("/api/auth/login", json={"email": "ada@example.com", "password": PW})
         assert c.get("/api/background").json()["settings"]["mode"] == "default"

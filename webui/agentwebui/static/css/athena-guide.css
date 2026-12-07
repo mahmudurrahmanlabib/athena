@@ -1,0 +1,82 @@
+/* "How Athena works" (#/athena/guide, athena-guide.js). Athena-specific, in its own file so upstream merges stay easy.
+   Tokens from tokens.css only, so it follows every theme, light and dark. The contents sit beside the text when the
+   page is wide enough (a container query: the sidebar takes its share first), and above it otherwise, one row of
+   links per part that scrolls sideways, so the contents stay small on a phone. */
+
+.guide-wrap { display: flex; flex-direction: column; gap: 22px; container-type: inline-size; min-width: 0; }
+.guide { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; align-items: start; }
+.guide-body { display: flex; flex-direction: column; gap: 28px; min-width: 0; max-width: 760px; }
+
+/* the contents */
+.guide-toc { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; min-width: 0; }
+.guide-toc .cap { color: var(--tx-3); }
+.guide-toc-part { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.guide-toc-n { font-size: 12.5px; font-weight: 600; color: var(--tx); }
+.guide-toc ol { list-style: none; margin: 0 -16px; padding: 0 16px 2px; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.guide-toc ol::-webkit-scrollbar { display: none; }
+.guide-toc li { flex: none; }
+.guide-toc a { display: inline-flex; align-items: center; min-height: 28px; padding: 3px 9px; border-radius: 7px; border: 1px solid var(--line);
+  color: var(--tx-2); text-decoration: none; font-size: 12.5px; line-height: 1.3; white-space: nowrap; }
+.guide-toc a:hover { background: var(--bg-hover); color: var(--tx); }
+.guide-toc a.on { background: var(--ac-soft); border-color: var(--ac-line); color: var(--ac-tx); }
+
+@container (min-width: 900px) {
+  .guide { grid-template-columns: minmax(0, 1fr) 232px; gap: 36px; }
+  .guide-toc { order: 2; position: sticky; top: 4px; max-height: calc(100vh - 150px); overflow-y: auto; padding: 14px 12px; }
+  .guide-toc ol { flex-direction: column; gap: 1px; margin: 0; padding: 0; overflow: visible; }
+  .guide-toc li { flex: initial; }
+  .guide-toc a { display: flex; min-height: 26px; padding: 3px 8px; border-color: transparent; white-space: normal; }
+  .guide-toc a.on { border-color: transparent; }
+}
+
+/* the text */
+.guide-for { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 10px 14px; border-radius: 10px;
+  background: var(--info-soft); color: var(--tx-2); font-size: 13.5px; line-height: 1.5; }
+.guide-for .i { color: var(--info); flex: none; margin-top: 2px; }
+.guide-part { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.guide-part + .guide-part { padding-top: 26px; border-top: 1px solid var(--line); }
+.guide-part-head { display: flex; flex-direction: column; gap: 4px; }
+.guide-part-head .cap { color: var(--ac-tx); }
+.guide-part-head h2 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.25; }
+.guide-sec { display: flex; flex-direction: column; gap: 8px; min-width: 0; scroll-margin-top: 16px; }
+.guide-sec h3 { margin: 0; font-size: 16.5px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; }
+.guide-prose { font-size: 14.5px; line-height: 1.6; color: var(--tx-2); }
+.guide-prose strong { color: var(--tx); }
+.guide-prose .md > :last-child { margin-bottom: 0; }
+.guide-prose .md + .md, .guide-prose .md + .guide-flow, .guide-prose .guide-flow + .md { margin-top: 12px; }
+.guide-prose h4 { margin: 14px 0 6px; font-size: 14.5px; color: var(--tx); }
+.guide-prose ul, .guide-prose ol { padding-left: 22px; }
+.guide-prose li::marker { color: var(--tx-3); }
+.guide-prose td { color: var(--tx-2); }
+.guide-prose td:first-child { color: var(--tx); white-space: nowrap; }
+.guide-code { margin: 0 0 12px; padding: 12px 14px; border-radius: 10px; background: var(--code); border: 1px solid var(--line);
+  font-family: var(--font-mono); font-size: 12.5px; overflow-x: auto; }
+
+/* the diagram: one row per step, joined by a line; who does it in a pill (Athena accent, a person green) */
+.guide-flow { list-style: none; margin: 4px 0 16px; padding: 14px 16px; display: flex; flex-direction: column;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--bg-raised); }
+.guide-step { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; padding-bottom: 14px; }
+.guide-step:last-child { padding-bottom: 0; }
+.guide-step:not(:last-child)::before { content: ''; position: absolute; left: 13.5px; top: 28px; bottom: 0; width: 1px; background: var(--line-2); }
+.guide-step-n { width: 28px; height: 28px; border-radius: 999px; display: grid; place-items: center; font-size: 12.5px; font-weight: 600;
+  font-variant-numeric: tabular-nums; background: var(--bg-active); color: var(--tx-2); border: 1px solid var(--line-2); }
+.guide-step.t-athena .guide-step-n { background: var(--ac-soft); color: var(--ac-tx); border-color: var(--ac-line); }
+.guide-step.t-person .guide-step-n { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
+.guide-step-b { min-width: 0; padding-top: 3px; }
+.guide-step-t { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; color: var(--tx); font-size: 14px; line-height: 1.35; }
+.guide-step-t b { font-weight: 600; }
+.guide-who { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+  background: var(--bg-active); color: var(--tx-3); }
+.guide-step.t-athena .guide-who { background: var(--ac-soft); color: var(--ac-tx); }
+.guide-step.t-person .guide-who { background: var(--ok-soft); color: var(--ok); }
+.guide-step-b p { margin: 2px 0 0; color: var(--tx-2); font-size: 13.5px; line-height: 1.5; }
+
+.guide-foot { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding-top: 16px; border-top: 1px solid var(--line);
+  color: var(--tx-3); font-size: 12.5px; }
+.guide-foot .i { flex: none; margin-top: 2px; }
+
+@media (max-width: 760px) {
+  .guide-prose { font-size: 15px; }
+  .guide-part-head h2 { font-size: 19px; }
+  .guide-flow { padding: 12px; }
+}

@@ -1,7 +1,10 @@
-"""Background work (PRD R17): what runs Athena's proactive work when nobody's personal Claude plan may.
+"""Background work (PRD R17): what runs Athena's proactive work.
 
-Personal plans can't do overnight triage or proactive drafts for other people's cases, so an Admin picks one mode
-(`features: {background_work: true}`; Settings → Background or /api/background):
+An Admin picks one mode (`features: {background_work: true}`; Settings → Background or /api/background):
+- owner_ai: each waiting ticket is drafted on the own AI (Claude Code or Codex) of the person who owns it: its
+  assignee, else the person Athena suggested for it (assign.py). A person's AI only ever runs with that person's own
+  sign-in, only for tickets they own, only while they allow it, and never more than their daily cap (Connect your AI;
+  runtime._dispatch_work, ai_connections.background_ok). Tickets nobody owns wait for a person;
 - default: today's behaviour, the configured model (`model:` in athena.yaml) runs proactive work;
 - supervisor_only: no model at all; the supervisor still runs SLAs, follow-ups and reminders;
 - org_api_key: the configured model on the organization's own key, with a monthly budget (tokens and, given prices,
@@ -17,21 +20,37 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from .db import AgentRun, Case, now
 
 if TYPE_CHECKING:
     from .runtime import Athena
 
-Mode = Literal["default", "supervisor_only", "org_api_key", "local_model", "wait_for_engineer"]
+Mode = Literal["owner_ai", "default", "supervisor_only", "org_api_key", "local_model", "wait_for_engineer"]
 MODES: dict[str, str] = {
+    "owner_ai": "Each ticket is drafted on its owner's own AI (Claude Code or Codex); tickets whose owner has none wait for a person",
     "default": "The configured model runs proactive work (as before)",
     "supervisor_only": "No model: the supervisor keeps SLAs, follow-ups and reminders going; people do the work",
     "org_api_key": "The configured model on the organization's API key, with a monthly budget",
     "local_model": "A local or self-hosted model from `models:` runs proactive work",
     "wait_for_engineer": "No model in the background: work waits as quests for the next engineer's Claude session",
 }
+
+# The modes as people see them (Setup → Connect AI and Settings → Background), in this order.
+MODE_CHOICES: tuple[tuple[str, str, str], ...] = (
+    ("owner_ai", "Each owner's own AI", "A waiting ticket is drafted on the AI of the person who owns it, within their daily "
+                                        "limit. Nobody's plan is used for someone else's tickets."),
+    ("default", "Same model", "Overnight triage and proactive drafts use Athena's model, on the same key."),
+    ("org_api_key", "Org key + budget", "Athena's model on the organization's own key, with a monthly budget. "
+                                        "The team hears at 80% and at 100%."),
+    ("local_model", "Local model", "A local model such as Ollama or vLLM does the overnight work. Nothing leaves your "
+                                   "network."),
+    ("wait_for_engineer", "Wait for a person", "No model at night. Cases that need work wait as quests for the next "
+                                               "engineer who signs in with their own Claude."),
+    ("supervisor_only", "Supervisor only", "No model in the background. The supervisor keeps SLAs, follow-ups and "
+                                           "reminders going."),
+)
 
 
 class BackgroundSettings(BaseModel):
@@ -46,6 +65,26 @@ class BackgroundSettings(BaseModel):
 
 class BackgroundError(Exception):
     pass
+
+
+NUMBERS = ("monthly_token_budget", "usd_per_million_input", "usd_per_million_output", "monthly_usd_budget")
+
+
+def form_changes(data: dict[str, str], *, full: bool) -> dict[str, Any]:
+    """The background form (templates/_background.html) as changes for Background.update. The setup wizard's short
+    form (full=False) sends only what the chosen mode uses; Settings → Background sends prices and a dollar budget too."""
+    mode = data.get("mode") or "default"
+    changes: dict[str, Any] = {"mode": mode, "pause_when_over": data.get("pause_when_over") == "on"}
+    keys = NUMBERS if full else (("monthly_token_budget",) if mode == "org_api_key" else ())
+    for key in keys:
+        raw = (data.get(key) or "").strip().replace(",", "").replace("$", "")
+        try:
+            changes[key] = (int(float(raw)) if key == "monthly_token_budget" else float(raw)) if raw else None
+        except ValueError:
+            raise BackgroundError(f"{key.replace('_', ' ')}: {raw!r} isn't a number") from None
+    if full or mode == "local_model":
+        changes["model_id"] = data.get("model_id") or None
+    return changes
 
 
 class Background:
@@ -87,7 +126,8 @@ class Background:
         return s.model_id if s.mode == "local_model" else None
 
     async def hold(self, cases: list[Case]) -> str | None:
-        """Called before the proactive loop starts runs. A reason means: don't run the model this tick."""
+        """Called before the proactive loop starts runs. A reason means: don't run the model this tick. owner_ai holds
+        nothing here: the loop decides per ticket whose AI may draft it."""
         s = self.settings()
         if s.mode == "supervisor_only":
             return "supervisor_only"
@@ -131,13 +171,27 @@ class Background:
         with self.db.session() as s:
             tin, tout, runs = s.execute(select(func.coalesce(func.sum(AgentRun.input_tokens), 0),
                                                func.coalesce(func.sum(AgentRun.output_tokens), 0), func.count())
-                                        .where(AgentRun.started_at >= start)).one()
+                                        .where(AgentRun.started_at >= start, _team_runs())).one()
         s_ = self.settings()
         usd = None
         if s_.usd_per_million_input is not None and s_.usd_per_million_output is not None:
             usd = round(tin / 1e6 * s_.usd_per_million_input + tout / 1e6 * s_.usd_per_million_output, 2)
         return {"month": start.strftime("%Y-%m"), "runs": runs, "input_tokens": int(tin), "output_tokens": int(tout),
                 "tokens": int(tin + tout), "usd": usd}
+
+    def daily_usage(self, at: datetime | None = None) -> list[dict[str, Any]]:
+        """This month so far, one entry per day (UTC): tokens and runs. Days without runs count zero."""
+        at = at or now()
+        start = at.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        days = [{"day": d, "tokens": 0, "runs": 0} for d in range(1, at.day + 1)]
+        with self.db.session() as s:
+            rows = s.execute(select(AgentRun.started_at, AgentRun.input_tokens, AgentRun.output_tokens)
+                             .where(AgentRun.started_at >= start, _team_runs())).all()
+        for started, tin, tout in rows:
+            if started is not None and 1 <= started.day <= len(days):
+                days[started.day - 1]["tokens"] += int(tin or 0) + int(tout or 0)
+                days[started.day - 1]["runs"] += 1
+        return days
 
     def budget_used(self, s: BackgroundSettings | None = None, usage: dict[str, Any] | None = None) -> float | None:
         """The share of the monthly budget used (1.0 = all of it), the larger of tokens and dollars."""
@@ -172,4 +226,10 @@ class Background:
         s = self.settings()
         usage = self.month_usage()
         return {"settings": s.model_dump(), "modes": MODES, "usage": usage, "budget_used": self.budget_used(s, usage),
-                "waiting": self.waiting(), "models": sorted(self.athena.brain.choices)}
+                "waiting": self.waiting(), "models": sorted(self.athena.brain.choices),
+                "waiting_on": self.db.kv_get("background", "waiting_on") if s.mode == "owner_ai" else None}
+
+
+def _team_runs() -> Any:
+    """Runs the team pays for: not a person's own AI (`personal:…`, ai_connections.py), which their own plan pays for."""
+    return or_(AgentRun.model.is_(None), AgentRun.model.not_like("personal:%"))

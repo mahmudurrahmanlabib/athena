@@ -1,8 +1,7 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'webhooks' %}
 {% block title %}Webhooks{% endblock %}
 {% block content %}
-<h1>Settings</h1>
-{% set tab = 'webhooks' %}{% include "settings_nav.html" %}
+<h1>Webhooks</h1>
 <p class="note">Inbound webhook endpoints: a URL and secret per sender, each feeding one inbox. Secrets are shown once, when created or rotated. Add or change endpoints with <code>/api/webhook-endpoints</code> (see docs/CONNECTORS.md).</p>
 <table>
 <tr><th>Name</th><th>Inbox</th><th>Reads as</th><th>Auth</th><th>URL</th><th>Last delivery</th><th>Status</th></tr>

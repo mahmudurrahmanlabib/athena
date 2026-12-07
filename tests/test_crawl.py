@@ -165,3 +165,30 @@ def test_same_site_ignores_www_but_not_other_hosts():
 def test_code_blocks_stay_literal():
     md = html_to_markdown("<main><pre><code>uvx <a href='/x'>ruff@0.9</a> check\n</code></pre></main>").markdown
     assert md == "```\nuvx ruff@0.9 check\n```"
+
+
+async def test_rate_limits_outages_and_timeouts_are_transient_but_missing_pages_are_not():
+    site = Site({
+        f"{BASE}/robots.txt": (200, "User-agent: *\nDisallow: /docs/private/\n", {"content-type": "text/plain"}),
+        f"{BASE}/docs/": page("Home", links=("/docs/busy", "/docs/down", "/docs/slow", "/docs/missing", "/docs/private/x", "/docs/away",
+                                             "/docs/file")),
+        f"{BASE}/docs/busy": (429, "slow down", {"content-type": "text/plain"}),
+        f"{BASE}/docs/down": (503, "maintenance", {"content-type": "text/plain"}),
+        f"{BASE}/docs/away": (302, "", {"location": "https://other.example.org/"}),
+        f"{BASE}/docs/file": (200, "zip", {"content-type": "application/zip"}),
+    })
+    handle = site.handle
+
+    def timing_out(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/docs/slow"):
+            raise httpx.ConnectTimeout("timed out", request=request)
+        return handle(request)
+
+    site.client = httpx.AsyncClient(transport=httpx.MockTransport(timing_out))
+    c, _ = crawler(site)
+    result = await c.crawl(f"{BASE}/docs/")
+    assert [p.title for p in result.pages] == ["Home"]
+    assert set(result.skipped) == {f"{BASE}/docs/{p}" for p in ("busy", "down", "slow", "missing", "nav-only", "private/x",
+                                                                       "away", "file")}
+    assert result.transient == 3  # 429, 503 and the timeout; not the 404s, robots.txt, the off-site redirect or the zip
+    assert not result.capped

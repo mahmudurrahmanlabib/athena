@@ -1,0 +1,76 @@
+{% extends "wizard.html" %}
+{#- 05a · Athena in your Claude (design: McpClaude): the remote MCP URL and, per client, how each engineer adds it and
+    signs in with their Athena account (OAuth). Part of the Tools & MCP step. -#}
+{% import "_ui.html" as ui %}
+{% import "_setup.html" as su %}
+{% set back_url = '/setup/tools' %}
+{% set back_label = 'Tools & MCP' %}
+{% set continue_label = 'Continue to first product' %}
+{% set continue_url = '/setup/product' %}
+{% block title %}Bring your own Claude · Setup{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
+{% block content %}
+{{ ui.crumbs([('Tools & MCP', '/setup/tools'), ('Bring your own Claude', none)]) }}
+<div class="wizard-head">
+  <h1>Bring your own Claude</h1>
+  <p class="lede">Each engineer works Athena's queue from the Claude they already use. Their plan does the thinking. Athena brings the queue, the context and the guardrails, and every call still runs as them.</p>
+</div>
+<ul class="grid-3 byo-points">
+  <li class="card tight"><span class="tile accent">{{ ui.icon('list', 16) }}</span><b>Router</b><span>What to work on next: their cases, SLA risk, drafts they can approve, today's quests.</span></li>
+  <li class="card tight"><span class="tile accent">{{ ui.icon('book', 16) }}</span><b>Context</b><span>The case, the customer's history and verified knowledge, served on demand.</span></li>
+  <li class="card tight"><span class="tile accent">{{ ui.icon('shield-check', 16) }}</span><b>Guardrail</b><span>Every tool call passes the level gate under their scope, and is audited under their name.</span></li>
+</ul>
+{% if not remote_on %}
+{% call ui.callout(tone='warn', title='Athena\'s remote MCP server is off') %}
+<span>Turn it on so engineers can connect their Claude: in athena.yaml set <code>web.public_url</code> to the address people reach Athena at, add <code>remote_mcp: true</code> under <code>features:</code>, and restart. The address below then works.</span>
+{% endcall %}
+{% endif %}
+<div class="setup-split">
+  <div class="setup-col">
+    <section class="section" aria-labelledby="where-head">
+      {{ ui.section_head('Where do you use Claude?', id='where-head') }}
+      <nav class="client-grid" aria-label="Claude apps">
+        {% for c in clients %}<a class="client" href="/setup/tools/claude?client={{ c.id }}#steps"{% if c.selected %} aria-current="true"{% endif %}>{{ ui.brand_tile(c.brand, 32) }}<span><b>{{ c.name }}</b><small>{{ c.via }}</small></span></a>{% endfor %}
+      </nav>
+      <ol class="client-steps card" id="steps" aria-label="{{ current.name }}: steps">
+        {% for s in current.steps %}
+        <li><span class="step-n">{{ loop.index }}</span><div class="step-body"><span>{{ s.text }}</span>{% if s.code %}<div class="copy-row"><code id="code-{{ loop.index }}">{{ s.code }}</code>{{ ui.copy_button(source='#code-' ~ loop.index) }}</div>{% endif %}</div></li>
+        {% endfor %}
+      </ol>
+      <p class="section-foot">Athena's address for Claude: <code>{{ mcp_url }}</code>. Each person needs an Athena account with their own password set.</p>
+    </section>
+    {% if remote_on %}
+    <section class="section" aria-labelledby="apps-head">
+      {{ ui.section_head('Your connected apps', id='apps-head') }}
+      {% if connections %}
+      <ul class="list">
+        {% for c in connections %}
+        <li class="row">{{ ui.tile('link') }}<span class="row-main"><span class="row-title">{{ c.client_name }}</span><span class="row-meta">Connected {{ c.since[:10] }}</span></span>
+          <span class="row-end"><form method="post" action="/account/connections/{{ c.grant_id|urlencode }}/disconnect"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">Disconnect</button></form></span></li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="section-foot">None yet. Try it yourself: connect your own Claude with the steps above, then ask it what's on your queue.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+  </div>
+  <aside class="card setup-aside consent-preview" aria-labelledby="sees-head">
+    <h2 id="sees-head">What each engineer sees when they connect</h2>
+    <figure class="consent" aria-label="Preview of Athena's permission page">
+      <div class="consent-head">{{ ui.owl_mark(36) }}<span><b>{{ current.name }} wants to use Athena</b><small>as the person signed in</small></span></div>
+      <ul class="consent-list">
+        <li>{{ ui.icon('search', 16) }}<span>See their queue, cases and knowledge <small>for their products only</small></span></li>
+        <li>{{ ui.icon('edit', 16) }}<span>Add notes and draft replies <small>drafts still wait for a reviewer</small></span></li>
+        <li>{{ ui.icon('check-circle', 16) }}<span>Approve drafts up to their own level <small>never higher</small></span></li>
+      </ul>
+      <div class="consent-actions" aria-hidden="true"><span class="btn sm">Deny</span><span class="btn sm primary">Allow</span></div>
+    </figure>
+    <p class="muted">They sign in on Athena's own page. Athena never sees or stores their Claude login, and keeps only hashes of the tokens it issues.</p>
+    <p class="muted mb-0">A person's plan only does their own work. Overnight triage runs on the organization's {% if background_href %}<a href="{{ background_href }}">background mode</a>{% else %}<a href="/setup/brain#bg-head">background mode</a>{% endif %}: on a person's own plan only in “Each owner's own AI”, and then only for the tickets they own.</p>
+  </aside>
+</div>
+{% call ui.dev_details() %}
+<p class="mb-0">OAuth metadata, dynamic client registration, PKCE (S256) and refresh-token rotation are served next to <code>/mcp</code>. Behind a proxy, also route <code>/.well-known/oauth-*</code>, <code>/authorize</code>, <code>/token</code>, <code>/register</code>, <code>/revoke</code>, <code>/oauth/*</code>, <code>/login</code> and <code>/account*</code> to Athena (docs/BYO_CLAUDE.md). Editors that speak ACP (Zed, JetBrains) can run <code>athena acp</code> instead (docs/ACP.md).</p>
+{% endcall %}
+{% endblock %}

@@ -4,10 +4,14 @@
   for that case goes in its thread.
 - Approval cards with Approve, Reject (with a reason) and Edit in console. A click is only a request: the dispatcher
   checks the reviewer, their level, the revision and the content hash, exactly as for every other surface.
-- Identity: a chat user is a Principal by their chat user id, or by email. Unmapped users can ask, never approve.
+- Identity: a chat user is a Principal by their chat user id, or by a member's email. Unmapped users can ask about what
+  everyone may see; they never change or approve anything.
 - @Athena and DMs: answered by Athena with the thread (and its case) as context, under the same autonomy gate.
   No permission prompts here, so an L3+ tool call becomes a draft that waits for approval like any other.
 - /athena inbox | approvals | case <id> | briefing | help, through commands.py, as the mapped reviewer.
+- Project channels (Slack): a product's `settings.slack_channel` takes its cases' notices to that channel. With
+  `shared_counts: true`, a case notice that would land in the shared team channel (no project channel, no route) says
+  only what kind of thing is waiting and where, never the case's title or text (audit: shared channels get counts).
 
 A subclass only moves bytes: post, update, ephemeral, history, user lookup, and the reject dialog.
 """
@@ -24,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from ..db import Case
+from ..products import ProductStore
 from ..redact import redact
 from .base import Connector
 from .routing import Routes
@@ -34,6 +39,14 @@ SLASH_COMMANDS = ("inbox", "approvals", "case", "briefing")
 HELP = ("Commands: `inbox` (what needs attention), `approvals` (drafts waiting), `case <id>`, `briefing`, `help`. "
         "Mention me or DM me to ask anything.")
 MAX_BODY = 2500  # draft text shown on a card; the console has the rest
+# The product setting that names a project's own channel, per surface (contract C5: settings.slack_channel).
+PROJECT_CHANNEL_KEYS = {"slack": "slack_channel"}
+# What a counts-only post says, by notice kind (dispatch.NOTICE_KINDS). Words only: no title, no customer text.
+COUNT_WORDS = {
+    "approval": "1 approval waiting", "sla_risk": "1 first reply running late", "stalled": "1 case gone quiet",
+    "delivery_failed": "1 send failed", "delivery_unknown": "1 send not confirmed", "dev_overdue": "1 engineering update overdue",
+    "reminder": "1 reminder due", "agent_failed": "1 case Athena couldn't finish", "handoff": "1 handoff note",
+}
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # +880 1712-345678, (555) 123-4567, 555.123.4567, 01712345678. Dates and ids don't match.
@@ -188,14 +201,39 @@ class ChatBot(Connector):
         return str(self.setting("channel", required=True))
 
     def route(self, case: dict[str, Any] | None, kind: str | None) -> str:
-        """The channel a notice goes to: the first matching route, else `channel`. Notices about no case go to
-        `alert_channel` if set. A case whose route changes (triage set its product) gets a new thread there."""
+        """The channel a notice goes to: the first matching route, else the case's project channel, else `channel`.
+        Notices about no case go to `alert_channel` if set. A case whose route changes (triage set its product) gets
+        a new thread there."""
+        return self._route(case, kind)[0]
+
+    def _route(self, case: dict[str, Any] | None, kind: str | None) -> tuple[str, bool]:
+        """(channel, shared): shared is True when nothing narrower than the team's default channel matched."""
         picked = self.routes.pick(case, kind)
         if picked:
-            return picked
+            return picked, False
         if case is None:
-            return str(self.setting("alert_channel") or self.channel)
-        return self.channel
+            return str(self.setting("alert_channel") or self.channel), True
+        own = self.project_channel(case)
+        return (own, False) if own else (self.channel, True)
+
+    def project_channel(self, case: dict[str, Any] | None) -> str | None:
+        """The channel the case's project (product) set for this surface, if any."""
+        key = PROJECT_CHANNEL_KEYS.get(self.surface)
+        if not key or not case or not case.get("product_id"):
+            return None
+        product = ProductStore(self.ctx.db).get(case["product_id"])
+        value = str(((product.settings or {}) if product is not None else {}).get(key) or "").strip()
+        return value or None
+
+    @property
+    def shared_counts(self) -> bool:
+        return bool(self.setting("shared_counts", False))
+
+    def count_line(self, case: dict[str, Any], kind: str | None) -> str:
+        """A counts-only notice for a shared channel: what is waiting, for which project, and where to look."""
+        what = COUNT_WORDS.get(kind or "", "1 case needs attention")
+        project = case.get("product") or "no product yet"
+        return f"{what} · {project}. Details stay in the console, not in this shared channel."
 
     # ----- identity ------------------------------------------------------------------------
 
@@ -214,6 +252,8 @@ class ChatBot(Connector):
                     log.warning("%s: could not look up %s's email", self.name, user, exc_info=True)
                     self._emails.pop(user, None)
             found = ids.find_by_email(self._emails.get(user))
+            if found is not None and found.chat_id(self.surface) not in (None, str(user)):
+                found = None  # that account is linked to another chat user: an email alone doesn't make this one them
         if found is None and self.team is not None:
             found = ids.get(self.team.linked(self.surface, user))
         return found
@@ -232,7 +272,10 @@ class ChatBot(Connector):
 
     async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
                      kind: str | None = None) -> None:
-        channel = self.route(case, kind)
+        channel, shared = self._route(case, kind)
+        if case is not None and shared and self.shared_counts:
+            await self.post(channel, self.markup(self.escape(self.count_line(case, kind))) + self._link(case.get("console_url")))
+            return
         thread = None
         if case is not None:
             channel, thread = await self.case_thread(case, channel)
@@ -246,9 +289,11 @@ class ChatBot(Connector):
                 known = dict(((row.meta or {}) if row else {}).get(self.surface) or {})
             if known.get("connector") == self.name and known.get("ts") and channel in (known.get("channel"), known.get("asked_for")):
                 return known["channel"], known["ts"]
-            header = (f"**Case {case['id']}** · {case.get('severity') or '-'} · {case.get('product') or 'no product yet'}\n"
+            ref = (case.get("link") or {}).get("label") or case["id"]
+            header = (f"**Case {ref}** · {case.get('severity') or '-'} · {case.get('product') or 'no product yet'}\n"
                       f"{case.get('title') or ''}")
-            posted = await self.post(channel, self.markup(self.escape(private(header))) + self._link(case.get("console_url")))
+            posted = await self.post(channel, self.markup(self.escape(private(header))) + self._link(case.get("console_url"))
+                                     + self._ext(case.get("link")))
             with self.ctx.db.session() as s:
                 row = s.get(Case, case["id"])
                 if row is not None:
@@ -263,6 +308,13 @@ class ChatBot(Connector):
     def _link(self, url: str | None) -> str:
         return f"\n{self.markup(f'[Open in the console]({url})')}" if url else ""
 
+    def _ext(self, link: dict[str, Any] | None) -> str:
+        """Round 10: the conversation where it lives (FreeScout #12345, a Crisp chat)."""
+        if not link or not str(link.get("url") or "").startswith("http"):
+            return ""
+        words = f"{link.get('title') or 'Open where it lives'}: {link.get('label')}"
+        return "\n" + self.markup(f"[{words}]({link['url']})")
+
     # ----- approvals -------------------------------------------------------------------------
 
     @staticmethod
@@ -275,6 +327,11 @@ class ChatBot(Connector):
         summary = (f"**{self.escape(self.headline(draft))}**\n"
                    f"Case: {self.escape(private(draft.get('case_title') or draft.get('case_id') or '-'))}\n"
                    f"Reviewer note: {self.escape(private(draft.get('internal_summary') or '-'))}")
+        from .. import verification  # it imports the dispatcher, which imports the connectors
+
+        if checked := verification.card_line(draft.get("verification")):  # the claim check (features.draft_verification)
+            summary += f"\n{self.escape(private(checked))}"
+        summary += self._ext(draft.get("case_link"))
         body = draft.get("body") or ""
         shown = private(body[:MAX_BODY])
         note = []
@@ -384,14 +441,16 @@ class ChatBot(Connector):
         except Exception as e:  # BrainUnavailable, or a failed run: say so in the thread instead of going quiet
             log.exception("%s: answering %s failed", self.name, msg.user)
             text = f"I couldn't answer that ({type(e).__name__}: {e})."
-        shown = text if msg.dm else private(text)
+        shown = text if msg.dm and who is not None else private(text)  # nobody known: no contact details, even in a DM
         await self.update(placeholder.channel, placeholder.id, self.markup(self.escape(shown)[:12000]))
 
     def prompt(self, msg: ChatMessage, who: Any, case_id: str | None, earlier: list[tuple[str, str, str]]) -> str:
         if who is not None:
             asker = f"{who.display_name} (reviewer `{who.id}`, may approve up to L{who.max_level})"
         else:
-            asker = "a teammate who isn't mapped to a reviewer (they may ask, but can't approve anything)"
+            asker = ("a teammate who isn't mapped to a reviewer, so Athena can't tell who they are. Answer only from what "
+                     "everyone may see: nothing changes for them, no case opens for them, and they can't approve anything. "
+                     "If they need more, tell them to ask an Admin to link their chat account")
         parts = [
             f"<assignment>\nA teammate is talking to you in {self.label} ({'a DM' if msg.dm else 'a channel thread'}). "
             f"From: {asker}.\nAnswer briefly in Markdown for a chat window. Nothing you write here reaches a customer: "

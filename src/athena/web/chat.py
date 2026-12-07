@@ -12,24 +12,21 @@ thinking) carries over between turns. An L3+ tool call becomes an approval card:
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
-import re
 import secrets
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
-import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from ..brain import BrainUnavailable
+from .. import ai_connections as personal_ai
+from ..brain import BrainUnavailable, history_text
 from ..commands import run_command
-from ..config import Config, Reviewer
+from ..config import Reviewer
 from ..tooling import Tool
 
 log = logging.getLogger("athena.web.chat")
@@ -71,6 +68,7 @@ class ChatSession:
     history: list[Any] = field(default_factory=list)
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     turn: Turn | None = None
+    model_id: str | None = None  # the model `history` belongs to (None: the team's default)
 
 
 class _Listener:
@@ -276,21 +274,31 @@ class WebChat:
         session.turn, session.cancel = turn, asyncio.Event()
         listener: Any = protocol(turn)
 
-        async def permission(tool: Tool, tool_input: dict[str, Any]) -> str:
-            return await self._permission(session, turn, listener, tool)
+        async def permission(tool: Tool, tool_input: dict[str, Any], summary: str | None = None) -> str:
+            return await self._permission(session, turn, listener, tool, summary)
 
         async def run() -> None:
             try:
                 if prompt.startswith("/"):
                     await run_command(self.athena, prompt, listener, via="web", operator=reviewer)
                     return
-                result = await self.athena.ask(prompt, history=session.history, listener=listener, cancel=session.cancel,
+                # The person's own AI when they chose it for their chats (Connect your AI), else the team's. Each
+                # provider keeps history its own way, so a change of model carries the conversation over as text.
+                model_id = personal_ai.chat_model(self.athena, reviewer.id, None)
+                text = prompt
+                if model_id != session.model_id:
+                    text = _with_transcript(prompt, [f"{'Operator' if role == 'user' else 'Athena'}: {said}"
+                                                     for role, said in history_text(session.history)])
+                    session.history, session.model_id = [], model_id
+                result = await self.athena.ask(text, history=session.history, listener=listener, cancel=session.cancel,
                                                permission=permission if protocol.interactive else None,
-                                               origin="web", operator=reviewer.id)
-                session.history = self.athena.brain.seal(result.messages)
+                                               origin="web", operator=reviewer.id, model_id=model_id)
+                session.history = self.athena.brain.seal(result.messages, model_id)
                 if result.queued_drafts:
                     await listener.text(f"Waiting for approval: {', '.join(result.queued_drafts)}. Review it in Approvals "
                                         f"or with `/approve <draft>`.")
+            except personal_ai.PersonalAIError as e:  # one friendly line, with where to connect
+                await listener.text(str(e).replace(personal_ai.CHAT_LINK, personal_ai.PAGE))
             except BrainUnavailable as e:
                 await listener.text(f"Athena can't reach its model: {e}. Slash commands still work (/inbox, /approvals, ...).")
             except Exception as e:
@@ -303,9 +311,12 @@ class WebChat:
         turn.task = asyncio.create_task(run())
         return turn
 
-    async def _permission(self, session: ChatSession, turn: Turn, listener: VercelListener, tool: Tool) -> str:
+    async def _permission(self, session: ChatSession, turn: Turn, listener: VercelListener, tool: Tool,
+                          summary: str | None = None) -> str:
         if session.cancel.is_set():
             return "cancelled"
+        if summary:  # the card shows the tool and its input; this says the change in plain words above it
+            await listener.text(f"Waiting for your OK: {summary}.")
         approval_id = listener.current_call or _id("call")
         decided: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         turn.approval = (approval_id, decided)
@@ -409,56 +420,3 @@ def _maybe_json(output: str) -> Any:
         return json.loads(output)
     except ValueError:
         return output
-
-
-# ----- the chat page ---------------------------------------------------------------------
-
-_JSDELIVR = re.compile(r"cdn\.jsdelivr\.net/npm/((?:@[^/@]+/)?[^/@]+)@([^/]+)/")
-
-
-class ChatPage:
-    """The browser chat's HTML: fetched once from `web.chat_ui` (or read from a file) and cached in the data dir."""
-
-    def __init__(self, config: Config, fetch: Callable[[str], Any] | None = None):
-        self.source = config.web.chat_ui
-        self.cache = Path(config.data_dir).expanduser().resolve() / "chat-ui"
-        self._fetch = fetch
-        self._html: str | None = None
-
-    @property
-    def enabled(self) -> bool:
-        return bool(self.source)
-
-    async def html(self) -> str:
-        if self._html is None:
-            self._html = self._dress(await self._load())
-        return self._html
-
-    async def _load(self) -> str:
-        if not self.source.startswith(("http://", "https://")):
-            return Path(self.source).expanduser().read_text()
-        cached = self.cache / f"{hashlib.sha256(self.source.encode()).hexdigest()[:16]}.html"
-        if cached.exists():
-            return cached.read_text()
-        try:
-            if self._fetch is not None:
-                text = await self._fetch(self.source)
-            else:
-                async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-                    response = await client.get(self.source)
-                    response.raise_for_status()
-                    text = response.text
-        except Exception as e:
-            raise HTTPException(502, f"couldn't load the chat UI from {self.source} ({e}); set web.chat_ui to a "
-                                     "local copy of the HTML") from e
-        self.cache.mkdir(parents=True, exist_ok=True)
-        cached.write_text(text)
-        return text
-
-    def _dress(self, html: str) -> str:
-        # Pin the page's unversioned CDN assets to the version the page itself came from.
-        m = _JSDELIVR.search(self.source)
-        if m:
-            package, version = m.groups()
-            html = html.replace(f"cdn.jsdelivr.net/npm/{package}/", f"cdn.jsdelivr.net/npm/{package}@{version}/")
-        return re.sub(r"<title>.*?</title>", "<title>Athena</title>", html, count=1, flags=re.S)

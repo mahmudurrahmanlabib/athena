@@ -2,15 +2,43 @@
 {% set c = snap.case %}
 {% block title %}{{ c.title }}{% endblock %}
 {% block content %}
-<h1>{{ c.title }}</h1>
-<div class="actions" style="margin-top:-8px;margin-bottom:16px">
-  <span class="chip">{{ c.id }}</span><span class="chip">{{ c.kind }}</span><span class="chip">{{ c.status.replace('_',' ') }}</span>
-  <span class="chip {{ c.severity }}">{{ c.severity }}</span>{% if c.product %}<span class="chip">{{ c.product }}</span>{% endif %}
+{% import "_ui.html" as ui %}
+{% call ui.page_head(c.title) %}<form method="post" action="/ui/cases/{{ c.id }}/work"><input type="hidden" name="token" value="{{ csrf }}"><button>{{ ui.icon('refresh', 16) }}Draft a reply</button></form>{% endcall %}
+<div class="cluster fx-case-chips">
+  {% if c.link %}<a class="chip chip-ext" href="{{ c.link.url }}" target="_blank" rel="noopener" title="{{ c.link.title }}">{{ c.link.label }} ↗</a>{% endif %}
+  <span class="chip{% if c.link %} muted{% endif %}" title="Athena's case id">{{ c.id }}</span><span class="chip">{{ c.kind }}</span><span class="chip">{{ c.status.replace('_',' ') }}</span>
+  <span class="chip {{ c.severity }}">{{ c.severity if c.severity_set_by or c.kind != 'customer' else 'unrated' }}</span>{% if c.product %}<span class="chip">{{ c.product }}</span>{% endif %}
   {% if c.channel %}<span class="chip">via {{ c.channel }}</span>{% endif %}
+  {% if c.mailbox %}<span class="chip" title="FreeScout mailbox">{{ c.mailbox }} mailbox</span>{% endif %}
   {% for f in snap.flags or [] %}<span class="chip flag {{ f.type }}" title="{{ f.reason }}">{{ f.label }}</span>{% endfor %}
-  <form method="post" action="/ui/cases/{{ c.id }}/work"><input type="hidden" name="token" value="{{ csrf }}"><button>Ask Athena to look again</button></form>
 </div>
+{% if request.query_params.get('msg') %}<p class="note sla-said" role="status">{{ request.query_params.get('msg') }}</p>{% endif %}
+{% if sla %}
+<div class="panel sla-panel tone-{{ sla.tone }}">
+  <b>{{ 'Overdue' if sla.overdue else ('Missed the target' if sla.left_min <= 0 else 'Waiting on us') }}</b>
+  <span>{{ sla.words }} · {{ sla.left_words }}{% if sla.severity_words %} · {{ sla.severity_words }}{% endif %}</span>
+  <span>{% if sla.holder %}{{ 'You have it' if sla.mine else sla.holder_name ~ (' is on it' if sla.claimed else ' owns it') }}{% else %}Nobody owns it{% endif %}{% if sla.drafting_by %} · {{ sla.drafting_by }} is drafting in the helpdesk{% endif %}</span>
+  {% if not sla.mine %}<span class="cluster">
+    {% for verb, label in (('take', 'Take it'), ('claim', "I'm on it"), ('pass', 'Not me')) %}<form method="post" action="/ui/cases/{{ c.id }}/sla/{{ verb }}"><input type="hidden" name="token" value="{{ csrf }}"><button{% if verb == 'take' %} class="primary"{% endif %}>{{ label }}</button></form>{% endfor %}
+  </span>{% endif %}
+</div>
+{% endif %}
 {% if snap.customer %}<p class="note">Customer: {{ snap.customer.name or '—' }} {% if snap.customer.email %}&lt;{{ snap.customer.email }}&gt;{% endif %}</p>{% endif %}
+{% if tech %}
+<div class="panel tech-level">
+  <b>Technical level</b> <span>{{ tech.label or 'Not set' }}</span>
+  {% if tech.may_change %}<form method="post" action="/ui/cases/{{ c.id }}/technical-level" class="cluster">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="do" value="set">
+    <label for="tech-level-pick" class="sr-only">Technical level</label>
+    <select id="tech-level-pick" name="level"><option value=""{% if not tech.level %} selected{% endif %}>Not set</option>{% for v in tech.levels %}<option value="{{ v }}"{% if tech.level == v %} selected{% endif %}>{{ v|capitalize }}</option>{% endfor %}</select>
+    <button>Save</button>
+  </form>{% endif %}
+  {% if tech.suggestion %}<p class="note">Athena suggests <b>{{ tech.suggestion.label }}</b>{% if tech.suggestion.reason %}: {{ tech.suggestion.reason }}{% endif %}. Nothing changes until a person confirms it.</p>
+  {% if tech.may_change %}<span class="cluster">
+    {% for verb, label in (('confirm', 'Confirm'), ('dismiss', 'Dismiss')) %}<form method="post" action="/ui/cases/{{ c.id }}/technical-level"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="do" value="{{ verb }}"><input type="hidden" name="level" value="{{ tech.suggestion.level }}"><button{% if verb == 'confirm' %} class="primary"{% endif %}>{{ label }}</button></form>{% endfor %}
+  </span>{% endif %}{% endif %}
+</div>
+{% endif %}
 {% if c.summary %}<div class="panel"><b>Athena's summary</b><pre class="body">{{ c.summary }}</pre></div>{% endif %}
 {% if c.root_cause %}<div class="panel"><b>Root cause</b><pre class="body">{{ c.root_cause }}</pre><b>Resolution</b><pre class="body">{{ c.resolution }}</pre></div>{% endif %}
 
@@ -19,15 +47,15 @@
 {% if snap.engineering_issues %}
 <h2>Engineering</h2>
 <table><tr><th>Issue</th><th>State</th><th>Owner</th><th>Next update</th></tr>
-{% for i in snap.engineering_issues %}<tr><td><a href="{{ i.url }}">{{ i.title or i.url }}</a></td><td>{{ i.state }}</td><td>{{ i.owner or '—' }}</td><td>{{ i.next_update_due or '—' }}</td></tr>{% endfor %}
+{% for i in snap.engineering_issues %}<tr><td>{% if i.url and i.url.startswith(("http://", "https://")) %}<a href="{{ i.url }}">{{ i.title or i.url }}</a>{% else %}{{ i.title or i.url }}{% endif %}</td><td>{{ i.state }}</td><td>{{ i.owner or '—' }}</td><td>{{ i.next_update_due or '—' }}</td></tr>{% endfor %}
 </table>
 {% endif %}
 
 <h2>Conversation</h2>
 {% for m in snap.messages_newest_first %}
-<div class="msg {{ m.direction }}"><div class="meta">{{ m.direction }} · {{ m.author }} · {{ m.at }}</div><pre class="body">{{ m.body }}</pre></div>
+<div class="msg {{ m.direction }}"><div class="meta">{{ m.direction }} · {{ m.author }} · {{ (m.at|string|replace('T', ' '))[:16] }}</div><pre class="body">{{ m.body }}</pre></div>
 {% endfor %}
 
 <h2>Activity</h2>
-<table>{% for a in snap.recent_activity %}<tr><td>{{ a.at }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td></tr>{% endfor %}</table>
+<table>{% for a in snap.recent_activity %}<tr><td class="nowrap">{{ (a.at|string|replace('T', ' '))[:16] }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td></tr>{% endfor %}</table>
 {% endblock %}

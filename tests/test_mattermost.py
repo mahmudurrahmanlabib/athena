@@ -45,7 +45,9 @@ class FakeMattermost:
             return httpx.Response(200, json={"id": "BOT"})
         if path.startswith("/users/"):
             uid = path.rsplit("/", 1)[-1]
-            return httpx.Response(200, json={"id": uid, "email": {"mmagent": "agent@example.com"}.get(uid, "")})
+            email = "agent@example.com" if uid in ("mmagent", "mmunverified", "mmguest") else ""
+            return httpx.Response(200, json={"id": uid, "email": email, "email_verified": uid != "mmunverified",
+                                             "roles": "system_guest" if uid == "mmguest" else "system_user"})
         if path.endswith("/thread") or path.endswith("/posts"):
             return httpx.Response(200, json=self.thread)
         return httpx.Response(200, json={})
@@ -121,6 +123,13 @@ async def test_buttons_go_through_the_dispatcher(tmp_path):
     with athena.db.session() as s:
         assert s.scalars(select(Approval).where(Approval.draft_id == d.id)).one().via == "mattermost"
         assert s.scalars(select(AuditEvent).where(AuditEvent.action == "approval.unmapped_user")).one().actor == "mattermost:mmstranger"
+
+
+async def test_an_unverified_or_guest_email_is_not_the_account_with_that_email(tmp_path):
+    athena, bot, fake = build(tmp_path)
+    assert (await bot.principal("mmagent")).id == "agent"
+    assert await bot.principal("mmunverified") is None  # anyone can type an address Mattermost never checked
+    assert await bot.principal("mmguest") is None  # a guest from outside the team
 
 
 async def test_email_mapping_and_reject_with_a_reason(tmp_path):

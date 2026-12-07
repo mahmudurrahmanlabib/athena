@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from . import permissions
 from .dispatch import DispatchError
+from .identity import read_only, read_only_words
 from .providers.base import Listener
 from .reports import daily_briefing
 from .scope import scope_for
@@ -23,6 +25,11 @@ COMMANDS = [
 ]
 SURFACES = {"acp": "ACP", "cli": "the terminal", "web": "the web chat", "slack": "Slack", "mattermost": "Mattermost"}
 TEAM_CHAT = ("slack", "mattermost")  # approvals there are buttons on the card, not /approve
+CHANGES = ("approve", "reject", "work", "tick")  # what a Viewer (anyone read-only) may not run
+# The permission each one needs besides "change" (Settings → Roles & permissions): approving takes the right to approve
+# (the dispatcher checks the level too); working a case and a proactive cycle, working cases.
+NEEDS = {"approve": "approve", "reject": "approve", "work": "work_cases", "tick": "work_cases"}
+NEEDS_WORDS = {"approve": "approve customer replies", "work_cases": "work cases"}
 
 
 async def run_command(athena: Any, text: str, listener: Listener, *, via: str, operator: Any | None = None) -> str:
@@ -35,16 +42,22 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
     if operator is None:
         operator = next((r for r in athena.config.reviewers if r.acp), None)
     say = listener.text
-    scope = scope_for(athena.identity.get(operator.id) if operator is not None else None)
+    who = athena.identity.get(operator.id) if operator is not None else None
+    scope = scope_for(who)
     try:
-        if name == "inbox":
+        if name in CHANGES and read_only(who):  # a Viewer's chat only reads (round 8)
+            await say(f"{read_only_words(who)}, so /{name} isn't for you. An Admin, Lead or Engineer can do it.")
+        elif name in CHANGES and permissions.lacks(who, NEEDS[name]):
+            await say(f"Your role doesn't {NEEDS_WORDS[NEEDS[name]]} here, so /{name} isn't for you. "
+                      f"{permissions.holders_words(NEEDS[name])} can do it.")
+        elif name == "inbox":
             cases, incidents = athena.attention_queue()
             cases = [c for c in cases if scope.allows_case(c)]
             lines = [f"- `{c.id}` [{c.severity}] {c.title} — {c.status}" for c in cases[:30]]
             lines += [f"- `{i.id}` incident: {i.title} — {i.status}" for i in incidents]
             await say("Needs attention:\n" + ("\n".join(lines) if lines else "nothing right now."))
         elif name == "approvals":
-            drafts = athena.dispatcher.pending()
+            drafts = athena.dispatcher.pending(scope=scope)
             if not drafts:
                 await say("No drafts waiting.")
             for d in drafts:

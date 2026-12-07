@@ -1,1 +1,23 @@
-<nav class="tabs"><a href="/settings/users" {% if tab == 'users' %}class="on"{% endif %}>Users</a>{% if teams_on %}<a href="/settings/teams" {% if tab == 'teams' %}class="on"{% endif %}>Teams</a>{% endif %}<a href="/settings/access" {% if tab == 'access' %}class="on"{% endif %}>Access</a>{% if connectors_on %}<a href="/settings/connectors" {% if tab == 'connectors' %}class="on"{% endif %}>Connectors</a>{% endif %}{% if inbound_on %}<a href="/settings/webhooks" {% if tab == 'webhooks' %}class="on"{% endif %}>Webhooks</a>{% endif %}{% if setup_on %}<a href="/settings/health" {% if tab == 'health' %}class="on"{% endif %}>Health</a><a href="/setup" {% if tab == 'setup' %}class="on"{% endif %}>Setup</a>{% endif %}{% if background_on %}<a href="/settings/background" {% if tab == 'background' %}class="on"{% endif %}>Background</a>{% endif %}{% if request.app.state.companions is defined and request.app.state.companions.services %}<a href="/settings/services" {% if tab == 'services' %}class="on"{% endif %}>Services</a>{% endif %}<a href="/settings/sign-ins" {% if tab == 'sign-ins' %}class="on"{% endif %}>Sign-ins</a></nav>
+{#- The console's own Settings nav, beside the page (not in the chat app's frame, where the Settings home lists the same
+    sections). Entries and their groups come from web/ui.py (SETTINGS_LINKS, SETTINGS_SECTIONS); an entry shows when
+    its route exists and the person's role may open it. -#}
+{% import "_ui.html" as ui %}
+{%- set groups = settings_groups(settings_links(request, me)) %}
+<nav class="subnav" aria-label="Settings">
+  <a class="subnav-back" href="/">{{ ui.icon('chevron-left', 14) }}Back to console</a>
+  <a class="subnav-link" href="/settings"{% if tab is defined and tab == 'home' %} aria-current="page"{% endif %}>{{ ui.tile('grid', 'sm') }}<span class="label">All settings</span></a>
+  {%- for g in groups if not g.fold %}
+  <span class="eyebrow">{{ g.title }}</span>
+  {%- for l in g.links %}
+  <a class="subnav-link" href="{{ l.href }}"{% if tab is defined and tab == l.key %} aria-current="page"{% endif %}>{{ ui.tile(l.icon, 'sm') }}<span class="label">{{ l.label }}</span>{% if l.count is not none %}<span class="count">{{ l.count }}</span>{% endif %}</a>
+  {%- endfor %}
+  {%- endfor %}
+  {%- for g in groups if g.fold %}
+  <details class="subnav-dev"{% if tab is defined and tab in (g.links|map(attribute='key')|list) %} open{% endif %}>
+    <summary class="subnav-link">{{ ui.tile('code', 'sm') }}<span class="label">{{ g.title }}</span>{{ ui.icon('chevron-down', 14) }}</summary>
+    {%- for l in g.links %}
+    <a class="subnav-link" href="{{ l.href }}"{% if tab is defined and tab == l.key %} aria-current="page"{% endif %}>{{ ui.tile(l.icon, 'sm') }}<span class="label">{{ l.label }}</span></a>
+    {%- endfor %}
+  </details>
+  {%- endfor %}
+</nav>

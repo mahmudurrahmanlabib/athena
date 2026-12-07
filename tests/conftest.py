@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -48,9 +51,50 @@ def make_config(tmp_path: Any, **overrides: Any) -> Config:
         connectors=[ConnectorConfig(type="fake", name="desk")],
         proactive={"daily_briefing_hour": None},
     )
+    # The first-reply target these tests were written against (round 10 made 8 h, for unrated tickets, the default;
+    # test_owner_sla_r10.py covers that).
+    cfg.policy.first_response_minutes = 30
     for k, v in overrides.items():
         setattr(cfg, k, v)
+    _copy_template_db(cfg, tmp_path)
     return cfg
+
+
+# One migrated database per test session (per xdist worker), copied into each test's folder by make_config, so a test
+# doesn't spend a quarter of a second creating tables and running every migration. ATHENA_TEST_TEMPLATE_DB=0 turns it
+# off. Tests that build their own Database or Athena from another config still create theirs from scratch.
+_TEMPLATE_DB: Path | None = None
+
+
+def _copy_template_db(cfg: Config, tmp_path: Any) -> None:
+    if _TEMPLATE_DB is None or cfg.database_url or str(cfg.data_dir) != str(tmp_path):
+        return
+    target = Path(tmp_path) / "athena.db"
+    # A folder the test hasn't made yet stays as it is, and a second make_config on the same folder (a restart)
+    # keeps that test's own data.
+    if target.parent.is_dir() and not target.exists():
+        shutil.copyfile(_TEMPLATE_DB, target)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _template_db(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    global _TEMPLATE_DB
+    if os.environ.get("ATHENA_TEST_TEMPLATE_DB", "1") == "0":
+        yield None
+        return
+    from sqlalchemy import text
+
+    from athena.db import Database
+
+    path = tmp_path_factory.mktemp("template-db") / "athena.db"
+    db = Database(f"sqlite:///{path}")
+    db.create_all()
+    with db.engine.begin() as conn:  # everything into the main file, so copying that one file is the whole database
+        conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
+    db.engine.dispose()
+    _TEMPLATE_DB = path
+    yield path
+    _TEMPLATE_DB = None
 
 
 class FakeClient:
@@ -79,6 +123,16 @@ def response(*blocks: Any, stop_reason: str | None = None) -> Any:
         stop_reason = "tool_use" if any(b.type == "tool_use" for b in blocks) else "end_turn"
     return SimpleNamespace(content=list(blocks), stop_reason=stop_reason,
                            usage=SimpleNamespace(input_tokens=100, output_tokens=20, cache_read_input_tokens=0))
+
+
+@pytest.fixture(autouse=True)
+def _default_permissions() -> Any:
+    """Each test starts from the default roles & permissions (permissions.use is process-wide, like scope.use)."""
+    from athena import permissions
+
+    permissions.use(None)
+    yield
+    permissions.use(None)
 
 
 @pytest.fixture

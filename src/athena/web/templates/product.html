@@ -1,83 +1,170 @@
-{% extends "base.html" %}
+{% extends 'settings_layout.html' if is_lead else 'base.html' %}
+{#- One project (product): where it stands, its logo, what Athena reads, the brief, its settings and who works it. -#}
+{% import "_ui.html" as ui %}
+{% import "projects_macros.html" as pj %}
+{% set tab = 'projects' %}
+{% set auto_send = p.auto_send %}
+{% set access_back = '/products/' ~ p.id %}
 {% block title %}{{ p.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/projects.js?v={{ static_v() }}" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs(([('Settings', '/settings')] if is_lead else []) + [('Products', '/settings/projects' if is_lead else '/products'), (p.name, none)]) }}{% endblock %}
 {% block content %}
-<h1>{{ p.name }}</h1>
-<p class="note">{{ p.slug }} · {{ p.id }} · {{ p.knowledge_entries }} knowledge entries{% if p.onboarded_at %} · onboarded {{ p.onboarded_at }}{% endif %}</p>
-{% if p.description %}<p>{{ p.description }}</p>{% endif %}
+{%- set o = p.onboarding %}
+<div class="pj-stack fx-container">
+  <div class="page-head fx-product-head">
+    <div class="pj-head" style="align-items:center">
+      {{ ui.project_tile(product, 56) }}
+      <span class="pj-head-text"><h1 style="font-size:32px">{{ p.name }}</h1><span class="cluster" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">{{ pj.state_pill(p.state) }}{% if p.description %}<span class="pj-meta">{{ p.description[:140] }}</span>{% endif %}</span></span>
+    </div>
+    <div class="page-head-actions">
+      {% if p.state.key in ('learning', 'paused', 'interrupted', 'failed') %}<a class="btn" href="/products/{{ p.id }}/learning">See what Athena is learning</a>{% endif %}
+      {% if p.proposal %}<a class="btn primary" href="/products/{{ p.id }}/review">Review and approve{{ ui.icon('arrow-right', 16) }}</a>{% endif %}
+      {% if is_lead and p.state.key in ('new', 'live', 'review') %}
+      <form method="post" action="/ui/products/{{ p.id }}/onboard"><input type="hidden" name="token" value="{{ csrf }}"><button{% if not p.proposal and p.state.key == 'new' %} class="primary"{% endif %}>{{ ui.icon('refresh', 16) }}{{ 'Start learning' if p.state.key == 'new' else 'Learn again' }}</button></form>
+      {% endif %}
+    </div>
+  </div>
+  {% if notice %}{{ ui.callout(notice, 'ok', role='status') }}{% endif %}
+  {%- if notice and is_lead and p.state.key == 'live' and route_exists(request, '/routines/{slug}') %}
+  {#- Right after the hand-over: the "Athena's routines" flow (web/routines.py) is the next step. #}
+  {% call ui.callout(tone='info', title='Next: what Athena does on her own for ' ~ p.name) %}<span>Her routines, the daily tech watch, and the team's goals.</span><span class="callout-actions"><a class="btn sm primary" href="/routines/{{ product.slug|urlencode }}?flow=setup">Set up her routines{{ ui.icon('arrow-right', 16) }}</a></span>{% endcall %}
+  {%- endif %}
+  {% if o.error %}{{ ui.callout(o.error, 'bad', title='The last learning run stopped') }}{% endif %}
 
-<h2>Onboarding</h2>
-<div class="panel">
-  {% set o = p.onboarding %}
-  {% if o.status %}<b>{{ o.status }}</b> <span class="note">started {{ o.started_at }} by {{ o.by }}{% if o.finished_at %} · finished {{ o.finished_at }}{% endif %}</span>
-    {% if o.error %}<div class="error">{{ o.error }}</div>{% endif %}
-    {% for n in o.notes or [] %}<div class="note">{{ n }}</div>{% endfor %}
-  {% else %}<span class="note">Not run yet. Add sources, then onboard: Athena syncs them, proposes FAQs, limits and known issues, writes a cited brief, and proposes settings for you to approve.</span>{% endif %}
-  {% if is_lead %}<div class="actions" style="margin-top:10px">
-    <form method="post" action="/ui/products/{{ p.id }}/onboard"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary"{% if o.status == 'running' %} disabled{% endif %}>Onboard</button></form>
-    <form method="post" action="/ui/products/{{ p.id }}/sync"><input type="hidden" name="token" value="{{ csrf }}"><button>Sync sources now</button></form>
-  </div>{% endif %}
+  <div class="pj-stats" style="border-top:0;padding-top:0">
+    <div class="pj-stat"><span class="l">{{ ui.icon('shield-check', 15) }}Verified</span><span class="n">{{ kc.verified }}</span><span class="d">official pages Athena may quote</span></div>
+    <div class="pj-stat"><span class="l">{{ ui.icon('lock', 15) }}Internal</span><span class="n">{{ kc.internal }}</span><span class="d">never quoted to customers</span></div>
+    <div class="pj-stat"><span class="l">{{ ui.icon('sparkles', 15) }}Proposed</span><span class="n">{{ kc.proposed }}</span><span class="d">waiting for a person to verify</span></div>
+    <div class="pj-stat"><span class="l">{{ ui.icon('book', 15) }}Knowledge</span><span class="n">{{ p.knowledge_entries }}</span><span class="d">entries in all</span></div>
+  </div>
+
+  <div class="fx-split">
+    <div class="fx-split-main">
+      {% if is_lead %}
+      <form method="post" action="/products/{{ p.id }}/about" class="card tight fx-about">
+        <input type="hidden" name="token" value="{{ csrf }}">
+        <label class="field-label" for="f-about">One line about {{ p.name }}</label>
+        <div class="fx-input-btn">
+          <input type="text" id="f-about" name="description" value="{{ p.description or '' }}" maxlength="500" placeholder="What it is and who it's for">
+          <button>Save</button>
+        </div>
+        <p class="field-hint">People see it under the name on Products and in the switcher. The name stays {{ p.name }}, so Athena keeps matching cases to it.</p>
+      </form>
+      {% endif %}
+      <section class="pj-stack" style="gap:8px" aria-labelledby="sources-h">
+        {% call ui.section_head('Sources', id='sources-h') %}{% if is_lead and p.sources %}<form method="post" action="/ui/products/{{ p.id }}/sync"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ghost">{{ ui.icon('refresh', 14) }}Sync sources now</button></form>{% endif %}{% endcall %}
+        {% if p.sources %}
+        <ul class="list">
+          {% for s in p.sources %}
+          <li class="row wrap">
+            {{ ui.tile('lock' if s.trust == 'internal' else ('upload' if s.settings.uploads else 'globe'), 'sm') }}
+            <span class="row-main">
+              <span class="row-title">{% if s.url %}<a href="{{ s.url }}" rel="noopener noreferrer" target="_blank">{{ s.url }}</a>{% elif s.mcp_server %}{{ s.mcp_server }} · {{ s.settings.tool }}{% elif s.settings.uploads %}Uploaded files{% else %}{{ s.kind }}{% endif %}</span>
+              <span class="row-meta">{{ kind_labels.get(s.kind, s.kind) }} · {{ s.schedule }} · {{ s.pages }} {{ 'page' if s.pages == 1 else 'pages' }}{% if s.last_synced_at %} · read {{ s.last_synced_at.replace('T', ' ') }} UTC{% endif %}</span>
+              {% if s.last_error %}<span class="row-meta" style="color:var(--bad-tx)">{{ s.last_error }}</span>{% endif %}
+            </span>
+            <span class="row-end">{{ pj.trust(s.trust) }}{% if s.status == 'failed' %}{{ ui.pill('Failed', 'bad') }}{% elif s.status == 'syncing' %}{{ ui.pill('Reading', 'info') }}{% endif %}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}{{ ui.empty("No sources yet", "Add the product's website, docs or internal notes so Athena has something to learn from.", "globe") }}{% endif %}
+        {% if is_lead %}
+        <details class="fold">
+          <summary>{{ ui.icon('plus', 16) }}<span>Add a source</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+          <form method="post" action="/ui/products/{{ p.id }}/sources" class="pj-edit">
+            <input type="hidden" name="token" value="{{ csrf }}">
+            <div class="pj-two">
+              <div class="field"><label class="field-label" for="f-kind">Kind</label><select id="f-kind" name="kind">{% for k, l in source_kinds %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></div>
+              <div class="field"><label class="field-label" for="f-schedule">Read again</label><select id="f-schedule" name="schedule">{% for k in ['nightly', 'hourly', 'weekly', 'manual'] %}<option>{{ k }}</option>{% endfor %}</select></div>
+            </div>
+            {{ ui.field("Address", "url", placeholder="https://… (internal: a GitHub folder)", hint="Internal sources come from a GitHub docs folder or an MCP server's read tool.") }}
+            {% call ui.dev_details('MCP and crawl settings') %}
+              {{ ui.field("MCP server (internal)", "mcp_server", placeholder="notion") }}
+              {{ ui.field("Settings (JSON)", "settings", placeholder='{"tool": "search", "page_cap": 50}') }}
+            {% endcall %}
+            <div class="actions"><button class="primary">Add source</button></div>
+          </form>
+        </details>
+        <details class="fold">
+          <summary>{{ ui.icon('upload', 16) }}<span>Upload playbooks or notes</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+          <form method="post" action="/ui/products/{{ p.id }}/upload" enctype="multipart/form-data" class="pj-edit">
+            <input type="hidden" name="token" value="{{ csrf }}">
+            <div class="field"><label class="field-label" for="f-file">File</label><input type="file" id="f-file" name="file" accept=".md,.markdown,.txt,.pdf" required><p class="field-hint">Markdown, text or PDF, up to 10 MB.</p></div>
+            <div class="field"><label class="field-label" for="f-vis">Who may see it</label><select id="f-vis" name="visibility"><option value="internal">Internal: never quoted to customers</option><option value="public">Public: may be quoted</option></select></div>
+            <div class="actions"><button class="primary">Upload to knowledge</button></div>
+          </form>
+        </details>
+        {% endif %}
+      </section>
+
+      <section class="card pj-form-card" aria-labelledby="brief-h">
+        <h2 id="brief-h" class="pj-h">Brief</h2>
+        {% if sections %}
+        <div class="pj-brief">{% for sec in sections %}<section aria-label="{{ sec.title or 'Brief' }}">{% if sec.title %}<h3>{{ sec.title }}</h3>{% endif %}<ul>{% for line in sec.lines %}<li>{{ line.text }}{% for c in line.cites %}<span class="pj-cite">{{ ui.tag(c, mono=true) }}</span>{% endfor %}</li>{% endfor %}</ul></section>{% endfor %}</div>
+        <p class="pj-meta">Written {{ (p.brief_meta.generated_at or '').replace('T', ' ') }} UTC{% if p.brief_meta.model %} by {{ p.brief_meta.model }}{% endif %}. Every line cites knowledge; {{ (p.brief_meta.dropped_uncited or [])|length }} uncited {{ 'line was' if (p.brief_meta.dropped_uncited or [])|length == 1 else 'lines were' }} left out.</p>
+        {% else %}<p class="pj-muted">No brief yet. Learning writes one, citing the knowledge behind every line.</p>{% endif %}
+      </section>
+
+      {% if p.onboarded_at and p.settings.sla %}
+      <section class="card pj-form-card" aria-labelledby="applied-h">
+        <h2 id="applied-h" class="pj-h">Approved settings</h2>
+        <ul class="pj-kv">
+          <li><span class="k">First reply</span><span class="v">{% for sev, m in (p.settings.sla.first_response_minutes or {}).items()|sort %}{{ sev }} {{ m|int if m == m|int else m }} min{% if not loop.last %} · {% endif %}{% endfor %}</span></li>
+          <li><span class="k">Resolved</span><span class="v">{% for sev, h in (p.settings.sla.resolution_hours or {}).items()|sort %}{{ sev }} {{ h|int if h == h|int else h }} h{% if not loop.last %} · {% endif %}{% endfor %}</span></li>
+          <li><span class="k">Categories</span><span class="v">{{ p.categories|join(', ') or '–' }}</span></li>
+          <li><span class="k">Monitors</span><span class="v">{{ (p.settings.monitors or [])|length }}</span></li>
+          <li><span class="k">Watched pages</span><span class="v">{{ (p.settings.watched_pages or [])|length }}</span></li>
+          {% if p.tone %}<li><span class="k">Tone</span><span class="v">{{ p.tone }}</span></li>{% endif %}
+        </ul>
+        <p class="pj-meta">Approved {{ p.onboarded_at.replace('T', ' ') }} UTC. To change them, learn again and approve the new proposal.</p>
+      </section>
+      {% endif %}
+
+      {{ pj.flags(flags, p, is_lead, csrf, '/products/' ~ p.id) }}
+
+      {% include "product_access.html" %}
+    </div>
+
+    <aside class="fx-split-rail">
+      <section class="card pj-form-card" aria-labelledby="logo-h">
+        <h2 id="logo-h" class="pj-h">Logo</h2>
+        <div class="pj-head" style="align-items:center">{{ ui.project_tile(product, 64) }}<span class="pj-meta">{% if p.settings.logo %}{% if p.settings.logo_source and p.settings.logo_source != 'upload' %}From <a href="{{ p.settings.logo_source }}" rel="noopener noreferrer" target="_blank">{{ p.settings.logo_source.split('/')[2] if '//' in p.settings.logo_source else p.settings.logo_source }}</a>{% else %}Uploaded{% endif %}{% else %}No logo: the product shows its letter{% endif %}</span></div>
+        {% if is_lead %}
+        <form method="post" action="/products/{{ p.id }}/logo" enctype="multipart/form-data" class="fx-rail-form" data-project-form>
+          <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="upload">
+          <label class="fx-drop fx-drop-sm" for="f-logo" data-drop>
+            <span class="tile accent">{{ ui.icon('upload', 16) }}</span>
+            <b data-drop-title>Drop a square logo, or browse</b>
+            <span class="pj-meta" data-drop-meta>PNG, JPEG, WebP or SVG · up to 1 MB</span>
+            <input type="file" id="f-logo" name="logo" class="fx-file" accept=".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml" required data-logo-file>
+          </label>
+          <button>{{ ui.icon('upload', 16) }}Upload</button>
+        </form>
+        <form method="post" action="/products/{{ p.id }}/logo" class="fx-rail-form">
+          <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="find">
+          {{ ui.field("Or use the brand page", "brand_guidelines_url", p.settings.brand_guidelines_url or '', type='url', placeholder='https://' ~ p.slug ~ '.com/brand', required=true) }}
+          <button>{{ ui.icon('search', 16) }}Look for a logo</button>
+        </form>
+        {% if p.settings.logo %}<form method="post" action="/products/{{ p.id }}/logo" class="fx-rail-form"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="remove"><button class="ghost">Remove the logo</button></form>{% endif %}
+        {% endif %}
+      </section>
+
+      {% call ui.dev_details() %}
+        <p class="pj-muted"><code>{{ p.slug }}</code> · <code>{{ p.id }}</code>. API: <code>GET /api/products/{{ p.id }}</code>, <code>GET /api/products/{{ p.id }}/progress</code>, <code>POST /api/products/{{ p.id }}/onboard</code>.</p>
+        {% if o.status %}<p class="pj-muted">Last run: {{ o.status }}, started {{ o.started_at }} by {{ o.by }}{% if o.finished_at %}, finished {{ o.finished_at }}{% endif %}.</p>{% endif %}
+        {% if p.proposal %}
+        <p class="pj-muted">Proposal <code>{{ p.proposal.id }}</code> (draft <a href="/drafts/{{ p.proposal.draft_id }}">{{ p.proposal.draft_id }}</a>) by {{ p.proposal.created_by }} · {{ p.proposal.created_at }}</p>
+        {% if is_lead %}
+        <form method="post" action="/ui/products/{{ p.id }}/proposal">
+          <input type="hidden" name="token" value="{{ csrf }}">
+          <label class="field-label" for="f-prp">Proposal as JSON</label>
+          <textarea id="f-prp" name="settings" rows="14" style="width:100%;font-family:var(--mono);font-size:13px">{{ proposal_json }}</textarea>
+          <div class="actions"><button class="sm">Save edits as a new proposal</button></div>
+        </form>
+        {% endif %}
+        {% endif %}
+      {% endcall %}
+    </aside>
+  </div>
 </div>
-
-<h2>Sources</h2>
-<table>
-<tr><th>Kind</th><th>Where</th><th>Trust</th><th>Schedule</th><th>Status</th><th>Pages</th></tr>
-{% for s in p.sources %}
-<tr>
-  <td>{{ s.kind }}</td>
-  <td>{% if s.url %}<a href="{{ s.url }}" rel="noopener noreferrer">{{ s.url }}</a>{% elif s.mcp_server %}MCP: {{ s.mcp_server }} · {{ s.settings.tool }}{% elif s.settings.uploads %}uploads{% endif %}<div class="note">{{ s.id }}</div></td>
-  <td>{{ s.trust }}</td>
-  <td>{{ s.schedule }}</td>
-  <td>{{ s.status }}{% if s.last_synced_at %}<div class="note">{{ s.last_synced_at }}</div>{% endif %}{% if s.last_error %}<div class="error">{{ s.last_error }}</div>{% endif %}</td>
-  <td>{{ s.pages }}</td>
-</tr>
-{% else %}<tr><td colspan="6" class="note">No sources yet.</td></tr>{% endfor %}
-</table>
-{% if is_lead %}
-<div class="panel">
-<form method="post" action="/ui/products/{{ p.id }}/sources" class="actions">
-  <input type="hidden" name="token" value="{{ csrf }}">
-  <select name="kind">{% for k in ['docs', 'website', 'changelog', 'status', 'pricing', 'internal_kb', 'github_repo', 'marketplace'] %}<option>{{ k }}</option>{% endfor %}</select>
-  <input name="url" placeholder="https://… (internal_kb: a GitHub folder)" size="40">
-  <input name="mcp_server" placeholder="or an MCP server (internal_kb)">
-  <select name="schedule">{% for k in ['nightly', 'hourly', 'weekly', 'manual'] %}<option>{{ k }}</option>{% endfor %}</select>
-  <input name="settings" placeholder='settings JSON, e.g. {"page_cap": 50}' size="28">
-  <button>Add source</button>
-</form>
-<form method="post" action="/ui/products/{{ p.id }}/upload" enctype="multipart/form-data" class="actions" style="margin-top:8px">
-  <input type="hidden" name="token" value="{{ csrf }}">
-  <input type="file" name="file" accept=".md,.markdown,.txt,.pdf">
-  <select name="visibility"><option value="internal">internal: never quoted to customers</option><option value="public">public</option></select>
-  <button>Upload to knowledge</button>
-</form>
-</div>
-{% endif %}
-
-<h2>Brief</h2>
-{% if p.brief %}
-<div class="panel"><pre class="body">{{ p.brief }}</pre>
-<div class="note">Generated {{ p.brief_meta.generated_at }} by {{ p.brief_meta.model }}. Every line cites knowledge ids; {{ (p.brief_meta.dropped_uncited or [])|length }} uncited line(s) were dropped.</div></div>
-{% else %}<div class="panel note">No brief yet. Onboarding writes one.</div>{% endif %}
-
-<h2>Settings proposal</h2>
-{% if p.proposal %}
-<div class="panel">
-  <div class="note">{{ p.proposal.id }} by {{ p.proposal.created_by }} · {{ p.proposal.created_at }}</div>
-  {% if p.proposal.note %}<pre class="body">{{ p.proposal.note }}</pre>{% endif %}
-  <p><a href="/drafts/{{ p.proposal.draft_id }}">Review and approve</a> (an L4 approval; approving applies the settings).</p>
-  {% if is_lead %}
-  <form method="post" action="/ui/products/{{ p.id }}/proposal">
-    <input type="hidden" name="token" value="{{ csrf }}">
-    <textarea name="settings" rows="18" style="width:100%;font-family:monospace">{{ proposal_json }}</textarea>
-    <div class="actions"><button>Save edits as a new proposal</button></div>
-  </form>
-  {% else %}<pre class="body">{{ proposal_json }}</pre>{% endif %}
-</div>
-{% else %}<div class="panel note">No pending proposal.</div>{% endif %}
-
-{% if p.settings %}
-<h2>Applied settings</h2>
-<div class="panel"><pre class="body">{{ p.settings|tojson(indent=2) }}</pre>
-{% if p.categories %}<div class="note">Categories: {{ p.categories|join(', ') }}</div>{% endif %}
-{% if p.tone %}<div class="note">Tone: {{ p.tone }}</div>{% endif %}</div>
-{% endif %}
 {% endblock %}

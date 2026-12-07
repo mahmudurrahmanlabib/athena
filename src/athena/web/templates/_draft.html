@@ -1,21 +1,41 @@
 <div class="panel">
   <div class="actions" style="margin-top:0">
-    <b>{{ d.kind }}</b>
+    {% set no_reply = d.kind == 'no_reply' %}
+    <b>{{ 'No reply needed' if no_reply else d.kind }}</b>
     <span class="chip">r{{ d.revision }}</span>
     <span class="chip">L{{ d.required_level }}</span>
     <span class="chip">{{ d.status }}</span>
-    {% if d.case_id %}<a href="/cases/{{ d.case_id }}">{{ d.case_id }}</a>{% endif %}
+    {% set handed = (d.meta or {}).get('investigation') %}
+    {% if handed %}<span class="chip warn" title="Written by a teammate's own agent outside Athena. Read it as you would a stranger's work.">External agent</span>{% endif %}
+    {% if d.case_id %}{% set link = (case_links or {}).get(d.case_id) %}{% if link %}<a class="chip chip-ext" href="{{ link.url }}" target="_blank" rel="noopener" title="{{ link.title }}">{{ link.label }} ↗</a>{% endif %}<a href="/cases/{{ d.case_id }}">{{ d.case_id }}</a>{% endif %}
     <span class="note">by {{ d.created_by }} · {{ d.created_at.strftime('%Y-%m-%d %H:%M') }} UTC{% if d.confidence is not none %} · confidence {{ '%.0f' % (d.confidence * 100) }}%{% endif %}</span>
   </div>
+  {% if handed %}<p class="note"><b>Handed over by {{ handed.submitted_by_name or handed.submitted_by }}'s agent</b>{% if handed.client %} ({{ handed.client }}){% endif %}. Athena did not check it. Nothing is sent until a person approves.</p>{% endif %}
   {% if d.internal_summary %}<p class="note"><b>For the reviewer:</b> {{ d.internal_summary }}</p>{% endif %}
-  {% if d.evidence %}<details><summary>Evidence ({{ d.evidence|length }})</summary><ul>{% for e in d.evidence %}<li>{{ e }}</li>{% endfor %}</ul></details>{% endif %}
+  {% if handed and handed.unconfirmed %}<p class="note"><b>Could not confirm:</b></p><ul class="note">{% for x in handed.unconfirmed %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+  {% if handed and handed.suggested_tags %}<p class="note"><b>Suggested tags:</b> {% for x in handed.suggested_tags %}<span class="chip">{{ x }}</span> {% endfor %}</p>{% endif %}
+  {% if handed and handed.suggested_actions %}<p class="note"><b>Suggested next steps</b> (nothing runs them):</p><ul class="note">{% for x in handed.suggested_actions %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+  {% if d.evidence %}<details class="fold fx-evidence"><summary><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg><span>Evidence ({{ d.evidence|length }})</span><svg class="i chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><ul class="fold-body">{% for item in d.evidence %}{% set e = item|evidence_view %}<li>{% if e.url %}<a href="{{ e.url }}" target="_blank" rel="noopener noreferrer">{{ e.text }}</a>{% else %}{{ e.text }}{% endif %}{% if e.source %} <span class="note">· {{ e.source }}</span>{% endif %}{% if e.checked is true %} <span class="chip ok">Checked</span>{% elif e.checked is false %} <span class="chip warn">Not checked</span>{% endif %}</li>{% endfor %}</ul></details>{% endif %}
+  {% set v = d|verification_view %}
+  {% if v %}<div class="fx-verification">{% if v.status == 'running' %}<p class="note"><span class="chip">Checking claims…</span></p>
+  {% elif v.status == 'not_verified' %}<p class="note"><span class="chip warn">Not verified</span>{% if v.reason %} {{ v.reason }}.{% endif %}{% if v.fallback and v.reason != v.fallback %} ({{ v.fallback }}){% endif %} Check the claims against the evidence yourself.</p>
+  {% else %}<p class="note"><b>Claim check</b>{% if v.by or v.model %} ({{ v.by or v.model }}){% endif %}: <span class="chip ok">{{ v.counts.supported }} supported</span> <span class="chip{% if v.counts.unsupported %} bad{% endif %}">{{ v.counts.unsupported }} unsupported</span> <span class="chip">{{ v.counts.unverifiable }} unverifiable</span>{% if v.capped_from is not none %} · confidence lowered from {{ '%.0f' % (v.capped_from * 100) }}%{% endif %}</p>
+  {% if v.warning %}<p class="fx-note-warn"><b>Warning:</b> {{ v.warning }}</p>{% endif %}
+  {% if v.same_as_writer %}<p class="note"><span class="chip warn">Same model</span> The model that wrote this draft also checked it.</p>{% endif %}
+  {% if v.fallback %}<p class="note">Checked by the team's checker: {{ v.fallback }}.</p>{% endif %}
+  {% if v.claims %}<ul class="note">{% for c in v.claims %}<li><span class="chip{% if c.status == 'supported' %} ok{% elif c.status == 'unsupported' %} bad{% endif %}">{{ c.status }}</span> {{ c.claim }}{% if c.evidence %} <span class="note">· evidence {{ c.evidence|join(', ') }}</span>{% endif %}{% if c.note %} <span class="note">· {{ c.note }}</span>{% endif %}</li>{% endfor %}</ul>{% if v.truncated %}<p class="note">More claims were found than are shown; the counts cover all of them.</p>{% endif %}{% endif %}
+  {% endif %}</div>{% endif %}
   {% if d.subject %}<p><b>Subject:</b> {{ d.subject }}</p>{% endif %}
   {% if d.status == 'pending' %}
+  {% if no_reply %}{# nothing is sent, so there is no text to edit: the card says what approving does #}
+  <pre class="body">{{ d.body }}</pre>
+  {% else %}
   <form method="post" action="/ui/drafts/{{ d.id }}/edit">
     <textarea name="body">{{ d.body }}</textarea>
     <input type="hidden" name="token" value="{{ csrf }}">
     <div class="actions"><button>Save as new revision</button><span class="note">Editing creates r{{ d.revision + 1 }}; approve that one.</span></div>
   </form>
+  {% endif %}
   {% set issue_card = d.kind in ('dev_issue', 'dev_issue_comment') and d.action and features and features.get('github_drafts') %}
   {% if issue_card %}
   <div class="actions">
@@ -34,16 +54,16 @@
   </form>
   {% endif %}
   {% endif %}
-  <div class="actions">
+  <div class="actions fx-decide">
     {% if issue_card %}{% elif me.max_level >= d.required_level %}
     <form method="post" action="/ui/drafts/{{ d.id }}/approve">
       <input type="hidden" name="revision" value="{{ d.revision }}"><input type="hidden" name="token" value="{{ csrf }}">
-      <button class="primary">Approve r{{ d.revision }} and send</button>
+      <button class="primary">Approve r{{ d.revision }} and {{ 'close without a reply' if no_reply else 'send' }}</button>
     </form>
     {% else %}<span class="note">Needs a reviewer cleared for L{{ d.required_level }}.</span>{% endif %}
-    <form method="post" action="/ui/drafts/{{ d.id }}/reject" class="actions" style="margin:0">
+    <form method="post" action="/ui/drafts/{{ d.id }}/reject" class="actions fx-reject" style="margin:0">
       <input type="hidden" name="token" value="{{ csrf }}">
-      <input type="text" name="note" placeholder="Why? Athena will rework it">
+      <input type="text" name="note" placeholder="{{ 'Why? Athena will draft a reply instead' if no_reply else 'Why? Athena will rework it' }}">
       <button class="danger">Reject</button>
     </form>
   </div>

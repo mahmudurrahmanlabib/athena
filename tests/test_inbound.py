@@ -36,11 +36,11 @@ def athena(tmp_path, monkeypatch) -> Athena:
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     cfg = make_config(tmp_path, features={"accounts": True, "team_scope": True, "inbound_webhooks": True}, products=["Klasio", "Dokan"])
     cfg.connectors.append(ConnectorConfig(type="fake", name="mybox", owner="sam"))
-    cfg.connectors.append(ConnectorConfig(type="crisp", name="crisp", identifier="id", key="key", website_id=CRISP_SITE))
+    cfg.connectors.append(ConnectorConfig(type="crisp", name="crisp", identifier="id", key="key", website_id=CRISP_SITE, webhook_secret="native-crisp-secret"))
     a = Athena(cfg, client=FakeClient([]))
     a.accounts.hasher = FAST
-    for email, role in (("ada@example.com", "admin"), ("olga@example.com", "operator"), ("kim@example.com", "lead"),
-                        ("sam@example.com", "support_engineer")):
+    for email, role in (("ada@example.com", "admin"), ("olga@example.com", "lead"), ("kim@example.com", "engineer"),
+                        ("sam@example.com", "engineer")):
         user, temp = a.accounts.create(email=email, role=role, by="test")
         a.accounts.change_password(user.id, temp, PW)
     products = {p.slug: p.id for p in a.products.all()}
@@ -57,6 +57,11 @@ def athena(tmp_path, monkeypatch) -> Athena:
 def client(athena) -> TestClient:
     with TestClient(create_app(athena, run_loop=False)) as c:
         yield c
+
+
+def let_engineers_manage(athena: Athena) -> None:
+    """Engineers are scoped to their teams' products and can't see other people's personal inboxes; this lets them manage connections."""
+    athena.permissions.save({"engineer": {"perms": {"connections": True}}}, actor=athena.identity.get("ada"))
 
 
 def signed_in(athena: Athena, who: str) -> TestClient:
@@ -482,7 +487,7 @@ def test_the_idempotency_key_fits_its_column(athena, client):
 
 
 def test_the_secret_is_encrypted_at_rest_masked_in_the_api_and_redacted(athena, caplog):
-    c = signed_in(athena, "olga")  # Operators manage endpoints
+    c = signed_in(athena, "olga")  # Leads manage connections, so endpoints
     try:
         r = c.post("/api/webhook-endpoints", json={"name": "chat", "connector": "desk", "mapping": {"body": "text"}})
         assert r.status_code == 201, r.text
@@ -557,7 +562,7 @@ def test_secret_key_rotation_reencrypts_endpoint_secrets(athena, client, monkeyp
 # ----- management API ---------------------------------------------------------------------------------------------------
 
 
-def test_only_admins_and_operators_manage_endpoints(athena):
+def test_only_those_who_manage_connections_manage_endpoints(athena):
     for who, code in (("ada", 200), ("olga", 200), ("kim", 403), ("sam", 403)):
         c = signed_in(athena, who)
         try:
@@ -570,7 +575,8 @@ def test_only_admins_and_operators_manage_endpoints(athena):
 
 def test_an_endpoint_on_someone_elses_personal_inbox_is_invisible_and_cant_be_made(athena):
     ep, _ = make(athena, "mine", "mybox")
-    c = signed_in(athena, "olga")  # an Operator who is not sam
+    let_engineers_manage(athena)
+    c = signed_in(athena, "kim")  # an Engineer who is not sam
     try:
         assert c.get("/api/webhook-endpoints").json() == []
         assert c.get(f"/api/webhook-endpoints/{ep.id}").status_code == 404
@@ -600,12 +606,19 @@ def test_create_update_disable_delete_through_the_api_are_audited(athena):
     assert {"inbound.endpoint_created", "inbound.endpoint_updated", "inbound.endpoint_deleted"} <= actions
 
 
-def test_an_operator_cant_bind_an_endpoint_to_a_team_they_are_not_on_and_team_scope_must_exist(athena):
+def test_an_engineer_cant_bind_an_endpoint_to_a_team_or_product_they_are_not_on(athena):
     teams = {t.name: t.id for t in athena.access.teams()}
-    c = signed_in(athena, "olga")
+    let_engineers_manage(athena)
+    c = signed_in(athena, "kim")
     try:
         r = c.post("/api/webhook-endpoints", json={"name": "t", "connector": "desk", "mapping": {"body": "t"}, "team_id": teams["Dokan crew"]})
         assert r.status_code == 403
+        r = c.post("/api/webhook-endpoints", json={"name": "p", "connector": "desk", "mapping": {"body": "t"},
+                                                    "product_id": athena.test_products["dokan"]})
+        assert r.status_code == 403
+        r = c.post("/api/webhook-endpoints", json={"name": "ok", "connector": "desk", "mapping": {"body": "t"},
+                                                    "product_id": athena.test_products["klasio"]})
+        assert r.status_code == 201, r.text
     finally:
         c.__exit__(None, None, None)
 
@@ -621,7 +634,8 @@ def test_the_test_delivery_shows_the_event_and_creates_nothing(athena):
         pre = c.post("/api/webhook-endpoints/preview", json={"connector": "desk", "mapping": {"body": "message.text"}, "payload": PAYLOAD})
         assert pre.json()["ok"]
         assert c.get(f"/api/webhook-endpoints/{ep.id}/deliveries").json() == []
-        o = signed_in(athena, "olga")
+        let_engineers_manage(athena)
+        o = signed_in(athena, "kim")
         try:
             assert o.post("/api/webhook-endpoints/preview", json={"connector": "mybox", "mapping": {"body": "t"}, "payload": {}}).status_code == 422
         finally:
@@ -658,7 +672,7 @@ def test_the_migration_creates_both_tables(tmp_path):
 
     from athena.db import Database
 
-    mig = importlib.import_module("athena.migrations.0410_inbound_webhooks")
+    mig = importlib.import_module("athena.migrations.1303_inbound_webhooks")
     db = Database(f"sqlite:///{tmp_path}/m.db")
     mig.upgrade(db.engine)
     mig.upgrade(db.engine)  # safe to run twice
@@ -668,7 +682,10 @@ def test_the_migration_creates_both_tables(tmp_path):
 
 
 def test_the_existing_connector_webhook_route_still_works(athena, client):
-    r = client.post("/webhooks/crisp", json=crisp_event())  # reaches the connector's own handler, unaffected by /webhooks/in/...
+    body = json.dumps(crisp_event()).encode()
+    stamp = str(int(time.time()))
+    sig = hmac.new(b"native-crisp-secret", f"[{stamp};{body.decode()}]".encode(), hashlib.sha256).hexdigest()
+    r = client.post("/webhooks/crisp", content=body, headers={"x-crisp-request-timestamp": stamp, "x-crisp-signature": sig})  # reaches the connector's own handler, unaffected by /webhooks/in/...
     assert r.status_code == 200 and r.json()["accepted"] == 1
     assert client.post("/webhooks/nope", json={}).status_code == 404
 

@@ -4,9 +4,10 @@ import { html, useState, useMemo, useEffect, useRef, store, useStore, cx, copyTe
 import { Icon } from './icons.js';
 import { Logo, targetLogo, agentLogo } from './logos.js';
 import { Menu, MenuItem, MenuSep, useToggle } from './ui.js';
+import { Component } from '../vendor/preact-htm.js';
 import { parse, highlight } from './markdown.js';
 import { Choices } from './choices.js';
-import { ReadAloud, canSpeak } from './voice.js';
+import { ReadAloud, useVoiceSupport } from './voice.js';
 import { answer, retry, describeTarget, openPicker, switchModel, send, showVersion } from './actions.js';
 
 // A path an agent names, as a URL the server serves from the chat's folder.
@@ -48,7 +49,7 @@ export function UserMessage({ chat, message, running }) {
     box.current.setSelectionRange(box.current.value.length, box.current.value.length);
   }, [editing]);
   const files = message.meta?.files || [];
-  const canEdit = chat.kind === 'model' && !running;
+  const canEdit = chat.kind === 'model' && !running && chat.mine !== false; // a chat shared with you is read-only
   if (editing) {
     const save = async () => {
       if (!text.trim()) return;
@@ -67,7 +68,7 @@ export function UserMessage({ chat, message, running }) {
     ${files.length > 0 && html`<${Attachments} files=${files} />`}
     ${message.content && html`<div class="bubble">${message.content}</div>`}
     <div class="msg-user-actions">
-      <${Versions} chat=${chat} message=${message} disabled=${running} />
+      <${Versions} chat=${chat} message=${message} disabled=${running || chat.mine === false} />
       <button class="ib" aria-label="Copy message" title="Copy" style="width: 28px; height: 28px" onClick=${() => copyText(message.content)}><${Icon} name="copy" size=${14} /></button>
       ${canEdit && html`<button class="ib" aria-label="Edit message" title="Edit" style="width: 28px; height: 28px" onClick=${() => { setText(message.content); setEditing(true); }}><${Icon} name="edit" size=${14} /></button>`}
     </div>
@@ -94,8 +95,29 @@ function AgentHead({ chat }) {
     <span style="color: var(--tx-3)">external agent · in ${basename(chat.cwd)}</span></div>`;
 }
 
+// If a reply (or a Markdown file's preview) can't be drawn, it shows as plain text instead of taking the whole chat
+// down with it: nothing else catches an error while rendering.
+export class ShowAsText extends Component {
+  constructor(props) { super(props); this.state = { failed: false }; }
+  componentDidCatch(error) {
+    console.error(error);
+    this.setState({ failed: true });
+  }
+  render({ text, note, children }, { failed }) {
+    if (!failed) return children;
+    return html`<div class="prose"><p class="meta">${note || 'This reply couldn’t be shown as formatted text.'}</p><pre>${text || ''}</pre></div>`;
+  }
+}
+
 // One assistant reply: saved (message) or streaming (live).
-export function Reply({ chat, message, live, last }) {
+export function Reply(props) {
+  const { message, live } = props;
+  const parts = live ? live.parts : message?.parts || [];
+  const text = parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n') || message?.content || '';
+  return html`<${ShowAsText} text=${text}><${ReplyBody} ...${props} /><//>`;
+}
+
+function ReplyBody({ chat, message, live, last }) {
   const parts = live ? live.parts : (message.parts.length ? message.parts : [{ type: 'text', text: message.content }]);
   const meta = message?.meta || {};
   const running = !!live?.running;
@@ -117,9 +139,9 @@ export function Reply({ chat, message, live, last }) {
       ${running && html`<${Working} parts=${parts} chat=${chat} live=${live} />`}
       ${error && html`<${Failure} chat=${chat} error=${error} last=${last} />`}
       ${stopped && html`<div class="stopped"><span class="stopped-pill"><span></span>Stopped</span>
-        ${last && html`<button class="btn" onClick=${() => send('Continue.')}>Continue</button>
+        ${last && chat.mine !== false && html`<button class="btn" onClick=${() => send('Continue.')}>Continue</button>
         <button class="btn btn-g" onClick=${() => retry(chat.id)}>Regenerate</button>`}</div>`}
-      ${cutOff && last && html`<div class="stopped"><span class="stopped-pill"><span></span>Cut off at the length limit</span>
+      ${cutOff && last && chat.mine !== false && html`<div class="stopped"><span class="stopped-pill"><span></span>Cut off at the length limit</span>
         <button class="btn" onClick=${() => send('Continue exactly where you stopped.')}>Continue</button></div>`}
       ${!running && message && !error && html`<${Actions} chat=${chat} message=${message} last=${last} />`}
     </div>
@@ -145,8 +167,18 @@ export function Markdown({ text, streaming, chat, open }) {
   const resolve = chat?.kind === 'agent' ? (path) => localUrl(chat, path.startsWith('/') ? path : `${chat.cwd}/${path}`) : null;
   const blocks = useMemo(() => parse(text, resolve), [text, chat?.id]);
   const onClick = (e) => {
+    // An image from another site (markdown.js) loads only now, when the person asks for it.
+    const hold = e.target.closest('button.img-hold');
+    if (hold) {
+      e.preventDefault();
+      e.stopPropagation();
+      const img = hold.previousElementSibling;
+      if (img?.matches('img[data-src]')) img.src = img.dataset.src;
+      hold.remove();
+      return;
+    }
     const img = e.target.closest('img[data-zoom]');
-    if (img) store.set({ overlay: { type: 'image', src: img.src, alt: img.alt } });
+    if (img?.getAttribute('src')) store.set({ overlay: { type: 'image', src: img.src, alt: img.alt } });
   };
   return html`<div class=${cx('prose', streaming && 'streaming')} onClick=${onClick}>
     ${blocks.map((b, i) => (b.type === 'code'
@@ -173,6 +205,14 @@ function CodeBlock({ block, chat, streaming, open }) {
   return html`<${Code} lang=${lang} code=${code} canSave=${roots.length > 0} chat=${chat} name=${fileName(info)} />`;
 }
 
+// The preview page (server.py /preview) runs in an origin of its own, so the code goes to it by message, once: if the
+// code moves the frame elsewhere, the next page never gets it.
+function showPreview(frame, code) {
+  if (frame.dataset.sent) return;
+  frame.dataset.sent = '1';
+  frame.contentWindow?.postMessage(code, '*');
+}
+
 function Code({ lang, code, canSave, chat, name }) {
   const highlighted = useMemo(() => highlight(code, lang), [code, lang]);
   const previewable = /^(html|svg|xml)$/i.test(lang) && /<(svg|html|body|div|!doctype)/i.test(code);
@@ -185,7 +225,7 @@ function Code({ lang, code, canSave, chat, name }) {
         <button class="btn" onClick=${() => saveFile(name || `snippet.${extFor(lang)}`, code)} aria-label="Download"><${Icon} name="download" /></button>
         <button class="btn" onClick=${() => copyText(code)}><${Icon} name="copy" />Copy</button>
       </span></div>
-    ${preview ? html`<iframe class="code-preview" sandbox="allow-scripts" title="Preview" srcdoc=${code}></iframe>`
+    ${preview ? html`<iframe class="code-preview" sandbox="allow-scripts" title="Preview" src="/preview" onLoad=${(e) => showPreview(e.target, code)}></iframe>`
       : html`<pre><code dangerouslySetInnerHTML=${{ __html: highlighted }}></code></pre>`}
   </div>`;
 }
@@ -194,21 +234,27 @@ const EXT = { python: 'py', py: 'py', javascript: 'js', js: 'js', typescript: 't
   bash: 'sh', sh: 'sh', shell: 'sh', yaml: 'yml', yml: 'yml', markdown: 'md', md: 'md', sql: 'sql', go: 'go', rust: 'rs', java: 'java', svg: 'svg', csv: 'csv', toml: 'toml' };
 const extFor = (lang) => EXT[(lang || '').toLowerCase()] || 'txt';
 
+// A model wrote the text of a file block, so an SVG or HTML one must never open as a page in this app's origin (a blob:
+// address keeps it): its blob is a plain download, and an SVG shows only as an <img> from a data: address.
+const PAGE_TYPES = /^(image\/svg\+xml|text\/html)\b/i;
+
 // An image, recording or file an agent sent or named, or a file a model wrote out in a ```file block.
 export function FileCard({ name, mime, size: bytes, url, download, path, text, chat }) {
   const [blobUrl, setBlobUrl] = useState(null);
+  const asPage = text != null && PAGE_TYPES.test(mime || '');
   useEffect(() => {
     if (text == null) return undefined;
-    const made = URL.createObjectURL(new Blob([text], { type: mime || 'text/plain' }));
+    const made = URL.createObjectURL(new Blob([text], { type: asPage ? 'application/octet-stream' : mime || 'text/plain' }));
     setBlobUrl(made);
     return () => URL.revokeObjectURL(made);
-  }, [text]);
-  const href = url || blobUrl;
+  }, [text, asPage]);
+  const svgData = asPage && /svg/i.test(mime) ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}` : null;
+  const href = url || svgData || blobUrl;
   const kind = isImage(mime) || /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(name) ? 'image' : /^audio\//.test(mime || '') ? 'audio' : /^video\//.test(mime || '') ? 'video' : 'file';
   const inFiles = path && store.get().config?.roots?.length;
-  const save = () => (text != null ? saveFile(name, text, mime) : null);
+  const save = () => (text != null ? saveFile(name, text, asPage ? 'application/octet-stream' : mime) : null);
   return html`<div class="filecard">
-    ${kind === 'image' && href && html`<button class="fc-image" onClick=${() => store.set({ overlay: { type: 'image', src: href, alt: name } })} aria-label=${`Open ${name}`}>
+    ${kind === 'image' && href && html`<button class="fc-image" onClick=${() => store.set({ overlay: { type: 'image', src: href, alt: name, noOpen: text != null } })} aria-label=${`Open ${name}`}>
       <img src=${href} alt=${name} loading="lazy" /></button>`}
     ${kind === 'audio' && href && html`<audio controls src=${href} style="width: 100%"></audio>`}
     ${kind === 'video' && href && html`<video controls src=${href} style="width: 100%; border-radius: 8px"></video>`}
@@ -340,8 +386,9 @@ const ANSWERED = { allow_once: 'Allowed once', allow_always: 'Always allowed', r
 function Permission({ part, chat, first, more }) {
   const ref = useRef(null);
   const agent = describeTarget(`agent:${chat.target}`)?.name || 'The agent';
+  const reader = chat.mine === false; // a chat shared with you: its owner answers
   useEffect(() => {
-    if (!first || part.state !== 'waiting') return undefined;
+    if (!first || part.state !== 'waiting' || reader) return undefined;
     const onKey = (e) => {
       if (e.key !== 'Enter' || e.isComposing || e.shiftKey) return;
       if (document.activeElement && document.activeElement.id === 'composer' && document.activeElement.value.trim()) return;
@@ -380,13 +427,13 @@ function Permission({ part, chat, first, more }) {
         <div class="perm-notes"><span><${Icon} name="folder" size=${13} />In ${basename(chat.cwd)}</span><span><${Icon} name="waiting" size=${13} />Not allowed after 10 min without an answer</span></div>
       </div>
     </div>
-    <div class="bot">
+    ${reader ? html`<div class="bot"><span style="font-size: 13px; color: var(--tx-3)">Waiting for the chat’s owner to answer.</span></div>` : html`<div class="bot">
       ${options.map((o, i) => html`<button key=${o.id} class=${cx('btn', o.kind === 'allow_once' ? 'btn-p' : o.kind.startsWith('reject') ? 'btn-g' : '', o.kind === 'allow_once' && danger && 'btn-d')}
         onClick=${() => answer(chat.id, part.id, o.id)} data-autofocus=${i === 0 ? '1' : undefined}>
         ${o.name}${o.kind === 'allow_once' && first && html`<span class="kbd" style="border-color: rgba(255,255,255,.35); color: #fff">↵</span>`}</button>`)}
       <span style="flex: 1"></span>
       ${more > 0 && html`<span style="font-size: 12px; color: var(--tx-3)">${more} more waiting</span>`}
-    </div>
+    </div>`}
   </div>`;
 }
 
@@ -405,7 +452,7 @@ function Working({ parts, chat, live }) {
   return html`<div class="blk status-line"><div class="bh">
     <span class="st run" aria-hidden="true"></span><span class="g shim">${label}</span>
     ${elapsed != null && html`<span class="meta">${elapsed} s</span>`}
-    <button class="btn btn-g btn-sm" onClick=${() => api(`/api/chats/${chat.id}/cancel`, { method: 'POST' }).catch((e) => toast(e.message))}>Stop<span class="kbd">Esc</span></button>
+    ${chat.mine !== false && html`<button class="btn btn-g btn-sm" onClick=${() => api(`/api/chats/${chat.id}/cancel`, { method: 'POST' }).catch((e) => toast(e.message))}>Stop<span class="kbd">Esc</span></button>`}
   </div></div>`;
 }
 
@@ -438,6 +485,7 @@ async function branchFrom(chat, message) {
 function Actions({ chat, message, last }) {
   const [vote, setVote] = useState(null);
   const [reading, setReading] = useState(false);
+  const { speak: canSpeak } = useVoiceSupport(); // the browser's voices, or the team's ElevenLabs voice (Athena)
   const regen = useToggle();
   const more = useToggle();
   const meta = message.meta || {};
@@ -445,12 +493,12 @@ function Actions({ chat, message, last }) {
   const who = chat.kind === 'agent' ? [meta.agent, meta.agent_model].filter(Boolean).join(' · ') : describeTarget(`model:${meta.model || chat.target}`)?.name;
   const info = [who, tokens != null && `${tokens} tokens`, meta.seconds != null && secs(meta.seconds)].filter(Boolean).join(' · ');
   return html`<div class="msg-actions">
-    <${Versions} chat=${chat} message=${message} />
+    <${Versions} chat=${chat} message=${message} disabled=${chat.mine === false} />
     <button class="ib" aria-label="Copy" title="Copy" onClick=${() => copyText(message.content)}><${Icon} name="copy" /></button>
     ${canSpeak && html`<button class=${cx('ib', reading && 'on')} aria-label="Read aloud" title="Read aloud" aria-pressed=${reading} onClick=${() => setReading(!reading)}><${Icon} name="volume" /></button>`}
     <button class=${cx('ib', vote === 'up' && 'on')} aria-label="Good reply" title="Good reply" aria-pressed=${vote === 'up'} onClick=${() => setVote(vote === 'up' ? null : 'up')}><${Icon} name="thumb-up" /></button>
     <button class=${cx('ib', vote === 'down' && 'on')} aria-label="Bad reply" title="Bad reply" aria-pressed=${vote === 'down'} onClick=${() => setVote(vote === 'down' ? null : 'down')}><${Icon} name="thumb-up" style="transform: rotate(180deg)" /></button>
-    ${last && html`<button class="btn regen" ref=${regen.ref} title="Regenerate, or pick another model" aria-haspopup="menu" onClick=${regen.toggle}>
+    ${last && chat.mine !== false && html`<button class="btn regen" ref=${regen.ref} title="Regenerate, or pick another model" aria-haspopup="menu" onClick=${regen.toggle}>
       <${Icon} name="regenerate" /><${Icon} name="chevron-down" size=${13} /></button>`}
     ${!chat.temporary && html`<button class="ib" aria-label="Branch in a new chat" title="Branch in a new chat" onClick=${() => branchFrom(chat, message)}><${Icon} name="branch" /></button>`}
     <button class="ib" aria-label="More" ref=${more.ref} aria-haspopup="menu" onClick=${more.toggle}><${Icon} name="more" /></button>

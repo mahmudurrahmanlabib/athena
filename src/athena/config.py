@@ -1,4 +1,10 @@
-"""Athena configuration: one YAML file, with ${ENV_VAR} interpolation for secrets."""
+"""Athena configuration: one YAML file, with ${ENV_VAR} interpolation for secrets.
+
+The console can change any setting without touching athena.yaml: it writes `athena.override.yaml` next to it (or in
+data_dir when athena.yaml's folder isn't writable, or there is no athena.yaml), which load_config deep-merges over
+athena.yaml (config_layer.py). Secrets never go in either file's dashboard part: they're ${VAR}s whose values the
+console keeps in the .env beside the override.
+"""
 
 from __future__ import annotations
 
@@ -14,14 +20,15 @@ _ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 
 
-ProviderName = Literal["anthropic", "openrouter", "openai", "claude-code", "codex"]
+# "none": no model at all. Athena runs supervisor-only (the setup wizard's "Supervisor only" card).
+ProviderName = Literal["anthropic", "openrouter", "openai", "claude-code", "codex", "none"]
 
 
 class ModelConfig(BaseModel):
     # How chat clients (ACP model menu, dashboard) name this model. The default model's id is "default".
     id: str = "default"
     label: str | None = None
-    # anthropic | openrouter | openai | claude-code | codex
+    # anthropic | openrouter | openai | claude-code | codex | none
     provider: ProviderName = "anthropic"
     name: str | None = None  # provider-specific model id; None = the provider's default
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
@@ -68,7 +75,7 @@ class Reviewer(BaseModel):
     max_level: int = 3
     token: str = ""  # HTTP Basic password for the web console / API
     # Who they are elsewhere. Read through athena.identity, never directly.
-    role: str | None = None  # admin | operator | lead | support_engineer | engineer | viewer; default from max_level
+    role: str | None = None  # admin | lead | engineer | viewer (old names: identity.ROLE_ALIASES); default from max_level
     email: str | None = None  # matches chat users whose id isn't listed (Slack users.info)
     telegram_id: int | None = None
     slack_user_id: str | None = None  # e.g. U012AB3CD
@@ -95,8 +102,32 @@ class PolicyConfig(BaseModel):
     close_after_followup_hours: float = 48
     reopen_window_days: float = 14
     stall_hours: float = 24
-    first_response_minutes: float = 30
+    # The first-reply target (min). With features.owner_sla (round 10) it is the target for tickets nobody has rated
+    # yet (cases.severity_set_by empty); rated tickets use sla_<severity>_minutes below.
+    first_response_minutes: float = 480
     incident_correlation_minutes: float = 30
+    # Round 10, SLA (owner_sla.py, features.owner_sla). Targets: a product's own (settings.sla.first_response_minutes)
+    # first, else these, by severity:
+    sla_urgent_minutes: float = 30  # sev1
+    sla_high_minutes: float = 60  # sev2
+    sla_normal_minutes: float = 240  # sev3
+    sla_low_minutes: float = 480  # sev4
+    chat_response_minutes: float = 5  # the response target for live chats (Crisp, Chatwoot, Telegram)
+    overdue_hours: float = 12  # still unanswered this long (or 1.5 × the target, if longer): overdue
+    sla_digest_minutes: float = 30  # at most one SLA message per person this often
+    sla_daily_cap: int = 10  # and at most this many a day; the rest waits for their start-of-shift message
+    backlog_threshold: int = 5  # this many tickets past target in one inbox: one backlog message to its people
+    backlog_every_hours: float = 2  # at most this often per inbox
+    sla_warnings_live: bool = False  # off: warnings are only written to the audit log (shadow), nobody is messaged
+    # Owners for waiting tickets nobody owns (assign.py): someone on the ticket's inbox, on shift, with the fewest
+    # waiting. "suggest" shows the pick on the case and assigns nobody; "assign" also assigns in Athena and the helpdesk.
+    # A product's own settings.auto_assign wins over this.
+    auto_assign: Literal["off", "suggest", "assign"] = "suggest"
+    auto_assign_max_open: int = 15  # nobody is given another ticket while they hold this many waiting ones
+    still_working_template: str = (
+        "Hi {customer_name},\n\nA quick update: we're still working on your request (reference {case_id}) and haven't "
+        "forgotten you. We'll reply as soon as we have a proper answer.\n\n— {sender_name}, {team_name}"
+    )
 
 
 class ProactiveConfig(BaseModel):
@@ -104,6 +135,10 @@ class ProactiveConfig(BaseModel):
     max_concurrent_runs: int = 3
     daily_briefing_hour: int | None = 8  # local hour; None disables
     investigate_incidents: bool = True
+    # How many runs the loop starts, so a backlog (the model back after an outage) is worked a few cases at a time,
+    # newest wait first, instead of all at once. Cases a person starts by hand don't count.
+    max_starts_per_tick: int = 5
+    max_starts_per_hour: int = 60  # a rolling hour
 
 
 class WebConfig(BaseModel):
@@ -111,8 +146,9 @@ class WebConfig(BaseModel):
     port: int = 8088
     public_url: str = "http://127.0.0.1:8088"
     intake_token: str = ""  # bearer token for /api/events and /api/intake
-    # The browser chat at /chat: an HTML URL or file speaking the Vercel AI SDK protocol to /api/chat. "" turns it off.
-    chat_ui: str = "https://cdn.jsdelivr.net/npm/@pydantic/ai-chat-ui@2.1.0/dist/index.html"
+    # Athena's chat app (webui/) as people's browsers reach it, e.g. https://athena.example.com/chat/ or
+    # http://localhost:3000. The console's Chat page shows it inside the console. Default: $ATHENA_CHAT_URL.
+    chat_url: str = ""
     # Other origins allowed to call the chat API with credentials (an Agent WebUI or CopilotKit app on its own host).
     cors_origins: list[str] = Field(default_factory=list)
     # Proxies whose X-Forwarded-For / X-Forwarded-Proto are believed (IPs or CIDRs): Agent WebUI, nginx. Sign-in rate
@@ -146,12 +182,71 @@ FEATURES: dict[str, str] = {
     "product_levels": "Per-product action levels: a lead raises or lowers a tool's or draft kind's level for one product",
     "hybrid_search": "Knowledge search by full-text plus pgvector similarity, merged by reciprocal-rank fusion (PostgreSQL)",
     "setup_ui": "First-run setup wizard, Test connection and the Health page in the console (PRD R1). Needs accounts",
-    "remote_mcp": "Remote MCP server at /mcp with OAuth against Athena accounts, for each person's own Claude (PRD R17). Needs accounts",
+    "remote_mcp": "Remote MCP server at /mcp with OAuth against Athena accounts, for each person's own Claude or Antigravity (PRD R17). Needs accounts",
     "background_work": "Settings → Background: supervisor-only, an org API key with a budget, a local model, or wait for engineers (PRD R17)",
     "companion_services": "Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors for products (PRD R4)",
     "watched_pages": "Watched pages managed in the console, checked by the built-in webwatch on their own schedules (PRD R4)",
-    "inbound_webhooks": "Managed inbound webhook endpoints at /webhooks/in/<id>: a secret per sender, bound to one inbox, with Crisp and Chatwoot presets or a JSON field mapping",
     "webwatch_js": "webwatch pages with render_js: fetched with a headless browser (needs Playwright installed)",
+    "owner_sla": "Round 10 SLA (owner_sla.py): a real-time clock with targets by severity; everyone sees the queue, one person at a time is nudged (Take it / I'm on it / Not me), backlog alerts, late acknowledgments; policy.sla_warnings_live off = audit only",
+    "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the product and the person allow it (autosend.py)",
+    "weekly_digest": "A short weekly message to each Admin: drafts written and approved, reply times with and without a draft, against the baseline (adoption.py)",
+    "helpdesk_drafts": "Athena's customer-facing drafts are also saved as a draft reply in the helpdesk ticket (FreeScout), for the ticket's owner",
+    "slack_people": "Each person connects their own Slack: their chat can search, read and post as them (each post confirmed)",
+    "knowledge_repo": "Verified knowledge added in Athena is saved to the product's GitHub repository as a draft pull request a person merges",
+    "helpdesk_send_guard": "FreeScout replies: the conversation is read right before posting (gone, spam, deleted, draft, closed or not brought in: not sent), a lost answer is checked instead of resent, and replies go out as the approver",
+    "no_reply_needed": "Athena can propose closing spam and other messages that need no answer; a person approves and nothing is sent",
+    "external_investigation": "Remote MCP: a person's own agent finds a case by its helpdesk ticket and hands over its investigation as a draft for approval (investigations.py). Needs remote_mcp",
+    "customer_technical_level": "A person sets each customer's technical level (beginner, intermediate, expert) and replies are written to match; Athena may only suggest one for a person to confirm (technical_level.py)",
+    "draft_verification": "Before reviewers see a customer reply, a second model checks each claim in it against the draft's evidence; unsupported claims lower its confidence and add a warning (verification.py)",
+    "inbound_webhooks": "Managed inbound webhook endpoints at /webhooks/in/<id>: a secret per sender, bound to one inbox, with Crisp and Chatwoot presets or a JSON field mapping",
+}
+
+# What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
+# One row per flag in FEATURES; () when switching it on is enough. A new flag gets its row in the same commit. Needs:
+#   "team_ai"  "knowledge"  "sent_drafts"  "resolved_cases"  "triaged_cases"  "n8n_tool"
+#   "connector:<type>"  "setting:<dotted.path>"  "product_setting:<dotted.path>"  "feature:<flag>"
+# and "a|b" when either will do.
+FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
+    "slack_bot": ("connector:slack",),
+    "chat_routing": (),
+    "crisp_history": ("connector:crisp",),
+    "hello_athena": ("connector:slack|connector:mattermost",),
+    "mattermost_bot": ("connector:mattermost",),
+    "accounts": (),
+    "team_scope": ("feature:accounts",),
+    "connector_store": (),
+    "product_onboarding": (),
+    "marketplace": ("connector:marketplace",),
+    "github_drafts": (),
+    "docs_drafts": ("resolved_cases|knowledge",),
+    "release_followups": (),
+    "edit_learning": ("sent_drafts",),
+    "vuln_watch": (),
+    "csat_survey": ("resolved_cases",),
+    "voice_of_customer": ("triaged_cases",),
+    "review_prompts": ("setting:feedback.reviews.invite_url|product_setting:feedback.invite_url",),
+    "risk_flags": (),
+    "n8n_tools": ("n8n_tool",),
+    "product_levels": (),
+    "hybrid_search": ("knowledge",),
+    "setup_ui": ("feature:accounts",),
+    "remote_mcp": ("feature:accounts",),
+    "background_work": (),
+    "companion_services": (),
+    "watched_pages": (),
+    "webwatch_js": (),
+    "owner_sla": (),
+    "auto_send": ("feature:accounts", "product_setting:auto_send"),
+    "weekly_digest": (),
+    "helpdesk_drafts": ("connector:freescout",),
+    "slack_people": ("connector:slack",),
+    "knowledge_repo": ("connector:github",),
+    "helpdesk_send_guard": ("connector:freescout",),
+    "no_reply_needed": (),
+    "external_investigation": ("feature:remote_mcp",),
+    "customer_technical_level": (),
+    "draft_verification": ("team_ai",),
+    "inbound_webhooks": (),
 }
 
 
@@ -233,6 +328,41 @@ class RiskFlagsConfig(BaseModel):
     reopen_threshold: int = Field(2, ge=1)  # reopened this many times: at risk
 
 
+class AutoSendConfig(BaseModel):
+    """Limits on auto-send (`features: {auto_send: true}`) for the whole team, on top of each product's and each person's
+    own choice and the person's daily cap."""
+
+    min_confidence: float = Field(0.8, ge=0, le=1)  # a draft Athena is less sure of than this waits for a person
+    team_daily_cap: int = Field(100, ge=0)  # auto-sends for the whole team per day (config.timezone), scheduled ones included
+
+
+class VerificationConfig(BaseModel):
+    """The second model that checks a customer reply's claims before reviewers see it (`features: {draft_verification:
+    true}`, verification.py). It gets no tools; a failure or timeout leaves the draft marked "not verified"."""
+
+    # Who checks: "model" is `verification.model`; "owner_ai" is the own Claude Code, Codex or Antigravity of the person
+    # who owns the case, under the rules it has for background drafts, with `verification.model` (when set) as the fallback.
+    checker: Literal["model", "owner_ai"] = "model"
+    # The id of a model from `models:`; unset is the main model (`model`). Pick another model than the one that drafts,
+    # so the check isn't the same model agreeing with itself. An API model, or the team's Claude Code or Codex: either
+    # way the checker runs with no tools at all.
+    model: str | None = None
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None  # the check's effort; unset is the model's own
+    not_the_writer: bool = False  # never let the model that wrote a draft check it (the draft is "not verified" instead)
+    timeout_seconds: float = Field(60, gt=0, le=600)  # the reply goes to reviewers "not verified" after this
+    confidence_ceiling: float = Field(0.5, ge=0, le=1)  # the most confidence a reply with an unsupported claim keeps
+
+
+class BaselineConfig(BaseModel):
+    """The team's numbers from before Athena, so the weekly digest (`features: {weekly_digest: true}`) and /api/metrics
+    can show them next to this week's. All optional; copy them from the helpdesk's own reports."""
+
+    first_response_median_minutes: float | None = Field(None, ge=0)
+    under_30_min_share: float | None = Field(None, ge=0, le=1)  # 0 to 1: first replies within 30 minutes
+    close_median_minutes: float | None = Field(None, ge=0)
+    measured: str | None = None  # what the numbers cover, e.g. "FreeScout, 30 days to 2026-11-18"
+
+
 class EmbeddingsConfig(BaseModel):
     """The embeddings endpoint for hybrid search (`features: {hybrid_search: true}`): any OpenAI-compatible
     POST /embeddings, such as OpenAI, Ollama (http://localhost:11434/v1), vLLM, LiteLLM or Voyage."""
@@ -270,6 +400,15 @@ class McpServerConfig(BaseModel):
     # Autonomy level assigned to this server's tools; >= human_approval_from means each call is approved.
     level: int = 3
     allow: list[str] | None = None  # tool allowlist; None = all tools
+    levels: dict[str, int] = Field(default_factory=dict)  # a level per tool name, over `level` (Setup → Tools & MCP)
+
+
+# What a connector does from a chat run (`athena mcp-serve`): its tools, a reply or note it delivers, the team notice or
+# approval card for a draft the chat queued. A connector with none of these keeps no secret in the helper's config.
+CHAT_CAPABILITIES = frozenset({"tools", "deliver", "notify", "approve"})
+# Settings that only check what arrives at /webhooks/<name> (or a slash command). The helper never receives one.
+INBOUND_ONLY_SETTINGS = frozenset({"webhook_secret", "signing_secret", "command_token"})
+INBOUND_ONLY_BY_TYPE = {"manual": frozenset({"token"})}  # a manual connector's token is its webhook's bearer token
 
 
 class Config(BaseModel):
@@ -296,18 +435,33 @@ class Config(BaseModel):
     techwatch: TechWatchConfig = Field(default_factory=TechWatchConfig)
     feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
     risk_flags: RiskFlagsConfig = Field(default_factory=RiskFlagsConfig)
+    auto_send: AutoSendConfig = Field(default_factory=AutoSendConfig)
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
+    baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
+    verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
 
     _source_path: str | None = PrivateAttr(default=None)
+    _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in
+    _override_error: str | None = PrivateAttr(default=None)  # why the override was left out at load, if it was
+    _base_raw: dict[str, Any] | None = PrivateAttr(default=None)  # athena.yaml as written (before ${VAR}s)
+    _boot_dump: dict[str, Any] | None = PrivateAttr(default=None)  # the whole config as loaded, before anything changed it
 
     @property
     def source_path(self) -> str | None:
         """The athena.yaml this config came from, if any."""
         return self._source_path
 
+    @property
+    def override_path(self) -> str | None:
+        """The dashboard's override file merged into this config at load, if any."""
+        return self._override_path
+
     @model_validator(mode="after")
     def _unique_model_ids(self) -> Config:
-        self.model_choices()
+        choices = self.model_choices()
+        if self.verification.model is not None and self.verification.model not in {m.id for m in choices}:
+            raise ValueError(f"verification.model '{self.verification.model}' is not one of the models: "
+                             f"{', '.join(m.id for m in choices)}")
         return self
 
     def model_choices(self) -> list[ModelConfig]:
@@ -333,6 +487,34 @@ class Config(BaseModel):
         data.mkdir(parents=True, exist_ok=True)
         return f"sqlite:///{data / 'athena.db'}"
 
+    def for_mcp_serve(self) -> dict[str, Any]:
+        """This configuration for `athena mcp-serve` under a Claude Code or Codex run, as JSON-ready data: absolute
+        database and data paths (the helper starts in the CLI's empty folder), and none of the secrets it never uses.
+
+        Left out: reviewers' console passwords and the intake token (the web console's), settings that only check
+        incoming webhooks (the helper never receives one), and every secret of a connector that can't act from a chat.
+        Connectors that bring tools, reply or notify the team keep their credentials: the chat's tools and the drafts
+        it queues use them. MCP servers keep theirs for the same reason. Model keys are never in the configuration
+        (only the names of their variables), and the helper doesn't get those variables."""
+        from .connector_store import is_secret
+        from .connectors import REGISTRY
+
+        data = self.model_dump(mode="json")
+        data["database_url"] = self.db_url
+        data["data_dir"] = str(Path(self.data_dir).expanduser().resolve())
+        for reviewer in data["reviewers"]:
+            reviewer["token"] = ""
+        data["web"]["intake_token"] = ""
+        for conn in data["connectors"]:
+            kind = str(conn.get("type") or "")
+            cls = REGISTRY.get(kind)
+            acts = cls is not None and bool(set(cls.capabilities) & CHAT_CAPABILITIES)
+            inbound = INBOUND_ONLY_SETTINGS | INBOUND_ONLY_BY_TYPE.get(kind, frozenset())
+            for key, value in conn.items():
+                if key not in ("type", "name") and is_secret(key, kind) and (not acts or key in inbound):
+                    conn[key] = {} if isinstance(value, dict) else ""
+        return data
+
     def reviewer(self, reviewer_id: str) -> Reviewer | None:
         return next((r for r in self.reviewers if r.id == reviewer_id), None)
 
@@ -347,15 +529,102 @@ class Config(BaseModel):
         return sorted(set(self.features) - set(FEATURES))
 
 
-def _interpolate(value: Any) -> Any:
+OVERRIDE_NAME = "athena.override.yaml"
+DASHBOARD_KEY = "_dashboard"  # the override's own settings: {enabled: true|false, updated_at, updated_by}
+REMOVE_KEY = "_remove"  # in an override's connectors or mcp_servers: {name: x, _remove: true} drops x
+KEYED_LISTS = {"connectors": "name", "mcp_servers": "name"}  # merged item by item; every other list replaces
+FILE_ENV: set[str] = set()  # variables load_env took from a .env file (a restart reads those files again)
+
+
+def _interpolate(value: Any, env: dict[str, str] | None = None) -> Any:
+    env = os.environ if env is None else env
     if isinstance(value, str):
         # like the shell's ${VAR:-default}: the default also covers a variable set to "" (as .env.example leaves them)
-        return _ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1)) or m.group(2) or "", value)
+        return _ENV_PATTERN.sub(lambda m: env.get(m.group(1)) or m.group(2) or "", value)
     if isinstance(value, list):
-        return [_interpolate(v) for v in value]
+        return [_interpolate(v, env) for v in value]
     if isinstance(value, dict):
-        return {k: _interpolate(v) for k, v in value.items()}
+        return {k: _interpolate(v, env) for k, v in value.items()}
     return value
+
+
+def item_key(item: Any, field: str) -> str | None:
+    """A connector's (or MCP server's) identity in a merge: its name, else its type (as Athena names connectors)."""
+    if not isinstance(item, dict):
+        return None
+    key = item.get(field) or (item.get("type") if field == "name" else None)
+    return str(key) if key else None
+
+
+def merge_config(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    """`over` deep-merged into `base` (neither is changed). Mappings merge; lists replace, except connectors and
+    mcp_servers, which merge item by item by name (`{name: x, _remove: true}` drops x; new names are added last).
+    Keys starting with "_" (the override's own settings) never reach the config."""
+    out = dict(base)
+    for key, value in over.items():
+        if key.startswith("_"):
+            continue
+        if key in KEYED_LISTS and isinstance(value, list) and isinstance(base.get(key), list):
+            out[key] = _merge_items(base[key], value, KEYED_LISTS[key])
+        elif isinstance(value, dict) and isinstance(base.get(key), dict):
+            out[key] = _merge_maps(base[key], value)
+        else:
+            out[key] = _strip_meta(value)
+    return out
+
+
+def _merge_maps(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for key, value in over.items():
+        out[key] = _merge_maps(base[key], value) if isinstance(value, dict) and isinstance(base.get(key), dict) else value
+    return out
+
+
+def _merge_items(base: list[Any], over: list[Any], field: str) -> list[Any]:
+    out = list(base)
+    for item in over:
+        key = item_key(item, field)
+        at = next((i for i, b in enumerate(out) if key is not None and item_key(b, field) == key), None)
+        if isinstance(item, dict) and item.get(REMOVE_KEY):
+            if at is not None:
+                out.pop(at)
+            continue
+        if at is None:
+            out.append(_strip_meta(item))
+        else:
+            out[at] = _merge_maps(out[at], _strip_meta(item)) if isinstance(out[at], dict) else _strip_meta(item)
+    return out
+
+
+def _strip_meta(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _strip_meta(v) for k, v in value.items() if k != REMOVE_KEY}
+    if isinstance(value, list):
+        return [_strip_meta(v) for v in value]
+    return value
+
+
+def override_enabled(over: dict[str, Any] | None) -> bool:
+    """Whether the dashboard's override applies (its `_dashboard: {enabled: …}` switch; on unless turned off)."""
+    meta = (over or {}).get(DASHBOARD_KEY)
+    return not isinstance(meta, dict) or meta.get("enabled", True) is not False
+
+
+def _writable_dir(path: Path) -> bool:
+    return path.is_dir() and os.access(path, os.W_OK)
+
+
+def override_location(config_file: Path | None, base_raw: dict[str, Any]) -> Path:
+    """Where the dashboard's override lives: ATHENA_OVERRIDE; else athena.override.yaml beside athena.yaml (when one is
+    there already, or that folder is writable); else in data_dir (Docker mounts athena.yaml read-only)."""
+    if os.environ.get("ATHENA_OVERRIDE"):
+        return Path(os.environ["ATHENA_OVERRIDE"]).expanduser()
+    data_dir = Path(str(_interpolate(base_raw.get("data_dir") or "./data"))).expanduser()
+    if config_file is not None and config_file.exists():
+        beside = config_file.parent / OVERRIDE_NAME
+        if beside.exists() or (not (data_dir / OVERRIDE_NAME).exists() and _writable_dir(config_file.parent)):
+            return beside
+    return data_dir / OVERRIDE_NAME
 
 
 def athena_home() -> Path:
@@ -371,27 +640,75 @@ def config_path() -> Path:
     return local if local.exists() else athena_home() / "athena.yaml"
 
 
+def parse_env_value(raw: str) -> str:
+    """A .env value: quotes stripped; inside double quotes, \\n, \\" and \\\\ are unescaped (as python-dotenv does)."""
+    value = raw
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        quote, value = value[0], value[1:-1]
+        if quote == '"' and "\\" in value:
+            value = re.sub(r'\\([n"\\])', lambda m: {"n": "\n", '"': '"', "\\": "\\"}[m.group(1)], value)
+    return value
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    try:
+        text = path.read_text() if path.is_file() else ""
+    except OSError:  # another user's .env (mode 600), as for a chat agent in its own container: nothing to read
+        return {}
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        m = _ENV_LINE.match(line)
+        if m and not line.lstrip().startswith("#"):
+            out[m.group(1)] = parse_env_value(m.group(2))
+    return out
+
+
 def load_env(path: Path) -> None:
     """KEY=value lines from a .env file. Variables already in the environment win."""
-    if not path.is_file():
-        return
-    for line in path.read_text().splitlines():
-        m = _ENV_LINE.match(line)
-        if m:
-            value = m.group(2)
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-                value = value[1:-1]
-            os.environ.setdefault(m.group(1), value)
+    for key, value in read_env_file(path).items():
+        if key not in os.environ:
+            os.environ[key] = value
+            FILE_ENV.add(key)
 
 
 def load_config(path: str | os.PathLike[str] | None = None) -> Config:
     p = Path(path) if path else config_path()
+    base: dict[str, Any] = {}
     if p.exists():
         load_env(p.parent / ".env")  # secrets live next to the config, so `athena` works from any directory
-        config = Config.model_validate(_interpolate(yaml.safe_load(p.read_text()) or {}))
-        config._source_path = str(p.resolve())
+        base = yaml.safe_load(p.read_text()) or {}
+        if not isinstance(base, dict):
+            raise ValueError(f"{p} must be a mapping of settings")
+    raw, over_path, error = base, override_location(p if p.exists() else None, base), None
+    over: dict[str, Any] = {}
+    if over_path.is_file():
+        if over_path.parent != p.parent:
+            load_env(over_path.parent / ".env")
+        try:
+            loaded = yaml.safe_load(over_path.read_text()) or {}
+            over = loaded if isinstance(loaded, dict) else {}
+        except (yaml.YAMLError, OSError) as e:
+            error = f"{over_path} was left out: {e}"
+    if over and override_enabled(over):
+        try:
+            config = Config.model_validate(_interpolate(merge_config(base, over)))
+            raw = merge_config(base, over)
+        except ValueError as e:  # a broken override never stops Athena: athena.yaml alone still starts her
+            error = f"{over_path} was left out: {e}"
+            config = Config.model_validate(_interpolate(base))
     else:
-        config = Config()
+        config = Config.model_validate(_interpolate(base))
+    if error:
+        import logging
+
+        logging.getLogger("athena.config").error("%s", error)
+    config._source_path = str(p.resolve()) if p.exists() else None
+    config._override_path = str(over_path.resolve()) if over_path.is_file() and raw is not base else None
+    config._override_error = error
+    config._base_raw = base
     if os.environ.get("ATHENA_DATABASE_URL"):  # set for `athena mcp-serve` started by a CLI provider
         config.database_url = os.environ["ATHENA_DATABASE_URL"]
+    if os.environ.get("ATHENA_DATA_DIR"):  # the chat app's container sees Athena's data volume at another path
+        config.data_dir = os.environ["ATHENA_DATA_DIR"]
+    config._boot_dump = config.model_dump(mode="json")
     return config

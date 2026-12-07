@@ -31,7 +31,10 @@ log = logging.getLogger("athena.n8n")
 
 SOURCE = "n8n"
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
-_ENV = re.compile(r"^[A-Z][A-Z0-9_]{1,99}$")
+# Only N8N_ variables: a tool's URL is whatever its creator typed, so any other name could send out the key that
+# decrypts every stored secret (ATHENA_SECRET_KEY) or a model's key.
+_ENV = re.compile(r"^N8N_[A-Z0-9_]{1,95}$")
+ENV_WORDS = "secret_env: the NAME of an environment variable that starts with N8N_ (e.g. N8N_REFUND_TOKEN), never the secret"
 _HEADER = re.compile(r"^[A-Za-z0-9-]{1,100}$")
 MAX_RESPONSE_CHARS = 8000
 FIELDS = ("name", "description", "input_schema", "url", "level", "changes_customer_data", "product", "auth_header",
@@ -86,7 +89,7 @@ class N8nTools:
             raise N8nError(f"a workflow tool named '{fields['name']}' already exists") from None
         self.db.audit(self.org_id, actor, "n8n_tool.updated" if existing else "n8n_tool.created", None,
                       tool=fields["name"], level=fields["level"], url_host=urlparse(fields["url"]).hostname,
-                      changes_customer_data=fields["changes_customer_data"])
+                      changes_customer_data=fields["changes_customer_data"], secret_env=fields["secret_env"])
         self.reload()
         with self.db.session() as s:
             return s.get(N8nTool, tool_id)
@@ -123,7 +126,7 @@ class N8nTools:
         if auth_header and not _HEADER.match(auth_header):
             raise N8nError("auth_header: a header name such as X-N8N-Token")
         if secret_env and not _ENV.match(secret_env):
-            raise N8nError("secret_env: the NAME of an environment variable (e.g. N8N_REFUND_TOKEN), never the secret")
+            raise N8nError(ENV_WORDS)
         product_id = None
         product_ref = d["product"] if "product" in d else d.get("product_id")  # "product": null clears it
         if product_ref:
@@ -173,6 +176,9 @@ class N8nTools:
             raise PermissionError(f"n8n_{row.name} is only for its product's cases")
         headers = {"Content-Type": "application/json", "User-Agent": "Athena-Support/0.1"}
         if row.auth_header and row.secret_env:
+            if not _ENV.match(row.secret_env):  # a tool saved before only N8N_ names were allowed
+                raise RuntimeError(f"n8n_{row.name} reads {row.secret_env}, which doesn't start with N8N_: "
+                                   "an Admin or Lead changes its secret_env before it runs again")
             secret = os.environ.get(row.secret_env)
             if not secret:
                 raise RuntimeError(f"{row.secret_env} is not set, so the workflow can't be authenticated")

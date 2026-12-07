@@ -1,0 +1,75 @@
+{% extends "settings_layout.html" %}{% set tab = 'users' %}
+{#- Settings → People (design: AdminPeople). Two pages: everyone, using the whole width, and one person's own page
+    (`d` set: people_person.html) with a back link to People; its confirmations (role, delete, reset…) open at the top.
+    Context from web/people.py: rows, total, counts, filters, show, q, qs, d (the open person or none), selected,
+    settings, enforced, done, and after a reset new_password + signin. -#}
+{% import "_ui.html" as ui %}
+{% block title %}{% if d %}{{ d.user.name or d.user.email or d.user.id }} · {% endif %}People{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/people.js?v={{ static_v() }}" defer></script>{% endblock %}
+{% block crumbs %}
+{%- if d %}{{ ui.crumbs([('Settings', '/settings'), ('People', '/settings/users' ~ qs), (d.user.name or d.user.email or d.user.id, none)]) }}
+{%- elif not (request.state.embed is defined and request.state.embed) %}{{ ui.crumbs([('Settings', '/settings'), ('People', none)]) }}{% endif %}
+{%- endblock %}
+{% block content %}
+{%- macro not_enforced() %}
+{% call ui.callout(tone='info', title='Access is recorded, not yet enforced') %}
+<span>Athena keeps each Engineer’s products, inboxes and levels, and uses them for their product switcher and morning. Everyone still sees every product’s cases until per-person access is turned on.</span>
+{% call ui.dev_details() %}<span>Turn it on in athena.yaml: <code>features: {team_scope: true}</code> (needs <code>accounts: true</code>), then restart Athena.</span>{% endcall %}
+{% endcall %}
+{%- endmacro %}
+{%- if d %}
+{%- if not enforced %}{{ not_enforced() }}{% endif %}
+<div class="pp-page">{% include "people_person.html" %}</div>
+{%- else %}
+{% call ui.page_head("People", "Everyone who can sign in to Athena, with one of four roles: Admin, Lead, Engineer or Viewer. Engineers work the products and inboxes they are given; everyone else sees every product.") %}{% if not read_only %}{% if fs_on %}<form method="post" action="/settings/freescout-access/check" class="pp-fs-all"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn">{{ ui.brand_tile('freescout', 18) }}Check everyone’s FreeScout</button></form>{% endif %}<a class="btn primary" href="/settings/users/invite">{{ ui.icon('plus', 16) }}Invite people</a>{% endif %}{% endcall %}
+{%- if read_only %}{{ ui.callout("You’re a Viewer: you can see everyone’s access here, but not change it.", 'info', icon='eye') }}{% endif %}
+{%- if done in ('role', 'deleted') and request.query_params.get('who') %}{{ ui.callout(("Saved " ~ request.query_params.get('who') ~ "’s role.") if done == 'role' else ("Deleted " ~ request.query_params.get('who') ~ "’s account."), 'ok', role='status') }}{% endif %}
+{%- if done == 'fs-checked-all' %}{{ ui.callout("Checked everyone’s FreeScout again" ~ (" (" ~ request.query_params.get('n') ~ " " ~ ("person" if request.query_params.get('n') == '1' else "people") ~ ")" if request.query_params.get('n') else "") ~ ". Each person’s access is in the list.", 'ok', role='status') }}{% endif %}
+
+{% if not enforced %}{{ not_enforced() }}{% endif %}
+
+<form class="pp-tools" method="get" action="/settings/users{% if selected %}/{{ selected }}{% endif %}" role="search">
+  <label class="pp-search">{{ ui.icon('search', 16) }}<span class="sr-only">Search people</span><input type="search" name="q" value="{{ q }}" placeholder="Search by name or email" autocomplete="off" data-people-search></label>
+  {% if show != 'all' %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
+  <nav class="seg" aria-label="Show">
+    {%- for key, label in filters %}
+    <a href="/settings/users{% if selected %}/{{ selected }}{% endif %}{% if key != 'all' or q %}?{% endif %}{% if key != 'all' %}show={{ key }}{% endif %}{% if q %}{% if key != 'all' %}&amp;{% endif %}q={{ q|urlencode }}{% endif %}"{% if show == key %} aria-current="true"{% endif %}>{{ label }} <span class="n">{{ counts[key] }}</span></a>
+    {%- endfor %}
+  </nav>
+</form>
+
+<div class="pp-wrap">
+  <section class="pp-list" aria-label="Everyone with an account" data-people-list data-redraw id="people-list">
+    {%- for r in rows %}
+    {%- set m = r.menu %}
+    <div class="pp-row-wrap" data-person-row data-search="{{ (r.name ~ ' ' ~ r.email ~ ' ' ~ r.id)|lower }}">
+    <a class="pp-row{% if r.disabled %} off{% endif %}" href="/settings/users/{{ r.id }}{{ qs }}">
+      {{ ui.avatar(r.user, 40) }}
+      <span class="pp-row-main">
+        <span class="pp-ident"><span class="pp-name">{{ r.name }}</span><span class="pp-email">{{ r.email or 'No email yet' }}</span></span>
+        <span class="pp-state">{{ ui.pill(r.status.label, r.status.tone, dot=true) }}<span class="pp-last">{{ r.last }}</span></span>
+        <span class="pp-row-chips">{% if not m.quick %}<span class="pp-role">{{ r.role_label }}</span>{% endif %}{% for c in r.chips %}<span class="chip">{{ c }}</span>{% endfor %}{% if r.yaml %}<span class="chip" title="Copied from athena.yaml">athena.yaml</span>{% endif %}{% for a in r.ai %}<span class="chip" title="Their own AI, for their own chats">{{ a }}</span>{% endfor %}{% if r.fs and r.fs.chip %}<span class="chip pp-fs {{ r.fs.tone }}" title="{{ r.fs.line }}">{{ r.fs.chip }}</span>{% endif %}</span>
+      </span>
+      {{ ui.icon('chevron-right', 16, cls='pp-go') }}
+    </a>
+    <div class="pp-quick{% if not (m.quick or m.delete) %} none{% endif %}">
+      {%- if m.quick %}
+      <form method="post" action="/settings/users/{{ r.id }}/role" data-quick-role>
+        <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="confirm" value="yes"><input type="hidden" name="next" value="list">
+        <select name="role" aria-label="Role for {{ r.name }}" data-current="{{ r.role }}"{% if m.last %} disabled title="The only enabled Admin: make someone else an Admin first"{% endif %}>
+          {%- for value, text, line in role_choices %}<option value="{{ value }}" title="{{ line }}"{% if value == r.role %} selected{% endif %}>{{ text }}</option>{% endfor %}
+        </select>
+        <button class="primary sm" data-quick-save>Save</button>
+      </form>
+      {%- endif %}
+      {%- if m.delete %}<a class="pp-del" href="/settings/users/{{ r.id }}/delete" aria-label="Delete {{ r.name }}" title="Delete account">{{ ui.icon('trash', 16) }}</a>{% endif %}
+    </div>
+    </div>
+    {%- else %}
+    <p class="pp-none">{% if total %}Nobody matches this filter.{% else %}Nobody has an account yet.{% endif %}</p>
+    {%- endfor %}
+    <p class="pp-none" data-people-none hidden>Nobody matches this search.</p>
+  </section>
+</div>
+{%- endif %}
+{% endblock %}

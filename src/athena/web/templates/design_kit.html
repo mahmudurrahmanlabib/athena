@@ -1,0 +1,191 @@
+{% extends "settings_layout.html" %}{% set tab = 'design' %}
+{% import "_ui.html" as ui %}
+{% block title %}Design kit{% endblock %}
+{% block head %}<style>
+  .kit { display: flex; flex-direction: column; gap: 40px; }
+  .kit > section { display: flex; flex-direction: column; gap: 16px; }
+  .kit h2 { margin: 0; }
+  .kit .demo { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .kit .swatch { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--tx-3); }
+  .kit .swatch i { display: block; width: 88px; height: 48px; border-radius: 12px; border: 1px solid var(--line); }
+  .kit .icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+  .kit .icons div, .kit .tiles div { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 8px; border-radius: 14px; background: var(--glass); font-size: 12px; color: var(--tx-3); text-align: center; overflow-wrap: anywhere; }
+  .kit .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+</style>{% endblock %}
+{% block content %}
+{{ ui.page_head("Design kit", "Every part of the console's look, rendered live from templates/_ui.html and static/athena.css. Build screens from these; add a part here when you add it to the kit.") }}
+<div class="kit">
+
+<section>
+  <h2>Colour and type</h2>
+  <div class="demo">
+    {% for name, value in [('Page', '#0A0910'), ('Well', '#0E0C14'), ('Text', '#F4F2FA'), ('Secondary', '#CFCADB'), ('Muted', '#A9A4BA'), ('Meta', '#8A8599'), ('Link', '#B8A6FF'), ('Accent', '#7255F5'), ('Lavender', '#CBBEFF'), ('OK', '#34D399'), ('Warn', '#F5B94A'), ('Bad', '#FF7A7F')] %}
+    <span class="swatch"><i style="background:{{ value }}"></i>{{ name }} · <span class="mono">{{ value }}</span></span>
+    {% endfor %}
+  </div>
+  <div class="card stack">
+    <h1 class="mb-0">Heading one, 34px bold</h1>
+    <h2 class="mt-0 mb-0">Heading two, 18px semibold</h2>
+    <p class="lede">A lede: 16px muted, under a page title.</p>
+    <p class="mb-0">Body text is 15px. <a href="#">Links are lavender.</a> <code>code</code> is mono.</p>
+    <p class="note mb-0">Meta and notes are 13px. Nothing is smaller than 12px.</p>
+    <span class="eyebrow">Eyebrow header</span>
+  </div>
+</section>
+
+<section>
+  <h2>Page header and breadcrumb</h2>
+  <div class="card stack">
+    {{ ui.crumbs([('Settings', '/settings/users'), ('People', none)]) }}
+    {% call ui.page_head("People", "Everyone who can sign in to Athena.", kicker="A kicker line, such as today's date") %}<a class="btn primary" href="#">{{ ui.icon('plus', 16) }}Primary action</a>{% endcall %}
+  </div>
+  <p class="note"><code>ui.crumbs([(label, href), …])</code> · <code>{% raw %}{% call ui.page_head(title, lede, kicker) %}actions{% endcall %}{% endraw %}</code></p>
+</section>
+
+<section>
+  <h2>Buttons</h2>
+  <div class="demo">
+    <button class="primary">Primary</button><button>Default</button><button class="ghost">Ghost</button><button class="danger">Danger</button>
+    <button class="ok">{{ ui.icon('check', 16) }}Done</button><button class="primary" disabled>Disabled</button>
+    <button class="sm">Small</button><button class="primary lg">Large{{ ui.icon('arrow-right', 16) }}</button>
+    <button class="icon" aria-label="Refresh">{{ ui.icon('refresh', 18) }}</button>
+    {{ ui.copy_button(text='copied text', label='Copy') }}
+    <button class="link">Link button</button>
+  </div>
+  <p class="note"><code>button</code> or <code>a.btn</code>, with <code>.primary .ghost .danger .ok .sm .lg .icon .block</code>. One primary per screen.</p>
+</section>
+
+<section>
+  <h2>Forms</h2>
+  <div class="grid-2">
+    <form class="card form" onsubmit="return false">
+      {{ ui.field('Email', 'kit_email', type='email', placeholder='name@example.com', hint='A hint under the field.') }}
+      {{ ui.field('With an error', 'kit_err', 'not right', error='Say what to do about it.') }}
+      {{ ui.password_field('Password', 'kit_pw', required=false) }}
+      <div class="field"><label class="field-label" for="kit-sel">Select</label><select id="kit-sel"><option>First</option><option>Second</option></select></div>
+      {{ ui.field('Notes', 'kit_notes', type='textarea') }}
+    </form>
+    <div class="stack">
+      <div class="card stack">
+        {{ ui.toggle('kit_t1', checked=true, label='A switch', hint='Posts "on" when it is on.') }}
+        {{ ui.toggle('kit_t2', label='Off by default') }}
+        {{ ui.seg('kit_seg', [('off', 'Off'), ('routine', 'Routine'), ('all', 'All'), ('x', 'Not allowed', true)], value='routine', label='Segmented') }}
+        <label class="check"><input type="checkbox" checked> A checkbox</label>
+      </div>
+      <div class="choices">
+        {{ ui.choice('kit_choice', 'off', 'Off · default', 'Every reply waits for you.', checked=true) }}
+        {{ ui.choice('kit_choice', 'routine', 'Routine replies only', 'Verified answers with cited knowledge.') }}
+        {{ ui.choice('kit_choice', 'all', 'Not allowed here', 'A disabled choice.', disabled=true) }}
+      </div>
+    </div>
+  </div>
+  <div class="form-rows">
+    <label class="frow"><span class="frow-label">Grouped row</span><input type="text" placeholder="Label left, input right"></label>
+    <label class="frow"><span class="frow-label">Another</span><input type="text" value="Rows share one rounded box"></label>
+  </div>
+  <p class="note"><code>ui.field</code> · <code>ui.password_field</code> · <code>ui.toggle</code> · <code>ui.seg</code> · <code>ui.choice</code> inside <code>.choices</code> · <code>.form-rows</code> with <code>label.frow</code>. The live password rules: <code>form[data-password]</code> (see account_password.html).</p>
+</section>
+
+<section>
+  <h2>Status</h2>
+  <div class="demo">
+    {{ ui.pill('Active', 'ok', dot=true) }}{{ ui.pill('Must change password', 'warn', dot=true) }}{{ ui.pill('Failing', 'bad', dot=true) }}{{ ui.pill('Invited', 'info', dot=true) }}{{ ui.pill('Disabled', 'muted', dot=true) }}{{ ui.pill('Plain') }}
+    {{ ui.pill('On shift', 'ok lg live', dot=true) }}
+  </div>
+  <div class="demo">
+    {{ ui.badge(3) }}{{ ui.badge(1, 'bad') }}{{ ui.badge(2, 'warn') }}{{ ui.badge(8, 'muted') }}
+    {{ ui.tag('L3') }}{{ ui.tag('up to L5', 'strong') }}{{ ui.tag('L1', 'ok') }}{{ ui.tag('L2', 'warn') }}{{ ui.tag('L5', 'bad') }}{{ ui.tag('case_4f2a', 'muted', mono=true) }}
+    <span class="chip">chip</span><span class="chip ok">chip ok</span><span class="chip bad">chip bad</span>
+  </div>
+  <p class="note">Words first, codes second: <code>{{ '{{' }} ui.pill("Needs one approval", "warn") }} {{ '{{' }} ui.tag("L3") }}</code>. Amber and red mean status only.</p>
+</section>
+
+<section>
+  <h2>Callouts and empty states</h2>
+  {{ ui.callout('Info: a neutral note that explains.', 'info') }}
+  {{ ui.callout('Done: it worked.', 'ok') }}
+  {{ ui.callout('Warning: something needs a person soon.', 'warn', title='Heads up') }}
+  {{ ui.callout('Something failed. Say what to do next.', 'bad') }}
+  {{ ui.empty('Nothing here yet', 'An honest empty state: say what will appear, and how to make it appear.', 'inbox', '#', 'Do the first thing') }}
+</section>
+
+<section>
+  <h2>Lists and rows</h2>
+  <div class="section">
+    {% call ui.section_head('Section with an eyebrow') %}{{ ui.pill('Reachable', 'ok') }}{% endcall %}
+    <div class="list">
+      {% call ui.row('A brand row', 'Meta line under the title', brand='anthropic') %}{{ ui.icon('check-circle', 18, cls='ok-text') }}{% endcall %}
+      {% call ui.row('An icon row', 'With an accent tile', icon='clock', tile_cls='accent') %}<span class="ok-text">value</span>{% endcall %}
+      {{ ui.row('A linked row', 'The whole row is a link', icon='users', href='#') }}
+      {% call ui.row('A row with an action', 'Trailing button') %}<a class="btn sm" href="#">Open</a>{% endcall %}
+    </div>
+    <p class="section-foot">A section foot note sits under the list.</p>
+  </div>
+  <div class="list loose">
+    <a class="row" href="#" aria-current="page">{{ ui.avatar(me, 40) }}<span class="row-main"><span class="row-title">You (selected row)</span><span class="row-meta">{{ me.email or me.id }}</span></span>{{ ui.pill('Active', 'ok', dot=true) }}</a>
+    <a class="row" href="#">{{ ui.avatar({'id': 'kit-2', 'name': 'Initials Fallback'}, 40, photo=false) }}<span class="row-main"><span class="row-title">Initials fallback</span><span class="row-meta">.list.loose rows are cards</span></span>{{ ui.pill('Invited', 'info', dot=true) }}</a>
+  </div>
+</section>
+
+<section>
+  <h2>Cards and numbers</h2>
+  <div class="grid-3">
+    <div class="card"><h2 class="mt-0">Card</h2><p class="muted mb-0">Glass, 24px radius.</p></div>
+    <div class="card accent"><h2 class="mt-0">.card.accent</h2><p class="muted mb-0">For the focused panel.</p></div>
+    <a class="card violet" href="#"><span class="kicker">Kicker</span><h2 class="mt-0">a.card.violet</h2><p class="muted mb-0">A big choice.</p></a>
+  </div>
+  <div class="grid-3">
+    <div class="card bad"><span class="kicker bad">Needs you</span><h2 class="mt-0">.card.bad</h2></div>
+    <div class="card warn"><span class="kicker warn">Soon</span><h2 class="mt-0">.card.warn</h2></div>
+    <div class="card tight cluster">{{ ui.ring(25, 31, 'of 31 pass') }}{{ ui.ring(3, 4, 'warn', 'warn', 'sm') }}</div>
+  </div>
+  <div class="grid">{{ ui.stat('A real number', 24, 'inbox') }}{{ ui.stat('With a note', 9, 'edit', sub='3 waiting') }}{{ ui.stat('No icon', '100%') }}</div>
+  <p class="note">Only real numbers. When there's no data, show an empty state, not a zero that looks like a measurement.</p>
+</section>
+
+<section>
+  <h2>Tiles, avatars and the owl</h2>
+  <div class="demo">
+    {{ ui.tile('key') }}{{ ui.tile('key', 'accent') }}{{ ui.tile('check', 'ok') }}{{ ui.tile('alert-triangle', 'warn') }}{{ ui.tile('x', 'bad') }}{{ ui.tile('moon', 'muted') }}{{ ui.tile('inbox', 'lg accent') }}{{ ui.tile('key', 'xl accent') }}
+    {{ ui.avatar(me, 56, ring=true) }}{{ ui.avatar(me, 36) }}{{ ui.avatar({'id': 'x', 'name': 'Ada Lovelace'}, 36, photo=false) }}
+    {{ ui.owl_mark(34) }}{{ ui.owl_mark(56) }}{{ ui.brand(none) }}
+    {{ ui.project_tile({'id': 'p1', 'name': 'Product'}, 32) }}{{ ui.project_tile({'id': 'p2', 'name': 'Zeta'}, 32) }}
+  </div>
+</section>
+
+<section>
+  <h2>Steps</h2>
+  {{ ui.stepper([{'key': 'a', 'title': 'Done step', 'done': true}, {'key': 'b', 'title': 'Current'}, {'key': 'c', 'title': 'Next'}], 'b') }}
+  <div class="grid-2">
+    {{ ui.steplist(kit_steps, 'crisp', 'Your setup') }}
+    <div class="stack">{{ ui.progress(2, 5, 'Example') }}<p class="note">wizard.html lays out a step list on the left (or a stepper on top with <code>wizard_layout='bar'</code>), the content, and a Back / Skip / Continue footer. See the comment at the top of wizard.html.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>Tables, details and copy</h2>
+  <table><tr><th>Name</th><th>Status</th><th>When</th></tr><tr><td>Plain tables still work</td><td><span class="chip ok">ok</span></td><td class="note">13px meta</td></tr></table>
+  {% call ui.dev_details() %}<p class="mb-0">API paths, ports and config keys go here: <code>GET /api/health</code>, <code>features.accounts</code>.</p>{% endcall %}
+  <div class="copy-row"><code class="secret" id="kit-secret">abcd-efgh-jkmn-pqrs</code>{{ ui.copy_button(source='#kit-secret', label='Copy password', copied='Copied') }}</div>
+</section>
+
+<section>
+  <h2>Icons</h2>
+  <p class="note"><code>{{ '{{' }} ui.icon('name', 18) }}</code> draws nothing for an unknown name. Add icons to ICONS in web/ui.py.</p>
+  <div class="icons">{% for name in icon_names %}<div>{{ ui.icon(name, 22) }}<span>{{ name }}</span></div>{% endfor %}</div>
+</section>
+
+<section>
+  <h2>Brand tiles</h2>
+  <p class="note"><code>{{ '{{' }} ui.brand_tile('slack', 32) }}</code>. Unknown slugs get a letter tile. Registry and aliases: web/brands.py.</p>
+  {% for cat, items in brand_groups.items() %}
+  <div class="section mb-0">
+    {{ ui.section_head(brand_categories.get(cat, cat), level=3) }}
+    <div class="tiles">{% for b in items %}<div>{{ ui.brand_tile(b.slug, 48) }}<span>{{ b.name }}<br><span class="mono">{{ b.slug }}</span>{% if b.placeholder %}<br>{{ ui.pill('placeholder', 'warn') }}{% endif %}</span></div>{% endfor %}</div>
+  </div>
+  {% endfor %}
+  <div class="tiles"><div>{{ ui.brand_tile('not-a-brand', 48, name='Unknown') }}<span>Unknown slug: a letter tile</span></div></div>
+</section>
+
+</div>
+{% endblock %}

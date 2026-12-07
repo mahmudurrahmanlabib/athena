@@ -1,0 +1,212 @@
+{% extends "wizard.html" %}
+{% import "_ui.html" as ui %}
+{#- Connect n8n (design: ConnectN8n, 04f). web/companions.py: svc (Services.row), test (last connection test), tools
+    (registered workflow tools), found (webhook workflows n8n listed), events (recent /api/events posts). -#}
+{% set wizard_title = "Connections" %}
+{% set wizard_badge = "Admin setup" if in_setup else none %}
+{% set wizard_layout = "solo" %}
+{% set back_url = hub %}{% set back_label = "All connections" %}
+{% if in_setup %}{% set skip_url = "/settings/services/kuma" %}{% endif %}
+{% set continue_label = "Save and continue to monitoring" if in_setup else "Save" %}
+{% set continue_form = "n8n-form" %}
+{% block title %}Connect n8n{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}">{% endblock %}
+{% block main_class %}cb-wide cb-modes{% endblock %}
+{% block wizard_top_end %}
+{%- set up = test and test.ok and svc.mode != 'off' %}
+<span class="cb-status {{ 'ok' if up else 'bad' if test and not test.ok and svc.mode != 'off' else '' }}"><span class="dot" aria-hidden="true"></span>{% if svc.mode == 'off' %}Off · events still accepted{% elif up %}{{ 'Bundled' if svc.mode == 'bundled' else 'Your own' }} · reachable{% elif test %}{{ 'Bundled' if svc.mode == 'bundled' else 'Your own' }} · not reachable{% else %}{{ 'Bundled' if svc.mode == 'bundled' else 'Your own' }} · not tested{% endif %}</span>
+<a class="cb-close" href="{{ hub }}" aria-label="Close">{{ ui.icon('x', 16) }}</a>
+{% endblock %}
+{% block content %}
+{% macro offer_form(url, name, description) -%}
+<form method="post" action="/settings/services/n8n/tools" class="stack" style="padding-top:12px">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <div class="cb-page-fields">
+    {% if url %}<input type="hidden" name="url" value="{{ url }}">{% else %}{{ ui.field("Webhook URL", "url", type="url", required=true, placeholder="https://n8n.example.com/webhook/licence-lookup", id="wf-new-url") }}{% endif %}
+    {{ ui.field("Tool name", "name", name, required=true, hint="Becomes n8n_<name>: lowercase, digits and _", id="wf-name-" ~ (name or 'new')) }}
+    <div class="field"><label class="field-label" for="wf-level-{{ name or 'new' }}">Level</label><select id="wf-level-{{ name or 'new' }}" name="level">{% for n, what, who in levels %}<option value="{{ n }}"{% if n == 3 %} selected{% endif %}>L{{ n }} · {{ who }}</option>{% endfor %}</select></div>
+    <div class="field"><label class="field-label" for="wf-product-{{ name or 'new' }}">Product</label><select id="wf-product-{{ name or 'new' }}" name="product"><option value="">Every product</option>{% for x in products %}<option value="{{ x.id }}">{{ x.name or x.slug }}</option>{% endfor %}</select></div>
+  </div>
+  {{ ui.field("What it does, for Athena", "description", description, type="textarea", required=true, hint="Say what the workflow does and when to use it.", id="wf-desc-" ~ (name or 'new')) }}
+  <label class="check"><input type="checkbox" name="changes_customer_data"> It changes customer data (a refund, a licence, a trial): L4 at least</label>
+  <div class="cluster"><button class="primary sm">Offer to Athena</button></div>
+</form>
+{%- endmacro %}
+{% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize ~ '.', 'ok', role='status') }}{% endif %}
+<form method="post" action="/settings/services/n8n" id="n8n-form" hidden><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="next" value="{{ 'kuma' if in_setup else 'n8n' }}"></form>
+
+<div class="cb-hero">
+  {{ ui.brand_tile('n8n', 64, alt='n8n') }}
+  <div class="cb-hero-text">
+    <h1>Connect n8n</h1>
+    <p>Two directions. Your workflows tell Athena what happened, and Athena asks your workflows to do things: lookups on her own, refunds only after a reviewer says yes.</p>
+  </div>
+  <div class="cb-mode">
+    <div class="seg" role="radiogroup" aria-label="Where n8n runs">
+      {% for v, l in [('bundled', 'Bundled'), ('existing', 'Your own'), ('off', 'Off')] %}<label><input type="radio" name="mode" value="{{ v }}" form="n8n-form"{% if svc.mode == v %} checked{% endif %}><span>{{ l }}</span></label>{% endfor %}
+    </div>
+    <p class="note">Bundled: the n8n compose profile · Your own: its URL and API key · Off: events in only</p>
+  </div>
+</div>
+
+<div class="cb-cols">
+<div class="cb-main">
+
+  <section class="section" aria-labelledby="n8n-where">
+    {{ ui.section_head("Where n8n runs", id="n8n-where") }}
+    <div class="form-rows">
+      <div class="frow when bundled"><span class="frow-label">Compose profile</span><span class="frow-value cluster">{{ ui.tag('n8n', mono=true) }}<span class="note">install.sh --with n8n</span></span>
+        {% if svc.mode == 'bundled' and test %}<span class="{{ 'ok-text' if test.ok else 'hl-tone-bad' }}">{{ 'Running' if test.ok else 'Not answering' }}</span>{% endif %}</div>
+      <div class="frow when bundled"><span class="frow-label">Athena calls it at</span><span class="frow-value frow-ok">{{ svc.bundled_url }}</span><span class="frow-hint">inside the compose network</span></div>
+      <div class="frow when existing"><label class="frow-label" for="n8n-url">n8n URL</label><input id="n8n-url" type="url" name="url" form="n8n-form" value="{{ svc.url if svc.mode == 'existing' else '' }}" placeholder="https://n8n.example.com" autocomplete="off"></div>
+      <div class="frow when bundled existing"><label class="frow-label" for="n8n-key">API key</label><input id="n8n-key" type="password" name="set_api_key" form="n8n-form" value="{{ svc.secrets.get('api_key', '') }}" autocomplete="off" placeholder="Paste the key from n8n">{% if svc.secrets.get('api_key') %}<span class="frow-hint mono">{{ svc.secrets.api_key }} · encrypted</span>{% endif %}</div>
+    </div>
+    <p class="section-foot when bundled existing">Create the API key in n8n under Settings, then n8n API. Athena uses it only to list your webhook workflows. It's encrypted with the server key and shown only as ••••last4; leave the masked value as it is to keep it.</p>
+    <div class="when off">{{ ui.callout("Workflow tools are off. Events in still work: n8n, Zapier or a cron job can post to Athena's events address with the intake token below.", 'info', title="Athena won't call n8n") }}</div>
+  </section>
+
+  <section class="section" aria-labelledby="n8n-in">
+    {{ ui.section_head("1 · Events in", id="n8n-in") }}{# works in every mode #}
+    <div class="card stack">
+      <p class="mb-0">Add an HTTP Request node at the end of any workflow. Athena opens a case, or adds to the one already open for that thread. Works in every mode.</p>
+      <div class="cb-endpoint"><span class="cb-method">POST</span><code>{{ public_url }}/api/events</code>{{ ui.copy_button(text=public_url ~ '/api/events') }}</div>
+      {% if intake_token %}
+      <div class="cb-endpoint"><span class="note">Authorization: Bearer</span><code>{{ intake_token }}</code>{{ ui.tag('ATHENA_INTAKE_TOKEN', 'muted', mono=true) }}</div>
+      <p class="note mb-0">The token is in the server's .env. It's never shown here in full.</p>
+      {% else %}
+      {{ ui.callout("No intake token yet, so /api/events refuses every post. Set web.intake_token (install.sh writes ATHENA_INTAKE_TOKEN to .env).", 'warn') }}
+      {% endif %}
+      <details class="cb-fold"><summary>{{ ui.icon('code', 16) }}Example: a marketplace question{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+        <div class="fold-body">
+<pre class="cb-code">{
+  "event_type": "case.message.received",
+  "source": "appsumo",
+  "idempotency_key": "appsumo:q:[question id]",
+  "payload": {
+    "customer": {"email": "[buyer email]"},
+    "subject": "[question title]",
+    "body": "[question text]",
+    "thread_ref": "[listing question URL]"
+  }
+}</pre>
+          <p class="note mb-0">Athena answers <code>{"event_id": "…", "deduped": false, "case_id": "case_…"}</code>. The same source and idempotency_key twice? The second answer says <code>"deduped": true</code> and nothing new is opened.</p>
+          <div class="cb-chips">{% for t in ['case.message.received', 'monitor.alert', 'community.item', 'web.changed', 'release.published', 'dev.issue.updated'] %}{{ ui.tag(t, 'muted', mono=true) }}{% endfor %}</div>
+          <p class="note mb-0">Anything else becomes an internal case for the team.</p>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section class="section" id="tools" aria-labelledby="n8n-tools">
+    {%- set on = tools|selectattr('enabled')|list %}
+    {% call ui.section_head("2 · Workflows become Athena tools", id="n8n-tools") %}{% if tools_on and tools %}<span class="note">{{ on|length }} of {{ tools|length }} offered · {{ on|selectattr('level', 'le', 2)|list|length }} run on their own · {{ on|selectattr('level', 'ge', 3)|selectattr('level', 'le', 4)|list|length }} wait for a reviewer{% if on|selectattr('level', 'ge', 5)|list %} · {{ on|selectattr('level', 'ge', 5)|list|length }} need two people{% endif %}</span>{% endif %}{% endcall %}
+    {% if not tools_on %}
+    {% call ui.callout(tone='info', title="Workflow tools are off") %}<span>Turn them on to let Athena call your webhook workflows, each at its own level. Events in work without them.</span>{% endcall %}
+    {% call ui.dev_details() %}<p class="note mb-0">In athena.yaml: <code>features: {n8n_tools: true}</code>, then restart Athena.</p>{% endcall %}
+    {% else %}
+    {% if svc.mode == 'off' %}{{ ui.callout("n8n is off here. Tools you registered by URL still work; choose Bundled or Your own to list your webhook workflows.", 'info') }}{% endif %}
+    {% if tools %}
+    <div class="list">
+      {% for t in tools %}
+      <form method="post" action="/settings/services/n8n/tools/{{ t.id }}" class="cb-workflow" id="wf-{{ t.id }}">
+        <input type="hidden" name="token" value="{{ csrf }}">
+        <div class="cb-workflow-head">
+          <span class="row-main"><span class="row-title">{{ t.description[:60] }}{% if t.description|length > 60 %}…{% endif %} {{ ui.tag(t.tool, 'muted', mono=true) }}</span>
+            <span class="row-meta">POST {{ t.url }}{% if t.product_id %} · {{ names.get(t.product_id, 'one product') }} only{% endif %}</span></span>
+          {% if t.changes_customer_data %}{{ ui.pill('Changes customer data', 'bad') }}{% elif t.level == 0 %}{{ ui.pill('Read-only', 'ok') }}{% endif %}
+          {{ ui.toggle('enabled', checked=t.enabled, aria_label='Offer ' ~ t.tool ~ ' to Athena', disabled=not can_edit_tools) }}
+        </div>
+        <div class="cb-inline">
+          <div class="seg" role="radiogroup" aria-label="Level for {{ t.tool }}">
+            {% for n in range(6) %}<label><input type="radio" name="level" value="{{ n }}"{% if t.level == n %} checked{% endif %}{% if (t.changes_customer_data and n < 4) or not can_edit_tools %} disabled{% endif %}><span>L{{ n }}</span></label>{% endfor %}
+          </div>
+          <span class="note">{% if t.enabled %}{{ levels[t.level][2] }}{% if t.changes_customer_data %} · L4 at least{% endif %}{% else %}Not offered to Athena{% endif %}</span>
+          {% if can_edit_tools %}<span class="cluster" style="margin-left:auto"><button class="sm">Save</button><button class="sm ghost" name="remove" value="1">Remove</button></span>{% endif %}
+        </div>
+      </form>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {%- set fresh = found|rejectattr('offered')|list %}
+    {% if fresh %}
+    <p class="section-foot">Found {{ fresh|length }} more workflow{{ 's' if fresh|length != 1 }} that start{{ 's' if fresh|length == 1 }} with a webhook. Offer one to Athena with a level:</p>
+    <div class="list">
+      {% for w in fresh %}
+      <details class="cb-workflow">
+        <summary class="cb-workflow-head" style="cursor:pointer"><span class="row-main"><span class="row-title">{{ w.name }}</span><span class="row-meta">{{ w.method }} /webhook/{{ w.path }}{% if not w.active %} · inactive in n8n{% endif %}</span></span><span class="btn sm">Offer to Athena</span></summary>
+        {% if can_edit_tools %}{{ offer_form(w.url, w.suggest, w.name) }}{% else %}<p class="note">Only a Lead or Admin can offer workflows to Athena.</p>{% endif %}
+      </details>
+      {% endfor %}
+    </div>
+    {% elif svc.mode != 'off' and not test %}
+    <p class="section-foot">Run the connection test to list the workflows in your n8n that start with a webhook.</p>
+    {% endif %}
+    {% if not tools and not fresh and test and test.workflows is not none %}
+    {{ ui.empty("No webhook workflows yet", "In n8n, start a workflow with a Webhook node and activate it. Then run the test again.", "zap") }}
+    {% endif %}
+
+    {% if can_edit_tools %}
+    <details class="cb-fold"><summary>{{ ui.icon('plus', 16) }}Add by webhook URL{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+      <div class="fold-body">{{ offer_form('', '', '') }}</div>
+    </details>
+    {% endif %}
+    {{ ui.callout("A workflow that changes customer data (a refund, a licence, a trial) can't go below L4. What n8n sends back is added to the case as data.", 'info') }}
+    {% endif %}
+  </section>
+</div>
+
+<aside class="cb-aside" aria-label="About this connection">
+  <div class="card" id="test">
+    <div class="spread"><h2>Connection test</h2><span class="note">{% if test %}{{ test.at[:16]|replace('T', ' ') }} UTC{% else %}read-only{% endif %}</span></div>
+    {% if test %}
+    <ul class="cb-tests">
+      {% for s in test.steps %}<li class="{{ 'ok' if s.ok else 'bad' if s.ok is false else 'wait' }}">{{ ui.icon('check-circle' if s.ok else 'x-circle' if s.ok is false else 'circle', 16) }}<span>{{ s.text }}{% if s.sub %}<small>{{ s.sub }}</small>{% endif %}</span></li>{% endfor %}
+    </ul>
+    {% else %}<p class="note mb-0">Not tested yet. The test only reads: n8n's health address, and the workflow list with your API key.</p>{% endif %}
+    <form method="post" action="/settings/services/n8n/test"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm block">{{ ui.icon('refresh', 16) }}{{ 'Run test again' if test else 'Test connection' }}</button></form>
+  </div>
+
+  <div class="card">
+    <h2>Last events in</h2>
+    {% if events %}
+    <ul class="cb-tests">
+      {% for e in events %}<li class="ok">{{ ui.icon('inbox', 16) }}<span>{{ e.source }} · {{ e.type }}<small>{{ 'Case ' ~ e.case_id if e.case_id else 'No case' }} · {{ e.at.strftime('%d %b %H:%M') }} UTC</small></span></li>{% endfor %}
+    </ul>
+    {% else %}<p class="note mb-0">Nothing has posted to /api/events yet.</p>{% endif %}
+  </div>
+
+  <div class="card">
+    <h2>Who says yes, by level</h2>
+    <ul class="cb-levels">{% for n, what, who in levels %}<li>{{ ui.tag('L' ~ n) }}<span><b>{{ what }}.</b> {{ who }}.</span></li>{% endfor %}</ul>
+    <p class="note mb-0">Enforced in code, not in the prompt.</p>
+  </div>
+
+  <div class="card">
+    <h2>When a workflow needs a reviewer</h2>
+    <ol class="cb-steps">
+      <li><b>Athena drafts the call.</b> The exact input and the reason, written on the case. Nothing runs yet.</li>
+      <li><b>A reviewer cleared for its level approves.</b> They see the exact input and approve or edit it.</li>
+      <li><b>n8n runs it with the approved input.</b> An edit needs a fresh approval.</li>
+      <li><b>The result lands on the case.</b> A customer reply is a separate draft.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>Guardrails on every call</h2>
+    <ul class="cb-levels">
+      <li>{{ ui.icon('lock', 16) }}<span><b>No secrets in URLs.</b> A workflow that needs a token gets a header name and the environment variable that holds it.</span></li>
+      <li>{{ ui.icon('clock', 16) }}<span><b>Timeout, 30 seconds by default.</b> A slow workflow fails the call and leaves a note.</span></li>
+      <li>{{ ui.icon('layers', 16) }}<span><b>Scoped to a product.</b> A product's workflows are offered only on its cases.</span></li>
+    </ul>
+  </div>
+</aside>
+</div>
+
+{% call ui.dev_details() %}
+<div class="stack">
+  <p class="note mb-0">Bundled n8n listens on <code>127.0.0.1:5678</code> on the server only: open it over an SSH tunnel (<code>ssh -L 5678:127.0.0.1:5678 your-server</code>). Its encryption key is <code>N8N_ENCRYPTION_KEY</code> in .env, written by install.sh: keep a copy.</p>
+  <p class="note mb-0">API: <code>GET /api/services</code>, <code>PUT /api/services/n8n</code>, <code>POST /api/services/n8n/test</code>, <code>GET|POST /api/n8n-tools</code>. Workflow tools need <code>features: {n8n_tools: true}</code>.</p>
+</div>
+{% endcall %}
+{% endblock %}

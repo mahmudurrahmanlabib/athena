@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from . import routines
+from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .policy import Level
@@ -35,6 +37,7 @@ class Supervisor:
         self.dispatcher = dispatcher
         self.org_id = config.organization_id
         dispatcher.on_sent.append(self._on_sent)
+        self.autosend = AutoSender(db, config, dispatcher)  # replies people let Athena send for them (features.auto_send)
 
     # ----- scheduling -------------------------------------------------------------
 
@@ -88,8 +91,11 @@ class Supervisor:
     async def tick(self, at: datetime | None = None) -> dict[str, int]:
         at = at or now()
         stats = {"jobs": 0, "sla_alerts": 0, "stalled": 0, "dev_nudges": 0, "stuck_deliveries": 0}
+        if (auto_sent := await self.autosend.tick(at)) is not None:  # None while features.auto_send is off
+            stats["auto_sends"] = auto_sent
         stats["jobs"] = await self._run_due_jobs(at)
-        stats["sla_alerts"] = await self._first_response_sla(at)
+        # round 10: features.owner_sla replaces the one-time team alert with owner-first warnings (owner_sla.py)
+        stats["sla_alerts"] = 0 if self.config.feature("owner_sla") else await self._first_response_sla(at)
         stats["stalled"] = await self._stalled_cases(at)
         stats["dev_nudges"] = await self._dev_issue_updates(at)
         stats["stuck_deliveries"] = await self._stuck_deliveries(at)
@@ -122,6 +128,9 @@ class Supervisor:
             if case.status != "resolved":
                 return  # reopened, closed, or superseded resolution: no follow-up
             stage = int(job.payload.get("stage", 1))
+            if not routines.runs(self.db, "followup_24h" if stage == 1 else "followup_72h", case.product_id):
+                self.db.audit(self.org_id, "supervisor", "routine.skipped", case.id, routine=f"followup_{stage}")
+                return  # switched off for this project (Routines page)
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
             body = FOLLOWUP_TEMPLATES[stage].format(name=name, title=case.title, case_id=case.id, team=self.config.policy.team_name)
             level = Level.CUSTOMER if self.config.policy.followups_require_approval else Level.TEMPLATED
@@ -167,6 +176,8 @@ class Supervisor:
             late = s.scalars(select(Case).where(Case.org_id == self.org_id, Case.kind == "customer",
                                                 Case.first_response_at.is_(None), Case.created_at <= cutoff,
                                                 Case.status.in_(OPEN_STATUSES))).all()
+        off = routines.all_switched_off(self.db)
+        late = [c for c in late if "sla_nudges" not in off.get(c.product_id or "", ())]
         n = 0
         for c in late:
             if self._once("sla_alert", c.id, "first_response"):
@@ -183,8 +194,11 @@ class Supervisor:
                                                    Case.status.in_(("new", "triaged", "investigating", "escalated")))).all()
             for c in stalled:
                 c.needs_attention = True
+        off = routines.all_switched_off(self.db)
         n = 0
         for c in stalled:
+            if "stalled" in off.get(c.product_id or "", ()):
+                continue  # still flagged for attention; only the alert is switched off for this project
             if self._once("stall_alert", c.id, at.date().isoformat()):
                 n += 1
                 await self.dispatcher.notify_team(f"Stalled: {c.id} \"{c.title}\" has had no activity for "
@@ -192,9 +206,11 @@ class Supervisor:
         return n
 
     async def _dev_issue_updates(self, at: datetime) -> int:
+        off = routines.all_switched_off(self.db)
         with self.db.session() as s:
             due = s.scalars(select(DevIssue).where(DevIssue.next_update_due.is_not(None), DevIssue.next_update_due <= at,
                                                    DevIssue.state.not_in(("verified", "closed")))).all()
+            due = [i for i in due if "dev_overdue" not in off.get(getattr(s.get(Case, i.case_id), "product_id", None) or "", ())]
             for issue in due:
                 issue.next_update_due = at + timedelta(hours=24)
                 case = s.get(Case, issue.case_id)

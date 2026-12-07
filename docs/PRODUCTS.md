@@ -15,7 +15,7 @@ Each product has sources. A source has a kind, a trust level (`official` or `int
 | Kind | What Athena does with it |
 |---|---|
 | `website`, `docs`, `changelog`, `status`, `pricing` | Crawls it into verified knowledge for the product |
-| `internal_kb` | Imports internal documents from a GitHub folder or an MCP server's read tool. Always `trust: internal` |
+| `internal_kb` | Imports internal documents from a GitHub repository (or one folder of it) or an MCP server's read tool. Always `trust: internal` |
 | `github_repo` | Routes engineering issues for the product (Phase 2 §4) |
 | `marketplace` | Polled by the marketplace connector (Phase 2 §3) |
 
@@ -31,6 +31,18 @@ athena product sync klasio
 ```
 
 Settings for crawled sources: `page_cap` (default 300 for docs, 100 for a website, 20 for a changelog, 3 for pricing, 1 for a status page), `delay_seconds` (default 1, raised by robots.txt `Crawl-delay`), `path_prefix` (default: the URL's folder), and `allow_query`.
+
+### Teach Athena your products in one sitting
+
+**Products → Teach Athena your products** (`/products/teach`) lists every product you can see, the ones Athena knows nothing about first and the busiest of those first (cases in the last 30 days). Each row has two addresses, **Website** and **Docs / help center**, filled in from the product's existing sources. Type the addresses (a bare `klasio.com` becomes `https://klasio.com`) and press **Save** once for the whole table. Leads and Admins (whoever has "Adds and edits products") use it; it needs `product_onboarding`.
+
+After Save:
+
+- Each new address becomes a `website` or `docs` source of its product, read again every night. An address the product already has is skipped, so saving twice adds nothing. An address that isn't `http://` or `https://` is reported next to its field, and the other rows are saved.
+- Athena starts reading the products whose sources you added right away, three products at a time, without waiting for the nightly pass. Pages are stored as verified knowledge, so drafts can use them as soon as they are read. Nothing is sent to customers from this page, and no model is involved.
+- Each row shows how it went: "Reading… 34 pages so far", "212 pages · read 2 h ago", or "Couldn't read: " and the reason. While a product is being read the page refreshes itself every 20 seconds.
+
+The home's **Make Athena better** checklist points here: "Teach Athena 9 of 13 products (start with Dokan)" until every product has a source, and "Athena has no knowledge yet" until at least one entry is verified.
 
 ### The crawler
 
@@ -53,6 +65,32 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
 MCP imports only call tools their server marks `readOnlyHint`. For a tool that isn't marked, a lead must check it and set `settings.read_only_confirmed: true`. The tool's answer can be a JSON list of documents (`title`, and one of `body`, `content`, `text` or `markdown`, plus `url` or `id`), or a single text.
 
 PDF uploads need `pip install 'athena-support[pdf]'`.
+
+### Knowledge in a GitHub repository
+
+A product's support knowledge can live in a GitHub repository of Markdown files. Add it under Knowledge → Sources → Add a source → GitHub repository.
+
+- **The URL.** A whole repository (`https://github.com/acme/handbook`, read from its default branch) or one folder of a branch (`https://github.com/acme/handbook/tree/main/support`).
+- **Which files.** Markdown, MDX, text and reStructuredText files (`.md`, `.mdx`, `.markdown`, `.txt`, `.rst`), up to 200 a sync (`settings.file_cap`, at most 1000).
+- **Which are left out.** Files for coding agents or for the repository itself (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `copilot-instructions.md`, `LICENSE.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`), anything in a folder whose name starts with a dot (`.github/`), and whatever matches the source's **Leave out** patterns. Patterns are matched against the path from the repository root, and `*` also crosses folders, so `drafts/*` leaves out everything under `drafts/`. `settings.include`, when set, keeps only the paths that match one of its patterns. The sync report counts left-out files as skipped.
+- **Long files.** A Markdown file over 12,000 characters becomes one entry per `## ` section, cited as `…/file.md#heading` (the anchor GitHub gives that heading). A `## ` line inside a fenced code block doesn't start a section. Opening text before the first section is its own entry when it has 200 or more characters. Each section keeps its entry id as long as its heading stays the same; renaming a heading makes a new entry, and the old one is marked gone after two syncs that miss it.
+- **Always internal.** The team reads these entries and Athena reasons with them; they are never quoted to customers.
+- **How often.** On the source's schedule (hourly, nightly or weekly), or when a lead presses **Sync now**. A lead changes the Leave out patterns later from the source's row (**Leave out…**), which syncs again at once.
+- **Access.** Athena reads through the team's GitHub connection (Settings → Connections → GitHub): a token, or a GitHub App installation. For a private repository it needs read access to the repository's contents (Contents: Read), nothing more. Without a connection, only public repositories can be read. When GitHub refuses, the source's row says so in words.
+- **A file that fails to download** (a rate limit or an outage) is skipped for that sync, and the sync marks nothing gone.
+
+#### Saving Athena's knowledge to the repository
+
+Behind `features: {knowledge_repo: true}` (off by default). Knowledge can also go the other way: what the team writes in Athena ends up in the repository, where they review, edit and version it.
+
+- **Switching it on.** On the GitHub source's row (Knowledge → Sources → **Settings…**), tick **Also save knowledge added in Athena to this repository**, or tick it when adding the source. **Folder for saved knowledge** defaults to `athena` (letters, digits, `-`, `_` and `/` only).
+- **What is saved.** Verified entries of that product that are not about one customer, not internal notes, and were written in Athena (a lead's entry, a correction, a saved reply, a verified resolution). Entries a source imported, the team's own files and every section of a long one, are never written back. The file holds the entry with personal details redacted (email addresses, phone numbers, IP addresses, secrets); Athena keeps its own unredacted text.
+- **Where.** `<source folder>/<folder for saved knowledge>/<kind>/<title>-<entry id>.md`, inside the source's own folder so the next sync reads it: a source for `…/tree/main/support` writes to `support/athena/…`. Each file ends with a marker line, `<!-- athena:kb_… -->`, that ties it to its entry.
+- **How it arrives.** As **one draft pull request** on a new branch (`athena/knowledge-<date>-<random>`), at most 20 entries in it, with a line per entry. A person reviews and merges it: Athena never merges, never commits to the default branch, and never deletes a file. The loop opens at most one pull request per source a day, and only when something is new or changed; a lead can press **Send to GitHub** on the source's row to send now. The row shows the last result: the pull request, or what went wrong in words. A failure or a refusal is tried again the next day.
+- **No duplicates.** While a pull request waits, the same text isn't sent again. Once it is merged, the next sync ties each file to the entry its marker names instead of importing it. A pull request closed without merging is offered again after 14 days. A marker naming an entry of another product, or one that doesn't exist, isn't trusted: that file is imported like any other.
+- **Then the file is the entry's home.** An edit on GitHub updates the entry in place (its old text is kept as an earlier version, and it stays verified: the merge was the review). An edit in Athena opens a new pull request at the file's path, wherever a person moved it. When both sides changed between syncs, the repository's text wins and Athena's is kept as an earlier version. Moving or renaming a file keeps its entry out of review; deleting it sends the entry to review like any page that is gone.
+- **Access.** The team's GitHub connection needs Contents and Pull requests, read and write, on that repository.
+- **Only private repositories,** unless an Admin ticks **This repository is public; save there anyway** in the source's settings (`settings.store_public`). A source that reads a branch other than the repository's default branch can't save: pull requests go to the default branch, so it would never read what was merged. The row says so.
 
 ## Keeping knowledge current
 
@@ -87,10 +125,28 @@ What uses the applied settings today:
 | Setting | Used by |
 |---|---|
 | Acknowledgment template | That product's auto-acknowledgments |
-| Brief, categories, tone | The `get_product` tool, which Athena reads before working a case |
+| Tone, signature, brief | Every run that may draft for one of the product's cases (see below) |
+| Brief, categories, tone, signature | The `get_product` tool, for a question about the product itself |
 | SLAs | Stored for the per-product SLAs in Phase 4 |
 | Watched pages, monitors | Stored for `webwatch` and monitoring setup in Phase 3 |
 | Routing | Stored for Phase 1 chat routing |
+
+### A product's voice in drafts
+
+A product's tone, signature and brief go to the model with the case, so FlyWP replies and Klasio replies do not read
+alike. This needs no feature flag, and it does not need `get_product` or a learned style profile.
+
+- **Background work, "Draft a reply", and background drafts on an owner's own AI** get them in the case task, as a
+  `<product_voice>` block of its own. It says these are the team's settings, not the customer's words.
+- **Chats and MCP clients** get them from `get_case`, as the record's `product_voice`.
+- **Nothing set, nothing said.** A case with no product, or a product with no tone, signature or brief, is worked as
+  before, with the team-wide sign-off (`policy.team_name`). A setting left empty is left out.
+- **The sign-off follows the channel.** Where the helpdesk adds its own signature below every reply (FreeScout),
+  the draft ends with its closing line ("Best regards,") and no name after it, so the customer does not read two
+  signatures. On other channels (Crisp, email) the draft is signed with the product's signature. A connector's
+  `adds_signature: true` or `false` overrides its kind, for a FreeScout mailbox with no signature of its own.
+- A brief longer than 6,000 characters is cut at a line, and the model is told to search the knowledge for the rest.
+- Nothing is appended to a draft by code: the draft a person approves is the text that goes out.
 
 ## API
 
@@ -105,14 +161,42 @@ All endpoints need the feature flag. Reading needs a reviewer who can see the pr
 | POST | `/api/products/{id}/onboard` | 202; poll the product for `onboarding.status` |
 | POST | `/api/products/{id}/proposal` | `{settings}`: a lead's edit, which replaces the pending proposal |
 | POST | `/api/products/{id}/knowledge/upload` | multipart `file`, `visibility=internal\|public` |
+| GET | `/api/products/{id}/progress` | How far learning is: stage, pages read and skipped, sources, recent activity, flags |
+| PUT | `/api/products/{id}/project` | Admins: `{auto_send?, slack_channel?, brand_guidelines_url?}` |
+| POST | `/api/projects/logo/find` | Leads: `{url, skip?}`, the logo on a brand page as a preview (nothing is stored) |
 
 Approve the proposal with the existing draft endpoints (`/api/drafts/{draft_id}/approve`), or on its page at `/drafts/{draft_id}`.
+
+## Projects in the console
+
+A project is a product. Settings → Projects (`/settings/projects`, Admins and Leads; `/products` for everyone) shows
+each one with its logo, inboxes, people, Slack channel, knowledge, how much Athena may send on her own, and where it
+stands: not learned yet, learning, waiting for your review, or live.
+
+- **Add a product** (`/projects/new`; the admin setup's step 6 is `/projects/new?setup=1`): name, logo (an upload, or
+  the logo Athena finds on your brand page), public and internal sources, uploads, settings to start from another
+  project (response targets, categories, who's paged, first reply), and, for Admins, its inboxes, people and channel.
+  Starting creates the product and an onboarding run.
+- **Learning** (`/products/{id}/learning`): the run's real record. Pages read and skipped per source (the crawler reports
+  each page as it goes), the stage, what she's doing now, and a rough time left once enough pages are in. Pause stops
+  the run; resuming reads the sources again (pages keep their knowledge ids). A run that died with a restart says so.
+- **Review & go live** (`/products/{id}/review`): the brief with its citations, the FAQs, limits and known issues to
+  verify or reject, the proposed settings (copied, changed or new when it started from another project), editing them
+  as a new version, asking Athena for changes (she rewrites the proposal from what she already read, following your
+  note; needs a model), and the L4 approval of exactly that version.
+- **Instruction-like text**: pages that talk to an AI ("ignore your previous instructions…") are flagged on the learning
+  and review pages with what they try to do. They stay information; reject the page to stop Athena citing it.
+
+Project settings (`products.settings`): `logo` (a file under the data dir, `product_logos/`, served at
+`/products/{id}/logo`; PNG, JPEG, WebP or SVG up to 1 MB, with SVGs rebuilt from an allowlist), `logo_source`,
+`brand_guidelines_url`, `auto_send` (`off` | `routine` | `all`, the most a person may opt in to), `slack_channel` (set
+from the approved case-thread channel too), and `start_from` (`{product_id, copy}`).
 
 ## Docs gaps and draft docs PRs
 
 With `features: {docs_drafts: true}`, Athena looks for gaps in the docs once a day:
 
-- **A recurring problem with no docs.** At least 3 customer cases resolved in the last 30 days share a category or a root cause, and none of them cited a knowledge entry. "Cited" means a `kb_…` id appears in the case's resolution, its drafts, or its internal notes.
+- **A recurring problem with no docs.** At least 3 customer cases resolved in the last 30 days share a category or a root cause, and none of them cited a knowledge entry. "Cited" means a `kb_…` id appears in the case's resolution, its drafts, or its internal notes; on a case with a product, only an entry of that product counts (knowledge is per product).
 - **A stale docs page.** A doc entry is in `needs_review` because its source page changed or disappeared.
 
 Each gap opens one internal case. It holds a markdown docs draft built in code from the cases' symptoms, causes and fixes, with customer details scrubbed. A gap isn't reopened while its case is under 30 days old.

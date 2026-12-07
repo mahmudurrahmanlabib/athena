@@ -7,16 +7,20 @@ import inspect
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from .connectors.base import ConnectorSet, Delivery
+from . import routines
+from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefused
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
+from .db_notices import Notice
+from .helpdesk import ATHENA, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
+from .redact import forget_known
 from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
@@ -25,6 +29,9 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.dispatch")
 
 CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "community_reply", "survey")
+# Customer messages that answer what the customer is waiting on (round 10, helpdesk.py): sending one ends the wait, and
+# one is never sent once a teammate has answered in the helpdesk. An acknowledgment or a survey answers nothing.
+ANSWER_KINDS = ("reply", "info_request", "resolution", "community_reply")
 # Customer messages that are meant for a closed case (a review invite goes out when a case closes).
 AFTER_CLOSE_KINDS = ("review_invite",)
 # What a team notice is about, so chat connectors can route it and DMs can filter it (notify_team(kind=...)).
@@ -48,8 +55,17 @@ NOTICE_KINDS = (
     "voc",               # the weekly voice-of-the-customer report for a product (feedback)
     "review_prompt",     # a review invite is drafted for an engineer to approve (feedback)
     "risk_flag",         # a case was flagged VIP, at risk, refund, angry or legal (riskflags)
+    "weekly_digest",     # the weekly adoption numbers, when no Admin can be told in a DM (adoption.py)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
+# The team notice outbox (db_notices.py). A channel that failed CIRCUIT_AFTER times in a row isn't tried with every new
+# notice (its circuit is open): new notices wait for its next try, which backs off up to an hour.
+NOTIFY_HEALTH_NS = "notify_health"
+CIRCUIT_AFTER = 5
+NOTICE_CLAIM = timedelta(minutes=10)  # a notice being tried isn't tried again before this, so it is never sent twice
+NOTICE_KEEP = timedelta(hours=24)  # an undelivered alert older than this is dropped, not sent late
+APPROVAL_NOTICE_KEEP = timedelta(hours=72)  # an approval request is worth more, while its draft still waits
+NOTICE_HISTORY = timedelta(days=7)
 
 
 class DispatchError(Exception):
@@ -76,6 +92,10 @@ class Dispatcher:
         # (kind, product_id, default level) -> the level a new draft gets (automation.levels: per-product overrides)
         self.level_for: Callable[[str, str | None, int], int] | None = None
         self.on_sent: list[Callable[[Draft], Awaitable[None]]] = []
+        self.on_review: list[Callable[[Draft], Awaitable[Any]]] = []  # a draft went to reviewers (autosend.py)
+        # Runs before reviewers are told about a draft (the claim check, verification.py). A failure never holds it back.
+        # A hook returns True when it waited on something, so the draft has to be read again.
+        self.before_review: list[Callable[[Draft], Awaitable[Any]]] = []
 
     # ----- drafting ---------------------------------------------------------------
 
@@ -136,10 +156,85 @@ class Dispatcher:
             except DispatchError as e:
                 log.warning("auto-dispatch of %s failed: %s", draft.id, e)
         else:
+            waited = False
+            for check in self.before_review:
+                try:
+                    waited = bool(await check(draft)) or waited
+                except Exception:
+                    waited = True
+                    log.exception("before_review hook failed for %s", draft.id)
+            if waited:  # what a check stored (meta, a capped confidence) reaches the notice and auto-send
+                draft = self.get(draft.id) or draft
+                if draft.status != "pending":  # decided, edited or replaced while the check ran: nothing to review
+                    log.info("draft %s is %s after its check; reviewers are not told", draft.id, draft.status)
+                    return draft
             await self.notify_team(self._headline(draft), draft=self.describe(draft), kind="approval")
+            scheduled = False
+            for hook in self.on_review:  # auto-send may schedule it for the assignee (features.auto_send)
+                try:
+                    scheduled = bool(await hook(draft)) or scheduled
+                except Exception:
+                    log.exception("on_review hook failed for %s", draft.id)
+            if not scheduled:  # a reply Athena is about to send itself must not also wait in the helpdesk
+                await self.save_in_helpdesk(draft)
         return self.get(draft.id) or draft
 
-    async def acknowledge(self, case_id: str) -> Draft | None:
+    async def save_in_helpdesk(self, draft: Draft) -> str | None:
+        """features.helpdesk_drafts (plan 025, a prototype; docs/build/HELPDESK-DRAFTS.md): a reply waiting for review
+        is also saved as a draft in its FreeScout ticket, written as the ticket's owner, so they can send it from there.
+        Once per wait of the customer: FreeScout can't change or delete the draft, so a later revision stays in Athena.
+        A failure is audited and never holds up the draft in Athena. Returns the FreeScout thread id, or None."""
+        if not self.config.feature("helpdesk_drafts") or draft.kind not in ANSWER_KINDS or not draft.case_id:
+            return None
+        with self.db.session() as s:
+            case = s.get(Case, draft.case_id)
+            conn = self.connectors.get(case.connector) if case is not None else None
+            if case is None or conn is None or getattr(conn, "type", None) != "freescout" or not case.assignee or not case.thread_ref:
+                return None
+            if case.status == "closed":
+                return None  # closed in the helpdesk: a draft there could reopen it or sit unseen
+            wait = (case.waiting_since or case.last_inbound_at or case.created_at).isoformat()
+            if ((case.meta or {}).get("helpdesk_draft") or {}).get("wait") == wait:
+                return None  # one was saved (or is being saved) for this wait already
+            owner, thread_ref, connector = case.assignee, case.thread_ref, case.connector
+        user = freescout_user_id(self.db, connector or "", owner)
+        if user is None or not str(user).isdigit():
+            self.db.audit(self.org_id, "athena", "draft.helpdesk_save_skipped", draft.case_id, draft_id=draft.id,
+                          owner=owner, reason="the owner's FreeScout user isn't known")
+            return None
+        with self.db.session() as s:  # claimed before the call, so two drafts racing save one between them
+            case = s.get(Case, draft.case_id)
+            if case is None or ((case.meta or {}).get("helpdesk_draft") or {}).get("wait") == wait:
+                return None
+            case.meta = {**(case.meta or {}), "helpdesk_draft": {"wait": wait, "draft_id": draft.id, "thread": None}}
+        try:
+            thread = await conn.save_draft(thread_ref, draft.body, user=int(user))  # type: ignore[attr-defined]
+            if not thread:
+                raise DispatchError("FreeScout didn't say which thread it saved")
+        except Exception as e:  # noqa: BLE001 - the draft in Athena carries on whatever the helpdesk did
+            with self.db.session() as s:  # let a later draft for this wait try again
+                case = s.get(Case, draft.case_id)
+                if case is not None and ((case.meta or {}).get("helpdesk_draft") or {}).get("draft_id") == draft.id:
+                    case.meta = {k: v for k, v in (case.meta or {}).items() if k != "helpdesk_draft"}
+            self.db.audit(self.org_id, "athena", "draft.helpdesk_save_failed", draft.case_id, draft_id=draft.id,
+                          owner=owner, error=f"{type(e).__name__}: {str(e)[:200]}")
+            return None
+        at = now().isoformat(timespec="seconds") + "Z"
+        with self.db.session() as s:
+            row = s.get(Draft, draft.id)
+            if row is not None:
+                row.meta = {**(row.meta or {}), "helpdesk_draft": {"thread": str(thread), "at": at}}
+            case = s.get(Case, draft.case_id)
+            if case is not None:
+                case.meta = {**(case.meta or {}), "helpdesk_draft": {"wait": wait, "draft_id": draft.id, "thread": str(thread), "at": at}}
+        self.db.audit(self.org_id, "athena", "draft.saved_in_helpdesk", draft.case_id, draft_id=draft.id, owner=owner,
+                      fs_user=str(user), thread=str(thread), revision=draft.revision)
+        return str(thread)
+
+    async def acknowledge(self, case_id: str, *, stage: str = "new", act_as: str | None = None) -> Draft | None:
+        """A templated acknowledgment (L2). `stage`: "new" (a case just opened, the old way), "late" (round 10, D11: the
+        ticket reached its target and nobody has replied) or "still" (overdue: the short "still working on it" reply).
+        `act_as`: the person it is sent as (the case owner), when the helpdesk can send as them."""
         with self.db.session() as s:
             case = s.get(Case, case_id)
             if case is None:
@@ -149,41 +244,65 @@ class Dispatcher:
                 return None
             customer = s.get(Customer, case.customer_id) if case.customer_id else None
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
+            reference = f"#{case.external_number}" if case.external_number else case_id  # what the customer sees in mail
             # A product's own acknowledgment (approved during onboarding, PRD R5) wins over the policy default.
             product = s.get(Product, case.product_id) if case.product_id else None
             template = (product.settings or {}).get("acknowledgment_template") if product else None
             product_name = product.name if product else (case.product or "")
-        fields = {"customer_name": name, "case_id": case_id, "team_name": self.config.policy.team_name, "product_name": product_name}
+        if not routines.runs(self.db, "ack", case.product_id):
+            return None  # switched off for this project (Routines page)
+        sender = self.identity.get(act_as) if act_as else None
+        fields = {"customer_name": name, "case_id": reference, "team_name": self.config.policy.team_name,
+                  "product_name": product_name, "sender_name": (sender.name or sender.id) if sender is not None else self.config.policy.team_name}
+        fallback = self.config.policy.still_working_template if stage == "still" else self.config.policy.acknowledgment_template
         try:
-            body = (template or self.config.policy.acknowledgment_template).format(**fields)
+            body = (fallback if stage == "still" else (template or fallback)).format(**fields)
         except (KeyError, IndexError, ValueError):
-            body = self.config.policy.acknowledgment_template.format(**fields)
+            body = fallback.format(**fields)
         draft = self.create_draft(kind="ack", body=body, case_id=case_id, required_level=Level.TEMPLATED,
-                                  created_by="policy:auto_acknowledge")
+                                  created_by="policy:auto_acknowledge",
+                                  meta={"stage": stage, **({"act_as": act_as} if act_as else {})})
         return await self.submit(draft)
 
     def edit(self, draft_id: str, *, body: str, editor: str, subject: str | None = None) -> Draft:
         old = self.get(draft_id)
         if old is None or old.status != "pending":
             raise DispatchError("only pending drafts can be edited")
+        if old.kind == "no_reply":  # approving closes without sending, so an edited body would be lost
+            raise DispatchError("a proposal to close without a reply can't be edited; approve or reject it")
         person = self.identity.get(editor)
         if not self.policy.is_reviewer(person):
             raise DispatchError(f"'{editor}' is not a reviewer")
         with self.db.session() as s:
             if self._out_of_scope(s, old, person):
                 raise DispatchError("draft not found")
-        return self.create_draft(
+        # A claim check (verification.py) is of one revision's words: the edit says it wasn't checked, not the old result.
+        meta = {k: v for k, v in (old.meta or {}).items() if k != "verification"}
+        checked = isinstance((old.meta or {}).get("verification"), dict)
+        draft = self.create_draft(
             kind=old.kind, body=body, case_id=old.case_id, incident_id=old.incident_id, connector=old.connector,
             destination=old.destination, subject=subject if subject is not None else old.subject,
             internal_summary=old.internal_summary, evidence=old.evidence, confidence=old.confidence,
-            required_level=old.required_level, action=old.action, meta={**old.meta, "edited_from": old.id},
+            required_level=old.required_level, action=old.action, meta={**meta, "edited_from": old.id},
             created_by=editor, thread_key=old.thread_key,
         )
+        if checked:
+            with self.db.session() as s:
+                row = s.get(Draft, draft.id)
+                row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, "status": "not_verified",
+                                                                 "reason": "edited", "at": now().isoformat(timespec="seconds") + "Z"}}
+            draft = self.get(draft.id) or draft
+        return draft
 
     # ----- decisions --------------------------------------------------------------
 
     async def approve(self, draft_id: str, approver: str, *, revision: int, content_hash: str | None = None,
-                      via: str = "web", note: str = "") -> Draft:
+                      via: str = "web", note: str = "", strict_helpdesk_check: bool = False) -> Draft:
+        """`strict_helpdesk_check` (auto-send): when the helpdesk can't say whether a teammate already answered, refuse
+        and leave the draft pending for a person. Checked here first, before the draft is marked approved, so a refusal
+        changes nothing. A person's own approval keeps the old behavior: the send goes ahead."""
+        if strict_helpdesk_check and (who := await self._already_answered(draft_id, strict=True)) is not None:
+            self._skip_answered(draft_id, approver, who)
         reviewer = self.identity.get(approver)
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
@@ -215,8 +334,20 @@ class Dispatcher:
                 d.status = "approved"
         self.db.audit(self.org_id, approver, "draft.approved", d.case_id, draft_id=d.id, revision=revision, via=via)
         if ready:
-            await self.execute(draft_id, actor=approver)
+            await self.execute(draft_id, actor=approver, strict_helpdesk_check=strict_helpdesk_check)
         return self.get(draft_id) or d
+
+    def may_approve(self, draft_id: str, approver: str) -> None:
+        """Raise unless this person could approve this draft now: a reviewer, the case in their scope, the level within
+        their cap. For callers that change a draft (a new revision) before approving it, so a refusal changes nothing."""
+        person = self.identity.get(approver)
+        with self.db.session() as s:
+            d = s.get(Draft, draft_id)
+            if d is None or (person is not None and self._out_of_scope(s, d, person)):
+                raise DispatchError("draft not found")
+            if not self.policy.can_approve(person, d.required_level, self._product_of(s, d)):  # is a reviewer, within their cap
+                self.db.audit(self.org_id, approver, "approval.denied", d.case_id, draft_id=d.id, reason="not authorized")
+                raise DispatchError("you can't approve this draft")
 
     async def reject(self, draft_id: str, approver: str, *, note: str = "", via: str = "web") -> Draft:
         person = self.identity.get(approver)
@@ -241,7 +372,48 @@ class Dispatcher:
 
     # ----- delivery ---------------------------------------------------------------
 
-    async def execute(self, draft_id: str, *, actor: str = "athena") -> Outbound:
+    async def _already_answered(self, draft_id: str, *, strict: bool = False) -> str | None:
+        """Round 10: has a teammate answered in the helpdesk since this draft was written? Checked in Athena's record
+        (replies the connector already reported) and, when the connector can, in the helpdesk itself right now, since
+        the last poll may be a minute old. Returns who answered, or None. `strict`: when the helpdesk doesn't answer,
+        raise instead of letting the send go ahead (auto-send, where no person is looking)."""
+        with self.db.session() as s:
+            d = s.get(Draft, draft_id)
+            if d is None or d.kind not in ANSWER_KINDS or not d.case_id:
+                return None
+            case = s.get(Case, d.case_id)
+            if case is None:
+                return None
+            if (seen := team_answered(s, case.id, d.created_at)) is not None:
+                return seen.author or "a teammate"
+            thread_ref, connector_name, created = case.thread_ref, d.connector, d.created_at
+            own = {str(r) for r in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).where(
+                Draft.case_id == case.id, Outbound.provider_ref.is_not(None)))}
+        conn = self.connectors.get(connector_name) if connector_name else None
+        check = getattr(conn, "answered_since", None)
+        if not thread_ref or check is None:
+            return None
+        try:
+            return await check(thread_ref, created, own)
+        except Exception as e:  # noqa: BLE001 - the helpdesk didn't answer; a person's send goes ahead as it always did
+            log.warning("could not check %s for a newer reply before sending draft %s", connector_name, draft_id, exc_info=True)
+            if strict:
+                raise DispatchError("couldn't confirm nobody answered in the helpdesk; left for a person") from e
+            return None
+
+    def _skip_answered(self, draft_id: str, actor: str, who: str) -> None:
+        """A teammate answered in the helpdesk: the draft is superseded, never sent. Always raises."""
+        with self.db.session() as s:
+            d = s.get(Draft, draft_id)
+            if d is not None and d.status in ("pending", "approved"):
+                d.status = "superseded"
+            case_id = d.case_id if d is not None else None
+        self.db.audit(self.org_id, actor, "dispatch.skipped_already_answered", case_id, draft_id=draft_id, by=who)
+        raise DispatchError(f"{who} already answered this in the helpdesk, so this draft was not sent")
+
+    async def execute(self, draft_id: str, *, actor: str = "athena", strict_helpdesk_check: bool = False) -> Outbound:
+        if (who := await self._already_answered(draft_id, strict=strict_helpdesk_check)) is not None:
+            self._skip_answered(draft_id, actor, who)
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
             if d is None:
@@ -258,9 +430,14 @@ class Dispatcher:
                 return out  # already delivered: never send twice
             if out is not None and out.status == "sending" and out.created_at > now() - IN_FLIGHT_GRACE:
                 raise DispatchError("delivery already in flight")
+            # This revision was tried before and ended failed or unknown: a re-send (plan 037 checks for a duplicate).
+            was = out.status if out is not None and out.status in ("failed", "unknown") else None
+            retry_of = out.created_at if was else None
             if out is None:
                 out = Outbound(draft_id=d.id, idempotency_key=key, connector=d.connector, destination=d.destination)
                 s.add(out)
+            elif out.status == "refused":
+                out.created_at = now()  # nothing left before; this attempt's age is what the in-flight checks read
             out.status, out.attempts = "sending", (out.attempts or 0) + 1
             try:
                 s.flush()
@@ -268,11 +445,11 @@ class Dispatcher:
                 raise DispatchError("delivery already in flight") from None
             delivery = Delivery(draft_id=d.id, kind=d.kind, body=d.body, idempotency_key=key,
                                 thread_ref=case.thread_ref if case else None, destination=d.destination,
-                                subject=d.subject, action=d.action, meta=dict(d.meta or {}))
+                                subject=d.subject, action=d.action, meta={**(d.meta or {}), **self._send_context(s, d, out.id, retry_of)})
             out_id, kind, connector_name = out.id, d.kind, d.connector
 
         try:
-            if kind == "action":
+            if kind in ("action", "no_reply"):  # a no_reply draft closes the conversation (no_reply.py); nothing is delivered
                 if self.action_executor is None:
                     raise DispatchError("no action executor configured")
                 ref = await self.action_executor(delivery.action or {}, d)
@@ -281,6 +458,17 @@ class Dispatcher:
                 if conn is None:
                     raise DispatchError(f"no connector named '{connector_name}' to deliver through")
                 ref = await conn.deliver(delivery)
+        except SendRefused as e:
+            self._refused(draft_id, out_id, actor, str(e), keep=was)
+        except DeliveryUnknown as e:
+            with self.db.session() as s:
+                o = s.get(Outbound, out_id)
+                o.status, o.error = "unknown", str(e)[:2000]
+                s.get(Draft, draft_id).status = "failed"
+            self.db.audit(self.org_id, actor, "dispatch.unknown", d.case_id, draft_id=draft_id, error=str(e)[:500])
+            await self.notify_team(f"Delivery for draft {draft_id} ({kind}) never confirmed: {e}. Check the conversation "
+                                   "before sending again; Athena will not retry it by itself.", case=d.case_id, kind="delivery_unknown")
+            raise DispatchError(f"not confirmed: {e}") from e
         except Exception as e:
             with self.db.session() as s:
                 o = s.get(Outbound, out_id)
@@ -290,6 +478,7 @@ class Dispatcher:
             await self.notify_team(f"Delivery failed for draft {draft_id} ({kind}): {e}", case=d.case_id, kind="delivery_failed")
             raise DispatchError(str(e)) from e
 
+        waited: float | None = None  # round 10: how long the customer had waited for this answer (reply_stats.py)
         with self.db.session() as s:
             o = s.get(Outbound, out_id)
             o.status, o.provider_ref, o.sent_at, o.error = "sent", str(ref or "")[:300], now(), ""
@@ -302,19 +491,68 @@ class Dispatcher:
                                   author=f"athena ({actor})", body=d.body, connector=d.connector, external_id=o.provider_ref))
                 if kind in CUSTOMER_KINDS:
                     case.last_outbound_at = now()
-                    case.first_response_at = case.first_response_at or now()
+                    if kind != "ack" or not self.config.feature("owner_sla"):
+                        # round 10 (D11): an acknowledgment holds the customer; only an answer is a first response
+                        case.first_response_at = case.first_response_at or now()
                     case.meta = {k: v for k, v in (case.meta or {}).items() if k != "awaiting_approval"}
+                if kind in ANSWER_KINDS:  # round 10: the customer isn't waiting any more, and Athena answered last
+                    if case.waiting_since is not None:
+                        waited = round((now() - case.waiting_since).total_seconds() / 60, 1)
+                    case.waiting_since, case.last_reply_by = None, ATHENA
                 if kind == "info_request":
                     case.status = "awaiting_customer"
                 case.last_activity_at = now()
             out = o
-        self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref)
+        sender = {k: delivery.meta[k] for k in ("sent_as", "sender_note") if delivery.meta.get(k)}  # who it went out as (plan 037)
+        self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref,
+                      **({"waited_min": waited} if waited is not None else {}), **sender)
         for cb in self.on_sent:
             try:
                 await cb(d)
             except Exception:
                 log.exception("on_sent hook failed for %s", draft_id)
         return out
+
+    def _send_context(self, s: Any, d: Draft, out_id: str, retry_of: datetime | None) -> dict[str, Any]:
+        """What a connector's guardrails need beyond the draft (plan 037): who approved this revision last, and, with
+        features.helpdesk_send_guard, when an earlier send of a reply on this case ended failed or unknown, so the
+        connector can refuse to post the same words twice."""
+        extra: dict[str, Any] = {}
+        approver = s.scalar(select(Approval.approver).where(Approval.draft_id == d.id, Approval.revision == d.revision,
+                                                            Approval.decision == "approve").order_by(Approval.created_at.desc()))
+        if approver:
+            extra["approved_by"] = approver
+        if self.config.feature("helpdesk_send_guard"):
+            drafts = select(Draft.id).where(Draft.case_id == d.case_id) if d.case_id else select(Draft.id).where(Draft.id == d.id)
+            first = s.scalar(select(func.min(Outbound.created_at)).where(
+                Outbound.draft_id.in_(drafts), Outbound.status.in_(("failed", "unknown")), Outbound.id != out_id))
+            if retry_of is not None:
+                first = min(t for t in (first, retry_of) if t is not None)
+            if first is not None:
+                extra["resend_since"] = first.isoformat()
+        return extra
+
+    def _refused(self, draft_id: str, out_id: str, actor: str, reason: str, *, keep: str | None = None) -> None:
+        """A connector's guardrail refused the send (plan 037). Nothing left Athena, so this is not a failure: the draft
+        goes back to review with its approvals for this revision withdrawn, the reason is put on the case for the
+        reviewer, and it is audited. A refused re-send keeps its earlier failed or unknown status (`keep`), so later sends
+        on the case still check for the words that may have landed. Always raises."""
+        with self.db.session() as s:
+            o = s.get(Outbound, out_id)
+            if o is not None:
+                o.status, o.error = keep or "refused", reason[:2000]
+            d = s.get(Draft, draft_id)
+            case_id = d.case_id if d is not None else None
+            if d is not None:
+                d.status = "pending"
+                d.meta = {**(d.meta or {}), "send_refused": {"reason": reason[:500], "at": now().isoformat(timespec="seconds") + "Z"}}
+                s.execute(delete(Approval).where(Approval.draft_id == d.id, Approval.revision == d.revision)
+                          .execution_options(synchronize_session=False))
+                if case_id:
+                    s.add(Message(case_id=case_id, direction="internal", author="athena",
+                                  body=f"Draft {d.id} r{d.revision} was approved but not sent: {reason}. It is waiting for review again."))
+        self.db.audit(self.org_id, actor, "dispatch.refused", case_id, draft_id=draft_id, reason=reason[:500])
+        raise DispatchError(reason)
 
     def _verify_authorization(self, s: Any, d: Draft) -> None:
         if not self.policy.needs_human(d.required_level):
@@ -360,22 +598,27 @@ class Dispatcher:
         return case.product_id if case is not None else None
 
     def describe(self, d: Draft) -> dict[str, Any]:
-        title = ""
+        from . import verification  # it imports this module
+        title, link = "", None
         if d.case_id:
             with self.db.session() as s:
                 case = s.get(Case, d.case_id)
                 title = case.title if case else ""
+                link = self.connectors.case_link(case) if case else None  # round 10: the ticket where it lives
         return {
             "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "status": d.status,
             "level": d.required_level, "case_id": d.case_id, "case_title": title, "subject": d.subject, "body": d.body,
             "connector": d.connector, "destination": d.destination, "created_at": d.created_at.isoformat() + "Z" if d.created_at else None,
             "internal_summary": d.internal_summary, "confidence": d.confidence, "evidence": d.evidence,
-            "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}",
+            "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}", "case_link": link,
+            "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
+            "verification": verification.view(d),  # the claim check of this revision, if one ran (verification.py)
         }
 
     def _headline(self, d: Draft) -> str:
         where = f" on {d.case_id}" if d.case_id else ""
-        return f"Approval needed (L{d.required_level}): {d.kind}{where}, draft {d.id} r{d.revision}"
+        handed = " from an external agent" if (d.meta or {}).get("investigation") else ""
+        return f"Approval needed (L{d.required_level}): {d.kind}{handed}{where}, draft {d.id} r{d.revision}"
 
     def case_brief(self, case: Case | str | None) -> dict[str, Any] | None:
         """What a team channel may know about a case: enough to route and thread a notice, and no customer details."""
@@ -385,8 +628,8 @@ class Dispatcher:
         if case is None:
             return None
         return {"id": case.id, "title": case.title, "product": case.product, "product_id": case.product_id,
-                "severity": case.severity, "kind": case.kind, "status": case.status,
-                "console_url": f"{self.config.web.public_url.rstrip('/')}/cases/{case.id}"}
+                "severity": case.severity, "kind": case.kind, "status": case.status, "number": case.external_number,
+                "console_url": f"{self.config.web.public_url.rstrip('/')}/cases/{case.id}", "link": self.connectors.case_link(case)}
 
     async def notify_team(self, text: str, *, draft: dict[str, Any] | None = None, case: Case | str | None = None,
                           kind: str | None = None) -> None:
@@ -398,11 +641,142 @@ class Dispatcher:
             case = draft["case_id"]
         extra = {"case": self.case_brief(case), "kind": kind}
         for conn in self.connectors.with_capability("notify"):
-            accepts = _notify_params(conn)
-            try:
-                await conn.notify(text, draft=draft, **{k: v for k, v in extra.items() if k in accepts and v is not None})
-            except Exception:
-                log.exception("notify via %s failed", conn.name)
+            # Recorded before it is tried, so a channel that refuses it can't lose it: drain_notices() tries again.
+            held = self._held_until(conn.name)
+            if held is not None and held > now():
+                self._record_notice(conn.name, text, kind, draft, extra["case"], next_try_at=held)
+                continue  # the circuit is open: this channel failed again and again, so new notices wait for its next try
+            notice_id = self._record_notice(conn.name, text, kind, draft, extra["case"], next_try_at=now() + NOTICE_CLAIM)
+            await self._try_notice(conn, notice_id, text, draft=draft, extra=extra)
+
+    def notify_health(self, connector: str) -> dict[str, Any]:
+        """How a team channel's notices are going: {failing_since, failures, last_error, last_ok, next_try_at}."""
+        return dict(self.db.kv_get(NOTIFY_HEALTH_NS, connector) or {})
+
+    def notices_waiting(self, connector: str | None = None) -> int:
+        """Team notices still waiting to be delivered (to one channel, or to any)."""
+        with self.db.session() as s:
+            stmt = select(func.count()).select_from(Notice).where(Notice.org_id == self.org_id, Notice.status == "pending")
+            if connector is not None:
+                stmt = stmt.where(Notice.connector == connector)
+            return int(s.scalar(stmt) or 0)
+
+    def _held_until(self, connector: str) -> datetime | None:
+        """When a channel whose circuit is open (CIRCUIT_AFTER failures in a row) may be tried next; None while closed."""
+        health = self.notify_health(connector)
+        return _parse(health.get("next_try_at")) if int(health.get("failures") or 0) >= CIRCUIT_AFTER else None
+
+    def _record_notice(self, connector: str, text: str, kind: str | None, draft: dict[str, Any] | None,
+                       case: dict[str, Any] | None, *, next_try_at: datetime) -> str:
+        # A JSON-safe copy: a retry hands the channel the same draft and case it would have had the first time.
+        payload = json.loads(json.dumps({"draft": draft, "case": case}, default=str))
+        with self.db.session() as s:
+            row = Notice(org_id=self.org_id, connector=connector, kind=kind, text=text, payload=payload, status="pending",
+                         attempts=0, next_try_at=next_try_at)
+            s.add(row)
+            s.flush()
+            return row.id
+
+    async def _try_notice(self, conn: Any, notice_id: str, text: str, *, draft: dict[str, Any] | None,
+                          extra: dict[str, Any]) -> bool:
+        """One attempt to hand a recorded notice to its channel. The row is already marked as being tried (its next try
+        is NOTICE_CLAIM away), so a slow channel can't be handed it twice."""
+        accepts = _notify_params(conn)
+        try:
+            await conn.notify(text, draft=draft, **{k: v for k, v in extra.items() if k in accepts and v is not None})
+        except Exception as e:
+            error = forget_known(f"{type(e).__name__}: {e}")[:300]
+            with self.db.session() as s:
+                row = s.get(Notice, notice_id)
+                attempts = (row.attempts if row is not None else 0) + 1
+                if row is not None:
+                    row.attempts, row.last_error = attempts, error
+                    row.next_try_at = now() + timedelta(minutes=min(2 ** attempts, 60))
+            health = self.notify_health(conn.name)
+            failures = int(health.get("failures") or 0) + 1
+            self.db.kv_set(NOTIFY_HEALTH_NS, conn.name, {
+                **health, "failing_since": health.get("failing_since") or now().isoformat() + "Z", "failures": failures,
+                "last_error": error, "next_try_at": (now() + timedelta(minutes=min(2 ** failures, 60))).isoformat() + "Z"})
+            # One line, no traceback: a dead channel would otherwise fill the log with the same stack every minute.
+            log.warning("notify via %s failed (%d): %s", conn.name, attempts, error)
+            return False
+        with self.db.session() as s:
+            row = s.get(Notice, notice_id)
+            if row is not None:
+                row.status, row.attempts, row.sent_at, row.next_try_at = "sent", row.attempts + 1, now(), None
+        health = self.notify_health(conn.name)
+        self.db.kv_set(NOTIFY_HEALTH_NS, conn.name, {"failing_since": None, "failures": 0, "last_error": health.get("last_error"),
+                                                     "last_ok": now().isoformat() + "Z", "next_try_at": None})
+        return True
+
+    async def drain_notices(self, limit: int = 20) -> int:
+        """Retry the team notices that are due, oldest first (a tick step). Returns how many went out.
+
+        A notice nobody could deliver for a day is dropped (a day-old "gone quiet" alert is noise); an approval
+        request is kept for three days, and dropped sooner once its draft was decided or revised (its buttons would
+        no longer work). A channel that fails again is skipped for the rest of the pass."""
+        at = now()
+        pending = (Notice.org_id == self.org_id) & (Notice.status == "pending")
+        with self.db.session() as s:
+            s.execute(update(Notice).where(pending, or_(Notice.kind.is_(None), Notice.kind != "approval"),
+                                           Notice.created_at < at - NOTICE_KEEP)
+                      .values(status="dropped", next_try_at=None).execution_options(synchronize_session=False))
+            s.execute(update(Notice).where(pending, Notice.kind == "approval", Notice.created_at < at - APPROVAL_NOTICE_KEEP)
+                      .values(status="dropped", next_try_at=None).execution_options(synchronize_session=False))
+            # Sent and dropped notices are kept a week, for anyone looking into what went out, then let go.
+            s.execute(delete(Notice).where(Notice.org_id == self.org_id, Notice.status != "pending",
+                                           Notice.created_at < at - NOTICE_HISTORY).execution_options(synchronize_session=False))
+            due = list(s.execute(select(Notice.id, Notice.connector, Notice.next_try_at).where(
+                pending, or_(Notice.next_try_at.is_(None), Notice.next_try_at <= at))
+                .order_by(Notice.created_at).limit(max(limit, 0) * 10)))
+        channels = {c.name: c for c in self.connectors.with_capability("notify")}
+        blocked: set[str] = set()
+        tried = sent = 0
+        for notice_id, name, due_at in due:
+            if tried >= limit:
+                break
+            if name in blocked:
+                continue
+            conn = channels.get(name)
+            if conn is not None and (held := self._held_until(name)) is not None and held > at:
+                blocked.add(name)
+                continue
+            # Claimed before it is tried, so two passes (or two processes) never send one notice twice.
+            with self.db.session() as s:
+                same = Notice.next_try_at.is_(None) if due_at is None else Notice.next_try_at == due_at
+                claimed = s.execute(update(Notice).where(Notice.id == notice_id, Notice.status == "pending", same)
+                                    .values(next_try_at=at + NOTICE_CLAIM).execution_options(synchronize_session=False)).rowcount
+                row = s.get(Notice, notice_id) if claimed else None
+                if row is None:
+                    continue
+                text, payload, kind = row.text, dict(row.payload or {}), row.kind
+                if conn is None:
+                    row.status, row.last_error, row.next_try_at = "failed", "this team channel was removed", None
+                    continue
+                draft = payload.get("draft")
+                if draft and self._decided(s, draft):
+                    row.status, row.last_error, row.next_try_at = "dropped", "the draft was decided or revised meanwhile", None
+                    continue
+            tried += 1
+            if await self._try_notice(conn, notice_id, text, draft=draft, extra={"case": payload.get("case"), "kind": kind}):
+                sent += 1
+            else:
+                blocked.add(name)
+        return sent
+
+    @staticmethod
+    def _decided(s: Any, draft: dict[str, Any]) -> bool:
+        """An approval notice's draft is no longer the one waiting: approved, rejected or revised since."""
+        d = s.get(Draft, str(draft.get("id") or ""))
+        return d is None or d.status != "pending" or d.revision != draft.get("revision")
+
+
+def _parse(value: Any) -> datetime | None:
+    """A kv timestamp ("2026-11-20T10:00:00Z") as the database's naive UTC, or None."""
+    try:
+        return datetime.fromisoformat(str(value).removesuffix("Z")) if value else None
+    except ValueError:
+        return None
 
 
 def _notify_params(conn: Any) -> set[str]:

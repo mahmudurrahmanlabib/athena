@@ -1,6 +1,6 @@
 """Managed inbound webhook endpoints (issue #78): one URL and secret per sender, bound to one inbox.
 
-Created by migrations/0410_inbound_webhooks.py. The service is inbound.py; the HTTP side is web/inbound_api.py.
+Created by migrations/1303_inbound_webhooks.py. The service is inbound.py; the HTTP side is web/inbound_api.py.
 """
 
 from __future__ import annotations

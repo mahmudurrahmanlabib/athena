@@ -1,11 +1,16 @@
 // The composer (Main, Home, ChatMore, Agent chat and Agent blocks boards): Send turns into Stop while a reply runs.
-import { html, useState, useRef, useEffect, useLayoutEffect, store, useStore, cx, basename, providerGradient, AGENT_GRADIENT, local, toast, api } from './lib.js';
+// With Athena's products (this fork), the new chat's chip is the one product selection (athena-product.js), and
+// Athena's model menu marks which of the person's own Claude Code and Codex are connected (athena-pick.js).
+import { html, useState, useRef, useEffect, useLayoutEffect, store, useStore, cx, basename, providerGradient, AGENT_GRADIENT, local, toast, api, navigate } from './lib.js';
 import { Icon } from './icons.js';
 import { Logo, targetLogo, agentLogo, modelLogo } from './logos.js';
 import { Menu, MenuItem, MenuHead, MenuSep, useToggle } from './ui.js';
 import { send, stop, describeTarget, openPicker, setMode, setConfig, loadAgentOptions, upload, optionChoices, choiceName } from './actions.js';
 import { Attachments } from './messages.js';
-import { useDictation, canDictate } from './voice.js';
+import { useDictation, useVoiceSupport, LevelMeter } from './voice.js';
+import { ATHENA_AGENT } from './athena-kit.js';
+import { ProductPicker, chatProjectFor, canAddProduct, addProduct } from './athena-product.js';
+import { ownModelFor, ownAiState } from './athena-pick.js';
 
 export function TargetButton({ value, onClick, big }) {
   const info = describeTarget(value);
@@ -19,7 +24,8 @@ export function TargetButton({ value, onClick, big }) {
 }
 
 export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAgentConfig, project, onProject, temporary, big = false, live }) {
-  const { config, prefs, projects } = useStore((s) => ({ config: s.config, prefs: s.chatPrefs, projects: s.projects }));
+  const { config, prefs, projects, products } = useStore((s) => ({ config: s.config, prefs: s.chatPrefs, projects: s.projects,
+    products: s.config?.athena?.enabled ? s.athenaProjects : null }));
   const [text, setText] = useState(() => (chat ? '' : store.get().draftText || ''));
   const [files, setFiles] = useState([]);
   const [busy, setBusy] = useState([]);
@@ -35,6 +41,7 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
   const info = describeTarget(target);
   const isAgent = info?.kind === 'agent';
   const dictation = useDictation((words) => setText((t) => `${t}${t && !/\s$/.test(t) ? ' ' : ''}${words}`));
+  const { dictate: canDictate } = useVoiceSupport(); // the browser's recognition, or the team's ElevenLabs (Athena)
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -56,6 +63,20 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
     };
   }, []);
   useEffect(() => { if (!chat) store.set({ draftText: text }); }, [text]);
+  // A question handed over: from the page address (#/?ask=..., any link can carry one) it only fills the box, so the
+  // person reads it and sends it themselves; from the Athena console's "Ask Athena" (athena-embed.js, checked
+  // against the console's origin, pendingAskSend) it is sent once, as typed.
+  const autoSend = useRef(false);
+  const pendingAsk = useStore((s) => s.pendingAsk);
+  useEffect(() => {
+    const ask = pendingAsk;
+    if (chat || !ask || !target) return;
+    autoSend.current = !!store.get().pendingAskSend;
+    store.set({ pendingAsk: null, pendingAskSend: false });
+    setText(ask);
+    area.current?.focus();
+  }, [chat, target, pendingAsk]);
+  useEffect(() => { if (autoSend.current && !chat && text && target) { autoSend.current = false; submit(); } }, [text]);
 
   async function attachFiles(list) {
     for (const file of list) {
@@ -109,7 +130,7 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
     if (e.dataTransfer?.files?.length) attachFiles([...e.dataTransfer.files]);
   };
   const name = info?.name || 'the model';
-  const placeholder = dictation.listening ? 'Listening…'
+  const placeholder = dictation.transcribing ? 'Transcribing…' : dictation.listening ? 'Listening…'
     : big ? (temporary ? 'Ask anything. This chat won’t be saved.' : 'How can I help?')
     : waiting ? 'Answer above, or reply in your own words…'
     : running && isAgent ? 'Add to the task or redirect…'
@@ -117,6 +138,9 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
   const pickTarget = () => openPicker({ value: target, onPick: onTarget, chat, tab: chat && isAgent ? 'agents' : undefined });
   const roots = config?.roots || [];
   const currentProject = projects.find((p) => p.id === (chat ? chat.project_id : project));
+  // With Athena's products a new chat always goes into one: the selected product (the chip below picks it, as the
+  // sidebar does), or a chat project of the person's own that they started this chat in from the sidebar.
+  const ownProject = products?.length > 0 && currentProject && currentProject.config?.athena_product == null ? currentProject : null;
   const startVoice = () => store.set({ voice: { active: true, target: info?.name, send: (words) => send(words, { target, cwd: isAgent ? cwd : undefined, config: isAgent ? agentConfig : undefined, project, temporary }) } });
 
   return html`<div class=${cx('composer', big && 'big', dragging && 'dragging')}
@@ -133,17 +157,23 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
     <textarea id="composer" ref=${area} rows=${big ? 3 : 2} class="bare" placeholder=${placeholder} value=${text}
       onInput=${(e) => setText(e.target.value)} onKeyDown=${onKey} onPaste=${onPaste}></textarea>
     ${dictation.interim && html`<div class="interim">${dictation.interim}</div>`}
+    ${dictation.status && html`<div class="interim" role="status"><${LevelMeter} level=${dictation.level} busy=${dictation.transcribing} />${dictation.status}</div>`}
     <div class="composer-bar">
       <button class=${cx('ib attach', plus.open && 'on')} ref=${plus.ref} aria-label="Add files and more" title="Add files and more" aria-haspopup="menu" aria-expanded=${plus.open} onClick=${plus.toggle}><${Icon} name="plus" /></button>
       <input type="file" multiple hidden ref=${picker} onChange=${(e) => { attachFiles([...e.target.files]); e.target.value = ''; }} />
       <input type="file" accept="image/*" capture="environment" multiple hidden ref=${photos} onChange=${(e) => { attachFiles([...e.target.files]); e.target.value = ''; }} />
-      ${big && !temporary && html`<button class=${cx('chip', currentProject && 'on')} ref=${projectMenu.ref} aria-haspopup="menu" onClick=${projectMenu.toggle}>
-        <${Icon} name="layers" size=${14} />${currentProject ? currentProject.name : 'No project'}</button>`}
+      ${big && !temporary && (products?.length > 0
+        ? ownProject
+          ? html`<button class="chip on" onClick=${() => onProject?.(null)} title="Start in your product instead" aria-label=${`${ownProject.name}. Start in your product instead`}>
+              <${Icon} name="layers" size=${14} />${ownProject.name}<${Icon} name="close" size=${13} /></button>`
+          : html`<${ProductPicker} onPicked=${(p) => p && chatProjectFor(p).then((c) => c && onProject?.(c.id)).catch(() => {})} />`
+        : html`<button class=${cx('chip', currentProject && 'on')} ref=${projectMenu.ref} aria-haspopup="menu" onClick=${projectMenu.toggle}>
+        <${Icon} name="layers" size=${14} />${currentProject ? currentProject.name : 'No product'}</button>`)}
       ${temporary && html`<span class="chip on" title="Not saved; gone when you leave"><${Icon} name="temporary" size=${14} />Temporary</span>`}
       <span style="flex: 1"></span>
       ${!isAgent && html`<${TargetButton} value=${target} big=${big} onClick=${pickTarget} />`}
       ${canDictate && html`<button class=${cx('ib', dictation.listening && 'rec')} aria-label=${dictation.listening ? 'Stop dictating' : 'Dictate'} aria-pressed=${dictation.listening}
-        title=${dictation.listening ? 'Stop dictating' : 'Dictate'} style="width: 30px; height: 30px" onClick=${dictation.toggle}><${Icon} name="mic" /></button>`}
+        title=${dictation.transcribing ? 'Transcribing…' : dictation.listening ? 'Stop dictating' : 'Dictate'} disabled=${dictation.transcribing} style="width: 30px; height: 30px" onClick=${dictation.toggle}><${Icon} name="mic" /></button>`}
       ${canDictate && !text.trim() && !files.length && !running && target && html`<button class="round-send voice-btn" aria-label="Voice mode" title="Voice mode" onClick=${startVoice}
         style=${big ? 'width: 34px; height: 34px' : ''}><${Icon} name="waveform" /></button>`}
       ${running
@@ -157,12 +187,12 @@ export function Composer({ chat, target, onTarget, cwd, onCwd, agentConfig, onAg
       ${roots.length > 0 && html`<${MenuItem} icon="folder-open" onClick=${() => store.set({ overlay: { type: 'files', mode: 'files', start: chat?.cwd || cwd, onPick: attachPaths } })}>From files<//>`}
       ${canDictate && html`<${MenuSep} /><${MenuItem} icon="waveform" onClick=${startVoice}>Voice mode<//>`}
     <//>`}
-    ${projectMenu.open && html`<${Menu} anchor=${projectMenu.ref} onClose=${projectMenu.close} label="Project" width=${260}>
-      <${MenuHead}>Project<//>
-      <${MenuItem} radio checked=${!currentProject} onClick=${() => onProject?.(null)}>No project<//>
+    ${projectMenu.open && html`<${Menu} anchor=${projectMenu.ref} onClose=${projectMenu.close} label="Product" width=${260}>
+      <${MenuHead}>Product<//>
+      <${MenuItem} radio checked=${!currentProject} onClick=${() => onProject?.(null)}>No product<//>
       ${projects.map((p) => html`<${MenuItem} key=${p.id} radio checked=${currentProject?.id === p.id} desc=${p.folder ? basename(p.folder) : undefined} onClick=${() => onProject?.(p.id)}>${p.name}<//>`)}
-      <${MenuSep} />
-      <${MenuItem} icon="plus" onClick=${() => store.set({ overlay: { type: 'project' } })}>New project…<//>
+      ${canAddProduct() && html`<${MenuSep} />
+      <${MenuItem} icon="plus" onClick=${() => addProduct()}>New product…<//>`}
     <//>`}
   </div>`;
 }
@@ -215,6 +245,11 @@ function AgentBar({ chat, info, cwd, onCwd, live, onPick, draft, onDraft }) {
     window.addEventListener('awl:model-menu', open);
     return () => window.removeEventListener('awl:model-menu', open);
   }, [hasModel]);
+  // Athena's menu is each person's own (their Claude Code and Codex), never saved for everyone: ask for it once a new
+  // chat's composer shows, so the chip names the right model before the menu opens.
+  useEffect(() => {
+    if (!chat && agent && agent.options == null && !probing) loadAgentOptions(agent.id).catch(() => {});
+  }, [chat?.id, agent?.id]);
   const openModels = async () => {
     modelMenu.toggle();
     if (!chat && agent && agent.options == null && !probing) {
@@ -258,6 +293,7 @@ function AgentBar({ chat, info, cwd, onCwd, live, onPick, draft, onDraft }) {
 
 function ModelMenu({ anchor, onClose, options, probing, running, onChoose, agent }) {
   const [find, setFind] = useState('');
+  const ai = useStore((s) => s.athenaAi); // Athena: the person's own Claude Code and Codex, connected or not
   if (probing || !options) {
     return html`<${Menu} anchor=${anchor} onClose=${onClose} label="Model" width=${300} up=${true}>
       <div style="display: flex; align-items: center; gap: 10px; padding: 14px 10px; font-size: 13px; color: var(--tx-2)"><span class="spinner"></span>Starting ${agent} to see its models…</div>
@@ -267,6 +303,10 @@ function ModelMenu({ anchor, onClose, options, probing, running, onChoose, agent
   const selects = shown.filter((o) => o.type === 'select');
   const toggles = shown.filter((o) => o.type === 'boolean');
   const needle = find.trim().toLowerCase();
+  // A person's own AI that isn't connected stays listed, marked, with where to connect it.
+  const own = (c) => ownAiState(c.value, ai);
+  const describe = (c) => { const st = own(c); return st && !st.connected ? st.words : c.description || undefined; };
+  const unconnected = selects.some((o) => optionChoices(o).some((c) => own(c) && !own(c).connected));
   return html`<${Menu} anchor=${anchor} onClose=${onClose} label="Model" width=${340} up=${true} class="model-menu">
     ${running && html`<div class="mh">Change the model after this reply</div>`}
     ${selects.map((option, si) => {
@@ -280,7 +320,7 @@ function ModelMenu({ anchor, onClose, options, probing, running, onChoose, agent
         ${groups.map((g) => html`<div key=${g.name}>
           ${g.name && html`<div class="mh" style="padding-top: 4px">${g.name}</div>`}
           ${g.options.filter((c) => !needle || option.category !== 'model' || `${c.name} ${c.value}`.toLowerCase().includes(needle)).map((c) => html`<${MenuItem} key=${c.value}
-            radio checked=${c.value === option.currentValue} desc=${c.description || undefined} disabled=${running}
+            radio checked=${c.value === option.currentValue} desc=${describe(c)} disabled=${running}
             onClick=${() => c.value !== option.currentValue && onChoose(option, c.value)}>${c.name}<//>`)}
         </div>`)}
       </div>`;
@@ -290,10 +330,16 @@ function ModelMenu({ anchor, onClose, options, probing, running, onChoose, agent
       <span style="display: flex; flex-direction: column; flex: 1; min-width: 0"><span>${option.name}</span>${option.description && html`<span style="font-size: 12px; color: var(--tx-3)">${option.description}</span>`}</span>
       <span class=${cx('sw', option.currentValue && 'on')} aria-hidden="true"><span></span></span></button>`)}`}
     ${!selects.length && !toggles.length && html`<div class="mh">${agent} offers no choices here.</div>`}
+    ${unconnected && html`<${MenuSep} /><${MenuItem} icon="plug" onClick=${() => navigate(ai.chat_link || '#/athena/settings?p=/account/ai')}>Connect your AI<//>`}
   <//>`;
 }
 
 // The model a new agent chat starts on: this browser's last choice for that agent, else .env's AGENT_<ID>_MODEL.
+// Athena (this fork): only the person's own Claude Code or Codex, their last pick while it's connected, else the one
+// their chats use (athena-pick.js ownModelFor).
 export function startingConfig(agentId) {
-  return local.get(`agentConfig:${agentId}`, null);
+  const saved = local.get(`agentConfig:${agentId}`, null);
+  if (agentId !== ATHENA_AGENT) return saved;
+  const model = ownModelFor(store.get().athenaAi, saved?.model);
+  return model ? { ...(saved || {}), model } : saved;
 }

@@ -12,7 +12,8 @@ args = sys.argv[1:]
 prompt = sys.stdin.read()
 if os.environ.get("FAKE_CLI_RECORD"):
     with open(os.environ["FAKE_CLI_RECORD"], "w") as f:
-        json.dump({"argv": args, "prompt": prompt, "cwd": os.getcwd(), "cwd_files": os.listdir(os.getcwd())}, f)
+        json.dump({"argv": args, "prompt": prompt, "cwd": os.getcwd(), "cwd_files": os.listdir(os.getcwd()),
+                   "tool_timeout": os.environ.get("MCP_TOOL_TIMEOUT")}, f)
 
 
 def emit(obj):
@@ -40,7 +41,10 @@ async def main():
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    params = StdioServerParameters(command=server["command"], args=server["args"], env=server["env"])
+    # Claude Code passes its whole environment to MCP servers; PYTHONPATH (set by the test) makes the helper this
+    # checkout's code even when the venv's editable install points at another worktree.
+    env = {**server["env"], **({"PYTHONPATH": os.environ["PYTHONPATH"]} if os.environ.get("PYTHONPATH") else {})}
+    params = StdioServerParameters(command=server["command"], args=server["args"], env=env)
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         names = [t.name for t in (await session.list_tools()).tools]

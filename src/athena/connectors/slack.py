@@ -58,6 +58,7 @@ class Slack(ChatBot):
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self._seen: deque[str] = deque(maxlen=500)
+        self._teams: set[str] = set()  # the workspaces this app is installed in, from the events Slack sends
 
     # ----- the Web API ---------------------------------------------------------------------
 
@@ -73,6 +74,26 @@ class Slack(ChatBot):
     async def read(self, method: str, **params: Any) -> dict[str, Any]:
         r = await self.http.get(f"{API}/{method}", headers=self._auth, params={k: v for k, v in params.items() if v is not None})
         return self._check(method, r)
+
+    # A person's own Slack (slack_people.py): the same Web API with their user token instead of the bot's. The token is
+    # only ever a header here; it is never logged, and errors carry only Slack's error code.
+
+    async def call_with(self, token: str, method: str, **payload: Any) -> dict[str, Any]:
+        r = await self.http.post(f"{API}/{method}", headers={"Authorization": f"Bearer {token}",
+                                                             "Content-Type": "application/json; charset=utf-8"},
+                                 json={k: v for k, v in payload.items() if v is not None})
+        return self._check(method, r)
+
+    async def read_with(self, token: str, method: str, **params: Any) -> dict[str, Any]:
+        r = await self.http.get(f"{API}/{method}", headers={"Authorization": f"Bearer {token}"},
+                                params={k: v for k, v in params.items() if v is not None})
+        return self._check(method, r)
+
+    async def exchange_code(self, *, client_id: str, client_secret: str, code: str, redirect_uri: str) -> dict[str, Any]:
+        """OAuth v2: the code Slack sent the person back with, for their tokens (a form POST, as Slack requires)."""
+        r = await self.http.post(f"{API}/oauth.v2.access", data={"client_id": client_id, "client_secret": client_secret,
+                                                                  "code": code, "redirect_uri": redirect_uri})
+        return self._check("oauth.v2.access", r)
 
     @staticmethod
     def _check(method: str, r: Any) -> dict[str, Any]:
@@ -109,6 +130,10 @@ class Slack(ChatBot):
         if draft.get("console_url"):
             buttons.append({"type": "button", "action_id": CONSOLE, "url": draft["console_url"],
                             "text": {"type": "plain_text", "text": "Edit in console"}})
+        link = draft.get("case_link") or {}
+        if str(link.get("url") or "").startswith("http"):  # round 10: the ticket where it lives
+            buttons.append({"type": "button", "action_id": f"{CONSOLE}_ext", "url": link["url"],
+                            "text": {"type": "plain_text", "text": f"{link.get('title') or 'Open'} {link.get('label') or ''}".strip()[:75]}})
         blocks.append({"type": "actions", "block_id": "athena_draft", "elements": buttons})
         return blocks
 
@@ -155,8 +180,15 @@ class Slack(ChatBot):
         return [(m.get("ts", ""), "" if m.get("bot_id") else m.get("user", ""), m.get("text", "")) for m in msgs]
 
     async def lookup_email(self, user: str) -> str | None:
+        """The email Slack reports for a member of this workspace. None for a guest or someone from another
+        organization (Slack Connect): their email says who they are elsewhere, not who they are in Athena."""
         data = await self.read("users.info", user=user)
-        return ((data.get("user") or {}).get("profile") or {}).get("email")
+        u = data.get("user") or {}
+        if u.get("is_restricted") or u.get("is_ultra_restricted") or u.get("is_stranger"):
+            return None
+        if u.get("team_id") and self._teams and u["team_id"] not in self._teams:
+            return None
+        return (u.get("profile") or {}).get("email")
 
     async def open_reject_dialog(self, trigger: str, value: str, channel: str, message_id: str, thread: str | None) -> bool:
         meta = json.dumps({"value": value, "channel": channel, "ts": message_id, "thread": thread})
@@ -221,6 +253,7 @@ class Slack(ChatBot):
             return
         self._seen.append(event_id)
         me = {a.get("user_id") for a in data.get("authorizations") or [] if a.get("is_bot")}
+        self._teams.update(a["team_id"] for a in data.get("authorizations") or [] if a.get("is_bot") and a.get("team_id"))
         if ev.get("bot_id") or ev.get("subtype") or not ev.get("user") or ev.get("user") in me:
             return  # Athena's own posts, edits, joins and other bots
         if ev.get("type") == "app_mention":

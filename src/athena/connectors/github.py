@@ -16,6 +16,8 @@ from ..tooling import Tool, ToolContext, schema
 from .base import Connector, Delivery, register
 
 API = "https://api.github.com"
+MAX_PR_FILES = 30  # files in one draft pull request
+DOC_SUFFIXES = (".md", ".mdx", ".markdown")  # what a draft pull request may write (docsgap._SAFE_PATH allows the same)
 _ISSUE_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/(?:issues|pull)/(\d+)/?(?:#.*)?$")
 log = logging.getLogger("athena.github")
 
@@ -106,11 +108,10 @@ class GitHub(Connector):
         )
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
-        secret = self.setting("webhook_secret")
-        if secret:
-            expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(expected, headers.get("x-hub-signature-256", "")):
-                raise PermissionError("bad GitHub signature")
+        secret = self.webhook_secret()
+        expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, headers.get("x-hub-signature-256", "")):
+            raise PermissionError("bad GitHub signature")
         kind, data = headers.get("x-github-event", ""), json.loads(body or b"{}")
         delivery = headers.get("x-github-delivery", "")
         if kind == "release" and data.get("action") == "published":
@@ -171,8 +172,20 @@ class GitHub(Connector):
 
     async def open_draft_pr(self, repo: str, *, path: str, content: str, title: str, body: str, branch: str) -> str:
         """Commit one file to a new branch and open a DRAFT pull request. Athena never merges: a person reviews it."""
+        return await self.open_draft_pr_files(repo, files={path: content}, title=title, body=body, branch=branch)
+
+    async def open_draft_pr_files(self, repo: str, *, files: dict[str, str], title: str, body: str, branch: str) -> str:
+        """Commit several files to a new branch and open ONE draft pull request. Athena never merges: a person reviews it.
+        Only documents, only relative paths: nothing here can touch the default branch, code, or a file outside the docs."""
         import base64
 
+        if not files:
+            raise ValueError("no files to commit")
+        if len(files) > MAX_PR_FILES:
+            raise ValueError(f"at most {MAX_PR_FILES} files in one pull request")
+        for path in files:
+            if path.startswith("/") or ".." in path or "\\" in path or not path.lower().endswith(DOC_SUFFIXES):
+                raise ValueError(f"refusing to write {path!r}: only relative Markdown paths inside the repository")
         headers = await self.auth_headers()
         r = await self.http.get(f"{API}/repos/{repo}", headers=headers)
         r.raise_for_status()
@@ -182,12 +195,13 @@ class GitHub(Connector):
         r = await self.http.post(f"{API}/repos/{repo}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": r.json()["object"]["sha"]},
                                  headers=headers)
         r.raise_for_status()
-        existing = await self.http.get(f"{API}/repos/{repo}/contents/{path}", params={"ref": branch}, headers=headers)
-        put: dict[str, Any] = {"message": title, "branch": branch, "content": base64.b64encode(content.encode()).decode()}
-        if existing.status_code == 200 and isinstance(existing.json(), dict) and existing.json().get("sha"):
-            put["sha"] = existing.json()["sha"]
-        r = await self.http.put(f"{API}/repos/{repo}/contents/{path}", json=put, headers=headers)
-        r.raise_for_status()
+        for path, content in files.items():
+            existing = await self.http.get(f"{API}/repos/{repo}/contents/{path}", params={"ref": branch}, headers=headers)
+            put: dict[str, Any] = {"message": title, "branch": branch, "content": base64.b64encode(content.encode()).decode()}
+            if existing.status_code == 200 and isinstance(existing.json(), dict) and existing.json().get("sha"):
+                put["sha"] = existing.json()["sha"]
+            r = await self.http.put(f"{API}/repos/{repo}/contents/{path}", json=put, headers=headers)
+            r.raise_for_status()
         r = await self.http.post(f"{API}/repos/{repo}/pulls", json={"title": title, "head": branch, "base": base, "body": body,
                                                                    "draft": True}, headers=headers)
         r.raise_for_status()

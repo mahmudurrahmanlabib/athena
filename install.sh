@@ -125,6 +125,7 @@ web:
 
 features:
   accounts: true                 # sign in with Athena accounts (docs/ACCOUNTS.md)
+  setup_ui: true                 # the setup wizard at /setup, Test connection and Settings → Health
   companion_services: true       # Settings → Services: n8n and Uptime Kuma
   watched_pages: true            # Watched pages in the console
 
@@ -179,6 +180,7 @@ Next:
        docker compose exec athena athena users add you@example.com --role admin
      It prints a temporary password; sign in with it and choose your own.
   2. Put a model key in .env (ANTHROPIC_API_KEY or another provider), then: docker compose up -d
-  3. In the console: Settings → Users to add people, Settings → Services for n8n and Uptime Kuma.
+  3. In the console, finish setup at /setup: the model, your workspace and people, connections, tools and
+     the first product. Settings → Services has n8n and Uptime Kuma.
   4. Check everything: docker compose exec athena athena doctor
 EOF

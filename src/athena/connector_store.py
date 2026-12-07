@@ -30,6 +30,11 @@ from .secretbox import SecretBox, mask
 _SECRET_KEY = re.compile(r"(?:^|_)(?:token|secret|password|passwd|key|apikey|credentials?)$")
 ALWAYS_SECRET = frozenset({"env", "headers"})  # MCP server env vars and HTTP headers carry tokens
 RESERVED = frozenset({"type", "name", "enabled", "owner", "shared_with_team", "product"})
+# Settings that make a connector start a program (freescout_mcp runs `command args` with `env`): only an Admin sets them,
+# so a Lead with the connections permission never makes Athena run something. A new connector type that can start a
+# process belongs here. FreeScout's `allow_http` (plan 037) lets the API key travel unencrypted, so it is an Admin's too.
+FORBIDDEN_FROM_API: dict[str, frozenset[str]] = {"freescout_mcp": frozenset({"command", "args", "env"}),
+                                                 "freescout": frozenset({"allow_http"})}
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
@@ -62,6 +67,13 @@ def masked(value: Any) -> Any:
 
 def _is_mask(value: Any) -> bool:
     return isinstance(value, str) and value.startswith("••••")
+
+
+def _refuse_programs(connector_type: str, settings: dict[str, Any], admin: bool) -> None:
+    """Before anything is written: a connector setting that starts a program is an Admin's to set."""
+    refused = FORBIDDEN_FROM_API.get(connector_type, frozenset()) & set(settings)
+    if not admin and refused:
+        raise AccountError(f"only an Admin sets a connector's {', '.join(sorted(refused))}")
 
 
 @dataclass
@@ -106,7 +118,8 @@ class ConnectorStore:
         return [c.config() for c in self.all() if c.record.name not in self.yaml_names]
 
     def create(self, *, type: str, name: str, settings: dict[str, Any], by: str, enabled: bool = True,
-               owner_user_id: str | None = None, shared_with_team_id: str | None = None, product_id: str | None = None) -> StoredConnector:
+               owner_user_id: str | None = None, shared_with_team_id: str | None = None, product_id: str | None = None,
+               admin: bool = False) -> StoredConnector:
         if type not in REGISTRY:
             raise AccountError(f"unknown connector type '{type}'. Known: {', '.join(sorted(REGISTRY))}")
         if not _NAME.match(name or ""):
@@ -116,6 +129,7 @@ class ConnectorStore:
         bad = RESERVED & set(settings)
         if bad:
             raise AccountError(f"set {', '.join(sorted(bad))} with their own fields, not in settings")
+        _refuse_programs(type, settings, admin)
         plain, secret = split(settings, type)
         try:
             with self.db.session() as s:
@@ -130,7 +144,7 @@ class ConnectorStore:
         return StoredConnector(r, secret)
 
     def update(self, name: str, *, by: str, settings: dict[str, Any] | None = None, enabled: bool | None = None,
-               remove: list[str] | None = None, **fields: Any) -> StoredConnector:
+               remove: list[str] | None = None, admin: bool = False, **fields: Any) -> StoredConnector:
         """Change settings. A secret sent back masked (`••••…`) or empty keeps its stored value; `remove` drops keys."""
         current = self.get(name)
         if current is None:
@@ -140,6 +154,7 @@ class ConnectorStore:
         bad = RESERVED & set(settings or {})
         if bad:
             raise AccountError(f"set {', '.join(sorted(bad))} with their own fields, not in settings")
+        _refuse_programs(r.type, settings or {}, admin)
         for k, v in (settings or {}).items():
             if is_secret(k, r.type):
                 if v in (None, "") or _is_mask(v) or (isinstance(v, dict) and any(_is_mask(x) for x in v.values())):
