@@ -75,6 +75,10 @@ class CrispRest:
         return await self._data("POST", f"/conversation/{session_id}/message", json={
             "type": "note" if note else "text", "from": "operator", "origin": "chat", "content": content}) or {}
 
+    async def resolve(self, session_id: str) -> None:
+        """Mark the chat resolved. Sends the visitor nothing; the token needs the scope website:conversation:states."""
+        await self._data("PATCH", f"/conversation/{session_id}/state", json={"state": "resolved"})
+
     async def operators(self) -> list[dict[str, Any]]:
         """The website's operators (user_id, email, first_name, last_name, role), so a person can say which one they are
         (the agent onboarding's Crisp step)."""
@@ -158,6 +162,12 @@ class Crisp(Connector):
     async def deliver(self, d: Delivery) -> str:
         data = await self.api.send(d.thread_ref or "", d.body)
         return str(data.get("fingerprint") or "sent")
+
+    async def close_conversation(self, thread_ref: str, *, by: str | None = None) -> None:
+        """Resolve the chat without a message (features.no_reply_needed, after a person approved)."""
+        if not thread_ref:
+            raise ValueError("no Crisp session to resolve")
+        await self.api.resolve(thread_ref)
 
     def tools(self) -> list[Tool]:
         if not self.history:

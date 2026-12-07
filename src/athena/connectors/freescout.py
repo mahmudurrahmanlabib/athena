@@ -531,6 +531,19 @@ class FreeScout(Connector):
                                 json={"byUser": int(fs_user_id), "assignTo": int(fs_user_id)})
         r.raise_for_status()
 
+    async def close_conversation(self, thread_ref: str, *, by: str | None = None) -> None:
+        """Close the conversation without writing to the customer (features.no_reply_needed, after a person approved).
+        Done as the approver's FreeScout user when Athena knows it, else as the connector's user. FreeScout sends nothing
+        on a status change."""
+        from ..helpdesk import freescout_user_id
+
+        if not str(thread_ref).isdigit():
+            raise ValueError("not a FreeScout conversation id")
+        user = freescout_user_id(self.ctx.db, self.name, by) if by else None
+        r = await self.http.put(f"{self.base}/api/conversations/{thread_ref}", headers=self.headers,
+                                json={"byUser": int(user or self.setting("user_id", required=True)), "status": "closed"})
+        r.raise_for_status()
+
     async def save_draft(self, thread_ref: str, body: str, *, user: int | None) -> str | None:
         """Save a reply as a draft in the conversation, written by one FreeScout user (the ticket's owner), and return
         the new thread's id, or None when FreeScout didn't say. Nothing is sent: the owner sends, edits or discards it in

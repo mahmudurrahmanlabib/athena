@@ -99,6 +99,16 @@ Behind `features: {auto_send: true}` (and accounts). A person can let Athena sen
 - **What qualifies.** Only an L3 reply, question or follow-up that Athena wrote, that the person could approve themselves. Never L4+, resolutions or community posts. It must not touch a flagged case or customer, a VIP, a security matter, a customer asking for a refund, cancellation or legal action, or internal knowledge, and must not mention a refund, credit or discount or promise a date. *Routine* also needs every cited knowledge entry verified and public, no uncited evidence, and at most 1,200 characters. Each person has a daily cap (default 50).
 - **How it goes.** It is scheduled 60 seconds out and can be cancelled until then (`GET /api/me/auto-sends`, `POST /api/me/auto-sends/{draft_id}/cancel`). The supervisor then checks everything again and approves that exact revision *as the person* through the normal approval (via `auto_send`), so policy, scope, the audit log and idempotent delivery apply. Anything that changed or no longer qualifies waits for a person as usual. A flag still never changes what's sent: it only keeps a reply from going out on its own.
 
+### No reply needed
+
+Behind `features: {no_reply_needed: true}` (`src/athena/no_reply.py`, plan 034). Some messages need no answer: spam, marketing, bounces, automatic replies, a customer who said "thanks, all sorted". Athena can propose closing such a conversation without a reply instead of drafting one.
+
+- **What people see.** A card titled "No reply needed: <category>" with Athena's reason, on the same approval surfaces as a reply. The button reads "Approve and close without a reply"; there is no text to edit, because nothing is sent.
+- **Approve.** The conversation is closed in the helpdesk (FreeScout: status closed, as the approver's FreeScout user when Athena knows it; Crisp: resolved) and the case is closed in Athena. The customer is sent nothing, follow-ups and reminders are cancelled, and no review invite goes out. Audited as `case.closed_without_reply`. A helpdesk Athena can't close (`freescout_mcp`, the fake desk) is closed in Athena only, and the case note says to close it there too.
+- **Reject.** The case stays open and comes back to Athena with the reviewer's reason. Athena can't propose closing it again until the customer writes again.
+- **Always a person.** The proposal is created at L3, or the first level above it the policy holds for a person; a product's levels can't lower it. The close itself refuses to run without a person's recorded approval. A new customer message, a teammate's reply or a close in the helpdesk sets a waiting proposal aside, and approval checks again that nobody wrote since.
+- **Before turning it on.** Set `policy.auto_acknowledge: false` (or use `owner_sla`), or a new ticket is acknowledged at intake before Athena can judge it. Crisp's token needs the scope `website:conversation:states`.
+
 ## Knowledge and memory
 
 - **Statuses.** `verified` entries are authoritative. `proposed` entries come from Athena and wait for review. `rejected` and `deprecated` are kept for history.

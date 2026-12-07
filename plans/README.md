@@ -123,6 +123,7 @@ build before swapping, restart, check `/healthz`. Each plan's "Deploy notes" lis
 | 030 | Each person signs in to Crisp with their own account; Athena works their chats as them, and adds its own notes through Crisp's official MCP server | P2 | L | 001, 016, 023, 032; owner's Step 0 | BLOCKED (Part B: waits for the owner's Step 0; Part A done) |
 | 031 | Each person connects their own Slack; their chat can search, read and post as them | P2 | M–L | 010, 016, 023, 030, 032 | DONE |
 | 032 | A person's own Claude Code or Codex calls Athena's tools through its run: confirmations work, the helper holds no secrets | P1 | M–L | 016 | DONE |
+| 034 | "No reply needed": Athena proposes closing spam and other messages that need no answer, and a person approves | P1 | M | — | DONE |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (one-line reason) | REJECTED (one-line reason)
 

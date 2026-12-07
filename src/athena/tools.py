@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 from sqlalchemy import or_, select
 
-from . import permissions
+from . import no_reply, permissions
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
 from .helpdesk import is_team_reply
 from .identity import Principal, read_only, read_only_words
@@ -148,7 +148,7 @@ class Toolbox:
                 s.add(Message(case_id=draft.case_id, direction="internal", author="athena",
                               body=f"Ran approved action {tool.name}:\n{out.content[:4000]}"))
                 case = s.get(Case, draft.case_id)
-                if case:
+                if case and case.status != "closed":  # a case the action just closed has nothing left to work
                     case.needs_attention = True
         return out.content[:300]
 
@@ -707,4 +707,5 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         Tool("schedule_reminder", "Have the supervisor remind the team about a case later.",
              schema({"case_id": S, "hours": {"type": "number"}, "text": S}, ["case_id", "hours", "text"]),
              schedule_reminder, Level.DIAGNOSE, "other"),
+        *no_reply.tools(athena),  # features.no_reply_needed: propose closing what needs no answer; a person approves
     ]

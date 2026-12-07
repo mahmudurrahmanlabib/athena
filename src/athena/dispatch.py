@@ -417,7 +417,7 @@ class Dispatcher:
             out_id, kind, connector_name = out.id, d.kind, d.connector
 
         try:
-            if kind == "action":
+            if kind in ("action", "no_reply"):  # a no_reply draft closes the conversation (no_reply.py); nothing is delivered
                 if self.action_executor is None:
                     raise DispatchError("no action executor configured")
                 ref = await self.action_executor(delivery.action or {}, d)

@@ -175,6 +175,8 @@ class Feedback:
             why_not = reviews.eligibility(customer=customer, product_enabled=settings.get("reviews", True) is not False,
                                           invite_url=invite_url, can_deliver=self._can_deliver(case), last_invited_at=last,
                                           at=at, cooldown_days=cfg.cooldown_days)
+            if why_not is None and (case.meta or {}).get("no_reply"):
+                why_not = "closed without a reply"  # spam or an auto-reply closed by a person (no_reply.py): nobody to ask
             token = secrets.token_urlsafe(18) if why_not is None else None
             try:
                 with self.db.session() as s:

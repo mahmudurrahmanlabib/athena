@@ -186,6 +186,7 @@ In Crisp, create a plugin token (**Marketplace → Plugins → your plugin → T
 
 - **Intake** takes visitors' text messages. Operator replies, notes and files are ignored.
 - **Delivery** posts an operator message to the conversation.
+- **Closing without a reply** (`features.no_reply_needed`, after a person approves): marks the conversation resolved and sends nothing. The token needs the scope `website:conversation:states`.
 
 With `features: {crisp_history: true}`:
 
