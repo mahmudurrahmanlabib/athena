@@ -271,6 +271,7 @@ class AthenaOAuthProvider:
 READ_TOOLS = ("my_queue", "get_case", "search_knowledge", "search_cases", "my_goals")
 WRITE_TOOLS = ("add_note", "draft_issue")
 REVIEWER_TOOLS = ("draft_reply", "approve_draft")
+RECHECK_TOOL = "check_approvals"  # with features.recheck_approvals: "Check again", check only (recheck.py)
 # The same tools Athena uses itself, run through the toolbox gate as the person.
 TOOLBOX = {"get_case": "get_case", "search_knowledge": "search_knowledge", "search_cases": "search_cases",
            "draft_reply": "draft_reply", "draft_issue": "escalate_to_engineering", "add_note": "add_note"}
@@ -286,6 +287,9 @@ DESCRIPTIONS = {
                    "Write it in the case's `product_voice` (get_case) when it has one.",
     "approve_draft": "Approve a pending draft as yourself, up to your level on that product. Athena then sends it.",
     "my_goals": "Your goals and today's quests.",
+    RECHECK_TOOL: "Check waiting drafts you can see against where their cases stand now. Drafts that no longer apply (the case "
+                  "was closed or answered, the conversation is gone) are withdrawn with the reason; the rest are kept. Nothing "
+                  "is sent, approved, redrafted or dismissed. Omit draft_ids to check every draft waiting in your view.",
 }
 
 
@@ -300,6 +304,8 @@ def tools_for(p: Principal, athena: Athena | None = None) -> list[str]:
         names += REVIEWER_TOOLS
         if athena is not None and athena.config.feature(investigations.FLAG):
             names += investigations.TOOLS
+        if athena is not None and not read_only(p) and athena.config.feature("recheck_approvals"):
+            names.append(RECHECK_TOOL)
     return names
 
 
@@ -313,6 +319,10 @@ def tool_schema(athena: Athena, name: str) -> dict[str, Any]:
             "draft_id": {"type": "string"}, "revision": {"type": "integer", "description": "The revision you reviewed (default: current)."},
             "content_hash": {"type": "string", "description": "The hash you reviewed, from my_queue (recommended)."},
             "note": {"type": "string"}}}
+    if name == RECHECK_TOOL:
+        return {"type": "object", "additionalProperties": False, "properties": {
+            "draft_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 200,
+                          "description": "The drafts to check (from my_queue). Default: every draft waiting in your view."}}}
     return {"type": "object", "properties": {}, "additionalProperties": False}
 
 
@@ -335,6 +345,8 @@ async def call_tool(athena: Athena, p: Principal, name: str, args: dict[str, Any
             text, error = json.dumps(my_queue(athena, p), default=str, indent=1), False
         elif name == "my_goals":
             text, error = json.dumps(my_goals(athena, p), default=str, indent=1), False
+        elif name == RECHECK_TOOL:
+            text, error = await check_approvals(athena, p, args), False
         elif name == "approve_draft":
             d = athena.dispatcher.get(str(args.get("draft_id", "")))
             if d is not None and investigations.of(d):
@@ -360,6 +372,19 @@ async def call_tool(athena: Athena, p: Principal, name: str, args: dict[str, Any
     detail = {"refused": refused} if refused else {}
     athena.db.audit(org, p.id, "mcp.tool", case_id, tool=name, client_id=client_id, error=error, **detail)
     return text, error
+
+
+async def check_approvals(athena: Athena, p: Principal, args: dict[str, Any]) -> str:
+    """Check only, as this person and in their scope: never redraft, dismiss, approve or send."""
+    ids = args.get("draft_ids")
+    if ids is None:
+        ids = [d.id for d in athena.dispatcher.pending(limit=200, scope=scope_for(p))]
+    if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids) or len(ids) > 200:
+        raise ValueError("draft_ids is a list of at most 200 draft ids")
+    result = await athena.recheck.check(ids, actor=p.id, via="mcp", scope=scope_for(p), redraft=False)
+    from .web.recheck_api import words
+
+    return json.dumps({**result.as_dict(), "summary": words(result)}, indent=1)
 
 
 def _audit_case(args: dict[str, Any]) -> str | None:

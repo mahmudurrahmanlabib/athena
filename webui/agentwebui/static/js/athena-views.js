@@ -165,7 +165,8 @@ function Quests({ quests }) {
   </section>`;
 }
 
-// --- Approvals: every draft opens with its text and sources before Approve; nothing is approved in bulk ---
+// --- Approvals: every draft opens with its text and sources before Approve; nothing is approved in bulk. Check again and
+// Dismiss work on a selection or on everything the filter shows; neither sends or approves anything ---
 export function Approvals() {
   const route = useStore((s) => s.route);
   const query = route.query || {};
@@ -184,6 +185,11 @@ export function Approvals() {
     navigate(`#/athena/approvals${q ? `?${q}` : ''}`);
   };
   const where = scope.project ? ` in ${scope.project.name}` : '';
+  const [picked, setPicked] = useState([]);
+  const shownIds = d ? d.drafts.map((x) => x.id) : [];
+  const chosen = picked.filter((x) => shownIds.includes(x));
+  const pick = (id, on) => setPicked((o) => (on ? [...o.filter((x) => x !== id), id] : o.filter((x) => x !== id)));
+  const done = () => { setPicked([]); list.reload(); };
   return html`
     <${Title} title="Approvals" lead="Nothing reaches a customer until a person approves the exact revision shown. Open a draft to read it and its sources, then decide."
       action=${html`<${ProjectScope} scope=${scope} base="#/athena/approvals" />`} />
@@ -195,21 +201,77 @@ export function Approvals() {
           ${k.label}<span class="meta">${num(k.count)}</span></button>`)}</div>`}
       ${d.drafts.length === 0 ? html`<${Empty} icon="success">${kind && inProject ? html`Nothing of that kind waits${where}. <a href="#/athena/approvals" onClick=${(e) => { e.preventDefault(); setKind(''); }}>Show all</a>`
           : `Nothing waits for approval${where}. Athena asks here when it needs a person.`}${!scope.all && scope.projects.length > 1 && d.total > 0 ? html` <a href="#/athena/approvals?project=all">${plural(d.total, 'draft waits', 'drafts wait')} across your products</a>` : ''}<//>`
-        : html`<div class="ap-list">${d.drafts.map((x) => html`<${ApprovalItem} key=${x.id} d=${x} open=${isOpen(x.id)} onToggle=${() => toggle(x.id)} onChanged=${list.reload} />`)}</div>`}`}`;
+        : html`${d.can_act && html`<${RecheckBar} count=${d.drafts.length} chosen=${chosen} filter=${{ project: scope.project?.id || '', kind }} onDone=${done} />`}
+          <div class="ap-list">${d.drafts.map((x) => html`<${ApprovalItem} key=${x.id} d=${x} open=${isOpen(x.id)} onToggle=${() => toggle(x.id)}
+            onChanged=${list.reload} canAct=${d.can_act} picked=${chosen.includes(x.id)} onPick=${(on) => pick(x.id, on)} />`)}</div>`}`}`;
+}
+
+// Check again (and redraft) or Dismiss: on the ticked drafts, or else on every draft this filter shows. Dismissing a whole
+// filter says how many first, and Athena refuses when the list changed since (it compares the count).
+function RecheckBar({ count, chosen, filter, onDone }) {
+  const [busy, setBusy] = useState(null);
+  const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState('');
+  const [said, setSaid] = useState(null);
+  const n = chosen.length || count;
+  const what = chosen.length ? plural(n, 'ticked draft', 'ticked drafts') : `all ${plural(n, 'draft', 'drafts')} shown`;
+  const target = chosen.length ? { draft_ids: chosen } : { filter, expect: count };
+  const run = async (verb, body) => {
+    setBusy(verb); setSaid(null);
+    try {
+      const out = await ath(`approvals/${verb === 'dismiss' ? 'dismiss' : 'check'}`, { method: 'POST', body });
+      setSaid({ ok: true, text: out.words });
+      setAsking(false); setReason('');
+      onDone();
+    } catch (e) { setSaid({ ok: false, text: e.message }); }
+    setBusy(null);
+  };
+  const check = (mode) => run(mode, { mode, ...(chosen.length ? { draft_ids: chosen } : { filter }) });
+  return html`<div class="ap-bar">
+    <div class="ath-actions">
+      <button class="btn btn-sm" disabled=${!!busy} onClick=${() => check('check')} title="Withdraws the drafts that no longer apply, with the reason. Nothing is sent.">
+        <${Icon} name="history" size=${14} />${busy === 'check' ? 'Checking…' : `Check again (${num(n)})`}</button>
+      <button class="btn btn-sm" disabled=${!!busy} onClick=${() => check('redraft')} title="Also asks the AI for a new draft where one was withdrawn and the customer still waits. Budgets apply.">
+        ${busy === 'redraft' ? 'Checking…' : 'Check and redraft'}</button>
+      <button class="btn btn-sm btn-g" disabled=${!!busy} aria-expanded=${asking} onClick=${() => setAsking(!asking)}><${Icon} name="close" size=${14} />Dismiss ${num(n)}…</button>
+    </div>
+    ${asking && html`<div class="ath-draft-foot ap-dismiss">
+      <label class="sr" for="ap-dismiss-why">Why dismiss ${what}</label>
+      <input id="ap-dismiss-why" class="inp ath-grow" placeholder=${`Why dismiss ${what}? Kept on each case with your name`} value=${reason}
+        onInput=${(e) => setReason(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Escape') setAsking(false); }} />
+      <button class="btn btn-dq" disabled=${!!busy || !reason.trim()} onClick=${() => run('dismiss', { ...target, reason })}>
+        ${busy === 'dismiss' ? 'Dismissing…' : `Dismiss ${plural(n, 'draft', 'drafts')}`}</button>
+      <button class="btn btn-g" onClick=${() => setAsking(false)}>Cancel</button></div>`}
+    ${said && html`<div class=${cx('nt ath-inline', said.ok ? 'info' : 'err')} role=${said.ok ? 'status' : 'alert'}><${Icon} name=${said.ok ? 'success' : 'error'} />
+      <div class="ath-grow"><p>${said.text}</p></div></div>`}
+  </div>`;
 }
 
 const DRAFT_ICON = { reply: 'chat', followup: 'history', ack: 'chat', community_reply: 'globe', dev_issue: 'branch', dev_issue_comment: 'branch',
   action: 'tool', notice: 'megaphone', resolution: 'success', info_request: 'chat' };
 
-function ApprovalItem({ d, open, onToggle, onChanged }) {
+function ApprovalItem({ d, open, onToggle, onChanged, canAct, picked, onPick }) {
   const id = `ap-${d.id}`;
-  return html`<article class=${cx('card ap-item', open && 'open')} aria-labelledby=${`${id}-t`}>
+  const [checking, setChecking] = useState(false);
+  const [said, setSaid] = useState(null);
+  const checkOne = async () => {
+    setChecking(true); setSaid(null);
+    try {
+      const out = await ath('approvals/check', { method: 'POST', body: { mode: 'check', draft_ids: [d.id] } });
+      setSaid({ ok: true, text: out.words });
+      onChanged?.();
+    } catch (e) { setSaid({ ok: false, text: e.message }); }
+    setChecking(false);
+  };
+  return html`<article class=${cx('card ap-item', open && 'open', canAct && 'pickable')} aria-labelledby=${`${id}-t`}>
+    ${canAct && html`<label class="ap-pick"><input type="checkbox" checked=${picked} onChange=${(e) => onPick(e.target.checked)} /><span class="sr">Tick ${d.title}</span></label>`}
     <button class="ap-head" aria-expanded=${open} aria-controls=${id} onClick=${onToggle}>
       <span class="ib-tile"><${Icon} name=${DRAFT_ICON[d.kind] || 'file-text'} size=${16} /></span>
       <span class="ap-main">
         <span id=${`${id}-t`} class="ap-title">${d.title}</span>
         <span class="ath-row-sub">${d.case_title && html`<span class="ath-ellipsis ap-case">${d.case_title}</span>`}${d.project && html`<span>${d.project.name}</span>`}
-          <span>by ${d.created_by}${d.investigation ? '’s agent, outside Athena' : ''}</span></span>
+          <span>by ${d.created_by}${d.investigation ? '’s agent, outside Athena' : ''}</span>
+          ${d.checked && html`<span>Checked <${When} at=${d.checked.at} /></span>`}</span>
       </span>
       <span class="ap-side">
         <${LevelWords} level=${d.level} words=${d.level_words} />
@@ -220,6 +282,9 @@ function ApprovalItem({ d, open, onToggle, onChanged }) {
     ${open && html`<div id=${id} class="ap-body">
       ${d.case_id && html`<div class="ath-line ath-case-line"><a class="ath-case-link ap-open-case" href=${`#/athena/inbox/${encodeURIComponent(d.case_id)}`}>
         <${Icon} name="chat" size=${14} /><span class="ath-ellipsis">Open the case: ${d.case_title || 'Untitled case'}</span><span class="tn">${d.case_id}</span></a><${CaseLink} link=${d.case_link} /></div>`}
+      ${canAct && html`<div class="ath-line ap-check"><button class="btn btn-sm" disabled=${checking} onClick=${checkOne}><${Icon} name="history" size=${14} />
+        ${checking ? 'Checking…' : 'Check again'}</button><span class="meta">${d.checked ? html`Last checked <${When} at=${d.checked.at} />, still applies.` : 'Withdraws it if the case moved on. Nothing is sent.'}</span></div>`}
+      ${said && html`<div class=${cx('nt ath-inline', said.ok ? 'info' : 'err')} role=${said.ok ? 'status' : 'alert'}><${Icon} name=${said.ok ? 'success' : 'error'} /><div><p>${said.text}</p></div></div>`}
       <${DraftCard} draft=${d} head=${false} withCase=${false} onChanged=${onChanged} />
     </div>`}
   </article>`;

@@ -34,6 +34,10 @@ CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "com
 ANSWER_KINDS = ("reply", "info_request", "resolution", "community_reply")
 # Customer messages that are meant for a closed case (a review invite goes out when a case closes).
 AFTER_CLOSE_KINDS = ("review_invite",)
+# features.recheck_approvals: a draft withdrawn by a check, a dismissal, a resolve or a close keeps status "superseded"
+# (every send path already refuses it) and carries this meta key: who or what withdrew it, when, why (recheck.py).
+WITHDRAWN = "withdrawn"
+AWAITING_KINDS = ("reply", "info_request", "resolution", "community_reply")  # a case shows "Draft waiting" while one of these waits
 # What a team notice is about, so chat connectors can route it and DMs can filter it (notify_team(kind=...)).
 NOTICE_KINDS = (
     "approval",          # a draft waits for a reviewer
@@ -96,6 +100,7 @@ class Dispatcher:
         # Runs before reviewers are told about a draft (the claim check, verification.py). A failure never holds it back.
         # A hook returns True when it waited on something, so the draft has to be read again.
         self.before_review: list[Callable[[Draft], Awaitable[Any]]] = []
+        self._closed_refusal: dict[str, int] = {}  # draft id -> revision execute refused because its case closed
 
     # ----- drafting ---------------------------------------------------------------
 
@@ -128,6 +133,8 @@ class Dispatcher:
                 connector = connector or case.connector
                 destination = destination or (case.meta or {}).get("destination") or case.thread_ref
             thread_key = thread_key or f"{case_id or incident_id or 'org'}:{kind}"
+            if kind == "action" and case is not None:  # a check later asks whether the case moved on since (recheck.py)
+                meta = {**(meta or {}), "case_status": case.status}
             previous = s.scalars(select(Draft).where(Draft.thread_key == thread_key, Draft.status == "pending")).all()
             for p in previous:
                 p.status = "superseded"
@@ -142,7 +149,7 @@ class Dispatcher:
             s.add(draft)
             if case is not None:
                 case.last_activity_at = now()
-                if kind in ("reply", "info_request", "resolution", "community_reply") and case.status not in ("resolved", "closed"):
+                if kind in AWAITING_KINDS and case.status not in ("resolved", "closed"):
                     case.meta = {**(case.meta or {}), "awaiting_approval": True}
         self.db.audit(self.org_id, created_by, "draft.created", case_id, draft_id=draft.id, kind=kind,
                       revision=draft.revision, level=draft.required_level)
@@ -320,6 +327,10 @@ class Dispatcher:
                 raise DispatchError("stale approval: the draft changed since you reviewed it")
             if d.created_by == approver and d.required_level >= Level.RESTRICTED:
                 raise DispatchError("restricted actions need a reviewer other than the author")
+            if (hours := self._stale_action(s, d)) is not None:  # refused before anything is recorded: it stays pending
+                self.db.audit(self.org_id, approver, "approval.refused_stale", d.case_id, draft_id=d.id, age_hours=hours, via=via)
+                raise DispatchError(f"this action was proposed {hours:.0f} hours ago and may be out of date; nothing ran. "
+                                    "Check it again, or ask Athena for a fresh one.")
             s.add(Approval(draft_id=d.id, revision=d.revision, content_hash=d.content_hash, approver=approver,
                            decision="approve", note=note, via=via,
                            expires_at=now() + timedelta(hours=self.config.policy.approval_ttl_hours)))
@@ -330,12 +341,84 @@ class Dispatcher:
             count = s.scalar(select(func.count(func.distinct(Approval.approver))).where(
                 Approval.draft_id == d.id, Approval.decision == "approve", Approval.revision == d.revision))
             ready = count >= self.policy.approvals_required(d.required_level)
-            if ready:
-                d.status = "approved"
+            # Only a draft still pending at this revision is approved: a check or dismissal that withdrew it a moment
+            # ago wins, and the approval above is rolled back with this error.
+            if ready and s.execute(update(Draft).where(Draft.id == d.id, Draft.status == "pending", Draft.revision == d.revision)
+                                   .values(status="approved").execution_options(synchronize_session=False)).rowcount != 1:
+                raise DispatchError("the draft changed while you approved it; nothing was approved")
         self.db.audit(self.org_id, approver, "draft.approved", d.case_id, draft_id=d.id, revision=revision, via=via)
         if ready:
             await self.execute(draft_id, actor=approver, strict_helpdesk_check=strict_helpdesk_check)
         return self.get(draft_id) or d
+
+    def _stale_action(self, s: Any, d: Draft) -> float | None:
+        """features.recheck_approvals: an action draft older than recheck.action_max_age_hours, in hours; else None.
+        The age runs from the first revision, so editing an old action doesn't make it fresh."""
+        if d.kind != "action" or not self.config.feature("recheck_approvals"):
+            return None
+        first, seen = d.created_at, {d.id}
+        parent = (d.meta or {}).get("edited_from")
+        while parent and parent not in seen and len(seen) < 50:
+            seen.add(parent)
+            row = s.get(Draft, parent)
+            if row is None:
+                break
+            first = min(first, row.created_at)
+            parent = (row.meta or {}).get("edited_from")
+        hours = (now() - first).total_seconds() / 3600
+        return hours if hours > float(self.config.recheck.action_max_age_hours) else None
+
+    def withdraw_in(self, s: Any, d: Draft, *, actor: str, code: str, reason: str, via: str, dismissed: bool = False,
+                    statuses: tuple[str, ...] = ("pending",)) -> dict[str, Any] | None:
+        """Withdraw one draft inside session `s`: status "superseded", the record in its meta, a note on its case. Only
+        while it is still in `statuses` at the revision read, so a draft approved or replaced a moment ago is left
+        alone. Returns the record, or None when nothing changed. The caller audits after the commit (`audit_withdrawn`).
+        Nothing is deleted, sent or approved here."""
+        if d.status not in statuses:
+            return None
+        record = {"by": actor, "code": code, "reason": reason[:500], "via": via, "dismissed": dismissed, "from": d.status,
+                  "at": now().isoformat(timespec="seconds") + "Z"}
+        done = s.execute(update(Draft).where(Draft.id == d.id, Draft.status == d.status, Draft.revision == d.revision)
+                         .values(status="superseded", meta={**(d.meta or {}), WITHDRAWN: record})
+                         .execution_options(synchronize_session=False)).rowcount
+        if done != 1:
+            return None
+        if d.case_id:
+            self._still_awaiting(s, d.case_id)
+            word = "Dismissed" if dismissed else "Withdrew"
+            s.add(Message(case_id=d.case_id, direction="internal", author=actor,
+                          body=f"{word} draft {d.id} r{d.revision} ({d.kind}): {reason[:500]}. Nothing was sent."))
+        return {**record, "draft_id": d.id, "case_id": d.case_id, "kind": d.kind, "revision": d.revision}
+
+    @staticmethod
+    def _still_awaiting(s: Any, case_id: str) -> None:
+        """A withdrawal can take a case's last waiting customer draft: then "Draft waiting" (the awaiting_approval mark)
+        comes off, so the inbox stops showing it and the next run isn't told a draft waits. Nothing else changes."""
+        case = s.get(Case, case_id)
+        if case is None or not (case.meta or {}).get("awaiting_approval"):
+            return
+        waiting = s.scalars(select(Draft.id).where(Draft.case_id == case_id, Draft.status == "pending",
+                                                   Draft.kind.in_(AWAITING_KINDS)).limit(1)).first()
+        if waiting is None:
+            case.meta = {k: v for k, v in (case.meta or {}).items() if k != "awaiting_approval"}
+
+    def audit_withdrawn(self, done: dict[str, Any]) -> None:
+        """One audit entry per withdrawn or dismissed draft."""
+        self.db.audit(self.org_id, done["by"], "draft.dismissed" if done["dismissed"] else "draft.withdrawn", done["case_id"],
+                      draft_id=done["draft_id"], kind=done["kind"], revision=done["revision"], code=done["code"],
+                      reason=done["reason"], via=done["via"], was=done["from"])
+
+    def withdraw(self, draft_id: str, *, actor: str, code: str, reason: str, via: str, dismissed: bool = False,
+                 statuses: tuple[str, ...] = ("pending",), revision: int | None = None) -> dict[str, Any] | None:
+        """`withdraw_in` in a session of its own, audited. `revision`: only that revision (what the caller checked)."""
+        with self.db.session() as s:
+            d = s.get(Draft, draft_id)
+            if d is None or (revision is not None and d.revision != revision):
+                return None
+            done = self.withdraw_in(s, d, actor=actor, code=code, reason=reason, via=via, dismissed=dismissed, statuses=statuses)
+        if done is not None:
+            self.audit_withdrawn(done)
+        return done
 
     def may_approve(self, draft_id: str, approver: str) -> None:
         """Raise unless this person could approve this draft now: a reviewer, the case in their scope, the level within
@@ -403,15 +486,32 @@ class Dispatcher:
 
     def _skip_answered(self, draft_id: str, actor: str, who: str) -> None:
         """A teammate answered in the helpdesk: the draft is superseded, never sent. Always raises."""
+        done = None
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
-            if d is not None and d.status in ("pending", "approved"):
+            if d is not None and self.config.feature("recheck_approvals"):  # recorded where people read it (recheck.py)
+                done = self.withdraw_in(s, d, actor=actor, code="answered", reason=f"{who} already answered this in the helpdesk",
+                                        via="send", statuses=("pending", "approved"))
+            elif d is not None and d.status in ("pending", "approved"):
                 d.status = "superseded"
             case_id = d.case_id if d is not None else None
         self.db.audit(self.org_id, actor, "dispatch.skipped_already_answered", case_id, draft_id=draft_id, by=who)
+        if done is not None:
+            self.audit_withdrawn(done)
         raise DispatchError(f"{who} already answered this in the helpdesk, so this draft was not sent")
 
     async def execute(self, draft_id: str, *, actor: str = "athena", strict_helpdesk_check: bool = False) -> Outbound:
+        try:
+            return await self._execute(draft_id, actor=actor, strict_helpdesk_check=strict_helpdesk_check)
+        except DispatchError:
+            # features.recheck_approvals: an approved draft refused because its case closed is withdrawn with that
+            # reason, not left "approved" and unsent. Only that revision, only while it is still approved.
+            if (closed := self._closed_refusal.pop(draft_id, None)) is not None:
+                self.withdraw(draft_id, actor=actor, code="case_closed", via="send", statuses=("approved",), revision=closed,
+                              reason="the case was closed before it could be sent")
+            raise
+
+    async def _execute(self, draft_id: str, *, actor: str, strict_helpdesk_check: bool) -> Outbound:
         if (who := await self._already_answered(draft_id, strict=strict_helpdesk_check)) is not None:
             self._skip_answered(draft_id, actor, who)
         with self.db.session() as s:
@@ -423,6 +523,8 @@ class Dispatcher:
             self._verify_authorization(s, d)
             case = s.get(Case, d.case_id) if d.case_id else None
             if case is not None and case.status == "closed" and d.kind in CUSTOMER_KINDS:
+                if d.status == "approved" and self.config.feature("recheck_approvals"):
+                    self._closed_refusal[draft_id] = d.revision
                 raise DispatchError("case is closed")
             key = f"{d.id}:r{d.revision}"
             out = s.scalars(select(Outbound).where(Outbound.idempotency_key == key)).first()

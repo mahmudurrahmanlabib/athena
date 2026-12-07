@@ -56,6 +56,7 @@ from .onboarding import Onboarding
 from .overview import note_tick
 from .policy import Policy
 from .products import ProductStore
+from .recheck import Rechecker
 from .redact import forget_known, install_log_redaction, remember
 from .releases import Releases
 from .reports import daily_briefing
@@ -141,6 +142,7 @@ class Athena:
         self.levels = ActionLevels(self)  # per-product action levels; defaults until `features: {product_levels: true}`
         self.dispatcher.level_for = self.levels.for_draft
         self.dispatcher.action_executor = self.toolbox.execute_approved
+        self.recheck = Rechecker(self)  # checking waiting approvals again (recheck.py)
         self.dispatcher.on_sent.append(self._after_sent)
         wire_companions(self)  # Phase 3 §4: companion services, Uptime Kuma, watched pages (each behind its flag)
         self.mcp = McpHub()
@@ -340,6 +342,9 @@ class Athena:
         ok, digest = await self._step("weekly_digest", lambda: adoption.tick(self))  # features.weekly_digest, Mondays
         if ok and digest is not None:
             stats["weekly_digest"] = digest
+        ok, rechecked = await self._step("recheck", self.recheck.tick)  # features.recheck_approvals + recheck.scheduled
+        if ok and rechecked is not None:
+            stats["recheck"] = rechecked
         ok, notices = await self._step("notices", self.dispatcher.drain_notices)  # team notices a channel refused before
         if ok:
             stats["notices"] = notices

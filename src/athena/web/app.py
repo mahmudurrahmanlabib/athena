@@ -47,6 +47,7 @@ from .chat import WebChat
 from .feedback_api import feedback_public_router, feedback_router
 from .flags_api import flags_router
 from .knowledge import can_assign, is_lead, may_propose, may_read
+from .recheck_api import recheck_router, withdrawn_on_case
 from .techwatch_api import techwatch_router
 from .views_api import views_router
 
@@ -221,6 +222,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     app.include_router(flags_router(athena, reviewer))  # /api/flags: features.risk_flags
     app.include_router(automation_router(athena, reviewer))  # /api/n8n-tools, /api/levels: n8n_tools, product_levels
     app.include_router(autosend_router(athena, reviewer))  # /api/me/auto-sends: features.auto_send
+    app.include_router(recheck_router(athena, reviewer))  # /api/approvals/check and /dismiss (recheck.py)
     app.include_router(views_router(athena, reviewer))  # the chat app's Athena views: /api/inbox/stats, /api/me/now, ...
 
     @app.get("/api/inbox")
@@ -252,6 +254,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             pending = s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending")
                                 .order_by(Draft.created_at.desc()).limit(20)).all()
         snap["drafts_pending"] = [athena.dispatcher.describe(d) for d in pending]
+        snap["drafts_withdrawn"] = withdrawn_on_case(athena, case_id)  # who withdrew or dismissed each, when, why
         snap["suggested_owner"] = suggested_owner(r, case_id)
         return snap
 
