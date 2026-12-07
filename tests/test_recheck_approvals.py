@@ -364,7 +364,7 @@ def test_check_and_redraft_asks_once_per_case_within_the_budget_and_says_who_got
     monkeypatch.setattr(athena, "queue_case", queue_case)
     for c in cases:
         with athena.db.session() as s:
-            s.add(Message(case_id=c, direction="outbound", author="Rana", body="", external_id=f"fs-{c}",
+            s.add(Message(case_id=c, direction="inbound", author="customer", body="any news?", external_id=f"fs-{c}",
                           created_at=now() + timedelta(minutes=5)))
     result = check(athena, [d.id for d in drafts], redraft=True)
     assert result.withdrawn == 5
@@ -412,6 +412,33 @@ def test_two_redrafts_at_once_start_one_run_for_a_case(tmp_path, no_sends, monke
     one, two = asyncio.run(both())
     assert one["started"] + two["started"] == 1 and one["already_running"] + two["already_running"] == 1
     assert started == [case_id]
+
+
+@pytest.mark.parametrize("state", [{"gone": True}, {"merged": True}, {"status": "spam"}, {"status": "closed"},
+                                   {"status": "active", "turns": [{"id": "x", "who": "team", "at": "2099-01-01T00:00:00Z"}]}])
+def test_check_and_redraft_starts_no_run_when_the_helpdesk_says_the_customer_no_longer_waits(tmp_path, no_sends, monkeypatch, state):
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    set_case(athena, case_id, waiting_since=now(), status="investigating")  # Athena's own row still says waiting
+    d = draft(athena, case_id)
+    live(athena.connectors.get("desk"), state)
+    monkeypatch.setattr(athena, "queue_case", lambda *a: pytest.fail("no run for a conversation that ended or was answered"))
+    result = check(athena, [d.id], redraft=True)
+    assert result.withdrawn == 1
+    assert (result.redraft["started"], result.redraft["not_waiting"]) == (0, 1)
+    assert athena.recheck._stamps() == []  # no budget spent
+    assert audits(athena, "draft.redraft_requested") == []
+
+
+def test_check_and_redraft_still_asks_for_a_new_draft_when_the_customer_wrote_in_the_helpdesk(tmp_path, no_sends, monkeypatch):
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    set_case(athena, case_id, waiting_since=now(), status="investigating")
+    d = draft(athena, case_id)
+    live(athena.connectors.get("desk"), {"status": "active", "turns": [{"id": "x", "who": "customer", "at": "2099-01-01T00:00:00Z"}]})
+    asked: list[str] = []
+    monkeypatch.setattr(athena, "queue_case", lambda c, p: (asked.append(c), {"queued": True, "with": "the team's AI"})[1])
+    assert check(athena, [d.id], redraft=True).redraft["started"] == 1 and asked == [case_id]
 
 
 # ----- the flag ------------------------------------------------------------------------------------------------------
@@ -537,6 +564,23 @@ def test_the_scheduled_check_runs_check_only_in_batches(tmp_path, no_sends, monk
     assert [get(athena, d.id).status for d in drafts] == ["superseded"] * 3
     assert get(athena, fresh.id).status == "pending"  # too new for the schedule
     assert {withdrawn(athena, d.id)["by"] for d in drafts} == {"athena"} and no_sends == []
+
+
+def test_the_scheduled_check_gives_drafts_made_in_the_same_instant_each_their_turn(tmp_path, no_sends):
+    athena = build(tmp_path, on=True, scheduled=True, scheduled_after_hours=1, scheduled_batch=1)
+    case_id = asyncio.run(new_case(athena))
+    tied = [draft(athena, case_id, "info_request") for _ in range(2)]
+    newer = draft(athena, case_id, "info_request")
+    same = now() - timedelta(hours=5)
+    with athena.db.session() as s:
+        for d in tied:
+            s.get(Draft, d.id).created_at = same
+        s.get(Draft, newer.id).created_at = same + timedelta(hours=1)
+    set_case(athena, case_id, status="closed")
+    for _ in range(2):
+        assert asyncio.run(athena.recheck.tick())["withdrawn"] == 1
+        athena.db.kv_set("recheck", "last_run", (now() - timedelta(hours=2)).isoformat())
+    assert [get(athena, d.id).status for d in (*tied, newer)] == ["superseded", "superseded", "pending"]  # in order, none skipped
 
 
 # ----- HTTP and MCP ---------------------------------------------------------------------------------------------------

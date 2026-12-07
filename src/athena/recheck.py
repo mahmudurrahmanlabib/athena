@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from .db import KV, AuditEvent, Case, Draft, Message, Outbound, now
 from .dispatch import AFTER_CLOSE_KINDS
@@ -43,6 +43,9 @@ log = logging.getLogger("athena.recheck")
 # a notice) are kept: a closed case doesn't make them wrong, and nothing in them reaches the customer.
 CHECKED_KINDS = (*CUSTOMER_FACING_KINDS, "ack", "action")
 KEEP_ON_RESOLVED = ("followup", "resolution", "survey", "review_invite")  # what a resolved case still sends
+# Withdrawn for one of these and the customer isn't waiting on the team, whatever Athena's own case row still says:
+# "Check and redraft" starts no run for it.
+ENDED = ("case_closed", "case_resolved", "gone", "merged", "spam", "closed_in_helpdesk", "teammate_replied")
 # Audit actions that mean a case's status moved (for an action draft: the case moved on since it was proposed).
 STATUS_ACTIONS = ("case.resolved", "case.closed", "case.reopened", "case.closed_without_reply")
 SEEN_NS = "recheck_seen"  # draft id -> when it was last checked and kept
@@ -173,6 +176,7 @@ class Rechecker:
         if read_live:
             await self._read_live(items)
         lost: list[str] = []
+        ended: set[str] = set()
         for it in items:
             d = it.draft
             if it.verdict is not None:
@@ -184,7 +188,7 @@ class Rechecker:
                 result.withdrawn += 1
                 result.reasons[code] = result.reasons.get(code, 0) + 1
                 if d.case_id:
-                    lost.append(d.case_id)
+                    (ended.add(d.case_id) if code in ENDED else lost.append(d.case_id))
                 continue
             result.kept += 1
             if it.case is None:
@@ -193,7 +197,7 @@ class Rechecker:
                 result.unread += 1
             self._seen(d.id, actor, "not read in the helpdesk" if it.unread else "no case" if it.case is None else "still applies")
         if redraft:
-            result.redraft = await self.redraft(list(dict.fromkeys(lost)), actor=actor, via=via)
+            result.redraft = await self.redraft(list(dict.fromkeys(lost + sorted(ended))), actor=actor, via=via, ended=ended)
         self.db.audit(self.config.organization_id, actor, "approvals.checked", None, via=via, redraft=redraft,
                       **{k: v for k, v in result.as_dict().items() if k != "redraft"})
         return result
@@ -276,13 +280,13 @@ class Rechecker:
 
     # ----- redraft -----------------------------------------------------------------------------------------------
 
-    async def redraft(self, case_ids: list[str], *, actor: str, via: str) -> dict[str, Any]:
+    async def redraft(self, case_ids: list[str], *, actor: str, via: str, ended: set[str] | None = None) -> dict[str, Any]:
         """Ask for a fresh draft on each case that still waits on the team, through `queue_case` (one run per case, the
         per-case hourly cap, the person's own AI), within recheck.redrafts_per_hour and _per_day for the whole team."""
         out: dict[str, Any] = {"started": 0, "already_running": 0, "over_budget": 0, "not_waiting": 0, "refused": 0, "reasons": []}
         async with self._redraft_lock:  # two passes at once can't both spend the last of the budget
             for case_id in case_ids:
-                if not self._still_waiting(case_id):
+                if case_id in (ended or ()) or not self._still_waiting(case_id):
                     out["not_waiting"] += 1
                     continue
                 if (why := self._over_budget()) is not None:
@@ -397,14 +401,18 @@ class Rechecker:
         cursor = self.db.kv_get(STATE_NS, "cursor")  # where the last batch stopped, so every draft gets its turn
         with self.db.session() as s:
             q = select(Draft.id, Draft.created_at).where(Draft.status == "pending", Draft.created_at <= cutoff)
-            rows = list(s.execute((q.where(Draft.created_at > datetime.fromisoformat(cursor)) if cursor else q)
-                                  .order_by(Draft.created_at).limit(int(r.scheduled_batch))))
+            order = (Draft.created_at, Draft.id)  # the id breaks ties, so drafts made in the same instant all get their turn
+            after = q
+            if isinstance(cursor, dict) and cursor.get("at"):
+                at = datetime.fromisoformat(cursor["at"])
+                after = q.where(or_(Draft.created_at > at, and_(Draft.created_at == at, Draft.id > str(cursor.get("id") or ""))))
+            rows = list(s.execute(after.order_by(*order).limit(int(r.scheduled_batch))))
             if not rows and cursor:  # reached the end: start again from the oldest
-                rows = list(s.execute(q.order_by(Draft.created_at).limit(int(r.scheduled_batch))))
+                rows = list(s.execute(q.order_by(*order).limit(int(r.scheduled_batch))))
         if not rows:
             self.db.kv_set(STATE_NS, "cursor", None)
             return {"checked": 0}
-        self.db.kv_set(STATE_NS, "cursor", rows[-1][1].isoformat())
+        self.db.kv_set(STATE_NS, "cursor", {"at": rows[-1][1].isoformat(), "id": rows[-1][0]})
         result = await self.check([row[0] for row in rows], actor="athena", via="schedule", scope=None)
         return result.as_dict()
 
