@@ -196,6 +196,7 @@ FEATURES: dict[str, str] = {
     "helpdesk_send_guard": "FreeScout replies: the conversation is read right before posting (gone, spam, deleted, draft, closed or not brought in: not sent), a lost answer is checked instead of resent, and replies go out as the approver",
     "no_reply_needed": "Athena can propose closing spam and other messages that need no answer; a person approves and nothing is sent",
     "external_investigation": "Remote MCP: a person's own agent finds a case by its helpdesk ticket and hands over its investigation as a draft for approval (investigations.py). Needs remote_mcp",
+    "draft_verification": "Before reviewers see a customer reply, a second model checks each claim in it against the draft's evidence; unsupported claims lower its confidence and add a warning (verification.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -241,6 +242,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "helpdesk_send_guard": ("connector:freescout",),
     "no_reply_needed": (),
     "external_investigation": ("feature:remote_mcp",),
+    "draft_verification": ("team_ai",),
 }
 
 
@@ -330,6 +332,18 @@ class AutoSendConfig(BaseModel):
     team_daily_cap: int = Field(100, ge=0)  # auto-sends for the whole team per day (config.timezone), scheduled ones included
 
 
+class VerificationConfig(BaseModel):
+    """The second model that checks a customer reply's claims before reviewers see it (`features: {draft_verification:
+    true}`, verification.py). It gets no tools; a failure or timeout leaves the draft marked "not verified"."""
+
+    # The id of a model from `models:`; unset is the main model (`model`). Pick another model than the one that drafts,
+    # so the check isn't the same model agreeing with itself. It must be an API model (anthropic, openrouter, openai):
+    # Claude Code and Codex always bring Athena's tools.
+    model: str | None = None
+    timeout_seconds: float = Field(60, gt=0, le=600)  # the reply goes to reviewers "not verified" after this
+    confidence_ceiling: float = Field(0.5, ge=0, le=1)  # the most confidence a reply with an unsupported claim keeps
+
+
 class BaselineConfig(BaseModel):
     """The team's numbers from before Athena, so the weekly digest (`features: {weekly_digest: true}`) and /api/metrics
     can show them next to this week's. All optional; copy them from the helpdesk's own reports."""
@@ -415,6 +429,7 @@ class Config(BaseModel):
     auto_send: AutoSendConfig = Field(default_factory=AutoSendConfig)
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
+    verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
 
     _source_path: str | None = PrivateAttr(default=None)
     _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in
@@ -434,7 +449,10 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def _unique_model_ids(self) -> Config:
-        self.model_choices()
+        choices = self.model_choices()
+        if self.verification.model is not None and self.verification.model not in {m.id for m in choices}:
+            raise ValueError(f"verification.model '{self.verification.model}' is not one of the models: "
+                             f"{', '.join(m.id for m in choices)}")
         return self
 
     def model_choices(self) -> list[ModelConfig]:

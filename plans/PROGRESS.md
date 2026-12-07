@@ -63,6 +63,7 @@ release only.
 | 034 | DONE | 74d2288 | 1495p 1s, 1 known (riskflags on-call, fails on base 03961d4 too) | no_reply_needed (off): propose_no_reply (L1) makes a no_reply card at L3+ (never below a level the policy holds for a person); approving runs the approved-only close_without_reply, which re-reads FreeScout/Crisp live, then closes there (FreeScout PUT status closed as the approver, Crisp resolve) and in Athena; nothing sent; not editable. Neon review: 4 findings fixed. |
 | 035 | DONE | ba4ef61 (+ review fix) | 1482p 1s, 1 pre-existing fail / chat 298p, 6 git-env fails | external_investigation (off, needs remote_mcp): remote MCP find_case (ticket number, conversation id, Crisp session id) and submit_investigation (a draft_reply through Toolbox.call, marked meta.investigation); approve_draft over MCP refuses a hand-over. Pre-existing on 03961d4: test_riskflags::test_refund_language_raises_a_routed_flag_once ('lead (on call)', date-dependent). Chat app git tests get 409 on this machine; webui Python unchanged. |
 | 036 | DONE | (this branch) | 1483p 1s + 1 pre-existing failure | Issue #53: a product's tone, signature and brief reach every run that drafts for its cases (case task `<product_voice>` block; `get_case` `product_voice` for chats). FreeScout (`adds_signature`) gets "closing line only, no name". No flag, no migration. All four paths failed before. |
+| 040 | DONE | (branch r11/040-draft-verification) | 1619p 1s (37 new) | Issue #60. draft_verification (off, needs team_ai): before reviewers are notified, a second model (verification.model, an API provider; default the main model) with no tools lists each claim in a customer reply as supported/unsupported/unverifiable against its evidence; strict JSON, else 'not verified'; timeout (verification.timeout_seconds) or error = 'not verified', never held back; unsupported caps confidence at verification.confidence_ceiling (0.5) + warning; meta.verification per revision; shown on console, /api/approvals, chat app, Slack/Mattermost/Telegram cards; AgentRun origin verify. A person's edit is marked not verified, not re-checked. |
 
 ## Checkpoint: wave 1 merged (2116958)
 
@@ -103,6 +104,9 @@ known macOS failure; JS 34; ruff (src, tests, webui) clean. Also merged: r11/cla
 
 ## Noticed, not fixed
 
+- `reports.py` (the briefing's run counts) and `health_report.py` (last run) count `verify` runs like any other once
+  `draft_verification` is on; only the adoption numbers leave them out (040).
+- The Slack, Mattermost and Telegram approval cards and the `get_case` tool show no evidence at all, in either form (040).
 - `tests/test_riskflags.py::test_refund_language_raises_a_routed_flag_once` fails on 03961d4 too on 2026-12-07: the note says "for lead (on call)" where the test expects "for lead" (depends on the on-call schedule or clock) (037).
 - An Outbound row retried after `failed`/`unknown` keeps its first `created_at`, so after 10 min the in-flight guard and after 15 min `_stuck_deliveries` read the old age (pre-existing; 037 refreshes it only for its new `refused` status, since moving it would narrow the duplicate check).
 - `tests/test_riskflags.py::test_refund_language_raises_a_routed_flag_once` fails at some hours of the day: the note says "lead (on call)" when the on-call schedule covers the current time (seen 07:09 UTC 2026-12-07, also on r11/integration; found by 036).

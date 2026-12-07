@@ -109,6 +109,26 @@ Behind `features: {no_reply_needed: true}` (`src/athena/no_reply.py`, plan 034).
 - **Always a person.** The proposal is created at L3, or the first level above it the policy holds for a person; a product's levels can't lower it. The close itself refuses to run without a person's recorded approval. A new customer message, a teammate's reply or a close in the helpdesk sets a waiting proposal aside. On approval Athena checks again, in its own record and live in FreeScout or Crisp (the poll can be minutes behind), that nobody wrote since; if someone did, or the helpdesk can't be read, nothing is closed and the case is flagged. A proposal can't be edited, only approved or rejected.
 - **Before turning it on.** Set `policy.auto_acknowledge: false` (or use `owner_sla`), or a new ticket is acknowledged at intake before Athena can judge it. Crisp's token needs the scope `website:conversation:states`.
 
+### Draft verification
+
+Behind `features: {draft_verification: true}` (`src/athena/verification.py`, plan 040). One model investigates and writes a reply, so a wrong claim could reach the reviewer unchallenged. With the flag on, a second model reads each new customer reply (reply, question, resolution, community post) before reviewers are told about it. It lists every factual claim and says whether the draft's own evidence supports it.
+
+- **What people see.** Each approval card (console, chat app, Slack, Mattermost, Telegram) shows how many claims are supported, unsupported and unverifiable, and quotes the unsupported ones. The console and chat app list every claim with the evidence numbers it rests on.
+- **Unsupported claims.** A claim with no evidence, or one marked supported without naming an evidence item, counts as unsupported. The draft's confidence is capped at `verification.confidence_ceiling` (default 0.5) and the card warns the reviewer. The draft is never rejected or held back.
+- **Not verified.** A failure, a timeout (`verification.timeout_seconds`, default 60) or an answer that isn't exactly the JSON asked for leaves the draft marked "Not verified", with the reason. It still goes to reviewers at once.
+- **Once per revision.** A new revision from Athena is checked again. A person's edit is shown as "not verified (edited)"; it is not sent to the model.
+- **Safe by design.** The checker has no tools. The draft, its evidence and the customer's messages are passed as marked data, and its claims are bounded (20 kept, 300 characters each) and escaped on every card. The check isn't part of the content hash, so approving and sending work as before.
+- **Which model.** `verification.model` names one of the `models:` ids (default: the main model). It must be an API provider (`anthropic`, `openrouter`, `openai`); Claude Code and Codex bring tools, so they are refused and the draft is marked not verified. Each check is an agent run with origin `verify`, so its model and tokens show in `/api/usage`; the adoption numbers leave it out.
+- **Not checked.** Acknowledgments, surveys and follow-ups (templates), "no reply needed" proposals, internal notes, and drafts that policy sends without a person.
+
+```yaml
+features: {draft_verification: true}
+verification:
+  model: haiku             # an id from models:; unset = the main model
+  timeout_seconds: 60
+  confidence_ceiling: 0.5
+```
+
 ## Knowledge and memory
 
 - **Statuses.** `verified` entries are authoritative. `proposed` entries come from Athena and wait for review. `rejected` and `deprecated` are kept for history.
