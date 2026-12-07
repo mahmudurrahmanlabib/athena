@@ -103,6 +103,15 @@ async def settle() -> None:
         await asyncio.sleep(0.01)
 
 
+async def back_to(count: int, *, within: float = 5.0) -> int:
+    """The number of open descriptors, once it is back to `count` or `within` seconds have passed (a loaded machine
+    closes a connection a little later; a leak never comes back)."""
+    deadline = time.monotonic() + within
+    while (now := len(open_descriptors())) != count and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    return now
+
+
 @pytest.mark.parametrize("loop", LOOPS)
 def test_many_runs_opening_at_once_share_one_listening_socket_and_none_is_left_when_they_close(athena, loop):
     async def main() -> None:
@@ -213,6 +222,64 @@ async def test_a_connection_that_never_named_a_run_does_not_hold_the_socket_open
     assert loopback_listeners() == before
 
 
+async def test_a_run_that_opens_while_the_socket_is_still_closing_gets_a_new_one_that_works(athena, monkeypatch):
+    before = loopback_listeners()
+    gate = asyncio.Event()
+    real = asyncio.base_events.Server.wait_closed
+
+    async def held_open(self: Any) -> None:
+        await gate.wait()
+        await real(self)
+
+    monkeypatch.setattr(asyncio.base_events.Server, "wait_closed", held_open)
+    b = RunBridge()
+    _, old_port, first = await b.open(athena.toolbox, CTX, None, None)
+    closing = asyncio.ensure_future(b.close(first))
+    await settle()
+    assert not closing.done()  # still waiting for the old socket
+    _, port, token = await b.open(athena.toolbox, CTX, None, None)
+    assert port != old_port and await tools_listed(port, token)
+    gate.set()
+    await closing
+    assert loopback_listeners() - before == {port}  # the old socket is gone, the new run's works
+    await b.close(token)
+    assert loopback_listeners() == before
+
+
+async def test_a_close_that_is_cancelled_while_it_waits_still_leaves_no_socket(athena, monkeypatch):
+    before = loopback_listeners()
+
+    async def never(self: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio.base_events.Server, "wait_closed", never)
+    b = RunBridge()
+    _, _, token = await b.open(athena.toolbox, CTX, None, None)
+    closing = asyncio.ensure_future(b.close(token))
+    await settle()
+    closing.cancel()
+    await asyncio.gather(closing, return_exceptions=True)
+    assert loopback_listeners() == before
+
+
+@pytest.mark.parametrize("failure", [OSError(24, "Too many open files"), asyncio.CancelledError()])
+async def test_a_socket_that_fails_to_start_serving_is_closed(athena, monkeypatch, failure):
+    before, descriptors = loopback_listeners(), len(open_descriptors())
+
+    async def start_serving(self: Any) -> None:
+        raise failure
+
+    b = RunBridge()
+    with monkeypatch.context() as m:
+        m.setattr(asyncio.base_events.Server, "start_serving", start_serving)
+        with pytest.raises(type(failure)):
+            await b.open(athena.toolbox, CTX, None, None)
+    assert await back_to(descriptors) == descriptors and loopback_listeners() == before  # bound, never listening: closed too
+    _, port, token = await b.open(athena.toolbox, CTX, None, None)
+    assert await tools_listed(port, token)
+    await b.close(token)
+
+
 @pytest.mark.parametrize("loop", LOOPS)
 def test_a_long_soak_of_overlapping_runs_keeps_the_descriptor_count_flat(athena, loop):
     async def one_run(b: RunBridge, n: int) -> None:
@@ -233,9 +300,8 @@ def test_a_long_soak_of_overlapping_runs_keeps_the_descriptor_count_flat(athena,
         before, listening = len(open_descriptors()), loopback_listeners()
         for _ in range(60):
             await asyncio.gather(*(one_run(b, n) for n in range(8)), return_exceptions=True)
-        await settle()
+        assert await back_to(before) == before
         assert loopback_listeners() == listening
-        assert len(open_descriptors()) == before
 
     run_on(loop, main)
 
@@ -253,6 +319,12 @@ WORKS_FOREVER = """
 import sys, time
 sys.stdin.read()
 open(%r, "a").write("started\\n")
+time.sleep(600)
+"""
+
+NEVER_READS = """
+import os, time
+open(%r, "w").write(str(os.getpid()))
 time.sleep(600)
 """
 
@@ -275,8 +347,8 @@ def personal_provider(tmp_path: Path, flavor: str, cli: str) -> tuple[Any, Calla
     folder = tmp_path / "data" / "ai" / "sam" / flavor
     run_env = {"CLAUDE_CONFIG_DIR": str(folder)} if flavor == "claude" else {"CODEX_HOME": str(folder)}
 
-    def request() -> RunRequest:
-        return RunRequest(task="hello", ctx=ToolContext(origin="proactive", operator="sam"), history=[],
+    def request(task: str = "hello") -> RunRequest:
+        return RunRequest(task=task, ctx=ToolContext(origin="proactive", operator="sam"), history=[],
                           listener=NullListener(), permission=None, cancel=None, extra_tools=None, env=run_env)
 
     return provider, request
@@ -315,17 +387,19 @@ async def test_a_run_whose_cli_cannot_be_started_leaves_no_listening_socket_and_
 async def test_runs_cancelled_while_their_cli_is_working_leave_no_listening_socket_and_no_folders(tmp_path, run_folders_dir):
     started = tmp_path / "started"
     provider, request = personal_provider(tmp_path, "claude", write_cli(tmp_path, "claude", WORKS_FOREVER % str(started)))
-    before = loopback_listeners()
+    before, descriptors = loopback_listeners(), len(open_descriptors())
     runs = [asyncio.ensure_future(provider.run(request(), RunResult(text="", stop_reason="end_turn"))) for _ in range(3)]
     for _ in range(600):
         if started.exists() and len(started.read_text().splitlines()) == 3:
             break
         await asyncio.sleep(0.05)
+    assert len(started.read_text().splitlines()) == 3, "the three CLIs never started"
     assert len(loopback_listeners() - before) == 1  # three runs working, one socket
     for run in runs:
         run.cancel()
     assert all(isinstance(e, asyncio.CancelledError) for e in await asyncio.gather(*runs, return_exceptions=True))
     assert loopback_listeners() == before and list(run_folders_dir.iterdir()) == []
+    assert await back_to(descriptors) == descriptors  # the CLIs were stopped and their pipes closed, not left running
 
 
 # ----- run folders an earlier process left behind -------------------------------------------------------------------
@@ -399,3 +473,19 @@ def test_stale_run_folders_are_cleared_off_the_main_thread_when_athena_starts(at
     cli.cmd_serve(cli.argparse.Namespace(config=None, host=None, port=None, no_loop=True))
     cli.cmd_acp(cli.argparse.Namespace(config=None, proactive=False))
     assert started == [athena, athena]  # `athena serve` and `athena acp` both clear them on start
+
+
+async def test_a_run_cancelled_while_its_cli_has_not_read_the_prompt_stops_the_cli(tmp_path, run_folders_dir):
+    pid_file = tmp_path / "pid"
+    provider, request = personal_provider(tmp_path, "claude", write_cli(tmp_path, "claude", NEVER_READS % str(pid_file)))
+    run = asyncio.ensure_future(provider.run(request("x" * 2_000_000), RunResult(text="", stop_reason="end_turn")))
+    for _ in range(600):  # its prompt is bigger than the pipe holds, so the run waits to hand it over
+        if pid_file.exists() and pid_file.read_text():
+            break
+        await asyncio.sleep(0.05)
+    pid = int(pid_file.read_text())
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+    with pytest.raises(ProcessLookupError):  # stopped and reaped, not left running in a folder that is gone
+        os.kill(pid, 0)
+    assert list(run_folders_dir.iterdir()) == []

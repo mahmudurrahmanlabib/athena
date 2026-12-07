@@ -61,13 +61,16 @@ new `tests/test_run_bridge_sockets.py`, `tests/test_loop_resilience.py`.
   detaches the server, aborts every connection to it, closes it and waits (up to 5 s) for `wait_closed()`. Everything
   that frees a descriptor happens before the wait, so a cancelled close still frees them. A second close does nothing.
 - `run_folders` awaits `close()`.
+- `CliProvider.spawn()` stops the CLI on every way out: the prompt is handed over inside the `try` (a CLI that quit
+  before reading it is not an error; its stderr says why), and `_stop()` kills the CLI if it still runs, cancels the
+  readers and waits for both, so a cancelled or failed run leaves no process or pipe behind (found in review).
 
 **Verify**: `pytest -q tests/test_run_bridge.py tests/test_run_bridge_sockets.py`. The new tests: 25 runs opened at
 once share one listening socket, none after they close (asyncio and uvloop); runs opening while the last run closes;
-an `open()` cancelled at every await point; a failed `start_server`; a run's helper connection dropped at close; a
+an `open()` cancelled at every await point; a failed `start_server` and a failed `start_serving`; a run opening while the old socket still closes; a `close()` cancelled while it waits; a run's helper connection dropped at close; a
 silent connection does not hold the socket; a soak of 480 overlapping runs keeps the descriptor count flat; personal
-Claude Code and Codex runs that fail at sign-in, whose CLI cannot start, or that are cancelled mid-run leave no
-listener and no temp directory.
+Claude Code and Codex runs that fail at sign-in, whose CLI cannot start, or that are cancelled mid-run (also before the CLI
+read its prompt) leave no listener, no process and no temp directory.
 
 ### Step 2 — stale run folders are removed on start
 
@@ -86,7 +89,8 @@ both commands start it).
 ### Step 4 — one `agent_failed` notice per kind of error per hour
 
 `Athena._notify_run_failed`: the first failure of an error type sends the notice; others within an hour are counted
-in `kv("run_failed_notice", <error type>)`, and the next notice says "N more runs failed the same way since HH:MM UTC".
+in `kv("run_failed_notice", <error type>)` with the first five keys, and the next notice says "N more runs failed the
+same way since HH:MM UTC (case:…, …)", with the date when it was another day.
 
 **Verify**: `pytest -q tests/test_loop_resilience.py`.
 

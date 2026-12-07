@@ -175,29 +175,33 @@ class CliProvider(Provider):
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                     limit=64 * 1024 * 1024)
         assert proc.stdin and proc.stdout and proc.stderr
-        proc.stdin.write(stdin_text.encode())
-        await proc.stdin.drain()
-        proc.stdin.close()
         stderr_chunks: list[bytes] = []
-
-        async def read_stderr() -> None:
-            while chunk := await proc.stderr.read(65536):  # type: ignore[union-attr]
-                stderr_chunks.append(chunk)
-
-        async def read_stdout() -> None:
-            while line := await proc.stdout.readline():  # type: ignore[union-attr]
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                await on_line(event)
-
-        pump = asyncio.gather(read_stdout(), read_stderr(), proc.wait())
-        waiters = [pump] + ([asyncio.ensure_future(req.cancel.wait())] if req.cancel else [])
+        waiters: list[asyncio.Future[Any]] = []
+        # From here every way out (a failure, a timeout, the run being cancelled) stops the CLI and waits for it, so its
+        # pipes close and it isn't left running in a folder that is about to be removed.
         try:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):  # it quit before reading: stderr says why
+                proc.stdin.write(stdin_text.encode())
+                await proc.stdin.drain()
+            proc.stdin.close()
+
+            async def read_stderr() -> None:
+                while chunk := await proc.stderr.read(65536):  # type: ignore[union-attr]
+                    stderr_chunks.append(chunk)
+
+            async def read_stdout() -> None:
+                while line := await proc.stdout.readline():  # type: ignore[union-attr]
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    await on_line(event)
+
+            pump = asyncio.gather(read_stdout(), read_stderr(), proc.wait())
+            waiters = [pump] + ([asyncio.ensure_future(req.cancel.wait())] if req.cancel else [])
             done, _ = await asyncio.wait(waiters, timeout=self.config.model.timeout_seconds, return_when=asyncio.FIRST_COMPLETED)
             if pump not in done:
                 with contextlib.suppress(ProcessLookupError):
@@ -208,14 +212,22 @@ class CliProvider(Provider):
                     return -1, "cancelled"
                 raise ProviderError(f"{self.name} timed out after {self.config.model.timeout_seconds:.0f}s")
         finally:
-            for w in waiters[1:]:
-                w.cancel()
-            if proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
+            await self._stop(proc, waiters)
         if (stopped := pump.exception()) is not None:  # an event handler stopped the run (a refused command)
             raise stopped
         return proc.returncode or 0, b"".join(stderr_chunks).decode(errors="replace")
+
+    @staticmethod
+    async def _stop(proc: asyncio.subprocess.Process, waiters: list[asyncio.Future[Any]]) -> None:
+        """The CLI is killed if it still runs and waited for, and every reader stops, so nothing it had open stays open."""
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        for w in waiters:
+            if not w.done():
+                w.cancel()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(asyncio.gather(*waiters, proc.wait(), return_exceptions=True), 10)
 
     def fail(self, code: int, stderr: str, detail: str = "") -> None:
         text = f"{detail} {stderr}".lower()

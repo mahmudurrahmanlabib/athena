@@ -73,24 +73,29 @@ class RunBridge:
         however it ends."""
         async with self._opening:
             if self._server is None:
-                self._server, self._port = await self._listen()
+                self._server, self._port, self._clients = await self._listen()
             # No wait between the socket being kept above and the run being registered here, so close() never finds a
             # socket with no run.
             token = secrets.token_urlsafe(32)
             self._runs[token] = _Run(toolbox, ctx, extra, permission)
             return HOST, self._port, token
 
-    async def _listen(self) -> tuple[asyncio.Server, int]:
-        """A new listening socket and its port. If this is cancelled or fails part-way, the socket closes here: nothing
-        else knows of it yet."""
-        server = await asyncio.start_server(self._serve, HOST, 0, limit=MAX_LINE, start_serving=False)
+    async def _listen(self) -> tuple[asyncio.Server, int, set[asyncio.StreamWriter]]:
+        """A new listening socket, its port and the set its connections join. If this is cancelled or fails part-way,
+        the socket closes here: nothing else knows of it yet."""
+        clients: set[asyncio.StreamWriter] = set()  # this socket's own, even for a connection handled after it closed
+
+        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await self._serve(reader, writer, clients)
+
+        server = await asyncio.start_server(serve, HOST, 0, limit=MAX_LINE, start_serving=False)
         try:
             port = server.sockets[0].getsockname()[1]
             await server.start_serving()
         except BaseException:
             server.close()
             raise
-        return server, port
+        return server, port, clients
 
     async def close(self, token: str) -> None:
         """The run ended: its token stops working, a call still waiting (an unanswered card) is cancelled, so a late
@@ -117,10 +122,13 @@ class RunBridge:
         except TimeoutError:
             log.warning("run bridge: the socket was still closing after %.0fs", CLOSE_WAIT_SECONDS)
 
-    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                     clients: set[asyncio.StreamWriter]) -> None:
         lock = asyncio.Lock()
         pending: set[asyncio.Task[Any]] = set()
-        clients = self._clients  # this socket's own set: a later socket starts a new one
+        if self._clients is not clients:  # its socket closed before this connection was handled
+            writer.transport.abort()
+            return
         clients.add(writer)
 
         async def reply(obj: dict[str, Any]) -> None:

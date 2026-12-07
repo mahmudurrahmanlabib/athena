@@ -305,3 +305,10 @@ async def test_runs_failing_the_same_way_send_one_notice_an_hour_and_the_next_on
     monkeypatch.setattr(athena.brain, "run", out_of_descriptors)
     await athena._guarded_run("incident:inc_later", "task", ToolContext(origin="proactive"), listener=None)
     assert len(failed_notices()) == 3 and "19 more runs failed the same way since" in failed_notices()[2]
+    assert "(incident:inc_1, incident:inc_2, incident:inc_3, incident:inc_4, incident:inc_5, …)" in failed_notices()[2]
+
+    await athena._guarded_run("incident:inc_tuesday", "task", ToolContext(origin="proactive"), listener=None)
+    clock[0] += timedelta(days=2)  # held back on one day, told two days later: the notice says which day
+    await athena._guarded_run("incident:inc_thursday", "task", ToolContext(origin="proactive"), listener=None)
+    sent = (clock[0] - timedelta(days=2)).strftime("%d %b %H:%M").lstrip("0")
+    assert f"1 more run failed the same way since {sent} UTC (incident:inc_tuesday)." in failed_notices()[3]

@@ -69,6 +69,7 @@ MAX_CONSECUTIVE_FAILURES = 3
 # failed. When something underneath breaks (issue 50: no file descriptors left) every run fails the same way, and a
 # notice per run buried everything else the team was told.
 FAILED_NOTICE_EVERY = timedelta(hours=1)
+FAILED_NOTICE_NAMES = 5  # held-back runs the next notice names; the rest are counted
 
 
 class Athena:
@@ -846,18 +847,23 @@ class Athena:
 
     async def _notify_run_failed(self, key: str, failures: int, error: str, case_id: str | None) -> None:
         """Tell the team a run keeps failing: at most one notice per kind of error each FAILED_NOTICE_EVERY. The runs
-        held back in between are counted, and the next notice for that error says how many."""
+        held back in between are counted (the first few by name), and the next notice for that error says so."""
         at = now()
         last = self.db.kv_get("run_failed_notice", error) or {}
         sent = _parse_at(last.get("at"))
         held = int(last.get("held") or 0)
+        names = list(last.get("keys") or [])
         if sent is not None and at - sent < FAILED_NOTICE_EVERY:
-            self.db.kv_set("run_failed_notice", error, {**last, "held": held + 1})
+            if key not in names and len(names) < FAILED_NOTICE_NAMES:
+                names.append(key)
+            self.db.kv_set("run_failed_notice", error, {**last, "held": held + 1, "keys": names})
             return
         text = f"Athena failed {failures}x on {key} ({error}); handing it to a human."
-        if held:
-            text += f" {held} more run{'s' if held != 1 else ''} failed the same way since {sent:%H:%M} UTC."
-        self.db.kv_set("run_failed_notice", error, {"at": at.isoformat() + "Z", "held": 0})
+        if held and sent is not None:
+            since = f"{sent:%H:%M} UTC" if sent.date() == at.date() else f"{sent:%d %b %H:%M} UTC".lstrip("0")
+            more = f" ({', '.join(names)}{', …' if held > len(names) else ''})" if names else ""
+            text += f" {held} more run{'s' if held != 1 else ''} failed the same way since {since}{more}."
+        self.db.kv_set("run_failed_notice", error, {"at": at.isoformat() + "Z", "held": 0, "keys": []})
         await self.dispatcher.notify_team(text, case=case_id, kind="agent_failed")
 
     async def _model_ready(self, listener: Listener | None) -> bool:
