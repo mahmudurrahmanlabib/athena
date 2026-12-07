@@ -1,4 +1,5 @@
-"""Subscription-friendly providers: drive the official Claude Code or Codex CLI in headless mode.
+"""Subscription-friendly providers: drive the official Claude Code or Codex CLI in headless mode (and, as a person's
+own AI only, Antigravity over ACP: providers/antigravity.py).
 
 Two ways to run them:
 - a person's own AI (`personal`, the usual way): each person connects their own Claude or ChatGPT plan
@@ -48,6 +49,7 @@ AUTH_HINTS = ("not logged in", "please log in", "/login", "invalid api key", "au
 TOOL_TIMEOUT_SECONDS = 900
 # The folders a run makes in the temp directory (run_folders): the CLI's working directory and the private one.
 CLAUDE_FOLDER, CODEX_FOLDER, PRIVATE_FOLDER = "athena-claude-", "athena-codex-", "athena-cfg-"
+AGY_FOLDER = "athena-agy-"  # a person's own Antigravity (providers/antigravity.py)
 # A run folder this old belongs to no run that is still going (or twice the longest run's time limit, if that is more).
 STALE_FOLDER_SECONDS = 3600.0
 
@@ -80,7 +82,7 @@ def clear_stale_run_folders(config: Config, *, at: float | None = None) -> int:
     removed = 0
     try:
         with os.scandir(tempfile.gettempdir()) as found:
-            entries = [e for e in found if e.name.startswith((CLAUDE_FOLDER, CODEX_FOLDER, PRIVATE_FOLDER))]
+            entries = [e for e in found if e.name.startswith((CLAUDE_FOLDER, CODEX_FOLDER, PRIVATE_FOLDER, AGY_FOLDER))]
     except OSError as e:
         log.warning("could not look for stale run folders: %s", e)
         return 0

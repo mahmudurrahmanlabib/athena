@@ -216,7 +216,7 @@ async def test_an_owner_with_no_ai_connected_gets_not_verified_in_words(tmp_path
     await ai.connect_codex_api_key(athena, "kim", KIM_KEY)  # Kim has hers; Sam, the owner, has none
     d = await draft(athena, await new_case(athena, owner="sam"))
     assert d.meta["verification"]["reason"] == "owner_has_no_ai"
-    assert verification.view(d)["reason"] == "the owner hasn't connected Claude Code or Codex"
+    assert verification.view(d)["reason"] == "the owner hasn't connected their own AI (Claude Code, Codex or Antigravity)"
     assert clis.calls() == [] and check_count(athena, "kim") == 0
 
 

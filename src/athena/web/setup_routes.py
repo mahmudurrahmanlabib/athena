@@ -72,6 +72,8 @@ PROVIDER_CARDS = (
      "desc": "Everyone connects their own Claude plan. It runs only their own chats, never anyone else's work."},
     {"id": "codex", "name": "Codex", "brands": ("codex",), "badge": "Each person's own", "personal": True,
      "desc": "Everyone signs in with their own ChatGPT plan or OpenAI key. It runs only their own chats."},
+    {"id": "antigravity", "name": "Antigravity", "brands": ("antigravity",), "badge": "Each person's own", "personal": True,
+     "desc": "Everyone signs in with their own Google account. Off until you turn it on; check Google's terms fit your team."},
     {"id": "openrouter", "name": "OpenRouter", "brands": ("openrouter",), "badge": "Team key",
      "desc": "Many models behind one team key, for Athena's background work. People's chats use their own AI."},
     {"id": "openai", "name": "Local or compatible", "brands": ("ollama", "vllm"), "badge": "Private",

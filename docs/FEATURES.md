@@ -119,7 +119,7 @@ Behind `features: {draft_verification: true}` (`src/athena/verification.py`, pla
 - **Once per revision.** A new revision from Athena is checked again. A person's edit is shown as "not verified (edited)"; it is not sent to the model.
 - **Safe by design.** The checker has no tools. The draft, its evidence and the customer's messages are passed as marked data, and its claims are bounded (20 kept, 300 characters each) and escaped on every card. The check isn't part of the content hash, so approving and sending work as before.
 - **Which model.** `verification.model` names one of the `models:` ids (default: the main model, when it is an API model). It may be the team's Claude Code or Codex (plan 042): the check then runs with no tools at all (no Athena MCP server, built-in tools off), and a check that calls a tool anyway ends as "not verified". `verification.effort` sets how hard it thinks. Each check is an agent run with origin `verify`, so its model and tokens show in `/api/usage`; the adoption numbers leave it out.
-- **Each owner's own AI.** With `verification.checker: owner_ai`, each draft is checked on the own Claude Code or Codex of the person who owns the case, with their sign-in only, only while their "Draft my waiting tickets on my AI" switch is on, and counted against their daily limit (checks are counted apart from background drafts). Each person picks the model and effort for their checks on their account page. When their AI can't be used (not connected, switched off, paused, over the limit, no owner), the team checker runs if `verification.model` is set, else the draft is "not verified" with the reason.
+- **Each owner's own AI.** With `verification.checker: owner_ai`, each draft is checked on the own Claude Code, Codex or Antigravity of the person who owns the case, with their sign-in only, only while their "Draft my waiting tickets on my AI" switch is on, and counted against their daily limit (checks are counted apart from background drafts). Each person picks the model and effort for their checks on their account page. When their AI can't be used (not connected, switched off, paused, over the limit, no owner), the team checker runs if `verification.model` is set, else the draft is "not verified" with the reason.
 - **Who checked.** The card says which agent, model, effort and whose account ran the check, and says so when the checker is the model that wrote the draft. `verification.not_the_writer: true` refuses that: the draft is "not verified" instead (or, for an owner's AI, the team checker runs).
 - **Not checked.** Acknowledgments, surveys and follow-ups (templates), "no reply needed" proposals, internal notes, and drafts that policy sends without a person.
 
@@ -129,7 +129,7 @@ verification:
   model: haiku             # an id from models:; unset = the main model
   timeout_seconds: 60
   confidence_ceiling: 0.5
-  # checker: owner_ai      # each case owner's own Claude Code or Codex; `model` is then the fallback
+  # checker: owner_ai      # each case owner's own Claude Code, Codex or Antigravity; `model` is then the fallback
   # effort: medium         # low | medium | high | xhigh | max; unset = the model's own
   # not_the_writer: true   # never let the model that wrote a draft check it
 ```
@@ -414,6 +414,7 @@ A new connector is a small Python class: `poll`, `handle_webhook`, `deliver`, `n
 | `openai` | OpenAI or any compatible endpoint, including fully local models through Ollama, vLLM, or LM Studio |
 | `claude-code` | your Claude Pro/Max plan, through the signed-in Claude Code CLI with its built-in tools disabled |
 | `codex` | your ChatGPT plan, through the signed-in Codex CLI in a read-only sandbox |
+| Antigravity | a person's own Google account, through Google's `agy` CLI with only Athena's tools allowed; each person's own AI only, off until an Admin turns it on |
 
 Approvals and the autonomy gate behave the same on every provider. Every run is recorded with token counts. See [PROVIDERS.md](PROVIDERS.md).
 

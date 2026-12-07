@@ -33,7 +33,8 @@ log = logging.getLogger("athena.acp")
 PROTOCOL_VERSION = 1
 # How the model menu groups models, by provider.
 PROVIDER_GROUPS = {"anthropic": "Anthropic API", "openrouter": "OpenRouter", "openai": "OpenAI-compatible",
-                   "claude-code": "Claude account", "codex": "ChatGPT account"}
+                   "claude-code": "Claude account", "codex": "ChatGPT account",
+                   "antigravity": "Google account"}
 MAX_CARRY = 24_000  # characters of an earlier conversation carried over when the model changes
 # The chat app opens a session just to read the model menu, and an editor may open one it never uses. A session never
 # prompted is dropped this long after it was last touched, and beyond MAX_SESSIONS the least recently touched of them
