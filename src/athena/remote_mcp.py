@@ -37,7 +37,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from sqlalchemy import select
 
-from . import permissions
+from . import investigations, permissions
 from .db import Case, new_id, now
 from .db_mcp import OAuthClient, OAuthCode, OAuthRequest
 from .db_mcp import OAuthToken as TokenRow
@@ -285,18 +285,23 @@ DESCRIPTIONS = {
 }
 
 
-def tools_for(p: Principal) -> list[str]:
+def tools_for(p: Principal, athena: Athena | None = None) -> list[str]:
     """Which tools a person gets: Viewers only read; everyone else also notes and drafts issues; reviewers (Admins,
-    Leads, Engineers) also draft replies and approve."""
+    Leads, Engineers) also draft replies and approve. With `external_investigation` on (pass `athena`), reviewers'
+    own agents also find a case by its ticket and hand over an investigation (investigations.py)."""
     names = list(READ_TOOLS)
     if not read_only(p) and not permissions.lacks(p, "chat_tools"):  # Settings → Roles & permissions
         names += WRITE_TOOLS
     if p.role not in NOT_REVIEWERS:  # a live view: "Approves customer replies"
         names += REVIEWER_TOOLS
+        if athena is not None and athena.config.feature(investigations.FLAG):
+            names += investigations.TOOLS
     return names
 
 
 def tool_schema(athena: Athena, name: str) -> dict[str, Any]:
+    if name in investigations.SCHEMAS:
+        return investigations.SCHEMAS[name]
     if name in TOOLBOX:
         return athena.toolbox.tools[TOOLBOX[name]].input_schema
     if name == "approve_draft":
@@ -310,16 +315,30 @@ def tool_schema(athena: Athena, name: str) -> dict[str, Any]:
 async def call_tool(athena: Athena, p: Principal, name: str, args: dict[str, Any], *, client_id: str = "") -> tuple[str, bool]:
     """Run one tool as `p`. Returns (text, is_error). Every call is audited with their id."""
     org = athena.config.organization_id
-    if name not in tools_for(p):
-        athena.db.audit(org, p.id, "mcp.tool", args.get("case_id"), tool=name, client_id=client_id, refused="role")
+    if name in investigations.TOOLS and not athena.config.feature(investigations.FLAG):
+        athena.db.audit(org, p.id, "mcp.tool", None, tool=name, client_id=client_id, refused="feature")
+        return f"{name} isn't switched on here. An Admin turns it on with features: {{{investigations.FLAG}: true}}.", True
+    if name not in tools_for(p, athena):
+        athena.db.audit(org, p.id, "mcp.tool", _audit_case(args), tool=name, client_id=client_id, refused="role")
         return f"{name} isn't available to your role ({p.role}).", True
+    case_id, refused = _audit_case(args), None
     try:
-        if name == "my_queue":
+        if name in investigations.TOOLS:
+            found = investigations.find(athena, p, args) if name == "find_case" else \
+                await investigations.submit(athena, p, args, client_id=client_id)
+            text, error, case_id, refused = found.text, found.error, found.case_id, found.refused
+        elif name == "my_queue":
             text, error = json.dumps(my_queue(athena, p), default=str, indent=1), False
         elif name == "my_goals":
             text, error = json.dumps(my_goals(athena, p), default=str, indent=1), False
         elif name == "approve_draft":
             d = athena.dispatcher.get(str(args.get("draft_id", "")))
+            if d is not None and investigations.of(d):
+                # The agent that handed this over holds the same token. A person reads it and approves it in Athena.
+                athena.dispatcher.may_approve(d.id, p.id)  # someone who couldn't approve it anyway gets the usual answer
+                case_id, refused = d.case_id, "external_investigation"
+                raise DispatchError("an external agent handed this draft over, so a person approves it in Athena (Approvals), "
+                                    "not through this connection")
             revision = int(args.get("revision") or (d.revision if d else 0))
             d = await athena.dispatcher.approve(str(args["draft_id"]), p.id, revision=revision, content_hash=args.get("content_hash"),
                                                 via="mcp", note=str(args.get("note") or ""))
@@ -334,8 +353,15 @@ async def call_tool(athena: Athena, p: Principal, name: str, args: dict[str, Any
         text, error = f"Couldn't do that: {e}", True
     except (KeyError, ValueError, TypeError) as e:
         text, error = f"Invalid input for {name}: {e}", True
-    athena.db.audit(org, p.id, "mcp.tool", args.get("case_id"), tool=name, client_id=client_id, error=error)
+    detail = {"refused": refused} if refused else {}
+    athena.db.audit(org, p.id, "mcp.tool", case_id, tool=name, client_id=client_id, error=error, **detail)
     return text, error
+
+
+def _audit_case(args: dict[str, Any]) -> str | None:
+    """The case id a call names, for its audit row. An id that can't be a case id is left out: the row must still save."""
+    case_id = args.get("case_id")
+    return case_id if isinstance(case_id, str) and len(case_id) <= 40 else None
 
 
 def my_queue(athena: Athena, p: Principal) -> dict[str, Any]:
@@ -360,7 +386,9 @@ def my_queue(athena: Athena, p: Principal) -> dict[str, Any]:
             if athena.policy.can_approve(p, d.required_level, products.get(d.case_id or "")):
                 drafts.append({"draft_id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind,
                                "level": d.required_level, "case_id": d.case_id, "body": d.body[:1500],
-                               "internal_summary": d.internal_summary})
+                               "internal_summary": d.internal_summary,
+                               # A hand-over from an external agent: approve_draft refuses it here, a person approves it in Athena.
+                               **({"from_external_agent": True} if investigations.of(d) else {})})
     return {"cases": rows[:50], "approvals": drafts[:30], "you": {"id": p.id, "role": p.role, "max_level": p.max_level}}
 
 
@@ -397,8 +425,9 @@ def build_server(athena: Athena) -> Any:
 
     async def list_tools(ctx: Any, _params: Any) -> types.ListToolsResult:
         p, _ = who(ctx)
-        names = tools_for(p) if p else []
-        return types.ListToolsResult(tools=[types.Tool(name=n, description=DESCRIPTIONS[n], input_schema=tool_schema(athena, n))
+        names = tools_for(p, athena) if p else []
+        described = {**DESCRIPTIONS, **investigations.DESCRIPTIONS}
+        return types.ListToolsResult(tools=[types.Tool(name=n, description=described[n], input_schema=tool_schema(athena, n))
                                             for n in names])
 
     async def call(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:

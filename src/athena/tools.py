@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 from sqlalchemy import or_, select
 
-from . import permissions, product_voice
+from . import investigations, permissions, product_voice
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
 from .helpdesk import is_team_reply
 from .identity import Principal, read_only, read_only_words
@@ -116,6 +116,7 @@ class Toolbox:
                     incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
                     internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
                     thread_key=f"{ctx.case_id or ctx.incident_id or 'org'}:action:{name}",
+                    meta=investigations.carried(athena, ctx) or None,  # marked before anyone is told of it
                 )
                 await athena.dispatcher.submit(draft)
                 return ToolOutcome(f"{name} is L{level} and needs human approval. Queued as draft {draft.id}; "
@@ -525,7 +526,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         draft = athena.dispatcher.create_draft(
             kind=kind, body=i["body"], case_id=i["case_id"], subject=i.get("subject"),
             internal_summary=i.get("internal_summary", ""), evidence=i.get("evidence") or [],
-            confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor, meta=asked,
+            confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
+            meta={**asked, **investigations.carried(athena, ctx)},  # an external agent's hand-over keeps its mark
         )
         await athena.dispatcher.submit(draft)
         return (f"Draft {draft.id} r{draft.revision} is waiting for human approval. It has NOT been sent. "
