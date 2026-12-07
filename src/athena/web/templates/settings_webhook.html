@@ -1,0 +1,77 @@
+{% extends "settings_layout.html" %}{% set tab = 'webhooks' %}
+{#- One webhook: its settings, the secret once after create or rotate, recent deliveries, the test delivery, rotate, off, delete.
+    Context from web/inbound_api.py: e, deliveries, reveal, reveal_url, sender_secret, created, rotated, test, sample, error,
+    confirm_delete, schemes, sender_signed. -#}
+{% block title %}Webhook {{ e.name }}{% endblock %}
+{% block content %}
+<p><a href="/settings/webhooks">← Webhooks</a></p>
+<h1>{{ e.name }} {% if e.enabled %}<span class="chip ok">on</span>{% else %}<span class="chip">off</span>{% endif %}</h1>
+{% if error %}<div class="banner" role="alert">{{ error }}</div>{% endif %}
+
+{% if created or rotated %}
+<div class="banner" role="status">
+  <b>{% if created %}Webhook created.{% else %}Secret rotated; the old one has stopped working.{% endif %}</b>
+  {% if reveal %}
+  <p>Copy this now. It is shown once and can't be shown again.</p>
+  {% if e.signature == 'none' %}
+  <p>URL for the sender: <code>{{ reveal_url }}</code></p>
+  <p class="note">Or send the secret as <code>Authorization: Bearer …</code> or <code>X-Athena-Secret</code> and use <code>{{ e.url }}</code>. The URL holds the secret: keep it out of chats and screenshots.</p>
+  {% else %}
+  <p>Secret: <code>{{ reveal }}</code> (signs requests as <b>{{ e.signature }}</b>; the URL is <code>{{ e.url }}</code>)</p>
+  {% endif %}
+  {% elif sender_secret %}
+  <p>The signing secret you pasted is stored encrypted and is not shown again. Give the sender this URL: <code>{{ e.url }}</code></p>
+  {% endif %}
+</div>
+{% endif %}
+
+<table>
+<tr><th>URL</th><td><code>{{ e.url }}</code> <span class="note">(a plain-secret sender adds <code>?key=SECRET</code>)</span></td></tr>
+<tr><th>Inbox</th><td>{{ e.connector }}{% if e.product_id %} · product {{ e.product_id }}{% endif %}{% if e.team_id %} · team {{ e.team_id }}{% endif %}</td></tr>
+<tr><th>Reads as</th><td>{% if e.preset %}preset: {{ e.preset }}{% else %}mapping <code>{{ e.mapping|tojson }}</code>{% endif %}</td></tr>
+<tr><th>Auth</th><td>{% if e.signature == 'none' %}the secret in the URL or a header{% else %}signed requests ({{ e.signature }}){% endif %}: <code>{{ e.secret }}</code>, last changed {{ e.secret_rotated_at or 'when it was created' }}</td></tr>
+<tr><th>Limits</th><td>{{ e.rate_limit_per_minute }} a minute · {{ e.max_body_bytes }} bytes{% if e.signature != 'none' %} · signed timestamps valid {{ e.tolerance_seconds }} s{% endif %}</td></tr>
+{% if not e.preset or e.preset == 'message' %}<tr><th>Replies</th><td class="note">Cases from this webhook have no reply channel: a person answers in the inbox's own tool, and Athena will not send from them.</td></tr>{% endif %}
+</table>
+
+<h2>Test delivery</h2>
+<p class="note">Paste a sample payload to see the message it would become. Nothing is created and nothing is sent.</p>
+<form method="post" action="/settings/webhooks/{{ e.id }}/test">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <p><textarea name="payload" rows="8" cols="80" placeholder='{"message": "Hello", "conversation_id": "42"}'>{{ sample or '' }}</textarea></p>
+  <p><button>Test</button></p>
+</form>
+{% if test %}<pre>{{ test|tojson(indent=2) }}</pre>{% endif %}
+
+<h2>Recent deliveries</h2>
+<table>
+<tr><th>When</th><th>Status</th><th>Result</th><th>Case</th><th>Detail</th></tr>
+{% for d in deliveries %}<tr><td class="note">{{ d.at }}</td><td>{{ d.status }}</td><td>{{ d.outcome }}{% if d.deduped %} (duplicate){% endif %}</td><td>{% if d.case_id %}<a href="/cases/{{ d.case_id }}">{{ d.case_id }}</a>{% endif %}</td><td class="note">{{ d.detail }}</td></tr>
+{% else %}<tr><td colspan="5" class="note">Nothing has arrived yet.</td></tr>{% endfor %}
+</table>
+
+<h2>Change</h2>
+<form method="post" action="/settings/webhooks/{{ e.id }}/enabled">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <input type="hidden" name="enabled" value="{{ '0' if e.enabled else '1' }}">
+  <p><button>{% if e.enabled %}Switch off (its URL answers 404 at once){% else %}Switch on{% endif %}</button></p>
+</form>
+<form method="post" action="/settings/webhooks/{{ e.id }}/rotate">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <p><b>New secret.</b> The old one stops working at once. {% if e.signature in sender_signed %}{{ e.signature|capitalize }} issues its own signing secret: paste the new one.{% else %}Leave the box empty for a new secret from Athena.{% endif %}</p>
+  <p><label>Signing secret from the sender <span class="note">(optional unless it signs; never shown again)</span><br><input type="password" name="signing_secret" autocomplete="off" size="50"></label></p>
+  <p><label>Signature
+    <select name="signature">{% for s in schemes %}<option value="{{ s }}"{% if e.signature == s %} selected{% endif %}>{{ 'the secret in the URL' if s == 'none' else 'signed: ' ~ s }}</option>{% endfor %}</select></label></p>
+  <p><button>Rotate secret</button></p>
+</form>
+
+{% if confirm_delete %}
+<form method="post" action="/settings/webhooks/{{ e.id }}/delete">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <p><b>Delete {{ e.name }}?</b> Its URL stops working for good and its delivery log goes with it. Cases it already made stay. Type <code>{{ e.name }}</code> to confirm.</p>
+  <p><input name="confirm" autocomplete="off" required> <button>Delete webhook</button> <a href="/settings/webhooks/{{ e.id }}">Keep it</a></p>
+</form>
+{% else %}
+<p><a href="/settings/webhooks/{{ e.id }}?delete=1">Delete this webhook…</a></p>
+{% endif %}
+{% endblock %}

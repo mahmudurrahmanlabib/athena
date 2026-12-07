@@ -102,7 +102,8 @@ def test_a_custom_json_payload_becomes_a_case_through_the_mapping_alone(athena, 
     r = post(client, ep, headers=bearer(secret))
     assert r.status_code == 200 and r.json()["accepted"] == 1
     [case] = cases(athena)
-    assert case.connector == "desk" and case.thread_ref == "c-9" and case.id == r.json()["cases"][0]
+    assert case.connector == "desk" and case.thread_ref == f"in:{ep.id}:c-9" and case.id == r.json()["cases"][0]
+    assert case.meta["no_reply_channel"] is True and case.meta["inbound_endpoint"] == ep.id
     with athena.db.session() as s:
         [msg] = list(s.scalars(select(Message).where(Message.case_id == case.id, Message.direction == "inbound")))
     assert msg.body == "My site is down" and msg.direction == "inbound"
@@ -186,22 +187,80 @@ def crisp_event(fp: int = 1, text_: str = "My course page is blank", session: st
     return {"event": "message:send", "website_id": CRISP_SITE, "data": {**msg, **over}}
 
 
-def test_crisp_walkthrough_a_visitor_message_creates_a_case_in_the_inboxs_scope(athena, client):
+SIGNING = "crisp-plugin-signing-secret-1234"
+
+
+def crisp_site(athena: Athena, name: str = "chat", **kw: Any) -> tuple[WebhookEndpoint, str]:
+    """The default: Crisp's website hook, which isn't signed and carries the secret in the URL (?key=)."""
+    return make(athena, name, "crisp", preset="crisp", mapping=None, **kw)
+
+
+def crisp_plugin(athena: Athena, name: str = "plugin", **kw: Any) -> WebhookEndpoint:
+    """A Crisp plugin hook: signed with the secret Crisp issued, which is pasted in."""
+    ep, shown = make(athena, name, "crisp", preset="crisp", mapping=None, signature="crisp", signing_secret=SIGNING, **kw)
+    assert shown is None  # a secret the sender issued is never handed back
+    return ep
+
+
+def test_crisp_website_hook_walkthrough_the_default_endpoint_takes_the_key_in_the_url(athena, client):
     klasio = athena.test_products["klasio"]
-    ep, secret = make(athena, "klasio-chat", "crisp", preset="crisp", mapping=None, product_id=klasio)
-    assert ep.signature == "crisp"
+    ep, secret = crisp_site(athena, "klasio-chat", product_id=klasio)
+    assert ep.signature == "none" and secret.startswith("whk_")
     payload = json.dumps(crisp_event()).encode()
-    r = post(client, ep, payload, headers=crisp_headers(secret, payload))
+    assert post(client, ep, payload, params={"key": "wrong"}).status_code == 401
+    r = post(client, ep, payload, params={"key": secret})  # what Crisp does: POST <url>?key=<secret>, no signature header
     assert r.status_code == 200 and r.json()["accepted"] == 1, r.text
     [case] = cases(athena)
     assert case.connector == "crisp" and case.thread_ref == "session_1" and case.product_id == klasio
+    assert "no_reply_channel" not in case.meta  # a Crisp preset keeps Crisp's own session id: replies stay possible, behind approval
+
+
+def test_crisp_plugin_hook_walkthrough_is_signed_with_the_secret_crisp_issued(athena, client):
+    ep = crisp_plugin(athena)
+    payload = json.dumps(crisp_event()).encode()
+    r = post(client, ep, payload, headers=crisp_headers(SIGNING, payload))
+    assert r.status_code == 200 and r.json()["accepted"] == 1, r.text
+    assert post(client, ep, payload, headers=crisp_headers("not-the-crisp-secret", payload)).status_code == 401
+    assert post(client, ep, payload, params={"key": SIGNING}).status_code == 401  # the signed scheme doesn't take the URL secret
+    api = athena.inbound
+    assert SIGNING not in json.dumps(inb.describe(ep, masked="x")) and api.secret_of(ep) == SIGNING
+
+
+def test_a_crisp_or_chatwoot_signature_needs_the_senders_signing_secret(athena):
+    for scheme, preset, conn in (("crisp", "crisp", "crisp"),):
+        with pytest.raises(inb.AccountError, match="issues its own signing secret"):
+            make(athena, "x", conn, preset=preset, mapping=None, signature=scheme)
+    with pytest.raises(inb.AccountError, match="16 to 256"):
+        make(athena, "short", "crisp", preset="crisp", mapping=None, signature="crisp", signing_secret="short")
+    with pytest.raises(inb.AccountError, match="signing_secret is for a sender that signs"):
+        make(athena, "plain", signing_secret="a-long-enough-secret-123")
+
+
+def test_a_signing_secret_is_encrypted_remembered_audited_without_its_value_and_rotated_the_same_way(athena, caplog):
+    ep = crisp_plugin(athena)
+    with athena.db.session() as s:
+        assert SIGNING not in s.get(WebhookEndpoint, ep.id).secret  # encrypted at rest
+    assert redact(f"header {SIGNING}") == "header [REDACTED SECRET]"
+    new = "second-crisp-signing-secret-5678"
+    ep2, shown = athena.inbound.rotate(ep.id, by="ada", signing_secret=new)
+    assert shown is None and athena.inbound.secret_of(ep2) == new and ep2.signature == "crisp"
+    with pytest.raises(inb.AccountError, match="issues its own signing secret"):
+        athena.inbound.rotate(ep.id, by="ada", signing_secret=None)
+    with athena.db.session() as s:
+        blob = json.dumps([a.detail for a in s.scalars(select(AuditEvent))], default=str)
+    assert SIGNING not in blob and new not in blob
+    # moving to the URL secret hands back a new Athena-made one
+    ep3, secret = athena.inbound.rotate(ep.id, by="ada", signature="none")
+    assert ep3.signature == "none" and secret and secret.startswith("whk_")
+    with pytest.raises(inb.AccountError, match="changes together with the secret"):
+        athena.inbound.update(ep.id, by="ada", signature="crisp")
 
 
 def test_crisp_dedupes_against_the_native_webhook_key_and_on_redelivery(athena, client):
-    ep, secret = make(athena, "chat", "crisp", preset="crisp", mapping=None)
+    ep, secret = crisp_site(athena)
     payload = json.dumps(crisp_event()).encode()
-    assert post(client, ep, payload, headers=crisp_headers(secret, payload)).json()["accepted"] == 1
-    again = post(client, ep, payload, headers=crisp_headers(secret, payload))
+    assert post(client, ep, payload, params={"key": secret}).json()["accepted"] == 1
+    again = post(client, ep, payload, params={"key": secret})
     assert again.status_code == 200 and again.json()["duplicates"] == 1 and again.json()["accepted"] == 0
     assert len(cases(athena)) == 1
     # the connector's own key (native /webhooks/crisp and the catch-up poll use it) is the one the endpoint uses
@@ -212,13 +271,13 @@ def test_crisp_dedupes_against_the_native_webhook_key_and_on_redelivery(athena, 
 
 
 def test_crisp_ignores_operator_messages_and_other_events_and_other_websites(athena, client):
-    ep, secret = make(athena, "chat", "crisp", preset="crisp", mapping=None)
+    ep, secret = crisp_site(athena)
     for payload in (crisp_event(**{"from": "operator"}), {**crisp_event(), "event": "session:set_state"}):
         body = json.dumps(payload).encode()
-        r = post(client, ep, body, headers=crisp_headers(secret, body))
+        r = post(client, ep, body, params={"key": secret})
         assert r.status_code == 200 and r.json()["accepted"] == 0 and r.json()["ignored"]
     body = json.dumps({**crisp_event(), "website_id": "someone-else"}).encode()
-    assert post(client, ep, body, headers=crisp_headers(secret, body)).status_code == 422
+    assert post(client, ep, body, params={"key": secret}).status_code == 422
     assert cases(athena) == []
 
 
@@ -228,7 +287,7 @@ def test_crisp_preset_needs_a_crisp_inbox(athena):
 
 
 def test_bad_signature_and_stale_timestamp_and_missing_timestamp(athena, client):
-    ep, secret = make(athena, "chat", "crisp", preset="crisp", mapping=None)
+    ep, secret = crisp_plugin(athena), SIGNING
     payload = json.dumps(crisp_event()).encode()
     assert post(client, ep, payload, headers=crisp_headers("wrong", payload)).status_code == 401
     stale = post(client, ep, payload, headers=crisp_headers(secret, payload, ts=int(time.time()) - 3600))
@@ -265,7 +324,9 @@ def test_generic_hmac_chatwoot_and_github_schemes(athena, client):
     assert post(client, ep, secret_body, headers={"X-Athena-Signature": hmac_hex(secret, secret_body)}).status_code == 200
     ep2, s2 = make(athena, "h2", signature="github")
     assert post(client, ep2, secret_body, headers={"X-Hub-Signature-256": "sha256=" + hmac_hex(s2, secret_body)}).status_code == 200
-    ep3, s3 = make(athena, "h3", signature="chatwoot")
+    s3 = "chatwoot-issued-signing-secret-9"
+    ep3, shown = make(athena, "h3", signature="chatwoot", signing_secret=s3)
+    assert shown is None
     ts = str(int(time.time()))
     h3 = {"X-Chatwoot-Timestamp": ts, "X-Chatwoot-Signature": "sha256=" + hmac_hex(s3, f"{ts}.".encode() + secret_body)}
     assert post(client, ep3, secret_body, headers=h3).status_code == 200
@@ -366,7 +427,7 @@ def test_the_message_preset_reads_common_chat_shapes(athena, client):
              headers=bearer(secret))
     assert r.status_code == 200, r.text
     [case] = cases(athena)
-    assert case.thread_ref == "12"
+    assert case.thread_ref == f"in:{ep.id}:12"
 
 
 def test_a_nested_or_oversized_payload_cant_blow_up_the_server(athena, client):
@@ -731,25 +792,25 @@ def test_a_long_idempotency_key_is_hashed_not_cut(athena, client):
 
 
 def test_crisp_and_chatwoot_payloads_without_ids_arent_all_the_same_message(athena, client):
-    ep, secret = make(athena, "chat", "crisp", preset="crisp", mapping=None)
+    ep, secret = crisp_site(athena)
     for i in (1, 2):
         data = crisp_event(text_=f"hi {i}")
         del data["data"]["fingerprint"], data["data"]["timestamp"]
         body = json.dumps(data).encode()
-        assert post(client, ep, body, headers=crisp_headers(secret, body)).json()["accepted"] == 1
+        assert post(client, ep, body, params={"key": secret}).json()["accepted"] == 1
     assert len(cases(athena)) == 1  # same session: one conversation, two messages
 
 
 @pytest.mark.parametrize("field", ["user", "data"])
 def test_a_crisp_payload_with_a_wrongly_shaped_field_is_422_not_500(athena, client, field):
-    ep, secret = make(athena, "chat", "crisp", preset="crisp", mapping=None)
+    ep, secret = crisp_site(athena)
     data = crisp_event()
     if field == "user":
         data["data"]["user"] = "bad"
     else:
         data["data"] = "bad"
     body = json.dumps(data).encode()
-    assert post(client, ep, body, headers=crisp_headers(secret, body)).status_code == 422
+    assert post(client, ep, body, params={"key": secret}).status_code == 422
     c = signed_in(athena, "ada")
     try:
         assert c.post(f"/api/webhook-endpoints/{ep.id}/test", json={"payload": data}).json()["ok"] is False

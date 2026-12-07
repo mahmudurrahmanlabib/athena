@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from . import routines
 from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefused
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
+from .db_inbound import has_reply_channel
 from .db_notices import Notice
 from .helpdesk import ATHENA, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
@@ -79,6 +80,9 @@ def content_hash(*, body: str, subject: str | None, connector: str | None, desti
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+NO_CHANNEL = "this case came from a webhook and has no reply channel, so nothing can be sent to the customer from it"
+
+
 class Dispatcher:
     def __init__(self, db: Database, config: Config, policy: Policy, connectors: ConnectorSet,
                  identity: IdentityProvider | None = None):
@@ -126,7 +130,8 @@ class Dispatcher:
                 required_level = self.level_for(kind, case.product_id, int(required_level))
             if case is not None and (kind in CUSTOMER_KINDS or kind in AFTER_CLOSE_KINDS):
                 connector = connector or case.connector
-                destination = destination or (case.meta or {}).get("destination") or case.thread_ref
+                destination = destination or (case.meta or {}).get("destination") or (
+                    case.thread_ref if has_reply_channel(case.thread_ref, case.meta) else None)
             thread_key = thread_key or f"{case_id or incident_id or 'org'}:{kind}"
             previous = s.scalars(select(Draft).where(Draft.thread_key == thread_key, Draft.status == "pending")).all()
             for p in previous:
@@ -191,6 +196,8 @@ class Dispatcher:
             conn = self.connectors.get(case.connector) if case is not None else None
             if case is None or conn is None or getattr(conn, "type", None) != "freescout" or not case.assignee or not case.thread_ref:
                 return None
+            if not has_reply_channel(case.thread_ref, case.meta):
+                return None
             if case.status == "closed":
                 return None  # closed in the helpdesk: a draft there could reopen it or sit unseen
             wait = (case.waiting_since or case.last_inbound_at or case.created_at).isoformat()
@@ -242,6 +249,8 @@ class Dispatcher:
             conn = self.connectors.get(case.connector)
             if conn is None or "deliver" not in conn.capabilities or not conn.auto_acknowledge:
                 return None
+            if not has_reply_channel(case.thread_ref, case.meta):
+                return None  # a webhook's case has nowhere to send it
             customer = s.get(Customer, case.customer_id) if case.customer_id else None
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
             reference = f"#{case.external_number}" if case.external_number else case_id  # what the customer sees in mail
@@ -296,6 +305,13 @@ class Dispatcher:
 
     # ----- decisions --------------------------------------------------------------
 
+    def _check_channel(self, s: Any, d: Draft) -> None:
+        """A case a custom webhook endpoint made has no conversation to answer in: refuse to send, before anything is approved or posted."""
+        if d.case_id and (d.kind in CUSTOMER_KINDS or d.kind in AFTER_CLOSE_KINDS):
+            case = s.get(Case, d.case_id)
+            if case is not None and not has_reply_channel(case.thread_ref, case.meta):
+                raise DispatchError(NO_CHANNEL)
+
     async def approve(self, draft_id: str, approver: str, *, revision: int, content_hash: str | None = None,
                       via: str = "web", note: str = "", strict_helpdesk_check: bool = False) -> Draft:
         """`strict_helpdesk_check` (auto-send): when the helpdesk can't say whether a teammate already answered, refuse
@@ -316,6 +332,7 @@ class Dispatcher:
                 raise DispatchError(f"'{approver}' may not approve L{d.required_level} actions")
             if d.status != "pending":
                 raise DispatchError(f"draft is {d.status}; nothing to approve")
+            self._check_channel(s, d)
             if revision != d.revision or (content_hash and content_hash != d.content_hash):
                 raise DispatchError("stale approval: the draft changed since you reviewed it")
             if d.created_by == approver and d.required_level >= Level.RESTRICTED:
@@ -382,8 +399,8 @@ class Dispatcher:
             if d is None or d.kind not in ANSWER_KINDS or not d.case_id:
                 return None
             case = s.get(Case, d.case_id)
-            if case is None:
-                return None
+            if case is None or not has_reply_channel(case.thread_ref, case.meta):
+                return None  # a webhook's case has no conversation to ask about (execute refuses it next)
             if (seen := team_answered(s, case.id, d.created_at)) is not None:
                 return seen.author or "a teammate"
             thread_ref, connector_name, created = case.thread_ref, d.connector, d.created_at
@@ -421,6 +438,7 @@ class Dispatcher:
             if d.status in ("rejected", "superseded"):
                 raise DispatchError(f"draft is {d.status}")
             self._verify_authorization(s, d)
+            self._check_channel(s, d)
             case = s.get(Case, d.case_id) if d.case_id else None
             if case is not None and case.status == "closed" and d.kind in CUSTOMER_KINDS:
                 raise DispatchError("case is closed")

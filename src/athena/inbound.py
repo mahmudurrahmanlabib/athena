@@ -4,14 +4,19 @@ Each endpoint has its own URL (`POST /webhooks/in/<id>`), its own revocable secr
 instance, optionally narrowed to a product. What it accepts becomes a customer message on that connector, so the case lands
 inside the same scope (team, product, personal connector) as the inbox's other cases.
 
-- Auth: the secret as `Authorization: Bearer`, `X-Athena-Secret` or `?token=`, or, when the sender signs requests, an HMAC
-  of the body (Crisp, Chatwoot, GitHub, or a generic `X-Athena-Signature`) keyed with the same secret. Compared in
-  constant time. Signed timestamps older than `tolerance_seconds` are replays. Rotating or disabling takes effect at once.
+- Auth: the secret as `Authorization: Bearer`, `X-Athena-Secret`, `?token=` or `?key=` (the default, `signature: none`), or,
+  when the sender signs requests, an HMAC of the body (Crisp's plugin hooks, Chatwoot, GitHub, or a generic
+  `X-Athena-Signature`). Crisp and Chatwoot issue the signing secret themselves, so it is pasted in when the endpoint is made
+  or rotated. Compared in constant time. Signed timestamps older than `tolerance_seconds` are replays. Rotating or disabling
+  takes effect at once.
 - The secret is encrypted at rest (secretbox), shown once when created or rotated, masked afterwards, and remembered by
   redact.py so it never reaches logs, tool output or model input.
 - The payload becomes an event through a preset (`crisp`, `chatwoot`, `message`) or a JSON field mapping. A sender controls
   the *content* fields only. The inbox, product, event type and every other field of the event are fixed by the endpoint.
 - Nothing here sends anything to a customer: it creates cases and messages, and replies stay behind the usual approval.
+- A custom endpoint (a mapping, or the `message` preset) has no conversation of its own to answer in. Its cases get a thread_ref
+  in the `in:<endpoint id>:` namespace, so they can never join a real conversation of the inbox, and they are marked as having
+  no reply channel: dispatch.py refuses to send from them. Only the `crisp` and `chatwoot` presets keep the connector's own refs.
 """
 
 from __future__ import annotations
@@ -34,10 +39,12 @@ from sqlalchemy.exc import IntegrityError
 
 from .accounts import AccountError
 from .db import now
-from .db_inbound import WebhookDelivery, WebhookEndpoint
+from .db_connectors import ConnectorRecord
+from .db_inbound import NO_REPLY_CHANNEL, WEBHOOK_REF, WebhookDelivery, WebhookEndpoint
 from .events import InboundEvent
 from .products import ProductStore
 from .redact import forget_known, remember
+from .secretbox import SecretBoxError
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -45,6 +52,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.inbound")
 
 SCHEMES = ("none", "crisp", "chatwoot", "github", "hmac_sha256")
+SENDER_SIGNED = ("crisp", "chatwoot")  # the sender issues the signing secret (Crisp's Plugin Hooks, Chatwoot's webhook): it is pasted in
+MIN_SIGNING_SECRET = 16
 PRESETS = {"crisp": "crisp", "chatwoot": "chatwoot", "message": None}  # preset -> the connector type it needs (None: any)
 FIELDS = ("thread_ref", "body", "subject", "customer.name", "customer.email", "customer.external_id", "idempotency_key", "event_type")
 LIMITS = {"body": 20000, "subject": 300, "thread_ref": 200, "customer.name": 200, "customer.email": 320, "customer.external_id": 200,
@@ -422,6 +431,21 @@ def _name_ok(name: str) -> str:
     return name
 
 
+def _signing(signature: str, supplied: Any) -> str | None:
+    """The sender-issued signing secret from a request, checked; None when there isn't one (Athena issues the secret)."""
+    text = str(supplied).strip() if supplied not in (None, "") else None
+    if text is None:
+        if signature in SENDER_SIGNED:
+            raise AccountError(f"{signature} issues its own signing secret: paste it as signing_secret "
+                               "(or use signature none, with the secret in the URL)")
+        return None
+    if signature == "none":
+        raise AccountError("signing_secret is for a sender that signs its requests; with signature none the secret is the one in the URL")
+    if not MIN_SIGNING_SECRET <= len(text) <= 256 or any(c.isspace() for c in text):
+        raise AccountError(f"signing_secret is {MIN_SIGNING_SECRET} to 256 characters with no spaces")
+    return text
+
+
 class InboundEndpoints:
     def __init__(self, athena: Athena):
         self.athena = athena
@@ -444,6 +468,20 @@ class InboundEndpoints:
         secret = self.box.decrypt(ep.secret) if ep.secret else ""
         remember(secret)
         return secret
+
+    def attached_product(self, connector: str) -> str | None:
+        """The product an inbox is attached to (Settings → Connectors): intake tags every new case of the inbox with it."""
+        with self.db.session() as s:
+            found = s.scalars(select(ConnectorRecord.product_id).where(ConnectorRecord.name == connector,
+                                                                       ConnectorRecord.product_id.is_not(None))).first()
+        return found if found and ProductStore(self.db).get(found) is not None else None
+
+    def effective_product(self, ep: WebhookEndpoint) -> str | None:
+        """The endpoint's own product, else the inbox's attached one. Both set and different is refused: cases would not join."""
+        attached = self.attached_product(ep.connector)
+        if ep.product_id and attached and ep.product_id != attached:
+            raise InboundError(422, "this endpoint's product isn't the one its inbox is attached to; change one of them", "binding_conflict")
+        return ep.product_id or attached
 
     def all(self) -> list[WebhookEndpoint]:
         with self.db.session() as s:
@@ -485,19 +523,27 @@ class InboundEndpoints:
             raise AccountError(f"max_body_bytes is 1024 to {MAX_BODY_BYTES}")
         if product_id and ProductStore(self.db).get(product_id) is None:
             raise AccountError("no such product")
+        attached = self.attached_product(connector)
+        if product_id and attached and product_id != attached:
+            owner = ProductStore(self.db).get(attached)
+            raise AccountError(f"inbox '{connector}' is attached to the product '{owner.name if owner else attached}': an endpoint "
+                               "on it can't be bound to another product (leave the product empty to use that one)")
         return clean
 
     def create(self, *, name: str, connector: str, by: str, preset: str | None = None, mapping: Any = None, signature: str | None = None,
                product_id: str | None = None, team_id: str | None = None, tolerance_seconds: int = 300, rate_limit_per_minute: int = 60,
-               max_body_bytes: int = DEFAULT_BODY_BYTES, enabled: bool = True) -> tuple[WebhookEndpoint, str]:
-        """A new endpoint and its secret. The secret is returned here, once."""
+               max_body_bytes: int = DEFAULT_BODY_BYTES, enabled: bool = True,
+               signing_secret: str | None = None) -> tuple[WebhookEndpoint, str | None]:
+        """A new endpoint and its secret. The secret is returned here, once. A `signing_secret` the sender issued (Crisp's plugin
+        hooks, Chatwoot) is stored instead and never returned: the answer's secret is then None."""
         _name_ok(name)
-        signature = signature or ("crisp" if preset == "crisp" else "chatwoot" if preset == "chatwoot" else "none")
+        signature = signature or "none"  # the crisp preset is for Crisp's website hooks: unsigned, the secret rides in the URL
+        issued = _signing(signature, signing_secret)
         clean = self._check(connector=connector, preset=preset, mapping=mapping, signature=signature, tolerance=tolerance_seconds,
                             rate=rate_limit_per_minute, max_body=max_body_bytes, product_id=product_id)
         if self.get_by_name(name) is not None:
             raise AccountError(f"an endpoint named '{name}' already exists")
-        secret = "whk_" + _secrets.token_urlsafe(32)
+        secret = issued or "whk_" + _secrets.token_urlsafe(32)
         ep = WebhookEndpoint(id="whe_" + _secrets.token_urlsafe(18), name=name, connector=connector, product_id=product_id or None,
                              team_id=team_id or None, preset=preset or None, mapping=clean, signature=signature,
                              tolerance_seconds=tolerance_seconds, rate_limit_per_minute=rate_limit_per_minute,
@@ -509,8 +555,8 @@ class InboundEndpoints:
             raise AccountError(f"an endpoint named '{name}' already exists") from None
         remember(secret)
         self.db.audit(self.org_id, by, "inbound.endpoint_created", endpoint=ep.id, name=name, connector=connector, product_id=product_id,
-                      preset=preset, signature=signature)
-        return ep, secret
+                      preset=preset, signature=signature, sender_secret=bool(issued))
+        return ep, None if issued else secret
 
     def update(self, endpoint_id: str, *, by: str, **fields: Any) -> WebhookEndpoint:
         ep = self.get(endpoint_id)
@@ -521,6 +567,8 @@ class InboundEndpoints:
         bad = set(fields) - allowed
         if bad:
             raise AccountError(f"can't change {', '.join(sorted(bad))}")
+        if "signature" in fields and fields["signature"] != ep.signature:
+            raise AccountError("the signature scheme changes together with the secret: use rotate-secret with the new signature")
         new = {k: getattr(ep, k) for k in allowed} | fields
         if fields.get("preset"):
             new["mapping"] = None
@@ -543,18 +591,27 @@ class InboundEndpoints:
         self.db.audit(self.org_id, by, "inbound.endpoint_updated", endpoint=endpoint_id, changed=sorted(fields))
         return ep
 
-    def rotate(self, endpoint_id: str, *, by: str) -> tuple[WebhookEndpoint, str]:
-        """A new secret. The old one stops working at once. Returned here, once."""
-        secret = "whk_" + _secrets.token_urlsafe(32)
+    def rotate(self, endpoint_id: str, *, by: str, signature: str | None = None,
+               signing_secret: str | None = None) -> tuple[WebhookEndpoint, str | None]:
+        """A new secret. The old one stops working at once. Returned here, once, unless the sender issued it (`signing_secret`):
+        then it is stored and never returned. `signature` changes the scheme with the secret."""
+        current = self.get(endpoint_id)
+        if current is None:
+            raise AccountError("no such endpoint")
+        scheme = signature or current.signature
+        if scheme not in SCHEMES:
+            raise AccountError(f"signature is one of {', '.join(SCHEMES)}")
+        issued = _signing(scheme, signing_secret)
+        secret = issued or "whk_" + _secrets.token_urlsafe(32)
         with self.db.session() as s:
             row = s.get(WebhookEndpoint, endpoint_id)
             if row is None:
                 raise AccountError("no such endpoint")
-            row.secret, row.secret_rotated_at = self.box.encrypt(secret), now()
+            row.secret, row.secret_rotated_at, row.signature = self.box.encrypt(secret), now(), scheme
             ep = row
         remember(secret)
-        self.db.audit(self.org_id, by, "inbound.secret_rotated", endpoint=endpoint_id)
-        return ep, secret
+        self.db.audit(self.org_id, by, "inbound.secret_rotated", endpoint=endpoint_id, signature=scheme, sender_secret=bool(issued))
+        return ep, None if issued else secret
 
     def delete(self, endpoint_id: str, *, by: str) -> None:
         with self.db.session() as s:
@@ -591,6 +648,13 @@ class InboundEndpoints:
         """True while this client address has failed authentication too often on this endpoint."""
         return self.limiter.count(f"bad:{ep.id}:{client}") >= FAILED_AUTH_PER_MINUTE
 
+    def _secret_or_401(self, ep: WebhookEndpoint) -> str:
+        """The secret, or a 401 the delivery log shows when it can't be decrypted (the install's key changed): never a 500."""
+        try:
+            return self.secret_of(ep)
+        except SecretBoxError:
+            raise InboundError(401, "this endpoint's secret can't be read with the current ATHENA_SECRET_KEY; rotate it", "bad_secret") from None
+
     def precheck(self, ep: WebhookEndpoint, headers: Mapping[str, str], token: str | None, client: str = "") -> None:
         """What can be decided from the headers alone, before the body is read: a plain-secret endpoint is fully authenticated,
         a signed one must at least carry its signature header. A failure counts against the client like any other."""
@@ -598,7 +662,7 @@ class InboundEndpoints:
             raise InboundError(429, "too many failed attempts; slow down", "throttled")
         try:
             if ep.signature == "none":
-                verify_secret(self.secret_of(ep), headers, token)
+                verify_secret(self._secret_or_401(ep), headers, token)
             elif not headers.get(SIGNING[ep.signature].signature, "").strip():
                 raise InboundError(401, "missing signature", "bad_signature")
         except InboundError as e:
@@ -609,8 +673,8 @@ class InboundEndpoints:
     def authenticate(self, ep: WebhookEndpoint, body: bytes, headers: Mapping[str, str], token: str | None, client: str = "") -> None:
         if self.throttled(ep, client):
             raise InboundError(429, "too many failed attempts; slow down", "throttled")
-        secret = self.secret_of(ep)
         try:
+            secret = self._secret_or_401(ep)
             if ep.signature == "none":
                 verify_secret(secret, headers, token)
             else:  # a signing sender: the signature is the credential, a bearer secret can't stand in for it
@@ -633,17 +697,20 @@ class InboundEndpoints:
 
     def build_event(self, ep: WebhookEndpoint, m: Mapped, body: bytes) -> InboundEvent:
         """The event, with everything but the content fixed by the endpoint: the payload can't name another inbox, product or case."""
-        product = ProductStore(self.db).get(ep.product_id) if ep.product_id else None
+        pid = self.effective_product(ep)
+        product = ProductStore(self.db).get(pid) if pid else None
+        native = ep.preset in ("crisp", "chatwoot")
         digest = hashlib.sha256(body).hexdigest()[:32]
         # Crisp and Chatwoot keep the connector's own key, so a message the native webhook or the catch-up poll took isn't taken twice.
-        key = m.key if ep.preset in ("crisp", "chatwoot") and m.key else f"in:{ep.id}:{m.key or digest}"
+        key = m.key if native and m.key else f"in:{ep.id}:{m.key or digest}"
         f = m.fields
+        ref = f["thread_ref"] if native or not f["thread_ref"] else f"{WEBHOOK_REF}{ep.id}:{f['thread_ref']}"  # the sender can't name a real thread
         payload: dict[str, Any] = {
-            "thread_ref": f["thread_ref"], "body": f["body"], "subject": f["subject"], "customer": f["customer"],
+            "thread_ref": ref, "body": f["body"], "subject": f["subject"], "customer": f["customer"],
             "external_message_id": f["external_message_id"],
             "product": product.name if product else None, "product_id": product.id if product else None,
             "scope_bound": True,  # intake: this event may only join cases of this inbox (and product)
-            "case_meta": {"inbound_endpoint": ep.id},
+            "case_meta": {"inbound_endpoint": ep.id, **({} if native else {NO_REPLY_CHANNEL: True})},
         }
         return InboundEvent(event_type=EVENT_TYPE, source=ep.connector, idempotency_key=key, payload=payload)
 

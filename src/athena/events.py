@@ -247,7 +247,7 @@ class Intake:
                 elif case.product:
                     product = ProductStore(self.db).resolve(case.product)
                     case.product_id = product.id if product else None
-                if not case.product_id:  # an inbox attached to one project (Settings → Projects) tags its new cases
+                if not case.product_id and not p.get("scope_bound"):  # an inbox attached to one product (Settings → Projects) tags its new cases
                     from .db_connectors import ConnectorRecord
 
                     attached = s.scalars(select(ConnectorRecord.product_id).where(

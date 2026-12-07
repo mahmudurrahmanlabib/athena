@@ -71,6 +71,15 @@ def forget_known(value: str) -> str:
     return value
 
 
+# A managed webhook endpoint's secret can ride in its URL (?token= / ?key=): whatever logs the request line (uvicorn's access
+# log, a proxy's error text quoted in an exception) must not keep it, whether or not Athena knows that value.
+_URL_SECRET = re.compile(r"(/webhooks/in/[^\s?\"'#]*\?(?:[^\s\"'#&]*&)*?(?:token|key)=)[^&\s\"'#]+", re.IGNORECASE)
+
+
+def forget_url_secrets(value: str) -> str:
+    return _URL_SECRET.sub(r"\1[REDACTED SECRET]", value) if value and "/webhooks/in/" in value else value
+
+
 _factory_installed = False
 
 
@@ -83,12 +92,12 @@ def install_log_redaction() -> None:
 
     def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = previous(*args, **kwargs)
-        if _KNOWN:
+        if _KNOWN or "/webhooks/in/" in repr((record.msg, record.args)):
             try:
                 message = record.getMessage()
             except Exception:  # a malformed record is the logging module's problem, not ours
                 return record
-            clean = forget_known(message)
+            clean = forget_url_secrets(forget_known(message))
             if clean != message:
                 record.msg, record.args = clean, None
         return record

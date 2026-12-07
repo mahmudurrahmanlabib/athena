@@ -1,23 +1,25 @@
 """Managed inbound webhooks (issue #78): `POST /webhooks/in/<id>` for senders, `/api/webhook-endpoints` and Settings → Webhooks
 for the people who set them up. Installed by web/app.py when `features: {inbound_webhooks: true}` is on.
 
-Those who manage connections (Admins always) manage endpoints. An endpoint on a personal connector is only visible to its owner and the team it is
-shared with (scope.hidden_connectors), like the connector itself. The secret is shown once, when it is created or rotated.
+Those who manage connections (Admins always) manage endpoints. An endpoint on a personal connector is only visible to its owner and
+the team it is shared with (scope.hidden_connectors), like the connector itself. The secret is shown once, when it is created or
+rotated; a signing secret the sender issued (Crisp's plugin hooks, Chatwoot) is taken from the request and never shown again.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from .. import permissions
 from ..accounts import AccountError
 from ..db_inbound import WebhookEndpoint
 from ..identity import Principal
-from ..inbound import InboundError, describe
+from ..inbound import PRESETS, SCHEMES, SENDER_SIGNED, InboundError, describe
 from ..redact import forget_known
 from ..scope import scope_for
 from ..secretbox import SecretBoxError, mask
@@ -31,7 +33,7 @@ if TYPE_CHECKING:
 MANAGERS = permissions.RolesWith("connections")
 add_settings_link(SettingsLink("webhooks", "Webhooks", "/settings/webhooks", icon="plug", order=48, section="connections",
                                roles=("admin", "lead"), desc="A URL and secret per sender, each feeding one inbox."))
-TEXTS = ("name", "connector", "preset", "signature", "product_id", "team_id")
+TEXTS = ("name", "connector", "preset", "signature", "product_id", "team_id", "signing_secret")
 INTS = ("tolerance_seconds", "rate_limit_per_minute", "max_body_bytes")
 EDITABLE = ("name", "connector", "preset", "mapping", "signature", "product_id", "team_id", "enabled", *INTS)
 
@@ -52,7 +54,7 @@ async def read_capped(request: Request, limit: int) -> bytes:
 
 
 def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], require: Callable[..., Principal],
-            client_ip: Callable[[Request], str]) -> None:
+            client_ip: Callable[[Request], str], check_csrf: Callable[[Any, str], None]) -> None:
     inbound = athena.inbound
     assert inbound is not None
     public_url = athena.config.web.public_url
@@ -69,7 +71,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         client = client_ip(request)
         try:
             headers = {k.lower(): v for k, v in request.headers.items()}
-            token = request.query_params.get("token")
+            token = request.query_params.get("token") or request.query_params.get("key")  # Crisp's website hooks add ?key= to the URL
             declared = headers.get("content-length", "")
             if declared.isdigit() and int(declared) > ep.max_body_bytes:  # nothing is read, so this needs no credentials
                 raise InboundError(413, f"the body is over this endpoint's {ep.max_body_bytes} byte limit", "too_large")
@@ -127,8 +129,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             fields["team_id"] = found.id
         return fields
 
-    def clean(payload: dict[str, Any]) -> dict[str, Any]:
-        fields = {k: payload[k] for k in EDITABLE if k in payload}
+    def clean(payload: dict[str, Any], *, signing: bool = False) -> dict[str, Any]:
+        fields = {k: payload[k] for k in (*EDITABLE, *(("signing_secret",) if signing else ())) if k in payload}
         for k in TEXTS:
             if k in fields and fields[k] is not None and not isinstance(fields[k], str):
                 raise HTTPException(422, f"{k} must be text")
@@ -145,10 +147,25 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     def failure(e: Exception) -> HTTPException:
         return HTTPException(404 if str(e) == "no such endpoint" else 422, str(e))
 
-    @app.get("/settings/webhooks", response_class=HTMLResponse, include_in_schema=False)
-    async def webhooks_page(request: Request, p: Principal = Depends(manager)) -> HTMLResponse:
-        rows = [shown(ep) for ep in inbound.all() if visible(p, ep)]
-        return page(request, "settings_webhooks.html", p, endpoints=rows)
+    def make(p: Principal, payload: dict[str, Any]) -> tuple[WebhookEndpoint, str | None]:
+        fields = check_binding(p, clean(payload, signing=True))
+        try:
+            return inbound.create(by=p.id, name=str(fields.pop("name", "")), connector=str(fields.pop("connector", "")), **fields)
+        except (AccountError, SecretBoxError) as e:
+            raise failure(e) from None
+
+    def new_secret(p: Principal, endpoint_id: str, payload: dict[str, Any]) -> tuple[WebhookEndpoint, str | None]:
+        mine(p, endpoint_id)
+        for k in ("signature", "signing_secret"):
+            if payload.get(k) is not None and not isinstance(payload[k], str):
+                raise HTTPException(422, f"{k} must be text")
+        try:
+            return inbound.rotate(endpoint_id, by=p.id, signature=payload.get("signature") or None,
+                                  signing_secret=payload.get("signing_secret") or None)
+        except (AccountError, SecretBoxError) as e:
+            raise failure(e) from None
+
+    # ----- JSON API ------------------------------------------------------------------------------------------
 
     @app.get("/api/webhook-endpoints", tags=["inbound"])
     async def list_endpoints(p: Principal = Depends(manager)) -> list[dict[str, Any]]:
@@ -156,13 +173,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     @app.post("/api/webhook-endpoints", tags=["inbound"], status_code=201)
     async def create_endpoint(payload: dict[str, Any], p: Principal = Depends(manager)) -> dict[str, Any]:
-        """{name, connector, preset | mapping, signature?, product_id?, team_id?, tolerance_seconds?, rate_limit_per_minute?,
-        max_body_bytes?, enabled?}. The secret comes back once, here."""
-        fields = check_binding(p, clean(payload))
-        try:
-            ep, secret = inbound.create(by=p.id, name=str(fields.pop("name", "")), connector=str(fields.pop("connector", "")), **fields)
-        except (AccountError, SecretBoxError) as e:
-            raise failure(e) from None
+        """{name, connector, preset | mapping, signature?, signing_secret?, product_id?, team_id?, tolerance_seconds?,
+        rate_limit_per_minute?, max_body_bytes?, enabled?}. The secret comes back once, here. `signing_secret` is the one the sender
+        issued (Crisp's plugin hooks, Chatwoot): it is stored encrypted and never returned."""
+        ep, secret = make(p, payload)
         return shown(ep, secret)
 
     @app.post("/api/webhook-endpoints/preview", tags=["inbound"])
@@ -187,6 +201,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     async def update_endpoint(endpoint_id: str, payload: dict[str, Any], p: Principal = Depends(manager)) -> dict[str, Any]:
         """Change settings, or `{"enabled": false}` to switch it off at once. The secret changes only through rotate-secret."""
         mine(p, endpoint_id)
+        if "signing_secret" in payload:
+            raise HTTPException(422, "a signing secret is set with rotate-secret")
         fields = check_binding(p, clean(payload))
         try:
             return shown(inbound.update(endpoint_id, by=p.id, **fields))
@@ -194,13 +210,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise failure(e) from None
 
     @app.post("/api/webhook-endpoints/{endpoint_id}/rotate-secret", tags=["inbound"])
-    async def rotate_endpoint(endpoint_id: str, p: Principal = Depends(manager)) -> dict[str, Any]:
-        """A new secret, returned once. The old one stops working immediately."""
-        mine(p, endpoint_id)
-        try:
-            ep, secret = inbound.rotate(endpoint_id, by=p.id)
-        except (AccountError, SecretBoxError) as e:
-            raise failure(e) from None
+    async def rotate_endpoint(endpoint_id: str, payload: dict[str, Any] | None = Body(None), p: Principal = Depends(manager)) -> dict[str, Any]:
+        """A new secret, returned once. The old one stops working immediately. Body (optional): {signing_secret?, signature?}: the secret
+        the sender issued (never returned), and a new signature scheme to go with it."""
+        ep, secret = new_secret(p, endpoint_id, payload or {})
         return shown(ep, secret)
 
     @app.delete("/api/webhook-endpoints/{endpoint_id}", tags=["inbound"])
@@ -212,18 +225,142 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise failure(e) from None
         return {"deleted": endpoint_id}
 
+    def delivery_rows(endpoint_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        return [{"at": d.at.isoformat() + "Z", "status": d.status, "outcome": d.outcome, "deduped": d.deduped, "case_id": d.case_id,
+                 "bytes": d.bytes, "detail": forget_known(d.detail)} for d in inbound.deliveries(endpoint_id, limit)]
+
     @app.get("/api/webhook-endpoints/{endpoint_id}/deliveries", tags=["inbound"])
     async def endpoint_deliveries(endpoint_id: str, limit: int = 50, p: Principal = Depends(manager)) -> list[dict[str, Any]]:
         """The recent authenticated deliveries: status, outcome, dedupe result and case. Never a body or a secret."""
         mine(p, endpoint_id)
-        return [{"at": d.at.isoformat() + "Z", "status": d.status, "outcome": d.outcome, "deduped": d.deduped, "case_id": d.case_id,
-                 "bytes": d.bytes, "detail": forget_known(d.detail)} for d in inbound.deliveries(endpoint_id, limit)]
+        return delivery_rows(endpoint_id, limit)
+
+    def dry(ep: WebhookEndpoint, sample: Any) -> dict[str, Any]:
+        try:
+            return inbound.dry_run(ep, sample)
+        except InboundError as e:
+            raise HTTPException(e.status, e.detail) from None
 
     @app.post("/api/webhook-endpoints/{endpoint_id}/test", tags=["inbound"])
     async def test_endpoint(endpoint_id: str, payload: dict[str, Any], p: Principal = Depends(manager)) -> dict[str, Any]:
         """Test delivery: {"payload": {...}} shows the event it would become and any mapping errors. Creates nothing."""
+        return dry(mine(p, endpoint_id), payload.get("payload"))
+
+    # ----- Settings → Webhooks -------------------------------------------------------------------------------
+
+    def base_url(request: Request) -> str:
+        return (public_url or str(request.base_url)).rstrip("/")
+
+    def choices(p: Principal) -> dict[str, Any]:
+        scope = scope_for(p)
+        teams = []
+        if athena.access is not None:
+            teams = [t for t in athena.access.teams() if scope.everything or t.id in {x.id for x in athena.access.teams_of(p.id)}]
+        return {"inboxes": sorted((c.name, c.type) for c in athena.connectors.all() if c.name not in scope.hidden_connectors),
+                "products": [(x.id, x.name) for x in athena.products.all() if scope.everything or x.id in scope.products],
+                "teams": [(t.id, t.name or t.slug) for t in teams],
+                "presets": [k for k in PRESETS], "schemes": [s for s in SCHEMES], "sender_signed": list(SENDER_SIGNED)}
+
+    def render(request: Request, p: Principal, name: str, status: int = 200, **ctx: Any) -> HTMLResponse:
+        r = page(request, name, p, **choices(p), **ctx)
+        r.status_code = status
+        r.headers["Cache-Control"] = "no-store"  # a page that shows a new secret is never kept
+        return r
+
+    def listing(request: Request, p: Principal, status: int = 200, **ctx: Any) -> HTMLResponse:
+        rows = [shown(ep) for ep in inbound.all() if visible(p, ep)]
+        for row in rows:
+            row["url"] = f"{base_url(request)}{row['path']}"
+        return render(request, p, "settings_webhooks.html", status, endpoints=rows, error=ctx.pop("error", ""), form=ctx.pop("form", {}), **ctx)
+
+    def detail(request: Request, p: Principal, ep: WebhookEndpoint, status: int = 200, **ctx: Any) -> HTMLResponse:
+        e = shown(ep)
+        e["url"] = f"{base_url(request)}{e['path']}"
+        reveal = ctx.pop("secret", None)
+        ctx.setdefault("test", None)
+        return render(request, p, "settings_webhook.html", status, e=e, deliveries=delivery_rows(ep.id, 20), reveal=reveal,
+                      reveal_url=f"{e['url']}?key={reveal}" if reveal else "", error=ctx.pop("error", ""), **ctx)
+
+    async def form_of(request: Request, p: Principal) -> dict[str, str]:
+        form = await request.form()
+        check_csrf(p, str(form.get("token", "")))
+        return {k: str(v).strip() for k, v in form.items() if k != "token"}
+
+    def payload_of(form: dict[str, str]) -> dict[str, Any]:
+        out: dict[str, Any] = {k: form[k] for k in ("name", "connector", "signature", "product_id", "team_id", "signing_secret") if form.get(k)}
+        if form.get("reads") and form["reads"] != "mapping":
+            out["preset"] = form["reads"]
+        elif form.get("reads") == "mapping":
+            try:
+                out["mapping"] = json.loads(form.get("mapping") or "")
+            except ValueError:
+                raise HTTPException(422, 'the mapping is JSON like {"body": "message.text", "thread_ref": "conversation.id"}') from None
+        for k in INTS:
+            if form.get(k):
+                if not form[k].isdigit():
+                    raise HTTPException(422, f"{k} must be a whole number")
+                out[k] = int(form[k])
+        return out
+
+    @app.get("/settings/webhooks", response_class=HTMLResponse, include_in_schema=False)
+    async def webhooks_page(request: Request, p: Principal = Depends(manager)) -> HTMLResponse:
+        return listing(request, p)
+
+    @app.post("/settings/webhooks", response_class=HTMLResponse, include_in_schema=False)
+    async def webhooks_create(request: Request, p: Principal = Depends(manager)) -> HTMLResponse:
+        form = await form_of(request, p)
+        try:
+            ep, secret = make(p, payload_of(form))
+        except HTTPException as e:
+            return listing(request, p, e.status_code, error=str(e.detail), form=form)
+        return detail(request, p, ep, secret=secret, sender_secret=secret is None, created=True)
+
+    @app.get("/settings/webhooks/{endpoint_id}", response_class=HTMLResponse, include_in_schema=False)
+    async def webhook_page(endpoint_id: str, request: Request, p: Principal = Depends(manager)) -> HTMLResponse:
+        return detail(request, p, mine(p, endpoint_id), confirm_delete=request.query_params.get("delete") == "1")
+
+    @app.post("/settings/webhooks/{endpoint_id}/rotate", response_class=HTMLResponse, include_in_schema=False)
+    async def webhook_rotate(endpoint_id: str, request: Request, p: Principal = Depends(manager)) -> HTMLResponse:
+        form = await form_of(request, p)
         ep = mine(p, endpoint_id)
         try:
-            return inbound.dry_run(ep, payload.get("payload"))
-        except InboundError as e:
-            raise HTTPException(e.status, e.detail) from None
+            ep, secret = new_secret(p, endpoint_id, {k: form[k] for k in ("signature", "signing_secret") if form.get(k)})
+        except HTTPException as e:
+            return detail(request, p, ep, e.status_code, error=str(e.detail))
+        return detail(request, p, ep, secret=secret, sender_secret=secret is None, rotated=True)
+
+    @app.post("/settings/webhooks/{endpoint_id}/enabled", response_class=HTMLResponse, include_in_schema=False)
+    async def webhook_enabled(endpoint_id: str, request: Request, p: Principal = Depends(manager)) -> Response:
+        form = await form_of(request, p)
+        mine(p, endpoint_id)
+        try:
+            inbound.update(endpoint_id, by=p.id, enabled=form.get("enabled") == "1")
+        except AccountError as e:
+            raise failure(e) from None
+        return RedirectResponse(f"/settings/webhooks/{endpoint_id}", status_code=303)
+
+    @app.post("/settings/webhooks/{endpoint_id}/test", response_class=HTMLResponse, include_in_schema=False)
+    async def webhook_test(endpoint_id: str, request: Request, p: Principal = Depends(manager)) -> HTMLResponse:
+        """The test delivery: what this sample would become. Creates nothing and sends nothing."""
+        form = await form_of(request, p)
+        ep = mine(p, endpoint_id)
+        sample = form.get("payload", "")
+        try:
+            result = dry(ep, json.loads(sample))
+        except ValueError:
+            return detail(request, p, ep, 422, error="The sample isn't JSON.", sample=sample)
+        except HTTPException as e:
+            return detail(request, p, ep, e.status_code, error=str(e.detail), sample=sample)
+        return detail(request, p, ep, test=result, sample=sample)
+
+    @app.post("/settings/webhooks/{endpoint_id}/delete", response_class=HTMLResponse, include_in_schema=False)
+    async def webhook_delete(endpoint_id: str, request: Request, p: Principal = Depends(manager)) -> Response:
+        form = await form_of(request, p)
+        ep = mine(p, endpoint_id)
+        if form.get("confirm") != ep.name:  # typed: a delete is for good, and its URL stops working at once
+            return detail(request, p, ep, 422, error="Type the endpoint's name to delete it.", confirm_delete=True)
+        try:
+            inbound.delete(endpoint_id, by=p.id)
+        except AccountError as e:
+            raise failure(e) from None
+        return RedirectResponse("/settings/webhooks", status_code=303)

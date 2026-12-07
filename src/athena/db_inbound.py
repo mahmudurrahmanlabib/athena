@@ -13,6 +13,20 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base, new_id, now
 
+WEBHOOK_REF = "in:"  # a case made by a custom endpoint has a thread_ref of in:<endpoint id>:<ref>: no helpdesk or chat id looks like that
+NO_REPLY_CHANNEL = "no_reply_channel"  # case.meta flag: the case came from a webhook and there is nowhere to send a reply
+
+
+def webhook_ref(thread_ref: str | None) -> bool:
+    """True for a thread_ref a custom endpoint made. Nothing in the helpdesk or chat tool is called with it."""
+    return bool(thread_ref) and str(thread_ref).startswith(WEBHOOK_REF)
+
+
+def has_reply_channel(thread_ref: str | None, meta: dict[str, Any] | None) -> bool:
+    """False for a case that came in through a custom webhook endpoint: its sender chose what the case calls itself, so it
+    is never delivered, closed, assigned or looked up in the connector."""
+    return not (meta or {}).get(NO_REPLY_CHANNEL) and not webhook_ref(thread_ref)
+
 
 class WebhookEndpoint(Base):
     __tablename__ = "webhook_endpoints"

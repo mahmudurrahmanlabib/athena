@@ -1,18 +1,47 @@
 {% extends "settings_layout.html" %}{% set tab = 'webhooks' %}
+{#- Settings → Webhooks (issue #78). Context from web/inbound_api.py: endpoints, inboxes, products, teams, presets, schemes,
+    sender_signed, error, form. -#}
 {% block title %}Webhooks{% endblock %}
 {% block content %}
 <h1>Webhooks</h1>
-<p class="note">Inbound webhook endpoints: a URL and secret per sender, each feeding one inbox. Secrets are shown once, when created or rotated. Add or change endpoints with <code>/api/webhook-endpoints</code> (see docs/CONNECTORS.md).</p>
+<p class="note">A webhook is a URL and a secret for one sender, feeding one inbox. What it receives becomes a customer message there and waits for a person like any other case. Nothing is ever sent back through a webhook. Secrets are shown once, when created or rotated. Setting one up for Crisp or Chatwoot: <code>docs/CONNECTORS.md</code>.</p>
+{% if error %}<div class="banner" role="alert">{{ error }}</div>{% endif %}
 <table>
-<tr><th>Name</th><th>Inbox</th><th>Reads as</th><th>Auth</th><th>URL</th><th>Last delivery</th><th>Status</th></tr>
+<tr><th>Name</th><th>Inbox</th><th>Reads as</th><th>Auth</th><th>Last delivery</th><th>Status</th></tr>
 {% for e in endpoints %}
-<tr><td>{{ e.name }}</td>
+<tr><td><a href="/settings/webhooks/{{ e.id }}">{{ e.name }}</a></td>
 <td>{{ e.connector }}{% if e.product_id %} <span class="chip">{{ e.product_id }}</span>{% endif %}</td>
 <td>{% if e.preset %}preset: {{ e.preset }}{% else %}mapping{% endif %}</td>
-<td class="note">{% if e.signature == 'none' %}secret{% else %}HMAC ({{ e.signature }}){% endif %}: {{ e.secret }}</td>
-<td class="note"><code>{{ e.url }}</code></td>
+<td class="note">{% if e.signature == 'none' %}secret in the URL{% else %}signed ({{ e.signature }}){% endif %}: {{ e.secret }}</td>
 <td class="note">{% if e.last_delivery_at %}{{ e.last_delivery_at }} · {{ e.last_status }} {{ e.last_outcome }}{% if e.last_error %}<br>{{ e.last_error }}{% endif %}{% else %}never{% endif %}</td>
 <td>{% if e.enabled %}<span class="chip ok">on</span>{% else %}<span class="chip">off</span>{% endif %}</td></tr>
-{% else %}<tr><td colspan="7" class="note">No endpoints.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="6" class="note">No webhooks yet.</td></tr>{% endfor %}
 </table>
+
+<h2>New webhook</h2>
+<form method="post" action="/settings/webhooks" class="pp-box">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <p><label>Name <input name="name" required maxlength="64" pattern="[a-z0-9][a-z0-9_\-]*" value="{{ form.get('name', '') }}" placeholder="crisp-flywp"></label>
+  <span class="note">Lowercase letters, digits, - and _.</span></p>
+  <p><label>Inbox <select name="connector" required>{% for name, type in inboxes %}<option value="{{ name }}"{% if form.get('connector') == name %} selected{% endif %}>{{ name }} ({{ type }})</option>{% endfor %}</select></label>
+  <span class="note">The connector the cases land in. They get its approval rules, send guards and product.</span></p>
+  <p><label>Reads the payload as
+    <select name="reads">
+      {% for k in presets %}<option value="{{ k }}"{% if form.get('reads') == k %} selected{% endif %}>{{ k }} preset</option>{% endfor %}
+      <option value="mapping"{% if form.get('reads') == 'mapping' %} selected{% endif %}>my own mapping (JSON, below)</option>
+    </select></label></p>
+  <p><label>Mapping <span class="note">(only for "my own mapping")</span><br>
+  <textarea name="mapping" rows="5" cols="70" placeholder='{"body": "message.text", "thread_ref": "conversation.id", "customer.email": "user.email"}'>{{ form.get('mapping', '') }}</textarea></label></p>
+  <p><label>How the sender proves itself
+    <select name="signature">
+      {% for s in schemes %}<option value="{{ s }}"{% if form.get('signature', 'none') == s %} selected{% endif %}>{% if s == 'none' %}the secret in the URL (Crisp website hooks, most tools){% else %}signed requests: {{ s }}{% endif %}</option>{% endfor %}
+    </select></label></p>
+  <p><label>Signing secret <span class="note">(only for signed requests from Crisp or Chatwoot, which issue it: paste it here. Never shown again.)</span><br>
+  <input type="password" name="signing_secret" autocomplete="off" size="50"></label></p>
+  <p><label>Product <select name="product_id"><option value="">the inbox's own</option>{% for id, name in products %}<option value="{{ id }}"{% if form.get('product_id') == id %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+  {% if teams %}<label>Team <select name="team_id"><option value="">none</option>{% for id, name in teams %}<option value="{{ id }}"{% if form.get('team_id') == id %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>{% endif %}</p>
+  <p><label>Deliveries per minute <input name="rate_limit_per_minute" size="5" value="{{ form.get('rate_limit_per_minute', '') }}" placeholder="60"></label>
+  <label>Signed timestamps valid for (seconds) <input name="tolerance_seconds" size="5" value="{{ form.get('tolerance_seconds', '') }}" placeholder="300"></label></p>
+  <p><button>Create webhook</button></p>
+</form>
 {% endblock %}

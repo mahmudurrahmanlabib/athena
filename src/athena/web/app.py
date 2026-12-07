@@ -212,7 +212,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     if athena.inbound is not None:  # features.inbound_webhooks: POST /webhooks/in/<id>, /api/webhook-endpoints, Settings → Webhooks
         from .inbound_api import install as install_inbound
 
-        install_inbound(app, athena, page=page, require=auth.require, client_ip=auth.client_ip)
+        install_inbound(app, athena, page=page, require=auth.require, client_ip=auth.client_ip, check_csrf=check_csrf)
 
     @app.post("/api/events", dependencies=[Depends(intake_auth)])
     async def post_event(ev: InboundEvent) -> dict[str, Any]:
