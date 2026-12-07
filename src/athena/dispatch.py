@@ -253,6 +253,8 @@ class Dispatcher:
         old = self.get(draft_id)
         if old is None or old.status != "pending":
             raise DispatchError("only pending drafts can be edited")
+        if old.kind == "no_reply":  # approving closes without sending, so an edited body would be lost
+            raise DispatchError("a proposal to close without a reply can't be edited; approve or reject it")
         person = self.identity.get(editor)
         if not self.policy.is_reviewer(person):
             raise DispatchError(f"'{editor}' is not a reviewer")
@@ -417,7 +419,7 @@ class Dispatcher:
             out_id, kind, connector_name = out.id, d.kind, d.connector
 
         try:
-            if kind == "action":
+            if kind in ("action", "no_reply"):  # a no_reply draft closes the conversation (no_reply.py); nothing is delivered
                 if self.action_executor is None:
                     raise DispatchError("no action executor configured")
                 ref = await self.action_executor(delivery.action or {}, d)

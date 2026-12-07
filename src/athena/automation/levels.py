@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 DRAFT_DEFAULTS = {
     "ack": Level.TEMPLATED, "survey": Level.TEMPLATED, "dev_issue": Level.TEMPLATED, "notice": Level.TEMPLATED,
     "reply": Level.CUSTOMER, "info_request": Level.CUSTOMER, "resolution": Level.CUSTOMER, "followup": Level.CUSTOMER,
-    "community_reply": Level.CUSTOMER, "review_invite": Level.CUSTOMER,
+    "community_reply": Level.CUSTOMER, "review_invite": Level.CUSTOMER, "no_reply": Level.CUSTOMER,
 }
 
 

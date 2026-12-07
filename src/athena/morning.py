@@ -327,6 +327,8 @@ def _draft_item(d: Draft, case: Case | None, customer: Customer | None, at: date
         title = f"Review an action: {str((d.action or {}).get('name') or (d.action or {}).get('tool') or 'action').replace('_', ' ')}"
     elif d.kind == "dev_issue":
         title = "Review an engineering issue before it's filed"
+    elif d.kind == "no_reply":
+        title = "Review a proposal to close without a reply"
     else:
         title = f"Review a {d.kind.replace('_', ' ')}"
     sources = len(d.evidence or [])
