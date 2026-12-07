@@ -104,10 +104,11 @@ async def settle() -> None:
 
 
 async def back_to(count: int, *, within: float = 5.0) -> int:
-    """The number of open descriptors, once it is back to `count` or `within` seconds have passed (a loaded machine
-    closes a connection a little later; a leak never comes back)."""
+    """The number of open descriptors, once it is back down to `count` or `within` seconds have passed (a loaded
+    machine closes a connection a little later; a leak never comes back). It can end below `count`: descriptors that
+    earlier tests in the same worker left for the garbage collector may be closed while this test runs."""
     deadline = time.monotonic() + within
-    while (now := len(open_descriptors())) != count and time.monotonic() < deadline:
+    while (now := len(open_descriptors())) > count and time.monotonic() < deadline:
         await asyncio.sleep(0.05)
     return now
 
@@ -274,7 +275,7 @@ async def test_a_socket_that_fails_to_start_serving_is_closed(athena, monkeypatc
         m.setattr(asyncio.base_events.Server, "start_serving", start_serving)
         with pytest.raises(type(failure)):
             await b.open(athena.toolbox, CTX, None, None)
-    assert await back_to(descriptors) == descriptors and loopback_listeners() == before  # bound, never listening: closed too
+    assert await back_to(descriptors) <= descriptors and loopback_listeners() == before  # bound, never listening: closed too
     _, port, token = await b.open(athena.toolbox, CTX, None, None)
     assert await tools_listed(port, token)
     await b.close(token)
@@ -300,7 +301,7 @@ def test_a_long_soak_of_overlapping_runs_keeps_the_descriptor_count_flat(athena,
         before, listening = len(open_descriptors()), loopback_listeners()
         for _ in range(60):
             await asyncio.gather(*(one_run(b, n) for n in range(8)), return_exceptions=True)
-        assert await back_to(before) == before
+        assert await back_to(before) <= before
         assert loopback_listeners() == listening
 
     run_on(loop, main)
@@ -399,7 +400,7 @@ async def test_runs_cancelled_while_their_cli_is_working_leave_no_listening_sock
         run.cancel()
     assert all(isinstance(e, asyncio.CancelledError) for e in await asyncio.gather(*runs, return_exceptions=True))
     assert loopback_listeners() == before and list(run_folders_dir.iterdir()) == []
-    assert await back_to(descriptors) == descriptors  # the CLIs were stopped and their pipes closed, not left running
+    assert await back_to(descriptors) <= descriptors  # the CLIs were stopped and their pipes closed, not left running
 
 
 # ----- run folders an earlier process left behind -------------------------------------------------------------------
