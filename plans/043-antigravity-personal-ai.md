@@ -6,8 +6,9 @@
 
 ## Status
 
-- **Result**: STOPPED AT THE GATE for a server-side provider. Nothing built. The owner requires the person's own
-  subscription, so issue #75 was rewritten to a runner on the person's own machine (see "Update" at the end).
+- **Result**: GATE PASSED on the second pass (see "Second update"). Ready to build as a personal-only provider that
+  runs on Athena's server, signed in by each person from their own browser. The first pass stopped; its findings
+  stay below for the record.
 - **Priority**: P2 (part of the team uses Gemini; Claude Code and Codex already work)
 - **Effort**: none spent on code. Option B below is S; option C is M.
 - **Depends on**: personal AI (`ai_connections.py`, plans 016, 017, 032)
@@ -189,10 +190,70 @@ Also left to the person and the Admin:
 **Left open for the build** (in the issue): `--settings` with an MCP entry versus a temporary home folder versus
 `agy acp`, checked once on a signed-in machine; and an always-on machine of the person's own for background work.
 
+## Second update: personal only, run on Athena's server (owner, 2026-12-07)
+
+The owner ruled:
+
+- Antigravity is personal only, available only to the people who use it.
+- Runs happen on Athena's server, because automated runs need it there.
+- Sign-in may happen on the person's computer.
+- T3 Code's Antigravity code is the reference.
+
+The first-pass finding "the sign-in can only live in the OS keyring" was wrong for agy 1.5. T3 Code's source
+(pingdotgg/t3code, `apps/server/src/provider/antigravityAuthSupport.ts`, `AntigravityDriver.ts`,
+`acp/AntigravityAcpSupport.ts`, `docs/user/providers-antigravity.md`) shows how one sign-in per account works:
+
+- **Environment**: `GEMINI_HOME=<profile>`, `AGY_ACP_FORCE_FILE_STORAGE=1` and, for a Google account,
+  `SSH_CONNECTION`. Without that, "the 1.5 CLI ... keeps Google sign-ins in one OS keyring entry for every profile, unless
+  it believes it runs over SSH". The sign-in is then the file `<GEMINI_HOME>/antigravity-acp/acp_token.json`.
+- **Sign-in**: `agy acp --login` "prints a Google link and reads the code the Antigravity page shows". The browser part
+  happens on the person's own computer.
+- **Runs**: `agy acp` in the `default` session mode, where every action asks first. The client answers each
+  `session/request_permission` and allows only its own MCP server's tools, and only when the call names that server.
+- **MCP servers**: they come from `<GEMINI_HOME>/config/mcp_config.json`. agy loads them after the session starts, so
+  T3 waits up to 5 s for `antigravity-acp/mcp/<server>/` before the first prompt.
+- **Environment cleanup**: it strips `GEMINI_API_KEY`, `GOOGLE_*` credentials, `GEMINI_HOME` and `BROWSER` from the
+  inherited environment and sets `AGY_CLI_DISABLE_AUTO_UPDATE=true`.
+
+So the gate's three conditions now hold:
+
+1. **Headless.** One ACP turn per run. Tools are denied per request by Athena, which is stronger than deny rules.
+   Only Athena's MCP server is attached, through the person's `mcp_config.json`. Model and effort are set with
+   session options.
+2. **Sign-in.** It sits in a per-person folder like `CODEX_HOME`, and the flow is a link and a pasted code, like
+   Codex's device sign-in.
+3. **Terms.** Not forbidden. The official, unmodified agy is "called as a tool or subagent from another harness" over
+   ACP (expressly permitted). The token is used only by agy, never read by Athena (6(a)), and one person's
+   entitlement serves only that person (6(c)). Background use on a subscription is not addressed; it stays the
+   Admin's decision, as for Claude and ChatGPT plans (PROVIDERS.md "Terms").
+
+Issue #75 was rewritten to this design; its "Proposed behaviour" and "Done when" lists are the spec. Build outline:
+
+- `src/athena/providers/antigravity.py`: a small ACP client over stdio (JSON-RPC: `initialize`, `session/new`,
+  `session/set_*` for model and effort, `session/prompt`, `session/update` events to the listener,
+  `session/request_permission` answered allow only for `athena` tools, otherwise deny plus a refused run), plus a
+  timeout and cleanup.
+- `ai_connections.py`, additively:
+  - `PERSONAL` gains `antigravity`;
+  - `run_env` gains its clean environment;
+  - `connect_antigravity_start` / `_code` / `_cancel` for `agy acp --login`;
+  - the test is `initialize` plus `session/new`;
+  - disconnect removes the folder;
+  - the Admin allow-list defaults to off for it.
+- `config.py`: no team `antigravity` provider. Only `personal:antigravity` as a model id.
+- Web: a third card in `_ai_cards.html`, routes in `web/personal_ai.py`, and the chat app's model list shows it
+  only when the person connected it.
+- Tests use a fake `agy` script that speaks ACP: the login link and code, an allowed `athena` tool, a denied shell
+  request, a turn and the timeout.
+- Docs: `docs/PROVIDERS.md`, `docs/FEATURES.md`.
+
+Still open (in the issue): confirm the file sign-in and its refresh on Linux once with a test account; and one run per
+person at a time versus a per-run `GEMINI_HOME` for concurrent chat and background runs.
+
 ## Files
 
 `plans/043-antigravity-personal-ai.md` (this file), `plans/PROGRESS.md` (one row). No code, docs or tests changed.
-Issue #75 body rewritten (runner design).
+Issue #75 body rewritten twice (runner design, then server-side personal-only design).
 
 ## Deploy notes
 
