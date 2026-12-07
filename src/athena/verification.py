@@ -19,6 +19,16 @@ factual claim in it and says whether the draft's own evidence supports it. The r
   approvals keep working. Other `meta` keys (send_refused, helpdesk_draft, investigation) are kept.
 - Each check is an AgentRun with origin "verify" (model and tokens), so it shows in the usage numbers (/api/usage). The
   adoption numbers leave it out: it is part of a draft another run wrote, not a run of its own.
+
+Who checks (issue #74). `verification.checker` "model" (the default) uses a team model: `verification.model`, else the
+main model. Set `verification.model` to the team's Claude Code or Codex and the check runs on that CLI with no tools at
+all (providers/cli.py, `checker`): no Athena MCP server, built-in tools off, and a tool call ends it as "not verified".
+"owner_ai" runs each check on the case owner's own Claude Code or Codex, with their sign-in only, only while they allow
+background use, and counted against their daily cap (ai_connections.CHECK_RUNS_NS). When it can't be used, the team
+checker runs if `verification.model` is set, else the draft is "not verified" with the reason. The model and effort are
+`verification.model`/`verification.effort`, or the person's own `check_model`/`check_effort` (profile.py).
+`verification.not_the_writer` refuses a check by the model that wrote the draft. The card and the AgentRun say which
+agent, model, effort and whose account ran it.
 """
 
 from __future__ import annotations
@@ -28,15 +38,18 @@ import json
 import logging
 import re
 import secrets
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from .db import AgentRun, Draft, Message, now
+from . import ai_connections
+from .db import AgentRun, Case, Draft, Message, now
 from .dispatch import ANSWER_KINDS
 from .investigations import evidence_view
 from .providers import BrainUnavailable, NullListener, Provider, RunRequest, RunResult, make_provider
+from .providers.cli import CheckerUsedTool
 from .tooling import ToolContext
 
 if TYPE_CHECKING:
@@ -48,7 +61,8 @@ log = logging.getLogger("athena.verification")
 ORIGIN = "verify"
 KINDS = ANSWER_KINDS  # the replies that tell a customer something; acknowledgments and surveys are templates
 STATUSES = ("supported", "unsupported", "unverifiable")
-API_PROVIDERS = ("anthropic", "openrouter", "openai")  # Claude Code and Codex always bring Athena's tools
+API_PROVIDERS = ("anthropic", "openrouter", "openai")
+CLI_PROVIDERS = ("claude-code", "codex")  # run as a checker: no tools, no MCP server (providers/cli.py)
 MAX_CLAIMS = 20  # kept on the draft; the counts still cover every claim the checker listed
 MAX_CLAIM = 300
 MAX_NOTE = 300
@@ -70,6 +84,14 @@ REASONS = {
     "cancelled": "the check was stopped",
     "lost": "the check never finished",
     "edited": "a person edited it after the check",
+    "tool": "the checker tried to use a tool",
+    "same_model": "the checker would be the model that wrote it",
+    "no_owner": "the case has no owner whose AI could check it",
+    "owner_has_no_ai": "the owner hasn't connected Claude Code or Codex",
+    "owner_switched_off": "the owner turned off background use of their AI",
+    "owner_paused": "the owner's AI is paused (its sign-in stopped working)",
+    "over_cap": "the owner's AI reached today's limit",
+    "owner_ai_unusable": "the owner's AI can't be used now",
 }
 
 SYSTEM = """You check a customer support reply before a person reviews it. You have no tools.
@@ -106,6 +128,37 @@ class _NoTools:
         return ToolOutcome("The checker has no tools.", is_error=True)
 
 
+@dataclass
+class Checker:
+    """One check's agent: which provider runs it and, for the record, on whose account. Never holds a token."""
+
+    provider: Provider
+    agent: str  # anthropic, openai, openrouter, claude-code, codex
+    model: str  # the model name, or "" for the agent's default
+    effort: str  # "" for the model's own
+    key: str  # compared with the writer's AgentRun.model (same model or not)
+    account: str = ""  # the user id whose sign-in it runs on; "" is the team's
+    account_name: str = ""
+    env: dict[str, str | None] | None = field(default=None, repr=False)  # their sign-in, passed to this run only
+
+    def label(self) -> str:
+        """AgentRun.model: what ran it, and for whom. A person's starts "personal:", so it stays out of the team budget."""
+        if self.account:
+            parts = [self.key.split(" · ")[0], self.model or "default"]
+        else:
+            parts = [self.key]
+        if self.effort:
+            parts.append(f"effort {self.effort}")
+        if self.account:
+            parts.append(f"for {self.account}")
+        return " · ".join(parts)[:160]
+
+    def record(self) -> dict[str, Any]:
+        """What the card keeps about who checked."""
+        return {"agent": self.agent, "agent_model": self.model[:100], "effort": self.effort, "account": self.account or "team",
+                "account_name": self.account_name[:100]}
+
+
 class Verifier:
     """Checks customer replies before they go to reviewers (Dispatcher.before_review)."""
 
@@ -131,17 +184,110 @@ class Verifier:
         raise BrainUnavailable(f"verification.model '{wanted}' is not one of the models")
 
     def provider(self) -> Provider:
+        return self.team().provider
+
+    def team(self) -> Checker:
+        """The team checker: an API model, or the team's Claude Code or Codex when `verification.model` names one. The
+        main model stands in only when it is an API model (a CLI checker is always chosen on purpose)."""
+        v = self.athena.config.verification
         m = self.model()
-        if m.provider not in API_PROVIDERS:
-            raise BrainUnavailable(f"the checker must be an API model; '{m.id}' runs on {m.provider}, which brings tools")
-        client = self.client or (self.default_client if m.id == self.athena.config.model.id else None)
-        key = (m.model_dump_json(), id(client))
+        if m.provider not in API_PROVIDERS and not (v.model and m.provider in CLI_PROVIDERS):
+            raise BrainUnavailable(f"the checker must be an API model, or the team's Claude Code or Codex set as "
+                                   f"verification.model; '{m.id}' runs on {m.provider}")
+        cli = m.provider in CLI_PROVIDERS
+        client = None if cli else self.client or (self.default_client if m.id == self.athena.config.model.id else None)
+        changes: dict[str, Any] = {"max_turns": 1}
+        if v.effort and not cli:
+            changes["effort"] = v.effort
+        if cli:
+            changes["timeout_seconds"] = float(v.timeout_seconds)
+        key = (m.model_dump_json(), id(client), v.effort or "")
         provider = self._providers.get(key)
         if provider is None:
-            cfg = self.athena.config.model_copy(update={"model": m.model_copy(update={"max_turns": 1})})
+            cfg = self.athena.config.model_copy(update={"model": m.model_copy(update=changes)})
             provider = make_provider(cfg, _NoTools(), SYSTEM, client=client)  # type: ignore[arg-type]
+            if cli:
+                provider.checker = True  # type: ignore[attr-defined]
+                provider.effort = v.effort  # type: ignore[attr-defined]
             self._providers[key] = provider
-        return provider
+        return Checker(provider=provider, agent=m.provider, model=m.name or "", effort=v.effort or "", key=provider.describe())
+
+    def owner(self, case_id: str | None) -> tuple[Checker | None, str]:
+        """The case owner's own AI as the checker, or why it can't be: only that person's sign-in, only for their own
+        case, only while they allow background use and are under their daily cap."""
+        if not case_id:
+            return None, "no_owner"
+        athena = self.athena
+        with athena.db.session() as s:
+            case = s.get(Case, case_id)
+            person = athena._owner_for(case) if case is not None else None
+        if not person:
+            return None, "no_owner"
+        why = ai_connections.background_block(athena, person, counter=ai_connections.CHECK_RUNS_NS)
+        if why:
+            return None, why
+        name = ai_connections.preferred(athena, person)
+        if name is None:
+            return None, "owner_has_no_ai"
+        try:
+            env = ai_connections.run_env(athena, person, name)
+        except (ai_connections.PersonalAIError, ValueError) as e:
+            log.info("owner %s can't check on their %s: %s", person, name, e)
+            return None, "owner_ai_unusable"
+        from .profile import get_profile
+
+        profile = get_profile(athena.db, person, default_timezone=athena.config.timezone)
+        model_name, effort = profile.check_model or "", profile.check_effort or athena.config.verification.effort or ""
+        mid = ai_connections.model_id_for(name)
+        pkey = (mid, model_name, effort)
+        provider = self._providers.get(pkey)
+        if provider is None:
+            model = athena.config.model.model_copy(update={
+                "id": mid, "label": ai_connections.label_for(name), "provider": name, "name": model_name or None,
+                "base_url": None, "api_key_env": None, "cli_path": ai_connections.BINARIES[name], "max_turns": 1,
+                "timeout_seconds": float(athena.config.verification.timeout_seconds)})
+            provider = make_provider(athena.config.model_copy(update={"model": model}), _NoTools(), SYSTEM)  # type: ignore[arg-type]
+            provider.personal = True  # type: ignore[attr-defined]
+            provider.locate = lambda: ai_connections.binary(athena.config, name)  # type: ignore[attr-defined]
+            provider.checker = True  # type: ignore[attr-defined]
+            provider.effort = effort or None  # type: ignore[attr-defined]
+            self._providers[pkey] = provider
+        who = athena.identity.get(person)
+        return Checker(provider=provider, agent=name, model=model_name, effort=effort,
+                       key=mid if not model_name else f"{mid} · {model_name}", account=person,
+                       account_name=(who.display_name if who is not None else "") or person, env=env), ""
+
+    def choose(self, case_id: str | None, writer: str) -> tuple[Checker | None, str, str]:
+        """(checker, why there is none, why the team checker stands in for the owner's AI)."""
+        v = self.athena.config.verification
+        fallback = ""
+        if v.checker == "owner_ai":
+            found, why = self.owner(case_id)
+            if found is not None and v.not_the_writer and writer and found.key == writer:
+                found, why = None, "same_model"
+            if found is not None:
+                return found, "", ""
+            if not v.model:  # no team checker is set: never the main model in its place
+                return None, why, ""
+            fallback = why
+        try:
+            team = self.team()
+        except (BrainUnavailable, KeyError, ValueError) as e:
+            log.warning("no team checker: %s", e)
+            return None, "unavailable", fallback
+        if v.not_the_writer and writer and team.key == writer:
+            return None, "same_model", fallback
+        return team, "", fallback
+
+    def writer(self, case_id: str | None, written: datetime | None) -> str:
+        """The model that wrote the draft: the case's last run before it that wasn't a check ("" when unknown)."""
+        if not case_id:
+            return ""
+        with self.athena.db.session() as s:
+            q = select(AgentRun.model).where(AgentRun.case_id == case_id, AgentRun.origin != ORIGIN)
+            if written is not None:
+                q = q.where(AgentRun.started_at <= written)
+            return s.scalars(q.order_by(AgentRun.started_at.desc()).limit(1)).first() or ""
 
     async def check(self, draft: Draft) -> bool:
         """Check one revision of a customer reply, once. Never raises for the checker's own failures. True when this
@@ -183,27 +329,39 @@ class Verifier:
                 .order_by(Message.created_at.desc()).limit(CUSTOMER_MESSAGES))][::-1] if row.case_id else []
             task = build_task(body=row.body or "", subject=row.subject, evidence=evidence, note=row.internal_summary or "",
                               customer=customer)
-            draft_id, case_id, revision = row.id, row.case_id, row.revision
+            draft_id, case_id, revision, written = row.id, row.case_id, row.revision, row.created_at
         claims: list[dict[str, Any]] | None = None
-        reason, model_label = "", ""
+        reason, model_label, by = "", "", {}
         try:
-            text, model_label, reason = await self._ask(task, draft_id=draft_id, case_id=case_id)
+            text, model_label, reason, by = await self._ask(task, draft_id=draft_id, case_id=case_id, written=written)
             if not reason:
                 claims = parse(text, len(evidence[:MAX_EVIDENCE]))
                 reason = "" if claims is not None else "malformed"
         except asyncio.CancelledError:
-            self._store(draft_id, case_id, revision, None, "cancelled", model_label)
+            self._store(draft_id, case_id, revision, None, "cancelled", model_label, by)
             raise
-        self._store(draft_id, case_id, revision, claims, reason, model_label)
+        self._store(draft_id, case_id, revision, claims, reason, model_label, by)
 
-    async def _ask(self, task: str, *, draft_id: str, case_id: str | None) -> tuple[str, str, str]:
-        """(answer, model, reason it failed or ""). Records the run as an AgentRun, whatever happens."""
-        try:
-            provider = self.provider()
-            label = provider.describe()
-        except (BrainUnavailable, KeyError, ValueError) as e:
-            log.warning("draft %s not verified: %s", draft_id, e)
-            return "", "", "unavailable"
+    async def _ask(self, task: str, *, draft_id: str, case_id: str | None,
+                   written: datetime | None = None) -> tuple[str, str, str, dict[str, Any]]:
+        """(answer, model, reason it failed or "", who checked). Records the run as an AgentRun, whatever happens."""
+        v = self.athena.config.verification
+        writer = self.writer(case_id, written) if v.not_the_writer else None
+        checker, why, fallback = self.choose(case_id, writer or "")
+        by: dict[str, Any] = {"fallback": fallback} if fallback else {}
+        if checker is None:
+            log.warning("draft %s not verified: %s", draft_id, why)
+            return "", "", why, by
+        provider, label = checker.provider, checker.label()
+        # Who checked and whether it wrote the draft too, on the card. Left off when none of issue #74's settings are in
+        # use, so a check on an API model stores exactly what it did before.
+        if v.checker != "model" or v.not_the_writer or v.effort or checker.agent in CLI_PROVIDERS:
+            by.update(checker.record())
+            writer = self.writer(case_id, written) if writer is None else writer
+            if writer and checker.key == writer:
+                by["same_as_writer"] = True
+        if checker.account:  # counted when it starts, as background drafts are, so a failing AI can't run past the cap
+            ai_connections.count_background_run(self.athena, checker.account, counter=ai_connections.CHECK_RUNS_NS)
         db = self.athena.db
         run = AgentRun(case_id=case_id, origin=ORIGIN, task=task[:4000], model=label[:160])
         with db.session() as s:
@@ -211,12 +369,15 @@ class Verifier:
         result = RunResult(text="", stop_reason="end_turn", messages=[])
         req = RunRequest(task=task, ctx=ToolContext(origin=ORIGIN, case_id=case_id, actor="verifier", run_id=run.id,
                                                     extra={"draft_id": draft_id}),
-                         history=[], listener=NullListener(), permission=None, cancel=None, extra_tools=None)
+                         history=[], listener=NullListener(), permission=None, cancel=None, extra_tools=None, env=checker.env)
         reason, error = "", ""
         try:
             await asyncio.wait_for(provider.run(req, result), timeout=self.athena.config.verification.timeout_seconds)
             if result.stop_reason != "end_turn":
                 reason, error = "malformed", f"stopped: {result.stop_reason}"
+        except CheckerUsedTool as e:
+            reason, error = "tool", str(e)[:500]
+            log.warning("draft %s not verified: %s", draft_id, error)
         except TimeoutError:
             reason, error = "timeout", f"timed out after {self.athena.config.verification.timeout_seconds:g} s"
         except asyncio.CancelledError:
@@ -226,7 +387,7 @@ class Verifier:
             reason, error = "error", f"{type(e).__name__}: {e}"[:500]
             log.warning("draft %s not verified: %s", draft_id, error)
         self._finish(run.id, result, error)
-        return result.text, label, reason
+        return result.text, label, reason, by
 
     def _finish(self, run_id: str, result: RunResult, error: str) -> None:
         with self.athena.db.session() as s:
@@ -234,12 +395,13 @@ class Verifier:
             if r is not None:
                 r.finished_at = now()
                 r.stop_reason = "error" if error else result.stop_reason
-                r.input_tokens, r.output_tokens, r.tool_calls, r.error = result.input_tokens, result.output_tokens, 0, error
+                r.input_tokens, r.output_tokens, r.error = result.input_tokens, result.output_tokens, error
+                r.tool_calls = result.tool_calls  # a checker has no tools: anything but 0 is a call it was stopped at
 
     def _store(self, draft_id: str, case_id: str | None, revision: int, claims: list[dict[str, Any]] | None, reason: str,
-               model_label: str) -> None:
+               model_label: str, by: dict[str, Any] | None = None) -> None:
         cfg = self.athena.config.verification
-        found: dict[str, Any] = {"revision": revision, "at": _at(), "model": model_label[:160]}
+        found: dict[str, Any] = {"revision": revision, "at": _at(), "model": model_label[:160], **(by or {})}
         if claims is None:
             found.update(status="not_verified", reason=reason or "error")
         else:
@@ -265,7 +427,8 @@ class Verifier:
                     found["capped_from"] = row.confidence
                     row.confidence = cfg.confidence_ceiling
             row.meta = {**(row.meta or {}), "verification": found}  # every other meta key stays as it is
-        detail = {"revision": revision, "model": model_label[:160]}
+        detail = {"revision": revision, "model": model_label[:160],
+                  **{k: by[k] for k in ("account", "fallback", "same_as_writer") if by and k in by}}
         if claims is None:
             self.athena.db.audit(self.athena.config.organization_id, "verifier", "draft.not_verified", case_id,
                                  draft_id=draft_id, reason=found["reason"], **detail)
@@ -392,7 +555,24 @@ def view(draft: Any) -> dict[str, Any] | None:
         "warning": str(found.get("warning") or "")[:300] or None,
         "capped_from": found.get("capped_from"),
         "model": str(found.get("model") or "")[:160],
+        "by": by_words(found),
+        "same_as_writer": bool(found.get("same_as_writer")),
+        "fallback": REASONS.get(str(found.get("fallback") or ""), "") if found.get("fallback") else "",
     }
+
+
+def by_words(found: dict[str, Any]) -> str:
+    """Who checked, in words: "Codex · gpt-5.5 · effort high · Sam's account". "" for checks stored before issue #74."""
+    agent = str(found.get("agent") or "")
+    if not agent:
+        return ""
+    name = ai_connections.PERSONAL_LABELS.get(agent, agent)
+    parts = [name, str(found.get("agent_model") or "") or "default model"]
+    if found.get("effort"):
+        parts.append(f"effort {found['effort']}")
+    account = str(found.get("account") or "team")
+    parts.append("the team's account" if account == "team" else f"{found.get('account_name') or account}'s account")
+    return " · ".join(parts)[:200]
 
 
 def card_line(draft: Any) -> str | None:
@@ -411,4 +591,6 @@ def card_line(draft: Any) -> str | None:
     shown = [" ".join(c["claim"].split())[:200].replace("](", "] (") for c in v["claims"] if c["status"] == "unsupported"][:ON_CARDS]
     if shown:
         line += " Not supported: " + "; ".join(f"“{c}”" for c in shown)
+    if v.get("same_as_writer"):
+        line += " The model that wrote it also checked it."
     return line

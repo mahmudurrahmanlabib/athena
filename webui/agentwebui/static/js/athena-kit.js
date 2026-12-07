@@ -351,6 +351,8 @@ function ClaimCheck({ check, id }) {
       <span class=${cx('pill', CLAIM_PILL[c.status] || 'warn')}>${show(c.status)}</span>
       <span class="ath-grow ath-wrapline">${show(c.claim)}${c.note ? html` <span class="meta">${show(c.note)}</span>` : null}</span>
       ${Array.isArray(c.evidence) && c.evidence.length > 0 && html`<span class="tn">evidence ${c.evidence.join(', ')}</span>`}</li>`)}</ul>`}
+    ${check.by ? html`<p class="meta">Checked by ${show(check.by)}${check.fallback ? ` (the team's checker: ${show(check.fallback)})` : ''}.</p>` : null}
+    ${check.same_as_writer ? html`<p class="meta"><span class="pill warn">Same model</span> The model that wrote this draft also checked it.</p>` : null}
   </section>`;
 }
 

@@ -296,8 +296,11 @@ def test_a_checker_model_that_isnt_one_of_the_models_fails_config():
         VerificationConfig(confidence_ceiling=1.5)
 
 
-async def test_a_checker_on_a_model_that_brings_tools_is_refused(tmp_path):
-    athena = build(tmp_path, models=[ModelChoice(id="cc", provider="claude-code")], verification=VerificationConfig(model="cc"))
+async def test_a_main_model_that_brings_tools_is_never_the_checker_unless_chosen(tmp_path):
+    # The team's Claude Code or Codex checks only when verification.model names it (tests/test_claim_check_cli.py);
+    # the CLI path here doesn't exist, so nothing could run if it were asked.
+    athena = build(tmp_path, models=[ModelChoice(id="cc", provider="claude-code", cli_path=str(tmp_path / "no-claude"))])
+    athena.config.model = athena.config.model_choices()[1]
     d = await draft(athena, await new_case(athena))
     assert d.meta["verification"]["status"] == "not_verified" and d.meta["verification"]["reason"] == "unavailable"
     assert runs(athena) == [] and d.status == "pending"

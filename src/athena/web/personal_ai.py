@@ -17,6 +17,8 @@ Pages (signed in; every POST carries the CSRF token; `back` may send the person 
                                            chats run only on their own AI; "team" is refused)
 - POST /account/ai/background              "Draft my waiting tickets on my AI" (background_ai) and its daily limit
                                            (background_daily_cap), for the signed-in person only (plan 026)
+- POST /account/ai/check                   the model and effort claim checks on my AI use (check_model, check_effort;
+                                           issue #74), for the signed-in person only
 JSON (the person's own only; POST bodies are application/json):
 - GET  /api/me/ai                          allowed, connections (words first, never a secret), use (claude-code,
                                            codex, or null when none is connected), team (background work), page
@@ -24,6 +26,7 @@ JSON (the person's own only; POST bodies are application/json):
 - GET  /api/me/ai/codex/device             where Sign in with ChatGPT is (waiting with link and code, connected, …)
 - POST /api/me/ai/{provider}/test · /api/me/ai/{provider}/disconnect · /api/me/ai/use {use}
 - POST /api/me/ai/background {on, cap}     the same switch and limit; `background` in GET /api/me/ai says today's count
+- POST /api/me/ai/check {model, effort}    the same model and effort for claim checks ("" for the AI's own)
 """
 
 from __future__ import annotations
@@ -67,9 +70,14 @@ def background(athena: Athena, p: Principal) -> dict[str, Any]:
     use = personal.preferred(athena, p.id)
     paused = personal.background_paused(athena, p.id)
     mode = athena.background.settings().mode if athena.background is not None else None
-    return {"on": profile.background_ai, "cap": profile.background_daily_cap, "today": personal.background_runs_today(athena, p.id),
-            "ai": personal.PERSONAL_LABELS[use] if use else None, "mode_on": mode == "owner_ai",
-            "paused": (paused or {}).get("why") if paused else None}
+    found = {"on": profile.background_ai, "cap": profile.background_daily_cap, "today": personal.background_runs_today(athena, p.id),
+             "ai": personal.PERSONAL_LABELS[use] if use else None, "mode_on": mode == "owner_ai",
+             "paused": (paused or {}).get("why") if paused else None}
+    if athena.config.feature("draft_verification"):  # claim checks on the person's AI (verification.py, checker "owner_ai")
+        found.update(checks=True, checks_on_mine=athena.config.verification.checker == "owner_ai", check_model=profile.check_model,
+                     check_effort=profile.check_effort,
+                     checks_today=personal.background_runs_today(athena, p.id, counter=personal.CHECK_RUNS_NS))
+    return found
 
 
 def view(athena: Athena, p: Principal) -> dict[str, Any]:
@@ -200,6 +208,23 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return back_to(form, error=str(e), anchor="ai-background")
         return back_to(form, done="background", anchor="ai-background")
 
+    def save_check(p: Principal, model: Any, effort: Any) -> None:
+        """The model and effort for claim checks on the signed-in person's own AI: never anyone else's."""
+        try:
+            update_profile(athena.db, p.id, by=p.id, org_id=athena.config.organization_id,
+                           check_model=str(model or "").strip(), check_effort=str(effort or "").strip())
+        except ProfileError as e:
+            raise personal.ConnectError(str(e)) from None
+
+    @app.post("/account/ai/check", include_in_schema=False)
+    async def ai_check(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await form_of(request, p)
+        try:
+            save_check(p, form.get("check_model", ""), form.get("check_effort", ""))
+        except personal.ConnectError as e:
+            return back_to(form, error=str(e), anchor="ai-check")
+        return back_to(form, done="check", anchor="ai-check")
+
     @app.post("/account/ai/{provider}/test", include_in_schema=False)
     async def ai_test(provider: str, request: Request, p: Principal = Depends(require)) -> Response:
         provider_or_404(provider)
@@ -283,6 +308,20 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(422, "on is true or false")
         try:
             save_background(p, on, data.get("cap", current.background_daily_cap))
+        except personal.ConnectError as e:
+            raise refused(e) from None
+        return body(athena, p)
+
+    @app.post("/api/me/ai/check", tags=["me"])
+    async def api_ai_check(request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        """The model (`model`) and effort (`effort`: low, medium, high, xhigh, max) for claim checks on your AI; "" for its own."""
+        data = await json_of(request)
+        current = get_profile(athena.db, p.id)
+        model, effort = data.get("model", current.check_model), data.get("effort", current.check_effort)
+        if not isinstance(model, str) or not isinstance(effort, str):
+            raise HTTPException(422, "model and effort are text")
+        try:
+            save_check(p, model, effort)
         except personal.ConnectError as e:
             raise refused(e) from None
         return body(athena, p)
