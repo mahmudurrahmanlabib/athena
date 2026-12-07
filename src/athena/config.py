@@ -182,7 +182,7 @@ FEATURES: dict[str, str] = {
     "product_levels": "Per-product action levels: a lead raises or lowers a tool's or draft kind's level for one product",
     "hybrid_search": "Knowledge search by full-text plus pgvector similarity, merged by reciprocal-rank fusion (PostgreSQL)",
     "setup_ui": "First-run setup wizard, Test connection and the Health page in the console (PRD R1). Needs accounts",
-    "remote_mcp": "Remote MCP server at /mcp with OAuth against Athena accounts, for each person's own Claude (PRD R17). Needs accounts",
+    "remote_mcp": "Remote MCP server at /mcp with OAuth against Athena accounts, for each person's own Claude or Antigravity (PRD R17). Needs accounts",
     "background_work": "Settings → Background: supervisor-only, an org API key with a budget, a local model, or wait for engineers (PRD R17)",
     "companion_services": "Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors for products (PRD R4)",
     "watched_pages": "Watched pages managed in the console, checked by the built-in webwatch on their own schedules (PRD R4)",
@@ -196,6 +196,8 @@ FEATURES: dict[str, str] = {
     "helpdesk_send_guard": "FreeScout replies: the conversation is read right before posting (gone, spam, deleted, draft, closed or not brought in: not sent), a lost answer is checked instead of resent, and replies go out as the approver",
     "no_reply_needed": "Athena can propose closing spam and other messages that need no answer; a person approves and nothing is sent",
     "external_investigation": "Remote MCP: a person's own agent finds a case by its helpdesk ticket and hands over its investigation as a draft for approval (investigations.py). Needs remote_mcp",
+    "customer_technical_level": "A person sets each customer's technical level (beginner, intermediate, expert) and replies are written to match; Athena may only suggest one for a person to confirm (technical_level.py)",
+    "draft_verification": "Before reviewers see a customer reply, a second model checks each claim in it against the draft's evidence; unsupported claims lower its confidence and add a warning (verification.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -241,6 +243,8 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "helpdesk_send_guard": ("connector:freescout",),
     "no_reply_needed": (),
     "external_investigation": ("feature:remote_mcp",),
+    "customer_technical_level": (),
+    "draft_verification": ("team_ai",),
 }
 
 
@@ -330,6 +334,23 @@ class AutoSendConfig(BaseModel):
     team_daily_cap: int = Field(100, ge=0)  # auto-sends for the whole team per day (config.timezone), scheduled ones included
 
 
+class VerificationConfig(BaseModel):
+    """The second model that checks a customer reply's claims before reviewers see it (`features: {draft_verification:
+    true}`, verification.py). It gets no tools; a failure or timeout leaves the draft marked "not verified"."""
+
+    # Who checks: "model" is `verification.model`; "owner_ai" is the own Claude Code, Codex or Antigravity of the person
+    # who owns the case, under the rules it has for background drafts, with `verification.model` (when set) as the fallback.
+    checker: Literal["model", "owner_ai"] = "model"
+    # The id of a model from `models:`; unset is the main model (`model`). Pick another model than the one that drafts,
+    # so the check isn't the same model agreeing with itself. An API model, or the team's Claude Code or Codex: either
+    # way the checker runs with no tools at all.
+    model: str | None = None
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None  # the check's effort; unset is the model's own
+    not_the_writer: bool = False  # never let the model that wrote a draft check it (the draft is "not verified" instead)
+    timeout_seconds: float = Field(60, gt=0, le=600)  # the reply goes to reviewers "not verified" after this
+    confidence_ceiling: float = Field(0.5, ge=0, le=1)  # the most confidence a reply with an unsupported claim keeps
+
+
 class BaselineConfig(BaseModel):
     """The team's numbers from before Athena, so the weekly digest (`features: {weekly_digest: true}`) and /api/metrics
     can show them next to this week's. All optional; copy them from the helpdesk's own reports."""
@@ -415,6 +436,7 @@ class Config(BaseModel):
     auto_send: AutoSendConfig = Field(default_factory=AutoSendConfig)
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
+    verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
 
     _source_path: str | None = PrivateAttr(default=None)
     _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in
@@ -434,7 +456,10 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def _unique_model_ids(self) -> Config:
-        self.model_choices()
+        choices = self.model_choices()
+        if self.verification.model is not None and self.verification.model not in {m.id for m in choices}:
+            raise ValueError(f"verification.model '{self.verification.model}' is not one of the models: "
+                             f"{', '.join(m.id for m in choices)}")
         return self
 
     def model_choices(self) -> list[ModelConfig]:

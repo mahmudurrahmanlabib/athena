@@ -46,6 +46,8 @@ DEFAULT_RANGE = {"start": "09:00", "end": "17:30"}
 LEGACY_HOURS = ("days", "hours", "weekends", "weekend_days", "weekend_hours")  # before round 6; mirrors of `schedule` now
 SCHEDULE_FIELDS = ("schedule", "hours_enabled", *LEGACY_HOURS)
 AUTO_SEND = ("off", "routine", "all")  # in increasing order of what Athena may send on her own
+CHECK_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")  # a claim check's effort on a person's own AI ("" = the team's)
+_CHECK_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$")
 AVATAR_SOURCES = ("gravatar", "gravatar_url", "upload", "initials")
 ONBOARDING_STEPS = ("password", "crisp", "claude", "hours", "slack", "calendar", "profile", "freescout")
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -89,6 +91,10 @@ class Profile:
     # most this many runs per day in their time zone. On by default (the owner's decision); each person can turn it off.
     background_ai: bool = True
     background_daily_cap: int = 30
+    # The claim check on their own AI (verification checker "owner_ai"): a model name their AI knows and an effort;
+    # empty means the AI's default model and the team's verification.effort.
+    check_model: str = ""
+    check_effort: str = ""
     avatar_source: str = "gravatar"
     gravatar_url: str = ""  # a pasted Gravatar profile or avatar link
     gravatar_hash: str = ""  # resolved from gravatar_url (a profile link is looked up once when saved)
@@ -605,6 +611,16 @@ def _clean(key: str, value: Any) -> Any:
         if not 0 <= n <= 200:
             raise ProfileError("the daily limit for background drafts is between 0 and 200")
         return n
+    if key == "check_model":
+        value = str(value or "").strip()
+        if value and not _CHECK_MODEL.match(value):  # it goes on the CLI's command line: a plain name, never a flag
+            raise ProfileError("the model for claim checks is a model name like gpt-5.5 or sonnet")
+        return value
+    if key == "check_effort":
+        value = str(value or "").strip()
+        if value not in CHECK_EFFORTS:
+            raise ProfileError("the effort for claim checks is low, medium, high, xhigh or max")
+        return value
     if key == "avatar_source":
         if value not in AVATAR_SOURCES:
             raise ProfileError("the photo comes from gravatar, gravatar_url, upload or initials")

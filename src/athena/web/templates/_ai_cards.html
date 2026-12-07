@@ -1,4 +1,4 @@
-{#- Connect your AI: one card per personal AI an Admin allows (Claude Code first, then Codex), then "Use for my chats"
+{#- Connect your AI: one card per personal AI an Admin allows (Claude Code first, then Codex, then Antigravity), then "Use for my chats"
     (which of the two new chats start on), then "Draft my waiting tickets on my AI" (plan 026: the person's own switch and
     daily limit for Background mode "Each owner's own AI"). Round 8: a person's chats run only on their own AI, so there
     is no team choice.
@@ -8,7 +8,7 @@
 {%- set pill_for = {'connected': ('Connected', 'ok'), 'problem': ('Problem', 'bad'), 'pending': ('Signing in', 'warn'),
                     'none': ('Not connected', 'muted'), 'off': ('Turned off', 'muted')} %}
 {%- if not ai.cards %}
-{% call ui.empty("Personal AI is turned off for this team", "Chats with Athena run on your own Claude Code or Codex, and an Admin decides which of them people may connect. Ask an Admin to turn one on.", 'sparkles') %}{% endcall %}
+{% call ui.empty("Personal AI is turned off for this team", "Chats with Athena run on your own Claude Code, Codex or Antigravity, and an Admin decides which of them people may connect. Ask an Admin to turn one on.", 'sparkles') %}{% endcall %}
 {%- else %}
 <section class="ev-section pa-cards" aria-labelledby="pa-yours">
   <div class="ev-lead"><h2 id="pa-yours" class="ev-h2">Your AI</h2><span>Connect one or both, each with your own account. Athena uses it for your chats only.</span></div>
@@ -90,6 +90,30 @@
     </details>
     {%- endif %}
     {%- endif %}
+
+    {%- if c.provider == 'antigravity' and c.state != 'off' %}
+    {%- if login.state == 'waiting' %}
+    <div class="pa-device" role="status" aria-live="polite">
+      <ol class="ev-steps">
+        <li><span class="ev-step-n">1</span><span>Open <a href="{{ login.url }}" target="_blank" rel="noopener noreferrer">the Google sign-in page</a> and sign in with the Google account you use for Antigravity.</span></li>
+        <li><span class="ev-step-n">2</span><span>Antigravity’s page then shows a code. Copy it and paste it here. You started this sign-in here, so it’s safe to use.</span></li>
+      </ol>
+      <form class="form" method="post" action="/account/ai/antigravity/code">
+        <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+        {{ ui.password_field('The code from the Antigravity page', 'google_code', id='pa-google-code', autocomplete='off', hint='Passed to Antigravity once to finish signing in. Athena doesn’t keep it.', attrs='spellcheck="false"') }}
+        <div class="cluster"><button class="primary">{{ ui.icon('link', 16) }}Finish signing in</button></div>
+      </form>
+      <p class="pa-line meta">{{ ui.icon('clock', 16) }}<span>{% if login.minutes_left %}The sign-in expires in {{ login.minutes_left }} min.{% else %}The sign-in expires soon.{% endif %}</span></p>
+      <form method="post" action="/account/ai/antigravity/cancel"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="sm ghost">Cancel</button></form>
+    </div>
+    {%- else %}
+    {%- if login.state in ('expired', 'failed') and login.detail %}{{ ui.callout(login.detail, 'warn') }}{% endif %}
+    <div class="pa-connect-row">
+      <form method="post" action="/account/ai/antigravity/login"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="{{ 'primary' if c.state == 'none' else '' }}">{{ ui.brand_tile('google', 18) }}{{ 'Sign in with Google' if c.state == 'none' else 'Sign in with Google again' }}</button></form>
+      <span class="meta">Opens Google’s sign-in page, then asks for the code Antigravity shows. Uses your own Google account and its Antigravity limits.</span>
+    </div>
+    {%- endif %}
+    {%- endif %}
   </div>
   {%- endfor %}
 </section>
@@ -116,14 +140,26 @@
     <p class="pa-line meta mb-0">{{ ui.icon('activity', 16) }}<span>Today: {{ bg.today }} background draft{{ '' if bg.today == 1 else 's' }}{% if bg.ai %} on your {{ bg.ai }}{% endif %} (limit {{ bg.cap }})</span></p>
     {%- if bg.paused %}{{ ui.callout('Paused: ' ~ bg.paused ~ ' Test or reconnect your AI above to resume.', 'warn', title='Athena stopped using your AI for your tickets') }}{% endif %}
     {%- if not bg.mode_on %}<p class="meta mb-0">Your Admin hasn’t turned this on for the team yet (Settings → Background → Each owner’s own AI). Your choice applies once they do.</p>{% endif %}
-    {%- if not bg.ai %}<p class="meta mb-0">Connect Claude Code or Codex above first: until then your tickets wait for you.</p>{% endif %}
+    {%- if not bg.ai %}<p class="meta mb-0">Connect Claude Code, Codex or Antigravity above first: until then your tickets wait for you.</p>{% endif %}
+    <div class="cluster"><button class="sm">Save</button></div>
+  </form>
+</section>
+{%- if bg.checks %}
+<section class="ev-section" id="ai-check" aria-labelledby="pa-check">
+  <div class="ev-lead"><h2 id="pa-check" class="ev-h2">Claim checks on your AI</h2><span>{% if bg.checks_on_mine %}Before a reviewer sees a draft on a ticket you own, your AI checks each claim in it against its evidence. It gets no tools, runs only with your sign-in, and counts against your daily limit above.{% else %}Your Admin has the team’s checker check drafts now. If they choose each owner’s own AI, these settings apply.{% endif %}</span></div>
+  <form class="card form pa-use" method="post" action="/account/ai/check">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+    {{ ui.field('Model', 'check_model', value=bg.check_model, id='pa-check-model', placeholder='Your AI’s own', hint='Leave empty for your AI’s default model, or name one your AI offers, like sonnet, gpt-5.5 or a Gemini model.') }}
+    <div class="field"><label for="pa-check-effort">Effort</label><select id="pa-check-effort" name="check_effort">{% for v, l in [('', 'The team’s setting'), ('low', 'Low'), ('medium', 'Medium'), ('high', 'High'), ('xhigh', 'Extra high'), ('max', 'Max')] %}<option value="{{ v }}"{% if bg.check_effort == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+    <p class="pa-line meta mb-0">{{ ui.icon('activity', 16) }}<span>Today: {{ bg.checks_today }} claim check{{ '' if bg.checks_today == 1 else 's' }} on your AI (limit {{ bg.cap }})</span></p>
     <div class="cluster"><button class="sm">Save</button></div>
   </form>
 </section>
 {%- endif %}
+{%- endif %}
 
 <div class="pa-notes">
   <p class="hint-line">{{ ui.icon('moon', 16) }}<span>Your plan only runs your own work: your chats, drafts you ask for, and, when your Admin chose it and your switch above is on, drafts for the tickets you own. Never anyone else’s tickets, and nothing else Athena does in the background.</span></p>
-  <p class="hint-line">{{ ui.icon('shield', 16) }}<span>Anthropic’s and OpenAI’s terms decide how a personal plan may be used in a tool like Athena. Your Admin checks they fit how your team works{% if ai.admins %} ({{ ai.admins|join(', ') }}){% endif %}.</span></p>
+  <p class="hint-line">{{ ui.icon('shield', 16) }}<span>{{ 'Anthropic’s, OpenAI’s and Google’s' if 'antigravity' in ai.allowed else 'Anthropic’s and OpenAI’s' }} terms decide how a personal plan may be used in a tool like Athena. Your Admin checks they fit how your team works{% if ai.admins %} ({{ ai.admins|join(', ') }}){% endif %}.</span></p>
 </div>
-{% call ui.dev_details() %}<p class="mb-0">Claude Code: the token is encrypted with the server key in <code>ai_connections</code>; a run for you sets <code>CLAUDE_CODE_OAUTH_TOKEN</code> and <code>CLAUDE_CONFIG_DIR=&lt;data_dir&gt;/ai/&lt;you&gt;/claude</code> and removes the server’s own sign-in. Codex: its own sign-in in <code>CODEX_HOME=&lt;data_dir&gt;/ai/&lt;you&gt;/codex</code> (folders mode 700). JSON: <code>GET /api/me/ai</code>. See docs/PROVIDERS.md.</p>{% endcall %}
+{% call ui.dev_details() %}<p class="mb-0">Claude Code: the token is encrypted with the server key in <code>ai_connections</code>; a run for you sets <code>CLAUDE_CODE_OAUTH_TOKEN</code> and <code>CLAUDE_CONFIG_DIR=&lt;data_dir&gt;/ai/&lt;you&gt;/claude</code> and removes the server’s own sign-in. Codex: its own sign-in in <code>CODEX_HOME=&lt;data_dir&gt;/ai/&lt;you&gt;/codex</code> (folders mode 700). Antigravity: its own Google sign-in in <code>GEMINI_HOME=&lt;data_dir&gt;/ai/&lt;you&gt;/antigravity</code>, from <code>agy acp --login</code>; a run speaks ACP to <code>agy acp</code> with only Athena’s tools allowed. JSON: <code>GET /api/me/ai</code>. See docs/PROVIDERS.md.</p>{% endcall %}

@@ -24,6 +24,21 @@
 </div>
 {% endif %}
 {% if snap.customer %}<p class="note">Customer: {{ snap.customer.name or '—' }} {% if snap.customer.email %}&lt;{{ snap.customer.email }}&gt;{% endif %}</p>{% endif %}
+{% if tech %}
+<div class="panel tech-level">
+  <b>Technical level</b> <span>{{ tech.label or 'Not set' }}</span>
+  {% if tech.may_change %}<form method="post" action="/ui/cases/{{ c.id }}/technical-level" class="cluster">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="do" value="set">
+    <label for="tech-level-pick" class="sr-only">Technical level</label>
+    <select id="tech-level-pick" name="level"><option value=""{% if not tech.level %} selected{% endif %}>Not set</option>{% for v in tech.levels %}<option value="{{ v }}"{% if tech.level == v %} selected{% endif %}>{{ v|capitalize }}</option>{% endfor %}</select>
+    <button>Save</button>
+  </form>{% endif %}
+  {% if tech.suggestion %}<p class="note">Athena suggests <b>{{ tech.suggestion.label }}</b>{% if tech.suggestion.reason %}: {{ tech.suggestion.reason }}{% endif %}. Nothing changes until a person confirms it.</p>
+  {% if tech.may_change %}<span class="cluster">
+    {% for verb, label in (('confirm', 'Confirm'), ('dismiss', 'Dismiss')) %}<form method="post" action="/ui/cases/{{ c.id }}/technical-level"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="do" value="{{ verb }}"><input type="hidden" name="level" value="{{ tech.suggestion.level }}"><button{% if verb == 'confirm' %} class="primary"{% endif %}>{{ label }}</button></form>{% endfor %}
+  </span>{% endif %}{% endif %}
+</div>
+{% endif %}
 {% if c.summary %}<div class="panel"><b>Athena's summary</b><pre class="body">{{ c.summary }}</pre></div>{% endif %}
 {% if c.root_cause %}<div class="panel"><b>Root cause</b><pre class="body">{{ c.root_cause }}</pre><b>Resolution</b><pre class="body">{{ c.resolution }}</pre></div>{% endif %}
 

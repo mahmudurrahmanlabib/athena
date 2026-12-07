@@ -61,10 +61,25 @@ Tokens are never shown back, not even in part, on any page or in any API answer.
 
 **Terms.** Anthropic's and OpenAI's terms govern using a personal Claude or ChatGPT subscription in a tool like this. Anthropic's documentation says that, unless previously approved, third-party developers may not offer claude.ai login or rate limits in their products; OpenAI has its own terms for each plan. Check them for how your team uses Athena before you allow personal connections; an OpenAI API key, or the team's model on an API key, avoids the question for that provider. Choosing this mode is the Admin's decision and responsibility under those terms.
 
+### Antigravity: each person's own Google account
+
+Antigravity (Google's `agy` CLI) is a third AI a person can connect, with their own Google account. It is only ever a person's own AI: `model.provider` can't name it, so it never runs the team's work.
+
+- **Off until an Admin turns it on** (Settings → Background → Team AI, "Which AI people may connect themselves"). Check that Google's terms for Antigravity fit how your team uses Athena first.
+- **Sign in with Google.** Athena runs `agy acp --login` on the server, in that person's own folder, and shows them the Google sign-in link. They sign in on their own computer; Antigravity's page then shows a code, which they paste back on Connect your AI (or paste that page's whole address). Athena passes the code to agy once and doesn't keep it. agy keeps the sign-in in `<data_dir>/ai/<user id>/antigravity/antigravity-acp/acp_token.json` (mode 600) and refreshes it; Athena only checks that the file is there. The sign-in counts as done once agy has written that file after this sign-in started, whatever agy's exit code; a file left from an earlier sign-in doesn't count. The sign-in expires after 15 minutes if no code comes back.
+- **Each run** is one `agy acp` process speaking the Agent Client Protocol, with `GEMINI_HOME` set to the person's folder (and `AGY_ACP_FORCE_FILE_STORAGE=1`, so the sign-in stays in that folder and not in one keyring entry shared by everyone), an empty working folder and the run's time limit. The server's own Google keys and projects (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT` and the like) are removed, so only the person's own sign-in can run.
+- **Only Athena's tools.** For the run, the person's `config/mcp_config.json` lists Athena's MCP server and nothing else, and it is emptied again when the run ends; a `hooks.json` is deleted. agy runs in its `default` mode, where it asks before every action; a session in another mode is set back to `default`, and one that can't be is not run ("Antigravity started in a mode where it acts without asking first…"). Athena allows a call to one of Athena's own tools once (never "always allow"; if agy offers no once-only choice, the call is refused; the autonomy gate still decides, so L3+ actions become drafts) and refuses anything else: a command, a file, the web or another MCP server. agy reads and writes files in its own working folder without asking, so any other tool call it reports, asked or not, stops the run too; only agy thinking is let through. A refused request stops the run, and the person sees "Antigravity tried to use one of its own tools … so I stopped it", as with a Codex run that tries a command.
+- **agy's own rules as a second lock.** Before every run Athena rewrites `antigravity-cli/settings.json` in the person's folder: `permissions` denies `command(*)`, `unsandboxed(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)`, `execute_url(*)` and `download_url(*)`, asks about `mcp(athena/*)` and allows nothing; `toolPermission` is `request-review` and `agentMode` is `""` (default). An edit there lasts only until the next run.
+- **One run at a time per person**, because agy reads that one folder's settings: a person's runs take turns (a lock file in their folder).
+- **Test** sends one tiny turn with no tools. **Disconnect** deletes the folder, sign-in and all.
+- Chats, Draft a reply and background drafts for their own tickets follow the same rules as Claude Code and Codex above: their own sign-in only, their switch and daily limit.
+- The model and thinking level are agy's own choice for that account. A person's own AI is built from the team's model settings, so the team's `model.effort` is not passed on.
+- Install `agy` on the Athena server; Athena finds it through `$ATHENA_ANTIGRAVITY_CLI`, then `PATH`.
+
 <details><summary>For developers: the API</summary>
 
 - `GET /api/me/ai`: allowed, each connection's state in words, `connected`, `use`, the team's AI. Never a secret. (The chat app's bridge allows this one GET.)
-- `POST /api/me/ai/claude {token}`, `POST /api/me/ai/codex/key {key}`, `POST|GET /api/me/ai/codex/device`, `POST /api/me/ai/codex/cancel`, `POST /api/me/ai/{claude-code|codex}/test`, `POST /api/me/ai/{claude-code|codex}/disconnect`, `POST /api/me/ai/use {use}`: JSON bodies only (a cross-site form can't send one), the signed-in person's own connections only.
+- `POST /api/me/ai/claude {token}`, `POST /api/me/ai/codex/key {key}`, `POST|GET /api/me/ai/codex/device`, `POST /api/me/ai/codex/cancel`, `POST|GET /api/me/ai/antigravity/login`, `POST /api/me/ai/antigravity/code {code}`, `POST /api/me/ai/antigravity/cancel`, `POST /api/me/ai/{claude-code|codex|antigravity}/test`, `POST /api/me/ai/{claude-code|codex}/disconnect`, `POST /api/me/ai/use {use}`: JSON bodies only (a cross-site form can't send one), the signed-in person's own connections only.
 - The console page posts forms with the CSRF token to the same actions under `/account/ai/…`.
 - Code: `src/athena/ai_connections.py` (connect, test, disconnect, `status_for`, `preferred`, `run_env`, `for_chat`), `src/athena/web/personal_ai.py`, `templates/_ai_cards.html`.
 
@@ -120,6 +135,29 @@ models:
 - Each conversation keeps its history in its model's own format. When an operator switches models, the next model gets the conversation so far as text, without the earlier tool calls.
 - `agent_runs.model` records which provider and model did each run. `GET /api/usage` sums runs and tokens by model.
 - A model that can't run (no key, CLI not signed in) still shows in the menu, marked unavailable with the reason.
+
+### The claim checker (`verification:`)
+
+With `features: {draft_verification: true}`, a second model checks each customer reply's claims against its evidence before reviewers see it ([FEATURES.md](FEATURES.md#draft-verification)).
+
+```yaml
+verification:
+  model: haiku             # an id from models: (or the main model's id); unset = the main model
+  timeout_seconds: 60      # after this the draft goes to reviewers marked "not verified"
+  confidence_ceiling: 0.5  # the most confidence a draft with an unsupported claim keeps
+  checker: model           # model (a team model) | owner_ai (each case owner's own Claude Code, Codex or Antigravity)
+  effort: null             # low | medium | high | xhigh | max; unset = the model's own
+  not_the_writer: false    # true: the model that wrote a draft never checks it
+```
+
+- `model` must be one of the model ids, or the config fails to load. It runs with no tools and one turn. An API model gets no tools. A `claude-code` or `codex` model runs as a checker only when `verification.model` names it (the main model on a CLI is never used for checks):
+  - **Claude Code** (checked against 2.1.337 `--help`): `--tools ""` turns every built-in tool off, `--strict-mcp-config` with no `--mcp-config` loads no MCP server, `--setting-sources local` skips user and project settings and hooks, `--permission-mode dontAsk`, and `--effort <level>` when an effort is set.
+  - **Codex** (checked against 0.166 `--help` and `codex features list`): `--ignore-user-config` and no `mcp_servers` entries (no MCP server), `--sandbox read-only`, every command tool off (`shell_tool`, `unified_exec`, `view_image`) and the other tools that are on by default (`apps`, `plugins`, `multi_agent`, `image_generation`, `browser_use`, `computer_use`) off with `--disable`; web search is off unless `--search` is given. Effort goes as `-c model_reasoning_effort="<level>"`.
+  - Athena stops the run at the first tool call it sees (a `tool_use` block from Claude Code, any Codex item other than its message or reasoning), and the draft is "not verified".
+- `checker: owner_ai` runs the check on the case owner's own AI with their sign-in (the same `run_env` as their chats), under their background rules: their switch on, not paused, under their daily limit (`background_checks` counts checks apart from `background_runs`). Their model and effort come from their account page (`check_model`, `check_effort`); their effort falls back to `verification.effort`. When their AI can't be used, `model` (when set) checks instead.
+  - **Antigravity** (a person's own only; `verification.model` can't name it): the person's `mcp_config.json` lists no MCP server, `antigravity-cli/settings.json` also denies `mcp(*)`, every permission request is refused, and any tool call other than agy thinking stops the check ("the checker tried to use a tool"). Their `check_model` and effort are set on the session when agy offers them: an effort it doesn't offer is skipped, a model it doesn't offer fails the check with "Antigravity model '…' isn't available for this Google account. It offers: …".
+- Each check is recorded in `agent_runs` with origin `verify`: provider, model, effort, and `for <user id>` for a person's own AI (those start with `personal:` and stay out of the team budget), with its tokens and tool calls. No token or key is recorded.
+- Gemini's OpenAI-compatible endpoint is not sent `reasoning_effort` (it would change the writer's requests too).
 
 ## Setup
 
@@ -339,6 +377,8 @@ Tested with Claude Code 2.1.312 and Codex CLI 0.163.0. Both CLIs change quickly;
 | Connect your AI: "isn't installed on the Athena server" | Install `claude` / `codex` on the server (Docker: `AGENTS=claude,codex`), or point `ATHENA_CLAUDE_CLI` / `ATHENA_CODEX_CLI` at it. |
 | Connect your AI: "Claude refused this token" | The token expired or was revoked. Run `claude setup-token` again and paste the new one. |
 | Connect your AI: Codex is signed out | Press Sign in with ChatGPT again (the code lasts 15 minutes), or use an OpenAI API key. |
+| Connect your AI: Antigravity is signed out | Press Sign in with Google again and paste the code Antigravity's page shows. |
+| A chat says "Antigravity tried to use one of its own tools" | agy tried a command, a file or the web on the server, which Athena refuses. Ask again; it usually answers with Athena's tools the next time. |
 | A person's chats don't use their AI | Check Use for my chats on their Connect your AI page, and that an Admin still allows that AI (Settings → Background → Team AI). |
 | OpenRouter returns 404 for the model | The slug is wrong or retired. Copy it exactly from openrouter.ai/models, e.g. `anthropic/claude-sonnet-5.5`. |
 | A local model answers without calling tools, or prints tool JSON as text | The model doesn't handle tool calling well. Pick one that supports tools (Ollama tags them `tools`). |

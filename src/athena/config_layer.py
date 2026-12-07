@@ -222,7 +222,8 @@ def _is_model(t: Any) -> bool:
 def _choices(path: str, values: tuple[Any, ...]) -> list[tuple[str, str]]:
     if path.endswith("provider"):
         return [(str(v), config_help.PROVIDER_LABELS.get(str(v), str(v))) for v in values]
-    return [(str(v), str(v)) for v in values]
+    named = config_help.CHOICE_LABELS.get(path, {})
+    return [(str(v), named.get(str(v), str(v))) for v in values]
 
 
 def spec_for(path: str, name: str, info: Any) -> FieldSpec:

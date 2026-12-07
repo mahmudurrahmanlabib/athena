@@ -109,6 +109,31 @@ Behind `features: {no_reply_needed: true}` (`src/athena/no_reply.py`, plan 034).
 - **Always a person.** The proposal is created at L3, or the first level above it the policy holds for a person; a product's levels can't lower it. The close itself refuses to run without a person's recorded approval. A new customer message, a teammate's reply or a close in the helpdesk sets a waiting proposal aside. On approval Athena checks again, in its own record and live in FreeScout or Crisp (the poll can be minutes behind), that nobody wrote since; if someone did, or the helpdesk can't be read, nothing is closed and the case is flagged. A proposal can't be edited, only approved or rejected.
 - **Before turning it on.** Set `policy.auto_acknowledge: false` (or use `owner_sla`), or a new ticket is acknowledged at intake before Athena can judge it. Crisp's token needs the scope `website:conversation:states`.
 
+### Draft verification
+
+Behind `features: {draft_verification: true}` (`src/athena/verification.py`, plan 040). One model investigates and writes a reply, so a wrong claim could reach the reviewer unchallenged. With the flag on, a second model reads each new customer reply (reply, question, resolution, community post) before reviewers are told about it. It lists every factual claim and says whether the draft's own evidence supports it.
+
+- **What people see.** Each approval card (console, chat app, Slack, Mattermost, Telegram) shows how many claims are supported, unsupported and unverifiable, and quotes the unsupported ones. The console and chat app list every claim with the evidence numbers it rests on.
+- **Unsupported claims.** A claim with no evidence, or one marked supported without naming an evidence item, counts as unsupported. The draft's confidence is capped at `verification.confidence_ceiling` (default 0.5) and the card warns the reviewer. The draft is never rejected or held back.
+- **Not verified.** A failure, a timeout (`verification.timeout_seconds`, default 60) or an answer that isn't exactly the JSON asked for leaves the draft marked "Not verified", with the reason. It still goes to reviewers at once.
+- **Once per revision.** A new revision from Athena is checked again. A person's edit is shown as "not verified (edited)"; it is not sent to the model.
+- **Safe by design.** The checker has no tools. The draft, its evidence and the customer's messages are passed as marked data, and its claims are bounded (20 kept, 300 characters each) and escaped on every card. The check isn't part of the content hash, so approving and sending work as before.
+- **Which model.** `verification.model` names one of the `models:` ids (default: the main model, when it is an API model). It may be the team's Claude Code or Codex (plan 042): the check then runs with no tools at all (no Athena MCP server, built-in tools off), and a check that calls a tool anyway ends as "not verified". `verification.effort` sets how hard it thinks. Each check is an agent run with origin `verify`, so its model and tokens show in `/api/usage`; the adoption numbers leave it out.
+- **Each owner's own AI.** With `verification.checker: owner_ai`, each draft is checked on the own Claude Code, Codex or Antigravity of the person who owns the case, with their sign-in only, only while their "Draft my waiting tickets on my AI" switch is on, and counted against their daily limit (checks are counted apart from background drafts). Each person picks the model and effort for their checks on their account page. When their AI can't be used (not connected, switched off, paused, over the limit, no owner), the team checker runs if `verification.model` is set, else the draft is "not verified" with the reason.
+- **Who checked.** The card says which agent, model, effort and whose account ran the check, and says so when the checker is the model that wrote the draft. `verification.not_the_writer: true` refuses that: the draft is "not verified" instead (or, for an owner's AI, the team checker runs).
+- **Not checked.** Acknowledgments, surveys and follow-ups (templates), "no reply needed" proposals, internal notes, and drafts that policy sends without a person.
+
+```yaml
+features: {draft_verification: true}
+verification:
+  model: haiku             # an id from models:; unset = the main model
+  timeout_seconds: 60
+  confidence_ceiling: 0.5
+  # checker: owner_ai      # each case owner's own Claude Code, Codex or Antigravity; `model` is then the fallback
+  # effort: medium         # low | medium | high | xhigh | max; unset = the model's own
+  # not_the_writer: true   # never let the model that wrote a draft check it
+```
+
 ## Knowledge and memory
 
 - **Statuses.** `verified` entries are authoritative. `proposed` entries come from Athena and wait for review. `rejected` and `deprecated` are kept for history.
@@ -192,6 +217,18 @@ Behind `features: {risk_flags: true}`. Flags are internal badges (VIP, At risk, 
   - `flags` in the case record (the API, and what the model sees)
   - `GET /api/flags`, `POST /api/flags/cases/{id}` (a person flags), `POST /api/flags/{id}/clear`
   - `GET /api/flags/customers/{id}` (the customer's badges) and `POST /api/flags/customers/{id}/vip`
+
+## Customer technical level
+
+Behind `features: {customer_technical_level: true}` (`src/athena/technical_level.py`, plan 039). Some customers are developers, others are site owners who need plain steps. A person records each customer's level and Athena writes replies to match.
+
+- **Levels.** `beginner` (plain words, numbered click-by-click steps, no code), `intermediate` (exact settings and menus, a term explained once) and `expert` (settings, paths, commands, code and the root cause, no hand-holding). Not set: written as for an intermediate reader. The rules are part of the customer-care hat while the flag is on.
+- **Who sets it.** Anyone who works cases (Admins, Leads and Engineers by default; never a Viewer), for a customer with a case they may see. On the case page, under the customer, pick a level and Save; "Not set" clears it.
+- **What the model sees.** `customer.meta.technical_level` in the case record, only one of the three values.
+- **The model only suggests.** `suggest_technical_level` (L1) records a suggestion with a one-line reason (at most 200 characters, treated as untrusted). It changes nothing until a person presses Confirm on the case page; Dismiss drops it. Setting the level by hand settles a waiting suggestion. The model never sees the suggestion, and no other tool writes the level.
+- **Audited** as `customer.technical_level_set`, `_cleared`, `_suggested`, `_confirmed` and `_dismissed`.
+- **API.** `GET /api/customers/{id}/technical-level` (the level and any suggestion), `POST /api/customers/{id}/technical-level` with `{level}` (`null` clears), `POST .../confirm` with `{level}` (the level the person saw; refused with 409 if it changed) and `POST .../dismiss`. All answer 404 while the flag is off.
+- **Off.** No tool, no case-page section, no snapshot field (a saved level stays in the database but is not shown), and the customer-care hat reads as before. Changing the flag takes a restart, like other flags.
 
 ## Routine work at set levels
 
@@ -282,6 +319,8 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 - `--proactive` also runs the full loop.
 
 **MCP server** (`athena mcp-serve`): Athena's tools for Claude Desktop, Claude Code, Codex, or Cursor, behind the same gate.
+
+**Remote MCP** (`features: {remote_mcp: true}`): `<public_url>/mcp` with OAuth against Athena accounts, so each person uses Athena as themselves from their own claude.ai, Claude Desktop, Claude Code, Codex, Cursor or Google Antigravity. Your account → Connected apps lists and disconnects them. See [BYO_CLAUDE.md](BYO_CLAUDE.md) and [BYO_ANTIGRAVITY.md](BYO_ANTIGRAVITY.md).
 
 **CLI**
 
@@ -375,6 +414,7 @@ A new connector is a small Python class: `poll`, `handle_webhook`, `deliver`, `n
 | `openai` | OpenAI or any compatible endpoint, including fully local models through Ollama, vLLM, or LM Studio |
 | `claude-code` | your Claude Pro/Max plan, through the signed-in Claude Code CLI with its built-in tools disabled |
 | `codex` | your ChatGPT plan, through the signed-in Codex CLI in a read-only sandbox |
+| Antigravity | a person's own Google account, through Google's `agy` CLI with only Athena's tools allowed; each person's own AI only, off until an Admin turns it on |
 
 Approvals and the autonomy gate behave the same on every provider. Every run is recorded with token counts. See [PROVIDERS.md](PROVIDERS.md).
 

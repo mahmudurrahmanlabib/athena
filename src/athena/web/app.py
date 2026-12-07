@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from .. import permissions
+from .. import permissions, verification
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
@@ -77,6 +77,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["evidence_view"] = evidence_view  # a draft's evidence is plain lines or {claim, source, link, checked}
+    templates.env.filters["verification_view"] = verification.view  # the claim check of a draft's revision, if one ran
 
     @app.middleware("http")
     async def _revalidate_static(request: Request, call_next: Any) -> Response:
@@ -518,6 +519,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     inbox = inbox_web.install(app, athena, templates=templates, page=page, require=reviewer, check_csrf=check_csrf)
 
     overview_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf, inbox=inbox)  # / by role, Health actions, retention
+    from . import technical_level as technical_level_web  # /api/customers/{id}/technical-level: customer_technical_level
+
+    technical_level_web.install(app, athena, require=reviewer, check_csrf=check_csrf)
 
     @app.get("/cases/{case_id}", response_class=HTMLResponse)
     async def case_page(case_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
@@ -530,7 +534,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         with athena.db.session() as s:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
         return page(request, "case.html", r, snap=snap, drafts=drafts, case_links={case_id: snap["case"].get("link")},
-                    sla=sla_row(r, case_id))
+                    sla=sla_row(r, case_id), tech=technical_level_web.case_view(athena, r, (snap["customer"] or {}).get("id")))
 
     def sla_row(r: Reviewer, case_id: str) -> dict[str, Any] | None:
         """Round 10: where this ticket stands on the SLA queue, for this person (owner_sla.queue), or None."""

@@ -70,6 +70,7 @@ from .techwatch.runner import TechWatch
 from .tooling import Tool, ToolContext
 from .tools import PermissionFn, Toolbox, case_snapshot, incident_snapshot
 from .upkeep import Upkeep
+from .verification import Verifier
 
 log = logging.getLogger("athena")
 
@@ -172,6 +173,7 @@ class Athena:
         for tool in self.learning.tools():
             self.toolbox.register(tool)
         self.brain = Brain(config, self.toolbox, self.db, client)
+        self.verifier = Verifier(self, client)  # a second model checks a reply's claims (features.draft_verification)
         self.techwatch = TechWatch(self)  # off until `features: {vuln_watch: true}`
         self.feedback = Feedback(self)  # off until csat_survey, voice_of_customer or review_prompts is on
         self.riskflags = RiskFlags(self)  # off until `features: {risk_flags: true}`

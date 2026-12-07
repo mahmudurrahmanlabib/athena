@@ -1,10 +1,10 @@
 // Which product a new chat starts in, and on which of the person's own AI. One product selection for the whole chat
 // app (the sidebar's switcher, the composer's chip, "What needs you" and the Athena tab's views): these are its rules,
 // and athena-product.js keeps it in the store. A person's chats with Athena run only on their own Claude Code or Codex
-// (`personal:claude-code`, `personal:codex`, from Athena's GET /api/me/ai). No imports, so the server's tests can run
+// (`personal:claude-code`, `personal:codex`, `personal:antigravity`, from Athena's GET /api/me/ai). No imports, so the server's tests can run
 // it with node. Athena-specific (this fork).
 
-export const OWN_AI = ['personal:claude-code', 'personal:codex']; // Claude Code first, then Codex
+export const OWN_AI = ['personal:claude-code', 'personal:codex', 'personal:antigravity']; // Claude Code, Codex, then Antigravity
 export const isOwnAi = (value) => OWN_AI.includes(String(value || ''));
 const providerOf = (value) => String(value || '').replace(/^personal:/, '');
 
