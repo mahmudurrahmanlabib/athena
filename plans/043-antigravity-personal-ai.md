@@ -6,7 +6,8 @@
 
 ## Status
 
-- **Result**: STOPPED AT THE GATE. Nothing built; this plan records the findings, the options and a recommendation.
+- **Result**: STOPPED AT THE GATE for a server-side provider. Nothing built. The owner requires the person's own
+  subscription, so issue #75 was rewritten to a runner on the person's own machine (see "Update" at the end).
 - **Priority**: P2 (part of the team uses Gemini; Claude Code and Codex already work)
 - **Effort**: none spent on code. Option B below is S; option C is M.
 - **Depends on**: personal AI (`ai_connections.py`, plans 016, 017, 032)
@@ -139,9 +140,59 @@ Notes:
    one live check first: `agy -p --settings <file>` with an `mcpServers` entry and deny rules, under an empty `HOME`,
    with an API key.
 
+## Update: the subscription is a must (owner, 2026-12-07)
+
+The owner ruled that people must use their own Antigravity subscription through the official CLI, and that handing
+work over like a subagent task is acceptable. Options A to C don't meet that. D can't run on Athena's server. So the
+work moves to where the person is signed in.
+
+**How T3 Code does it.** This was checked read-only, from the strings in the installed T3 Code (Nightly) bundle.
+T3 Code has an `antigravity` provider. It starts the official `agy` over the Agent Client Protocol (registry id
+`antigravity-acp`; it checks the server version `agy_acp_server_*` and supports `>=1.5.1 <2`). That happens on the
+person's own computer. Its sign-in methods are `oauth-personal` ("Google account", the default), `oauth-business`,
+`gemini-api-key` and `agent-platform`. The sign-in stays in the person's keyring, and T3 Code never reads it. That
+matches what section 6 permits: "running the unmodified Antigravity harness through its supported interfaces",
+"calling it as a tool or subagent from another harness, using the Antigravity CLI in headless mode", "wrapping it
+with a third-party user interface (e.g., via agent client protocol)".
+
+**The shape now in issue #75:**
+
+- A small runner runs on the person's computer (`athena runner`). It is signed in to Athena with the same OAuth as
+  `/mcp`, so it acts only as that person, and it connects out to Athena.
+- The runner takes tasks and runs each one with the official `agy` under the person's own Google sign-in:
+  - `agy -p` or `agy acp`
+  - `stream-json` output, plus `--model`, `--effort` and `--print-timeout`
+  - an empty work folder
+  - only Athena's `/mcp` attached
+  - deny rules for every built-in tool kind
+  - the run is refused if a built-in tool appears
+- Athena stores no Google credential. Disconnect revokes the runner's grant.
+- Background work follows the existing rules (`background_ok`, daily cap, own tickets) and runs only while the runner
+  is online. Otherwise the task expires.
+
+**Does calling the official CLI cause a problem?** Not when the unmodified `agy` runs on the person's own machine,
+signed in by them, for their own work. That is the permitted use above. The problems would come from:
+
+1. copying or storing their Google token anywhere else, Athena's server included (6(a));
+2. one person's entitlement doing work for others, for example a shared runner (6(c));
+3. driving `agy` turn by turn as a bare model endpoint (6(b)); `agy` runs its own loop with Athena's tools, so this
+   design doesn't do that.
+
+Also left to the person and the Admin:
+
+- Section 4 makes the person responsible for the agent's actions. Athena's approval gate still holds every
+  customer-facing step.
+- Sections 3 and 5 (see plan 041): Google records interactions and reviewers may see them. Whether ticket text may
+  go there is the Admin's call.
+- Business accounts follow their administrator's terms.
+
+**Left open for the build** (in the issue): `--settings` with an MCP entry versus a temporary home folder versus
+`agy acp`, checked once on a signed-in machine; and an always-on machine of the person's own for background work.
+
 ## Files
 
 `plans/043-antigravity-personal-ai.md` (this file), `plans/PROGRESS.md` (one row). No code, docs or tests changed.
+Issue #75 body rewritten (runner design).
 
 ## Deploy notes
 
