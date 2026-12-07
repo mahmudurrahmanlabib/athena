@@ -1,12 +1,12 @@
 """Bring your own Claude (PRD R17): Athena as a remote MCP server, with OAuth 2.1 against Athena's own accounts.
 
 An engineer adds `https://<athena>/mcp` as a custom connector in their own Claude (claude.ai, Claude Desktop, Claude
-Code) and signs in with their Athena account. Claude's reasoning runs in their session, on their plan; Athena supplies
-the queue, the context and the gate:
+Code) or their own Google Antigravity (docs/BYO_ANTIGRAVITY.md) and signs in with their Athena account. The app's
+reasoning runs in their session, on their plan; Athena supplies the queue, the context and the gate:
 - every tool call runs as that person, through athena.toolbox (the L0–L5 gate and their scope, PRD R18) and the
   Dispatcher (approvals up to their level for that product), and is audited with their id;
-- Athena never asks for, stores or proxies claude.ai credentials. The only credentials here are Athena's own: the
-  person's Athena password (on Athena's sign-in page) and the OAuth tokens Athena issues.
+- Athena never asks for, stores or proxies claude.ai, Google or Antigravity credentials. The only credentials here are
+  Athena's own: the person's Athena password (on Athena's sign-in page) and the OAuth tokens Athena issues.
 
 The OAuth pieces are the MCP SDK's (metadata, dynamic client registration, /authorize, /token, /revoke, bearer
 middleware); this module is the provider behind them: clients, consent requests, codes and tokens in the database
@@ -138,7 +138,7 @@ class AthenaOAuthProvider:
         with self.db.session() as s:
             req = s.get(OAuthRequest, request_id)
             if req is None or req.used or req.expires_at < now():
-                raise ValueError("this sign-in request expired; start again from your Claude app")
+                raise ValueError("this sign-in request expired; start again from your app")
             req.used = True
             p = dict(req.params)
             client_id = req.client_id
@@ -236,9 +236,13 @@ class AthenaOAuthProvider:
         with self.db.session() as s:
             rows = list(s.scalars(select(TokenRow).where(TokenRow.user_id == user_id, TokenRow.kind == "refresh",
                                                          TokenRow.revoked_at.is_(None), TokenRow.expires_at > now())))
-            names = {c.client_id: c.info.get("client_name") for c in s.scalars(select(OAuthClient).where(
+            infos = {c.client_id: dict(c.info) for c in s.scalars(select(OAuthClient).where(
                 OAuthClient.client_id.in_({r.client_id for r in rows})))} if rows else {}
-        return [{"grant_id": r.grant_id, "client_id": r.client_id, "client_name": names.get(r.client_id) or r.client_id,
+        # The name is whatever the app said when it registered: shown, never trusted. The sign-in host is where Athena
+        # sends this app's codes, so it tells a real Antigravity (antigravity.google) from an app that only says so.
+        return [{"grant_id": r.grant_id, "client_id": r.client_id,
+                 "client_name": infos.get(r.client_id, {}).get("client_name") or r.client_id,
+                 "redirect_host": urlparse(str((infos.get(r.client_id, {}).get("redirect_uris") or [""])[0])).netloc,
                  "since": r.created_at.isoformat() + "Z", "expires_at": r.expires_at.isoformat() + "Z"} for r in rows]
 
     def _issue(self, client_id: str, user_id: str, grant_id: str, scopes: list[str], resource: str | None) -> OAuthToken:

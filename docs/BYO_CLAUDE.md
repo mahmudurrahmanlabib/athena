@@ -3,7 +3,7 @@
 Each person brings their own AI account; the Admin doesn't provide one login for everyone. There are two ways, and a person can use both:
 
 1. **Connect your AI** (inside Athena). Each person connects their own Claude Code (Claude Pro or Max plan) or Codex (ChatGPT plan, or an OpenAI API key), and Athena thinks with it in **their own chats**: the chat app, the console chat and their "Hello Athena" DMs. See [Connect your AI](#connect-your-ai) below and [docs/PROVIDERS.md](PROVIDERS.md#each-persons-own-ai) for the details.
-2. **Athena in your Claude app** (outside Athena). Athena is a **remote MCP server**: you add it to claude.ai, Claude Desktop, Claude Code, Codex or Cursor and sign in with your **Athena** account. The rest of this page up to "Background work" is about this one.
+2. **Athena in your Claude app** (outside Athena). Athena is a **remote MCP server**: you add it to claude.ai, Claude Desktop, Claude Code, Codex or Cursor and sign in with your **Athena** account. The rest of this page up to "Background work" is about this one. Google Antigravity connects to the same server: see [BYO_ANTIGRAVITY.md](BYO_ANTIGRAVITY.md).
 
 Either way your plan only runs your own work, and Athena supplies the queue, the context, the rules and the audit trail (PRD R17).
 
