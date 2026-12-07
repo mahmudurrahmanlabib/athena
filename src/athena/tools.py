@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 from sqlalchemy import or_, select
 
-from . import investigations, no_reply, permissions, product_voice
+from . import investigations, no_reply, permissions, product_voice, technical_level
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
 from .helpdesk import is_team_reply
 from .identity import Principal, read_only, read_only_words
@@ -311,7 +311,8 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
             "waiting_since": _iso(case.waiting_since), "last_reply_by": case.last_reply_by,
             "number": case.external_number, "link": athena.connectors.case_link(case), "meta": case.meta,
         },
-        "customer": {"id": customer.id, "name": customer.name, "email": customer.email, "meta": customer.meta} if customer else None,
+        "customer": {"id": customer.id, "name": customer.name, "email": customer.email,
+                     "meta": technical_level.for_model(customer.meta, on=technical_level.enabled(athena))} if customer else None,
         "messages_newest_first": [
             {"direction": m.direction, "author": m.author, "at": _iso(m.created_at), "untrusted": m.direction == "inbound",
              "body": TEAM_REPLY_NOTE if is_team_reply(m) else redact(m.body)[:6000]}
@@ -716,4 +717,5 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
              schema({"case_id": S, "hours": {"type": "number"}, "text": S}, ["case_id", "hours", "text"]),
              schedule_reminder, Level.DIAGNOSE, "other"),
         *no_reply.tools(athena),  # features.no_reply_needed: propose closing what needs no answer; a person approves
+        *technical_level.tools(athena),  # features.customer_technical_level: suggest a level; a person confirms it
     ]

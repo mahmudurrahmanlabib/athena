@@ -196,6 +196,7 @@ FEATURES: dict[str, str] = {
     "helpdesk_send_guard": "FreeScout replies: the conversation is read right before posting (gone, spam, deleted, draft, closed or not brought in: not sent), a lost answer is checked instead of resent, and replies go out as the approver",
     "no_reply_needed": "Athena can propose closing spam and other messages that need no answer; a person approves and nothing is sent",
     "external_investigation": "Remote MCP: a person's own agent finds a case by its helpdesk ticket and hands over its investigation as a draft for approval (investigations.py). Needs remote_mcp",
+    "customer_technical_level": "A person sets each customer's technical level (beginner, intermediate, expert) and replies are written to match; Athena may only suggest one for a person to confirm (technical_level.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -241,6 +242,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "helpdesk_send_guard": ("connector:freescout",),
     "no_reply_needed": (),
     "external_investigation": ("feature:remote_mcp",),
+    "customer_technical_level": (),
 }
 
 
