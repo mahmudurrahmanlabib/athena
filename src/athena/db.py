@@ -183,7 +183,7 @@ class Outbound(Base):
     idempotency_key: Mapped[str] = mapped_column(String(200), unique=True)
     connector: Mapped[str | None] = mapped_column(String(64))
     destination: Mapped[str | None] = mapped_column(String(300))
-    status: Mapped[str] = mapped_column(String(16), default="reserved")  # reserved | sent | failed
+    status: Mapped[str] = mapped_column(String(16), default="reserved")  # reserved | sending | sent | failed | unknown | refused
     provider_ref: Mapped[str | None] = mapped_column(String(300))
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(Text, default="")

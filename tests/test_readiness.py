@@ -109,6 +109,7 @@ def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_wai
         "helpdesk_drafts": ["a FreeScout connection"],
         "slack_people": ["a Slack bot connection"],
         "knowledge_repo": ["a GitHub connection"],
+        "helpdesk_send_guard": ["a FreeScout connection"],
     }
     assert readiness_of(athena)["owner_sla"] == {"ready": True, "waiting_for": []}  # nothing to wait for
     off = build(tmp_path / "off", monkeypatch, features={"review_prompts": True})

@@ -719,6 +719,14 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     settings["bring_in"] = sorted(ticked, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else 0, x))
                     remove = ["mailbox_id"]  # the one-mailbox setting gives way to the list
                     settings.pop("mailbox_id", None)
+            # Sending (plan 037): only known values; an emptied mailbox list means any mailbox again.
+            for key, allowed in (("sending", ("on", "off")), ("unmapped_sender", ("fallback", "refuse"))):
+                if key in settings and str(settings[key]).lower() not in allowed:
+                    return back(here, error=f"{key} is {' or '.join(allowed)}")
+                if key in settings:
+                    settings[key] = str(settings[key]).lower()
+            if current is not None and "send_mailboxes" in data and not settings.get("send_mailboxes"):
+                remove = [*(remove or []), "send_mailboxes"]
             owner = str(data.get("belongs") or "")
             if owner in ("me", "team") or owner.startswith("team:"):
                 fields = {"owner_user_id": p.id if owner == "me" else None,

@@ -47,6 +47,14 @@ class WebhookReply:
     events: list[InboundEvent] = field(default_factory=list)
 
 
+class SendRefused(Exception):
+    """The connector would not send this item (a guardrail said no). Nothing left Athena: the draft goes back to review."""
+
+
+class DeliveryUnknown(Exception):
+    """The send may or may not have reached the customer, and the connector could not tell which. Never retried alone."""
+
+
 @dataclass
 class ConnectorContext:
     db: Database

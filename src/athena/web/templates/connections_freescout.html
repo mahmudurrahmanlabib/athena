@@ -38,6 +38,16 @@
           <input type="text" id="f-user_id" name="user_id" value="{{ s.get('user_id', '') }}" inputmode="numeric" placeholder="The FreeScout user id approved replies come from"{% if read_only %} disabled{% endif %}>
         {%- endif %}</label>
       </div>
+      <h3 class="eyebrow" id="sending">Sending</h3>
+      <div class="form-rows">
+        <label class="frow" for="f-sending"><span class="frow-label">Send replies</span>
+          <select id="f-sending" name="sending"{% if read_only %} disabled{% endif %}><option value="on"{% if (s.get('sending') or 'on')|string|lower not in ('off', 'false') %} selected{% endif %}>On</option><option value="off"{% if (s.get('sending') or 'on')|string|lower in ('off', 'false') %} selected{% endif %}>Off: nothing is sent, cases still come in</option></select></label>
+        <label class="frow" for="f-send_mailboxes"><span class="frow-label">Replies may go to mailboxes</span>
+          <input type="text" id="f-send_mailboxes" name="send_mailboxes" value="{{ (s.get('send_mailboxes') or [])|join(', ') }}" placeholder="Empty: any mailbox. Mailbox ids, comma separated"{% if read_only %} disabled{% endif %}></label>
+        <label class="frow" for="f-unmapped_sender"><span class="frow-label">When the approver has no FreeScout user</span>
+          <select id="f-unmapped_sender" name="unmapped_sender"{% if read_only %} disabled{% endif %}><option value="fallback"{% if s.get('unmapped_sender') != 'refuse' %} selected{% endif %}>Send as the user above</option><option value="refuse"{% if s.get('unmapped_sender') == 'refuse' %} selected{% endif %}>Don't send</option></select></label>
+      </div>
+      <p class="cx-note">A reply on a conversation in a mailbox not listed here is not sent, and its draft waits for review again. Replies go out as the person who approved them only with <code>features: {helpdesk_send_guard: true}</code>.</p>
       <fieldset class="cx-section cx-fieldset"><legend class="field-label">Belongs to</legend>
         <div class="choices">
           {{ ui.choice('belongs', 'team', 'The whole team', 'Everyone who works this product sees its cases.', checked=not conn.owner_user_id and not conn.shared_with_team_id) }}
@@ -115,7 +125,7 @@
     </div>
   </div></div>
   {% call ui.dev_details() %}
-  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'freescout' if mode == 'api' else 'freescout_mcp' }}</code>. Settings: <code>url</code>, <code>user_id</code>, <code>mailbox_products</code> (mailbox id → product), <code>bring_in</code> (the mailbox ids pulled; without it the mapped ones, or every mailbox while none is mapped), <code>mailbox_id</code> (one mailbox only); secrets <code>api_key</code>, <code>webhook_secret</code> (sent as the <code>X-Athena-Secret</code> header).</span>
+  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'freescout' if mode == 'api' else 'freescout_mcp' }}</code>. Settings: <code>url</code>, <code>user_id</code>, <code>mailbox_products</code> (mailbox id → product), <code>bring_in</code> (the mailbox ids pulled; without it the mapped ones, or every mailbox while none is mapped), <code>mailbox_id</code> (one mailbox only), <code>send_mailboxes</code> (the mailbox ids replies may go to), <code>sending</code> (<code>off</code>: nothing is sent), <code>unmapped_sender</code> (<code>fallback</code> or <code>refuse</code>), <code>allow_http</code> (only in athena.yaml: a FreeScout reached over plain http); secrets <code>api_key</code>, <code>webhook_secret</code> (sent as the <code>X-Athena-Secret</code> header).</span>
   {% endcall %}
 </aside>
 </div>

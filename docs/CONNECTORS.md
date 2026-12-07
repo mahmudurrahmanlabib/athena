@@ -28,7 +28,7 @@ raw list.
 
 | type | In | Out | Settings |
 |---|---|---|---|
-| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`) |
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout") |
 | `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders` |
 
 Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
@@ -110,6 +110,33 @@ Until this connector shipped, the n8n workflow "Klasio AppSumo - Q&A alerts (Sla
 2. Compare a day of alerts: every question and customer reply should appear both in n8n's Slack and Telegram alerts and as an Athena case.
 3. In n8n, open the workflow and toggle it **inactive**, or unpublish it. Keep it rather than deleting it, so you can switch back.
 4. If anything still posts AppSumo items to `POST /api/events` with `source: appsumo`, remove that too, or it will duplicate cases.
+
+### Sending through FreeScout
+
+The API key can post as any user in any mailbox, so the `freescout` connector has its own guardrails. A refused
+reply is not a failure: nothing is posted, the draft waits for review again (its approvals for that revision are
+withdrawn), the reason is written on the case and audited as `dispatch.refused`.
+
+- `send_mailboxes: [15]`: replies (and helpdesk drafts) go only to conversations in these mailboxes, read live from
+  FreeScout right before posting, so a conversation moved to another mailbox is refused too. Empty or unset: any
+  mailbox. Independent of `bring_in`: a mailbox can be brought in and still not be sendable.
+- `sending: off`: nothing is posted; intake, assignment and helpdesk drafts carry on.
+- `allow_http: true`: accept an `http://` address (refused otherwise, since the API key travels on every request).
+  Redirects are never followed.
+- Every reply's text is HTML-escaped before line breaks become `<br>`, so markup in a draft arrives as text.
+  `<name>_get_conversation` marks its output untrusted and drops scripts and styles.
+
+With `features: {helpdesk_send_guard: true}`:
+
+- The conversation is read right before posting, and nothing is posted when it is gone, a draft, deleted, spam,
+  closed, or in a mailbox the connection doesn't bring in. The refusal says which.
+- A send whose answer is lost (timeout, connection reset, 5xx) is checked against the conversation: a reply with the
+  same words written since the send started means `sent`; otherwise the Outbound is `unknown`, the team gets a
+  `delivery_unknown` notice, and Athena doesn't retry. Any later send on that case first looks for the same words
+  in a reply since the first attempt and refuses when it finds them.
+- A reply goes out as the approver's FreeScout user when Athena knows it (their own FreeScout connection, or the
+  same email) and that user can open the mailbox (`GET /api/mailboxes?userId=`). Otherwise `unmapped_sender`
+  decides: `fallback` (default) sends as `user_id`, `refuse` sends nothing. `dispatch.sent` records `sent_as`.
 
 ### FreeScout without the API module
 
