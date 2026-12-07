@@ -72,14 +72,16 @@ def install(app: FastAPI, athena: Athena, *, require: Callable[..., Reviewer], c
     async def set_level(customer_id: str, payload: dict[str, Any], r: Reviewer = Depends(require)) -> dict[str, Any]:
         """{level: beginner|intermediate|expert} sets it; {level: null} clears it."""
         changing(customer_id, r)
-        level = payload.get("level") or None
+        if "level" not in payload:  # only an explicit null or "" clears it; a body without the key changes nothing
+            raise HTTPException(400, "send {level: beginner|intermediate|expert}, or {level: null} to clear it")
+        level = None if payload["level"] in (None, "") else payload["level"]
         return run(lambda: tl.set_level(athena, customer_id, level, actor=r.id))
 
     @app.post(base + "/confirm", dependencies=[Depends(on)])
     async def confirm(customer_id: str, payload: dict[str, Any] | None = None, r: Reviewer = Depends(require)) -> dict[str, Any]:
         """Apply the model's pending suggestion. {level?}: the level the person saw; refused if it changed since."""
         changing(customer_id, r)
-        expected = (payload or {}).get("level") or None
+        expected = (payload or {}).get("level")  # None: not named. Anything else must be the waiting suggestion's level
         return run(lambda: tl.settle(athena, customer_id, confirm=True, actor=r.id, expected=expected))
 
     @app.post(base + "/dismiss", dependencies=[Depends(on)])
@@ -94,7 +96,7 @@ def install(app: FastAPI, athena: Athena, *, require: Callable[..., Reviewer], c
         check_csrf(r, token)
         with athena.db.session() as s:
             case = s.get(Case, case_id)
-        if case is None or not scope_for(athena.identity.get(r.id)).allows_case(case):
+        if case is None or case.org_id != athena.config.organization_id or not scope_for(athena.identity.get(r.id)).allows_case(case):
             raise HTTPException(404, f"unknown case {case_id}")
         try:
             if not case.customer_id:

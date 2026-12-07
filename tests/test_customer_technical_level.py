@@ -59,7 +59,9 @@ async def test_a_person_sets_and_clears_the_level_through_the_api(tmp_path):
         r = client.post(url, json={"level": "expert"}, auth=LEAD)
         assert r.status_code == 200 and r.json()["level"] == "expert" and r.json()["label"] == "Expert"
         assert meta(athena, customer_id)["technical_level"] == "expert"
-        assert client.post(url, json={"level": "wizard"}, auth=LEAD).status_code == 400
+        # Only an explicit null (or "") clears it: a body without the key, or another empty value, is refused.
+        for bad in ({"level": "wizard"}, {}, {"level": False}, {"level": 0}, {"level": []}):
+            assert client.post(url, json=bad, auth=LEAD).status_code == 400, bad
         assert meta(athena, customer_id)["technical_level"] == "expert"
         r = client.post(url, json={"level": None}, auth=LEAD)
         assert r.status_code == 200 and r.json()["level"] is None
@@ -128,7 +130,9 @@ async def test_a_suggestion_is_not_applied_until_a_person_confirms_it(tmp_path):
         assert "Athena suggests <b>Expert</b>: Pasted a PHP stack trace" in page
         url = f"/api/customers/{customer_id}/technical-level"
         # Confirming what the person saw: a changed suggestion is refused.
-        assert client.post(url + "/confirm", json={"level": "beginner"}, auth=LEAD).status_code == 409
+        for stale in ("beginner", "", False, 0):
+            assert client.post(url + "/confirm", json={"level": stale}, auth=LEAD).status_code == 409, stale
+        assert "technical_level" not in meta(athena, customer_id)
         r = client.post(url + "/confirm", json={"level": "expert"}, auth=LEAD)
         assert r.status_code == 200 and r.json()["level"] == "expert" and r.json()["suggestion"] is None
         assert client.post(url + "/confirm", json={}, auth=LEAD).status_code == 409  # nothing waits any more
