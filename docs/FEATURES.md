@@ -134,6 +134,32 @@ verification:
   # not_the_writer: true   # never let the model that wrote a draft check it
 ```
 
+### Checking waiting approvals again
+
+A draft is written at one moment; days later its ticket may be answered, closed or gone (`src/athena/recheck.py`, issue #81). On the Approvals page, **Check again** works on one draft, the ticked drafts, or everything the filter shows. It reads where each case stands now (Athena's record, and the FreeScout conversation when the connector can read it) and withdraws the drafts that no longer apply, with the reason. The rest are kept and show when they were last checked.
+
+- **Withdrawn when:** the case is closed (a review invite is kept); the case is resolved and the draft is not a follow-up, resolution, survey or review invite; the customer wrote or a teammate replied after the draft; the conversation is gone, merged or spam in the helpdesk, or closed there. An action draft is also withdrawn after a newer message, a newer draft or a status change. Internal notes don't count. Internal drafts (an engineering issue, a notice) are never withdrawn by a check.
+- **Kept when unsure.** A helpdesk read that fails or times out (`recheck.live_read_timeout_seconds`), or a draft with no case, is kept and counted in the result.
+- **Check and redraft** also asks for a fresh draft on each case that lost its draft and still waits on the team, through the same path as "Draft a reply": one run per case, the hourly per-case cap, and the team limits `recheck.redrafts_per_hour` and `recheck.redrafts_per_day`. The result says how many cases got no new draft and why.
+- **Dismiss** sets aside a selection, or the whole filter, with one reason. Dismissing a whole filter says how many first, and nothing happens when the list changed since. Like Reject it needs a reviewer with the case in view; unlike Reject it doesn't flag the case for Athena to rethink.
+- **Nothing is lost.** A withdrawn or dismissed draft keeps its text, is never sent, and shows on its case with who or what withdrew it, when and why. Each one is audited (`draft.withdrawn`, `draft.dismissed`). Nothing here sends, approves, runs an action or changes a case's status.
+- **Your own agent** can run "check only" through the `check_approvals` tool on Athena's MCP server, as you and within what you can see (with the flag on).
+
+Behind `features: {recheck_approvals: true}`, Athena also does it on its own: resolving or closing a case withdraws its drafts that no longer apply; an action draft older than `recheck.action_max_age_hours` is refused on approval and stays waiting; an approved draft that can't go out because its case closed is withdrawn; and with `recheck.scheduled: true`, "check only" runs on its own over drafts waiting longer than `recheck.scheduled_after_hours`. With the flag off, nothing is withdrawn unless someone asks.
+
+```yaml
+features: {recheck_approvals: true}
+recheck:
+  action_max_age_hours: 24
+  scheduled: false          # true: check only, on its own
+  scheduled_after_hours: 24
+  scheduled_every_minutes: 60
+  scheduled_batch: 50
+  live_read_timeout_seconds: 10
+  redrafts_per_hour: 20
+  redrafts_per_day: 100
+```
+
 ## Knowledge and memory
 
 - **Statuses.** `verified` entries are authoritative. `proposed` entries come from Athena and wait for review. `rejected` and `deprecated` are kept for history.

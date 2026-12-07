@@ -328,6 +328,11 @@ a.ov-card:hover { border-color: var(--line-2); background: var(--bg-elev); }
 .ap-item.open .ap-side .chev { transform: rotate(180deg); }
 .ap-body { border-top: 1px solid var(--line); padding-top: 12px; }
 .ap-open-case { margin: 0 16px 4px; }
+.ap-item.pickable { display: grid; grid-template-columns: auto 1fr; }
+.ap-item.pickable > .ap-body { grid-column: 1 / -1; }
+.ap-pick { display: flex; align-items: center; padding-left: 16px; cursor: pointer; }
+.ap-bar { display: flex; flex-direction: column; gap: 8px; }
+.ap-check { margin: 0 16px 8px; gap: 10px; }
 
 /* Usage: this month */
 .us-card { padding-bottom: 6px; }

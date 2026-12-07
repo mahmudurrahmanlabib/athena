@@ -27,6 +27,8 @@ SECTIONS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("embeddings", "Embeddings", "The embeddings endpoint behind hybrid knowledge search.", ("embeddings",)),
     ("verification", "Claim check", "Who checks a draft's claims against its evidence (features.draft_verification).",
      ("verification",)),
+    ("recheck", "Waiting approvals", "Checking waiting drafts again, and what runs on its own (features.recheck_approvals).",
+     ("recheck",)),
     ("advanced", "Advanced", "Settings most installs never change.", ("diagnostics_allow_private_targets",)),
 )
 
@@ -37,6 +39,14 @@ LABELS: dict[str, str] = {
     "verification.not_the_writer": "Never the model that wrote the draft",
     "verification.timeout_seconds": "Time limit (s)",
     "verification.confidence_ceiling": "Confidence cap for unsupported claims",
+    "recheck.action_max_age_hours": "Oldest action draft that may run (hours)",
+    "recheck.scheduled": "Check waiting drafts on a schedule",
+    "recheck.scheduled_after_hours": "Check drafts waiting longer than (hours)",
+    "recheck.scheduled_every_minutes": "Run the scheduled check every (minutes)",
+    "recheck.scheduled_batch": "Drafts per scheduled run",
+    "recheck.live_read_timeout_seconds": "Helpdesk read time limit (s)",
+    "recheck.redrafts_per_hour": "Redrafts per hour",
+    "recheck.redrafts_per_day": "Redrafts per day",
     "organization_id": "Organization id",
     "organization_name": "Organization name",
     "products": "Products",
