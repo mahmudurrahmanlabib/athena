@@ -13,6 +13,7 @@ When a newer release is deployed, add a second fixture from it rather than repla
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -37,10 +38,22 @@ ROLES_AFTER = {
 }
 
 
+def unistr(text: str) -> str:
+    """SQLite's unistr() (3.50 and later) for a SQLite that lacks it: \\XXXX, \\uXXXX, \\+XXXXXX and \\UXXXXXXXX are
+    code points in hex, and \\\\ is a backslash."""
+    return re.sub(
+        r"\\(?:\\|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|\+([0-9A-Fa-f]{6})|([0-9A-Fa-f]{4}))",
+        lambda m: chr(int(next(g for g in m.groups() if g), 16)) if any(m.groups()) else "\\",
+        text,
+    )
+
+
 def load(path: Path) -> None:
     """The dump into a fresh SQLite file. It writes the full-text table's schema row directly (writable_schema), as
     `sqlite3 .dump` does for virtual tables."""
     conn = sqlite3.connect(path)
+    if sqlite3.sqlite_version_info < (3, 50):  # the dump was written by a newer SQLite, which quotes newlines with unistr()
+        conn.create_function("unistr", 1, unistr, deterministic=True)
     try:
         conn.executescript(DUMP.read_text())
     finally:
