@@ -193,6 +193,7 @@ FEATURES: dict[str, str] = {
     "helpdesk_drafts": "Athena's customer-facing drafts are also saved as a draft reply in the helpdesk ticket (FreeScout), for the ticket's owner",
     "slack_people": "Each person connects their own Slack: their chat can search, read and post as them (each post confirmed)",
     "knowledge_repo": "Verified knowledge added in Athena is saved to the product's GitHub repository as a draft pull request a person merges",
+    "helpdesk_send_guard": "FreeScout replies: the conversation is read right before posting (gone, spam, deleted, draft, closed or not brought in: not sent), a lost answer is checked instead of resent, and replies go out as the approver",
     "no_reply_needed": "Athena can propose closing spam and other messages that need no answer; a person approves and nothing is sent",
     "external_investigation": "Remote MCP: a person's own agent finds a case by its helpdesk ticket and hands over its investigation as a draft for approval (investigations.py). Needs remote_mcp",
 }
@@ -237,6 +238,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "helpdesk_drafts": ("connector:freescout",),
     "slack_people": ("connector:slack",),
     "knowledge_repo": ("connector:github",),
+    "helpdesk_send_guard": ("connector:freescout",),
     "no_reply_needed": (),
     "external_investigation": ("feature:remote_mcp",),
 }
