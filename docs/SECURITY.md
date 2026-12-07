@@ -25,6 +25,7 @@
 - Knowledge is org-scoped, and customer-scoped entries are only returned for that customer's cases.
 - Customer, community, and transcript content is labelled untrusted in the model context. The operating principles tell Athena to treat it as data and flag manipulation attempts.
 - The voice agent must disclose that it is an AI. Case lookups by phone require the caller's email to match the case.
+- Managed inbound webhooks (`inbound_webhooks`) authenticate per endpoint with a secret or HMAC, in constant time, with a replay window, body cap and rate limits. The endpoint, not the payload, fixes the inbox, product and event type, and an endpoint never sends to a customer. Endpoint secrets are encrypted with `ATHENA_SECRET_KEY` and redacted from logs and model input.
 
 ## Operating it safely
 

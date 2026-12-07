@@ -8,6 +8,12 @@
 
 ### Phase 3 (accounts and access)
 
+- **Managed inbound webhook endpoints** (`features: {inbound_webhooks: true}`; docs/CONNECTORS.md).
+  - `POST /webhooks/in/<id>`: one URL and secret per sender, each bound to one inbox (a connector, optionally a product and team), so a case lands in that inbox's scope. `/api/webhook-endpoints` and Settings → Webhooks for Admins and Operators: create, update, disable, delete, rotate the secret (the old one gets 401 at once), a test delivery, and a delivery log without bodies or secrets. Migration `0410_inbound_webhooks`.
+  - Auth by secret (bearer, `X-Athena-Secret`, `?token=`) or HMAC (`crisp`, `chatwoot`, `github`, `hmac_sha256`) with a replay window, constant-time comparison, a body cap (413), a per-endpoint rate limit and a per-client failed-attempt throttle (429).
+  - Payloads become cases through presets (`crisp`, `chatwoot`, `message`) or a JSON field mapping. The sender controls only content fields: the inbox, product, event type and case are fixed by the endpoint, a `thread_ref` is restricted and connectors now quote it in API paths, and an endpoint's events only join cases of its own inbox and product.
+  - Redelivery is deduped (the connector's own key for the Crisp and Chatwoot presets). An endpoint never sends, not even the templated acknowledgment. Secrets are encrypted, masked, redacted and re-encrypted by `athena secret-key --rotate`. Audited as `inbound.*`.
+
 - **Bring your own Claude** (PRD R17, `features: {remote_mcp: true}` with `accounts`; docs/BYO_CLAUDE.md).
   - A remote MCP server at `/mcp` (streamable HTTP), in `athena serve` or on its own with `athena mcp-serve --http`.
   - OAuth 2.1 against Athena accounts, using the MCP SDK's routes with an Athena provider: RFC 8414 and 9728 metadata, dynamic client registration (https, or http on loopback, redirect URIs only), authorization code with S256 PKCE, refresh-token rotation with reuse detection, and revocation.

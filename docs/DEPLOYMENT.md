@@ -63,6 +63,7 @@ athena.example.com {
 
 - Set `web.public_url` so Telegram and Slack approval links point at the console.
 - Webhook endpoints: `/webhooks/<connector-name>`. Generic events: `POST /api/events` with `Authorization: Bearer $ATHENA_INTAKE_TOKEN`.
+- Managed inbound webhooks (`features: {inbound_webhooks: true}`): each endpoint is `POST /webhooks/in/<id>`, with its own secret, so a sender can be revoked without touching the others. Set `web.public_url` so the URL shown for an endpoint is the one senders can reach, and keep this path public in the reverse proxy (it authenticates with the endpoint's secret or signature, not a session). Per-endpoint rate limits are counted in each worker process. If senders are behind your proxy, set `web.trusted_proxies` so the failed-attempt throttle sees the real client address. Prefer a header or signature to `?token=`, since URLs reach proxy logs. Setup and a Crisp walkthrough: [CONNECTORS.md](CONNECTORS.md#managed-inbound-webhook-endpoints). The migration (`0410_inbound_webhooks`) adds two tables and runs on its own at startup.
 - Health check: `GET /healthz`.
 - A full example deployment, weDevs' pilot, is in [`deploy/wedevs.example.yaml`](../deploy/wedevs.example.yaml) with its guide [`deploy/wedevs.md`](../deploy/wedevs.md). The guide covers the Slack app, Telegram alerts, FreeScout, Crisp, and AppSumo questions arriving from n8n through `/api/events`.
 

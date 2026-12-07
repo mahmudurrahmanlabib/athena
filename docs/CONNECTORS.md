@@ -249,6 +249,73 @@ curl -X POST https://athena.example.com/webhooks/community-intake \
 
 Approved replies go to a "to post" queue for a person to publish. For Facebook *Pages*, use an MCP server or a custom connector built on the Graph API.
 
+## Managed inbound webhook endpoints
+
+Behind `features: {inbound_webhooks: true}`. Any tool that can send an HTTP request can open cases in one inbox, without a code change. Each endpoint has its own URL and revocable secret and is bound to **one inbox**: a connector instance, optionally narrowed to a product (and so a team). What it receives becomes a customer message on that connector, so the case lands in the same scope as that inbox's other cases. A case made by an endpoint bound to Klasio is invisible to someone whose teams don't include Klasio, and a case from a personal inbox is visible only to its owner and their team. The existing `POST /webhooks/<connector>` routes are unchanged.
+
+An endpoint creates cases and messages and nothing else. It never sends: not a reply, and not the templated acknowledgment that other intake paths send, because the sender chooses the conversation. Replies stay behind approval as usual. Inbound text is marked untrusted to the model and its secrets are redacted.
+
+**Create one** (Admins and Operators; Settings → Webhooks lists them, and the API does the rest):
+
+```
+POST /api/webhook-endpoints
+{"name": "klasio-chat", "connector": "crisp", "preset": "crisp", "product_id": "prd_klasio"}
+→ {"id": "whe_…", "url": "https://athena.example.com/webhooks/in/whe_…", "secret": "whk_…", "signature": "crisp", …}
+```
+
+The secret is returned **once**, here and from `POST /api/webhook-endpoints/{id}/rotate-secret`. Afterwards it is masked (`••••ab12`), stored encrypted with `ATHENA_SECRET_KEY` (and re-encrypted by `athena secret-key --rotate`), and replaced in logs, tool output and model input.
+
+| API | |
+|---|---|
+| `GET /api/webhook-endpoints`, `GET /{id}` | list and read (secret masked) |
+| `PATCH /{id}` | change settings; `{"enabled": false}` switches it off at once. The secret changes only by rotating |
+| `POST /{id}/rotate-secret` | a new secret; the old one gets 401 immediately |
+| `DELETE /{id}` | remove it and its delivery log |
+| `POST /{id}/test`, `POST /preview` | **test delivery**: `{"payload": {...}}` shows the event it would become and any mapping errors, and creates nothing |
+| `GET /{id}/deliveries` | the last 100 authenticated deliveries: status, outcome, whether it was a duplicate, case. Never a body or a secret |
+
+An endpoint on someone else's personal inbox is "not found" to everyone else, and a `team_id` (with `features.team_scope`) shares the endpoint with that team only.
+
+**Authenticate** with one of:
+
+- the secret: `Authorization: Bearer <secret>`, `X-Athena-Secret: <secret>`, or `?token=<secret>` (for senders that can't set headers, though URLs end up in proxy logs), or
+- a signature, when the sender signs requests (`signature` on the endpoint). The HMAC-SHA256 key is the same secret. Schemes: `crisp` (`X-Crisp-Signature` over `[timestamp;body]`), `chatwoot` (`X-Chatwoot-Signature` over `timestamp.body`), `github` (`X-Hub-Signature-256` over the body), and `hmac_sha256` (`X-Athena-Signature` over `X-Athena-Timestamp.body`, or over the body alone with `tolerance_seconds: 0`). A signed endpoint refuses the bare secret.
+
+Secrets are compared in constant time. Signed timestamps more than `tolerance_seconds` (default 300) from now are refused as replays, so a captured request can't be sent again later. Rotating or disabling applies on the next request.
+
+| Status | Meaning |
+|---|---|
+| 200 | accepted, `duplicates: 1` for a redelivery, or `ignored` (an event the endpoint understood and chose not to turn into a case) |
+| 400 | the body isn't JSON |
+| 401 | bad or missing secret or signature, or a stale timestamp |
+| 404 | unknown or disabled endpoint |
+| 413 | body over `max_body_bytes` (default 256 KiB, at most 1 MiB), whether declared or streamed |
+| 422 | the payload doesn't fit the mapping (the message names the path) |
+| 429 | over `rate_limit_per_minute` (default 60) for the endpoint, or too many failed attempts from one client address (`Retry-After` is set) |
+
+**Dedupe.** A delivery's key is the sender's own id (the mapped `idempotency_key`) or, without one, a hash of the body, namespaced by endpoint, so redelivering the same payload creates no second case or message. The `crisp` and `chatwoot` presets use the connector's own key, so a message the native webhook or the catch-up poll already took isn't taken again.
+
+**Readings of the payload.**
+
+- Presets: `crisp` (a visitor's `message:send`, read by the Crisp connector's own parser; other events, operator messages and another website's payloads are ignored or refused), `chatwoot` (a customer's `message_created`) and `message` (the common chat shapes: `text`, `conversation_id`, `user.email`, and so on, tried in order). `crisp` and `chatwoot` need a connector of that type.
+- Field mapping, for anything else:
+
+```json
+{"body": "message.text", "thread_ref": ["conversation.id", "ticket_id"], "subject": "title",
+ "customer": {"name": "user.name", "email": "user.email", "external_id": "user.id"},
+ "idempotency_key": "message.id", "event_type": "kind", "accept_events": ["message.created"]}
+```
+
+Paths are dotted names with `[n]` indexes (`data.items[0].id`). A list is tried in order. Nothing is evaluated: no wildcards, filters or expressions. `body` is required. `thread_ref` joins a conversation (without one every delivery opens a case). `accept_events` filters on the sender's own event name. Fields not listed are never read: the payload can't choose the inbox, product, case, event type or approval level. Values are length-limited, `customer.email` must look like an address, and a `thread_ref` is limited to letters, digits and `_ . : @ + = -` because connectors put it in an API path (and they quote it there too).
+
+### Walkthrough: Crisp
+
+1. Have a `crisp` connector running (see [Crisp](#crisp)). In Settings → Connectors it is the inbox the endpoint will feed.
+2. Create the endpoint: `POST /api/webhook-endpoints` with `{"name": "support-chat", "connector": "<crisp connector name>", "preset": "crisp"}`, adding `"product_id"` to pin its cases to a product. Keep the returned `url` and `secret`.
+3. In Crisp (**Marketplace → Plugins → your plugin → Web hooks**), add a web hook for `message:send` at the `url` and paste the `secret` as the web hook's signing secret. Crisp signs each request, and Athena checks the signature and its timestamp.
+4. Check it with `POST /api/webhook-endpoints/<id>/test` and a sample `message:send` payload, then send a message from the chat widget. The case appears in that inbox's scope, and `GET /api/webhook-endpoints/<id>/deliveries` shows `accepted`.
+5. To retire it, `PATCH` `{"enabled": false}` or rotate the secret. Crisp's next call gets 404 or 401.
+
 ## MCP servers
 
 ```yaml
