@@ -338,10 +338,15 @@ class VerificationConfig(BaseModel):
     """The second model that checks a customer reply's claims before reviewers see it (`features: {draft_verification:
     true}`, verification.py). It gets no tools; a failure or timeout leaves the draft marked "not verified"."""
 
+    # Who checks: "model" is `verification.model`; "owner_ai" is the own Claude Code or Codex of the person who owns the
+    # case, under the rules it has for background drafts, with `verification.model` (when set) as the fallback.
+    checker: Literal["model", "owner_ai"] = "model"
     # The id of a model from `models:`; unset is the main model (`model`). Pick another model than the one that drafts,
-    # so the check isn't the same model agreeing with itself. It must be an API model (anthropic, openrouter, openai):
-    # Claude Code and Codex always bring Athena's tools.
+    # so the check isn't the same model agreeing with itself. An API model, or the team's Claude Code or Codex: either
+    # way the checker runs with no tools at all.
     model: str | None = None
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None  # the check's effort; unset is the model's own
+    not_the_writer: bool = False  # never let the model that wrote a draft check it (the draft is "not verified" instead)
     timeout_seconds: float = Field(60, gt=0, le=600)  # the reply goes to reviewers "not verified" after this
     confidence_ceiling: float = Field(0.5, ge=0, le=1)  # the most confidence a reply with an unsupported claim keeps
 
