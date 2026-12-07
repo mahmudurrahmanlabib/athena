@@ -8,6 +8,7 @@ import json
 import re
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import quote
 
 from ..config import McpServerConfig
 from ..events import InboundEvent
@@ -93,13 +94,13 @@ class FreeScout(Connector):
             raise ValueError("no FreeScout conversation to reply to")
         payload = {"type": "message", "text": d.body.replace("\n", "<br>"), "user": int(self.setting("user_id", required=True)),
                    "status": "pending" if d.kind == "info_request" else "active"}
-        r = await self.http.post(f"{self.base}/api/conversations/{d.thread_ref}/threads", json=payload, headers=self.headers)
+        r = await self.http.post(f"{self.base}/api/conversations/{quote(str(d.thread_ref), safe='')}/threads", json=payload, headers=self.headers)
         r.raise_for_status()
         return r.headers.get("Resource-ID") or str(r.status_code)
 
     def tools(self) -> list[Tool]:
         async def get_conversation(i: dict[str, Any], ctx: ToolContext) -> Any:
-            r = await self.http.get(f"{self.base}/api/conversations/{i['conversation_id']}", params={"embed": "threads"}, headers=self.headers)
+            r = await self.http.get(f"{self.base}/api/conversations/{quote(str(i['conversation_id']), safe='')}", params={"embed": "threads"}, headers=self.headers)
             r.raise_for_status()
             c = r.json()
             return {"id": c["id"], "subject": c.get("subject"), "status": c.get("status"),

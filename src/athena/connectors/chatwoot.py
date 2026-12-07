@@ -78,7 +78,7 @@ class Chatwoot(Connector):
 
     def tools(self) -> list[Tool]:
         async def get_conversation(i: dict[str, Any], ctx: ToolContext) -> Any:
-            url = f"{self.base}/conversations/{i['conversation_id']}"
+            url = f"{self.base}/conversations/{quote(str(i['conversation_id']), safe='')}"
             conv, msgs = await self.http.get(url, headers=self.headers), await self.http.get(f"{url}/messages", headers=self.headers)
             conv.raise_for_status()
             msgs.raise_for_status()

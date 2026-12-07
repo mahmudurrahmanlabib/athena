@@ -671,3 +671,161 @@ def test_the_existing_connector_webhook_route_still_works(athena, client):
     r = client.post("/webhooks/crisp", json=crisp_event())  # reaches the connector's own handler, unaffected by /webhooks/in/...
     assert r.status_code == 200 and r.json()["accepted"] == 1
     assert client.post("/webhooks/nope", json={}).status_code == 404
+
+
+# ----- review findings (PR #79) -----------------------------------------------------------------------------------------
+
+
+def test_an_unpinned_endpoint_cant_attach_to_a_product_bound_case_with_the_same_thread(athena, client):
+    mapping = {"body": "text", "thread_ref": "thread"}
+    pinned, sp = make(athena, "pinned", product_id=athena.test_products["klasio"], mapping=mapping)
+    loose, sl = make(athena, "loose", mapping=mapping)
+    a = post(client, pinned, {"text": "klasio", "thread": "shared"}, headers=bearer(sp)).json()["cases"][0]
+    b = post(client, loose, {"text": "hijack", "thread": "shared"}, headers=bearer(sl)).json()["cases"][0]
+    assert a != b
+    assert post(client, loose, {"text": "again", "thread": "shared"}, headers=bearer(sl)).json()["cases"][0] == b
+
+
+def test_the_model_never_sees_a_secret_in_a_title_or_name_and_is_told_they_are_untrusted(athena, client):
+    import asyncio
+
+    from conftest import response, text_block
+
+    ep, secret = make(athena, mapping={"body": "text", "subject": "sub", "customer.name": "name", "thread_ref": "t"})
+    r = post(client, ep, {"text": "hi", "sub": f"Need help {secret}", "name": f"Eve {secret}", "t": "t1"}, headers=bearer(secret))
+    fake = athena.brain._client
+    fake.script.append(response(text_block("noted")))
+    asyncio.run(athena.work_case(r.json()["cases"][0]))
+    sent = json.dumps(fake.requests[-1], default=str)
+    assert secret not in sent and "title and the customer" in sent
+
+
+def test_secrets_are_redacted_without_the_process_having_seen_them():
+    from athena.redact import redact
+
+    assert "whk_" not in redact("it is whk_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4")
+
+
+def test_a_long_idempotency_key_is_hashed_not_cut(athena, client):
+    ep, secret = make(athena)
+    a = post(client, ep, {**PAYLOAD, "message": {"text": "one", "id": "k" * 200 + "-first"}}, headers=bearer(secret)).json()
+    b = post(client, ep, {**PAYLOAD, "message": {"text": "two", "id": "k" * 200 + "-second"}}, headers=bearer(secret)).json()
+    assert a["accepted"] == 1 and b["accepted"] == 1
+
+
+def test_crisp_and_chatwoot_payloads_without_ids_arent_all_the_same_message(athena, client):
+    ep, secret = make(athena, "chat", "crisp", preset="crisp", mapping=None)
+    for i in (1, 2):
+        data = crisp_event(text_=f"hi {i}")
+        del data["data"]["fingerprint"], data["data"]["timestamp"]
+        body = json.dumps(data).encode()
+        assert post(client, ep, body, headers=crisp_headers(secret, body)).json()["accepted"] == 1
+    assert len(cases(athena)) == 1  # same session: one conversation, two messages
+
+
+@pytest.mark.parametrize("field", ["user", "data"])
+def test_a_crisp_payload_with_a_wrongly_shaped_field_is_422_not_500(athena, client, field):
+    ep, secret = make(athena, "chat", "crisp", preset="crisp", mapping=None)
+    data = crisp_event()
+    if field == "user":
+        data["data"]["user"] = "bad"
+    else:
+        data["data"] = "bad"
+    body = json.dumps(data).encode()
+    assert post(client, ep, body, headers=crisp_headers(secret, body)).status_code == 422
+    c = signed_in(athena, "ada")
+    try:
+        assert c.post(f"/api/webhook-endpoints/{ep.id}/test", json={"payload": data}).json()["ok"] is False
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_a_chatwoot_payload_with_a_wrongly_shaped_field_is_a_refusal_not_a_crash(athena, tmp_path):
+    cfg = make_config(tmp_path / "cw", features={"inbound_webhooks": True},
+                      connectors=[ConnectorConfig(type="chatwoot", name="chat", url="https://cw.example.com", account_id=2,
+                                                  api_token="t", webhook_secret="x")])
+    a = Athena(cfg, client=FakeClient([]))
+    ep, _ = a.inbound.create(name="cw", connector="chat", by="ada", preset="chatwoot")
+    msg = {"event": "message_created", "message_type": "incoming", "id": 5, "content": "hi", "sender": "bad", "conversation": "bad"}
+    out = a.inbound.dry_run(ep, msg)
+    assert not out["ok"] and out["errors"]
+    ok = {"event": "message_created", "message_type": "incoming", "content": "no ids", "conversation": {}}
+    out = a.inbound.dry_run(ep, ok)
+    assert out["ok"] and out["event"]["payload"]["thread_ref"] is None and out["event"]["idempotency_key"].startswith("in:")
+
+
+@pytest.mark.parametrize("thread", [".", "...", ".."])
+def test_dot_only_thread_refs_are_refused(athena, client, thread):
+    ep, secret = make(athena)
+    assert post(client, ep, {**PAYLOAD, "conversation": {"id": thread}}, headers=bearer(secret)).status_code == 422
+
+
+def test_the_management_api_rejects_wrongly_typed_fields(athena):
+    c = signed_in(athena, "ada")
+    try:
+        base = {"name": "t", "connector": "desk", "mapping": {"body": "t"}}
+        for bad in ({"product_id": {"a": 1}}, {"connector": ["desk"]}, {"name": 5}, {"mapping": "x"}, {"signature": ["none"]}):
+            assert c.post("/api/webhook-endpoints", json={**base, **bad}).status_code == 422, bad
+        eid = c.post("/api/webhook-endpoints", json=base).json()["id"]
+        for bad in ({"connector": ["desk"]}, {"product_id": {"a": 1}}):
+            assert c.patch(f"/api/webhook-endpoints/{eid}", json=bad).status_code == 422, bad
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_an_endpoint_whose_secret_cant_be_read_is_unusable_but_doesnt_break_startup_or_the_api(athena, client, monkeypatch):
+    ep, secret = make(athena)
+    with athena.db.session() as s:
+        s.get(WebhookEndpoint, ep.id).secret = "f1:garbage"
+    athena.inbound.remember_all()  # logs, doesn't raise
+    c = signed_in(athena, "ada")
+    try:
+        assert c.get("/api/webhook-endpoints").status_code == 200
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_an_empty_secret_never_authenticates():
+    for call in (lambda: inb.verify_secret("", {"authorization": "Bearer "}, None),
+                 lambda: inb.verify_signature("github", "", {"x-hub-signature-256": hmac_hex("", b"x")}, b"x", 0)):
+        with pytest.raises(inb.InboundError):
+            call()
+
+
+def test_a_non_finite_timestamp_is_stale():
+    secret, body = "s", b"{}"
+    sig = hmac_hex(secret, b"nan." + body)
+    with pytest.raises(inb.InboundError):
+        inb.verify_signature("hmac_sha256", secret, {"x-athena-signature": sig, "x-athena-timestamp": "nan"}, body, 300)
+
+
+def test_a_wrong_secret_is_refused_before_the_body_is_read_and_counts_against_the_client(athena):
+    ep, _ = make(athena)
+    with pytest.raises(inb.InboundError) as e:
+        athena.inbound.precheck(ep, {"authorization": "Bearer nope"}, None, "203.0.113.5")
+    assert e.value.status == 401 and athena.inbound.limiter.count(f"bad:{ep.id}:203.0.113.5") == 1
+    signed_ep, _ = make(athena, "signed", signature="github")
+    with pytest.raises(inb.InboundError):
+        athena.inbound.precheck(signed_ep, {}, None, "203.0.113.5")  # a signed endpoint needs its signature header
+
+
+def test_the_rate_limiter_forgets_idle_keys_and_deleting_an_endpoint_forgets_its_clients(athena, client):
+    clock = [0.0]
+    lim = inb.RateLimiter(lambda: clock[0])
+    for i in range(3000):
+        lim.hit(f"bad:x:{i}", 10**9)
+    clock[0] = 120
+    lim.hit("fresh", 5)
+    assert len(lim._hits) < 100
+    ep, _ = make(athena)
+    athena.inbound.limiter.hit(f"bad:{ep.id}:1.2.3.4", 10**9)
+    athena.inbound.delete(ep.id, by="ada")
+    assert not [k for k in athena.inbound.limiter._hits if ep.id in k]
+
+
+def test_a_deeply_nested_body_field_stays_small():
+    deep: Any = "x"
+    for _ in range(450):
+        deep = [deep]
+    got = inb.map_fields({"b": deep}, {"body": ["b"]})
+    assert got.ok and len(got.fields["body"]) <= inb.LIMITS["body"]

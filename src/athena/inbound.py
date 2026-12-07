@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import re
 import secrets as _secrets
 import time
@@ -29,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 
 from .accounts import AccountError
 from .db import now
@@ -90,11 +92,15 @@ def _seconds(value: str) -> float | None:
         n = float(value)
     except ValueError:
         return None
+    if not math.isfinite(n):
+        return None
     return n / 1000 if n > 1e11 else n  # some senders use milliseconds
 
 
 def verify_signature(scheme: str, secret: str, headers: Mapping[str, str], body: bytes, tolerance: int, *, now: float | None = None) -> None:
     """Raise InboundError(401) unless `headers` carry a valid HMAC of `body` (and a fresh timestamp, when it is signed)."""
+    if not secret:
+        raise InboundError(401, "this endpoint has no usable secret", "bad_secret")
     spec = SIGNING[scheme]
     sig = headers.get(spec.signature, "").strip()
     use_ts = spec.timestamp is not None and (spec.ts_signed or tolerance > 0)  # hmac_sha256 with tolerance 0 signs the body alone
@@ -116,6 +122,8 @@ def verify_signature(scheme: str, secret: str, headers: Mapping[str, str], body:
 
 def verify_secret(secret: str, headers: Mapping[str, str], token: str | None) -> None:
     """The plain-secret check: bearer header, X-Athena-Secret, or ?token=. Every candidate is compared, in constant time."""
+    if not secret:
+        raise InboundError(401, "this endpoint has no usable secret", "bad_secret")
     candidates = []
     auth = headers.get("authorization", "")
     if auth[:7].lower() == "bearer ":
@@ -149,10 +157,22 @@ class RateLimiter:
 
     def hit(self, key: str, limit: int, window: float = 60.0) -> bool:
         """Count a hit unless `limit` is reached. False means over the limit."""
+        if len(self._hits) > 2048:
+            self.sweep(window)
         if self.count(key, window) >= limit:
             return False
         self._hits.setdefault(key, deque()).append(self.clock())
         return True
+
+    def sweep(self, window: float = 60.0) -> None:
+        """Forget keys with nothing inside the window (so rotating client addresses can't grow this without bound)."""
+        cutoff = self.clock() - window
+        for key in [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]:
+            del self._hits[key]
+
+    def forget(self, prefix: str) -> None:
+        for key in [k for k in self._hits if k.startswith(prefix)]:
+            del self._hits[key]
 
 
 # ----- field mapping -----------------------------------------------------------------------------------------------
@@ -258,7 +278,7 @@ class Mapped:
         return not self.errors and self.ignored is None
 
 
-def _text(value: Any, name: str, errors: list[str], *, structured: bool = False) -> str | None:
+def _text(value: Any, name: str, errors: list[str], *, structured: bool = False, limit: int | None = None) -> str | None:
     if value is None:
         return None
     if isinstance(value, str):
@@ -268,11 +288,21 @@ def _text(value: Any, name: str, errors: list[str], *, structured: bool = False)
     elif isinstance(value, (int, float)):
         out = str(value)
     elif structured:
-        out = json.dumps(value, ensure_ascii=False, indent=2, default=str)  # a form's fields, a monitor's labels: readable text
+        out = json.dumps(value, ensure_ascii=False, default=str)  # a form's fields, a monitor's labels
+        if len(out) <= 4000:  # indenting a deep structure can multiply its size, so only small ones are made readable
+            out = json.dumps(value, ensure_ascii=False, indent=2, default=str)
     else:
         errors.append(f"{name}: expected text or a number, got {type(value).__name__}")
         return None
-    return out.strip()[: LIMITS[name]]
+    return out.strip()[: limit or LIMITS[name]]
+
+
+def _short_key(key: str | None) -> str | None:
+    """A sender's key as stored. A long one is hashed, never cut, so two keys sharing a long prefix stay distinct."""
+    key = (key or "").strip()
+    if not key:
+        return None
+    return key if len(key) <= LIMITS["idempotency_key"] else "sha256:" + hashlib.sha256(key.encode()).hexdigest()
 
 
 def _finish(raw: dict[str, Any], key: str | None, m: Mapped) -> Mapped:
@@ -289,8 +319,8 @@ def _finish(raw: dict[str, Any], key: str | None, m: Mapped) -> Mapped:
     if thread_ref and not _THREAD_REF.match(thread_ref):
         errors.append("thread_ref: only letters, digits and _ . : @ + = - are allowed (it addresses the conversation in the connector's API)")
         thread_ref = None
-    if thread_ref and ".." in thread_ref:
-        errors.append("thread_ref: '..' is not allowed")
+    if thread_ref and set(thread_ref) == {"."}:  # '.' and '..' are path steps, whatever quoting is applied
+        errors.append("thread_ref: '.' and '..' are not allowed")
         thread_ref = None
     if not thread_ref and not errors:
         warnings.append("no thread_ref: every delivery opens a new case instead of joining a conversation")
@@ -302,7 +332,7 @@ def _finish(raw: dict[str, Any], key: str | None, m: Mapped) -> Mapped:
                 "external_id": _text(raw.get("customer.external_id"), "customer.external_id", errors)}
     m.fields = {"body": body or "", "thread_ref": thread_ref, "subject": _text(raw.get("subject"), "subject", errors),
                 "customer": customer, "external_message_id": _text(raw.get("external_message_id"), "idempotency_key", errors)}
-    m.key = (key or "").strip()[: LIMITS["idempotency_key"]] or None
+    m.key = _short_key(key)
     if not m.key:
         warnings.append("no idempotency_key: a hash of the body is used, so an identical message sent twice counts once")
     return m
@@ -329,7 +359,7 @@ def map_fields(data: Any, mapping: dict[str, Any]) -> Mapped:
             m.ignored = f"event '{sent}' isn't in accept_events"
             return m
     raw = {name: pick(name) for name in FIELDS if name != "event_type"}
-    key = _text(raw.pop("idempotency_key"), "idempotency_key", m.errors)
+    key = _text(raw.pop("idempotency_key"), "idempotency_key", m.errors, limit=100_000)
     return _finish(raw, key, m)
 
 
@@ -353,11 +383,16 @@ def map_preset(preset: str, data: Any, connector: Any) -> Mapped:
         if site and data.get("website_id") not in (None, site):
             m.errors.append("website_id: this payload is from a different Crisp website than the inbox's")
             return m
-        ev = connector.event(msg, str(msg.get("session_id") or data.get("session_id") or "") or None)
+        parse = lambda: connector.event(msg, str(msg.get("session_id") or data.get("session_id") or "") or None)  # noqa: E731
     elif preset == "chatwoot":
-        ev = connector.event_from(data)
+        parse = lambda: connector.event_from(data)  # noqa: E731
     else:
         m.errors.append(f"unknown preset '{preset}'")
+        return m
+    try:
+        ev = parse()
+    except (AttributeError, TypeError, ValueError, KeyError):  # a field of the wrong shape ("user": "x"): the sender's mistake, not ours
+        m.errors.append("the payload doesn't have the shape this preset expects")
         return m
     if ev is None:
         m.ignored = "not a customer's message (an operator's reply, a note or an attachment)"
@@ -366,9 +401,15 @@ def map_preset(preset: str, data: Any, connector: Any) -> Mapped:
     raw = {"body": p.get("body"), "thread_ref": p.get("thread_ref"), "subject": p.get("subject"),
            "customer.name": (p.get("customer") or {}).get("name"), "customer.email": (p.get("customer") or {}).get("email"),
            "customer.external_id": (p.get("customer") or {}).get("external_id"), "external_message_id": p.get("external_message_id")}
+    if raw["thread_ref"] == "None":  # the connector's str(None) for a payload with no conversation id
+        raw["thread_ref"] = None
     result = _finish(raw, None, m)
-    result.key = ev.idempotency_key[: LIMITS["idempotency_key"]]
-    result.warnings = [w for w in result.warnings if not w.startswith("no idempotency_key")]
+    key = ev.idempotency_key
+    if key.endswith(":None") or key.startswith("None:") or key == "message:None":  # no message id or fingerprint in the payload
+        result.warnings.append("the payload has no message id: a hash of the body is used as its key")
+    else:
+        result.key = _short_key(key)
+        result.warnings = [w for w in result.warnings if not w.startswith("no idempotency_key")]
     return result
 
 
@@ -394,7 +435,10 @@ class InboundEndpoints:
     def remember_all(self) -> None:
         """Teach redact.py every endpoint secret, so none reaches a log line, tool output or the model."""
         for ep in self.all():
-            self.secret_of(ep)
+            try:
+                self.secret_of(ep)
+            except Exception:  # an endpoint made under another ATHENA_SECRET_KEY: it stays unusable, it doesn't stop startup
+                log.warning("inbound endpoint %s: its secret can't be decrypted with the current ATHENA_SECRET_KEY", ep.id)
 
     def secret_of(self, ep: WebhookEndpoint) -> str:
         secret = self.box.decrypt(ep.secret) if ep.secret else ""
@@ -458,8 +502,11 @@ class InboundEndpoints:
                              team_id=team_id or None, preset=preset or None, mapping=clean, signature=signature,
                              tolerance_seconds=tolerance_seconds, rate_limit_per_minute=rate_limit_per_minute,
                              max_body_bytes=max_body_bytes, enabled=enabled, secret=self.box.encrypt(secret), created_by=by)
-        with self.db.session() as s:
-            s.add(ep)
+        try:
+            with self.db.session() as s:
+                s.add(ep)
+        except IntegrityError:
+            raise AccountError(f"an endpoint named '{name}' already exists") from None
         remember(secret)
         self.db.audit(self.org_id, by, "inbound.endpoint_created", endpoint=ep.id, name=name, connector=connector, product_id=product_id,
                       preset=preset, signature=signature)
@@ -517,7 +564,8 @@ class InboundEndpoints:
             name = row.name
             s.delete(row)
             s.execute(delete(WebhookDelivery).where(WebhookDelivery.endpoint_id == endpoint_id))
-        self.limiter._hits.pop(f"ok:{endpoint_id}", None)
+        for prefix in (f"ok:{endpoint_id}", f"bad:{endpoint_id}:"):
+            self.limiter.forget(prefix)
         self.db.audit(self.org_id, by, "inbound.endpoint_deleted", endpoint=endpoint_id, name=name)
 
     def deliveries(self, endpoint_id: str, limit: int = 50) -> list[WebhookDelivery]:
@@ -542,6 +590,21 @@ class InboundEndpoints:
     def throttled(self, ep: WebhookEndpoint, client: str) -> bool:
         """True while this client address has failed authentication too often on this endpoint."""
         return self.limiter.count(f"bad:{ep.id}:{client}") >= FAILED_AUTH_PER_MINUTE
+
+    def precheck(self, ep: WebhookEndpoint, headers: Mapping[str, str], token: str | None, client: str = "") -> None:
+        """What can be decided from the headers alone, before the body is read: a plain-secret endpoint is fully authenticated,
+        a signed one must at least carry its signature header. A failure counts against the client like any other."""
+        if self.throttled(ep, client):
+            raise InboundError(429, "too many failed attempts; slow down", "throttled")
+        try:
+            if ep.signature == "none":
+                verify_secret(self.secret_of(ep), headers, token)
+            elif not headers.get(SIGNING[ep.signature].signature, "").strip():
+                raise InboundError(401, "missing signature", "bad_signature")
+        except InboundError as e:
+            self.limiter.hit(f"bad:{ep.id}:{client}", 10**9)
+            log.warning("inbound endpoint %s (%s) refused a delivery from %s: %s", ep.id, ep.name, client or "?", e.detail)
+            raise
 
     def authenticate(self, ep: WebhookEndpoint, body: bytes, headers: Mapping[str, str], token: str | None, client: str = "") -> None:
         if self.throttled(ep, client):

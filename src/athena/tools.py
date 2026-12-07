@@ -200,11 +200,13 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
             "root_cause": case.root_cause, "resolution": case.resolution, "created_at": _iso(case.created_at),
             "first_response_at": _iso(case.first_response_at), "resolved_at": _iso(case.resolved_at),
             "last_inbound_at": _iso(case.last_inbound_at), "last_outbound_at": _iso(case.last_outbound_at),
-            "meta": case.meta,
+            "meta": case.meta, "title_untrusted": True,  # the title is usually the customer's subject line
         },
-        "customer": {"id": customer.id, "name": customer.name, "email": customer.email, "meta": customer.meta} if customer else None,
+        "customer": {"id": customer.id, "name": redact(customer.name) if customer.name else customer.name,
+                     "email": redact(customer.email) if customer.email else customer.email, "meta": customer.meta,
+                     "untrusted": True} if customer else None,
         "messages_newest_first": [
-            {"direction": m.direction, "author": m.author, "at": _iso(m.created_at), "untrusted": m.direction == "inbound",
+            {"direction": m.direction, "author": redact(m.author) if m.author else m.author, "at": _iso(m.created_at), "untrusted": m.direction == "inbound",
              "body": redact(m.body)[:6000]}
             for m in msgs
         ],

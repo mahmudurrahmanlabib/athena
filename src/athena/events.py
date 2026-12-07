@@ -118,8 +118,8 @@ class Intake:
             case = s.get(Case, ev.case_id) if ev.case_id else None
             if case is None and thread_ref:
                 lookup = select(Case).where(Case.org_id == self.org_id, Case.source == ev.source, Case.thread_ref == thread_ref)
-                if p.get("scope_bound") and p.get("product_id"):  # a managed webhook endpoint (inbound.py): only its own product's cases
-                    lookup = lookup.where(Case.product_id == p["product_id"])
+                if p.get("scope_bound"):  # a managed webhook endpoint (inbound.py): only cases of its own product (or of none)
+                    lookup = lookup.where(Case.product_id == p["product_id"] if p.get("product_id") else Case.product_id.is_(None))
                 case = s.scalars(lookup.order_by(Case.created_at.desc())).first()
             if case and case.status == "closed" and case.closed_at and case.closed_at < now() - timedelta(days=self.config.policy.reopen_window_days):
                 related, case = case.id, None

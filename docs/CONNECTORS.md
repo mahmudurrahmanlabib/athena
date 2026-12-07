@@ -279,7 +279,7 @@ An endpoint on someone else's personal inbox is "not found" to everyone else, an
 **Authenticate** with one of:
 
 - the secret: `Authorization: Bearer <secret>`, `X-Athena-Secret: <secret>`, or `?token=<secret>` (for senders that can't set headers, though URLs end up in proxy logs), or
-- a signature, when the sender signs requests (`signature` on the endpoint). The HMAC-SHA256 key is the same secret. Schemes: `crisp` (`X-Crisp-Signature` over `[timestamp;body]`), `chatwoot` (`X-Chatwoot-Signature` over `timestamp.body`), `github` (`X-Hub-Signature-256` over the body), and `hmac_sha256` (`X-Athena-Signature` over `X-Athena-Timestamp.body`, or over the body alone with `tolerance_seconds: 0`). A signed endpoint refuses the bare secret.
+- a signature, when the sender signs requests (`signature` on the endpoint). The HMAC-SHA256 key is the same secret. Schemes: `crisp` (`X-Crisp-Signature` over `[timestamp;body]`), `chatwoot` (`X-Chatwoot-Signature` over `timestamp.body`), `github` (`X-Hub-Signature-256` over the body), and `hmac_sha256` (`X-Athena-Signature` over `X-Athena-Timestamp.body`, or over the body alone with `tolerance_seconds: 0`). A signed endpoint refuses the bare secret. A plain-secret endpoint checks the secret before reading the body, and a signed one needs its signature header first.
 
 Secrets are compared in constant time. Signed timestamps more than `tolerance_seconds` (default 300) from now are refused as replays, so a captured request can't be sent again later. Rotating or disabling applies on the next request.
 
@@ -290,10 +290,12 @@ Secrets are compared in constant time. Signed timestamps more than `tolerance_se
 | 401 | bad or missing secret or signature, or a stale timestamp |
 | 404 | unknown or disabled endpoint |
 | 413 | body over `max_body_bytes` (default 256 KiB, at most 1 MiB), whether declared or streamed |
-| 422 | the payload doesn't fit the mapping (the message names the path) |
+| 422 | the payload doesn't fit the mapping or preset (the message names the field that found nothing) |
 | 429 | over `rate_limit_per_minute` (default 60) for the endpoint, or too many failed attempts from one client address (`Retry-After` is set) |
 
-**Dedupe.** A delivery's key is the sender's own id (the mapped `idempotency_key`) or, without one, a hash of the body, namespaced by endpoint, so redelivering the same payload creates no second case or message. The `crisp` and `chatwoot` presets use the connector's own key, so a message the native webhook or the catch-up poll already took isn't taken again.
+**Joining a conversation.** A delivery with a `thread_ref` joins the open case with that ref in the same inbox **and the same product** (an endpoint with no product joins only cases with no product), so two endpoints can never reach each other's product-bound cases. Endpoints on the same inbox and product share that scope, so give each sender its own `thread_ref` namespace, or its own inbox.
+
+**Dedupe.** A delivery's key is the sender's own id (the mapped `idempotency_key`) or, without one, a hash of the body, namespaced by endpoint, so redelivering the same payload creates no second case or message. A key over 200 characters is hashed, not cut. A Crisp or Chatwoot payload with no message id falls back to the body hash. The `crisp` and `chatwoot` presets use the connector's own key, so a message the native webhook or the catch-up poll already took isn't taken again. That key is shared by every preset endpoint on the inbox, so use one `crisp` endpoint per Crisp inbox.
 
 **Readings of the payload.**
 

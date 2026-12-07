@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from ..runtime import Athena
 
 MANAGERS = ("admin", "operator")
+TEXTS = ("name", "connector", "preset", "signature", "product_id", "team_id")
 INTS = ("tolerance_seconds", "rate_limit_per_minute", "max_body_bytes")
 EDITABLE = ("name", "connector", "preset", "mapping", "signature", "product_id", "team_id", "enabled", *INTS)
 
@@ -61,11 +62,14 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(404, "no such webhook")
         client = client_ip(request)
         try:
-            if inbound.throttled(ep, client):
-                raise InboundError(429, "too many failed attempts; slow down", "throttled")
+            headers = {k.lower(): v for k, v in request.headers.items()}
+            token = request.query_params.get("token")
+            declared = headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > ep.max_body_bytes:  # nothing is read, so this needs no credentials
+                raise InboundError(413, f"the body is over this endpoint's {ep.max_body_bytes} byte limit", "too_large")
+            inbound.precheck(ep, headers, token, client)  # a wrong secret never gets its body read
             body = await read_capped(request, ep.max_body_bytes)
-            return JSONResponse(await inbound.receive(ep, body, {k.lower(): v for k, v in request.headers.items()},
-                                                      request.query_params.get("token"), client))
+            return JSONResponse(await inbound.receive(ep, body, headers, token, client))
         except InboundError as e:
             raise HTTPException(e.status, e.detail, headers={"Retry-After": "60"} if e.status == 429 else None) from None
 
@@ -91,7 +95,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         return ep
 
     def shown(ep: WebhookEndpoint, secret: str | None = None) -> dict[str, Any]:
-        return describe(ep, secret=secret, masked=mask(inbound.secret_of(ep)), public_url=public_url)
+        try:
+            masked = mask(inbound.secret_of(ep))
+        except SecretBoxError:
+            masked = "(can't be read with the current ATHENA_SECRET_KEY: rotate the secret)"
+        return describe(ep, secret=secret, masked=masked, public_url=public_url)
 
     def check_binding(p: Principal, fields: dict[str, Any]) -> dict[str, Any]:
         """The inbox, product and team an endpoint is bound to must be ones this person may reach."""
@@ -115,6 +123,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     def clean(payload: dict[str, Any]) -> dict[str, Any]:
         fields = {k: payload[k] for k in EDITABLE if k in payload}
+        for k in TEXTS:
+            if k in fields and fields[k] is not None and not isinstance(fields[k], str):
+                raise HTTPException(422, f"{k} must be text")
+        if "mapping" in fields and fields["mapping"] is not None and not isinstance(fields["mapping"], dict):
+            raise HTTPException(422, "mapping must be an object")
         for k in INTS:
             if k in fields:
                 if isinstance(fields[k], bool) or not isinstance(fields[k], int):
