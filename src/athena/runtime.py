@@ -65,6 +65,11 @@ log = logging.getLogger("athena")
 SEVERITY_ORDER = {"sev1": 0, "sev2": 1, "sev3": 2, "sev4": 3}
 MAX_RUNS_PER_HOUR = 6
 MAX_CONSECUTIVE_FAILURES = 3
+# Runs failing with the same error get one "agent_failed" notice in this time, and the next one says how many more
+# failed. When something underneath breaks (issue 50: no file descriptors left) every run fails the same way, and a
+# notice per run buried everything else the team was told.
+FAILED_NOTICE_EVERY = timedelta(hours=1)
+FAILED_NOTICE_NAMES = 5  # held-back runs the next notice names; the rest are counted
 
 
 class Athena:
@@ -832,14 +837,34 @@ class Athena:
                     if c is not None:
                         c.needs_attention = True  # retry next tick
             else:
-                await self.dispatcher.notify_team(f"Athena failed {failures}x on {key} ({type(e).__name__}); handing it to a human.",
-                                                  case=case_id, kind="agent_failed")
+                await self._notify_run_failed(key, failures, type(e).__name__, case_id)
             return None
         self.db.kv_set("run_failures", key, 0)
         if result.stop_reason == "refusal":
             await self.dispatcher.notify_team(f"Athena declined to continue on {key}; a human should take it.", case=case_id,
                                               kind="agent_failed")
         return result
+
+    async def _notify_run_failed(self, key: str, failures: int, error: str, case_id: str | None) -> None:
+        """Tell the team a run keeps failing: at most one notice per kind of error each FAILED_NOTICE_EVERY. The runs
+        held back in between are counted (the first few by name), and the next notice for that error says so."""
+        at = now()
+        last = self.db.kv_get("run_failed_notice", error) or {}
+        sent = _parse_at(last.get("at"))
+        held = int(last.get("held") or 0)
+        names = list(last.get("keys") or [])
+        if sent is not None and at - sent < FAILED_NOTICE_EVERY:
+            if key not in names and len(names) < FAILED_NOTICE_NAMES:
+                names.append(key)
+            self.db.kv_set("run_failed_notice", error, {**last, "held": held + 1, "keys": names})
+            return
+        text = f"Athena failed {failures}x on {key} ({error}); handing it to a human."
+        if held and sent is not None:
+            since = f"{sent:%H:%M} UTC" if sent.date() == at.date() else f"{sent:%d %b %H:%M} UTC".lstrip("0")
+            more = f" ({', '.join(names)}{', …' if held > len(names) else ''})" if names else ""
+            text += f" {held} more run{'s' if held != 1 else ''} failed the same way since {since}{more}."
+        self.db.kv_set("run_failed_notice", error, {"at": at.isoformat() + "Z", "held": 0, "keys": []})
+        await self.dispatcher.notify_team(text, case=case_id, kind="agent_failed")
 
     async def _model_ready(self, listener: Listener | None) -> bool:
         """Whether the proactive model can run now. Checked before a case is claimed, so a down model leaves it queued."""
@@ -921,3 +946,11 @@ class Athena:
             return
         self.db.kv_set("briefing", "last", local.date().isoformat())
         await self.dispatcher.notify_team(daily_briefing(self), kind="briefing")
+
+
+def _parse_at(value: Any) -> datetime | None:
+    """A kv timestamp ("2026-11-20T10:00:00Z") as naive UTC, or None."""
+    try:
+        return datetime.fromisoformat(str(value).removesuffix("Z")) if value else None
+    except ValueError:
+        return None
