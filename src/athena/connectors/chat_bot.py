@@ -326,7 +326,12 @@ class ChatBot(Connector):
         """(summary, body) of an approval card, made safe for a team channel."""
         summary = (f"**{self.escape(self.headline(draft))}**\n"
                    f"Case: {self.escape(private(draft.get('case_title') or draft.get('case_id') or '-'))}\n"
-                   f"Reviewer note: {self.escape(private(draft.get('internal_summary') or '-'))}") + self._ext(draft.get("case_link"))
+                   f"Reviewer note: {self.escape(private(draft.get('internal_summary') or '-'))}")
+        from .. import verification  # it imports the dispatcher, which imports the connectors
+
+        if checked := verification.card_line(draft.get("verification")):  # the claim check (features.draft_verification)
+            summary += f"\n{self.escape(private(checked))}"
+        summary += self._ext(draft.get("case_link"))
         body = draft.get("body") or ""
         shown = private(body[:MAX_BODY])
         note = []

@@ -64,7 +64,8 @@ class OpenAICompatProvider(Provider):
 
     def body(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
         cfg = self.config.model
-        body: dict[str, Any] = {"model": self.model, "messages": messages, "tools": tools}
+        # A run with no tools (the draft verifier, verification.py) sends none: some servers refuse an empty list.
+        body: dict[str, Any] = {"model": self.model, "messages": messages, **({"tools": tools} if tools else {})}
         if self.base_url == "https://api.openai.com/v1":
             body["max_completion_tokens"] = cfg.max_tokens
             body["reasoning_effort"] = {"xhigh": "high", "max": "high"}.get(cfg.effort, cfg.effort)
@@ -188,7 +189,7 @@ class OpenRouterProvider(OpenAICompatProvider):
         return {**super().headers(), "HTTP-Referer": self.config.web.public_url, "X-Title": "Athena"}
 
     def body(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
-        body = {"model": self.model, "messages": messages, "tools": tools, "max_tokens": self.config.model.max_tokens}
+        body = {"model": self.model, "messages": messages, **({"tools": tools} if tools else {}), "max_tokens": self.config.model.max_tokens}
         effort = {"max": "high", "xhigh": "high"}.get(self.config.model.effort, self.config.model.effort)
         body["reasoning"] = {"effort": effort}
         return body

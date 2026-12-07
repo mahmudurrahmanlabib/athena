@@ -61,6 +61,8 @@ class AnthropicProvider(Provider):
             "output_config": {"effort": cfg.effort},
             "cache_control": {"type": "ephemeral"},
         }
+        if not request["tools"]:  # a run with no tools (the draft verifier, verification.py) sends no tool block
+            del request["tools"]
         if cfg.fallbacks:
             request["betas"] = [FALLBACK_BETA]
             request["fallbacks"] = "default"

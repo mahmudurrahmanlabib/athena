@@ -333,6 +333,27 @@ function Sources({ draft, id }) {
   </section>`;
 }
 
+// The claim check (Athena's draft_verification): a second model listed each claim in the reply and whether the draft's
+// evidence supports it. Its words are shown as text; a failed or slow check says "Not verified" and holds nothing back.
+const CLAIM_PILL = { supported: 'ok', unsupported: 'bad', unverifiable: 'warn' };
+function ClaimCheck({ check, id }) {
+  if (!check || typeof check !== 'object') return null;
+  if (check.status === 'running') return html`<div class="ath-sources none"><span class="cap">Claim check</span><span>Still checking.</span></div>`;
+  if (check.status !== 'verified') {
+    return html`<div class="ath-sources none"><span class="cap">Claim check</span><span class="pill warn">Not verified</span>
+      <span>${check.reason ? `${show(check.reason)}. ` : ''}Check the claims against the evidence yourself.</span></div>`;
+  }
+  const n = check.counts || {};
+  const claims = Array.isArray(check.claims) ? check.claims : [];
+  return html`<section class="ath-sources" aria-labelledby=${`${id}-chk`}>
+    <h4 id=${`${id}-chk`} class="cap">Claim check<span class="meta">${n.supported || 0} supported · ${n.unsupported || 0} unsupported · ${n.unverifiable || 0} unverifiable</span></h4>
+    ${claims.length > 0 && html`<ul>${claims.map((c, i) => html`<li key=${`c${i}`} class="ath-source">
+      <span class=${cx('pill', CLAIM_PILL[c.status] || 'warn')}>${show(c.status)}</span>
+      <span class="ath-grow ath-wrapline">${show(c.claim)}${c.note ? html` <span class="meta">${show(c.note)}</span>` : null}</span>
+      ${Array.isArray(c.evidence) && c.evidence.length > 0 && html`<span class="tn">evidence ${c.evidence.join(', ')}</span>`}</li>`)}</ul>`}
+  </section>`;
+}
+
 // A draft an external agent handed over (a teammate's own agent, through the remote MCP): who sent it, what it could
 // not confirm and what it suggests. All of it is that agent's text, shown as text; nothing here is applied or run.
 function HandedOver({ from }) {
@@ -439,6 +460,7 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
       </div>`}
     ${shown.action && html`<div class="ath-action"><div class="cap">Action it runs</div><pre class="cmd">${JSON.stringify(shown.action, null, 2)}</pre></div>`}
     <${Sources} draft=${shown} id=${id} />
+    <${ClaimCheck} check=${shown.verification} id=${id} />
     ${(shown.warnings || []).map((w) => html`<div class="nt warn ath-inline" role="note" key=${w}><${Icon} name="unverified" /><div><p>${w}</p></div></div>`)}
     ${shown.scheduled && html`<div class="nt info ath-inline" role="note"><${Icon} name="waiting" /><div><p>Athena is about to send this for you (auto-send). Approve, edit or reject it to decide yourself.</p></div></div>`}
     ${error && html`<div class="nt err ath-inline" role="alert"><${Icon} name="error" />

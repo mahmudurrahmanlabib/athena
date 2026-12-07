@@ -93,6 +93,9 @@ class Dispatcher:
         self.level_for: Callable[[str, str | None, int], int] | None = None
         self.on_sent: list[Callable[[Draft], Awaitable[None]]] = []
         self.on_review: list[Callable[[Draft], Awaitable[Any]]] = []  # a draft went to reviewers (autosend.py)
+        # Runs before reviewers are told about a draft (the claim check, verification.py). A failure never holds it back.
+        # A hook returns True when it waited on something, so the draft has to be read again.
+        self.before_review: list[Callable[[Draft], Awaitable[Any]]] = []
 
     # ----- drafting ---------------------------------------------------------------
 
@@ -153,6 +156,18 @@ class Dispatcher:
             except DispatchError as e:
                 log.warning("auto-dispatch of %s failed: %s", draft.id, e)
         else:
+            waited = False
+            for check in self.before_review:
+                try:
+                    waited = bool(await check(draft)) or waited
+                except Exception:
+                    waited = True
+                    log.exception("before_review hook failed for %s", draft.id)
+            if waited:  # what a check stored (meta, a capped confidence) reaches the notice and auto-send
+                draft = self.get(draft.id) or draft
+                if draft.status != "pending":  # decided, edited or replaced while the check ran: nothing to review
+                    log.info("draft %s is %s after its check; reviewers are not told", draft.id, draft.status)
+                    return draft
             await self.notify_team(self._headline(draft), draft=self.describe(draft), kind="approval")
             scheduled = False
             for hook in self.on_review:  # auto-send may schedule it for the assignee (features.auto_send)
@@ -261,13 +276,23 @@ class Dispatcher:
         with self.db.session() as s:
             if self._out_of_scope(s, old, person):
                 raise DispatchError("draft not found")
-        return self.create_draft(
+        # A claim check (verification.py) is of one revision's words: the edit says it wasn't checked, not the old result.
+        meta = {k: v for k, v in (old.meta or {}).items() if k != "verification"}
+        checked = isinstance((old.meta or {}).get("verification"), dict)
+        draft = self.create_draft(
             kind=old.kind, body=body, case_id=old.case_id, incident_id=old.incident_id, connector=old.connector,
             destination=old.destination, subject=subject if subject is not None else old.subject,
             internal_summary=old.internal_summary, evidence=old.evidence, confidence=old.confidence,
-            required_level=old.required_level, action=old.action, meta={**old.meta, "edited_from": old.id},
+            required_level=old.required_level, action=old.action, meta={**meta, "edited_from": old.id},
             created_by=editor, thread_key=old.thread_key,
         )
+        if checked:
+            with self.db.session() as s:
+                row = s.get(Draft, draft.id)
+                row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, "status": "not_verified",
+                                                                 "reason": "edited", "at": now().isoformat(timespec="seconds") + "Z"}}
+            draft = self.get(draft.id) or draft
+        return draft
 
     # ----- decisions --------------------------------------------------------------
 
@@ -573,6 +598,7 @@ class Dispatcher:
         return case.product_id if case is not None else None
 
     def describe(self, d: Draft) -> dict[str, Any]:
+        from . import verification  # it imports this module
         title, link = "", None
         if d.case_id:
             with self.db.session() as s:
@@ -586,6 +612,7 @@ class Dispatcher:
             "internal_summary": d.internal_summary, "confidence": d.confidence, "evidence": d.evidence,
             "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}", "case_link": link,
             "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
+            "verification": verification.view(d),  # the claim check of this revision, if one ran (verification.py)
         }
 
     def _headline(self, d: Draft) -> str:
