@@ -278,12 +278,21 @@ What was built, against issue #75's "Done when":
   keys are scrubbed. Off by default (`OFF_BY_DEFAULT`); an Admin turns it on with the other personal AI. Test is one
   tiny turn with no tools; Disconnect removes the folder. Chats, Draft a reply and background drafts use the same
   `background_ok`, daily cap and pause as Claude Code and Codex.
+- **Claim checker** (issue #74, after #77): with `verification.checker: owner_ai`, `Verifier.owner()` builds an
+  `AntigravityProvider` with `checker` and `effort` set when the owner's preferred AI is Antigravity. Its turn uses
+  `folders()` (no bridge), leaves `mcp_config.json` empty, writes rules that also deny `mcp(*)`, refuses every
+  permission request and stops at any tool call but kind `think`, with `CheckerUsedTool` (reason `tool`). The model is
+  the person's `check_model` and the thinking level `provider.effort`, through `Session.choose` (an effort agy
+  doesn't offer is skipped, a model it doesn't offer fails the check). The lock, clean environment and
+  `CHECK_RUNS_NS` limit apply as for a run. `CLI_PROVIDERS` names it; the team checker keeps `TEAM_CLI_PROVIDERS`
+  (Claude Code and Codex), so `verification.model` can't. #74 gave no per-person model for ordinary runs, only for
+  checks, so ordinary Antigravity runs still use agy's own model.
 - **One run per person at a time**: an `fcntl` lock file in the person's folder, across processes (`athena serve`
   and each `athena acp`), because agy reads that one folder's `mcp_config.json`.
 - **Page and API**: a third card on Connect your AI (Sign in with Google, the code field, Cancel), routes
   `/account/ai/antigravity/{login,code,cancel}` and `/api/me/ai/antigravity/{login,code,cancel}`; Setup's Connect AI
   step lists it as "Each person's own"; the chat app's model menu groups it as "Google account".
-- **Tests**: `tests/test_antigravity.py` (25) with a fake ACP-speaking `agy` (`tests/fixtures/fake_agy.py`).
+- **Tests**: `tests/test_antigravity.py` (34) with a fake ACP-speaking `agy` (`tests/fixtures/fake_agy.py`).
 - **Docs**: `docs/PROVIDERS.md` (Antigravity section, API, troubleshooting), `docs/FEATURES.md` (one row).
 
 Still open, needs a real Google test account (not done here: this machine is read-only for Antigravity):
@@ -300,6 +309,8 @@ Still open, needs a real Google test account (not done here: this machine is rea
 - That `agy acp --login` prints the `/o/oauth2/auth` or `/o/oauth2/v2/auth` link, and when it writes
   `acp_token.json`.
 - That sessions report `modes` with a `default` mode and accept `session/set_mode`.
+- That a real claim check comes back as the bare claims JSON in agent message chunks, and that agy reports its
+  thinking as kind `think` tool calls (any other kind stops the check as "tried to use a tool").
 
 ## Files
 

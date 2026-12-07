@@ -23,7 +23,8 @@ factual claim in it and says whether the draft's own evidence supports it. The r
 Who checks (issue #74). `verification.checker` "model" (the default) uses a team model: `verification.model`, else the
 main model. Set `verification.model` to the team's Claude Code or Codex and the check runs on that CLI with no tools at
 all (providers/cli.py, `checker`): no Athena MCP server, built-in tools off, and a tool call ends it as "not verified".
-"owner_ai" runs each check on the case owner's own Claude Code or Codex, with their sign-in only, only while they allow
+"owner_ai" runs each check on the case owner's own Claude Code, Codex or Antigravity (providers/antigravity.py, the
+same: no MCP server, every request refused, a tool call ends it), with their sign-in only, only while they allow
 background use, and counted against their daily cap (ai_connections.CHECK_RUNS_NS). When it can't be used, the team
 checker runs if `verification.model` is set, else the draft is "not verified" with the reason. The model and effort are
 `verification.model`/`verification.effort`, or the person's own `check_model`/`check_effort` (profile.py).
@@ -62,7 +63,8 @@ ORIGIN = "verify"
 KINDS = ANSWER_KINDS  # the replies that tell a customer something; acknowledgments and surveys are templates
 STATUSES = ("supported", "unsupported", "unverifiable")
 API_PROVIDERS = ("anthropic", "openrouter", "openai")
-CLI_PROVIDERS = ("claude-code", "codex")  # run as a checker: no tools, no MCP server (providers/cli.py)
+CLI_PROVIDERS = ("claude-code", "codex", "antigravity")  # run as a checker: no tools, no MCP server (providers/cli.py)
+TEAM_CLI_PROVIDERS = ("claude-code", "codex")  # verification.model may name these; Antigravity is only ever a person's own
 MAX_CLAIMS = 20  # kept on the draft; the counts still cover every claim the checker listed
 MAX_CLAIM = 300
 MAX_NOTE = 300
@@ -87,7 +89,7 @@ REASONS = {
     "tool": "the checker tried to use a tool",
     "same_model": "the checker would be the model that wrote it",
     "no_owner": "the case has no owner whose AI could check it",
-    "owner_has_no_ai": "the owner hasn't connected Claude Code or Codex",
+    "owner_has_no_ai": "the owner hasn't connected their own AI (Claude Code, Codex or Antigravity)",
     "owner_switched_off": "the owner turned off background use of their AI",
     "owner_paused": "the owner's AI is paused (its sign-in stopped working)",
     "over_cap": "the owner's AI reached today's limit",
@@ -191,10 +193,10 @@ class Verifier:
         main model stands in only when it is an API model (a CLI checker is always chosen on purpose)."""
         v = self.athena.config.verification
         m = self.model()
-        if m.provider not in API_PROVIDERS and not (v.model and m.provider in CLI_PROVIDERS):
+        if m.provider not in API_PROVIDERS and not (v.model and m.provider in TEAM_CLI_PROVIDERS):
             raise BrainUnavailable(f"the checker must be an API model, or the team's Claude Code or Codex set as "
                                    f"verification.model; '{m.id}' runs on {m.provider}")
-        cli = m.provider in CLI_PROVIDERS
+        cli = m.provider in TEAM_CLI_PROVIDERS
         client = None if cli else self.client or (self.default_client if m.id == self.athena.config.model.id else None)
         changes: dict[str, Any] = {"max_turns": 1}
         if v.effort and not cli:

@@ -119,7 +119,7 @@ Behind `features: {draft_verification: true}` (`src/athena/verification.py`, pla
 - **Once per revision.** A new revision from Athena is checked again. A person's edit is shown as "not verified (edited)"; it is not sent to the model.
 - **Safe by design.** The checker has no tools. The draft, its evidence and the customer's messages are passed as marked data, and its claims are bounded (20 kept, 300 characters each) and escaped on every card. The check isn't part of the content hash, so approving and sending work as before.
 - **Which model.** `verification.model` names one of the `models:` ids (default: the main model, when it is an API model). It may be the team's Claude Code or Codex (plan 042): the check then runs with no tools at all (no Athena MCP server, built-in tools off), and a check that calls a tool anyway ends as "not verified". `verification.effort` sets how hard it thinks. Each check is an agent run with origin `verify`, so its model and tokens show in `/api/usage`; the adoption numbers leave it out.
-- **Each owner's own AI.** With `verification.checker: owner_ai`, each draft is checked on the own Claude Code or Codex of the person who owns the case, with their sign-in only, only while their "Draft my waiting tickets on my AI" switch is on, and counted against their daily limit (checks are counted apart from background drafts). Each person picks the model and effort for their checks on their account page. When their AI can't be used (not connected, switched off, paused, over the limit, no owner), the team checker runs if `verification.model` is set, else the draft is "not verified" with the reason.
+- **Each owner's own AI.** With `verification.checker: owner_ai`, each draft is checked on the own Claude Code, Codex or Antigravity of the person who owns the case, with their sign-in only, only while their "Draft my waiting tickets on my AI" switch is on, and counted against their daily limit (checks are counted apart from background drafts). Each person picks the model and effort for their checks on their account page. When their AI can't be used (not connected, switched off, paused, over the limit, no owner), the team checker runs if `verification.model` is set, else the draft is "not verified" with the reason.
 - **Who checked.** The card says which agent, model, effort and whose account ran the check, and says so when the checker is the model that wrote the draft. `verification.not_the_writer: true` refuses that: the draft is "not verified" instead (or, for an owner's AI, the team checker runs).
 - **Not checked.** Acknowledgments, surveys and follow-ups (templates), "no reply needed" proposals, internal notes, and drafts that policy sends without a person.
 
@@ -129,7 +129,7 @@ verification:
   model: haiku             # an id from models:; unset = the main model
   timeout_seconds: 60
   confidence_ceiling: 0.5
-  # checker: owner_ai      # each case owner's own Claude Code or Codex; `model` is then the fallback
+  # checker: owner_ai      # each case owner's own Claude Code, Codex or Antigravity; `model` is then the fallback
   # effort: medium         # low | medium | high | xhigh | max; unset = the model's own
   # not_the_writer: true   # never let the model that wrote a draft check it
 ```

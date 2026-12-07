@@ -120,7 +120,7 @@ LABELS: dict[str, str] = {
 }
 
 HELP: dict[str, str] = {
-    "verification.checker": "A team model, or each case owner's own Claude Code or Codex (their sign-in, their daily limit). "
+    "verification.checker": "A team model, or each case owner's own Claude Code, Codex or Antigravity (their sign-in, their daily limit). "
                             "When the owner's AI can't be used, the team checker runs if one is set, else the draft is "
                             "\"not verified\".",
     "verification.model": "The id of a model in Model or More models. It may be the team's Claude Code or Codex: the check "

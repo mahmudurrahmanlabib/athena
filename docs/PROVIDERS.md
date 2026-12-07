@@ -145,7 +145,7 @@ verification:
   model: haiku             # an id from models: (or the main model's id); unset = the main model
   timeout_seconds: 60      # after this the draft goes to reviewers marked "not verified"
   confidence_ceiling: 0.5  # the most confidence a draft with an unsupported claim keeps
-  checker: model           # model (a team model) | owner_ai (each case owner's own Claude Code or Codex)
+  checker: model           # model (a team model) | owner_ai (each case owner's own Claude Code, Codex or Antigravity)
   effort: null             # low | medium | high | xhigh | max; unset = the model's own
   not_the_writer: false    # true: the model that wrote a draft never checks it
 ```
@@ -155,6 +155,7 @@ verification:
   - **Codex** (checked against 0.166 `--help` and `codex features list`): `--ignore-user-config` and no `mcp_servers` entries (no MCP server), `--sandbox read-only`, every command tool off (`shell_tool`, `unified_exec`, `view_image`) and the other tools that are on by default (`apps`, `plugins`, `multi_agent`, `image_generation`, `browser_use`, `computer_use`) off with `--disable`; web search is off unless `--search` is given. Effort goes as `-c model_reasoning_effort="<level>"`.
   - Athena stops the run at the first tool call it sees (a `tool_use` block from Claude Code, any Codex item other than its message or reasoning), and the draft is "not verified".
 - `checker: owner_ai` runs the check on the case owner's own AI with their sign-in (the same `run_env` as their chats), under their background rules: their switch on, not paused, under their daily limit (`background_checks` counts checks apart from `background_runs`). Their model and effort come from their account page (`check_model`, `check_effort`); their effort falls back to `verification.effort`. When their AI can't be used, `model` (when set) checks instead.
+  - **Antigravity** (a person's own only; `verification.model` can't name it): the person's `mcp_config.json` lists no MCP server, `antigravity-cli/settings.json` also denies `mcp(*)`, every permission request is refused, and any tool call other than agy thinking stops the check ("the checker tried to use a tool"). Their `check_model` and effort are set on the session when agy offers them: an effort it doesn't offer is skipped, a model it doesn't offer fails the check with "Antigravity model '…' isn't available for this Google account. It offers: …".
 - Each check is recorded in `agent_runs` with origin `verify`: provider, model, effort, and `for <user id>` for a person's own AI (those start with `personal:` and stay out of the team budget), with its tokens and tool calls. No token or key is recorded.
 - Gemini's OpenAI-compatible endpoint is not sent `reasoning_effort` (it would change the writer's requests too).
 

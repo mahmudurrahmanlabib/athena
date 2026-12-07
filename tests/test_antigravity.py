@@ -510,3 +510,140 @@ async def test_a_personal_run_does_not_take_the_teams_thinking_level(tmp_path, f
     await connect(athena, "sam")
     await athena.ask("hello", operator="sam", origin="acp")
     assert [e for e in fake_agy.events("set") if e["method"] == "session/set_config_option"] == []
+
+
+# ----- the claim checker on a person's own Antigravity (issue #74) ----------------------------------------------------------
+
+CHECK_BODY = "Hi Priya, clear the quiz cache under Settings → Quizzes and the quiz shows this week's questions."
+
+
+def checking(tmp_path) -> Athena:
+    """Claim checks on each case owner's own AI; Sam and Priya can connect Antigravity."""
+    from athena.config import VerificationConfig
+
+    cfg = make_config(tmp_path, features={"accounts": True, "draft_verification": True},
+                      verification=VerificationConfig(checker="owner_ai", effort="high"))
+    a = Athena(cfg, client=FakeClient([]))
+    a.verifier.client = FakeClient([])  # no API checker answers in these tests
+    a.accounts.hasher = FAST  # type: ignore[union-attr]
+    for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
+                              ("priya@example.com", "lead", "Priya Shah")):
+        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        a.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
+    ai.set_allowed(a.db, ["claude-code", "codex", "antigravity"], by="alex", org_id="test")
+    return a
+
+
+async def checked_draft(athena: Athena, n: int = 1, owner: str = "sam") -> Any:
+    case_id = (await athena.ingest(message_event(f"The quiz shows last week's questions ({n}).", thread=f"t{n}", key=f"m{n}"))).case_id
+    with athena.db.session() as s:
+        s.get(Case, case_id).assignee = owner
+    d = athena.dispatcher.create_draft(kind="reply", body=CHECK_BODY, case_id=case_id, internal_summary="Stale cache.",
+                                       evidence=["kb_0123456789ab: Clearing the quiz cache fixes stale quizzes."], confidence=0.9)
+    await athena.dispatcher.submit(d)
+    return athena.dispatcher.get(d.id)
+
+
+def check_runs(athena: Athena) -> list[AgentRun]:
+    with athena.db.session() as s:
+        return list(s.scalars(select(AgentRun).where(AgentRun.origin == "verify")))
+
+
+async def test_a_claim_check_runs_on_the_owners_antigravity_with_no_tools_and_their_check_settings(tmp_path, fake_agy):
+    from athena import verification
+
+    athena = checking(tmp_path)
+    await connect(athena, "sam")
+    update_profile(athena.db, "sam", by="sam", check_model="gemini-3-flash", check_effort="low")
+    d = await checked_draft(athena)
+    found = d.meta["verification"]
+    assert found["status"] == "verified" and found["counts"]["supported"] == 1
+    assert (found["agent"], found["agent_model"], found["effort"], found["account"]) == ("antigravity", "gemini-3-flash", "low", "sam")
+    home = folder(tmp_path, "sam")
+    run = fake_agy.runs()[-1]
+    assert run["env"]["GEMINI_HOME"] == str(home) and not set(SERVER_KEYS) & set(run["env"])  # Sam's own sign-in only
+    assert run["mcp"] == [] and run["hooks"] is False  # no MCP server at all, Athena's included
+    assert json.loads((home / agy.PERMISSIONS_FILE).read_text()) == agy.CHECKER_PERMISSIONS
+    assert "mcp(*)" in agy.CHECKER_PERMISSIONS["permissions"]["deny"]
+    prompt = fake_agy.events("prompt")[-1]["text"]
+    assert "You have no tools" in prompt and "`athena` MCP tools" not in prompt
+    sets = [(e["params"]["configId"], e["params"]["value"]) for e in fake_agy.events("set") if e["method"] == "session/set_config_option"]
+    assert sets == [("model", "gemini-3-flash"), ("thinking", "low")]
+    assert ai.background_runs_today(athena, "sam", counter=ai.CHECK_RUNS_NS) == 1
+    [r] = check_runs(athena)
+    assert r.tool_calls == 0 and r.error == ""
+    assert verification.view(d)["by"] == "Antigravity · gemini-3-flash · effort low · Sam Rivera's account"
+
+
+async def test_the_teams_effort_stands_in_and_an_effort_agy_doesnt_offer_is_skipped(tmp_path, fake_agy):
+    athena = checking(tmp_path)  # verification.effort "high", which agy offers
+    await connect(athena, "sam")
+    assert (await checked_draft(athena, 1)).meta["verification"]["status"] == "verified"
+    update_profile(athena.db, "sam", by="sam", check_effort="max")  # not offered: agy's own level
+    assert (await checked_draft(athena, 2)).meta["verification"]["status"] == "verified"
+    sets = [(e["params"]["configId"], e["params"]["value"]) for e in fake_agy.events("set") if e["method"] == "session/set_config_option"]
+    assert sets == [("thinking", "high")]
+
+
+@pytest.mark.parametrize("scenario", ["check-tool", "check-ask"])
+async def test_a_tool_call_by_the_antigravity_checker_ends_the_check_as_not_verified(tmp_path, fake_agy, scenario):
+    from athena import verification
+
+    athena = checking(tmp_path)
+    await connect(athena, "sam")
+    fake_agy.scenario(scenario)  # it fetches a page unasked, or asks to run a command
+    d = await checked_draft(athena)
+    found = d.meta["verification"]
+    assert found["status"] == "not_verified" and found["reason"] == "tool"
+    assert verification.view(d)["reason"] == "the checker tried to use a tool"
+    assert d.status == "pending" and d.confidence == 0.9  # never held back
+    await asyncio.sleep(0.2)
+    assert fake_agy.events("ran") == []
+    if scenario == "check-ask":
+        assert fake_agy.events("permission")[-1]["answer"]["result"]["outcome"]["optionId"] == "reject"
+    [r] = check_runs(athena)
+    assert r.stop_reason == "error" and "tried to use a tool" in r.error
+    assert ai.get(athena.db, "sam", "antigravity").status == "connected"  # not a problem with Sam's sign-in
+
+
+async def test_a_check_model_antigravity_doesnt_offer_fails_the_check_with_a_clear_line(tmp_path, fake_agy):
+    athena = checking(tmp_path)
+    await connect(athena, "sam")
+    update_profile(athena.db, "sam", by="sam", check_model="gpt-5.5")
+    d = await checked_draft(athena)
+    assert d.meta["verification"]["status"] == "not_verified" and d.meta["verification"]["reason"] == "error"
+    [r] = check_runs(athena)
+    assert "Antigravity model 'gpt-5.5' isn't available for this Google account. It offers: gemini-3-pro, gemini-3-flash" in r.error
+    assert fake_agy.events("prompt") == []  # nothing was asked of it
+
+
+async def test_the_daily_limit_stops_checks_on_the_owners_antigravity(tmp_path, fake_agy):
+    athena = checking(tmp_path)
+    await connect(athena, "sam")
+    update_profile(athena.db, "sam", by="sam", background_daily_cap=1)
+    first, second = await checked_draft(athena, 1), await checked_draft(athena, 2)
+    assert first.meta["verification"]["status"] == "verified"
+    assert second.meta["verification"]["reason"] == "over_cap"
+    assert len(fake_agy.runs()) == 1 and ai.background_runs_today(athena, "sam", counter=ai.CHECK_RUNS_NS) == 1
+
+
+def test_antigravity_can_never_be_the_teams_checker():
+    from athena import verification
+
+    assert "antigravity" in verification.CLI_PROVIDERS and "antigravity" not in verification.TEAM_CLI_PROVIDERS
+    with pytest.raises(ValidationError):
+        ModelConfig(provider="antigravity")  # type: ignore[arg-type]
+
+
+async def test_the_page_lets_an_antigravity_person_set_their_check_model(tmp_path, fake_agy):
+    athena = checking(tmp_path)
+    client = signed_in(athena, "sam@example.com")
+    try:
+        sam = athena.accounts.by_email("sam@example.com").id  # type: ignore[union-attr]
+        await connect(athena, sam)
+        text = client.get("/account/ai").text
+        assert "Claim checks on your AI" in text and "a Gemini model" in text
+        r = client.post("/api/me/ai/check", json={"model": "gemini-3-flash", "effort": "low"})
+        assert r.status_code == 200 and r.json()["background"]["check_model"] == "gemini-3-flash"
+    finally:
+        client.__exit__(None, None, None)

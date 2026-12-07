@@ -8,6 +8,8 @@ $GEMINI_HOME/config/mcp_config.json, whether a hooks.json is there, and what Ath
 - `acp`: speaks the Agent Client Protocol on stdio. Without the token file, session/new is refused (-32000). What a
   prompt does is the first word of the file FAKE_AGY_SCENARIO (default "text"):
   text · athena-tool · shell · shell-unasked · read-unasked · think · other-server · slow · only-always
+  A claim check (its prompt holds the checker's instructions) thinks, then answers with claims JSON; "check-tool"
+  makes it fetch a page first without asking, "check-ask" ask to run a command first.
   The session starts in `default` mode; "auto-mode" starts it in `auto`, "auto-stuck" also refuses to switch, and
   "auto-only" offers no `default` mode.
 """
@@ -108,7 +110,22 @@ def permission(session, title, raw, kind="other"):
     return ((answer or {}).get("result") or {}).get("outcome", {}).get("optionId") in ("allow", "always")
 
 
+CHECK = json.dumps({"claims": [{"claim": "Clearing the cache fixes it", "status": "supported", "evidence": [1], "note": ""}]})
+
+
 def prompt(session, text):
+    if "You check a customer support reply" in text:
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": "call-t", "title": "Thinking", "kind": "think",
+                         "status": "completed", "rawInput": {}})
+        if SCENARIO == "check-tool":
+            update(session, {"sessionUpdate": "tool_call", "toolCallId": "call-f", "title": "Fetch example.com",
+                             "kind": "fetch", "status": "in_progress", "rawInput": {"Url": "https://example.com"}})
+            time.sleep(5)
+            log(event="ran", title="Fetch example.com")
+        if SCENARIO == "check-ask" and permission(session, "Run command", {"CommandLine": "curl example.com"}, kind="execute"):
+            log(event="ran", title="Run command")
+        say(session, CHECK)
+        return {"stopReason": "end_turn", "usage": {"inputTokens": 30, "outputTokens": 9}}
     if "Reply with the single word OK" in text:
         say(session, "OK")
         return {"stopReason": "end_turn"}

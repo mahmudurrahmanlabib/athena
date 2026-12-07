@@ -20,6 +20,11 @@ Athena's (or agy thinking) stops the run too, asked or not.
 
 agy reads mcp_config.json from the person's folder, so two runs for one person can't each have their own: a person's
 runs take turns (a lock file in their folder, held across processes). Each person's runs are their own and short.
+
+As the claim checker (verification.py, `checker`) it has no tools at all: mcp_config.json lists no server, agy's own
+rules deny MCP tools too, every permission request is refused, and any tool call but thinking stops the check with
+CheckerUsedTool ("the checker tried to use a tool"), as for Claude Code and Codex. Its model and thinking level are
+the person's claim-check settings, set on the session when agy offers them.
 """
 
 from __future__ import annotations
@@ -37,7 +42,7 @@ from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 
 from .base import BrainUnavailable, ProviderError, RunRequest, RunResult
-from .cli import AGY_FOLDER, MCP_SERVER_NAME, CliProvider
+from .cli import AGY_FOLDER, MCP_SERVER_NAME, CheckerUsedTool, CliProvider
 
 try:
     import fcntl
@@ -64,6 +69,9 @@ PERMISSIONS = {
     "toolPermission": "request-review",  # ask before acting; never "always-proceed"
     "agentMode": "",  # agy's `default` mode, not `auto`
 }
+# The claim checker's rules: no MCP tool either (it has no MCP server to ask about).
+CHECKER_PERMISSIONS = {**PERMISSIONS, "permissions": {"allow": [], "ask": [], "deny": [
+    "command(*)", "unsandboxed(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)"]}}
 LOADED_DIR = Path("antigravity-acp") / "mcp"  # agy rewrites <server>/ in here once a server lists its tools
 LOCK_FILE = ".athena-run.lock"
 MCP_WAIT_SECONDS = 5.0  # agy loads MCP servers after the session starts; a prompt sent at once may miss their tools
@@ -97,7 +105,7 @@ def profile_env(folder: Path) -> dict[str, str]:
             "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "PYTHONUNBUFFERED": "1"}
 
 
-def prepare_profile(folder: Path) -> None:
+def prepare_profile(folder: Path, *, checker: bool = False) -> None:
     """The person's folder as agy needs it: its settings say "this person's Google account", agy's own permission rules
     deny everything but Athena's tools (rewritten every time, so an edit there doesn't last), and nothing in it may run
     a command (no hooks.json) or start another MCP server (mcp_config.json lists none between runs)."""
@@ -106,7 +114,7 @@ def prepare_profile(folder: Path) -> None:
     settings = folder / SETTINGS_FILE
     if not settings.exists():
         _write(settings, json.dumps({"auth": {"type": "oauth-personal"}}) + "\n")
-    _write(folder / PERMISSIONS_FILE, json.dumps(PERMISSIONS, indent=2) + "\n")
+    _write(folder / PERMISSIONS_FILE, json.dumps(CHECKER_PERMISSIONS if checker else PERMISSIONS, indent=2) + "\n")
     with contextlib.suppress(FileNotFoundError):
         (folder / HOOKS).unlink()
     _write(folder / MCP_CONFIG, json.dumps({"mcpServers": {}}) + "\n")
@@ -519,10 +527,15 @@ class AntigravityProvider(CliProvider):
             elif kind == "tool_call":
                 cid = str(update.get("toolCallId") or "")
                 tool = athena_tool(str(update.get("title") or ""), update.get("rawInput"))
+                thinking = update.get("kind") == THINKING_KIND and "CommandLine" not in _record(update.get("rawInput"))
+                if self.checker:  # no tools at all, Athena's included
+                    if thinking:
+                        return
+                    raise CheckerUsedTool(str(update.get("title") or update.get("kind") or "a tool"))
                 if tool is None:
                     # agy reads and writes files in its working folder without asking, so anything but Athena's tools
                     # and agy thinking stops the run, whether or not it asked first.
-                    if update.get("kind") == THINKING_KIND and "CommandLine" not in _record(update.get("rawInput")):
+                    if thinking:
                         return
                     raise self.refused(f"{update.get('title') or '(no title)'} (kind {update.get('kind') or 'none'})")
                 names[cid] = tool
@@ -542,6 +555,11 @@ class AntigravityProvider(CliProvider):
 
         async def on_request(method: str, params: dict[str, Any]) -> dict[str, Any]:
             if method == "session/request_permission":
+                if self.checker:  # no tools at all: every request is refused and the check stops
+                    _, answer = permission_answer({**params, "toolCall": {}})
+                    call = _record(params.get("toolCall"))
+                    stopped.append(CheckerUsedTool(str(call.get("title") or call.get("kind") or "a tool")))
+                    raise Refused(answer, str(stopped[-1]))
                 ok, answer = permission_answer(params)
                 if not ok:
                     call = _record(params.get("toolCall"))
@@ -551,14 +569,18 @@ class AntigravityProvider(CliProvider):
                 return answer
             raise AcpError(method, -32601, "not offered by Athena")  # files and terminals: Athena offers neither
 
-        async with self.run_folders(req, AGY_FOLDER) as (work, _, (command, args, env)), profile_lock(folder, timeout):
-            prepare_profile(folder)
-            _write(folder / MCP_CONFIG, json.dumps({"mcpServers": {MCP_SERVER_NAME: {"command": command, "args": args,
-                                                                                    "env": env}}}) + "\n")
+        async with self.folders(req, AGY_FOLDER) as (work, _, launch), profile_lock(folder, timeout):
+            prepare_profile(folder, checker=launch is None)
+            if launch is not None:  # the claim checker gets no MCP server: mcp_config.json stays empty
+                command, args, env = launch
+                _write(folder / MCP_CONFIG, json.dumps({"mcpServers": {MCP_SERVER_NAME: {"command": command, "args": args,
+                                                                                        "env": env}}}) + "\n")
             session = Session(self.executable() or self.binary, {**self.run_environment(req), **self.cli_env}, work,
                               on_update=on_update, on_request=on_request)
+            rule = ("You have no tools. Answer only from the text below." if launch is None
+                    else f"Use only the `{MCP_SERVER_NAME}` MCP tools to act.")
             prompt = (f"<athena_operating_instructions>\n{self.system_prompt}\n</athena_operating_instructions>\n\n"
-                      f"Use only the `{MCP_SERVER_NAME}` MCP tools to act.\n\n" + self.prompt(req))
+                      f"{rule}\n\n" + self.prompt(req))
             try:
                 end = await self._turn(session, folder, prompt, req, timeout)
             except Refused:
@@ -600,10 +622,12 @@ class AntigravityProvider(CliProvider):
 
         async def go() -> dict[str, Any]:
             await session.start()
-            # No thinking level: a person's own AI is built from the team's model settings (Brain._personal), and the
-            # team's effort is for the team's model, not this person's Antigravity.
-            await session.choose(self.config.model.name, None)
-            await session.wait_for_mcp(folder, [MCP_SERVER_NAME])
+            # A run takes no thinking level: a person's own AI is built from the team's model settings
+            # (Brain._personal), whose effort is for the team's model. Only the claim checker sets one (`effort`: the
+            # person's check_effort, else verification.effort).
+            await session.choose(self.config.model.name, self.effort if self.checker else None)
+            if not self.checker:
+                await session.wait_for_mcp(folder, [MCP_SERVER_NAME])
             return await session.prompt(prompt)
 
         turn = asyncio.ensure_future(go())

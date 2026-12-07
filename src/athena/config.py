@@ -338,8 +338,8 @@ class VerificationConfig(BaseModel):
     """The second model that checks a customer reply's claims before reviewers see it (`features: {draft_verification:
     true}`, verification.py). It gets no tools; a failure or timeout leaves the draft marked "not verified"."""
 
-    # Who checks: "model" is `verification.model`; "owner_ai" is the own Claude Code or Codex of the person who owns the
-    # case, under the rules it has for background drafts, with `verification.model` (when set) as the fallback.
+    # Who checks: "model" is `verification.model`; "owner_ai" is the own Claude Code, Codex or Antigravity of the person
+    # who owns the case, under the rules it has for background drafts, with `verification.model` (when set) as the fallback.
     checker: Literal["model", "owner_ai"] = "model"
     # The id of a model from `models:`; unset is the main model (`model`). Pick another model than the one that drafts,
     # so the check isn't the same model agreeing with itself. An API model, or the team's Claude Code or Codex: either
