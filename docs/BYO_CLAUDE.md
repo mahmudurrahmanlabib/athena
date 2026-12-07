@@ -94,6 +94,14 @@ Then run `/mcp` in Claude Code and choose **athena → Authenticate**.
 - **`approve_draft`:** goes through the same dispatcher as the console. It approves only up to your level on that product, and binds to the revision and hash you reviewed (`my_queue` shows them).
 - **`draft_reply`:** creates a draft authored by you. It still needs a reviewer, and if it's L5, a reviewer other than you.
 - **`my_goals`:** returns today's quests. Goals (PRD R16) come with Phase 4.
+- **`find_case` and `submit_investigation`** (reviewers, with `features: {external_investigation: true}`): for your own
+  triage agent, which starts from the helpdesk. `find_case` takes a FreeScout `ticket_number`, a `conversation_id` or a
+  Crisp `session_id` (and, if two helpdesks share a number, a `connector`) and returns the matching cases you may see;
+  another team's ticket reads as "no case". `submit_investigation` hands over a draft reply with a summary for the
+  reviewer, evidence (plain lines or `{claim, source, link, checked}`), what the agent could not confirm, and suggested
+  tags or actions, which nobody applies. It is a draft like any `draft_reply`: it waits for a person, and shows under
+  Approvals marked **External agent**. `approve_draft` refuses it, so a person approves it in Athena, not the agent
+  that wrote it.
 
 ## Background work
 

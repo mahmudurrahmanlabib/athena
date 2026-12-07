@@ -62,6 +62,7 @@ from .db_autosend import AutoSend
 from .db_flags import CaseFlag
 from .dispatch import DispatchError
 from .helpdesk import team_answered
+from .investigations import evidence_text
 from .knowledge import KnowledgeStore
 from .policy import Level, Policy
 from .products import auto_send_mode
@@ -197,7 +198,7 @@ def matches(patterns: list[re.Pattern[str]], text: str) -> list[str]:
 
 def citations(draft: Draft) -> set[str]:
     """Knowledge ids a draft names in its evidence, `meta.citations` or internal summary."""
-    found = set(_KB_ID.findall(" ".join(map(str, draft.evidence or []))))
+    found = set(_KB_ID.findall(" ".join(map(evidence_text, draft.evidence or []))))
     found |= {c for c in (draft.meta or {}).get("citations") or [] if isinstance(c, str) and _KB_ID.fullmatch(c)}
     return found | set(_KB_ID.findall(draft.internal_summary or ""))
 
@@ -323,7 +324,7 @@ def _routine(db: Database, draft: Draft, case: Case, config: Config) -> tuple[st
     cited = citations(draft)
     if not cited:
         return "no_citations", REASONS["no_citations"]
-    uncited = [str(e) for e in draft.evidence or [] if not _KB_ID.search(str(e))]
+    uncited = [evidence_text(e) for e in draft.evidence or [] if not _KB_ID.search(evidence_text(e))]
     if uncited:
         return "uncited_evidence", f"Evidence without a citation: {uncited[0][:120]}"
     with db.session() as s:

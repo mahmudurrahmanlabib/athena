@@ -84,7 +84,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
             raise HTTPException(400, "this sign-in request expired or was already used; start again from your Claude app")
         req, client = found
         return page(request, "oauth_consent.html", p, request_id=req.id, client_name=client.get("client_name") or req.client_id,
-                    redirect_host=urlparse(req.params["redirect_uri"]).netloc, tools=tools_for(p), resource=resource)
+                    redirect_host=urlparse(req.params["redirect_uri"]).netloc, tools=tools_for(p, athena), resource=resource)
 
     @app.post("/oauth/consent", include_in_schema=False)
     async def consent_form(request: Request, request_id: str = Form(..., alias="request"), decision: str = Form(""),

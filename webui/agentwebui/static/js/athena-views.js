@@ -209,7 +209,7 @@ function ApprovalItem({ d, open, onToggle, onChanged }) {
       <span class="ap-main">
         <span id=${`${id}-t`} class="ap-title">${d.title}</span>
         <span class="ath-row-sub">${d.case_title && html`<span class="ath-ellipsis ap-case">${d.case_title}</span>`}${d.project && html`<span>${d.project.name}</span>`}
-          <span>by ${d.created_by}</span></span>
+          <span>by ${d.created_by}${d.investigation ? '’s agent, outside Athena' : ''}</span></span>
       </span>
       <span class="ap-side">
         <${LevelWords} level=${d.level} words=${d.level_words} />
