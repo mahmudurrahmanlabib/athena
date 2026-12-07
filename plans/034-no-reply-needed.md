@@ -191,6 +191,10 @@ no review invite; whole console suite; `ruff check src tests webui`.
 - [x] Rejecting leaves the case open and flagged, and Athena cannot propose again until the customer writes
 - [x] A new customer message, a teammate's reply or a helpdesk close sets a waiting proposal aside
 - [x] A policy that lets L3 run on its own still leaves the proposal waiting for a person
+- [x] Approval reads FreeScout or Crisp live first; a customer message or teammate reply the poll hasn't brought in
+      yet, or a failed read, leaves everything open and flagged (review finding)
+- [x] A proposal can't be edited (`Dispatcher.edit` refuses kind `no_reply`; approving sends nothing, so edited text
+      would be lost) (review finding)
 - [x] `pytest -q -n auto` and `ruff check src tests webui` clean
 
 ## STOP conditions

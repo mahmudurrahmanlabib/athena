@@ -8,6 +8,7 @@ customer writes again.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -46,6 +47,16 @@ def card(category: str, reason: str) -> str:
 def approval_level(athena: Athena) -> int | None:
     """The lowest level from L3 up that this install's policy holds for a person, or None if it holds none."""
     return next((lvl for lvl in range(Level.CUSTOMER, Level.RESTRICTED + 1) if athena.policy.needs_human(lvl)), None)
+
+
+def closed_quietly(case: Case) -> bool:
+    """True while the case's last close was a close without a reply. Once the customer writes again it's a normal case,
+    so a later resolve can invite a review as usual."""
+    mark = (case.meta or {}).get("no_reply")
+    if not mark:
+        return False
+    closed = mark.get("closed_at")
+    return case.last_inbound_at is None or not closed or case.last_inbound_at <= datetime.fromisoformat(closed)
 
 
 def tools(athena: Athena) -> list[Tool]:
@@ -128,6 +139,20 @@ def tools(athena: Athena) -> list[Tool]:
 
         conn = athena.connectors.get(connector) if connector else None
         remote = getattr(conn, "close_conversation", None)
+        live = getattr(conn, "activity_since", None)
+        if live is not None and thread_ref:
+            # Athena's own record can be a poll behind the helpdesk, so ask the helpdesk itself before closing.
+            try:
+                why = await live(thread_ref, proposed) or ""
+            except Exception as e:  # noqa: BLE001 - can't tell, so don't close
+                why = f"Athena couldn't check {connector} for new messages ({type(e).__name__})"
+            if why:
+                with athena.db.session() as s:
+                    case = s.get(Case, case_id)
+                    case.needs_attention = True
+                    s.add(Message(case_id=case_id, direction="internal", author="athena",
+                                  body=f"Not closed: {why}. The case stays open."))
+                raise RuntimeError(f"not closed: {why}")
         if remote is not None and thread_ref:
             await remote(thread_ref, by=approver)  # a failure leaves everything open; the dispatcher tells the team
             closed_in = f"{connector} and Athena"
@@ -141,7 +166,7 @@ def tools(athena: Athena) -> list[Tool]:
             case.last_activity_at = now()
             meta = {k: v for k, v in (case.meta or {}).items() if k not in ("awaiting_approval", "learning_pending")}
             case.meta = {**meta, "no_reply": {"category": category, "reason": reason, "draft_id": draft_id, "by": approver,
-                                              "closed_in": closed_in}}
+                                              "closed_in": closed_in, "closed_at": case.closed_at.isoformat()}}
             for other in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.id != draft_id,
                                                        Draft.kind.in_(CUSTOMER_FACING_KINDS))):
                 other.status = "superseded"

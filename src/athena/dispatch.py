@@ -253,6 +253,8 @@ class Dispatcher:
         old = self.get(draft_id)
         if old is None or old.status != "pending":
             raise DispatchError("only pending drafts can be edited")
+        if old.kind == "no_reply":  # approving closes without sending, so an edited body would be lost
+            raise DispatchError("a proposal to close without a reply can't be edited; approve or reject it")
         person = self.identity.get(editor)
         if not self.policy.is_reviewer(person):
             raise DispatchError(f"'{editor}' is not a reviewer")

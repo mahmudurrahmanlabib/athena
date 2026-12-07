@@ -7,6 +7,7 @@ FreeScout's API and Crisp's REST API are faked at the HTTP level; no real helpde
 from __future__ import annotations
 
 import json
+from datetime import UTC, timedelta
 from typing import Any
 
 import httpx
@@ -30,20 +31,32 @@ FLAG = {"no_reply_needed": True}
 
 
 class Recorder:
-    """A helpdesk's HTTP API that answers every call with success and remembers it."""
+    """A helpdesk's HTTP API that remembers every call. Reads answer with `read` (nothing new by default); writes answer
+    with `status`."""
 
-    def __init__(self, status: int = 200, body: Any = None) -> None:
+    def __init__(self, status: int = 200) -> None:
         self.calls: list[httpx.Request] = []
-        self.status, self.body = status, body if body is not None else {"error": False, "reason": "ok", "data": {}}
+        self.status, self.read_status = status, 200
+        self.read: Any = {"error": False, "reason": "ok", "data": []}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
+        if request.method == "GET":
+            return httpx.Response(self.read_status, json=self.read)
         if request.method == "PUT":  # FreeScout answers a status change with 204 and no body
             return httpx.Response(204 if self.status == 200 else self.status)
-        return httpx.Response(self.status, json=self.body)
+        return httpx.Response(self.status, json={"error": False, "reason": "ok", "data": {}})
 
     def made(self) -> list[tuple[str, str, Any]]:
-        return [(r.method, r.url.path, json.loads(r.content) if r.content else None) for r in self.calls]
+        """What was changed in the helpdesk (the live reads before a close are left out)."""
+        return [(r.method, r.url.path, json.loads(r.content) if r.content else None) for r in self.calls if r.method != "GET"]
+
+    def reads(self) -> list[str]:
+        return [r.url.path for r in self.calls if r.method == "GET"]
+
+
+def later(seconds: int = 60) -> str:
+    return (now() + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def build(tmp_path, *, features: dict[str, bool] | None = None, fail: bool = False) -> tuple[Athena, dict[str, Recorder]]:
@@ -192,6 +205,7 @@ async def test_approving_closes_the_freescout_conversation_without_writing_to_th
     d = proposal(athena, case_id)
     done = await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
     assert done.status == "sent"
+    assert fakes["freescout"].reads() == ["/api/conversations/123"]  # checked live first
     assert fakes["freescout"].made() == [("PUT", "/api/conversations/123", {"byUser": 4, "status": "closed"})]
     case = case_of(athena, case_id)
     assert case.status == "closed" and case.closed_at is not None and case.waiting_since is None
@@ -212,6 +226,7 @@ async def test_approving_resolves_the_crisp_chat_without_a_message(tmp_path):
     await propose(athena, case_id, "auto_reply")
     d = proposal(athena, case_id)
     await athena.dispatcher.approve(d.id, "lead", revision=d.revision)
+    assert fakes["chat"].reads() == ["/v1/website/web_1/conversation/session_abc/messages"]
     assert fakes["chat"].made() == [("PATCH", "/v1/website/web_1/conversation/session_abc/state", {"state": "resolved"})]
     assert case_of(athena, case_id).status == "closed"
 
@@ -277,6 +292,117 @@ async def test_a_message_the_poll_has_not_handed_over_yet_still_stops_the_close(
         await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
     case = case_of(athena, case_id)
     assert fakes["freescout"].made() == [] and case.status != "closed" and case.needs_attention
+
+
+async def test_a_customer_message_only_the_helpdesk_has_yet_stops_the_close(tmp_path):
+    athena, fakes = build(tmp_path)
+    case_id = await spam_case(athena)
+    await propose(athena, case_id)
+    d = proposal(athena, case_id)
+    fakes["freescout"].read = {"id": 123, "_embedded": {"threads": [
+        {"id": 1, "type": "customer", "createdAt": "2020-01-01T00:00:00Z"},
+        {"id": 2, "type": "customer", "createdAt": later()}]}}
+    with pytest.raises(DispatchError, match="customer wrote again in FreeScout"):
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    case = case_of(athena, case_id)
+    assert fakes["freescout"].made() == [] and case.status != "closed" and case.needs_attention
+    assert audited(athena, "case.closed_without_reply") == []
+
+
+async def test_a_teammate_reply_only_the_helpdesk_has_yet_stops_the_close(tmp_path):
+    athena, fakes = build(tmp_path)
+    case_id = await spam_case(athena)
+    await propose(athena, case_id)
+    d = proposal(athena, case_id)
+    fakes["freescout"].read = {"id": 123, "_embedded": {"threads": [
+        {"id": 1, "type": "customer", "createdAt": "2020-01-01T00:00:00Z"},
+        {"id": 2, "type": "message", "state": "published", "createdAt": later(), "createdBy": {"id": 9, "type": "user"}}]}}
+    with pytest.raises(DispatchError, match="someone replied in FreeScout"):
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    assert fakes["freescout"].made() == [] and case_of(athena, case_id).status != "closed"
+
+
+async def test_a_visitor_message_only_crisp_has_yet_stops_the_close(tmp_path):
+    athena, fakes = build(tmp_path)
+    case_id = await spam_case(athena, source="chat", thread="session_abc")
+    await propose(athena, case_id)
+    d = proposal(athena, case_id)
+    stamp = (now() + timedelta(seconds=60)).replace(tzinfo=UTC).timestamp() * 1000
+    fakes["chat"].read = {"error": False, "reason": "ok", "data": [
+        {"from": "operator", "type": "note", "content": "looks like spam", "timestamp": stamp},
+        {"from": "user", "type": "text", "content": "wait, I do need help", "timestamp": stamp}]}
+    with pytest.raises(DispatchError, match="customer wrote again in Crisp"):
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    assert fakes["chat"].made() == [] and case_of(athena, case_id).status != "closed"
+
+
+async def test_when_the_helpdesk_cannot_be_read_nothing_is_closed(tmp_path):
+    athena, fakes = build(tmp_path)
+    case_id = await spam_case(athena)
+    await propose(athena, case_id)
+    d = proposal(athena, case_id)
+    fakes["freescout"].read_status = 503
+    with pytest.raises(DispatchError, match="couldn't check freescout"):
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    case = case_of(athena, case_id)
+    assert fakes["freescout"].made() == [] and case.status != "closed" and case.needs_attention
+
+
+async def test_a_reply_athena_already_recorded_after_the_proposal_stops_the_close(tmp_path):
+    athena, fakes = build(tmp_path)
+    case_id = await spam_case(athena)
+    await propose(athena, case_id)
+    d = proposal(athena, case_id)
+    with athena.db.session() as s:  # recorded, but the draft wasn't set aside
+        s.get(Case, case_id).last_outbound_at = now() + timedelta(seconds=5)
+    with pytest.raises(DispatchError, match="someone replied"):
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    assert fakes["freescout"].made() == [] and case_of(athena, case_id).status != "closed"
+
+
+async def test_a_teammate_reply_or_a_close_in_the_helpdesk_sets_a_waiting_proposal_aside(tmp_path):
+    athena, _ = build(tmp_path)
+    case_id = await spam_case(athena)
+    await propose(athena, case_id)
+    await athena.ingest(InboundEvent(event_type="case.reply.sent", source="freescout", idempotency_key="reply:2",
+                                     payload={"thread_ref": "123", "external_message_id": "2", "at": later(5), "by": {}}))
+    assert proposal(athena, case_id).status == "superseded"
+    other = await spam_case(athena, thread="124", key="m9")
+    await propose(athena, other)
+    await athena.ingest(InboundEvent(event_type="case.status.changed", source="freescout", idempotency_key="status:124:closed",
+                                     payload={"thread_ref": "124", "status": "closed"}))
+    assert proposal(athena, other).status == "superseded"
+
+
+async def test_the_close_is_done_as_the_approvers_own_freescout_user(tmp_path, monkeypatch):
+    import athena.helpdesk as helpdesk
+
+    athena, fakes = build(tmp_path)
+    monkeypatch.setattr(helpdesk, "freescout_user_id", lambda db, connector, who: "17" if who == "lead" else None)
+    case_id = await spam_case(athena)
+    await propose(athena, case_id)
+    d = proposal(athena, case_id)
+    await athena.dispatcher.approve(d.id, "lead", revision=d.revision)
+    assert fakes["freescout"].made() == [("PUT", "/api/conversations/123", {"byUser": 17, "status": "closed"})]
+
+
+async def test_a_product_level_that_would_let_the_close_run_alone_gets_no_proposal(tmp_path):
+    athena, fakes = build(tmp_path)
+    athena.dispatcher.level_for = lambda kind, product, level: 1
+    case_id = await spam_case(athena)
+    out = await propose(athena, case_id)
+    assert out.is_error and "without a person" in out.content
+    assert proposal(athena, case_id).status == "superseded" and fakes["freescout"].made() == []
+
+
+async def test_a_proposal_cannot_be_edited(tmp_path):
+    athena, _ = build(tmp_path)
+    case_id = await spam_case(athena)
+    await propose(athena, case_id)
+    d = proposal(athena, case_id)
+    with pytest.raises(DispatchError, match="can't be edited"):
+        athena.dispatcher.edit(d.id, body="Thanks, we'll look into it.", editor="agent")
+    assert proposal(athena, case_id).id == d.id and proposal(athena, case_id).revision == 1
 
 
 # ----- rejecting -------------------------------------------------------------------------------------------------------
@@ -346,6 +472,20 @@ async def test_a_case_closed_without_a_reply_gets_no_review_invite(tmp_path):
     assert await athena.feedback.prompt_reviews(now()) == 0
     [skip] = audited(athena, "review_invite.skipped")
     assert skip.detail["reason"] == "closed without a reply"
+
+
+async def test_once_the_customer_writes_again_the_case_is_no_longer_treated_as_closed_quietly(tmp_path):
+    from athena.no_reply import closed_quietly
+
+    athena, _ = build(tmp_path)
+    case_id = await spam_case(athena)
+    await propose(athena, case_id)
+    d = proposal(athena, case_id)
+    await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    assert closed_quietly(case_of(athena, case_id))
+    await spam_case(athena, key="m2", body="Sorry, that was my colleague. I have a real question about billing.")
+    case = case_of(athena, case_id)
+    assert case.status != "closed" and not closed_quietly(case)  # a later resolve can invite a review again
 
 
 def test_with_owner_sla_a_waiting_proposal_holds_the_late_acknowledgment(tmp_path, monkeypatch, fake):

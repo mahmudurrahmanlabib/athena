@@ -544,6 +544,20 @@ class FreeScout(Connector):
                                 json={"byUser": int(user or self.setting("user_id", required=True)), "status": "closed"})
         r.raise_for_status()
 
+    async def activity_since(self, thread_ref: str, since: datetime) -> str | None:
+        """Right before closing without a reply: did the customer or a teammate write in FreeScout after `since`? Says
+        what happened, or None. Read live, because the poll can be minutes behind; a failed read raises."""
+        from ..helpdesk import parse_time
+
+        conv = await self.read_conversation(thread_ref)
+        if conv is None:
+            return "the conversation is gone from FreeScout"
+        for t in rest_turns(conv, holding_ids(self.ctx.db, self.name, thread_ref)):
+            at = parse_time(t.at)
+            if t.who in ("customer", "team") and at is not None and at > since:
+                return "the customer wrote again in FreeScout" if t.who == "customer" else "someone replied in FreeScout"
+        return None
+
     async def save_draft(self, thread_ref: str, body: str, *, user: int | None) -> str | None:
         """Save a reply as a draft in the conversation, written by one FreeScout user (the ticket's owner), and return
         the new thread's id, or None when FreeScout didn't say. Nothing is sent: the owner sends, edits or discards it in

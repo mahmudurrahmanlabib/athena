@@ -169,6 +169,19 @@ class Crisp(Connector):
             raise ValueError("no Crisp session to resolve")
         await self.api.resolve(thread_ref)
 
+    async def activity_since(self, thread_ref: str, since: datetime) -> str | None:
+        """Right before resolving without a reply: did the visitor or an operator write in the chat after `since`? Says
+        what happened, or None. A failed read raises."""
+        after = since.replace(tzinfo=UTC).timestamp() * 1000
+        for m in await self.api.messages(thread_ref):
+            if float(m.get("timestamp") or 0) <= after or m.get("type") == "note":
+                continue
+            if m.get("from") == "user":
+                return "the customer wrote again in Crisp"
+            if m.get("from") == "operator":
+                return "someone replied in Crisp"
+        return None
+
     def tools(self) -> list[Tool]:
         if not self.history:
             return []
