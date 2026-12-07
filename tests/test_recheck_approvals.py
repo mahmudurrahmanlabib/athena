@@ -617,6 +617,17 @@ def test_the_api_checks_a_selection_and_dismisses_a_filter_only_at_the_count_sho
     assert no_sends == []
 
 
+def test_dismissing_a_filter_needs_a_count_and_true_is_not_one(tmp_path, no_sends):
+    athena = build(tmp_path)
+    d = draft(athena, asyncio.run(new_case(athena)), "info_request")
+    one = {"filter": {"kind": "info_request"}, "reason": "old"}
+    with api(athena) as c:
+        assert c.post("/api/approvals/dismiss", json={**one, "expect": True}).status_code == 409
+        assert c.post("/api/approvals/dismiss", json={**one, "expect": 1.0}).status_code == 409
+        assert get(athena, d.id).status == "pending"
+        assert c.post("/api/approvals/dismiss", json={**one, "expect": 1}).status_code == 200
+
+
 def test_the_api_refuses_a_bad_mode_and_redraft_runs_through_the_same_check(tmp_path, no_sends, monkeypatch):
     athena = build(tmp_path)
     case_id = asyncio.run(new_case(athena))

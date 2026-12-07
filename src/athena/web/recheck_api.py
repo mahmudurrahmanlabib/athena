@@ -117,7 +117,7 @@ def recheck_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRou
         ids = chosen(p, payload)
         if payload.get("draft_ids") is None:
             expect = payload.get("expect")
-            if not isinstance(expect, int) or expect != len(ids):
+            if isinstance(expect, bool) or not isinstance(expect, int) or expect != len(ids):  # JSON true is not a count
                 raise HTTPException(409, f"{len(ids)} drafts match this filter now. Look at the list again before dismissing.")
         try:
             result = athena.recheck.dismiss(ids, actor=p.id, reason=str(payload.get("reason") or ""), via="api")
