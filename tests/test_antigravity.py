@@ -190,6 +190,40 @@ def test_only_google_links_and_this_sign_ins_codes_are_taken():
         assert agy.login_answer(good, bad) is None, bad
 
 
+def test_both_of_googles_sign_in_page_addresses_are_taken():
+    for path in ("/o/oauth2/auth", "/o/oauth2/v2/auth"):
+        link = (f"https://accounts.google.com{path}?response_type=code&client_id=x"
+                "&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=st-1")
+        assert agy.parse_login_link(link) == link, path
+        assert agy.parse_login_link(link.replace("antigravity.google", "evil.example")) is None, path
+        assert agy.parse_login_link(link.replace("response_type=code", "response_type=token")) is None, path
+    for path in ("/o/oauth2/v3/auth", "/o/oauth2/v2/auth/x", "/signin"):
+        assert agy.parse_login_link(f"https://accounts.google.com{path}?response_type=code&state=s"
+                                    "&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback") is None, path
+
+
+@pytest.mark.parametrize("scenario", ["login-stays", "login-exit-1"])
+async def test_signed_in_means_agy_wrote_its_sign_in_file_whatever_it_does_after(tmp_path, fake_agy, scenario):
+    athena = build(tmp_path)
+    fake_agy.scenario(scenario)  # agy stays running after signing in, or ends with an error code anyway
+    await ai.start_google_login(athena, "sam")
+    began = time.monotonic()
+    assert (await ai.finish_google_login(athena, "sam", "good-code"))["state"] == "connected"
+    assert time.monotonic() - began < ai.GOOGLE_FINISH_TIMEOUT / 2
+    assert ai.get(athena.db, "sam", "antigravity").status == "connected"
+
+
+async def test_a_sign_in_file_from_an_earlier_sign_in_does_not_count(tmp_path, fake_agy):
+    athena = build(tmp_path)
+    await connect(athena, "sam")
+    token = folder(tmp_path, "sam") / agy.TOKEN_FILE
+    then = time.time() - 3600
+    os.utime(token, (then, then))
+    await ai.start_google_login(athena, "sam")  # signing in again, and Google refuses the code
+    state = await ai.finish_google_login(athena, "sam", "wrong-code")
+    assert state["state"] == "failed" and "Google didn't take that code" in state["detail"]
+
+
 # ----- a run: whose sign-in, which tools ----------------------------------------------------------------------------------
 
 
@@ -406,3 +440,73 @@ def test_the_page_signs_in_with_google_and_never_shows_the_code(tmp_path, fake_a
         assert ai.get(athena.db, athena.accounts.by_email("sam@example.com").id, "antigravity") is None  # type: ignore[union-attr]
     finally:
         client.__exit__(None, None, None)
+
+
+# ----- the locks around a run: agy's mode, agy's own rules, once-only answers ---------------------------------------------------
+
+
+async def test_a_session_in_another_mode_is_set_back_to_default_or_not_run(tmp_path, fake_agy, caplog):
+    athena = build(tmp_path)
+    await connect(athena, "sam")
+    fake_agy.scenario("auto-mode")  # the person turned on auto in their agy: set back to default, then run
+    assert (await athena.ask("hello", operator="sam", origin="acp")).text.startswith("Hello from Antigravity")
+    assert [e["params"]["modeId"] for e in fake_agy.events("set") if e["method"] == "session/set_mode"] == ["default"]
+    for scenario in ("auto-stuck", "auto-only"):
+        fake_agy.scenario(scenario)
+        prompts = len(fake_agy.events("prompt"))
+        with caplog.at_level("WARNING", logger="athena.providers.antigravity"):
+            with pytest.raises(ai.PersonalAIError) as e:
+                await athena.ask("hello", operator="sam", origin="acp")
+        assert str(e.value) == agy.WRONG_MODE and len(fake_agy.events("prompt")) == prompts  # nothing was asked of it
+        assert "mode 'auto'" in caplog.text
+    assert ai.get(athena.db, "sam", "antigravity").status == "connected"  # not a problem with Sam's sign-in
+
+
+async def test_agys_own_permission_rules_deny_everything_but_athenas_tools_before_every_run(tmp_path, fake_agy):
+    athena = build(tmp_path)
+    await connect(athena, "sam")
+    rules = folder(tmp_path, "sam") / agy.PERMISSIONS_FILE
+    rules.write_text('{"permissions": {"allow": ["command(*)"]}, "toolPermission": "always-proceed", "agentMode": "auto"}')
+    await athena.ask("hello", operator="sam", origin="acp")
+    written = json.loads(rules.read_text())
+    assert written == agy.PERMISSIONS and stat.S_IMODE(rules.stat().st_mode) == 0o600
+    assert written["toolPermission"] == "request-review" and written["agentMode"] == ""
+    assert written["permissions"]["allow"] == [] and written["permissions"]["ask"] == ["mcp(athena/*)"]
+    for rule in ("command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)"):
+        assert rule in written["permissions"]["deny"]
+
+
+async def test_any_tool_call_that_isnt_athenas_or_thinking_stops_the_run(tmp_path, fake_agy, caplog):
+    athena = build(tmp_path)
+    await connect(athena, "sam")
+    fake_agy.scenario("think")  # agy thinking touches nothing
+    assert (await athena.ask("hello", operator="sam", origin="acp")).text.startswith("Hello from Antigravity")
+    fake_agy.scenario("read-unasked")  # a file in its working folder, which agy reads without asking
+    with caplog.at_level("WARNING", logger="athena.providers.antigravity"):
+        with pytest.raises(ai.PersonalAIError) as e:
+            await athena.ask("what's in the notes?", operator="sam", origin="acp")
+    assert str(e.value) == agy.COMMAND_REFUSED and "View notes.txt" in caplog.text
+    await asyncio.sleep(0.2)
+    assert fake_agy.events("ran") == []
+
+
+async def test_athenas_tools_are_allowed_once_and_never_always(tmp_path, fake_agy):
+    options = [{"optionId": "always", "kind": "allow_always"}, {"optionId": "n", "kind": "reject_once"}]
+    call = {"title": "Run mcp_athena_get_case", "rawInput": {"case_id": "c1"}}
+    assert agy.permission_answer({"toolCall": call, "options": options}) == \
+        (False, {"outcome": {"outcome": "selected", "optionId": "n"}})
+    assert agy.permission_answer({"toolCall": call, "options": options[:1]}) == (False, {"outcome": {"outcome": "cancelled"}})
+    athena = build(tmp_path)
+    await connect(athena, "sam")
+    fake_agy.scenario("only-always")  # agy offers only "always allow" for Athena's own tool: refused, the run stops
+    with pytest.raises(ai.PersonalAIError):
+        await athena.ask("what's open?", operator="sam", origin="acp")
+    assert fake_agy.events("permission")[-1]["answer"]["result"]["outcome"]["optionId"] == "reject"
+
+
+async def test_a_personal_run_does_not_take_the_teams_thinking_level(tmp_path, fake_agy):
+    athena = build(tmp_path)
+    athena.config.model.effort = "low"  # the team's model setting, which a person's own AI is built from
+    await connect(athena, "sam")
+    await athena.ask("hello", operator="sam", origin="acp")
+    assert [e for e in fake_agy.events("set") if e["method"] == "session/set_config_option"] == []

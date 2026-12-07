@@ -6,12 +6,17 @@ One run is one `agy acp` process with:
 - the person's GEMINI_HOME and a clean environment (ai_connections.run_env), so the server's own Google keys can't
   stand in;
 - an empty temporary working folder, and the run's time limit;
-- one session and one prompt turn, in agy's `default` mode, where agy asks before every action;
-- only Athena's MCP server (`athena mcp-serve`, a proxy to the run's bridge) in the person's config/mcp_config.json.
+- one session and one prompt turn, in agy's `default` mode, where agy asks before every action (a session that is
+  in another mode and won't switch back isn't run);
+- only Athena's MCP server (`athena mcp-serve`, a proxy to the run's bridge) in the person's config/mcp_config.json;
+- agy's own permission rules in the person's antigravity-cli/settings.json, rewritten before every run: commands,
+  files, the web and the browser denied, Athena's MCP tools asked about, never "always proceed".
 
 agy asks before every action, and Athena answers each request itself: a call to one of the `athena` server's tools is
-allowed (Athena's own gate then decides, so L3+ actions still become drafts for approval); anything else (a command,
-a file, the web, another MCP server) is refused and the run stops, as Codex's runs stop on a command.
+allowed once (Athena's own gate then decides, so L3+ actions still become drafts for approval); anything else (a
+command, a file, the web, another MCP server) is refused and the run stops, as Codex's runs stop on a command. agy
+lets itself read and write files in its working folder without asking, so any tool call it reports that isn't
+Athena's (or agy thinking) stops the run too, asked or not.
 
 agy reads mcp_config.json from the person's folder, so two runs for one person can't each have their own: a person's
 runs take turns (a lock file in their folder, held across processes). Each person's runs are their own and short.
@@ -45,6 +50,20 @@ MCP_CONFIG = Path("config") / "mcp_config.json"  # the MCP servers agy loads, in
 HOOKS = Path("config") / "hooks.json"  # never in a person's folder: a hook runs a command
 TOKEN_FILE = Path("antigravity-acp") / "acp_token.json"  # agy's own sign-in file; Athena only checks it exists
 SETTINGS_FILE = Path("antigravity-acp") / "settings.json"  # which sign-in agy uses: the person's Google account
+# agy's own permission rules (antigravity.google/docs/permissions: ~/.gemini/antigravity-cli/settings.json, so here
+# inside GEMINI_HOME). A second lock behind Athena's answers: if Athena's answers ever had a gap, agy itself refuses.
+PERMISSIONS_FILE = Path("antigravity-cli") / "settings.json"
+PERMISSIONS = {
+    "permissions": {
+        "allow": [],
+        # Deny beats Ask beats Allow, so a command, a file, a web page or the browser is never even asked about.
+        "deny": ["command(*)", "unsandboxed(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
+                 "download_url(*)"],
+        "ask": [f"mcp({MCP_SERVER_NAME}/*)"],
+    },
+    "toolPermission": "request-review",  # ask before acting; never "always-proceed"
+    "agentMode": "",  # agy's `default` mode, not `auto`
+}
 LOADED_DIR = Path("antigravity-acp") / "mcp"  # agy rewrites <server>/ in here once a server lists its tools
 LOCK_FILE = ".athena-run.lock"
 MCP_WAIT_SECONDS = 5.0  # agy loads MCP servers after the session starts; a prompt sent at once may miss their tools
@@ -56,13 +75,16 @@ NO_BROWSER = "no browser is available here"
 COMMAND_REFUSED = ("Antigravity tried to use one of its own tools (a command, a file or the web) on the Athena server, "
                    "which it may not do, so I stopped it. Ask again.")
 SIGNED_OUT = "Antigravity is signed out. Sign in again in Connect your AI."
+WRONG_MODE = ("Antigravity started in a mode where it acts without asking first and wouldn't switch back, so I didn't "
+              "run it. Try again later.")
 # agy names a call to an MCP server's tool "Run mcp_<server>_<tool>"; a proxied call is "MCP Tool <tool>", whose
 # rawInput names the server. Every other title is one of agy's own tools.
 MCP_TITLE = re.compile(rf"^(?:Run(?:ning)?\s+)?mcp_{MCP_SERVER_NAME}_(?P<tool>[A-Za-z0-9_]+)\??$")
 PROXIED_TITLE = re.compile(r"^MCP Tool (?P<tool>[A-Za-z0-9_]+)\??$")
-# ACP tool kinds that act on the machine: one that isn't Athena's stops the run even when agy didn't ask first.
-ACTING_KINDS = frozenset({"read", "edit", "delete", "move", "search", "execute", "fetch"})
+# The one ACP tool kind that isn't Athena's and doesn't stop the run: agy thinking, which touches nothing.
+THINKING_KIND = "think"
 GOOGLE_LINK = "https://accounts.google.com/"
+LOGIN_PATHS = ("/o/oauth2/auth", "/o/oauth2/v2/auth")  # Google's sign-in page; agy versions differ in which they print
 CODE_REDIRECT = "https://antigravity.google/oauth-callback"  # where `agy acp --login` sends Google; it shows a code
 
 
@@ -76,13 +98,15 @@ def profile_env(folder: Path) -> dict[str, str]:
 
 
 def prepare_profile(folder: Path) -> None:
-    """The person's folder as agy needs it: its settings say "this person's Google account", and nothing in it may run
+    """The person's folder as agy needs it: its settings say "this person's Google account", agy's own permission rules
+    deny everything but Athena's tools (rewritten every time, so an edit there doesn't last), and nothing in it may run
     a command (no hooks.json) or start another MCP server (mcp_config.json lists none between runs)."""
-    for sub in (folder / "config", folder / "antigravity-acp"):
+    for sub in (folder / "config", folder / "antigravity-acp", folder / PERMISSIONS_FILE.parent):
         sub.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = folder / SETTINGS_FILE
     if not settings.exists():
         _write(settings, json.dumps({"auth": {"type": "oauth-personal"}}) + "\n")
+    _write(folder / PERMISSIONS_FILE, json.dumps(PERMISSIONS, indent=2) + "\n")
     with contextlib.suppress(FileNotFoundError):
         (folder / HOOKS).unlink()
     _write(folder / MCP_CONFIG, json.dumps({"mcpServers": {}}) + "\n")
@@ -90,6 +114,14 @@ def prepare_profile(folder: Path) -> None:
 
 def signed_in(folder: Path) -> bool:
     return (folder / TOKEN_FILE).is_file()
+
+
+def signed_in_since(folder: Path, started: float) -> bool:
+    """agy wrote its sign-in file at or after `started` (time.time()): a sign-in from before doesn't count."""
+    try:
+        return (folder / TOKEN_FILE).stat().st_mtime >= started
+    except OSError:
+        return False
 
 
 def _write(path: Path, text: str) -> None:
@@ -238,6 +270,10 @@ class AcpClient:
             await asyncio.wait_for(asyncio.gather(self.pump, self._errs, self.proc.wait(), return_exceptions=True), 10)
 
 
+class WrongMode(Exception):
+    """The session is in a mode where agy acts without asking, and it can't be set back to `default`."""
+
+
 class Refused(Exception):
     """agy asked to do something Athena doesn't allow: the request is refused (`answer`) and the run stops."""
 
@@ -274,11 +310,12 @@ def _pick(options: list[Any], kinds: tuple[str, ...]) -> str | None:
 
 
 def permission_answer(params: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
-    """(allowed, the answer) for one `session/request_permission`: Athena's own tools once each, nothing else."""
+    """(allowed, the answer) for one `session/request_permission`: Athena's own tools once each, nothing else. Never
+    "always allow": each call is asked about again. When agy offers no once-only choice, the call is refused."""
     call = _record(params.get("toolCall"))
     options = [o for o in params.get("options") or [] if isinstance(o, dict)]
     if athena_tool(str(call.get("title") or ""), call.get("rawInput")) is not None:
-        option = _pick(options, ("allow_once", "allow_always"))
+        option = _pick(options, ("allow_once",))
         if option is not None:
             return True, {"outcome": {"outcome": "selected", "optionId": option}}
     option = _pick(options, ("reject_once", "reject_always"))
@@ -334,10 +371,17 @@ class Session:
         # MCP servers come from the person's mcp_config.json (written for this run), not from here.
         self.setup = _record(await self.client.request("session/new", {"cwd": str(self.cwd), "mcpServers": []}))
         self.session_id = str(self.setup.get("sessionId") or "")
+        # `default` is the mode where agy asks before acting. Any other mode (a person's `auto`, say) is set back, and
+        # a session that can't be is not run.
         modes = _record(self.setup.get("modes"))
-        if modes and modes.get("currentModeId") not in (None, "default") and any(
-                _record(m).get("id") == "default" for m in modes.get("availableModes") or []):
-            await self.client.request("session/set_mode", {"sessionId": self.session_id, "modeId": "default"})
+        current = modes.get("currentModeId")
+        if modes and current != "default":
+            if not any(_record(m).get("id") == "default" for m in modes.get("availableModes") or []):
+                raise WrongMode(f"mode {current!r}, and no default mode is offered")
+            try:
+                await self.client.request("session/set_mode", {"sessionId": self.session_id, "modeId": "default"})
+            except AcpError as e:
+                raise WrongMode(f"mode {current!r}, and setting default failed: {e}") from None
 
     async def choose(self, model: str | None, effort: str | None) -> None:
         """The model and the thinking level, when set and when agy offers them for this account."""
@@ -414,6 +458,9 @@ async def check_sign_in(exe: str, env: dict[str, str], folder: Path, cwd: Path, 
             return False, f"Antigravity didn't answer within {timeout:.0f} seconds. Try again."
         except AcpError as e:
             return False, SIGNED_OUT if e.signed_out else str(e)
+        except WrongMode as e:
+            log.warning("antigravity Test refused: %s", e)
+            return False, WRONG_MODE
         except (ProviderError, Refused, OSError) as e:
             return False, str(e)
         finally:
@@ -473,9 +520,11 @@ class AntigravityProvider(CliProvider):
                 cid = str(update.get("toolCallId") or "")
                 tool = athena_tool(str(update.get("title") or ""), update.get("rawInput"))
                 if tool is None:
-                    if update.get("kind") in ACTING_KINDS or isinstance(_record(update.get("rawInput")).get("CommandLine"), str):
-                        raise self.refused(str(update.get("title") or update.get("kind")))
-                    return  # agy's own bookkeeping (a plan, a thought): nothing on the server
+                    # agy reads and writes files in its working folder without asking, so anything but Athena's tools
+                    # and agy thinking stops the run, whether or not it asked first.
+                    if update.get("kind") == THINKING_KIND and "CommandLine" not in _record(update.get("rawInput")):
+                        return
+                    raise self.refused(f"{update.get('title') or '(no title)'} (kind {update.get('kind') or 'none'})")
                 names[cid] = tool
                 message.clear()  # the answer is what it says after its last tool call
                 result.tool_calls += 1
@@ -514,6 +563,11 @@ class AntigravityProvider(CliProvider):
                 end = await self._turn(session, folder, prompt, req, timeout)
             except Refused:
                 raise (stopped[0] if stopped else self.refused("a tool")) from None
+            except WrongMode as e:
+                from ..ai_connections import PersonalAIError
+
+                log.warning("antigravity run refused: %s", e)
+                raise PersonalAIError(WRONG_MODE) from None
             except AcpError as e:
                 if e.signed_out:
                     raise BrainUnavailable(SIGNED_OUT) from None
@@ -546,7 +600,9 @@ class AntigravityProvider(CliProvider):
 
         async def go() -> dict[str, Any]:
             await session.start()
-            await session.choose(self.config.model.name, self.config.model.effort)
+            # No thinking level: a person's own AI is built from the team's model settings (Brain._personal), and the
+            # team's effort is for the team's model, not this person's Antigravity.
+            await session.choose(self.config.model.name, None)
             await session.wait_for_mcp(folder, [MCP_SERVER_NAME])
             return await session.prompt(prompt)
 
@@ -576,7 +632,7 @@ def parse_login_link(line: str) -> str | None:
         return None
     url = urlsplit(line)
     query = parse_qs(url.query)
-    if url.netloc != "accounts.google.com" or url.path != "/o/oauth2/auth" or url.username or url.password or url.fragment:
+    if url.netloc != "accounts.google.com" or url.path not in LOGIN_PATHS or url.username or url.password or url.fragment:
         return None
     if query.get("response_type") != ["code"] or len(query.get("state") or []) != 1 or query.get("redirect_uri") != [CODE_REDIRECT]:
         return None

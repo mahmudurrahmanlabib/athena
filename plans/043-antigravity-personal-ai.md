@@ -254,18 +254,26 @@ person at a time versus a per-run `GEMINI_HOME` for concurrent chat and backgrou
 What was built, against issue #75's "Done when":
 
 - **Provider** (`src/athena/providers/antigravity.py`, `AntigravityProvider`): one `agy acp` process per run, one
-  session in `default` mode, one prompt turn, an empty `athena-agy-*` work folder, the run's time limit and the
+  session in `default` mode (a session in another mode is set back, and one that can't be is refused with
+  `WRONG_MODE` and a warning in the log), one prompt turn, an empty `athena-agy-*` work folder, the run's time limit and the
   person's cancel. The person's `config/mcp_config.json` lists only Athena's MCP server during the run and is
-  emptied afterwards; `hooks.json` is deleted. `session/request_permission` is allowed only for Athena's own tools
-  (`Run mcp_athena_<tool>` with no `CommandLine`, or `MCP Tool <tool>` naming server `athena`); anything else is
-  rejected and the run stops with one line (`COMMAND_REFUSED`), as Codex does. A `tool_call` that acts (read, edit,
-  execute, fetch, …) without asking also stops the run. Model and thinking level come from `config.model.name` and
-  `config.model.effort` when agy offers them (no general effort setting: that is issue #74). It refuses any run that
+  emptied afterwards; `hooks.json` is deleted. `antigravity-cli/settings.json` is rewritten before every run with
+  agy's own rules as a second lock: deny `command(*)`, `unsandboxed(*)`, `read_file(*)`, `write_file(*)`,
+  `read_url(*)`, `execute_url(*)`, `download_url(*)`; ask `mcp(athena/*)`; allow nothing; `toolPermission:
+  request-review`; `agentMode: ""`. `session/request_permission` is allowed, with `allow_once` only, for Athena's own
+  tools (`Run mcp_athena_<tool>` with no `CommandLine`, or `MCP Tool <tool>` naming server `athena`); anything else,
+  or no once-only option, is rejected and the run stops with one line (`COMMAND_REFUSED`), as Codex does. Any
+  `tool_call` that isn't Athena's and isn't kind `think` also stops the run, asked or not (agy reads and writes its
+  working folder without asking); the refused title is logged. No thinking level is passed: a personal provider is
+  built from the team's model settings (`Brain._personal`), so the team's `model.effort` would leak in (a general
+  effort setting is issue #74). It refuses any run that
   is not a person's own (`personal` and `req.env` required). Stale `athena-agy-*` folders are cleared on start.
 - **Sign-in** (`ai_connections.py`): `start_google_login` runs `agy acp --login` in the person's GEMINI_HOME
-  (`<data_dir>/ai/<user>/antigravity`, mode 700) and shows only a link that is Google's `/o/oauth2/auth` with Antigravity's
+  (`<data_dir>/ai/<user>/antigravity`, mode 700) and shows only a link that is Google's `/o/oauth2/auth` or
+  `/o/oauth2/v2/auth` with Antigravity's
   callback; `finish_google_login` passes the pasted code (or the callback address with the same `state`) to agy once,
-  and keeps nothing; `cancel_google_login`, `google_login_status`. `run_env` sets `GEMINI_HOME`,
+  and keeps nothing. Signed in means `acp_token.json` was written at or after the sign-in started (whatever agy's exit
+  code; whichever comes first of that file and agy ending; an older file doesn't count); `cancel_google_login`, `google_login_status`. `run_env` sets `GEMINI_HOME`,
   `AGY_ACP_FORCE_FILE_STORAGE=1`, `SSH_CONNECTION`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`, and the server's Google
   keys are scrubbed. Off by default (`OFF_BY_DEFAULT`); an Admin turns it on with the other personal AI. Test is one
   tiny turn with no tools; Disconnect removes the folder. Chats, Draft a reply and background drafts use the same
@@ -275,7 +283,7 @@ What was built, against issue #75's "Done when":
 - **Page and API**: a third card on Connect your AI (Sign in with Google, the code field, Cancel), routes
   `/account/ai/antigravity/{login,code,cancel}` and `/api/me/ai/antigravity/{login,code,cancel}`; Setup's Connect AI
   step lists it as "Each person's own"; the chat app's model menu groups it as "Google account".
-- **Tests**: `tests/test_antigravity.py` (16) with a fake ACP-speaking `agy` (`tests/fixtures/fake_agy.py`).
+- **Tests**: `tests/test_antigravity.py` (25) with a fake ACP-speaking `agy` (`tests/fixtures/fake_agy.py`).
 - **Docs**: `docs/PROVIDERS.md` (Antigravity section, API, troubleshooting), `docs/FEATURES.md` (one row).
 
 Still open, needs a real Google test account (not done here: this machine is read-only for Antigravity):
@@ -284,6 +292,14 @@ Still open, needs a real Google test account (not done here: this machine is rea
 - The exact titles and kinds agy gives Athena's tool calls and its own tools. The rule is strict (anything not
   clearly Athena's is refused), so a mismatch shows as a refused run, never as an allowed command.
 - The option values agy offers for model and thinking level on each plan.
+- That agy reads its permission rules from `$GEMINI_HOME/antigravity-cli/settings.json` (the docs name
+  `~/.gemini/antigravity-cli/settings.json`), that `agy acp` applies them (it may read only
+  `antigravity-acp/settings.json`), and that `mcp(athena/*)` matches Athena's server as agy names it.
+- That agy offers `allow_once` for MCP tool calls, and that its harmless bookkeeping calls are kind `think` (T3 Code's
+  source lists no other bookkeeping titles, so none are allowed by title).
+- That `agy acp --login` prints the `/o/oauth2/auth` or `/o/oauth2/v2/auth` link, and when it writes
+  `acp_token.json`.
+- That sessions report `modes` with a `default` mode and accept `session/set_mode`.
 
 ## Files
 

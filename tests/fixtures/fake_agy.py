@@ -3,10 +3,13 @@
 Every call appends what it saw to FAKE_AGY_LOG: argv, the sign-in variables, the working folder, the MCP servers in
 $GEMINI_HOME/config/mcp_config.json, whether a hooks.json is there, and what Athena answered.
 - `acp --login`: prints a line of noise, then a Google sign-in link like agy 1.5's, and reads the pasted code from
-  stdin. "good-code" (or the callback address carrying it) signs in: antigravity-acp/acp_token.json is written.
+  stdin. "good-code" (or the callback address carrying it) signs in: antigravity-acp/acp_token.json is written. With
+  the scenario "login-stays", agy stays running after writing it; with "login-exit-1" it ends with code 1 anyway.
 - `acp`: speaks the Agent Client Protocol on stdio. Without the token file, session/new is refused (-32000). What a
   prompt does is the first word of the file FAKE_AGY_SCENARIO (default "text"):
-  text · athena-tool · shell · shell-unasked · other-server · slow
+  text · athena-tool · shell · shell-unasked · read-unasked · think · other-server · slow · only-always
+  The session starts in `default` mode; "auto-mode" starts it in `auto`, "auto-stuck" also refuses to switch, and
+  "auto-only" offers no `default` mode.
 """
 
 import json
@@ -41,6 +44,10 @@ def mcp_servers():
 log(event="start", argv=args, cwd=os.getcwd(), env={k: os.environ[k] for k in WATCH if k in os.environ},
     mcp=mcp_servers(), hooks=(HOME / "config" / "hooks.json").exists())
 
+SCENARIO = "text"
+if os.environ.get("FAKE_AGY_SCENARIO") and Path(os.environ["FAKE_AGY_SCENARIO"]).exists():
+    SCENARIO = (Path(os.environ["FAKE_AGY_SCENARIO"]).read_text().split() or ["text"])[0]
+
 if args[:2] == ["acp", "--login"]:
     print("Starting Antigravity sign-in...", flush=True)
     print(LINK, flush=True)
@@ -51,7 +58,9 @@ if args[:2] == ["acp", "--login"]:
         TOKEN.write_text('{"access_token": "fake"}')
         os.chmod(TOKEN, 0o600)
         print("Signed in.", flush=True)
-        sys.exit(0)
+        if SCENARIO == "login-stays":
+            time.sleep(120)
+        sys.exit(1 if SCENARIO == "login-exit-1" else 0)
     print("Error: invalid_grant", flush=True)
     sys.exit(1)
 
@@ -59,9 +68,6 @@ if args[:1] != ["acp"]:
     print("usage: agy acp", file=sys.stderr)
     sys.exit(2)
 
-SCENARIO = "text"
-if os.environ.get("FAKE_AGY_SCENARIO") and Path(os.environ["FAKE_AGY_SCENARIO"]).exists():
-    SCENARIO = (Path(os.environ["FAKE_AGY_SCENARIO"]).read_text().split() or ["text"])[0]
 NEXT = [1000]
 
 
@@ -91,11 +97,13 @@ def ask(method, params):
 
 
 def permission(session, title, raw, kind="other"):
+    options = [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+               {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+               {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]
+    if SCENARIO == "only-always":
+        options = options[1:]
     answer = ask("session/request_permission", {"sessionId": session, "toolCall": {
-        "toolCallId": "call-1", "title": title, "kind": kind, "rawInput": raw}, "options": [
-        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-        {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
-        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]})
+        "toolCallId": "call-1", "title": title, "kind": kind, "rawInput": raw}, "options": options})
     log(event="permission", title=title, answer=answer)
     return ((answer or {}).get("result") or {}).get("outcome", {}).get("optionId") in ("allow", "always")
 
@@ -104,7 +112,7 @@ def prompt(session, text):
     if "Reply with the single word OK" in text:
         say(session, "OK")
         return {"stopReason": "end_turn"}
-    if SCENARIO == "athena-tool":
+    if SCENARIO in ("athena-tool", "only-always"):
         if permission(session, "Run mcp_athena_list_cases", {"status": "open"}):
             update(session, {"sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "Run mcp_athena_list_cases",
                              "kind": "other", "status": "pending", "rawInput": {"status": "open"}})
@@ -119,13 +127,18 @@ def prompt(session, text):
             say(session, "RAN IT")
             log(event="ran", title=title)
         return {"stopReason": "end_turn"}
-    if SCENARIO == "shell-unasked":
-        update(session, {"sessionUpdate": "tool_call", "toolCallId": "call-9", "title": "ls -la", "kind": "execute",
-                         "status": "in_progress", "rawInput": {"CommandLine": "ls -la"}})
+    if SCENARIO in ("shell-unasked", "read-unasked"):  # agy reads its working folder without asking
+        title, kind, raw = (("ls -la", "execute", {"CommandLine": "ls -la"}) if SCENARIO == "shell-unasked" else
+                            ("View notes.txt", "other", {"AbsolutePath": "notes.txt"}))
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": "call-9", "title": title, "kind": kind,
+                         "status": "in_progress", "rawInput": raw})
         time.sleep(5)
         say(session, "RAN IT")
-        log(event="ran", title="ls -la")
+        log(event="ran", title=title)
         return {"stopReason": "end_turn"}
+    if SCENARIO == "think":
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": "call-3", "title": "Thinking", "kind": "think",
+                         "status": "completed", "rawInput": {}})
     if SCENARIO == "slow":
         time.sleep(30)
     update(session, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Thinking."}})
@@ -139,6 +152,11 @@ SETUP = {"sessionId": "sess-1", "modes": {"currentModeId": "default", "available
      "options": [{"value": "gemini-3-pro", "name": "Gemini 3 Pro"}, {"value": "gemini-3-flash", "name": "Gemini 3 Flash"}]},
     {"id": "thinking", "name": "Thinking", "category": "thought_level", "currentValue": "high",
      "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]}]}
+
+if SCENARIO.startswith("auto-"):
+    SETUP["modes"]["currentModeId"] = "auto"
+if SCENARIO == "auto-only":
+    SETUP["modes"]["availableModes"] = [{"id": "auto", "name": "Auto"}]
 
 for line in sys.stdin:
     msg = json.loads(line)
@@ -158,6 +176,9 @@ for line in sys.stdin:
             loaded.mkdir(parents=True, exist_ok=True)
             os.utime(loaded)
         send({"id": rid, "result": SETUP})
+    elif method == "session/set_mode" and SCENARIO == "auto-stuck":
+        log(event="set", method=method, params=params)
+        send({"id": rid, "error": {"code": -32602, "message": "mode can't be changed"}})
     elif method in ("session/set_config_option", "session/set_model", "session/set_mode"):
         log(event="set", method=method, params=params)
         send({"id": rid, "result": {}})

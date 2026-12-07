@@ -42,6 +42,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -966,6 +967,7 @@ def cancel_device_login(athena: Athena, user_id: str) -> None:
 # ----- Antigravity: Sign in with Google (`agy acp --login`) --------------------------------------------------------------
 
 GOOGLE_FINISH_TIMEOUT = 60.0  # seconds for agy to trade the pasted code for its sign-in
+GOOGLE_SETTLE_SECONDS = 3.0  # once the sign-in file is written, how long agy may take to end on its own
 
 
 @dataclass
@@ -974,6 +976,7 @@ class GoogleLogin:
     proc: asyncio.subprocess.Process
     url: str = ""
     started_at: datetime = field(default_factory=now)
+    started: float = field(default_factory=time.time)  # for comparing with the sign-in file's time
     state: str = "waiting"  # waiting | finishing | connected | expired | failed | cancelled
     detail: str = ""
     task: asyncio.Task[Any] | None = None
@@ -1014,11 +1017,12 @@ async def start_google_login(athena: Athena, user_id: str) -> dict[str, Any]:
     cancel_google_login(athena, user_id)
     folder = private_dir(athena.config, user_id, "antigravity")
     antigravity.prepare_profile(folder)
+    started = time.time()
     proc = await asyncio.create_subprocess_exec(exe, "acp", "--login", cwd=str(folder), env=_google_env(folder),
                                                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.STDOUT)
     assert proc.stdout is not None
-    login = GoogleLogin(user_id=user_id, proc=proc)
+    login = GoogleLogin(user_id=user_id, proc=proc, started=started)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + LOGIN_START_TIMEOUT
     try:
@@ -1077,20 +1081,44 @@ async def finish_google_login(athena: Athena, user_id: str, pasted: str) -> dict
                            "or that page's whole address.")
     login.state = "finishing"
     proc = login.proc
+    folder = home(athena.config, user_id, "antigravity")
     assert proc.stdin is not None and proc.stdout is not None
+
+    async def token_written() -> None:
+        while not antigravity.signed_in_since(folder, login.started):
+            await asyncio.sleep(0.2)
+
+    # Signed in means agy wrote its sign-in file after this sign-in started, whatever its exit code says (and it may
+    # stay running a while after): wait for that file or for agy to end, whichever comes first.
+    ended: asyncio.Future[Any] | None = None
+    written: asyncio.Future[Any] | None = None
     try:
         proc.stdin.write((answer + "\n").encode())
         await proc.stdin.drain()
         proc.stdin.close()
-        out, _ = await asyncio.wait_for(proc.communicate(), GOOGLE_FINISH_TIMEOUT)
-        login.output.append(_ANSI.sub("", (out or b"").decode(errors="replace")))
-    except (TimeoutError, BrokenPipeError, ConnectionResetError):
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
+        ended = asyncio.ensure_future(proc.communicate())
+        written = asyncio.ensure_future(token_written())
+        await asyncio.wait({ended, written}, timeout=GOOGLE_FINISH_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+        if written.done() and not ended.done():  # give agy a moment to finish writing, then stop it
+            await asyncio.wait({ended}, timeout=GOOGLE_SETTLE_SECONDS)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        for task in (written, ended):
+            if task is not None and not task.done():
+                task.cancel()
+        with contextlib.suppress(BaseException):
+            await asyncio.gather(*(t for t in (written, ended) if t is not None), return_exceptions=True)
+        if ended is not None and ended.done() and not ended.cancelled() and ended.exception() is None:
+            login.output.append(_ANSI.sub("", (ended.result()[0] or b"").decode(errors="replace")))
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(proc.wait(), 5)
     if login.task is not None and not login.task.done():
         login.task.cancel()
-    folder = home(athena.config, user_id, "antigravity")
-    if proc.returncode == 0 and antigravity.signed_in(folder):
+    if antigravity.signed_in_since(folder, login.started):
         login.state, login.detail = "connected", ""
         _save(athena.db, user_id, "antigravity", secret=None, label="Your Google account", status="connected", detail="",
               checked_at=now())
