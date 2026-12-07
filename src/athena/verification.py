@@ -28,6 +28,7 @@ import json
 import logging
 import re
 import secrets
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -58,6 +59,8 @@ MAX_EVIDENCE = 40
 MAX_EVIDENCE_TEXT = 1500
 CUSTOMER_MESSAGES = 5
 MAX_MESSAGE = 3000
+# A check still "running" after this long was lost (the process stopped mid-check): the longest timeout plus a margin.
+LOST_AFTER = timedelta(seconds=660)
 
 REASONS = {
     "timeout": "the check took too long",
@@ -65,6 +68,7 @@ REASONS = {
     "malformed": "the checker's answer could not be read",
     "unavailable": "the checker model can't run",
     "cancelled": "the check was stopped",
+    "lost": "the check never finished",
     "edited": "a person edited it after the check",
 }
 
@@ -148,7 +152,7 @@ class Verifier:
             if row is None or row.status != "pending":
                 return
             known = (row.meta or {}).get("verification")
-            if isinstance(known, dict) and known.get("revision") == row.revision:
+            if isinstance(known, dict) and known.get("revision") == row.revision and not _lost(known):
                 return  # this revision was checked already, or is being checked
             row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, "status": "running", "at": _at()}}
             evidence = list(row.evidence or [])
@@ -249,6 +253,18 @@ def _at() -> str:
     return now().isoformat(timespec="seconds") + "Z"
 
 
+def _lost(found: dict[str, Any]) -> bool:
+    """A check marked running that can no longer be: nothing finishes it after a restart, so it reads as not verified
+    and the revision may be checked again."""
+    if found.get("status") != "running":
+        return False
+    try:
+        started = datetime.fromisoformat(str(found.get("at") or "").removesuffix("Z"))
+    except ValueError:
+        return True
+    return now() - started > LOST_AFTER
+
+
 def _clip(text: str, limit: int) -> str:
     text = text.replace("\x00", "").strip()
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
@@ -336,6 +352,9 @@ def view(draft: Any) -> dict[str, Any] | None:
     if found is None:
         return None
     status = found.get("status") if found.get("status") in ("verified", "not_verified", "running") else "not_verified"
+    if _lost(found):
+        found = {**found, "status": "not_verified", "reason": "lost"}
+        status = "not_verified"
     claims = [c for c in found.get("claims") or [] if isinstance(c, dict)][:MAX_CLAIMS] if status == "verified" else []
     return {
         "status": status,

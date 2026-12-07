@@ -392,6 +392,30 @@ async def test_a_persons_edit_is_shown_as_not_verified(tmp_path):
     assert len(runs(athena)) == 1  # an edit isn't sent to the model
 
 
+async def test_a_check_lost_mid_run_reads_as_not_verified_and_can_run_again(tmp_path):
+    athena = build(tmp_path, verifier=[response(text_block(CLEAN))])
+    d = athena.dispatcher.create_draft(kind="reply", body=BODY, case_id=await new_case(athena), evidence=EVIDENCE, confidence=0.9)
+    with athena.db.session() as s:  # the process stopped while this revision was being checked
+        row = s.get(Draft, d.id)
+        row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, "status": "running", "at": "2026-01-01T00:00:00Z"}}
+    lost = checked(athena, d.id)
+    assert verification.view(lost)["status"] == "not_verified"
+    assert verification.card_line(lost) == "Claim check: not verified (the check never finished)."
+    await athena.verifier.check(lost)
+    assert checked(athena, d.id).meta["verification"]["status"] == "verified" and len(runs(athena)) == 1
+
+
+async def test_a_check_that_just_started_is_shown_as_running_and_isnt_started_twice(tmp_path):
+    athena = build(tmp_path, verifier=[response(text_block(CLEAN))])
+    d = athena.dispatcher.create_draft(kind="reply", body=BODY, case_id=await new_case(athena), evidence=EVIDENCE, confidence=0.9)
+    with athena.db.session() as s:
+        row = s.get(Draft, d.id)
+        row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, "status": "running", "at": verification._at()}}
+    running = checked(athena, d.id)
+    await athena.verifier.check(running)
+    assert verification.card_line(running) == "Claim check: still running." and runs(athena) == []
+
+
 def test_a_check_stored_for_an_older_revision_isnt_shown():
     stale = type("D", (), {"revision": 3, "meta": {"verification": {"revision": 2, "status": "verified", "counts": {}}}})()
     assert verification.view(stale) is None
