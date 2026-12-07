@@ -58,6 +58,7 @@ release only.
 | 028 | DONE | 7979ecc | 1466p 1s / chat 303p+1 known | knowledge_repo (off): verified Athena knowledge saved as one draft PR a day per source; markers tie files to entries; Admin-only public-repo opt-in. |
 | 031 | DONE | 32b1d02 | 1466p 1s / chat 303p+1 known | slack_people (off): Slack OAuth user tokens (migration 1301), my_slack_search/read/channels (L0) and my_slack_post (L3, confirmed); person_tools.py created here because 030 Part B is blocked. |
 | 030 | PART A DONE, PART B BLOCKED | 5eefb4d | 1466p 1s | Part A: mcp_store guard keeps Crisp's official MCP visitor-messaging/delete tools at L3+ (notes keep the Admin's level). Part B (own Crisp sign-in, crisp-mcp, my_crisp_*) BLOCKED: the owner's Step 0 has not been run. |
+| 034 | DONE | 74d2288 | 1495p 1s, 1 known (riskflags on-call, fails on base 03961d4 too) | no_reply_needed (off): propose_no_reply (L1) makes a no_reply card at L3+ (never below a level the policy holds for a person); approving runs the approved-only close_without_reply, which re-reads FreeScout/Crisp live, then closes there (FreeScout PUT status closed as the approver, Crisp resolve) and in Athena; nothing sent; not editable. Neon review: 4 findings fixed. |
 
 ## Checkpoint: wave 1 merged (2116958)
 
