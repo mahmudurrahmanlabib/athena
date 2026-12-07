@@ -251,6 +251,8 @@ class Dispatcher:
                 return None
             if not has_reply_channel(case.thread_ref, case.meta):
                 return None  # a webhook's case has nowhere to send it
+            if (case.meta or {}).get("inbound_endpoint"):
+                return None  # a sender-posted case is never acknowledged on its own: the customer may not even know it exists
             customer = s.get(Customer, case.customer_id) if case.customer_id else None
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
             reference = f"#{case.external_number}" if case.external_number else case_id  # what the customer sees in mail

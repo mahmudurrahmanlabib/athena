@@ -907,3 +907,300 @@ def test_a_deeply_nested_body_field_stays_small():
         deep = [deep]
     got = inb.map_fields({"b": deep}, {"body": ["b"]})
     assert got.ok and len(got.fields["body"]) <= inb.LIMITS["body"]
+
+
+# ----- an inbox attached to a product (B1) ------------------------------------------------------------------------------
+
+
+def attach(athena: Athena, connector: str, product_id: str) -> None:
+    from athena.db_connectors import ConnectorRecord
+
+    with athena.db.session() as s:
+        s.add(ConnectorRecord(name=connector, type="fake", product_id=product_id))
+
+
+def test_an_endpoint_with_no_product_takes_the_one_its_inbox_is_attached_to_across_a_whole_conversation(athena, client):
+    klasio = athena.test_products["klasio"]
+    attach(athena, "desk", klasio)
+    ep, secret = make(athena)
+    first = post(client, ep, headers=bearer(secret)).json()["cases"][0]
+    again = post(client, ep, {**PAYLOAD, "message": {"text": "any news?", "id": "m-2"}}, headers=bearer(secret)).json()["cases"][0]
+    assert first == again  # the second message joins the first case instead of opening a case of its own
+    [case] = cases(athena)
+    assert case.product_id == klasio
+    assert visible_to(athena, "kim") == {first} and visible_to(athena, "sam") == set()
+
+
+def test_an_endpoints_own_product_wins_when_the_inbox_is_attached_to_none(athena, client):
+    dokan = athena.test_products["dokan"]
+    ep, secret = make(athena, product_id=dokan)
+    post(client, ep, headers=bearer(secret))
+    [case] = cases(athena)
+    assert case.product_id == dokan
+
+
+def test_an_endpoint_whose_product_contradicts_its_inboxs_attached_product_is_refused(athena, client):
+    klasio, dokan = athena.test_products["klasio"], athena.test_products["dokan"]
+    attach(athena, "desk", klasio)
+    with pytest.raises(inb.AccountError, match="is attached to the product"):
+        make(athena, product_id=dokan)
+    ep, secret = make(athena, product_id=klasio)  # the same product is fine
+    assert post(client, ep, headers=bearer(secret)).status_code == 200
+
+
+def test_attaching_the_inbox_later_to_another_product_stops_deliveries_with_a_clear_error(athena, client):
+    from athena.db_connectors import ConnectorRecord
+
+    klasio, dokan = athena.test_products["klasio"], athena.test_products["dokan"]
+    ep, secret = make(athena, product_id=klasio)
+    attach(athena, "desk", dokan)
+    r = post(client, ep, headers=bearer(secret))
+    assert r.status_code == 422
+    assert athena.inbound.deliveries(ep.id)[0].outcome == "binding_conflict"
+    assert cases(athena) == []
+    with athena.db.session() as s:
+        s.query(ConnectorRecord).filter_by(name="desk").delete()
+
+
+# ----- an endpoint's case is never acknowledged (B2) --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("owner_sla", [False, True])
+def test_an_endpoint_event_never_asks_for_an_acknowledgment_but_a_normal_event_does(athena, client, monkeypatch, owner_sla):
+    import asyncio
+
+    from athena.events import InboundEvent
+
+    athena.config.policy.auto_acknowledge = True
+    athena.config.features["owner_sla"] = owner_sla
+    asked: list[str] = []
+
+    async def spy(case_id: str, **kw: Any) -> None:
+        asked.append(case_id)
+
+    monkeypatch.setattr(athena.dispatcher, "acknowledge", spy)
+    ep, secret = make(athena)
+    post(client, ep, headers=bearer(secret))
+    assert asked == []
+    normal = InboundEvent(event_type="case.message.received", source="desk", idempotency_key="n-1",
+                          payload={"body": "hello", "thread_ref": "t-normal", "customer": {"email": "a@example.com"}})
+    result = asyncio.run(athena.ingest(normal))
+    assert bool(asked) is (not owner_sla) and result.created
+
+
+def test_the_dispatcher_itself_refuses_to_acknowledge_an_endpoints_case(athena, client):
+    import asyncio
+
+    athena.config.policy.auto_acknowledge = True
+    ep, secret = make(athena, "plain")
+    native, nsecret = crisp_site(athena)
+    post(client, ep, headers=bearer(secret))
+    post(client, native, json.dumps(crisp_event()).encode(), params={"key": nsecret})
+    for case in cases(athena):
+        assert asyncio.run(athena.dispatcher.acknowledge(case.id)) is None
+    assert athena.connectors.get("desk").sent == []
+
+
+# ----- a retried endpoint event keeps its binding (B3) ------------------------------------------------------------------
+
+
+def test_a_retried_endpoint_event_keeps_its_product_scope_and_meta(athena, client, monkeypatch):
+    import asyncio
+    from datetime import timedelta
+
+    from athena.db import Event, now
+
+    klasio = athena.test_products["klasio"]
+    ep, secret = make(athena, product_id=klasio)
+    real = athena.intake._on_message
+    calls = {"n": 0}
+
+    async def flaky(ev, *a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("database is locked")
+        return await real(ev, *a, **kw)
+
+    monkeypatch.setattr(athena.intake, "_on_message", flaky)
+    assert post(client, ep, headers=bearer(secret)).status_code in (200, 500)
+    assert cases(athena) == []
+    with athena.db.session() as s:
+        [row] = list(s.scalars(select(Event)))
+        row.created_at = now() - timedelta(minutes=5)
+        stored = dict(row.payload)
+    assert stored["scope_bound"] is True and stored["product_id"] == klasio and stored["case_meta"]["inbound_endpoint"] == ep.id
+    asyncio.run(athena.intake.retry_unprocessed())
+    [case] = cases(athena)
+    assert case.product_id == klasio and case.meta["inbound_endpoint"] == ep.id and case.meta["no_reply_channel"] is True
+    assert case.thread_ref == f"in:{ep.id}:c-9"
+    assert athena.connectors.get("desk").sent == []
+
+
+# ----- the model sees no secret on any path (B4) ------------------------------------------------------------------------
+
+
+def test_every_tool_result_a_model_or_remote_agent_reads_is_redacted_whole(athena, client):
+    import asyncio
+
+    from athena.tools import ToolContext
+
+    ep, secret = make(athena, mapping={"body": "text", "subject": "sub", "customer.name": "name", "thread_ref": "t"})
+    cid = post(client, ep, {"text": f"pw {secret}", "sub": f"Help {secret}", "name": f"Eve {secret}", "t": "t1"},
+               headers=bearer(secret)).json()["cases"][0]
+    tool = athena.toolbox.tools["get_case"]
+    out = asyncio.run(athena.toolbox.run(tool, {"case_id": cid}, ToolContext(origin="test", case_id=cid, actor="ada")))
+    assert secret not in out.content and "title_untrusted" in out.content
+
+
+def test_the_verifier_prompt_never_holds_a_secret_from_a_case(athena, client):
+    import asyncio
+
+    from conftest import response, text_block
+
+    ep, secret = make(athena, mapping={"body": "text", "subject": "sub", "thread_ref": "t"})
+    cid = post(client, ep, {"text": "hi", "sub": f"Need {secret}", "t": "t2"}, headers=bearer(secret)).json()["cases"][0]
+    athena.verifier.client = fake = FakeClient([response(text_block("[]"))])
+    task = f"Check this draft for case {cid}: the customer wrote {secret}"
+    asyncio.run(athena.verifier._ask(task, draft_id="d-1", case_id=cid))
+    assert fake.requests and secret not in json.dumps(fake.requests[-1], default=str)
+
+
+# ----- no reply channel (C3) --------------------------------------------------------------------------------------------
+
+
+def test_a_webhook_thread_ref_equal_to_a_real_conversation_id_never_joins_that_case(athena, client):
+    real = athena.connectors.get("crisp")
+    assert real is not None
+    crisp_ep, ck = crisp_site(athena)
+    real_case = post(client, crisp_ep, json.dumps(crisp_event(session="session_77")).encode(), params={"key": ck}).json()["cases"][0]
+    ep, secret = make(athena, "custom", "crisp", mapping={"body": "text", "thread_ref": "t"})
+    hostile = post(client, ep, {"text": "poison", "t": "session_77"}, headers=bearer(secret)).json()["cases"][0]
+    assert hostile != real_case
+    with athena.db.session() as s:
+        assert s.get(Case, hostile).thread_ref == f"in:{ep.id}:session_77"
+        assert s.scalar(select(func.count()).select_from(Message).where(Message.case_id == real_case, Message.direction == "inbound")) == 1
+
+
+def test_approving_a_reply_on_a_webhook_case_never_calls_deliver(athena, client):
+    import asyncio
+
+    from athena.dispatch import DispatchError
+
+    ep, secret = make(athena)
+    cid = post(client, ep, headers=bearer(secret)).json()["cases"][0]
+    d = athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=cid)
+    with pytest.raises(DispatchError, match="no reply channel"):
+        asyncio.run(athena.dispatcher.approve(d.id, "ada", revision=d.revision))
+    assert athena.connectors.get("desk").sent == []
+
+
+def test_a_native_crisp_endpoint_case_still_answers_behind_approval(athena, client):
+    ep, secret = crisp_site(athena)
+    cid = post(client, ep, json.dumps(crisp_event()).encode(), params={"key": secret}).json()["cases"][0]
+    with athena.db.session() as s:
+        case = s.get(Case, cid)
+        assert "no_reply_channel" not in case.meta and not case.thread_ref.startswith("in:")
+    from athena.db_inbound import has_reply_channel
+
+    assert has_reply_channel(case.thread_ref, case.meta)
+
+
+# ----- logs (C4) and an unreadable secret (C5) --------------------------------------------------------------------------
+
+
+def test_the_url_secret_is_stripped_from_athenas_own_logs(athena, client, caplog):
+    ep, secret = make(athena)
+    with caplog.at_level(logging.INFO):
+        logging.getLogger("uvicorn.access").info('127.0.0.1 - "POST /webhooks/in/%s?token=%s HTTP/1.1" 200', ep.id, secret)
+        logging.getLogger("uvicorn.access").info('127.0.0.1 - "POST /webhooks/in/%s?key=%s&x=1 HTTP/1.1" 200', ep.id, "whk_" + "Z9y8" * 8)
+    text_ = "\n".join(r.getMessage() for r in caplog.records)
+    assert secret not in text_ and "Z9y8Z9y8" not in text_ and "/webhooks/in/" in text_
+
+
+def test_a_secret_that_cant_be_decrypted_is_a_401_with_a_logged_outcome_not_a_500(athena, client):
+    ep, secret = make(athena)
+    with athena.db.session() as s:
+        s.get(WebhookEndpoint, ep.id).secret = "f1:garbage"
+    r = post(client, ep, headers=bearer(secret))
+    assert r.status_code == 401
+    assert any(d.status == 401 and d.outcome == "bad_secret" for d in athena.inbound.deliveries(ep.id))
+
+
+# ----- Settings → Webhooks (C2) -----------------------------------------------------------------------------------------
+
+
+def token_of(c: TestClient, path: str = "/settings/webhooks") -> str:
+    import re
+
+    html = c.get(path).text
+    return re.search(r'name="token" value="([^"]+)"', html).group(1)
+
+
+def test_settings_webhooks_creates_lists_shows_the_secret_once_and_never_again(athena):
+    c = signed_in(athena, "ada")
+    try:
+        assert "Webhooks" in c.get("/settings/webhooks").text
+        t = token_of(c)
+        r = c.post("/settings/webhooks", data={"token": t, "name": "from-ui", "connector": "desk", "reads": "message", "signature": "none"})
+        assert r.status_code == 200 and "shown once" in r.text and "whk_" in r.text
+        ep = athena.inbound.get_by_name("from-ui")
+        assert ep is not None
+        page = c.get(f"/settings/webhooks/{ep.id}").text
+        assert athena.inbound.secret_of(ep) not in page
+        assert athena.inbound.secret_of(ep) not in c.get("/settings/webhooks").text
+        assert "from-ui" in c.get("/settings/webhooks").text
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_settings_webhooks_refuses_a_missing_or_wrong_csrf_token(athena):
+    c = signed_in(athena, "ada")
+    try:
+        for data in ({"name": "x", "connector": "desk", "reads": "message"}, {"token": "nope", "name": "x", "connector": "desk", "reads": "message"}):
+            assert c.post("/settings/webhooks", data=data).status_code == 403
+        assert athena.inbound.get_by_name("x") is None
+        ep, _ = make(athena, "keep")
+        t = token_of(c)
+        assert c.post(f"/settings/webhooks/{ep.id}/rotate", data={"token": "bad"}).status_code == 403
+        assert c.post(f"/settings/webhooks/{ep.id}/delete", data={"token": "bad", "confirm": "keep"}).status_code == 403
+        assert c.post(f"/settings/webhooks/{ep.id}/enabled", data={"token": "bad", "enabled": "0"}).status_code == 403
+        assert c.post(f"/settings/webhooks/{ep.id}/test", data={"token": "bad", "payload": "{}"}).status_code == 403
+        assert athena.inbound.get(ep.id) is not None and t
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_settings_webhooks_rotates_disables_tests_and_deletes_only_after_the_name_is_typed(athena, client):
+    c = signed_in(athena, "ada")
+    try:
+        ep, old = make(athena, "ui-hook")
+        t = token_of(c)
+        r = c.post(f"/settings/webhooks/{ep.id}/rotate", data={"token": t})
+        assert r.status_code == 200 and "rotated" in r.text.lower() and old not in r.text
+        assert post(client, ep, headers=bearer(old)).status_code == 401
+        c.post(f"/settings/webhooks/{ep.id}/enabled", data={"token": t, "enabled": "0"}, follow_redirects=False)
+        assert athena.inbound.get(ep.id).enabled is False
+        c.post(f"/settings/webhooks/{ep.id}/enabled", data={"token": t, "enabled": "1"}, follow_redirects=False)
+        sample = json.dumps({"message": {"text": "hello", "id": "z"}, "conversation": {"id": "q"}})
+        t_ok = c.post(f"/settings/webhooks/{ep.id}/test", data={"token": t, "payload": sample})
+        assert t_ok.status_code == 200 and "hello" in t_ok.text and cases(athena) == []
+        assert c.post(f"/settings/webhooks/{ep.id}/test", data={"token": t, "payload": "not json"}).status_code == 422
+        assert c.post(f"/settings/webhooks/{ep.id}/delete", data={"token": t, "confirm": "wrong"}).status_code == 422
+        assert athena.inbound.get(ep.id) is not None
+        gone = c.post(f"/settings/webhooks/{ep.id}/delete", data={"token": t, "confirm": "ui-hook"}, follow_redirects=False)
+        assert gone.status_code == 303 and athena.inbound.get(ep.id) is None
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_settings_webhooks_is_closed_to_those_without_the_connections_permission(athena):
+    ep, _ = make(athena, "closed")
+    for who in ("kim", "sam"):
+        c = signed_in(athena, who)
+        try:
+            assert c.get("/settings/webhooks").status_code == 403 and c.get(f"/settings/webhooks/{ep.id}").status_code == 403
+            assert c.post("/settings/webhooks", data={"token": "x", "name": "n", "connector": "desk", "reads": "message"}).status_code == 403
+        finally:
+            c.__exit__(None, None, None)
+    anon = TestClient(create_app(athena, run_loop=False))
+    assert anon.get("/settings/webhooks", follow_redirects=False).status_code in (303, 401, 403)

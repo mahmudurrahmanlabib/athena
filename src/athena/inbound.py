@@ -653,7 +653,9 @@ class InboundEndpoints:
         try:
             return self.secret_of(ep)
         except SecretBoxError:
-            raise InboundError(401, "this endpoint's secret can't be read with the current ATHENA_SECRET_KEY; rotate it", "bad_secret") from None
+            detail = "this endpoint's secret can't be read with the current ATHENA_SECRET_KEY; rotate it"
+            self._log(ep, 401, "bad_secret", size=0, detail=detail)  # the operator's problem, not the sender's: the Settings page shows it
+            raise InboundError(401, detail, "bad_secret") from None
 
     def precheck(self, ep: WebhookEndpoint, headers: Mapping[str, str], token: str | None, client: str = "") -> None:
         """What can be decided from the headers alone, before the body is read: a plain-secret endpoint is fully authenticated,
