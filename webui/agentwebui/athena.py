@@ -61,6 +61,8 @@ ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern + rf"|cases/{_ID}/sla/(?:ta
 ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern + rf"|cases/{_ID}/assign")
 # Private chats (round 10): who a person can share a chat with, names only (any signed-in person may ask).
 ALLOWED["GET"] = re.compile(ALLOWED["GET"].pattern + r"|people/directory")
+# Waiting approvals (Athena's recheck.py): Check again on a row, a selection or a filter, and Dismiss with one reason.
+ALLOWED["POST"] = re.compile(ALLOWED["POST"].pattern + r"|approvals/(?:check|dismiss)")
 STREAMED = re.compile(r"voice/speak")  # answers that may be audio: streamed, not read whole
 # A reading streams for as long as it takes to say; only a stall (no bytes for this long) ends it.
 STREAM_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=45)
