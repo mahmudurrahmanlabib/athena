@@ -42,10 +42,11 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import false, func, or_, select
 
-from .. import permissions
+from .. import no_reply, permissions
 from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident, Knowledge, Product, now
 from ..identity import Principal, sees_all
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, sla_words, via_name
+from ..investigations import evidence_text, evidence_view
 from ..overview import KIND_WORDS, LEVEL_WORDS, whos_on_what
 from ..policy import Policy
 from ..scope import scope_for
@@ -62,7 +63,7 @@ KNOWLEDGE_STATUSES = {"open": ("proposed", "needs_review"), "verified": ("verifi
                       "needs_review": ("needs_review",), "all": LIVE}
 # What Overview's "Recent activity" shows from the audit log: work on cases, in words. Anything else stays in the log.
 RECENT = ("case.created", "case.reopened", "draft.created", "draft.approved", "draft.rejected", "dispatch.sent",
-          "dispatch.failed", "case.resolved", "case.closed", "case.work_requested", "autosend.sent", "flag.raised")
+          "dispatch.failed", "case.resolved", "case.closed", "case.closed_without_reply", "case.work_requested", "autosend.sent", "flag.raised")
 LONG_WAIT = timedelta(hours=4)  # a draft waiting longer is amber (the inbox's "over 4 h" bucket)
 RECENT_LIMIT = 8
 LIST_LIMIT = 5
@@ -79,7 +80,8 @@ NOUNS = {"reply": ("reply", "Replies"), "followup": ("follow-up", "Follow-ups"),
          "community_reply": ("community reply", "Community replies"), "dev_issue": ("engineering issue", "Engineering issues"),
          "dev_issue_comment": ("issue comment", "Issue comments"), "action": ("action", "Actions"),
          "notice": ("customer notice", "Customer notices"), "resolution": ("resolution", "Resolutions"),
-         "info_request": ("request for details", "Requests for details")}
+         "info_request": ("request for details", "Requests for details"),
+         "no_reply": ("proposal to close without a reply", "No reply needed")}
 
 
 def _kind_word(kind: str | None) -> str:
@@ -257,6 +259,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                          "draft.rejected": f"{who} sent the {what} back", "dispatch.sent": f"Sent the {what}",
                          "dispatch.failed": f"Couldn't send the {what}", "case.resolved": f"{who} resolved it",
                          "case.closed": "Closed: no reply after the follow-ups",
+                         "case.closed_without_reply": f"{who} closed it without a reply",
                          "case.work_requested": f"{who} asked Athena to work it",
                          "autosend.sent": "Athena sent a routine reply", "flag.raised": "A risk flag was raised",
                          }.get(e.action, e.action.replace(".", " ").replace("_", " ").capitalize())
@@ -290,7 +293,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             cids = {c.customer_id for c in cases.values() if c.customer_id}
             customers = {c.id: c for c in s.scalars(select(Customer).where(Customer.id.in_(cids)))} if cids else {}
             cited = {m for d in drafts for m in KB_ID.findall(" ".join([d.body or "", d.internal_summary or "",
-                                                                         *[str(e) for e in (d.evidence or [])]]))}
+                                                                         *[evidence_text(e) for e in (d.evidence or [])]]))}
             entries = {k.id: k for k in s.scalars(select(Knowledge).where(Knowledge.id.in_(cited)))} if cited else {}
         names = {x.id: x.name or x.slug for x in projects(p)}
         if sees_all(p) or scope_for(p).everything:
@@ -328,20 +331,23 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             title = f"{word} to {first}"
         elif d.kind == "action" and (d.action or {}).get("tool"):
             title = f"Run {(d.action or {}).get('tool')}"
+        elif d.kind == no_reply.KIND:  # says what Athena thinks it is, and that nothing goes to the customer
+            title = no_reply.title((d.meta or {}).get("no_reply", {}).get("category"))
         elif d.subject:
             title = f"{word}: {d.subject}"
         else:
             title = word
         level = int(d.required_level or 0)
         waited = at - d.created_at if d.created_at else timedelta(0)
-        text = " ".join([d.body or "", d.internal_summary or "", *[str(e) for e in (d.evidence or [])]])
+        text = " ".join([d.body or "", d.internal_summary or "", *[evidence_text(e) for e in (d.evidence or [])]])
         knowledge = []
         for kid in dict.fromkeys(KB_ID.findall(text)):
             k = entries.get(kid)
             knowledge.append({"id": kid, "title": k.title if k else None, "status": k.status if k else "missing",
                               "status_words": STATUS_WORDS.get(k.status, k.status.replace("_", " ").capitalize()) if k else "Not found",
                               "internal": bool(k and k.visibility == "internal")})
-        evidence = [{"text": str(e), "url": str(e) if URL.match(str(e)) else None} for e in (d.evidence or [])]
+        # Plain lines keep their {text, url}; an external agent's items add where each came from and whether it was checked.
+        evidence = [{k: v for k, v in evidence_view(e).items() if k in ("text", "url") or v is not None} for e in (d.evidence or [])]
         return {
             "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "kind_words": word,
             "title": title, "status": d.status, "level": level, "level_words": LEVEL_WORDS.get(level, f"Level {level}"),
@@ -352,7 +358,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             "created_at": _iso(d.created_at), "waiting_words": ago_words(d.created_at, at) if d.created_at else "",
             "waiting_tone": "warn" if waited > LONG_WAIT else "", "internal_summary": d.internal_summary, "confidence": d.confidence,
             "evidence": d.evidence, "action": d.action, "created_by": name_of(d.created_by),
-            "sources": {"knowledge": knowledge, "evidence": evidence},
+            "sources": {"knowledge": knowledge, "evidence": evidence}, "investigation": (d.meta or {}).get("investigation"),
             "warnings": [w for w, on in (("It cites internal knowledge. Don't let it reach the customer in other words.",
                                           any(k["internal"] for k in knowledge)),
                                          ("It cites knowledge nobody has verified yet.",

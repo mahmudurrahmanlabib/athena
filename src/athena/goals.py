@@ -93,7 +93,7 @@ QUEST_POINTS: dict[str, int] = {"approval": 0, "sla": 0, "followup": 0, "work": 
 
 KIND_WORDS = {"reply": "reply", "info_request": "question", "resolution": "resolution note", "followup": "follow-up",
               "ack": "acknowledgment", "community_reply": "community reply", "dev_issue": "issue draft", "action": "action",
-              "notice": "notice", "survey": "survey", "review_invite": "review invite"}
+              "notice": "notice", "survey": "survey", "review_invite": "review invite", "no_reply": "proposal to close without a reply"}
 
 
 # ----- time --------------------------------------------------------------------------------------------------------

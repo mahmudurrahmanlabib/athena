@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, select
 
-from . import permissions
+from . import no_reply, permissions
 from .db import AgentRun, Case, Customer, Draft, Incident, Knowledge, Message, now
 from .identity import SEE_ALL_ROLES
 from .knowledge_coverage import coverage
@@ -32,7 +32,7 @@ OVERVIEW_ROLES = SEE_ALL_ROLES  # the roles that see every product (a live view 
 LEVEL_WORDS = {0: "Runs on its own", 1: "Runs on its own", 2: "Runs by policy", 3: "Needs one approval",
                4: "Needs an L4 reviewer", 5: "Needs two people"}
 KIND_WORDS = {"reply": "Reply", "followup": "Follow-up", "ack": "Acknowledgment", "community_reply": "Community reply",
-              "dev_issue": "File an issue", "action": "Action", "notice": "Customer notice"}
+              "dev_issue": "File an issue", "action": "Action", "notice": "Customer notice", "no_reply": "No reply needed"}
 # Hats (the "ten hats" of the PRD) and how each is counted today. Only hats with work show.
 HATS = (("triage", "Triage"), ("care", "Customer care"), ("investigation", "Investigation"), ("dev", "Dev liaison"),
         ("monitoring", "Monitoring"), ("knowledge", "Knowledge"), ("community", "Community"), ("web", "Web changes"))
@@ -312,6 +312,8 @@ def _waiting_row(athena: Athena, principal: Principal, d: Draft) -> dict[str, An
         title = f"{word} to {customer.split()[0]}"
     elif d.kind == "action" and (d.action or {}).get("tool"):
         title = f"Run {(d.action or {}).get('tool')}"
+    elif d.kind == no_reply.KIND:
+        title = no_reply.title((d.meta or {}).get("no_reply", {}).get("category"))
     elif d.subject:
         title = f"{word}: {d.subject}"
     else:

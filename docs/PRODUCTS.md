@@ -125,10 +125,28 @@ What uses the applied settings today:
 | Setting | Used by |
 |---|---|
 | Acknowledgment template | That product's auto-acknowledgments |
-| Brief, categories, tone | The `get_product` tool, which Athena reads before working a case |
+| Tone, signature, brief | Every run that may draft for one of the product's cases (see below) |
+| Brief, categories, tone, signature | The `get_product` tool, for a question about the product itself |
 | SLAs | Stored for the per-product SLAs in Phase 4 |
 | Watched pages, monitors | Stored for `webwatch` and monitoring setup in Phase 3 |
 | Routing | Stored for Phase 1 chat routing |
+
+### A product's voice in drafts
+
+A product's tone, signature and brief go to the model with the case, so FlyWP replies and Klasio replies do not read
+alike. This needs no feature flag, and it does not need `get_product` or a learned style profile.
+
+- **Background work, "Draft a reply", and background drafts on an owner's own AI** get them in the case task, as a
+  `<product_voice>` block of its own. It says these are the team's settings, not the customer's words.
+- **Chats and MCP clients** get them from `get_case`, as the record's `product_voice`.
+- **Nothing set, nothing said.** A case with no product, or a product with no tone, signature or brief, is worked as
+  before, with the team-wide sign-off (`policy.team_name`). A setting left empty is left out.
+- **The sign-off follows the channel.** Where the helpdesk adds its own signature below every reply (FreeScout),
+  the draft ends with its closing line ("Best regards,") and no name after it, so the customer does not read two
+  signatures. On other channels (Crisp, email) the draft is signed with the product's signature. A connector's
+  `adds_signature: true` or `false` overrides its kind, for a FreeScout mailbox with no signature of its own.
+- A brief longer than 6,000 characters is cut at a line, and the model is told to search the knowledge for the rest.
+- Nothing is appended to a draft by code: the draft a person approves is the text that goes out.
 
 ## API
 

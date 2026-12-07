@@ -300,10 +300,15 @@ export const levelWords = (level) => LEVEL_WORDS[level] || `Level ${level}`;
 export const LevelWords = ({ level, words }) => html`<span class="ath-level"><span class=${cx('pill', level >= 5 ? 'bad' : level >= 4 ? 'warn' : 'ac')}>${words || levelWords(level)}</span>
   <span class="tn" title=${`Needs a reviewer cleared for L${level}`}>L${level}</span></span>`;
 
+// One evidence item: a plain line (a web address is its own link), or an external agent's {claim, source, link, checked}.
+const evidenceItem = (e) => (e && typeof e === 'object' && !Array.isArray(e) && 'claim' in e
+  ? { text: show(e.claim), url: webUrl(e.link), source: e.source || null, checked: typeof e.checked === 'boolean' ? e.checked : null }
+  : { text: show(e), url: webUrl(e), source: null, checked: null });
+
 function Sources({ draft, id }) {
   const cited = draft.sources?.knowledge || [];
   const evidence = draft.sources ? draft.sources.evidence || [] : (Array.isArray(draft.evidence) ? draft.evidence : draft.evidence ? [draft.evidence] : [])
-    .map((e) => ({ text: show(e), url: webUrl(e) }));
+    .map(evidenceItem);
   const citedIds = new Set(cited.map((k) => k.id));
   const rest = evidence.filter((e) => !cited.length || !citedIds.has(String(e.text).split(':')[0].trim()));
   if (!cited.length && !rest.length) {
@@ -318,11 +323,31 @@ function Sources({ draft, id }) {
         ${k.internal && html`<span class="pill warn" title="Internal knowledge is never quoted to customers">Internal</span>`}
         <${Pill} value=${k.status} title=${k.status_words} /><span class="tn">${k.id}</span></li>`)}
       ${rest.map((e, i) => html`<li key=${`e${i}`} class="ath-source">
-        <${Icon} name=${e.url ? 'link' : 'file-text'} size=${14} />
-        ${e.url ? html`<a href=${e.url} target="_blank" rel="noopener noreferrer" class="ath-grow ath-wrapline">${e.text}</a>`
-          : html`<span class="ath-grow ath-wrapline">${e.text}</span>`}</li>`)}
+        <${Icon} name=${webUrl(e.url) ? 'link' : 'file-text'} size=${14} />
+        ${webUrl(e.url) ? html`<a href=${webUrl(e.url)} target="_blank" rel="noopener noreferrer" class="ath-grow ath-wrapline">${e.text}</a>`
+          : html`<span class="ath-grow ath-wrapline">${e.text}</span>`}
+        ${e.source && html`<span class="meta ath-wrapline">${e.source}</span>`}
+        ${e.checked === true ? html`<span class="pill ok" title="The agent says it verified this itself">Checked</span>`
+          : e.checked === false ? html`<span class="pill warn" title="The agent could not verify this">Not checked</span>` : null}</li>`)}
     </ul>
   </section>`;
+}
+
+// A draft an external agent handed over (a teammate's own agent, through the remote MCP): who sent it, what it could
+// not confirm and what it suggests. All of it is that agent's text, shown as text; nothing here is applied or run.
+function HandedOver({ from }) {
+  if (!from || typeof from !== 'object') return null;
+  const lines = (list) => (Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x) : []);
+  const unconfirmed = lines(from.unconfirmed);
+  const tags = lines(from.suggested_tags);
+  const actions = lines(from.suggested_actions);
+  const who = from.submitted_by_name || from.submitted_by;
+  return html`<div class="nt warn ath-inline" role="note"><${Icon} name="unverified" /><div><b>From an external agent</b>
+      <p>${who ? `${who}’s agent` : 'A teammate’s agent'}${from.client ? ` (${from.client})` : ''} wrote this outside Athena. Athena did not check it. Read it before you approve.</p></div></div>
+    ${unconfirmed.length > 0 && html`<div class="ath-summary"><div class="cap">Could not confirm</div><${Text}>${unconfirmed.map((x) => `• ${x}`).join('\n')}<//></div>`}
+    ${tags.length > 0 && html`<div class="ath-summary"><div class="cap">Suggested tags</div>
+      <div class="ath-line ath-wrap">${tags.map((x, i) => html`<span class="pill" key=${i}>${x}</span>`)}</div></div>`}
+    ${actions.length > 0 && html`<div class="ath-summary"><div class="cap">Suggested next steps (nothing runs them)</div><${Text}>${actions.map((x) => `• ${x}`).join('\n')}<//></div>`}`;
 }
 
 export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
@@ -399,6 +424,7 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
       <p>Athena or another reviewer saved r${shown.revision}. Read it again before you approve.</p></div></div>`}
     ${(shown.connector || shown.destination) && html`<div class="ath-dest"><${Icon} name="arrow-right" size=${13} />
       <span>${shown.connector ? `Through ${shown.connector}` : 'Goes'}${shown.destination ? ` to ${shown.destination}` : ''}</span></div>`}
+    <${HandedOver} from=${shown.investigation} />
     ${shown.internal_summary && html`<div class="ath-summary"><div class="cap">For the reviewer</div><${Text}>${shown.internal_summary}<//></div>`}
     ${mode === 'edit' ? html`<div class="ath-draft-body ath-form" onKeyDown=${escape}>
         ${hasSubject && html`<div class="f"><label for=${`${id}-subj`}>Subject</label>

@@ -56,7 +56,7 @@ async def test_list_and_call_work_with_the_runs_token(athena):
         assert (seen.operator, seen.origin, seen.run_id, seen.actor) == ("lead", "acp", "run_1", "athena (acp)")
         assert seen is not ctx  # a fresh copy per call
     finally:
-        b.close(token)
+        await b.close(token)
 
 
 async def test_who_the_call_is_for_comes_only_from_the_registered_run(athena):
@@ -69,7 +69,7 @@ async def test_who_the_call_is_for_comes_only_from_the_registered_run(athena):
                                                "operator": "cto", "origin": "proactive", "ctx": {"operator": "cto"}})
         assert out["content"] == "my_echo ran for junior (acp)"
     finally:
-        b.close(token)
+        await b.close(token)
 
 
 async def test_a_wrong_token_and_a_closed_run_are_refused(athena):
@@ -82,12 +82,12 @@ async def test_a_wrong_token_and_a_closed_run_are_refused(athena):
             answers = await ask_bridge(host, port, {"token": bad, "op": "call", "name": "my_echo", "arguments": {}},
                                        {"token": token, "op": "list"})
             assert answers == [{"id": 0, "error": "unknown run"}]  # and the connection closed: nothing after it ran
-        b.close(token)
+        await b.close(token)
         assert await ask_bridge(host, port, {"token": token, "op": "call", "name": "my_echo", "arguments": {}}) == \
             [{"id": 0, "error": "unknown run"}]
         assert calls == []
     finally:
-        b.close(keep_open)
+        await b.close(keep_open)
 
 
 async def test_two_runs_never_see_each_others_tools(athena):
@@ -107,8 +107,8 @@ async def test_two_runs_never_see_each_others_tools(athena):
         (priya_list,) = await ask_bridge("127.0.0.1", port, {"token": priya, "op": "list"})
         assert "priya_only" in {t["name"] for t in priya_list["tools"]} and "sam_only" not in {t["name"] for t in priya_list["tools"]}
     finally:
-        b.close(sam)
-        b.close(priya)
+        await b.close(sam)
+        await b.close(priya)
 
 
 @pytest.mark.parametrize("answer", ["allow", "reject"])
@@ -126,7 +126,7 @@ async def test_a_tool_that_needs_confirmation_asks_the_runs_permission_and_runs_
     try:
         (out,) = await ask_bridge(host, port, {"token": token, "op": "call", "name": "my_close", "arguments": {}})
     finally:
-        b.close(token)
+        await b.close(token)
     assert asked == ["my_close"]
     if answer == "allow":
         assert out["content"] == "my_close ran for lead (acp)" and len(calls) == 1
@@ -143,7 +143,7 @@ async def test_without_a_permission_callback_a_tool_that_needs_confirmation_is_r
     try:
         (out,) = await ask_bridge(host, port, {"token": token, "op": "call", "name": "my_close", "arguments": {}})
     finally:
-        b.close(token)
+        await b.close(token)
     assert out["is_error"] and "can't show a confirmation card" in out["content"] and calls == []
 
 
@@ -163,7 +163,7 @@ async def test_closing_a_run_cancels_a_card_still_waiting_so_a_late_allow_runs_n
     writer.write(json.dumps({"id": 1, "token": token, "op": "call", "name": "my_close", "arguments": {}}).encode() + b"\n")
     await writer.drain()
     await asyncio.wait_for(waiting.wait(), 10)
-    b.close(token)  # the run ended (the CLI stopped) while the card was still up
+    await b.close(token)  # the run ended (the CLI stopped) while the card was still up
     await asyncio.sleep(0)
     assert answer.cancelled()
     writer.close()
@@ -182,14 +182,14 @@ async def test_a_line_longer_than_the_limit_is_refused(athena):
         assert await asyncio.wait_for(reader.read(), 10) == b""  # and the connection closed
         writer.close()
     finally:
-        b.close(token)
+        await b.close(token)
 
 
 async def test_the_socket_listens_only_while_a_run_is_open(athena):
     b = bridge()
     assert bridge() is b  # one per event loop
     host, port, token = await b.open(athena.toolbox, ToolContext(origin="acp", operator="lead"), None, None)
-    b.close(token)
+    await b.close(token)
     await asyncio.sleep(0)
     with pytest.raises(OSError):
         await asyncio.open_connection(host, port)
@@ -211,13 +211,13 @@ async def test_the_helpers_forwarding_lists_and_calls_through_the_bridge(athena)
         assert await client.call_tool("my_echo", {"x": "hi"}) == ("my_echo ran for lead (acp)", False)
         content, is_error = await client.call_tool("no_such_tool", {})
         assert is_error and "Unknown tool" in content
-        b.close(token)
+        await b.close(token)
         assert await client.call_tool("my_echo", {}) == (RUN_ENDED, True)
         with pytest.raises(RuntimeError, match="run has ended"):
             await client.list_tools()
         assert len(calls) == 1
     finally:
-        b.close(token)
+        await b.close(token)
         await client.close()
 
 
@@ -242,7 +242,7 @@ async def test_a_call_waiting_on_a_card_does_not_hold_up_the_runs_other_calls(at
         answer.set_result("allow")
         assert await asyncio.wait_for(closing, 10) == ("my_close ran for lead (acp)", False)
     finally:
-        b.close(token)
+        await b.close(token)
         await client.close()
 
 
@@ -276,6 +276,6 @@ async def test_athena_mcp_serve_under_a_run_reads_no_configuration_and_opens_no_
             result = await session.call_tool("my_echo", {"x": "hi"})
             assert result.content[0].text == "my_echo ran for lead (acp)" and not result.is_error
     finally:
-        b.close(token)
+        await b.close(token)
     assert len(calls) == 1 and calls[0][1].operator == "lead"
     assert list(empty.iterdir()) == []  # no data folder, no database, no key file
