@@ -59,8 +59,9 @@ def adoption(athena: Athena, since: datetime, until: datetime | None = None, *, 
                                                            Draft.created_at < until), Draft.case_id)))
         threads = {d.thread_key for d in written}
         later = list(s.scalars(select(Draft).where(Draft.thread_key.in_(threads), Draft.created_at >= since))) if threads else []
-        runs = list(s.scalars(only(select(AgentRun).where(AgentRun.started_at >= since, AgentRun.started_at < until),
-                                   AgentRun.case_id)))
+        # A claim check (origin "verify", verification.py) is part of a draft another run wrote, not AI work of its own.
+        runs = list(s.scalars(only(select(AgentRun).where(AgentRun.started_at >= since, AgentRun.started_at < until,
+                                                          AgentRun.origin != "verify"), AgentRun.case_id)))
     visible = None
     if not scope.everything:
         with athena.db.session() as s:

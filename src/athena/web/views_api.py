@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import false, func, or_, select
 
-from .. import no_reply, permissions
+from .. import no_reply, permissions, verification
 from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident, Knowledge, Product, now
 from ..identity import Principal, sees_all
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, sla_words, via_name
@@ -348,6 +348,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                               "internal": bool(k and k.visibility == "internal")})
         # Plain lines keep their {text, url}; an external agent's items add where each came from and whether it was checked.
         evidence = [{k: v for k, v in evidence_view(e).items() if k in ("text", "url") or v is not None} for e in (d.evidence or [])]
+        checked = verification.view(d)  # the claim check of this revision (features.draft_verification)
         return {
             "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "kind_words": word,
             "title": title, "status": d.status, "level": level, "level_words": LEVEL_WORDS.get(level, f"Level {level}"),
@@ -362,7 +363,9 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             "warnings": [w for w, on in (("It cites internal knowledge. Don't let it reach the customer in other words.",
                                           any(k["internal"] for k in knowledge)),
                                          ("It cites knowledge nobody has verified yet.",
-                                          any(k["status"] in ("proposed", "needs_review") for k in knowledge))) if on],
+                                          any(k["status"] in ("proposed", "needs_review") for k in knowledge)),
+                                         ((checked or {}).get("warning") or "", bool((checked or {}).get("warning")))) if on],
+            "verification": checked,
             "scheduled": scheduled,
         }
 
