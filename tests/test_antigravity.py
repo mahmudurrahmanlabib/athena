@@ -245,6 +245,13 @@ async def test_a_chat_runs_on_the_persons_own_antigravity_with_only_athenas_tool
         assert "personal:antigravity" in set(s.scalars(select(AgentRun.model)))
 
 
+def refused(fake_agy, asked_before: int, answered_before: int) -> None:
+    """agy asked, and was not allowed. Athena stops agy right after it refuses, so agy may be gone before it records
+    the answer: when it did record one, it is the refusal. (permission_answer's own tests pin the answer itself.)"""
+    assert len(fake_agy.events("asked")) > asked_before
+    assert all(p["answer"]["result"]["outcome"]["optionId"] == "reject" for p in fake_agy.events("permission")[answered_before:])
+
+
 async def test_athenas_own_tools_are_allowed_and_anything_else_stops_the_run(tmp_path, fake_agy):
     athena = build(tmp_path)
     await connect(athena, "sam")
@@ -255,10 +262,11 @@ async def test_athenas_own_tools_are_allowed_and_anything_else_stops_the_run(tmp
     assert asked["title"] == "Run mcp_athena_list_cases" and asked["answer"]["result"]["outcome"]["optionId"] == "allow"
     for scenario in ("shell", "other-server"):
         fake_agy.scenario(scenario)
+        asked, answered = len(fake_agy.events("asked")), len(fake_agy.events("permission"))
         with pytest.raises(ai.PersonalAIError) as e:
             await athena.ask("look around", operator="sam", origin="acp")
         assert str(e.value) == agy.COMMAND_REFUSED
-        assert fake_agy.events("permission")[-1]["answer"]["result"]["outcome"]["optionId"] == "reject"
+        refused(fake_agy, asked, answered)
     fake_agy.scenario("shell-unasked")  # a command agy runs without asking: the run stops at once
     with pytest.raises(ai.PersonalAIError, match="tried to use one of its own tools"):
         await athena.ask("list files", operator="sam", origin="acp")
@@ -501,7 +509,8 @@ async def test_athenas_tools_are_allowed_once_and_never_always(tmp_path, fake_ag
     fake_agy.scenario("only-always")  # agy offers only "always allow" for Athena's own tool: refused, the run stops
     with pytest.raises(ai.PersonalAIError):
         await athena.ask("what's open?", operator="sam", origin="acp")
-    assert fake_agy.events("permission")[-1]["answer"]["result"]["outcome"]["optionId"] == "reject"
+    refused(fake_agy, 0, 0)
+    assert fake_agy.events("ran") == []
 
 
 async def test_a_personal_run_does_not_take_the_teams_thinking_level(tmp_path, fake_agy):
@@ -600,7 +609,7 @@ async def test_a_tool_call_by_the_antigravity_checker_ends_the_check_as_not_veri
     await asyncio.sleep(0.2)
     assert fake_agy.events("ran") == []
     if scenario == "check-ask":
-        assert fake_agy.events("permission")[-1]["answer"]["result"]["outcome"]["optionId"] == "reject"
+        refused(fake_agy, 0, 0)
     [r] = check_runs(athena)
     assert r.stop_reason == "error" and "tried to use a tool" in r.error
     assert ai.get(athena.db, "sam", "antigravity").status == "connected"  # not a problem with Sam's sign-in

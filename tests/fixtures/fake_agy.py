@@ -104,6 +104,7 @@ def permission(session, title, raw, kind="other"):
                {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]
     if SCENARIO == "only-always":
         options = options[1:]
+    log(event="asked", title=title)  # before the answer: Athena stops agy right after refusing, maybe before the next line
     answer = ask("session/request_permission", {"sessionId": session, "toolCall": {
         "toolCallId": "call-1", "title": title, "kind": kind, "rawInput": raw}, "options": options})
     log(event="permission", title=title, answer=answer)
