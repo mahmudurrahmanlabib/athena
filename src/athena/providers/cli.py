@@ -21,14 +21,19 @@ import json
 import logging
 import os
 import shutil
+import stat
 import sys
 import tempfile
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from .. import run_bridge
 from .base import BrainUnavailable, Provider, ProviderError, RunRequest, RunResult
+
+if TYPE_CHECKING:
+    from ..config import Config
 
 log = logging.getLogger("athena.providers.cli")
 
@@ -37,6 +42,10 @@ AUTH_HINTS = ("not logged in", "please log in", "/login", "invalid api key", "au
 # How long one Athena tool call may take before the CLI gives up on it: long enough for a person to read a confirmation
 # card and press Allow. Claude Code reads MCP_TOOL_TIMEOUT (milliseconds), Codex mcp_servers.<name>.tool_timeout_sec.
 TOOL_TIMEOUT_SECONDS = 900
+# The folders a run makes in the temp directory (run_folders): the CLI's working directory and the private one.
+CLAUDE_FOLDER, CODEX_FOLDER, PRIVATE_FOLDER = "athena-claude-", "athena-codex-", "athena-cfg-"
+# A run folder this old belongs to no run that is still going (or twice the longest run's time limit, if that is more).
+STALE_FOLDER_SECONDS = 3600.0
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -44,6 +53,38 @@ def _write_private(path: Path, text: str) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(text)
+
+
+def clear_stale_run_folders(config: Config, *, at: float | None = None) -> int:
+    """Remove the run folders earlier processes left in the temp directory, and say how many. A run removes its own
+    folders when it ends; these are from a process that was killed mid-run, or whose cleanup failed (issue 50 left
+    about 24,000). Called when `athena serve` and `athena acp` start.
+
+    Only Athena's own: a real directory with one of the run-folder names, owned by this user, directly in the temp
+    directory. Only stale ones: other Athena processes share the directory (each chat's `athena acp`), so a folder
+    younger than any run could be is left for its run to remove."""
+    longest = max([config.model.timeout_seconds, *(m.timeout_seconds or 0 for m in config.models)])
+    cutoff = (time.time() if at is None else at) - max(STALE_FOLDER_SECONDS, 2 * longest)
+    me = os.geteuid() if hasattr(os, "geteuid") else None
+    removed = 0
+    try:
+        with os.scandir(tempfile.gettempdir()) as found:
+            entries = [e for e in found if e.name.startswith((CLAUDE_FOLDER, CODEX_FOLDER, PRIVATE_FOLDER))]
+    except OSError as e:
+        log.warning("could not look for stale run folders: %s", e)
+        return 0
+    for entry in entries:
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:  # gone already: its run, or another process starting, removed it
+            continue
+        if not stat.S_ISDIR(info.st_mode) or info.st_mtime > cutoff or (me is not None and info.st_uid != me):
+            continue
+        shutil.rmtree(entry.path, ignore_errors=True)  # never follows a link out of the folder
+        removed += not os.path.lexists(entry.path)
+    if removed:
+        log.info("removed %d stale run folder(s) from %s", removed, tempfile.gettempdir())
+    return removed
 
 
 class CliProvider(Provider):
@@ -86,13 +127,13 @@ class CliProvider(Provider):
     async def run_folders(self, req: RunRequest, prefix: str) -> AsyncIterator[tuple[Path, Path, tuple[str, list[str], dict[str, str]]]]:
         """For one run: the CLI's empty working directory, a private directory, and how to start the helper, with the
         run open on the bridge (its person, its tools, its permission callback) until the run ends."""
-        with tempfile.TemporaryDirectory(prefix=prefix) as tmp, tempfile.TemporaryDirectory(prefix="athena-cfg-") as secret:
+        with tempfile.TemporaryDirectory(prefix=prefix) as tmp, tempfile.TemporaryDirectory(prefix=PRIVATE_FOLDER) as secret:
             bridge = run_bridge.bridge()
             host, port, token = await bridge.open(self.toolbox, req.ctx, req.extra_tools, req.permission)
             try:
                 yield Path(tmp), Path(secret), self.mcp_launch(Path(secret), host, port, token)
             finally:
-                bridge.close(token)
+                await bridge.close(token)
 
     def prompt(self, req: RunRequest) -> str:
         """CLI sessions don't persist; an ACP conversation is replayed as a transcript."""
@@ -216,7 +257,7 @@ class ClaudeCodeProvider(CliProvider):
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
         self.own_run(req)
-        async with self.run_folders(req, "athena-claude-") as (work, _, (command, args, env)):
+        async with self.run_folders(req, CLAUDE_FOLDER) as (work, _, (command, args, env)):
             mcp_config = {"mcpServers": {MCP_SERVER_NAME: {"type": "stdio", "command": command, "args": args, "env": env}}}
             argv = [
                 self.executable() or self.binary, "-p",
@@ -311,7 +352,7 @@ class CodexProvider(CliProvider):
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
         self.own_run(req)
-        async with self.run_folders(req, "athena-codex-") as (work, secret, (command, args, env)):  # work: Codex's sandbox root, stays empty
+        async with self.run_folders(req, CODEX_FOLDER) as (work, secret, (command, args, env)):  # work: Codex's sandbox root, stays empty
             last = secret / "last-message.txt"
             argv = [
                 self.executable() or self.binary, "exec", "--json",

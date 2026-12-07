@@ -58,6 +58,7 @@ release only.
 | 028 | DONE | 7979ecc | 1466p 1s / chat 303p+1 known | knowledge_repo (off): verified Athena knowledge saved as one draft PR a day per source; markers tie files to entries; Admin-only public-repo opt-in. |
 | 031 | DONE | 32b1d02 | 1466p 1s / chat 303p+1 known | slack_people (off): Slack OAuth user tokens (migration 1301), my_slack_search/read/channels (L0) and my_slack_post (L3, confirmed); person_tools.py created here because 030 Part B is blocked. |
 | 030 | PART A DONE, PART B BLOCKED | 5eefb4d | 1466p 1s | Part A: mcp_store guard keeps Crisp's official MCP visitor-messaging/delete tools at L3+ (notes keep the Admin's level). Part B (own Crisp sign-in, crisp-mcp, my_crisp_*) BLOCKED: the owner's Step 0 has not been run. |
+| 033 | DONE | (this branch) | see commit | Issue #50: run bridge opens under a lock (one socket per loop), async close aborts connections and waits; failing/cancelled runs leave no socket or temp dir (asyncio + uvloop tests, soak); stale athena-claude/codex/cfg dirs removed on start; compose nofile 65536; agent_failed one per error type per hour with a count. Health-check notice left out (needs an outside watcher). |
 
 ## Checkpoint: wave 1 merged (2116958)
 
