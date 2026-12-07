@@ -12,6 +12,10 @@ Either way the CLI gets Athena's tools over MCP (`athena mcp-serve`) and nothing
 run's bridge (run_bridge.py): every tool call runs here, in the process that runs the chat, through Athena's autonomy
 gate, as the chat's person and with its `permission` callback. So L3+ actions become drafts for human approval, and
 a change the person must confirm shows its card in the chat app, as with any other model.
+
+The claim checker (`checker`, verification.py) is the one exception: it gets no tools at all. Athena's MCP server isn't
+attached, no other MCP server is loaded, the built-in tools stay off, and a run that calls a tool anyway is stopped
+(CheckerUsedTool). Its model and effort (`effort`) go on the command line.
 """
 
 from __future__ import annotations
@@ -48,6 +52,13 @@ CLAUDE_FOLDER, CODEX_FOLDER, PRIVATE_FOLDER = "athena-claude-", "athena-codex-",
 AGY_FOLDER = "athena-agy-"  # a person's own Antigravity (providers/antigravity.py)
 # A run folder this old belongs to no run that is still going (or twice the longest run's time limit, if that is more).
 STALE_FOLDER_SECONDS = 3600.0
+
+
+class CheckerUsedTool(ProviderError):
+    """The claim checker called a tool, which it may not do: the run stops and the draft is "not verified"."""
+
+    def __init__(self, name: str):
+        super().__init__(f"the claim checker tried to use a tool ({name[:80]})")
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -96,6 +107,8 @@ class CliProvider(Provider):
     cli_env: ClassVar[dict[str, str]] = {}  # set in the CLI's own environment, on top of run_environment
     personal: bool = False  # a person's own AI: runs only with their RunRequest.env, and a failure is theirs alone
     locate: Any = None  # for a person's own AI: finds the CLI each time (ai_connections.binary)
+    checker: bool = False  # the claim checker (verification.py): no tools and no MCP server at all
+    effort: str | None = None  # passed to the CLI when set; only the claim checker sets it
 
     def check(self) -> None:
         if self.personal:
@@ -136,6 +149,16 @@ class CliProvider(Provider):
                 yield Path(tmp), Path(secret), self.mcp_launch(Path(secret), host, port, token)
             finally:
                 await bridge.close(token)
+
+    @contextlib.asynccontextmanager
+    async def folders(self, req: RunRequest, prefix: str) -> AsyncIterator[tuple[Path, Path, tuple[str, list[str], dict[str, str]] | None]]:
+        """run_folders, or for the claim checker the two folders alone: it has no tools, so no bridge and no helper."""
+        if not self.checker:
+            async with self.run_folders(req, prefix) as found:
+                yield found
+            return
+        with tempfile.TemporaryDirectory(prefix=prefix) as tmp, tempfile.TemporaryDirectory(prefix=PRIVATE_FOLDER) as secret:
+            yield Path(tmp), Path(secret), None
 
     def prompt(self, req: RunRequest) -> str:
         """CLI sessions don't persist; an ACP conversation is replayed as a transcript."""
@@ -271,14 +294,18 @@ class ClaudeCodeProvider(CliProvider):
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
         self.own_run(req)
-        async with self.run_folders(req, CLAUDE_FOLDER) as (work, _, (command, args, env)):
-            mcp_config = {"mcpServers": {MCP_SERVER_NAME: {"type": "stdio", "command": command, "args": args, "env": env}}}
+        async with self.folders(req, CLAUDE_FOLDER) as (work, _, launch):
+            if launch is None:  # the claim checker: --strict-mcp-config with no --mcp-config loads no MCP server at all
+                mcp = ["--strict-mcp-config"]
+            else:
+                command, args, env = launch
+                mcp_config = {"mcpServers": {MCP_SERVER_NAME: {"type": "stdio", "command": command, "args": args, "env": env}}}
+                mcp = ["--strict-mcp-config", "--mcp-config", json.dumps(mcp_config), "--allowedTools", f"mcp__{MCP_SERVER_NAME}"]
             argv = [
                 self.executable() or self.binary, "-p",
                 "--output-format", "stream-json", "--verbose",
                 "--tools", "",                                  # no Bash/Read/Edit/Web: Athena's tools only
-                "--strict-mcp-config", "--mcp-config", json.dumps(mcp_config),
-                "--allowedTools", f"mcp__{MCP_SERVER_NAME}",
+                *mcp,
                 "--permission-mode", "dontAsk",
                 "--system-prompt", self.system_prompt,
                 "--setting-sources", "local",                   # ignore user/project settings and hooks
@@ -286,6 +313,8 @@ class ClaudeCodeProvider(CliProvider):
             ]
             if self.config.model.name:
                 argv += ["--model", self.config.model.name]
+            if self.effort:
+                argv += ["--effort", self.effort]
             names: dict[str, str] = {}
             final: dict[str, Any] = {}
 
@@ -300,6 +329,9 @@ class ClaudeCodeProvider(CliProvider):
                         elif block.get("type") == "thinking" and block.get("thinking"):
                             await req.listener.thought(block["thinking"])
                         elif block.get("type") == "tool_use":
+                            if self.checker:
+                                result.tool_calls += 1
+                                raise CheckerUsedTool(str(block.get("name", "")))
                             name = self.short(block.get("name", ""))
                             names[block.get("id", "")] = name
                             result.tool_calls += 1
@@ -344,6 +376,11 @@ def _toml(value: Any) -> str:
 # Codex's command tools off (docs/build/CODEX-SANDBOX.md): its read-only sandbox still lets a command read any file the
 # server can, so the model gets no command tool at all. view_image would read an image from any path. MCP tools stay.
 NO_COMMANDS = ("--disable", "shell_tool", "--disable", "unified_exec", "--disable", "view_image")
+# The claim checker also gets none of Codex's other tools that are on by default (names from `codex features list`,
+# 0.166). Web search is off unless asked for (`--search`). Any other item than its answer still stops the run.
+CHECKER_OFF = ("--disable", "apps", "--disable", "plugins", "--disable", "multi_agent", "--disable", "image_generation",
+               "--disable", "browser_use", "--disable", "computer_use")
+CHECKER_ITEMS = ("agent_message", "reasoning", "error")
 COMMAND_REFUSED = "Codex tried to run a command on the Athena server, which it may not do, so I stopped it. Ask again."
 
 
@@ -366,7 +403,7 @@ class CodexProvider(CliProvider):
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
         self.own_run(req)
-        async with self.run_folders(req, CODEX_FOLDER) as (work, secret, (command, args, env)):  # work: Codex's sandbox root, stays empty
+        async with self.folders(req, CODEX_FOLDER) as (work, secret, launch):  # work: Codex's sandbox root, stays empty
             last = secret / "last-message.txt"
             argv = [
                 self.executable() or self.binary, "exec", "--json",
@@ -375,27 +412,39 @@ class CodexProvider(CliProvider):
                 *NO_COMMANDS,
                 "-c", 'approval_policy="never"',
                 "-c", 'shell_environment_policy.inherit="none"',
-                "-c", f"mcp_servers.{MCP_SERVER_NAME}.command={_toml(command)}",
-                "-c", f"mcp_servers.{MCP_SERVER_NAME}.args={_toml(args)}",
-                "-c", f"mcp_servers.{MCP_SERVER_NAME}.env={_toml(env)}",
-                # Wait for Athena's helper before the first turn (else that turn may have no Athena tools; plan 016's
-                # finding in docs/build/CODEX-SANDBOX.md), and give a call time for the person to answer its card.
-                "-c", f"mcp_servers.{MCP_SERVER_NAME}.required=true",
-                "-c", f"mcp_servers.{MCP_SERVER_NAME}.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}",
-                # Codex asks before every MCP call; Athena's own gate decides instead (L3+ become drafts).
-                "-c", f'mcp_servers.{MCP_SERVER_NAME}.default_tools_approval_mode="approve"',
             ]
+            if launch is None:  # the claim checker: no MCP server (--ignore-user-config loads none) and no other tool
+                argv += CHECKER_OFF
+            else:
+                command, args, env = launch
+                argv += [
+                    "-c", f"mcp_servers.{MCP_SERVER_NAME}.command={_toml(command)}",
+                    "-c", f"mcp_servers.{MCP_SERVER_NAME}.args={_toml(args)}",
+                    "-c", f"mcp_servers.{MCP_SERVER_NAME}.env={_toml(env)}",
+                    # Wait for Athena's helper before the first turn (else that turn may have no Athena tools; plan 016's
+                    # finding in docs/build/CODEX-SANDBOX.md), and give a call time for the person to answer its card.
+                    "-c", f"mcp_servers.{MCP_SERVER_NAME}.required=true",
+                    "-c", f"mcp_servers.{MCP_SERVER_NAME}.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}",
+                    # Codex asks before every MCP call; Athena's own gate decides instead (L3+ become drafts).
+                    "-c", f'mcp_servers.{MCP_SERVER_NAME}.default_tools_approval_mode="approve"',
+                ]
             if self.config.model.name:
                 argv += ["-m", self.config.model.name]
+            if self.effort:
+                argv += ["-c", f"model_reasoning_effort={_toml(self.effort)}"]
             argv.append("-")  # prompt on stdin
+            act = "" if launch is None else "Use only the `athena` MCP tools to act.\n\n"
             prompt = (f"<athena_operating_instructions>\n{self.system_prompt}\n</athena_operating_instructions>\n\n"
-                      "Use only the `athena` MCP tools to act.\n\n" + self.prompt(req))
+                      + act + self.prompt(req))
             errors: list[str] = []
 
             async def on_event(ev: dict[str, Any]) -> None:
                 kind = ev.get("type", "")
                 item = ev.get("item") or {}
                 itype = item.get("type") or item.get("item_type") or ""
+                if self.checker and itype and itype not in CHECKER_ITEMS:  # anything but its answer is a tool: it stops here
+                    result.tool_calls += 1
+                    raise CheckerUsedTool(str(item.get("tool") or itype))
                 if itype == "command_execution":  # turned off (NO_COMMANDS): if one shows up anyway, the run ends here
                     log.warning("codex tried to run a command (run %s): %s", req.ctx.run_id, str(item.get("command", ""))[:200])
                     raise self.command_refused()

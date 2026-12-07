@@ -4,7 +4,9 @@ An Admin decides which of these people may connect (Settings → Background → 
 the Anthropic API, or none: supervisor only) is separate. A person's AI only ever runs with that person's own sign-in
 (run_env), only for what is theirs: their own chats, a draft they start, and, when an Admin picks the Background mode
 "Each owner's own AI", drafts for the waiting tickets they own, only while they allow it, and never more than their
-daily cap (background_ok). Every other kind of background work never uses it.
+daily cap (background_ok). With the claim checker set to "each owner's own AI" (verification.py), it also checks the
+claims in drafts on cases they own, under the same rules and its own count (CHECK_RUNS_NS). Every other kind of
+background work never uses it.
 
 Round 8: a person's chats in the chat app (ACP naming the signed-in person: CHAT_ORIGINS) run only on their own
 Claude Code or Codex, never on the team's AI. A chat set to a team model before ("sonnet") runs on their own AI
@@ -511,6 +513,9 @@ def explain(provider: str, error: str) -> str:
 # ----- background drafts on the owner's own AI (Background mode owner_ai) ---------------------------------------------
 
 RUNS_NS = "background_runs"  # "<user id>:<their local date>" -> how many background drafts started for them that day
+# The same for claim checks on the person's AI (verification.py, checker "owner_ai"): counted apart, against the same
+# daily limit, so checks never use up the drafts they check.
+CHECK_RUNS_NS = "background_checks"
 PAUSED_NS = "background_paused"  # user id -> {"since", "why", "provider", "told": local date they were last told}
 
 
@@ -522,15 +527,16 @@ def local_day(athena: Athena, user_id: str) -> str:
     return now().replace(tzinfo=UTC).astimezone(zone).date().isoformat()
 
 
-def background_runs_today(athena: Athena, user_id: str) -> int:
-    return int(athena.db.kv_get(RUNS_NS, f"{user_id}:{local_day(athena, user_id)}", 0) or 0)
+def background_runs_today(athena: Athena, user_id: str, *, counter: str = RUNS_NS) -> int:
+    return int(athena.db.kv_get(counter, f"{user_id}:{local_day(athena, user_id)}", 0) or 0)
 
 
-def count_background_run(athena: Athena, user_id: str) -> int:
-    """One background draft started on the person's AI: counted against their daily cap. Returns today's count."""
+def count_background_run(athena: Athena, user_id: str, *, counter: str = RUNS_NS) -> int:
+    """One background draft (or, with CHECK_RUNS_NS, one claim check) started on the person's AI: counted against
+    their daily cap. Returns today's count."""
     key = f"{user_id}:{local_day(athena, user_id)}"
-    n = int(athena.db.kv_get(RUNS_NS, key, 0) or 0) + 1
-    athena.db.kv_set(RUNS_NS, key, n)
+    n = int(athena.db.kv_get(counter, key, 0) or 0) + 1
+    athena.db.kv_set(counter, key, n)
     return n
 
 
@@ -560,10 +566,11 @@ def resume_background(athena: Athena, user_id: str) -> None:
         athena.db.audit(athena.config.organization_id, user_id, "ai.background_resumed", user_id=user_id)
 
 
-def background_block(athena: Athena, user_id: str) -> str | None:
+def background_block(athena: Athena, user_id: str, *, counter: str = RUNS_NS) -> str | None:
     """Why Athena may not draft this person's waiting tickets on their own AI now, or None when it may:
     owner_has_no_ai (nothing connected), owner_switched_off (their own switch), owner_paused (a sign-in stopped
-    working), over_cap (today's background drafts reached their daily limit)."""
+    working), over_cap (today's background drafts reached their daily limit). With `counter=CHECK_RUNS_NS`, the same
+    for a claim check of a draft on their case."""
     from .profile import get_profile
 
     if preferred(athena, user_id) is None:
@@ -573,7 +580,7 @@ def background_block(athena: Athena, user_id: str) -> str | None:
         return "owner_switched_off"
     if background_paused(athena, user_id) is not None:
         return "owner_paused"
-    if background_runs_today(athena, user_id) >= profile.background_daily_cap:
+    if background_runs_today(athena, user_id, counter=counter) >= profile.background_daily_cap:
         return "over_cap"
     return None
 

@@ -144,6 +144,18 @@
     <div class="cluster"><button class="sm">Save</button></div>
   </form>
 </section>
+{%- if bg.checks %}
+<section class="ev-section" id="ai-check" aria-labelledby="pa-check">
+  <div class="ev-lead"><h2 id="pa-check" class="ev-h2">Claim checks on your AI</h2><span>{% if bg.checks_on_mine %}Before a reviewer sees a draft on a ticket you own, your AI checks each claim in it against its evidence. It gets no tools, runs only with your sign-in, and counts against your daily limit above.{% else %}Your Admin has the team’s checker check drafts now. If they choose each owner’s own AI, these settings apply.{% endif %}</span></div>
+  <form class="card form pa-use" method="post" action="/account/ai/check">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+    {{ ui.field('Model', 'check_model', value=bg.check_model, id='pa-check-model', placeholder='Your AI’s own', hint='Leave empty for your AI’s default model, or name one, like sonnet or gpt-5.5.') }}
+    <div class="field"><label for="pa-check-effort">Effort</label><select id="pa-check-effort" name="check_effort">{% for v, l in [('', 'The team’s setting'), ('low', 'Low'), ('medium', 'Medium'), ('high', 'High'), ('xhigh', 'Extra high'), ('max', 'Max')] %}<option value="{{ v }}"{% if bg.check_effort == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+    <p class="pa-line meta mb-0">{{ ui.icon('activity', 16) }}<span>Today: {{ bg.checks_today }} claim check{{ '' if bg.checks_today == 1 else 's' }} on your AI (limit {{ bg.cap }})</span></p>
+    <div class="cluster"><button class="sm">Save</button></div>
+  </form>
+</section>
+{%- endif %}
 {%- endif %}
 
 <div class="pa-notes">

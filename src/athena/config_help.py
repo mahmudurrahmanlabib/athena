@@ -25,10 +25,18 @@ SECTIONS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("feedback", "Customer feedback", "Satisfaction surveys, the weekly voice of the customer, review invites.", ("feedback",)),
     ("risk_flags", "Risk flags", "VIP and risk flags that route a case to the right person.", ("risk_flags",)),
     ("embeddings", "Embeddings", "The embeddings endpoint behind hybrid knowledge search.", ("embeddings",)),
+    ("verification", "Claim check", "Who checks a draft's claims against its evidence (features.draft_verification).",
+     ("verification",)),
     ("advanced", "Advanced", "Settings most installs never change.", ("diagnostics_allow_private_targets",)),
 )
 
 LABELS: dict[str, str] = {
+    "verification.checker": "Who checks",
+    "verification.model": "Team checker",
+    "verification.effort": "Effort",
+    "verification.not_the_writer": "Never the model that wrote the draft",
+    "verification.timeout_seconds": "Time limit (s)",
+    "verification.confidence_ceiling": "Confidence cap for unsupported claims",
     "organization_id": "Organization id",
     "organization_name": "Organization name",
     "products": "Products",
@@ -112,6 +120,15 @@ LABELS: dict[str, str] = {
 }
 
 HELP: dict[str, str] = {
+    "verification.checker": "A team model, or each case owner's own Claude Code or Codex (their sign-in, their daily limit). "
+                            "When the owner's AI can't be used, the team checker runs if one is set, else the draft is "
+                            "\"not verified\".",
+    "verification.model": "The id of a model in Model or More models. It may be the team's Claude Code or Codex: the check "
+                          "then runs with no tools. Empty: the main model, when it is an API model.",
+    "verification.effort": "How hard the checker thinks. Empty: the model's own setting. People set their own on their "
+                           "account page.",
+    "verification.not_the_writer": "When the checker would be the model that wrote the draft, the draft is \"not verified\" "
+                                   "instead (or the team checker runs, for an owner's AI).",
     "organization_id": "Keeps this install's records apart in a shared database. Change it only on a fresh install.",
     "organization_name": "The company Athena works for. Empty: she names no company.",
     "products": "Products Athena supports. Products added in the console join these.",
@@ -215,6 +232,7 @@ HELP: dict[str, str] = {
 }
 
 # Choices shown by name. Anything else is shown as written.
+CHOICE_LABELS = {"verification.checker": {"model": "A team model", "owner_ai": "Each owner's own AI"}}
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 PROVIDER_LABELS = {"anthropic": "Anthropic API", "openrouter": "OpenRouter", "openai": "Local or OpenAI-compatible",
                    "claude-code": "Claude Code", "codex": "Codex", "none": "None (supervisor only)"}
