@@ -117,10 +117,10 @@ class Intake:
             customer = self._customer(s, p.get("customer") or {}, ev.source)
             case = s.get(Case, ev.case_id) if ev.case_id else None
             if case is None and thread_ref:
-                case = s.scalars(
-                    select(Case).where(Case.org_id == self.org_id, Case.source == ev.source, Case.thread_ref == thread_ref)
-                    .order_by(Case.created_at.desc())
-                ).first()
+                lookup = select(Case).where(Case.org_id == self.org_id, Case.source == ev.source, Case.thread_ref == thread_ref)
+                if p.get("scope_bound") and p.get("product_id"):  # a managed webhook endpoint (inbound.py): only its own product's cases
+                    lookup = lookup.where(Case.product_id == p["product_id"])
+                case = s.scalars(lookup.order_by(Case.created_at.desc())).first()
             if case and case.status == "closed" and case.closed_at and case.closed_at < now() - timedelta(days=self.config.policy.reopen_window_days):
                 related, case = case.id, None
             else:
@@ -139,7 +139,9 @@ class Intake:
                     case.severity = p["severity"]
                 if isinstance(p.get("case_meta"), dict):
                     case.meta = {**p["case_meta"], **case.meta}
-                if case.product:
+                if p.get("scope_bound"):  # the endpoint already resolved the product it is bound to
+                    case.product_id = p.get("product_id")
+                elif case.product:
                     product = ProductStore(self.db).resolve(case.product)
                     case.product_id = product.id if product else None
                 s.add(case)
@@ -165,7 +167,8 @@ class Intake:
                 for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
                     d.status = "superseded"
         self.db.audit(self.org_id, ev.source, "case.reopened" if reopened else ("case.created" if created else "case.message"), case_id, event_id=ev.event_id)
-        if created and acknowledge and self.config.policy.auto_acknowledge:
+        # A managed inbound webhook (scope_bound) never sends: not even the templated ack, whose destination is a thread the sender named
+        if created and acknowledge and self.config.policy.auto_acknowledge and not p.get("scope_bound"):
             await self.dispatcher.acknowledge(case_id)
         return IngestResult(event_id=ev.event_id, case_id=case_id, created=created)
 

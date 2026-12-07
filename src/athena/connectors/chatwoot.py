@@ -8,6 +8,7 @@ import json
 import time
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import quote
 
 from ..events import InboundEvent
 from ..tooling import Tool, ToolContext, schema
@@ -41,32 +42,36 @@ class Chatwoot(Connector):
         if not hmac.compare_digest(expected, sig):
             raise PermissionError("bad Chatwoot signature")
 
-    async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
-        self.verify(body, headers)
-        msg = json.loads(body or b"{}")
+    def event_from(self, msg: dict[str, Any]) -> InboundEvent | None:
+        """A customer's message_created webhook body as an event; None for everything else (also what the inbound endpoint preset uses)."""
         # outgoing covers Athena's own replies coming back, so they never loop into intake
         if msg.get("event") != "message_created" or msg.get("message_type") != "incoming" or msg.get("private"):
-            return []
+            return None
         conv = msg.get("conversation") or {}
         inboxes = self.setting("inbox_ids")
         if inboxes and (msg.get("inbox") or {}).get("id", conv.get("inbox_id")) not in inboxes:
-            return []
+            return None
         text = msg.get("content") or ""
         if msg.get("attachments"):
             text = f"{text}\n\n[{len(msg['attachments'])} attachment(s) in Chatwoot]".strip()
         sender = msg.get("sender") or {}
-        return [InboundEvent(
+        return InboundEvent(
             event_type="case.message.received", source=self.name, idempotency_key=f"message:{msg.get('id')}",
             payload={"thread_ref": str(conv.get("id")), "body": text,
                      "subject": (conv.get("additional_attributes") or {}).get("mail_subject"),
                      "external_message_id": str(msg.get("id")),
                      "customer": {"name": sender.get("name"), "email": sender.get("email"), "external_id": sender.get("id")}},
-        )]
+        )
+
+    async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
+        self.verify(body, headers)
+        ev = self.event_from(json.loads(body or b"{}"))
+        return [ev] if ev else []
 
     async def deliver(self, d: Delivery) -> str:
         if not d.thread_ref:
             raise ValueError("no Chatwoot conversation to reply to")
-        r = await self.http.post(f"{self.base}/conversations/{d.thread_ref}/messages", headers=self.headers,
+        r = await self.http.post(f"{self.base}/conversations/{quote(d.thread_ref, safe='')}/messages", headers=self.headers,
                                  json={"content": d.body, "message_type": "outgoing", "private": False})
         r.raise_for_status()
         return str(r.json().get("id", r.status_code))
