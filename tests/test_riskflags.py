@@ -75,7 +75,8 @@ async def test_refund_language_raises_a_routed_flag_once(tmp_path):
     with athena.db.session() as s:
         case = s.get(Case, case_id)
         note = s.scalars(select(Message).where(Message.case_id == case_id, Message.author == "riskflags")).one()
-    assert case.needs_attention and "Draft a reply for lead to approve" in note.body
+    # Outside the product's hours the note names the same person as "lead (on call)"; this test is about the routing.
+    assert case.needs_attention and re.search(r"Draft a reply for lead( \(on call\))? to approve", note.body)
 
     await athena.ingest(message_event(body="Still waiting on that refund.", key="m2", product="Klasio"))
     await athena.riskflags.tick()
