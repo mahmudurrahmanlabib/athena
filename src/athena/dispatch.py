@@ -253,6 +253,8 @@ class Dispatcher:
         old = self.get(draft_id)
         if old is None or old.status != "pending":
             raise DispatchError("only pending drafts can be edited")
+        if old.kind == "no_reply":  # approving closes without sending, so an edited body would be lost
+            raise DispatchError("a proposal to close without a reply can't be edited; approve or reject it")
         person = self.identity.get(editor)
         if not self.policy.is_reviewer(person):
             raise DispatchError(f"'{editor}' is not a reviewer")
@@ -417,7 +419,7 @@ class Dispatcher:
             out_id, kind, connector_name = out.id, d.kind, d.connector
 
         try:
-            if kind == "action":
+            if kind in ("action", "no_reply"):  # a no_reply draft closes the conversation (no_reply.py); nothing is delivered
                 if self.action_executor is None:
                     raise DispatchError("no action executor configured")
                 ref = await self.action_executor(delivery.action or {}, d)
@@ -525,11 +527,13 @@ class Dispatcher:
             "connector": d.connector, "destination": d.destination, "created_at": d.created_at.isoformat() + "Z" if d.created_at else None,
             "internal_summary": d.internal_summary, "confidence": d.confidence, "evidence": d.evidence,
             "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}", "case_link": link,
+            "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
         }
 
     def _headline(self, d: Draft) -> str:
         where = f" on {d.case_id}" if d.case_id else ""
-        return f"Approval needed (L{d.required_level}): {d.kind}{where}, draft {d.id} r{d.revision}"
+        handed = " from an external agent" if (d.meta or {}).get("investigation") else ""
+        return f"Approval needed (L{d.required_level}): {d.kind}{handed}{where}, draft {d.id} r{d.revision}"
 
     def case_brief(self, case: Case | str | None) -> dict[str, Any] | None:
         """What a team channel may know about a case: enough to route and thread a notice, and no customer details."""

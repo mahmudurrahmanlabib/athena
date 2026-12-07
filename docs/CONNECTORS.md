@@ -28,8 +28,8 @@ raw list.
 
 | type | In | Out | Settings |
 |---|---|---|---|
-| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`) |
-| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders` |
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts for a product with a voice end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)) |
+| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `adds_signature` (default `true`, as above) |
 
 Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
 
@@ -186,6 +186,7 @@ In Crisp, create a plugin token (**Marketplace → Plugins → your plugin → T
 
 - **Intake** takes visitors' text messages. Operator replies, notes and files are ignored.
 - **Delivery** posts an operator message to the conversation.
+- **Closing without a reply** (`features.no_reply_needed`, after a person approves): marks the conversation resolved and sends nothing. The token needs the scope `website:conversation:states`.
 
 With `features: {crisp_history: true}`:
 

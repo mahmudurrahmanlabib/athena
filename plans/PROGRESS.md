@@ -59,6 +59,9 @@ release only.
 | 031 | DONE | 32b1d02 | 1466p 1s / chat 303p+1 known | slack_people (off): Slack OAuth user tokens (migration 1301), my_slack_search/read/channels (L0) and my_slack_post (L3, confirmed); person_tools.py created here because 030 Part B is blocked. |
 | 030 | PART A DONE, PART B BLOCKED | 5eefb4d | 1466p 1s | Part A: mcp_store guard keeps Crisp's official MCP visitor-messaging/delete tools at L3+ (notes keep the Admin's level). Part B (own Crisp sign-in, crisp-mcp, my_crisp_*) BLOCKED: the owner's Step 0 has not been run. |
 | 033 | DONE | (this branch) | see commit | Issue #50: run bridge opens under a lock (one socket per loop), async close aborts connections and waits; failing/cancelled runs leave no socket or temp dir (asyncio + uvloop tests, soak); stale athena-claude/codex/cfg dirs removed on start; compose nofile 65536; agent_failed one per error type per hour with a count. Health-check notice left out (needs an outside watcher). |
+| 034 | DONE | 74d2288 | 1495p 1s, 1 known (riskflags on-call, fails on base 03961d4 too) | no_reply_needed (off): propose_no_reply (L1) makes a no_reply card at L3+ (never below a level the policy holds for a person); approving runs the approved-only close_without_reply, which re-reads FreeScout/Crisp live, then closes there (FreeScout PUT status closed as the approver, Crisp resolve) and in Athena; nothing sent; not editable. Neon review: 4 findings fixed. |
+| 035 | DONE | ba4ef61 (+ review fix) | 1482p 1s, 1 pre-existing fail / chat 298p, 6 git-env fails | external_investigation (off, needs remote_mcp): remote MCP find_case (ticket number, conversation id, Crisp session id) and submit_investigation (a draft_reply through Toolbox.call, marked meta.investigation); approve_draft over MCP refuses a hand-over. Pre-existing on 03961d4: test_riskflags::test_refund_language_raises_a_routed_flag_once ('lead (on call)', date-dependent). Chat app git tests get 409 on this machine; webui Python unchanged. |
+| 036 | DONE | (this branch) | 1483p 1s + 1 pre-existing failure | Issue #53: a product's tone, signature and brief reach every run that drafts for its cases (case task `<product_voice>` block; `get_case` `product_voice` for chats). FreeScout (`adds_signature`) gets "closing line only, no name". No flag, no migration. All four paths failed before. |
 
 ## Checkpoint: wave 1 merged (2116958)
 
@@ -98,6 +101,8 @@ known macOS failure; JS 34; ruff (src, tests, webui) clean. Also merged: r11/cla
 - 006 step 5: `KnowledgeReview` has no note field; the note goes in the `knowledge.verified` audit (plan text updated on its branch).
 
 ## Noticed, not fixed
+
+- `tests/test_riskflags.py::test_refund_language_raises_a_routed_flag_once` fails at some hours of the day: the note says "lead (on call)" when the on-call schedule covers the current time (seen 07:09 UTC 2026-12-07, also on r11/integration; found by 036).
 
 - During 031's development one test made a real `oauth.v2.access` request to slack.com with fake values (answered invalid_code); the test file was fixed so it cannot happen again.
 - `webui/agentwebui/static/guide/overview.md:78` still says a person's AI never does background work (026).

@@ -62,7 +62,8 @@ class IngestResult:
 
 
 OPEN_STATUSES = ("new", "triaged", "investigating", "awaiting_customer", "escalated")
-CUSTOMER_FACING_KINDS = ("reply", "info_request", "followup", "resolution", "community_reply", "survey", "review_invite")
+# "no_reply" (closing without a reply, no_reply.py) sends nothing, but like a reply it is set aside when the conversation moves on.
+CUSTOMER_FACING_KINDS = ("reply", "info_request", "followup", "resolution", "community_reply", "survey", "review_invite", "no_reply")
 
 
 def normalize_signature(text: str) -> str:

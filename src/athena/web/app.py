@@ -27,6 +27,7 @@ from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Kn
 from ..dispatch import DispatchError
 from ..events import InboundEvent
 from ..identity import Principal, read_only, read_only_words
+from ..investigations import evidence_view
 from ..knowledge import NO_PRODUCT
 from ..reports import metrics
 from ..runtime import Athena
@@ -75,6 +76,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     chat = WebChat(athena)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters["evidence_view"] = evidence_view  # a draft's evidence is plain lines or {claim, source, link, checked}
 
     @app.middleware("http")
     async def _revalidate_static(request: Request, call_next: Any) -> Response:

@@ -24,6 +24,7 @@ from sqlalchemy import select
 from . import routines
 from .db import Case, Customer, Draft, Knowledge, Message, Product, now
 from .db_sources import ProductSource
+from .investigations import evidence_text
 from .issues import _repo_from_url
 from .policy import Level
 from .readiness import ready
@@ -60,7 +61,7 @@ class DocsGaps:
         """Whether working the case relied on a knowledge entry: a kb id in its resolution, its drafts, or its notes.
         Knowledge is per product: on a case with a product, only an entry of that product counts."""
         texts = [f"{case.resolution} {case.root_cause}"]
-        texts += [f"{d.body} {d.internal_summary} {' '.join(map(str, d.evidence or []))}"
+        texts += [f"{d.body} {d.internal_summary} {' '.join(map(evidence_text, d.evidence or []))}"
                   for d in s.scalars(select(Draft).where(Draft.case_id == case.id))]
         texts += [m.body for m in s.scalars(select(Message).where(Message.case_id == case.id, Message.direction == "internal"))]
         cited = {kid for t in texts for kid in _KB_ID.findall(t)}
