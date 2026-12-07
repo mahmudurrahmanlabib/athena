@@ -409,6 +409,8 @@ class Dispatcher:
             if out is None:
                 out = Outbound(draft_id=d.id, idempotency_key=key, connector=d.connector, destination=d.destination)
                 s.add(out)
+            elif out.status == "refused":
+                out.created_at = now()  # nothing left before; this attempt's age is what the in-flight checks read
             out.status, out.attempts = "sending", (out.attempts or 0) + 1
             try:
                 s.flush()

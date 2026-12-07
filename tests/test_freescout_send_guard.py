@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -364,3 +365,46 @@ def test_delivery_meta_names_who_sent(tmp_path, monkeypatch, fake):
     d = Delivery(draft_id="x", kind="reply", body="Hi", idempotency_key="x:r1", thread_ref="11")
     asyncio.run(connector(athena).deliver(d))
     assert d.meta["sent_as"] == "4"
+
+
+def test_a_freescout_user_with_many_mailboxes_is_found_on_a_later_page(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, guard=True)
+    monkeypatch.setattr("athena.helpdesk.freescout_user_id", lambda db, conn, who: "9" if who == "lou" else None)
+    real = SendingFreeScout.__call__
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/mailboxes" and request.url.params.get("userId") == "9":
+            page = int(request.url.params.get("page", "1"))
+            ids = range(100, 100 + fs_mod.PAGE_SIZE) if page == 1 else [1]
+            return httpx.Response(200, json={"_embedded": {"mailboxes": [{"id": i} for i in ids]}, "page": {"totalPages": 2}})
+        return real(self, request)
+
+    monkeypatch.setattr(SendingFreeScout, "__call__", answer)
+    approve(athena, draft(athena))
+    assert posts(fake)[0]["user"] == 9
+
+
+def test_a_refused_draft_approved_later_starts_a_fresh_in_flight_clock(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, sending="off")
+    d = draft(athena)
+    with pytest.raises(DispatchError):
+        approve(athena, d)
+    with athena.db.session() as s:
+        s.scalars(select(Outbound).where(Outbound.draft_id == d.id)).one().created_at = now() - timedelta(hours=2)
+    connector(athena).settings["sending"] = "on"
+    approve(athena, d)
+    assert outbound(athena, d.id).created_at > now() - timedelta(minutes=1)
+
+
+def test_sending_off_written_as_a_yaml_boolean_shows_as_off(tmp_path, monkeypatch, fake):
+    from jinja2 import Environment, FileSystemLoader
+
+    import athena as pkg
+
+    env = Environment(loader=FileSystemLoader(str(__import__("pathlib").Path(pkg.__file__).parent / "web" / "templates")))
+    source = env.loader.get_source(env, "connections_freescout.html")[0]
+    start = source.index("{% set sending_off")
+    snippet = source[start:source.index("</select>", start) + len("</select>")]
+    for value, off in ((False, True), ("off", True), (None, False), ("on", False), (True, False)):
+        html = env.from_string(snippet).render(s={"sending": value} if value is not None else {}, read_only=False)
+        assert ('value="off" selected' in html) is off and ('value="on" selected' in html) is (not off)

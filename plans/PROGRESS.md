@@ -58,6 +58,7 @@ release only.
 | 028 | DONE | 7979ecc | 1466p 1s / chat 303p+1 known | knowledge_repo (off): verified Athena knowledge saved as one draft PR a day per source; markers tie files to entries; Admin-only public-repo opt-in. |
 | 031 | DONE | 32b1d02 | 1466p 1s / chat 303p+1 known | slack_people (off): Slack OAuth user tokens (migration 1301), my_slack_search/read/channels (L0) and my_slack_post (L3, confirmed); person_tools.py created here because 030 Part B is blocked. |
 | 030 | PART A DONE, PART B BLOCKED | 5eefb4d | 1466p 1s | Part A: mcp_store guard keeps Crisp's official MCP visitor-messaging/delete tools at L3+ (notes keep the Admin's level). Part B (own Crisp sign-in, crisp-mcp, my_crisp_*) BLOCKED: the owner's Step 0 has not been run. |
+| 037 | DONE | (branch r11/037-freescout-send-guardrails) | 1495p 1s 1f (pre-existing) | Issue #65. send_mailboxes + sending: off (settings, checked on the live conversation; refusal = draft back to review, approvals withdrawn, dispatch.refused audited); helpdesk_send_guard (off): live state check, lost-answer re-read (sent / unknown + notice), duplicate check on re-send, send as the approver (unmapped_sender fallback|refuse); always: escaped text, no http:// (allow_http Admin-only), no redirects, untrusted get_conversation output. Reviewed by Gemini 4 Neon: 3 fixes + 1 partial. |
 
 ## Checkpoint: wave 1 merged (2116958)
 
@@ -97,6 +98,9 @@ known macOS failure; JS 34; ruff (src, tests, webui) clean. Also merged: r11/cla
 - 006 step 5: `KnowledgeReview` has no note field; the note goes in the `knowledge.verified` audit (plan text updated on its branch).
 
 ## Noticed, not fixed
+
+- `tests/test_riskflags.py::test_refund_language_raises_a_routed_flag_once` fails on 03961d4 too on 2026-12-07: the note says "for lead (on call)" where the test expects "for lead" (depends on the on-call schedule or clock) (037).
+- An Outbound row retried after `failed`/`unknown` keeps its first `created_at`, so after 10 min the in-flight guard and after 15 min `_stuck_deliveries` read the old age (pre-existing; 037 refreshes it only for its new `refused` status, since moving it would narrow the duplicate check).
 
 - During 031's development one test made a real `oauth.v2.access` request to slack.com with fake values (answered invalid_code); the test file was fixed so it cannot happen again.
 - `webui/agentwebui/static/guide/overview.md:78` still says a person's AI never does background work (026).

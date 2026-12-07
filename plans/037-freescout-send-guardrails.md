@@ -28,7 +28,8 @@ Settings on the connector (no flag; unset means unchanged):
   conversation moved out of the list after intake is refused too. `save_draft` refuses the same conversations.
 - `sending: off`: no reply is posted; intake, sync and helpdesk drafts keep working.
 - `unmapped_sender`: `fallback` (default) or `refuse`, used with the flag (below).
-- `allow_http` (athena.yaml only): `http://` addresses are refused without it.
+- `allow_http` (an Admin's: athena.yaml, or the API for an Admin; `connector_store.FORBIDDEN_FROM_API`): `http://`
+  addresses are refused without it.
 
 Behind `features.helpdesk_send_guard`:
 

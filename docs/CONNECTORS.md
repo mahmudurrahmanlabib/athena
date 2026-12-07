@@ -121,7 +121,7 @@ withdrawn), the reason is written on the case and audited as `dispatch.refused`.
   FreeScout right before posting, so a conversation moved to another mailbox is refused too. Empty or unset: any
   mailbox. Independent of `bring_in`: a mailbox can be brought in and still not be sendable.
 - `sending: off`: nothing is posted; intake, assignment and helpdesk drafts carry on.
-- `allow_http: true`: accept an `http://` address (refused otherwise, since the API key travels on every request).
+- `allow_http: true`: accept an `http://` address (refused otherwise, since the API key travels on every request). Only an Admin sets it.
   Redirects are never followed.
 - Every reply's text is HTML-escaped before line breaks become `<br>`, so markup in a draft arrives as text.
   `<name>_get_conversation` marks its output untrusted and drops scripts and styles.

@@ -616,11 +616,18 @@ class FreeScout(Connector):
                     return mailbox in {str(m.get("id")) for m in row.mailboxes or []}
         except Exception:  # noqa: BLE001 - no freescout_people table: ask FreeScout
             pass
-        r = await self.http.get(f"{self.base}/api/mailboxes", params={"userId": fs_user, "pageSize": PAGE_SIZE},
-                                headers=self.headers, timeout=10, follow_redirects=False)
-        r.raise_for_status()
-        rows = ((r.json() or {}).get("_embedded") or {}).get("mailboxes", [])
-        return mailbox in {str(m.get("id")) for m in rows}
+        for page in range(1, 21):
+            r = await self.http.get(f"{self.base}/api/mailboxes", params={"userId": fs_user, "page": page, "pageSize": PAGE_SIZE},
+                                    headers=self.headers, timeout=10, follow_redirects=False)
+            r.raise_for_status()
+            data = r.json() or {}
+            rows = (data.get("_embedded") or {}).get("mailboxes", [])
+            if mailbox in {str(m.get("id")) for m in rows}:
+                return True
+            total = int((data.get("page") or {}).get("totalPages") or 0)
+            if len(rows) < PAGE_SIZE or not total or page >= total:
+                return False
+        return False
 
     async def sender(self, d: Delivery, conv: dict[str, Any] | None) -> int:
         """The FreeScout user a reply is posted as. An acknowledgment: the case owner, as before (round 10). With

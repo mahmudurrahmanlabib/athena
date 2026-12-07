@@ -235,6 +235,18 @@ def test_the_api_refuses_a_command_on_freescout_mcp_from_a_lead(stored):
     assert stored.connector_store.get("desk-mcp").record.settings["command"] == "uvx"
 
 
+def test_a_lead_cannot_let_freescout_run_over_plain_http(stored):
+    from athena.accounts import AccountError
+
+    with pytest.raises(AccountError, match="only an Admin sets a connector's allow_http"):
+        stored.connector_store.create(type="freescout", name="own-desk", by="olga", settings={"url": "http://help.example.com",
+                                                                                          "allow_http": True})
+    stored.connector_store.create(type="freescout", name="own-desk", by="ada", settings={"url": "https://help.example.com"}, admin=True)
+    with pytest.raises(AccountError, match="allow_http"):
+        stored.connector_store.update("own-desk", by="olga", settings={"allow_http": True})
+    assert "allow_http" not in (stored.connector_store.get("own-desk").record.settings or {})
+
+
 # ----- n8n workflow tools -----------------------------------------------------------------------------------------------
 
 
