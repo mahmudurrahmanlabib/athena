@@ -14,7 +14,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from . import routines
-from .connectors.base import ConnectorSet, Delivery
+from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefused
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .db_notices import Notice
 from .helpdesk import ATHENA, freescout_user_id, team_answered
@@ -407,9 +407,14 @@ class Dispatcher:
                 return out  # already delivered: never send twice
             if out is not None and out.status == "sending" and out.created_at > now() - IN_FLIGHT_GRACE:
                 raise DispatchError("delivery already in flight")
+            # This revision was tried before and ended failed or unknown: a re-send (plan 037 checks for a duplicate).
+            was = out.status if out is not None and out.status in ("failed", "unknown") else None
+            retry_of = out.created_at if was else None
             if out is None:
                 out = Outbound(draft_id=d.id, idempotency_key=key, connector=d.connector, destination=d.destination)
                 s.add(out)
+            elif out.status == "refused":
+                out.created_at = now()  # nothing left before; this attempt's age is what the in-flight checks read
             out.status, out.attempts = "sending", (out.attempts or 0) + 1
             try:
                 s.flush()
@@ -417,7 +422,7 @@ class Dispatcher:
                 raise DispatchError("delivery already in flight") from None
             delivery = Delivery(draft_id=d.id, kind=d.kind, body=d.body, idempotency_key=key,
                                 thread_ref=case.thread_ref if case else None, destination=d.destination,
-                                subject=d.subject, action=d.action, meta=dict(d.meta or {}))
+                                subject=d.subject, action=d.action, meta={**(d.meta or {}), **self._send_context(s, d, out.id, retry_of)})
             out_id, kind, connector_name = out.id, d.kind, d.connector
 
         try:
@@ -430,6 +435,17 @@ class Dispatcher:
                 if conn is None:
                     raise DispatchError(f"no connector named '{connector_name}' to deliver through")
                 ref = await conn.deliver(delivery)
+        except SendRefused as e:
+            self._refused(draft_id, out_id, actor, str(e), keep=was)
+        except DeliveryUnknown as e:
+            with self.db.session() as s:
+                o = s.get(Outbound, out_id)
+                o.status, o.error = "unknown", str(e)[:2000]
+                s.get(Draft, draft_id).status = "failed"
+            self.db.audit(self.org_id, actor, "dispatch.unknown", d.case_id, draft_id=draft_id, error=str(e)[:500])
+            await self.notify_team(f"Delivery for draft {draft_id} ({kind}) never confirmed: {e}. Check the conversation "
+                                   "before sending again; Athena will not retry it by itself.", case=d.case_id, kind="delivery_unknown")
+            raise DispatchError(f"not confirmed: {e}") from e
         except Exception as e:
             with self.db.session() as s:
                 o = s.get(Outbound, out_id)
@@ -464,14 +480,56 @@ class Dispatcher:
                     case.status = "awaiting_customer"
                 case.last_activity_at = now()
             out = o
+        sender = {k: delivery.meta[k] for k in ("sent_as", "sender_note") if delivery.meta.get(k)}  # who it went out as (plan 037)
         self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref,
-                      **({"waited_min": waited} if waited is not None else {}))
+                      **({"waited_min": waited} if waited is not None else {}), **sender)
         for cb in self.on_sent:
             try:
                 await cb(d)
             except Exception:
                 log.exception("on_sent hook failed for %s", draft_id)
         return out
+
+    def _send_context(self, s: Any, d: Draft, out_id: str, retry_of: datetime | None) -> dict[str, Any]:
+        """What a connector's guardrails need beyond the draft (plan 037): who approved this revision last, and, with
+        features.helpdesk_send_guard, when an earlier send of a reply on this case ended failed or unknown, so the
+        connector can refuse to post the same words twice."""
+        extra: dict[str, Any] = {}
+        approver = s.scalar(select(Approval.approver).where(Approval.draft_id == d.id, Approval.revision == d.revision,
+                                                            Approval.decision == "approve").order_by(Approval.created_at.desc()))
+        if approver:
+            extra["approved_by"] = approver
+        if self.config.feature("helpdesk_send_guard"):
+            drafts = select(Draft.id).where(Draft.case_id == d.case_id) if d.case_id else select(Draft.id).where(Draft.id == d.id)
+            first = s.scalar(select(func.min(Outbound.created_at)).where(
+                Outbound.draft_id.in_(drafts), Outbound.status.in_(("failed", "unknown")), Outbound.id != out_id))
+            if retry_of is not None:
+                first = min(t for t in (first, retry_of) if t is not None)
+            if first is not None:
+                extra["resend_since"] = first.isoformat()
+        return extra
+
+    def _refused(self, draft_id: str, out_id: str, actor: str, reason: str, *, keep: str | None = None) -> None:
+        """A connector's guardrail refused the send (plan 037). Nothing left Athena, so this is not a failure: the draft
+        goes back to review with its approvals for this revision withdrawn, the reason is put on the case for the
+        reviewer, and it is audited. A refused re-send keeps its earlier failed or unknown status (`keep`), so later sends
+        on the case still check for the words that may have landed. Always raises."""
+        with self.db.session() as s:
+            o = s.get(Outbound, out_id)
+            if o is not None:
+                o.status, o.error = keep or "refused", reason[:2000]
+            d = s.get(Draft, draft_id)
+            case_id = d.case_id if d is not None else None
+            if d is not None:
+                d.status = "pending"
+                d.meta = {**(d.meta or {}), "send_refused": {"reason": reason[:500], "at": now().isoformat(timespec="seconds") + "Z"}}
+                s.execute(delete(Approval).where(Approval.draft_id == d.id, Approval.revision == d.revision)
+                          .execution_options(synchronize_session=False))
+                if case_id:
+                    s.add(Message(case_id=case_id, direction="internal", author="athena",
+                                  body=f"Draft {d.id} r{d.revision} was approved but not sent: {reason}. It is waiting for review again."))
+        self.db.audit(self.org_id, actor, "dispatch.refused", case_id, draft_id=draft_id, reason=reason[:500])
+        raise DispatchError(reason)
 
     def _verify_authorization(self, s: Any, d: Draft) -> None:
         if not self.policy.needs_human(d.required_level):

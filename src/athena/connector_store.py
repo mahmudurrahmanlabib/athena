@@ -32,8 +32,9 @@ ALWAYS_SECRET = frozenset({"env", "headers"})  # MCP server env vars and HTTP he
 RESERVED = frozenset({"type", "name", "enabled", "owner", "shared_with_team", "product"})
 # Settings that make a connector start a program (freescout_mcp runs `command args` with `env`): only an Admin sets them,
 # so a Lead with the connections permission never makes Athena run something. A new connector type that can start a
-# process belongs here.
-FORBIDDEN_FROM_API: dict[str, frozenset[str]] = {"freescout_mcp": frozenset({"command", "args", "env"})}
+# process belongs here. FreeScout's `allow_http` (plan 037) lets the API key travel unencrypted, so it is an Admin's too.
+FORBIDDEN_FROM_API: dict[str, frozenset[str]] = {"freescout_mcp": frozenset({"command", "args", "env"}),
+                                                 "freescout": frozenset({"allow_http"})}
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
@@ -70,8 +71,9 @@ def _is_mask(value: Any) -> bool:
 
 def _refuse_programs(connector_type: str, settings: dict[str, Any], admin: bool) -> None:
     """Before anything is written: a connector setting that starts a program is an Admin's to set."""
-    if not admin and FORBIDDEN_FROM_API.get(connector_type, frozenset()) & set(settings):
-        raise AccountError("only an Admin sets a connector's command, args or env")
+    refused = FORBIDDEN_FROM_API.get(connector_type, frozenset()) & set(settings)
+    if not admin and refused:
+        raise AccountError(f"only an Admin sets a connector's {', '.join(sorted(refused))}")
 
 
 @dataclass
