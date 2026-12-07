@@ -91,6 +91,7 @@ Your chats with Athena run on **your own** Claude Code (your Claude plan) or Cod
 | `/work <id>` | Have Athena work a case now (uses the team AI) |
 | `/briefing` | Today's briefing, counted from the records |
 | `/tick` | Run one round of Athena's background cycle now |
+| `/monitor [name]` | Uptime Kuma: every monitor up or down, response time, uptime; a name narrows it (`/monitor flywp`) |
 
 Viewers can't use `/approve`, `/reject`, `/work` or `/tick`.
 

@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import Button, ChatBot, ChatMessage, Field, Posted, Row
+from .chat_bot import SLASH_COMMANDS, Button, ChatBot, ChatMessage, Field, Posted, Row
 
 log = logging.getLogger("athena.slack")
 
@@ -241,7 +241,10 @@ class Slack(ChatBot):
         if "payload" in form:
             return self._on_interaction(json.loads(form["payload"]))
         if form.get("command"):
-            self.spawn(self.command(form.get("user_id", ""), form.get("text", ""),
+            # /athena <sub> …, or a sub-command registered as its own slash command (/monitor flywp).
+            name = str(form["command"]).lstrip("/").lower()
+            text = form.get("text", "") if name not in SLASH_COMMANDS else f"{name} {form.get('text', '')}".strip()
+            self.spawn(self.command(form.get("user_id", ""), text,
                                     lambda text: self._respond(form.get("response_url", ""), text)))
             return WebhookReply()
         raise ValueError("not a Slack event, interaction, or command")

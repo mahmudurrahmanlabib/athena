@@ -55,11 +55,16 @@ class IngestResult:
     case_id: str | None = None
     incident_id: str | None = None
     created: bool = False
+    recorded_before: bool = False  # an earlier run of this event already recorded its message: no new notices
     failed: bool = False  # handling failed: the event is kept and tried again (Intake.retry_unprocessed)
     # What a handler does outside the database (an acknowledgment, a team notice). It runs once the event is recorded as
     # handled, so a retry can never send it twice.
     then: list[Callable[[], Awaitable[Any]]] = field(default_factory=list, repr=False, compare=False)
 
+
+# An incident names each monitor that goes down or comes back while it has this many resources or fewer; a bigger
+# outage gets one notice when it opens and one when everything is back, not one per site.
+NOTICE_EACH_RESOURCE_UP_TO = 5
 
 OPEN_STATUSES = ("new", "triaged", "investigating", "awaiting_customer", "escalated")
 # "no_reply" (closing without a reply, no_reply.py) sends nothing, but like a reply it is set aside when the conversation moves on.
@@ -221,7 +226,7 @@ class Intake:
                     .order_by(Case.created_at.desc())
                 ).first()
             if (seen := self._recorded(s, ev, message_key, case, thread_ref)) is not None:
-                return IngestResult(event_id=ev.event_id, case_id=seen)  # handled before, all but the bookkeeping
+                return IngestResult(event_id=ev.event_id, case_id=seen, recorded_before=True)  # handled before, all but the bookkeeping
             customer = self._customer(s, p.get("customer") or {}, ev.source)
             if case and case.status == "closed" and case.closed_at and case.closed_at < now() - timedelta(days=self.config.policy.reopen_window_days):
                 related, case = case.id, None
@@ -304,6 +309,12 @@ class Intake:
         # goes only if nobody has replied by then. Without it, as before: right away (once the event is recorded).
         if created and acknowledge and self.config.policy.auto_acknowledge and not self.config.feature("owner_sla"):
             result.then.append(lambda: self.dispatcher.acknowledge(case_id))
+        meta = p.get("case_meta") if isinstance(p.get("case_meta"), dict) else {}
+        if meta.get("marketplace"):  # a question, a customer's reply, or a review on a listing (AppSumo)
+            where = f"{meta['marketplace']}" + (f" · {p.get('product')}" if p.get("product") else "")
+            self._community_notice(result, where=where, title=str(p.get("subject") or "new activity"),
+                                   author=str((p.get("customer") or {}).get("name") or ""), url=str(p.get("reply_to") or ""),
+                                   body=body.rsplit("\n\n[", 1)[0])
         return result
 
     async def _on_voice_call(self, ev: InboundEvent) -> IngestResult:
@@ -381,16 +392,26 @@ class Intake:
                     select(IncidentResource).join(Incident, Incident.id == IncidentResource.incident_id)
                     .where(Incident.org_id == self.org_id, Incident.status != "resolved", IncidentResource.resource == resource)
                 ).all()
-                incident_id = None
+                incident_id, says = None, []
                 for r in rows:
+                    was_down = r.status != "up"
                     r.status, r.last_message, r.updated_at = "up", message, now()
                     incident_id = r.incident_id
                     inc = s.get(Incident, r.incident_id)
                     remaining = s.scalars(select(IncidentResource).where(
                         IncidentResource.incident_id == inc.id, IncidentResource.status != "up")).first()
+                    size = len(s.scalars(select(IncidentResource.id).where(IncidentResource.incident_id == inc.id)).all())
+                    if was_down and size <= NOTICE_EACH_RESOURCE_UP_TO:  # the team hears each monitor come back
+                        name = str(p.get("title") or resource).removesuffix(" is up")
+                        says.append(f"✅ Back up: {name} ({resource})" + (f". {message}" if message else "") + f" · incident {inc.id}")
                     if remaining is None:
+                        if size > NOTICE_EACH_RESOURCE_UP_TO and inc.status != "recovering":
+                            says.append(f"✅ Everything in incident {inc.id} is back up ({size} resources). Athena checks before resolving it.")
                         inc.status, inc.needs_attention = "recovering", True  # Athena verifies before calling it resolved
-                return IngestResult(event_id=ev.event_id, incident_id=incident_id)
+                result = IngestResult(event_id=ev.event_id, incident_id=incident_id)
+                for text in says:
+                    result.then.append(lambda text=text: self.dispatcher.notify_team(text, kind="incident"))
+                return result
 
             inc = s.scalars(
                 select(Incident).where(Incident.org_id == self.org_id, Incident.signature == signature,
@@ -407,6 +428,8 @@ class Intake:
                 inc.status = "open"
             inc.needs_attention = True
             res = s.scalars(select(IncidentResource).where(IncidentResource.incident_id == inc.id, IncidentResource.resource == resource)).first()
+            newly_down = res is None or res.status != "down"
+            size = len(s.scalars(select(IncidentResource.id).where(IncidentResource.incident_id == inc.id)).all()) + (res is None)
             if res:
                 res.status, res.last_message, res.updated_at = "down", message, now()
             else:
@@ -414,20 +437,40 @@ class Intake:
             incident_id = inc.id
         self.db.audit(self.org_id, ev.source, "incident.created" if created else "incident.correlated", incident_id=incident_id, resource=resource)
         result = IngestResult(event_id=ev.event_id, incident_id=incident_id, created=created)
+        what = str(p.get("title") or f"{resource} is down")
         if created:
-            result.then.append(lambda: self.dispatcher.notify_team(
-                f"Incident {incident_id}: {message or resource} ({resource}). Athena is investigating."))
+            text = f"🔴 Incident {incident_id}: {what}. {message or 'No detail'} ({resource}). Athena is investigating."
+            result.then.append(lambda: self.dispatcher.notify_team(text, kind="incident"))
+        elif newly_down and size <= NOTICE_EACH_RESOURCE_UP_TO:  # a second monitor down with the same error: named too
+            text = f"🔴 {what}. {message or 'No detail'} ({resource}). Grouped with open incident {incident_id}."
+            result.then.append(lambda: self.dispatcher.notify_team(text, kind="incident"))
         return result
 
     # ----- community, web, releases, engineering -----------------------------------
 
     async def _on_community(self, ev: InboundEvent) -> IngestResult:
         p = ev.payload
-        return self._internal_case(
-            ev, kind="community", title=p.get("title") or f"{p.get('platform', 'Community')} post by {p.get('author', 'someone')}",
+        title = p.get("title") or f"{p.get('platform', 'Community')} post by {p.get('author', 'someone')}"
+        result = self._internal_case(
+            ev, kind="community", title=title,
             body=f"Platform: {p.get('platform')}\nURL: {p.get('url')}\nAuthor: {p.get('author')}\n\n{p.get('body', '')}",
             thread_ref=p.get("thread_ref") or p.get("url"), connector=p.get("reply_connector") or ev.source,
         )
+        if result.case_id and not result.recorded_before:
+            self._community_notice(result, where=str(p.get("platform") or "community"), title=str(title),
+                                   author=str(p.get("author") or ""), url=str(p.get("url") or ""), body=str(p.get("body") or ""))
+        return result
+
+    def _community_notice(self, result: IngestResult, *, where: str, title: str, author: str, url: str, body: str) -> None:
+        """A new public post, question, reply or review (forums, marketplaces): the team hears it as kind `community`,
+        in the case's thread, so chat routes can send these (and only these) to a watch channel."""
+        excerpt = " ".join(body.split())
+        excerpt = excerpt[:300] + ("…" if len(excerpt) > 300 else "")
+        text = (f"💬 New on {where}: {title}" + (f" (by {author})" if author else "")
+                + (f"\n> {excerpt}" if excerpt else "") + (f"\n{url}" if url else "")
+                + "\nAthena drafts the answer; approve it here or in the console, then post it where it was asked.")
+        case_id = result.case_id
+        result.then.append(lambda: self.dispatcher.notify_team(text, case=case_id, kind="community"))
 
     async def _on_web_change(self, ev: InboundEvent) -> IngestResult:
         p = ev.payload
@@ -588,7 +631,7 @@ class Intake:
                 case = s.scalars(select(Case).where(Case.org_id == self.org_id, Case.kind == kind, Case.thread_ref == thread_ref,
                                                     Case.status.in_(OPEN_STATUSES))).first()
             if (seen := self._recorded(s, ev, ev.event_id, case, thread_ref)) is not None:
-                return IngestResult(event_id=ev.event_id, case_id=seen)  # a second run of the same event
+                return IngestResult(event_id=ev.event_id, case_id=seen, recorded_before=True)  # a second run of the same event
             created = case is None
             if created:
                 case = Case(org_id=self.org_id, kind=kind, title=title[:480], status="new", source=ev.source,
@@ -596,6 +639,11 @@ class Intake:
                 # A product the source knows (a watched page's product): the case belongs to it, so the people who
                 # work that product see it (round 10; before, these cases had no product).
                 pid = ev.payload.get("product_id")
+                if not pid:  # else the product the connector itself is attached to (a FlyWP forum feed)
+                    from .db_connectors import ConnectorRecord
+
+                    pid = s.scalars(select(ConnectorRecord.product_id).where(
+                        ConnectorRecord.name.in_({case.connector, ev.source}), ConnectorRecord.product_id.is_not(None))).first()
                 if pid and (owner := s.get(Product, str(pid))) is not None:
                     case.product_id, case.product = owner.id, owner.name
                 s.add(case)

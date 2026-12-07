@@ -69,4 +69,4 @@ Start a new chat: it opens in the product you picked. Ask in plain words, for ex
 - "Draft a reply for case … that I can review."
 - "Is there a known issue about …?"
 
-Or start with a slash command such as `/inbox`, `/approvals` or `/briefing`. A reply Athena drafts in chat goes to [Approvals](#/athena/approvals) like any other draft.
+Or start with a slash command such as `/inbox`, `/approvals`, `/briefing` or `/monitor` (Uptime Kuma: what is down, response times and uptime; `/monitor flywp` for one product). A reply Athena drafts in chat goes to [Approvals](#/athena/approvals) like any other draft.
