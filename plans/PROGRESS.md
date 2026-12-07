@@ -58,7 +58,7 @@ release only.
 | 028 | DONE | 7979ecc | 1466p 1s / chat 303p+1 known | knowledge_repo (off): verified Athena knowledge saved as one draft PR a day per source; markers tie files to entries; Admin-only public-repo opt-in. |
 | 031 | DONE | 32b1d02 | 1466p 1s / chat 303p+1 known | slack_people (off): Slack OAuth user tokens (migration 1301), my_slack_search/read/channels (L0) and my_slack_post (L3, confirmed); person_tools.py created here because 030 Part B is blocked. |
 | 030 | PART A DONE, PART B BLOCKED | 5eefb4d | 1466p 1s | Part A: mcp_store guard keeps Crisp's official MCP visitor-messaging/delete tools at L3+ (notes keep the Admin's level). Part B (own Crisp sign-in, crisp-mcp, my_crisp_*) BLOCKED: the owner's Step 0 has not been run. |
-| 036 | DONE | (this branch) | 1481p 1s + 1 pre-existing failure | Issue #53: a product's tone, signature and brief reach every run that drafts for its cases (case task `<product_voice>` block; `get_case` `product_voice` for chats). FreeScout (`adds_signature`) gets "closing line only, no name". No flag, no migration. All four paths failed before. |
+| 036 | DONE | (this branch) | 1483p 1s + 1 pre-existing failure | Issue #53: a product's tone, signature and brief reach every run that drafts for its cases (case task `<product_voice>` block; `get_case` `product_voice` for chats). FreeScout (`adds_signature`) gets "closing line only, no name". No flag, no migration. All four paths failed before. |
 
 ## Checkpoint: wave 1 merged (2116958)
 

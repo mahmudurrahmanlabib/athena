@@ -679,7 +679,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "internal_summary": {"type": "string", "description": "For the reviewer: what you found and why this reply."},
                      "evidence": evidence, "confidence": {"type": "number", "description": "0-1"}}, ["case_id", "body"]),
              draft_reply, Level.DIAGNOSE, "edit"),
-        Tool("draft_resolution", "Draft the resolution message. Requires verified evidence. When sent, the case resolves and two follow-ups are scheduled.",
+        Tool("draft_resolution", "Draft the resolution message. Requires verified evidence. When sent, the case resolves and two follow-ups are scheduled. "
+                                 "Write it in the case's `product_voice` (get_case) when it has one.",
              schema({"case_id": S, "body": S, "root_cause": S, "evidence": evidence, "internal_summary": S,
                      "confidence": {"type": "number"}}, ["case_id", "body", "root_cause", "evidence"]),
              draft_resolution, Level.DIAGNOSE, "edit"),

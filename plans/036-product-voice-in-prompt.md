@@ -45,7 +45,7 @@ alike and were signed with the team-wide name.
 ## Scope
 
 **In scope**: new `src/athena/product_voice.py`; `src/athena/runtime.py` (`_case_task` only); `src/athena/tools.py`
-(`get_case` and two tool descriptions); `src/athena/connectors/base.py` and `src/athena/connectors/freescout.py` (one
+(`get_case` and three tool descriptions); `src/athena/remote_mcp.py` (two tool descriptions); `src/athena/connectors/base.py` and `src/athena/connectors/freescout.py` (one
 class attribute each); new `tests/test_product_voice.py`; `docs/PRODUCTS.md`, `docs/CONNECTORS.md`.
 
 **Out of scope**: appending a signature to `draft.body` in code (the issue rules it out: the approved text is the text
@@ -135,5 +135,7 @@ its block; a long brief; the voice next to a learned style.
 
 - A new way to start a run on a case must build its task with `_case_task`, or read the case with `get_case`.
 - A new helpdesk connector that signs replies itself sets `adds_signature = True`.
-- The product's signature and a learned style's sign-off can disagree on a channel that does not sign; the model is
-  told both. If that shows up in drafts, decide which wins and say so in `product_voice._sign_off`.
+- The product's signature wins over a learned style's sign-off (the sign-off line says so).
+- A FreeScout case whose product has no tone, signature or brief still gets the team-wide sign-off, which FreeScout
+  then follows with its own signature (behaviour unchanged, as the issue asks). Setting any one of the three on the
+  product switches its FreeScout cases to "closing line only".

@@ -72,7 +72,7 @@ def _sign_off(conn: Any, signature: str) -> str | None:
                 "only (for example \"Best regards,\") and write no name, team name or signature after it. This comes "
                 "before any other sign-off instruction.")
     if signature:
-        return f"Sign customer messages on this case as \"{signature}\". This replaces the team-wide sign-off."
+        return f"Sign customer messages on this case as \"{signature}\". This replaces the team-wide sign-off and any learned sign-off."
     return None  # nothing set: the team-wide sign-off stands
 
 
@@ -81,7 +81,10 @@ def for_case(athena: Athena, case: Mapping[str, Any]) -> dict[str, str] | None:
     product = athena.products.get(case.get("product_id"))
     if product is None:
         return None
-    tone, signature, brief = _own(product.tone, TONE_CHARS), _own(product.signature, SIGNATURE_CHARS), _brief(product.brief)
+    # Tone and signature are one line each: a line break in them can't start a line that passes for another field.
+    tone, signature = (" ".join(_own(v, n).split()) for v, n in ((product.tone, TONE_CHARS), (product.signature, SIGNATURE_CHARS)))
+    signature = signature.replace('"', "'")  # it is quoted in the sign-off line
+    brief = _brief(product.brief)
     if not (tone or signature or brief):
         return None
     name = _own(product.name, 200) or "this product"
