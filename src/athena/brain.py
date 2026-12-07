@@ -28,6 +28,9 @@ def load_system_prompt(config: Config) -> str:
     hats = sorted(p for p in SKILLS_DIR.glob("hat-*.md"))
     parts.append("# Your hats\n\nYou are one agent doing every support role. Put on whichever hats a task needs.")
     parts += [p.read_text() for p in hats]
+    if config.feature("customer_technical_level"):  # its rules join the customer-care hat; off, the hat reads as before
+        care = next(i for i, p in enumerate(hats, start=2) if p.name == "hat-03-customer-care.md")
+        parts[care] = parts[care].rstrip("\n") + "\n\n" + (SKILLS_DIR / "customer-technical-level.md").read_text()
     # Without organization_name Athena names no company, so it never invents one or repeats a placeholder.
     lines = [f"You work for {config.organization_name}."] if config.organization_name else []
     lines.append(f"Sign customer messages as \"{config.policy.team_name}\".")

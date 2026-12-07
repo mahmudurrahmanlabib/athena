@@ -326,3 +326,47 @@ def test_product_members_need_the_people_permission(tmp_path, monkeypatch):
     finally:
         sam.__exit__(None, None, None)
         nadia.__exit__(None, None, None)
+
+
+def test_a_viewer_cannot_set_clear_confirm_or_dismiss_a_technical_level(tmp_path, monkeypatch):
+    import asyncio
+
+    from athena import technical_level as tl
+    from athena.db import Case, Customer
+
+    from conftest import message_event
+
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    athena = Athena(make_config(tmp_path, products=["Klasio"], features={"accounts": True, tl.FEATURE: True}), client=FakeClient([]))
+    athena.accounts.hasher = FAST
+    case_id = asyncio.run(athena.ingest(message_event(body="Where is the export button?", product="Klasio"))).case_id
+    with athena.db.session() as s:
+        customer_id = s.get(Case, case_id).customer_id
+    tl.set_level(athena, customer_id, "intermediate", actor="test")
+    tl.suggest(athena, customer_id, "beginner", "Asked what a plugin is", actor="athena", case_id=case_id)
+
+    def stored() -> dict:
+        with athena.db.session() as s:
+            return dict(s.get(Customer, customer_id).meta or {})
+
+    before = stored()
+    vic, sam = signed_in(athena, "vic@example.com", "viewer"), signed_in(athena, "sam@example.com", "engineer")
+    try:
+        url = f"/api/customers/{customer_id}/technical-level"
+        assert vic.get(url).json()["level"] == "intermediate"  # a Viewer reads it
+        assert vic.post(url, json={"level": "expert"}).status_code == 403
+        assert vic.post(url, json={"level": None}).status_code == 403
+        assert vic.post(url + "/confirm", json={"level": "beginner"}).status_code == 403
+        assert vic.post(url + "/dismiss").status_code == 403
+        page = vic.get(f"/cases/{case_id}")
+        assert "Athena suggests" in page.text and 'id="tech-level-pick"' not in page.text and 'value="confirm"' not in page.text
+        for do in ("set", "confirm", "dismiss"):
+            r = vic.post(f"/ui/cases/{case_id}/technical-level", data={"token": csrf(page.text), "do": do, "level": "expert"},
+                         follow_redirects=False)
+            assert r.status_code == 403  # the console refuses a Viewer's change before the route runs
+        assert stored() == before
+        # An Engineer works cases, so they may.
+        assert sam.post(url + "/confirm", json={"level": "beginner"}).json()["level"] == "beginner"
+    finally:
+        vic.__exit__(None, None, None)
+        sam.__exit__(None, None, None)

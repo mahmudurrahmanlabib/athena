@@ -213,6 +213,18 @@ Behind `features: {risk_flags: true}`. Flags are internal badges (VIP, At risk, 
   - `GET /api/flags`, `POST /api/flags/cases/{id}` (a person flags), `POST /api/flags/{id}/clear`
   - `GET /api/flags/customers/{id}` (the customer's badges) and `POST /api/flags/customers/{id}/vip`
 
+## Customer technical level
+
+Behind `features: {customer_technical_level: true}` (`src/athena/technical_level.py`, plan 039). Some customers are developers, others are site owners who need plain steps. A person records each customer's level and Athena writes replies to match.
+
+- **Levels.** `beginner` (plain words, numbered click-by-click steps, no code), `intermediate` (exact settings and menus, a term explained once) and `expert` (settings, paths, commands, code and the root cause, no hand-holding). Not set: written as for an intermediate reader. The rules are part of the customer-care hat while the flag is on.
+- **Who sets it.** Anyone who works cases (Admins, Leads and Engineers by default; never a Viewer), for a customer with a case they may see. On the case page, under the customer, pick a level and Save; "Not set" clears it.
+- **What the model sees.** `customer.meta.technical_level` in the case record, only one of the three values.
+- **The model only suggests.** `suggest_technical_level` (L1) records a suggestion with a one-line reason (at most 200 characters, treated as untrusted). It changes nothing until a person presses Confirm on the case page; Dismiss drops it. Setting the level by hand settles a waiting suggestion. The model never sees the suggestion, and no other tool writes the level.
+- **Audited** as `customer.technical_level_set`, `_cleared`, `_suggested`, `_confirmed` and `_dismissed`.
+- **API.** `GET /api/customers/{id}/technical-level` (the level and any suggestion), `POST /api/customers/{id}/technical-level` with `{level}` (`null` clears), `POST .../confirm` with `{level}` (the level the person saw; refused with 409 if it changed) and `POST .../dismiss`. All answer 404 while the flag is off.
+- **Off.** No tool, no case-page section, no snapshot field (a saved level stays in the database but is not shown), and the customer-care hat reads as before. Changing the flag takes a restart, like other flags.
+
 ## Routine work at set levels
 
 - **n8n workflows as tools** (`features: {n8n_tools: true}`). A lead registers a webhook workflow (`POST /api/n8n-tools`) and Athena exposes it as `n8n_<name>`. Each workflow has:

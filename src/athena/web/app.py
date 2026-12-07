@@ -519,6 +519,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     inbox = inbox_web.install(app, athena, templates=templates, page=page, require=reviewer, check_csrf=check_csrf)
 
     overview_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf, inbox=inbox)  # / by role, Health actions, retention
+    from . import technical_level as technical_level_web  # /api/customers/{id}/technical-level: customer_technical_level
+
+    technical_level_web.install(app, athena, require=reviewer, check_csrf=check_csrf)
 
     @app.get("/cases/{case_id}", response_class=HTMLResponse)
     async def case_page(case_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
@@ -531,7 +534,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         with athena.db.session() as s:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
         return page(request, "case.html", r, snap=snap, drafts=drafts, case_links={case_id: snap["case"].get("link")},
-                    sla=sla_row(r, case_id))
+                    sla=sla_row(r, case_id), tech=technical_level_web.case_view(athena, r, (snap["customer"] or {}).get("id")))
 
     def sla_row(r: Reviewer, case_id: str) -> dict[str, Any] | None:
         """Round 10: where this ticket stands on the SLA queue, for this person (owner_sla.queue), or None."""
