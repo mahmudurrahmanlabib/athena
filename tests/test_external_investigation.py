@@ -289,3 +289,28 @@ def test_the_full_mcp_flow_lists_the_new_tools_for_a_reviewer(world, monkeypatch
         assert not error, text
     d = athena.dispatcher.get(json.loads(text)["draft_id"])
     assert d.meta["investigation"]["client"] == "Claude Code" and d.created_by == "kim"
+
+
+def test_when_a_product_queues_draft_reply_for_approval_the_queued_card_is_already_marked(world):
+    athena, cases = world
+    athena.config.features["product_levels"] = True
+    klasio = next(p for p in athena.products.all() if p.slug == "klasio")
+    athena.levels.set(klasio.id, "draft_reply", 3, actor="ada", note="Klasio replies are asked for first")
+    told: list[str] = []
+    real_submit = athena.dispatcher.submit
+
+    async def submit(draft, *a, **kw):  # what the team is told is read at this moment, before submit() returns
+        told.append((athena.dispatcher.get(draft.id).meta or {}).get("investigation", {}).get("source"))
+        return await real_submit(draft, *a, **kw)
+
+    athena.dispatcher.submit = submit
+    text, error = run(athena, "kim", "submit_investigation", case_id=cases["fs"], **HANDOVER)
+    assert not error, text
+    action = athena.dispatcher.get(json.loads(text)["draft_id"])
+    assert action.kind == "action" and told == ["external_agent"]
+    text, error = run(athena, "kim", "approve_draft", draft_id=action.id, revision=action.revision)
+    assert error and "a person approves it in Athena" in text
+    asyncio.run(athena.dispatcher.approve(action.id, "ada", revision=action.revision))
+    with athena.db.session() as s:
+        reply = s.scalars(select(Draft).where(Draft.case_id == cases["fs"], Draft.kind == "reply")).one()
+    assert reply.status == "pending" and reply.meta["investigation"]["id"] == action.meta["investigation"]["id"]

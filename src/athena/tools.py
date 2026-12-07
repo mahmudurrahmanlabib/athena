@@ -116,6 +116,7 @@ class Toolbox:
                     incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
                     internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
                     thread_key=f"{ctx.case_id or ctx.incident_id or 'org'}:action:{name}",
+                    meta=investigations.carried(athena, ctx) or None,  # marked before anyone is told of it
                 )
                 await athena.dispatcher.submit(draft)
                 return ToolOutcome(f"{name} is L{level} and needs human approval. Queued as draft {draft.id}; "

@@ -374,10 +374,8 @@ async def submit(athena: Athena, p: Principal, args: dict[str, Any], *, client_i
         return Result(out.content, error=True, case_id=case.id)
 
     with athena.db.session() as s:
-        if out.queued_draft:  # the product asks for approval before draft_reply even runs: mark that approval card
+        if out.queued_draft:  # the product asks for approval before draft_reply even runs; the toolbox marked that card
             draft = s.get(Draft, out.queued_draft)
-            if draft is not None:
-                draft.meta = {**(draft.meta or {}), "investigation": handed}
         else:
             recent = s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.created_by == p.id)
                                .order_by(Draft.created_at.desc()).limit(20))
