@@ -59,6 +59,10 @@ class Telegram(Connector):
             body = raw if len(raw) < 2500 else raw[:2500] + "…"
             title = private(str(draft.get("case_title") or draft.get("case_id") or "-"))
             note = private(str(draft.get("internal_summary") or "-"))
+            from .. import verification
+
+            checked = verification.card_line(draft.get("verification"))  # the claim check (features.draft_verification)
+            note += f"\n{private(checked)}" if checked else ""
             text = f"{text}\n\nCase: {title}\nReviewer note: {note}\n\n---\n{body}\n---\n{draft['console_url']}"
             if (link := draft.get("case_link")) and str(link.get("url") or "").startswith("http"):  # round 10
                 text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"

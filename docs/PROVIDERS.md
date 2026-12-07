@@ -121,6 +121,20 @@ models:
 - `agent_runs.model` records which provider and model did each run. `GET /api/usage` sums runs and tokens by model.
 - A model that can't run (no key, CLI not signed in) still shows in the menu, marked unavailable with the reason.
 
+### The claim checker (`verification:`)
+
+With `features: {draft_verification: true}`, a second model checks each customer reply's claims against its evidence before reviewers see it ([FEATURES.md](FEATURES.md#draft-verification)).
+
+```yaml
+verification:
+  model: haiku             # an id from models: (or the main model's id); unset = the main model
+  timeout_seconds: 60      # after this the draft goes to reviewers marked "not verified"
+  confidence_ceiling: 0.5  # the most confidence a draft with an unsupported claim keeps
+```
+
+- `model` must be one of the model ids, or the config fails to load. It runs with no tools and one turn, so it must be an API provider (`anthropic`, `openrouter`, `openai`); a `claude-code` or `codex` model is refused at check time and the draft is marked not verified.
+- Each check is recorded in `agent_runs` with origin `verify`, its model and tokens.
+
 ## Setup
 
 Each setup ends with `athena doctor`. It reports the active provider and whether it found credentials (API providers) or the CLI and its login (CLI providers).
