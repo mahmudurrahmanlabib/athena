@@ -21,14 +21,19 @@ import json
 import logging
 import os
 import shutil
+import stat
 import sys
 import tempfile
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from .. import run_bridge
 from .base import BrainUnavailable, Provider, ProviderError, RunRequest, RunResult
+
+if TYPE_CHECKING:
+    from ..config import Config
 
 log = logging.getLogger("athena.providers.cli")
 
@@ -37,6 +42,10 @@ AUTH_HINTS = ("not logged in", "please log in", "/login", "invalid api key", "au
 # How long one Athena tool call may take before the CLI gives up on it: long enough for a person to read a confirmation
 # card and press Allow. Claude Code reads MCP_TOOL_TIMEOUT (milliseconds), Codex mcp_servers.<name>.tool_timeout_sec.
 TOOL_TIMEOUT_SECONDS = 900
+# The folders a run makes in the temp directory (run_folders): the CLI's working directory and the private one.
+CLAUDE_FOLDER, CODEX_FOLDER, PRIVATE_FOLDER = "athena-claude-", "athena-codex-", "athena-cfg-"
+# A run folder this old belongs to no run that is still going (or twice the longest run's time limit, if that is more).
+STALE_FOLDER_SECONDS = 3600.0
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -44,6 +53,38 @@ def _write_private(path: Path, text: str) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(text)
+
+
+def clear_stale_run_folders(config: Config, *, at: float | None = None) -> int:
+    """Remove the run folders earlier processes left in the temp directory, and say how many. A run removes its own
+    folders when it ends; these are from a process that was killed mid-run, or whose cleanup failed (issue 50 left
+    about 24,000). Called when `athena serve` and `athena acp` start.
+
+    Only Athena's own: a real directory with one of the run-folder names, owned by this user, directly in the temp
+    directory. Only stale ones: other Athena processes share the directory (each chat's `athena acp`), so a folder
+    younger than any run could be is left for its run to remove."""
+    longest = max([config.model.timeout_seconds, *(m.timeout_seconds or 0 for m in config.models)])
+    cutoff = (time.time() if at is None else at) - max(STALE_FOLDER_SECONDS, 2 * longest)
+    me = os.geteuid() if hasattr(os, "geteuid") else None
+    removed = 0
+    try:
+        with os.scandir(tempfile.gettempdir()) as found:
+            entries = [e for e in found if e.name.startswith((CLAUDE_FOLDER, CODEX_FOLDER, PRIVATE_FOLDER))]
+    except OSError as e:
+        log.warning("could not look for stale run folders: %s", e)
+        return 0
+    for entry in entries:
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:  # gone already: its run, or another process starting, removed it
+            continue
+        if not stat.S_ISDIR(info.st_mode) or info.st_mtime > cutoff or (me is not None and info.st_uid != me):
+            continue
+        shutil.rmtree(entry.path, ignore_errors=True)  # never follows a link out of the folder
+        removed += not os.path.lexists(entry.path)
+    if removed:
+        log.info("removed %d stale run folder(s) from %s", removed, tempfile.gettempdir())
+    return removed
 
 
 class CliProvider(Provider):
@@ -86,13 +127,13 @@ class CliProvider(Provider):
     async def run_folders(self, req: RunRequest, prefix: str) -> AsyncIterator[tuple[Path, Path, tuple[str, list[str], dict[str, str]]]]:
         """For one run: the CLI's empty working directory, a private directory, and how to start the helper, with the
         run open on the bridge (its person, its tools, its permission callback) until the run ends."""
-        with tempfile.TemporaryDirectory(prefix=prefix) as tmp, tempfile.TemporaryDirectory(prefix="athena-cfg-") as secret:
+        with tempfile.TemporaryDirectory(prefix=prefix) as tmp, tempfile.TemporaryDirectory(prefix=PRIVATE_FOLDER) as secret:
             bridge = run_bridge.bridge()
             host, port, token = await bridge.open(self.toolbox, req.ctx, req.extra_tools, req.permission)
             try:
                 yield Path(tmp), Path(secret), self.mcp_launch(Path(secret), host, port, token)
             finally:
-                bridge.close(token)
+                await bridge.close(token)
 
     def prompt(self, req: RunRequest) -> str:
         """CLI sessions don't persist; an ACP conversation is replayed as a transcript."""
@@ -134,29 +175,33 @@ class CliProvider(Provider):
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                     limit=64 * 1024 * 1024)
         assert proc.stdin and proc.stdout and proc.stderr
-        proc.stdin.write(stdin_text.encode())
-        await proc.stdin.drain()
-        proc.stdin.close()
         stderr_chunks: list[bytes] = []
-
-        async def read_stderr() -> None:
-            while chunk := await proc.stderr.read(65536):  # type: ignore[union-attr]
-                stderr_chunks.append(chunk)
-
-        async def read_stdout() -> None:
-            while line := await proc.stdout.readline():  # type: ignore[union-attr]
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                await on_line(event)
-
-        pump = asyncio.gather(read_stdout(), read_stderr(), proc.wait())
-        waiters = [pump] + ([asyncio.ensure_future(req.cancel.wait())] if req.cancel else [])
+        waiters: list[asyncio.Future[Any]] = []
+        # From here every way out (a failure, a timeout, the run being cancelled) stops the CLI and waits for it, so its
+        # pipes close and it isn't left running in a folder that is about to be removed.
         try:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):  # it quit before reading: stderr says why
+                proc.stdin.write(stdin_text.encode())
+                await proc.stdin.drain()
+            proc.stdin.close()
+
+            async def read_stderr() -> None:
+                while chunk := await proc.stderr.read(65536):  # type: ignore[union-attr]
+                    stderr_chunks.append(chunk)
+
+            async def read_stdout() -> None:
+                while line := await proc.stdout.readline():  # type: ignore[union-attr]
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    await on_line(event)
+
+            pump = asyncio.gather(read_stdout(), read_stderr(), proc.wait())
+            waiters = [pump] + ([asyncio.ensure_future(req.cancel.wait())] if req.cancel else [])
             done, _ = await asyncio.wait(waiters, timeout=self.config.model.timeout_seconds, return_when=asyncio.FIRST_COMPLETED)
             if pump not in done:
                 with contextlib.suppress(ProcessLookupError):
@@ -167,14 +212,22 @@ class CliProvider(Provider):
                     return -1, "cancelled"
                 raise ProviderError(f"{self.name} timed out after {self.config.model.timeout_seconds:.0f}s")
         finally:
-            for w in waiters[1:]:
-                w.cancel()
-            if proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
+            await self._stop(proc, waiters)
         if (stopped := pump.exception()) is not None:  # an event handler stopped the run (a refused command)
             raise stopped
         return proc.returncode or 0, b"".join(stderr_chunks).decode(errors="replace")
+
+    @staticmethod
+    async def _stop(proc: asyncio.subprocess.Process, waiters: list[asyncio.Future[Any]]) -> None:
+        """The CLI is killed if it still runs and waited for, and every reader stops, so nothing it had open stays open."""
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        for w in waiters:
+            if not w.done():
+                w.cancel()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(asyncio.gather(*waiters, proc.wait(), return_exceptions=True), 10)
 
     def fail(self, code: int, stderr: str, detail: str = "") -> None:
         text = f"{detail} {stderr}".lower()
@@ -216,7 +269,7 @@ class ClaudeCodeProvider(CliProvider):
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
         self.own_run(req)
-        async with self.run_folders(req, "athena-claude-") as (work, _, (command, args, env)):
+        async with self.run_folders(req, CLAUDE_FOLDER) as (work, _, (command, args, env)):
             mcp_config = {"mcpServers": {MCP_SERVER_NAME: {"type": "stdio", "command": command, "args": args, "env": env}}}
             argv = [
                 self.executable() or self.binary, "-p",
@@ -311,7 +364,7 @@ class CodexProvider(CliProvider):
     async def run(self, req: RunRequest, result: RunResult) -> None:
         self.check()
         self.own_run(req)
-        async with self.run_folders(req, "athena-codex-") as (work, secret, (command, args, env)):  # work: Codex's sandbox root, stays empty
+        async with self.run_folders(req, CODEX_FOLDER) as (work, secret, (command, args, env)):  # work: Codex's sandbox root, stays empty
             last = secret / "last-message.txt"
             argv = [
                 self.executable() or self.binary, "exec", "--json",

@@ -10,6 +10,7 @@ import logging
 import os
 import secrets
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,22 @@ def _athena(args: argparse.Namespace) -> Any:
     from .runtime import Athena
 
     return Athena(load_config(args.config))
+
+
+def _clear_stale_run_folders(athena: Any) -> threading.Thread:
+    """On start, remove the run folders earlier processes left in the temp directory (providers/cli.py). On its own
+    thread: after a bad spell there can be tens of thousands, and Athena should answer while they go."""
+    from .providers.cli import clear_stale_run_folders
+
+    def clear() -> None:
+        try:
+            clear_stale_run_folders(athena.config)
+        except Exception:  # noqa: BLE001  housekeeping never stops a start
+            logging.getLogger("athena.cli").exception("clearing stale run folders failed")
+
+    thread = threading.Thread(target=clear, name="athena-stale-run-folders", daemon=True)
+    thread.start()
+    return thread
 
 
 def _init(target: Path) -> None:
@@ -109,6 +126,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
     athena = _athena(args)
     cfg = athena.config.web
     _banner()
+    _clear_stale_run_folders(athena)
     server = uvicorn.Server(uvicorn.Config(create_app(athena, run_loop=not args.no_loop), host=args.host or cfg.host,
                                            port=args.port or cfg.port, log_level="info", proxy_headers=True,
                                            timeout_graceful_shutdown=restart.GRACE_SECONDS))
@@ -121,7 +139,9 @@ def cmd_serve(args: argparse.Namespace) -> None:
 def cmd_acp(args: argparse.Namespace) -> None:
     from .acp.server import serve_stdio
 
-    asyncio.run(serve_stdio(_athena(args), proactive=args.proactive))
+    athena = _athena(args)
+    _clear_stale_run_folders(athena)
+    asyncio.run(serve_stdio(athena, proactive=args.proactive))
 
 
 def cmd_ai_exec(args: argparse.Namespace) -> None:

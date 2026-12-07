@@ -272,3 +272,43 @@ async def test_mcp_serve_does_not_start_connector_listeners(tmp_path, monkeypatc
         assert ListeningChannel.starts == ["chat"]
     finally:
         await server.stop()
+
+
+async def test_runs_failing_the_same_way_send_one_notice_an_hour_and_the_next_one_says_how_many(athena, channel, monkeypatch):
+    from datetime import timedelta
+
+    from athena import runtime
+    from athena.tooling import ToolContext
+
+    async def out_of_descriptors(*_: Any, **__: Any) -> Any:
+        raise OSError(24, "Too many open files")
+
+    async def timed_out(*_: Any, **__: Any) -> Any:
+        raise TimeoutError("the run took too long")
+
+    clock = [runtime.now()]
+    monkeypatch.setattr(runtime, "now", lambda: clock[0])
+    monkeypatch.setattr(athena.brain, "run", out_of_descriptors)
+
+    def failed_notices() -> list[str]:
+        return [t for t, _ in channel.notices if "Athena failed" in t]
+
+    for n in range(20):  # a broken process: every run fails at once, on many incidents
+        await athena._guarded_run(f"incident:inc_{n}", "task", ToolContext(origin="proactive"), listener=None)
+    assert len(failed_notices()) == 1 and "OSError" in failed_notices()[0]
+
+    monkeypatch.setattr(athena.brain, "run", timed_out)
+    await athena._guarded_run("incident:inc_other", "task", ToolContext(origin="proactive"), listener=None)
+    assert len(failed_notices()) == 2 and "TimeoutError" in failed_notices()[1]  # a different error is news
+
+    clock[0] += timedelta(minutes=61)
+    monkeypatch.setattr(athena.brain, "run", out_of_descriptors)
+    await athena._guarded_run("incident:inc_later", "task", ToolContext(origin="proactive"), listener=None)
+    assert len(failed_notices()) == 3 and "19 more runs failed the same way since" in failed_notices()[2]
+    assert "(incident:inc_1, incident:inc_2, incident:inc_3, incident:inc_4, incident:inc_5, …)" in failed_notices()[2]
+
+    await athena._guarded_run("incident:inc_tuesday", "task", ToolContext(origin="proactive"), listener=None)
+    clock[0] += timedelta(days=2)  # held back on one day, told two days later: the notice says which day
+    await athena._guarded_run("incident:inc_thursday", "task", ToolContext(origin="proactive"), listener=None)
+    sent = (clock[0] - timedelta(days=2)).strftime("%d %b %H:%M").lstrip("0")
+    assert f"1 more run failed the same way since {sent} UTC (incident:inc_tuesday)." in failed_notices()[3]
