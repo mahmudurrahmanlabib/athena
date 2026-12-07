@@ -320,6 +320,8 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 
 **MCP server** (`athena mcp-serve`): Athena's tools for Claude Desktop, Claude Code, Codex, or Cursor, behind the same gate.
 
+**Remote MCP** (`features: {remote_mcp: true}`): `<public_url>/mcp` with OAuth against Athena accounts, so each person uses Athena as themselves from their own claude.ai, Claude Desktop, Claude Code, Codex, Cursor or Google Antigravity. Your account → Connected apps lists and disconnects them. See [BYO_CLAUDE.md](BYO_CLAUDE.md) and [BYO_ANTIGRAVITY.md](BYO_ANTIGRAVITY.md).
+
 **CLI**
 
 | Command | What it does |
