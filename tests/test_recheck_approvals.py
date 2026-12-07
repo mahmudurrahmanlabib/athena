@@ -325,6 +325,102 @@ def test_approve_and_check_at_the_same_moment_never_both_win(tmp_path, monkeypat
 # ----- dismiss --------------------------------------------------------------------------------------------------------
 
 
+def marker(athena: Athena, case_id: str) -> bool:
+    with athena.db.session() as s:
+        return bool((s.get(Case, case_id).meta or {}).get("awaiting_approval"))
+
+
+def draft_waiting(athena: Athena, case_id: str) -> bool:
+    from athena.inbox_stats import open_cases
+
+    rows, _ = open_cases(athena, athena.identity.get("agent"), limit=500)
+    return next(r["draft_waiting"] for r in rows if r["id"] == case_id)
+
+
+def test_dismissing_the_only_waiting_draft_clears_draft_waiting_on_its_case(tmp_path, no_sends):
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    set_case(athena, case_id, status="investigating")
+    d = draft(athena, case_id)
+    assert marker(athena, case_id) and draft_waiting(athena, case_id)
+    with athena.db.session() as s:
+        before = s.get(Case, case_id)
+        before = (before.status, before.needs_attention, {k: v for k, v in (before.meta or {}).items() if k != "awaiting_approval"})
+    athena.recheck.dismiss([d.id], actor="agent", reason="old", via="test")
+    assert not marker(athena, case_id) and not draft_waiting(athena, case_id)
+    with athena.db.session() as s:
+        c = s.get(Case, case_id)
+        assert (c.status, c.needs_attention, c.meta) == before  # nothing else on the case changes
+
+
+def test_withdrawing_one_of_two_waiting_drafts_keeps_draft_waiting(tmp_path, no_sends):
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    set_case(athena, case_id, status="investigating")
+    a, _b = draft(athena, case_id), draft(athena, case_id, "info_request")
+    athena.recheck.dismiss([a.id], actor="agent", reason="old", via="test")
+    assert marker(athena, case_id) and draft_waiting(athena, case_id)
+
+
+def test_an_internal_draft_left_waiting_does_not_keep_draft_waiting(tmp_path, no_sends):
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    set_case(athena, case_id, status="investigating")
+    d = draft(athena, case_id)
+    draft(athena, case_id, "dev_issue")
+    athena.recheck.dismiss([d.id], actor="agent", reason="old", via="test")
+    assert not marker(athena, case_id)
+
+
+def test_resolving_with_the_flag_on_clears_draft_waiting_but_a_kept_resolution_holds_it(tmp_path, no_sends):
+    from athena.recheck import withdraw_on_step
+
+    athena = build(tmp_path, on=True)
+    one, two = asyncio.run(new_case(athena, "a", "a1")), asyncio.run(new_case(athena, "b", "b1"))
+    for c in (one, two):
+        set_case(athena, c, status="investigating")
+    draft(athena, one)
+    draft(athena, two), draft(athena, two, "resolution")
+    for c in (one, two):
+        with athena.db.session() as s:
+            withdraw_on_step(athena.dispatcher, s, c, "resolve", "athena")
+    assert not marker(athena, one) and marker(athena, two)
+
+
+def test_after_check_and_redraft_the_next_run_is_not_told_a_draft_is_waiting(tmp_path, no_sends, monkeypatch):
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    set_case(athena, case_id, waiting_since=now(), status="investigating")
+    d = draft(athena, case_id)
+    with athena.db.session() as s:
+        s.add(Message(case_id=case_id, direction="inbound", author="customer", body="any news?", external_id="fs-new",
+                      created_at=now() + timedelta(minutes=5)))
+    seen: list[tuple[str, bool]] = []
+
+    def case_task(cid: str, reason: str, **kw: Any) -> str:
+        seen.append((reason, marker(athena, cid)))
+        return "task"
+
+    async def no_run(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(athena, "_case_task", case_task)
+    monkeypatch.setattr(athena, "_guarded_run", no_run)
+    monkeypatch.setattr(athena, "draft_ai", lambda person: (None, None, "the team's AI"))
+
+    async def go():
+        r = await athena.recheck.check([d.id], actor="agent", via="test", scope=None, redraft=True)
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+        await athena.work_case(case_id)
+        return r
+
+    result = asyncio.run(go())
+    assert result.reasons == {"customer_wrote": 1} and result.redraft["started"] == 1
+    assert len(seen) == 2 and not any(waiting for _, waiting in seen)  # the redraft run's snapshot shows no waiting draft
+    assert "already waiting" not in seen[1][0]  # the next run on the case
+
+
 def test_dismiss_needs_a_reviewer_and_a_reason_and_never_flags_the_case(tmp_path, no_sends):
     athena = build(tmp_path)
     case_id = asyncio.run(new_case(athena))
@@ -543,8 +639,9 @@ def test_with_the_flag_on_a_draft_refused_because_its_case_closed_is_withdrawn(t
         after = get(athena, d.id)
         if on:
             assert after.status == "superseded" and after.meta[WITHDRAWN]["code"] == "case_closed"
+            assert not marker(athena, case_id)
         else:
-            assert after.status == "approved"
+            assert after.status == "approved" and marker(athena, case_id)  # flag off: as before
         assert athena.connectors.get("desk").sent == [x for x in athena.connectors.get("desk").sent if x.kind == "ack"]
 
 

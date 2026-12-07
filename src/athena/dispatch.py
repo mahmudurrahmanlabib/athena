@@ -37,6 +37,7 @@ AFTER_CLOSE_KINDS = ("review_invite",)
 # features.recheck_approvals: a draft withdrawn by a check, a dismissal, a resolve or a close keeps status "superseded"
 # (every send path already refuses it) and carries this meta key: who or what withdrew it, when, why (recheck.py).
 WITHDRAWN = "withdrawn"
+AWAITING_KINDS = ("reply", "info_request", "resolution", "community_reply")  # a case shows "Draft waiting" while one of these waits
 # What a team notice is about, so chat connectors can route it and DMs can filter it (notify_team(kind=...)).
 NOTICE_KINDS = (
     "approval",          # a draft waits for a reviewer
@@ -148,7 +149,7 @@ class Dispatcher:
             s.add(draft)
             if case is not None:
                 case.last_activity_at = now()
-                if kind in ("reply", "info_request", "resolution", "community_reply") and case.status not in ("resolved", "closed"):
+                if kind in AWAITING_KINDS and case.status not in ("resolved", "closed"):
                     case.meta = {**(case.meta or {}), "awaiting_approval": True}
         self.db.audit(self.org_id, created_by, "draft.created", case_id, draft_id=draft.id, kind=kind,
                       revision=draft.revision, level=draft.required_level)
@@ -383,10 +384,23 @@ class Dispatcher:
         if done != 1:
             return None
         if d.case_id:
+            self._still_awaiting(s, d.case_id)
             word = "Dismissed" if dismissed else "Withdrew"
             s.add(Message(case_id=d.case_id, direction="internal", author=actor,
                           body=f"{word} draft {d.id} r{d.revision} ({d.kind}): {reason[:500]}. Nothing was sent."))
         return {**record, "draft_id": d.id, "case_id": d.case_id, "kind": d.kind, "revision": d.revision}
+
+    @staticmethod
+    def _still_awaiting(s: Any, case_id: str) -> None:
+        """A withdrawal can take a case's last waiting customer draft: then "Draft waiting" (the awaiting_approval mark)
+        comes off, so the inbox stops showing it and the next run isn't told a draft waits. Nothing else changes."""
+        case = s.get(Case, case_id)
+        if case is None or not (case.meta or {}).get("awaiting_approval"):
+            return
+        waiting = s.scalars(select(Draft.id).where(Draft.case_id == case_id, Draft.status == "pending",
+                                                   Draft.kind.in_(AWAITING_KINDS)).limit(1)).first()
+        if waiting is None:
+            case.meta = {k: v for k, v in (case.meta or {}).items() if k != "awaiting_approval"}
 
     def audit_withdrawn(self, done: dict[str, Any]) -> None:
         """One audit entry per withdrawn or dismissed draft."""
