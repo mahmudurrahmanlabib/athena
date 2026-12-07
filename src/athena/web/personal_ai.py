@@ -11,6 +11,9 @@ Pages (signed in; every POST carries the CSRF token; `back` may send the person 
 - POST /account/ai/codex/device            Sign in with ChatGPT: start `codex login --device-auth`, show link and code
 - POST /account/ai/codex/cancel            stop that sign-in
 - POST /account/ai/codex/key               sign Codex in with an OpenAI API key instead
+- POST /account/ai/antigravity/login       Sign in with Google: start `agy acp --login`, show the Google link
+- POST /account/ai/antigravity/code        the code Antigravity's page shows after signing in (passed on, never kept)
+- POST /account/ai/antigravity/cancel      stop that sign-in
 - POST /account/ai/{provider}/test         a tiny run with the person's own sign-in
 - POST /account/ai/{provider}/disconnect   forget it (row, encrypted secret and the person's folder for it)
 - POST /account/ai/use                     what the person's chats use: claude-code | codex (round 8: a person's
@@ -22,6 +25,7 @@ JSON (the person's own only; POST bodies are application/json):
                                            codex, or null when none is connected), team (background work), page
 - POST /api/me/ai/claude {token} · /api/me/ai/codex/device · /api/me/ai/codex/cancel · /api/me/ai/codex/key {key}
 - GET  /api/me/ai/codex/device             where Sign in with ChatGPT is (waiting with link and code, connected, …)
+- GET/POST /api/me/ai/antigravity/login · POST /api/me/ai/antigravity/code {code} · /api/me/ai/antigravity/cancel
 - POST /api/me/ai/{provider}/test · /api/me/ai/{provider}/disconnect · /api/me/ai/use {use}
 - POST /api/me/ai/background {on, cap}     the same switch and limit; `background` in GET /api/me/ai says today's count
 """
@@ -43,7 +47,8 @@ if TYPE_CHECKING:
     from ..runtime import Athena
 
 BACKS = ("/account/ai", "/welcome/claude")  # where a form may send the person back to
-TAGLINES = {"claude-code": "With your Claude Pro or Max plan.", "codex": "With your ChatGPT plan, or an OpenAI API key."}
+TAGLINES = {"claude-code": "With your Claude Pro or Max plan.", "codex": "With your ChatGPT plan, or an OpenAI API key.",
+            "antigravity": "With your own Google account."}
 
 
 PROVIDER_WORDS = {"anthropic": "Anthropic API", "openrouter": "OpenRouter", "openai": "OpenAI-compatible",
@@ -174,6 +179,31 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return back_to(form, error=str(e), anchor="ai-codex")
         return back_to(form, done="codex" if result["state"] == "connected" else "codex-problem", anchor="ai-codex")
 
+    @app.post("/account/ai/antigravity/login", include_in_schema=False)
+    async def ai_antigravity_login(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await form_of(request, p)
+        try:
+            await personal.start_google_login(athena, p.id)
+        except personal.ConnectError as e:
+            return back_to(form, error=str(e), anchor="ai-antigravity")
+        return back_to(form, anchor="ai-antigravity")
+
+    @app.post("/account/ai/antigravity/code", include_in_schema=False)
+    async def ai_antigravity_code(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await form_of(request, p)
+        try:
+            result = await personal.finish_google_login(athena, p.id, form.get("google_code", ""))
+        except personal.ConnectError as e:
+            return back_to(form, error=str(e), anchor="ai-antigravity")
+        return back_to(form, done="antigravity" if result["state"] == "connected" else "antigravity-problem",
+                       anchor="ai-antigravity")
+
+    @app.post("/account/ai/antigravity/cancel", include_in_schema=False)
+    async def ai_antigravity_cancel(request: Request, p: Principal = Depends(require)) -> Response:
+        form = await form_of(request, p)
+        personal.cancel_google_login(athena, p.id)
+        return back_to(form, anchor="ai-antigravity")
+
     @app.post("/account/ai/use", include_in_schema=False)
     async def ai_use(request: Request, p: Principal = Depends(require)) -> Response:
         form = await form_of(request, p)
@@ -262,6 +292,33 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             await personal.connect_codex_api_key(athena, p.id, str(data.get("key") or ""))
         except personal.ConnectError as e:
             raise refused(e) from None
+        return body(athena, p)
+
+    @app.get("/api/me/ai/antigravity/login", tags=["me"])
+    async def api_ai_antigravity_state(p: Principal = Depends(require)) -> dict[str, Any]:
+        return personal.google_login_status(athena, p.id)
+
+    @app.post("/api/me/ai/antigravity/login", tags=["me"])
+    async def api_ai_antigravity_login(request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        await json_of(request)
+        try:
+            return await personal.start_google_login(athena, p.id)
+        except personal.ConnectError as e:
+            raise refused(e) from None
+
+    @app.post("/api/me/ai/antigravity/code", tags=["me"])
+    async def api_ai_antigravity_code(request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        data = await json_of(request)
+        try:
+            await personal.finish_google_login(athena, p.id, str(data.get("code") or ""))
+        except personal.ConnectError as e:
+            raise refused(e) from None
+        return body(athena, p)
+
+    @app.post("/api/me/ai/antigravity/cancel", tags=["me"])
+    async def api_ai_antigravity_cancel(request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        await json_of(request)
+        personal.cancel_google_login(athena, p.id)
         return body(athena, p)
 
     @app.post("/api/me/ai/use", tags=["me"])

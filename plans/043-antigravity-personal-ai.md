@@ -6,11 +6,10 @@
 
 ## Status
 
-- **Result**: GATE PASSED on the second pass (see "Second update"). Ready to build as a personal-only provider that
-  runs on Athena's server, signed in by each person from their own browser. The first pass stopped; its findings
-  stay below for the record.
+- **Result**: DONE. The gate passed on the second pass (see "Second update"), and the personal-only provider is built
+  (see "Build"). The first pass stopped; its findings stay below for the record.
 - **Priority**: P2 (part of the team uses Gemini; Claude Code and Codex already work)
-- **Effort**: none spent on code. Option B below is S; option C is M.
+- **Effort**: M (provider, sign-in, page, tests, docs).
 - **Depends on**: personal AI (`ai_connections.py`, plans 016, 017, 032)
 - **Category**: feature (provider)
 - **Planned at**: commit `406cb09`, 2026-12-07
@@ -250,11 +249,53 @@ Issue #75 was rewritten to this design; its "Proposed behaviour" and "Done when"
 Still open (in the issue): confirm the file sign-in and its refresh on Linux once with a test account; and one run per
 person at a time versus a per-run `GEMINI_HOME` for concurrent chat and background runs.
 
+## Build
+
+What was built, against issue #75's "Done when":
+
+- **Provider** (`src/athena/providers/antigravity.py`, `AntigravityProvider`): one `agy acp` process per run, one
+  session in `default` mode, one prompt turn, an empty `athena-agy-*` work folder, the run's time limit and the
+  person's cancel. The person's `config/mcp_config.json` lists only Athena's MCP server during the run and is
+  emptied afterwards; `hooks.json` is deleted. `session/request_permission` is allowed only for Athena's own tools
+  (`Run mcp_athena_<tool>` with no `CommandLine`, or `MCP Tool <tool>` naming server `athena`); anything else is
+  rejected and the run stops with one line (`COMMAND_REFUSED`), as Codex does. A `tool_call` that acts (read, edit,
+  execute, fetch, …) without asking also stops the run. Model and thinking level come from `config.model.name` and
+  `config.model.effort` when agy offers them (no general effort setting: that is issue #74). It refuses any run that
+  is not a person's own (`personal` and `req.env` required). Stale `athena-agy-*` folders are cleared on start.
+- **Sign-in** (`ai_connections.py`): `start_google_login` runs `agy acp --login` in the person's GEMINI_HOME
+  (`<data_dir>/ai/<user>/antigravity`, mode 700) and shows only a link that is Google's `/o/oauth2/auth` with Antigravity's
+  callback; `finish_google_login` passes the pasted code (or the callback address with the same `state`) to agy once,
+  and keeps nothing; `cancel_google_login`, `google_login_status`. `run_env` sets `GEMINI_HOME`,
+  `AGY_ACP_FORCE_FILE_STORAGE=1`, `SSH_CONNECTION`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`, and the server's Google
+  keys are scrubbed. Off by default (`OFF_BY_DEFAULT`); an Admin turns it on with the other personal AI. Test is one
+  tiny turn with no tools; Disconnect removes the folder. Chats, Draft a reply and background drafts use the same
+  `background_ok`, daily cap and pause as Claude Code and Codex.
+- **One run per person at a time**: an `fcntl` lock file in the person's folder, across processes (`athena serve`
+  and each `athena acp`), because agy reads that one folder's `mcp_config.json`.
+- **Page and API**: a third card on Connect your AI (Sign in with Google, the code field, Cancel), routes
+  `/account/ai/antigravity/{login,code,cancel}` and `/api/me/ai/antigravity/{login,code,cancel}`; Setup's Connect AI
+  step lists it as "Each person's own"; the chat app's model menu groups it as "Google account".
+- **Tests**: `tests/test_antigravity.py` (16) with a fake ACP-speaking `agy` (`tests/fixtures/fake_agy.py`).
+- **Docs**: `docs/PROVIDERS.md` (Antigravity section, API, troubleshooting), `docs/FEATURES.md` (one row).
+
+Still open, needs a real Google test account (not done here: this machine is read-only for Antigravity):
+
+- That `agy` 1.5 on Linux keeps and refreshes the sign-in in `acp_token.json` with these variables.
+- The exact titles and kinds agy gives Athena's tool calls and its own tools. The rule is strict (anything not
+  clearly Athena's is refused), so a mismatch shows as a refused run, never as an allowed command.
+- The option values agy offers for model and thinking level on each plan.
+
 ## Files
 
-`plans/043-antigravity-personal-ai.md` (this file), `plans/PROGRESS.md` (one row). No code, docs or tests changed.
-Issue #75 body rewritten twice (runner design, then server-side personal-only design).
+- New: `src/athena/providers/antigravity.py`, `tests/test_antigravity.py`, `tests/fixtures/fake_agy.py`.
+- Changed: `src/athena/ai_connections.py`, `src/athena/providers/__init__.py`, `src/athena/providers/cli.py`,
+  `src/athena/web/personal_ai.py`, `src/athena/web/templates/_ai_cards.html`, `src/athena/web/setup_routes.py`,
+  `src/athena/acp/server.py`, `webui/agentwebui/static/js/athena-pick.js`, `docs/PROVIDERS.md`, `docs/FEATURES.md`,
+  this file, `plans/PROGRESS.md`.
+- No migration, no feature flag: Antigravity is off until an Admin allows it in "Which AI people may connect
+  themselves", the existing switch for personal AI.
 
 ## Deploy notes
 
-None. For option A: set `GEMINI_API_KEY` in `.env` and add the choice in `athena.yaml`.
+Install `agy` on the server (or point `ATHENA_ANTIGRAVITY_CLI` at it) before an Admin turns Antigravity on. Nothing
+changes until then.

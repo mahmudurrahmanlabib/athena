@@ -61,10 +61,24 @@ Tokens are never shown back, not even in part, on any page or in any API answer.
 
 **Terms.** Anthropic's and OpenAI's terms govern using a personal Claude or ChatGPT subscription in a tool like this. Anthropic's documentation says that, unless previously approved, third-party developers may not offer claude.ai login or rate limits in their products; OpenAI has its own terms for each plan. Check them for how your team uses Athena before you allow personal connections; an OpenAI API key, or the team's model on an API key, avoids the question for that provider. Choosing this mode is the Admin's decision and responsibility under those terms.
 
+### Antigravity: each person's own Google account
+
+Antigravity (Google's `agy` CLI) is a third AI a person can connect, with their own Google account. It is only ever a person's own AI: `model.provider` can't name it, so it never runs the team's work.
+
+- **Off until an Admin turns it on** (Settings → Background → Team AI, "Which AI people may connect themselves"). Check that Google's terms for Antigravity fit how your team uses Athena first.
+- **Sign in with Google.** Athena runs `agy acp --login` on the server, in that person's own folder, and shows them the Google sign-in link. They sign in on their own computer; Antigravity's page then shows a code, which they paste back on Connect your AI (or paste that page's whole address). Athena passes the code to agy once and doesn't keep it. agy keeps the sign-in in `<data_dir>/ai/<user id>/antigravity/antigravity-acp/acp_token.json` (mode 600) and refreshes it; Athena only checks that the file is there. The sign-in expires after 15 minutes if no code comes back.
+- **Each run** is one `agy acp` process speaking the Agent Client Protocol, with `GEMINI_HOME` set to the person's folder (and `AGY_ACP_FORCE_FILE_STORAGE=1`, so the sign-in stays in that folder and not in one keyring entry shared by everyone), an empty working folder and the run's time limit. The server's own Google keys and projects (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT` and the like) are removed, so only the person's own sign-in can run.
+- **Only Athena's tools.** For the run, the person's `config/mcp_config.json` lists Athena's MCP server and nothing else, and it is emptied again when the run ends; a `hooks.json` is deleted. agy runs in its `default` mode, where it asks before every action. Athena allows a call to one of Athena's own tools (the autonomy gate still decides, so L3+ actions become drafts) and refuses anything else: a command, a file, the web or another MCP server. A refused request stops the run, and the person sees "Antigravity tried to use one of its own tools … so I stopped it", as with a Codex run that tries a command.
+- **One run at a time per person**, because agy reads that one folder's settings: a person's runs take turns (a lock file in their folder).
+- **Test** sends one tiny turn with no tools. **Disconnect** deletes the folder, sign-in and all.
+- Chats, Draft a reply and background drafts for their own tickets follow the same rules as Claude Code and Codex above: their own sign-in only, their switch and daily limit.
+- The model and thinking level follow the run's `model.name` and `model.effort` when agy offers them for that account; by default agy's own choice is used.
+- Install `agy` on the Athena server; Athena finds it through `$ATHENA_ANTIGRAVITY_CLI`, then `PATH`.
+
 <details><summary>For developers: the API</summary>
 
 - `GET /api/me/ai`: allowed, each connection's state in words, `connected`, `use`, the team's AI. Never a secret. (The chat app's bridge allows this one GET.)
-- `POST /api/me/ai/claude {token}`, `POST /api/me/ai/codex/key {key}`, `POST|GET /api/me/ai/codex/device`, `POST /api/me/ai/codex/cancel`, `POST /api/me/ai/{claude-code|codex}/test`, `POST /api/me/ai/{claude-code|codex}/disconnect`, `POST /api/me/ai/use {use}`: JSON bodies only (a cross-site form can't send one), the signed-in person's own connections only.
+- `POST /api/me/ai/claude {token}`, `POST /api/me/ai/codex/key {key}`, `POST|GET /api/me/ai/codex/device`, `POST /api/me/ai/codex/cancel`, `POST|GET /api/me/ai/antigravity/login`, `POST /api/me/ai/antigravity/code {code}`, `POST /api/me/ai/antigravity/cancel`, `POST /api/me/ai/{claude-code|codex|antigravity}/test`, `POST /api/me/ai/{claude-code|codex}/disconnect`, `POST /api/me/ai/use {use}`: JSON bodies only (a cross-site form can't send one), the signed-in person's own connections only.
 - The console page posts forms with the CSRF token to the same actions under `/account/ai/…`.
 - Code: `src/athena/ai_connections.py` (connect, test, disconnect, `status_for`, `preferred`, `run_env`, `for_chat`), `src/athena/web/personal_ai.py`, `templates/_ai_cards.html`.
 
@@ -339,6 +353,8 @@ Tested with Claude Code 2.1.312 and Codex CLI 0.163.0. Both CLIs change quickly;
 | Connect your AI: "isn't installed on the Athena server" | Install `claude` / `codex` on the server (Docker: `AGENTS=claude,codex`), or point `ATHENA_CLAUDE_CLI` / `ATHENA_CODEX_CLI` at it. |
 | Connect your AI: "Claude refused this token" | The token expired or was revoked. Run `claude setup-token` again and paste the new one. |
 | Connect your AI: Codex is signed out | Press Sign in with ChatGPT again (the code lasts 15 minutes), or use an OpenAI API key. |
+| Connect your AI: Antigravity is signed out | Press Sign in with Google again and paste the code Antigravity's page shows. |
+| A chat says "Antigravity tried to use one of its own tools" | agy tried a command, a file or the web on the server, which Athena refuses. Ask again; it usually answers with Athena's tools the next time. |
 | A person's chats don't use their AI | Check Use for my chats on their Connect your AI page, and that an Admin still allows that AI (Settings → Background → Team AI). |
 | OpenRouter returns 404 for the model | The slug is wrong or retired. Copy it exactly from openrouter.ai/models, e.g. `anthropic/claude-sonnet-5.5`. |
 | A local model answers without calling tools, or prints tool JSON as text | The model doesn't handle tool calling well. Pick one that supports tools (Ollama tags them `tools`). |

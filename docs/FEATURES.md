@@ -387,6 +387,7 @@ A new connector is a small Python class: `poll`, `handle_webhook`, `deliver`, `n
 | `openai` | OpenAI or any compatible endpoint, including fully local models through Ollama, vLLM, or LM Studio |
 | `claude-code` | your Claude Pro/Max plan, through the signed-in Claude Code CLI with its built-in tools disabled |
 | `codex` | your ChatGPT plan, through the signed-in Codex CLI in a read-only sandbox |
+| Antigravity | a person's own Google account, through Google's `agy` CLI with only Athena's tools allowed; each person's own AI only, off until an Admin turns it on |
 
 Approvals and the autonomy gate behave the same on every provider. Every run is recorded with token counts. See [PROVIDERS.md](PROVIDERS.md).
 
