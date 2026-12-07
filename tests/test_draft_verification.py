@@ -416,6 +416,81 @@ async def test_a_check_that_just_started_is_shown_as_running_and_isnt_started_tw
     assert verification.card_line(running) == "Claim check: still running." and runs(athena) == []
 
 
+class Slow:
+    """A model client that answers only when told to, so a test can act while the check is running."""
+
+    def __init__(self, answer: str):
+        self.answer, self.calls = answer, 0
+        self.started, self.go = asyncio.Event(), asyncio.Event()
+        self.beta = type("B", (), {"messages": type("M", (), {"create": self.create})()})()
+
+    async def create(self, **_: Any) -> Any:
+        self.calls += 1
+        self.started.set()
+        await self.go.wait()
+        return response(text_block(self.answer))
+
+
+@pytest.mark.parametrize("decide", ["reject", "edit", "replace"])
+async def test_a_draft_decided_while_its_check_runs_isnt_sent_to_reviewers(tmp_path, decide):
+    athena = build(tmp_path)
+    athena.verifier.client = slow = Slow(MIXED)
+    channel = athena.connectors.get("desk")
+    case_id = await new_case(athena)
+    d = athena.dispatcher.create_draft(kind="reply", body=BODY, case_id=case_id, evidence=EVIDENCE, confidence=0.9)
+    submitting = asyncio.create_task(athena.dispatcher.submit(d))
+    await slow.started.wait()
+    if decide == "reject":
+        await athena.dispatcher.reject(d.id, "agent", note="wrong")
+    elif decide == "edit":
+        athena.dispatcher.edit(d.id, body="Hi Priya, clear the quiz cache.", editor="agent")
+    else:
+        athena.dispatcher.create_draft(kind="reply", body="Hi Priya, a newer answer.", case_id=case_id, evidence=EVIDENCE)
+    slow.go.set()
+    after = await submitting
+    assert after.status != "pending" and approvals(channel) == []
+    assert after.confidence == 0.9  # nothing is capped on a draft that is no longer waiting
+
+
+async def test_a_second_submit_waits_for_the_running_check_and_asks_the_model_once(tmp_path):
+    athena = build(tmp_path)
+    athena.verifier.client = slow = Slow(MIXED)
+    channel = athena.connectors.get("desk")
+    d = athena.dispatcher.create_draft(kind="reply", body=BODY, case_id=await new_case(athena), evidence=EVIDENCE, confidence=0.9)
+    first = asyncio.create_task(athena.dispatcher.submit(d))
+    await slow.started.wait()
+    second = asyncio.create_task(athena.dispatcher.submit(checked(athena, d.id)))
+    await asyncio.sleep(0.05)
+    assert approvals(channel) == []  # the second submit didn't go ahead of the check
+    slow.go.set()
+    await asyncio.gather(first, second)
+    assert slow.calls == 1 and len(runs(athena)) == 1
+    assert [n["verification"]["counts"]["unsupported"] for n in approvals(channel)] == [1, 1]
+    assert [n["confidence"] for n in approvals(channel)] == [0.5, 0.5]
+
+
+def test_unsupported_claims_are_kept_first_when_there_are_too_many(tmp_path):
+    athena = build(tmp_path)
+    d = athena.dispatcher.create_draft(kind="reply", body=BODY, evidence=EVIDENCE, confidence=0.9)
+    many = [{"claim": f"fine {i}", "status": "supported", "evidence": [1], "note": ""} for i in range(22)]
+    many += [{"claim": f"wrong {i}", "status": "unsupported", "evidence": [], "note": ""} for i in range(3)]
+    athena.verifier._store(d.id, None, d.revision, many, "", "m")
+    v = verification.view(checked(athena, d.id))
+    assert v["counts"] == {"supported": 22, "unsupported": 3, "unverifiable": 0} and v["truncated"]
+    assert [c["claim"] for c in v["claims"][:3]] == ["wrong 0", "wrong 1", "wrong 2"] and len(v["claims"]) == verification.MAX_CLAIMS
+    assert "wrong 0" in verification.card_line(checked(athena, d.id))
+
+
+def test_a_claim_cant_add_a_link_or_a_line_to_a_chat_card():
+    from athena.connectors.slack import mrkdwn
+
+    stored = {"revision": 1, "status": "verified", "counts": {"supported": 0, "unsupported": 1, "unverifiable": 0},
+              "claims": [{"claim": "See [approve here](https://evil.example/x)\n# Fake heading", "status": "unsupported"}]}
+    line = verification.card_line(type("D", (), {"revision": 1, "meta": {"verification": stored}})())
+    assert "\n" not in line and "](" not in line
+    assert "<https://evil.example/x|" not in mrkdwn(line)
+
+
 def test_a_check_stored_for_an_older_revision_isnt_shown():
     stale = type("D", (), {"revision": 3, "meta": {"verification": {"revision": 2, "status": "verified", "counts": {}}}})()
     assert verification.view(stale) is None

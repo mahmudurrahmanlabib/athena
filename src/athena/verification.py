@@ -114,6 +114,7 @@ class Verifier:
         self.default_client = client  # an injected Anthropic client (tests), for the main model, as in Brain
         self.client: Any | None = None  # an injected client for whichever model checks (tests)
         self._providers: dict[tuple[str, int], Provider] = {}
+        self._running: dict[tuple[str, int], asyncio.Event] = {}  # checks in flight here: (draft id, revision)
         athena.dispatcher.before_review.append(self.check)
 
     @property
@@ -142,19 +143,40 @@ class Verifier:
             self._providers[key] = provider
         return provider
 
-    async def check(self, draft: Draft) -> None:
-        """Check one revision of a customer reply, once. Never raises for the checker's own failures."""
+    async def check(self, draft: Draft) -> bool:
+        """Check one revision of a customer reply, once. Never raises for the checker's own failures. True when this
+        call waited on a check (its own, or one already running for the revision), so the draft may have changed."""
         if not self.enabled or draft.kind not in KINDS or draft.action:
-            return
+            return False
         db = self.athena.db
         with db.session() as s:
             row = s.get(Draft, draft.id)
             if row is None or row.status != "pending":
-                return
+                return False
+            key = (row.id, row.revision)
             known = (row.meta or {}).get("verification")
-            if isinstance(known, dict) and known.get("revision") == row.revision and not _lost(known):
-                return  # this revision was checked already, or is being checked
-            row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, "status": "running", "at": _at()}}
+            started = isinstance(known, dict) and known.get("revision") == row.revision and not _lost(known)
+            if not started:
+                row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, "status": "running", "at": _at()}}
+        if started:  # checked already, or being checked: a second submit waits for the result, it doesn't go ahead of it
+            if (running := self._running.get(key)) is None:
+                return False
+            await running.wait()
+            return True
+        self._running[key] = done = asyncio.Event()
+        try:
+            await self._check(key)
+        finally:
+            self._running.pop(key, None)
+            done.set()
+        return True
+
+    async def _check(self, key: tuple[str, int]) -> None:
+        db = self.athena.db
+        with db.session() as s:
+            row = s.get(Draft, key[0])
+            if row is None:
+                return
             evidence = list(row.evidence or [])
             customer = [m.body or "" for m in s.scalars(
                 select(Message).where(Message.case_id == row.case_id, Message.direction == "inbound")
@@ -222,7 +244,10 @@ class Verifier:
             found.update(status="not_verified", reason=reason or "error")
         else:
             counts = {k: sum(1 for c in claims if c["status"] == k) for k in STATUSES}
-            found.update(status="verified", counts=counts, claims=claims[:MAX_CLAIMS], truncated=len(claims) > MAX_CLAIMS)
+            kept = claims
+            if len(claims) > MAX_CLAIMS:  # the ones a reviewer has to look at are kept first, each group in its order
+                kept = sorted(claims, key=lambda c: ("unsupported", "unverifiable", "supported").index(c["status"]))
+            found.update(status="verified", counts=counts, claims=kept[:MAX_CLAIMS], truncated=len(claims) > MAX_CLAIMS)
         with self.athena.db.session() as s:
             row = s.get(Draft, draft_id)
             if row is None:
@@ -382,7 +407,8 @@ def card_line(draft: Any) -> str | None:
     counts = v["counts"] or {}
     line = (f"Claim check: {counts.get('supported', 0)} supported, {counts.get('unsupported', 0)} unsupported, "
             f"{counts.get('unverifiable', 0)} unverifiable.")
-    shown = [c["claim"][:200] for c in v["claims"] if c["status"] == "unsupported"][:ON_CARDS]
+    # One line, and no markdown link: a chat card turns [words](https://…) into a link, and a claim is untrusted text.
+    shown = [" ".join(c["claim"].split())[:200].replace("](", "] (") for c in v["claims"] if c["status"] == "unsupported"][:ON_CARDS]
     if shown:
         line += " Not supported: " + "; ".join(f"“{c}”" for c in shown)
     return line

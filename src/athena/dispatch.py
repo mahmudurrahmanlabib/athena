@@ -94,6 +94,7 @@ class Dispatcher:
         self.on_sent: list[Callable[[Draft], Awaitable[None]]] = []
         self.on_review: list[Callable[[Draft], Awaitable[Any]]] = []  # a draft went to reviewers (autosend.py)
         # Runs before reviewers are told about a draft (the claim check, verification.py). A failure never holds it back.
+        # A hook returns True when it waited on something, so the draft has to be read again.
         self.before_review: list[Callable[[Draft], Awaitable[Any]]] = []
 
     # ----- drafting ---------------------------------------------------------------
@@ -155,13 +156,18 @@ class Dispatcher:
             except DispatchError as e:
                 log.warning("auto-dispatch of %s failed: %s", draft.id, e)
         else:
+            waited = False
             for check in self.before_review:
                 try:
-                    await check(draft)
+                    waited = bool(await check(draft)) or waited
                 except Exception:
+                    waited = True
                     log.exception("before_review hook failed for %s", draft.id)
-            if self.before_review:  # what a check stored (meta, a capped confidence) reaches the notice and auto-send
+            if waited:  # what a check stored (meta, a capped confidence) reaches the notice and auto-send
                 draft = self.get(draft.id) or draft
+                if draft.status != "pending":  # decided, edited or replaced while the check ran: nothing to review
+                    log.info("draft %s is %s after its check; reviewers are not told", draft.id, draft.status)
+                    return draft
             await self.notify_team(self._headline(draft), draft=self.describe(draft), kind="approval")
             scheduled = False
             for hook in self.on_review:  # auto-send may schedule it for the assignee (features.auto_send)
