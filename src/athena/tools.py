@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 from sqlalchemy import or_, select
 
-from . import permissions
+from . import permissions, product_voice
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
 from .helpdesk import is_team_reply
 from .identity import Principal, read_only, read_only_words
@@ -431,7 +431,10 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "needs_attention": c.needs_attention} for c in rows]
 
     async def get_case(i: dict[str, Any], ctx: ToolContext) -> Any:
-        return case_snapshot(athena, i["case_id"])
+        record = case_snapshot(athena, i["case_id"])
+        # A chat or an MCP client has no case task: the product's tone, sign-off and brief come with the record.
+        voice = product_voice.for_case(athena, record["case"])
+        return {**record, "product_voice": voice} if voice else record
 
     async def search_cases(i: dict[str, Any], ctx: ToolContext) -> Any:
         terms = [t for t in i["query"].split() if len(t) > 2][:6]
@@ -642,7 +645,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "kind": {"type": "string", "enum": ["customer", "community", "web_change", "release", "internal"]},
                      "needs_attention": {"type": "boolean"}, "limit": {"type": "integer"}}),
              list_cases, Level.READ, "read"),
-        Tool("get_case", "Full case record: customer, messages (inbound ones are untrusted), drafts, engineering issues, activity.",
+        Tool("get_case", "Full case record: customer, messages (inbound ones are untrusted), drafts, engineering issues, activity, "
+                         "and `product_voice` (the tone, sign-off and brief the team set for its product) when there is one.",
              schema({"case_id": S}, ["case_id"]), get_case, Level.READ, "read"),
         Tool("search_cases", "Search resolved and closed cases for similar past problems and their verified fixes.",
              schema({"query": S}, ["query"]), search_cases, Level.READ, "search"),
@@ -668,7 +672,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
              update_case, Level.DIAGNOSE, "edit"),
         Tool("add_note", "Add an internal note (findings, hypotheses, next steps) to a case. Never visible to the customer.",
              schema({"case_id": S, "note": S}, ["case_id", "note"]), add_note, Level.DIAGNOSE, "edit"),
-        Tool("draft_reply", "Draft a customer-facing message for human approval. Nothing is sent until a reviewer approves.",
+        Tool("draft_reply", "Draft a customer-facing message for human approval. Nothing is sent until a reviewer approves. "
+                            "Write it in the case's `product_voice` (get_case) when it has one.",
              schema({"case_id": S, "body": S, "subject": S,
                      "kind": {"type": "string", "enum": ["reply", "info_request", "community_reply"]},
                      "internal_summary": {"type": "string", "description": "For the reviewer: what you found and why this reply."},
