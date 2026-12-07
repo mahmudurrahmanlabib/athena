@@ -150,6 +150,7 @@ FEATURES: dict[str, str] = {
     "background_work": "Settings → Background: supervisor-only, an org API key with a budget, a local model, or wait for engineers (PRD R17)",
     "companion_services": "Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors for products (PRD R4)",
     "watched_pages": "Watched pages managed in the console, checked by the built-in webwatch on their own schedules (PRD R4)",
+    "inbound_webhooks": "Managed inbound webhook endpoints at /webhooks/in/<id>: a secret per sender, bound to one inbox, with Crisp and Chatwoot presets or a JSON field mapping",
     "webwatch_js": "webwatch pages with render_js: fetched with a headless browser (needs Playwright installed)",
 }
 

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Webhooks{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% set tab = 'webhooks' %}{% include "settings_nav.html" %}
+<p class="note">Inbound webhook endpoints: a URL and secret per sender, each feeding one inbox. Secrets are shown once, when created or rotated. Add or change endpoints with <code>/api/webhook-endpoints</code> (see docs/CONNECTORS.md).</p>
+<table>
+<tr><th>Name</th><th>Inbox</th><th>Reads as</th><th>Auth</th><th>URL</th><th>Last delivery</th><th>Status</th></tr>
+{% for e in endpoints %}
+<tr><td>{{ e.name }}</td>
+<td>{{ e.connector }}{% if e.product_id %} <span class="chip">{{ e.product_id }}</span>{% endif %}</td>
+<td>{% if e.preset %}preset: {{ e.preset }}{% else %}mapping{% endif %}</td>
+<td class="note">{% if e.signature == 'none' %}secret{% else %}HMAC ({{ e.signature }}){% endif %}: {{ e.secret }}</td>
+<td class="note"><code>{{ e.url }}</code></td>
+<td class="note">{% if e.last_delivery_at %}{{ e.last_delivery_at }} · {{ e.last_status }} {{ e.last_outcome }}{% if e.last_error %}<br>{{ e.last_error }}{% endif %}{% else %}never{% endif %}</td>
+<td>{% if e.enabled %}<span class="chip ok">on</span>{% else %}<span class="chip">off</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="7" class="note">No endpoints.</td></tr>{% endfor %}
+</table>
+{% endblock %}

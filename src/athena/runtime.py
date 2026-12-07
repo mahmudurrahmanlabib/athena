@@ -32,6 +32,7 @@ from .feedback.service import Feedback
 from .github_links import GitHubLinks
 from .hybrid import HybridSearch
 from .identity import ConfigIdentityProvider, IdentityProvider
+from .inbound import InboundEndpoints
 from .issues import Issues
 from .knowledge import KnowledgeStore
 from .learning import Learning
@@ -105,6 +106,7 @@ class Athena:
         self.remote_mcp: Any = None
         self.team = TeamDesk(self)  # "Hello Athena" DMs; dormant unless features.hello_athena
         self.intake = Intake(self.db, config, self.dispatcher, self.knowledge)
+        self.inbound: InboundEndpoints | None = InboundEndpoints(self) if config.feature("inbound_webhooks") else None  # issue #78
         self.toolbox = Toolbox(self)
         self.levels = ActionLevels(self)  # per-product action levels; defaults until `features: {product_levels: true}`
         self.dispatcher.level_for = self.levels.for_draft
