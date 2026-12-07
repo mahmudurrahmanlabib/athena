@@ -201,6 +201,7 @@ def answered_after_customer(turns: list[Turn], own: set[str]) -> dict[str, Any] 
 class FreeScout(Connector):
     type = "freescout"
     capabilities = frozenset({"intake", "deliver", "webhook", "tools"})
+    adds_signature = True  # the mailbox's signature goes below every reply FreeScout sends
 
     @property
     def base(self) -> str:
@@ -594,6 +595,7 @@ class FreeScoutMcp(Connector):
 
     type = "freescout_mcp"
     capabilities = frozenset({"intake", "deliver", "tools"})
+    adds_signature = True  # the agent sends the saved draft from FreeScout, which signs it
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
