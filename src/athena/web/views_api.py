@@ -308,6 +308,9 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             pid = case.product_id if case else None
             customer = customers.get(case.customer_id or "") if case else None
             rows.append(draft_json(p, d, case, customer, pid, names.get(pid or ""), entries, at, d.id in scheduled))
+        seen = athena.recheck.seen([x["id"] for x in rows])  # when Check again last kept each (recheck.py)
+        for x in rows:
+            x["checked"] = seen.get(x["id"])
         in_project = [x for x in rows if product is None or (x["project"] or {}).get("id") in (None, product.id)]
         kinds: dict[str, dict[str, Any]] = {}
         for x in in_project:
