@@ -418,3 +418,40 @@ def test_work_writes_follow_the_persons_role_not_their_products_and_every_person
     with athena.db.session() as s:
         asked = {(d.case_id, (d.meta or {}).get("requested_by")) for d in s.scalars(select(Draft)) if d.body == "Hi, we're on it."}
     assert asked == {(cases["klasio"], "kim"), (cases["dokan"], "lou")}
+
+
+def test_work_runs_only_the_cases_own_tools_on_the_right_to_work_cases_and_the_rest_still_need_chat_tools(world):
+    """kim (an Engineer who sees Klasio) has no "chat tools that change things": her /work still notes the case, but an
+    incident in another product, the team channel and the knowledge base stay as her chat leaves them."""
+    from athena.commands import run_command
+    from athena.db import Incident
+
+    from conftest import response, text_block, tool_block
+
+    athena, cases, _, _ = world
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    with athena.db.session() as s:
+        incident = Incident(org_id=athena.config.organization_id, title="Dokan outage", signature="dokan-x")
+        s.add(incident)
+        s.flush()
+        incident_id = incident.id
+    athena.brain.provider._client = FakeClient([
+        response(tool_block("add_note", {"case_id": cases["klasio"], "note": "checked logs"})),
+        response(tool_block("update_incident", {"incident_id": incident_id, "title": "renamed", "status": "recovering"})),
+        response(tool_block("notify_team", {"message": "hello from /work"})),
+        response(tool_block("propose_knowledge", {"title": "t", "body": "b"})),
+        response(text_block("done"))])
+    outs: list[tuple[str, bool]] = []
+
+    class Listener:
+        async def text(self, chunk: str) -> None: ...
+        async def thought(self, chunk: str) -> None: ...
+        async def tool_start(self, *a) -> None: ...
+
+        async def tool_end(self, call_id, name, output, is_error) -> None:
+            outs.append((name, is_error))
+
+    asyncio.run(run_command(athena, f"/work {cases['klasio']}", Listener(), via="web", operator=athena.identity.get("kim")))
+    assert outs == [("add_note", False), ("update_incident", True), ("notify_team", True), ("propose_knowledge", True)]
+    with athena.db.session() as s:
+        assert s.get(Incident, incident_id).title == "Dokan outage"

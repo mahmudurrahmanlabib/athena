@@ -107,7 +107,7 @@ class Toolbox:
         if ctx.origin in READ_ONLY_ORIGINS and tool.level > Level.READ:
             return ToolOutcome(f"{name} isn't available in a {ctx.origin} run, which only reads. Answer from what you have.", is_error=True)
         if (tool.level > Level.READ or tool.confirm) and ctx.origin not in UNSCOPED_ORIGINS:
-            refusal = _chat_refusal(self.athena, ctx, name, case=bool(tool_input.get("case_id")))
+            refusal = _chat_refusal(self.athena, ctx, name, case=tool_input.get("case_id") or None)
             if refusal:  # a read-only person's chat only reads (round 8): nothing changes, no draft, no approval card
                 return ToolOutcome(refusal, is_error=True)
         summary = None
@@ -181,11 +181,12 @@ class Toolbox:
         return out.content[:300]
 
 
-def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: bool) -> str | None:
+def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: Any) -> str | None:
     """Why the person driving this chat (driver()) may not run a tool that changes something, or None: nobody known
     outside the operator's own editor or terminal (an unmapped Slack user, say), read-only people (Viewers by default),
     people whose role doesn't chat with tools that change things, and, for a tool on a case, people whose role doesn't
-    work cases (Settings → Roles & permissions)."""
+    work cases (Settings → Roles & permissions). /work runs the case's own tools on the right to work cases; anything
+    else it does (an incident, the team channel, the knowledge base) still needs chat tools."""
     p = driver(athena, ctx)
     if p is None:
         if ctx.origin in OPERATOR_ORIGINS:  # the operator's own tools with no `acp: true` reviewer: the gate decides
@@ -194,7 +195,8 @@ def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: bool) ->
     if read_only(p):
         return (f"{read_only_words(p)}, so {name} can't run for them. Answer from what you can read, and tell them "
                 f"{permissions.holders_words('change').replace(' and ', ' or ')} can make the change.")
-    if permissions.lacks(p, "chat_tools") and not ctx.extra.get("work"):  # /work is the right to work cases, below
+    own_case = bool(ctx.extra.get("work")) and case is not None and case == ctx.case_id
+    if permissions.lacks(p, "chat_tools") and not own_case:  # /work on its case is the right to work cases, below
         return (f"{p.role.capitalize()}s don't make changes from chat here, so {name} can't run for them. Answer from what "
                 "you can read, and tell them to make the change in the Athena tab or ask an Admin.")
     if case and permissions.lacks(p, "work_cases"):
