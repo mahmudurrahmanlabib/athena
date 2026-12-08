@@ -356,6 +356,8 @@ def plan(people: People, u: User, viewer_id: str, viewer_name: str, form: Any) -
 def apply(people: People, u: User, p: dict[str, Any], *, by: str) -> list[str]:
     """Save a plan (accounts.update and access.set_level audit each part). Returns what changed."""
     changed = []
+    for pid, value in p["project_changes"]:  # checked first, so a refused level leaves the account as it was
+        people.access.set_level(pid, max_level=value, by=by, user_id=u.id, dry_run=True)
     if p["to"] != u.role or p["level"] != effective_level(u.role, u.max_level):
         people.accounts.update(u.id, by=by, role=p["to"], max_level=p["level"])
         changed.append("role" if p["to"] != u.role else "level")

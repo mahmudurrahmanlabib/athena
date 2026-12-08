@@ -464,8 +464,10 @@ def test_managing_people_never_widens_your_own_reach_through_teams_levels_or_inb
     access.set_level(klasio, max_level=1, by="ada", user_id="sam")
     for kwargs in ({"user_id": "sam"}, {"user_id": "eve", "product_id": dokan}, {"team_id": mine.id}):
         product = kwargs.pop("product_id", klasio)
-        if "team_id" in kwargs:
+        if "team_id" in kwargs:  # with no level of their own, a team level is theirs
             access.set_members(mine.id, ["sam"], by="ada")
+            access.set_level(klasio, max_level=None, by="ada", user_id="sam")
+            athena.accounts.update("sam", by="ada", max_level=1)
         with pytest.raises(NotAllowed):
             access.set_level(product, max_level=3, by="sam", **kwargs)
     # Inboxes: someone narrowed to some inboxes doesn't widen them, or anyone else, past their own.
@@ -489,3 +491,72 @@ def test_only_an_admin_raises_their_own_approval_level(athena):
         athena.accounts.update(who, by=who, max_level=1, name="Same level")  # an unchanged level is fine
     athena.accounts.update("ada", by="ada", max_level=4)  # an Admin may
     assert athena.identity.get("ada").max_level == 4
+
+
+def test_joining_leaving_or_deleting_a_team_never_raises_your_own_level(athena):
+    """A team's level is the member's level: a non-Admin can't raise their own by setting a level on an empty team and
+    joining it, nor by leaving or deleting a team that holds them lower. Lowering their own level stays fine."""
+    klasio = _pid(athena, "klasio")
+    access = athena.access
+    athena.accounts.update("kim", by="ada", max_level=1)
+    level = lambda: scope_for(athena.identity.get("kim")).level_for(klasio)  # noqa: E731
+    mine = access.create_team("Kim's", by="kim")
+    access.set_level(klasio, max_level=4, by="kim", team_id=mine.id)  # nobody in it yet: it raises nobody
+    with pytest.raises(NotAllowed, match="only an Admin raises"):
+        access.set_members(mine.id, ["kim"], by="kim")
+    with pytest.raises(NotAllowed, match="only an Admin raises"):
+        access.set_user_teams("kim", [mine.id], by="kim")
+    assert level() == 1 and access.members(mine.id) == []
+    athena.accounts.update("kim", by="ada", max_level=4)
+    juniors = access.create_team("Juniors", by="ada")
+    access.set_members(juniors.id, ["kim"], by="ada")
+    access.set_level(klasio, max_level=1, by="ada", team_id=juniors.id)
+    assert level() == 1
+    for attempt in (lambda: access.set_user_teams("kim", [], by="kim"), lambda: access.set_members(juniors.id, [], by="kim"),
+                    lambda: access.delete_team(juniors.id, by="kim"), lambda: access.set_level(klasio, max_level=None, by="kim",
+                                                                                                team_id=juniors.id)):
+        with pytest.raises(NotAllowed, match="only an Admin raises"):
+            attempt()
+        assert level() == 1 and access.members(juniors.id) == ["kim"]
+    access.set_level(klasio, max_level=0, by="kim", user_id="kim")  # lowering your own is fine
+    assert level() == 0
+
+
+def test_saving_your_own_team_or_role_card_unchanged_or_lower_works_and_nothing_half_saves(athena, clients):
+    """A Lead in a team saves its page as it renders; lowering your own product level saves; a manager narrowed to
+    some inboxes saves someone whose ticks cover every inbox they could get; and a refused save writes nothing."""
+    import re
+
+    klasio = _pid(athena, "klasio")
+    access = athena.access
+    team = access.create_team("Support", by="ada")
+    access.set_products(team.id, [klasio], by="ada")
+    access.set_members(team.id, ["kim", "sam"], by="ada")
+    kim = clients("kim")
+    tok = re.search(r'name="token" value="([^"]+)"', kim.get(f"/settings/teams/{team.id}").text).group(1)
+    r = kim.post(f"/settings/teams/{team.id}", data={"token": tok, "name": "Support desk", "members": ["kim", "sam", "eve"],
+                                                     "products": [klasio], f"level:{klasio}": ""}, follow_redirects=False)
+    assert "error=" not in r.headers["location"] and access.members(team.id) == ["eve", "kim", "sam"]
+    # A refused part of the team page leaves the rest unsaved.
+    r = kim.post(f"/settings/teams/{team.id}", data={"token": tok, "name": "Support desk", "members": ["kim", "sam"],
+                                                     "products": [klasio], f"level:{klasio}": "9"}, follow_redirects=False)
+    assert "error=" in r.headers["location"] and access.members(team.id) == ["eve", "kim", "sam"]
+    # The role card: lowering your own product level saves; raising it is refused before the account level changes.
+    access.set_level(klasio, max_level=4, by="ada", user_id="kim")
+    tok = re.search(r'name="token" value="([^"]+)"', kim.get("/settings/users/kim").text).group(1)
+    r = kim.post("/settings/users/kim/role", data={"token": tok, "role": "lead", "level": "2", f"lv:{klasio}": "2",
+                                                   "confirm": "yes"}, follow_redirects=False)
+    assert r.status_code in (200, 303), r.text
+    me = athena.identity.get("kim")
+    assert me.max_level == 2 and scope_for(me).level_for(klasio) == 2
+    r = kim.post("/settings/users/kim/role", data={"token": tok, "role": "lead", "level": "1", f"lv:{klasio}": "4",
+                                                   "confirm": "yes"}, follow_redirects=False)
+    me = athena.identity.get("kim")
+    assert me.max_level == 2 and scope_for(me).level_for(klasio) == 2
+    # Inboxes: every tick a narrowed manager may give is a list, not "every inbox".
+    from athena.web.people import People
+    _set(athena, "engineer", people=True)
+    access.set_user_inboxes("sam", ["klasio-chat"], by="ada")
+    access.set_user_projects("eve", [klasio], by="ada")
+    People(athena).save_projects(athena.accounts.get("eve"), [klasio], ["klasio-chat"], {}, by="sam")
+    assert access.user_inboxes("eve") == ["klasio-chat"]

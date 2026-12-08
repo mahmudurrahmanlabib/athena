@@ -51,12 +51,14 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         check_csrf(p, str(form.get("token", "")))
         return {k: [str(v) for v in form.getlist(k)] for k in form}
 
-    def save_levels(form: dict[str, list[str]], *, by: str, user_id: str | None = None, team_id: str | None = None) -> None:
+    def save_levels(form: dict[str, list[str]], *, by: str, user_id: str | None = None, team_id: str | None = None,
+                    dry_run: bool = False) -> None:
         for key, values in form.items():
             if not key.startswith("level:"):
                 continue
             raw = values[-1].strip()
-            access.set_level(key[6:], max_level=int(raw) if raw else None, by=by, user_id=user_id, team_id=team_id)
+            access.set_level(key[6:], max_level=int(raw) if raw else None, by=by, user_id=user_id, team_id=team_id,
+                             dry_run=dry_run)
 
     # ----- console --------------------------------------------------------------------
 
@@ -178,6 +180,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             if form.get("delete"):
                 access.delete_team(team_id, by=p.id)
                 return RedirectResponse("/settings/teams?done=deleted", status_code=303)
+            # Every part is checked before any is saved, so a refused part leaves the team as it was.
+            access.set_members(team_id, form.get("members", []), by=p.id, dry_run=True)
+            access.set_products(team_id, form.get("products", []), by=p.id, dry_run=True)
+            save_levels(form, by=p.id, team_id=team_id, dry_run=True)
             if form.get("name"):
                 access.rename_team(team_id, form["name"][-1], by=p.id)
             access.set_members(team_id, form.get("members", []), by=p.id)
@@ -193,6 +199,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         try:
             if accounts.get(user_id) is None:
                 raise AccountError("no such account")
+            access.set_user_teams(user_id, form.get("teams", []), by=p.id, dry_run=True)
+            save_levels(form, by=p.id, user_id=user_id, dry_run=True)
             access.set_user_teams(user_id, form.get("teams", []), by=p.id)
             save_levels(form, by=p.id, user_id=user_id)
         except (AccountError, ValueError) as e:

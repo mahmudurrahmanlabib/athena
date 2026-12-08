@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
-from .accounts import ROLE_MAX_LEVEL, AccountError, Accounts, NotAllowed, principal_of
+from .accounts import ROLE_MAX_LEVEL, AccountError, Accounts, NotAllowed, effective_level, principal_of
 from .db import Database, Product
 from .db_access import ProductLevel, Team, TeamProduct, TeamUser
 from .db_accounts import InboxMember, ProjectMember
@@ -91,6 +91,8 @@ class Access:
         return team
 
     def delete_team(self, team_id: str, *, by: str) -> None:
+        if by in self.members(team_id):
+            self._no_rise(by, teams=self._team_ids(by) - {team_id})
         with self.db.session() as s:
             if s.get(Team, team_id) is None:
                 raise AccountError("no such team")
@@ -113,28 +115,36 @@ class Access:
             ids = list(s.scalars(select(TeamUser.team_id).where(TeamUser.user_id == user_id)))
             return list(s.scalars(select(Team).where(Team.id.in_(ids)).order_by(Team.name))) if ids else []
 
-    def set_members(self, team_id: str, user_ids: list[str], *, by: str) -> None:
+    def set_members(self, team_id: str, user_ids: list[str], *, by: str, dry_run: bool = False) -> None:
+        """Who is in a team. `dry_run` checks the change and writes nothing."""
         known = self._known_users(user_ids)
         joining = set(known) - set(self.members(team_id))
-        for uid in set(known) ^ set(self.members(team_id)):  # a team's levels apply to its members: a Lead never moves an Admin
+        moving = set(known) ^ set(self.members(team_id))
+        for uid in moving:  # a team's levels apply to its members: a Lead never moves an Admin
             self._may(by, uid)
         if joining:
             self._products_within_reach(by, self.team_products(team_id))
+        if by in moving:
+            self._no_rise(by, teams=(self._team_ids(by) - {team_id}) | ({team_id} if by in known else set()))
+        if dry_run:
+            return
         self._replace(TeamUser, team_id, "user_id", known)
         self.db.audit(self.org_id, by, "team.members_set", team_id=team_id, users=sorted(set(user_ids)))
 
-    def set_products(self, team_id: str, product_ids: list[str], *, by: str) -> None:
+    def set_products(self, team_id: str, product_ids: list[str], *, by: str, dry_run: bool = False) -> None:
         with self.db.session() as s:
             known = set(s.scalars(select(Product.id).where(Product.id.in_(product_ids)))) if product_ids else set()
         unknown = set(product_ids) - known
         if unknown:
             raise AccountError(f"unknown product: {', '.join(sorted(unknown))}")
         self._products_within_reach(by, sorted(known - set(self.team_products(team_id))))
+        if dry_run:
+            return
         self._replace(TeamProduct, team_id, "product_id", sorted(known))
         self.db.audit(self.org_id, by, "team.products_set", team_id=team_id, products=sorted(known))
 
-    def set_user_teams(self, user_id: str, team_ids: list[str], *, by: str) -> None:
-        """Which teams one person is in (Settings → Users)."""
+    def set_user_teams(self, user_id: str, team_ids: list[str], *, by: str, dry_run: bool = False) -> None:
+        """Which teams one person is in (Settings → Users). `dry_run` checks the change and writes nothing."""
         self._may(by, user_id)
         with self.db.session() as s:
             known = set(s.scalars(select(Team.id).where(Team.id.in_(team_ids)))) if team_ids else set()
@@ -144,6 +154,10 @@ class Access:
             joining = known - set(s.scalars(select(TeamUser.team_id).where(TeamUser.user_id == user_id)))
             given = set(s.scalars(select(TeamProduct.product_id).where(TeamProduct.team_id.in_(joining)))) if joining else set()
             self._products_within_reach(by, sorted(given))
+            if user_id == by:
+                self._no_rise(by, teams=known)
+            if dry_run:
+                return
             s.execute(delete(TeamUser).where(TeamUser.user_id == user_id))
             for tid in sorted(known):
                 s.add(TeamUser(team_id=tid, user_id=user_id))
@@ -169,11 +183,47 @@ class Access:
             raise AccountError(f"unknown account: {', '.join(missing)}")
         return list(user_ids)
 
+    def _team_ids(self, user_id: str) -> set[str]:
+        return {t.id for t in self.teams_of(user_id)}
+
+    def _no_rise(self, by: str, *, teams: set[str] | None = None, change: tuple[str, str, int | None] | None = None) -> None:
+        """An Admin may have set a level on purpose: nobody else raises their own on any product, whether by a level,
+        joining or leaving a team, or deleting one (accounts.update keeps the account level the same way)."""
+        actor = self.accounts.get(by) if by else None
+        if actor is None or normalize_role(actor.role) == "admin":
+            return
+        current = self._team_ids(by)
+        before = self._own_levels(actor, current)
+        after = self._own_levels(actor, current if teams is None else teams, change)
+        if any(after[pid] > before[pid] for pid in after):
+            raise NotAllowed("only an Admin raises their own approval level: ask an Admin")
+
+    def _own_levels(self, actor: Any, team_ids: set[str], change: tuple[str, str, int | None] | None = None) -> dict[str, int]:
+        """The level `actor` would approve at on every product, in these teams and with `change` (product, subject,
+        level or None) made: like Scope.level_for."""
+        role = normalize_role(actor.role)
+        cap, base = ROLE_MAX_LEVEL.get(role, 0), effective_level(role, actor.max_level)
+        subjects = {f"user:{actor.id}", *(f"team:{t}" for t in team_ids)}
+        with self.db.session() as s:
+            products = set(s.scalars(select(Product.id)))
+            rows = {(r.product_id, r.subject): r.max_level for r in s.scalars(select(ProductLevel).where(ProductLevel.subject.in_(subjects)))}
+        if change is not None and change[1] in subjects:
+            rows.pop((change[0], change[1]), None)
+            if change[2] is not None:
+                rows[(change[0], change[1])] = int(change[2])
+        mine = {pid: lvl for (pid, subj), lvl in rows.items() if subj.startswith("user:")}
+        teams: dict[str, int] = {}
+        for (pid, subj), lvl in rows.items():
+            if subj.startswith("team:"):
+                teams[pid] = max(teams.get(pid, 0), lvl)
+        return {pid: min(cap, mine[pid]) if pid in mine else min(cap, teams[pid]) if pid in teams else base for pid in products}
+
     # ----- per-product levels -----------------------------------------------------------
 
     def set_level(self, product_id: str, *, max_level: int | None, by: str, user_id: str | None = None,
-                  team_id: str | None = None) -> None:
-        """Set (or with max_level None, remove) a person's or a team's level on one product."""
+                  team_id: str | None = None, dry_run: bool = False) -> None:
+        """Set (or with max_level None, remove) a person's or a team's level on one product. `dry_run` checks the
+        change and writes nothing."""
         if (user_id is None) == (team_id is None):
             raise AccountError("a level is for one person or one team")
         if max_level is not None and not 0 <= int(max_level) <= 5:
@@ -182,9 +232,8 @@ class Access:
         affected = [user_id] if user_id else (self.members(team_id) if team_id else [])
         for uid in affected:
             self._may(by, uid)
-        actor = self.accounts.get(by) if by else None
-        if actor is not None and normalize_role(actor.role) != "admin" and actor.id in affected:
-            raise NotAllowed("only an Admin changes their own approval level, or their own team's: ask an Admin")
+        if by in affected:
+            self._no_rise(by, change=(product_id, subject, max_level))
         self._products_within_reach(by, [product_id])
         with self.db.session() as s:
             if s.get(Product, product_id) is None:
@@ -193,6 +242,8 @@ class Access:
                 raise AccountError("no such account")
             if team_id and s.get(Team, team_id) is None:
                 raise AccountError("no such team")
+            if dry_run:
+                return
             s.execute(delete(ProductLevel).where(ProductLevel.product_id == product_id, ProductLevel.subject == subject))
             if max_level is not None:
                 s.add(ProductLevel(product_id=product_id, subject=subject, max_level=int(max_level), created_by=by))
@@ -250,6 +301,10 @@ class Access:
 
     def user_projects(self, user_id: str) -> list[str]:
         return user_projects(self.db, user_id)
+
+    def narrowed_inboxes(self, by: str) -> set[str]:
+        """The inboxes `by` is narrowed to when they see only some products and some inboxes; empty otherwise."""
+        return set(user_inboxes(self.db, by)) if self._scoped_actor(by) is not None else set()
 
     def set_user_inboxes(self, user_id: str, connectors: list[str], *, by: str) -> None:
         self._may(by, user_id)

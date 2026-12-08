@@ -454,7 +454,10 @@ class People:
                 changed.append("projects")
             projects = set(chosen) | set(self.team_projects(u.id))
         if role in INBOX_ROLES:
-            wanted = inbox_selection(projects, ticked, inbox_catalog(self.athena))
+            catalog = inbox_catalog(self.athena)
+            wanted = inbox_selection(projects, ticked, catalog)
+            if not wanted and self.access.narrowed_inboxes(by):  # "every inbox" is wider than someone narrowed: say which
+                wanted = sorted(i.name for i in catalog if i.product_id in projects or i.product_id is None)
             if wanted != access_mod.user_inboxes(self.db, u.id):
                 self.access.set_user_inboxes(u.id, wanted, by=by)
                 changed.append("inboxes")
