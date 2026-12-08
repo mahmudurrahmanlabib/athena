@@ -51,6 +51,7 @@ from .dispatch import ANSWER_KINDS
 from .investigations import evidence_view
 from .providers import BrainUnavailable, NullListener, Provider, RunRequest, RunResult, make_provider
 from .providers.cli import CheckerUsedTool
+from .redact import redact
 from .tooling import ToolContext
 
 if TYPE_CHECKING:
@@ -369,7 +370,7 @@ class Verifier:
         with db.session() as s:
             s.add(run)
         result = RunResult(text="", stop_reason="end_turn", messages=[])
-        req = RunRequest(task=task, ctx=ToolContext(origin=ORIGIN, case_id=case_id, actor="verifier", run_id=run.id,
+        req = RunRequest(task=redact(task), ctx=ToolContext(origin=ORIGIN, case_id=case_id, actor="verifier", run_id=run.id,
                                                     extra={"draft_id": draft_id}),
                          history=[], listener=NullListener(), permission=None, cancel=None, extra_tools=None, env=checker.env)
         reason, error = "", ""

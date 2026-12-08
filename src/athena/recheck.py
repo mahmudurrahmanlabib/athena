@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, or_, select
 
 from .db import KV, AuditEvent, Case, Draft, Message, Outbound, now
+from .db_inbound import has_reply_channel
 from .dispatch import AFTER_CLOSE_KINDS
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
 from .helpdesk import is_team_reply, parse_time
@@ -226,7 +227,8 @@ class Rechecker:
         """One read per conversation, a few at a time, each under recheck.live_read_timeout_seconds. A read that fails,
         times out or isn't reached before the pass's deadline keeps its drafts (counted as not read)."""
         wanted = [it for it in items if it.verdict is None and it.case is not None and it.draft.kind in CHECKED_KINDS
-                  and it.case.thread_ref and getattr(self.athena.connectors.get(it.case.connector or ""), "live_state", None)]
+                  and it.case.thread_ref and has_reply_channel(it.case.thread_ref, it.case.meta)  # a webhook's ref is no helpdesk id
+                  and getattr(self.athena.connectors.get(it.case.connector or ""), "live_state", None)]
         if not wanted:
             return
         by_case: dict[str, list[_Item]] = {}

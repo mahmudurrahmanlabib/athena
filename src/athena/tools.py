@@ -327,11 +327,13 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
             "last_inbound_at": _iso(case.last_inbound_at), "last_outbound_at": _iso(case.last_outbound_at),
             "waiting_since": _iso(case.waiting_since), "last_reply_by": case.last_reply_by,
             "number": case.external_number, "link": athena.connectors.case_link(case), "meta": case.meta,
+            "title_untrusted": True,  # the title is usually the customer's subject line
         },
-        "customer": {"id": customer.id, "name": customer.name, "email": customer.email,
+        "customer": {"id": customer.id, "name": redact(customer.name) if customer.name else customer.name,
+                     "email": redact(customer.email) if customer.email else customer.email, "untrusted": True,
                      "meta": technical_level.for_model(customer.meta, on=technical_level.enabled(athena))} if customer else None,
         "messages_newest_first": [
-            {"direction": m.direction, "author": m.author, "at": _iso(m.created_at), "untrusted": untrusted_message(m),
+            {"direction": m.direction, "author": redact(m.author) if m.author else m.author, "at": _iso(m.created_at), "untrusted": untrusted_message(m),
              **({"from_helpdesk": m.connector} if m.direction == "internal" and m.connector else {}),
              "body": TEAM_REPLY_NOTE if is_team_reply(m) else redact(m.body)[:6000]}
             for m in msgs

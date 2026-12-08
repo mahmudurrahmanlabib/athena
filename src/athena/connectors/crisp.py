@@ -19,6 +19,7 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 from ..events import InboundEvent
 from ..policy import Level
@@ -69,10 +70,10 @@ class CrispRest:
         return [c for c in rows if int((c.get("unread") or {}).get("operator") or 0) > 0]
 
     async def messages(self, session_id: str) -> list[dict[str, Any]]:
-        return await self._data("GET", f"/conversation/{session_id}/messages") or []
+        return await self._data("GET", f"/conversation/{quote(session_id, safe='')}/messages") or []
 
     async def send(self, session_id: str, content: str, *, note: bool = False) -> dict[str, Any]:
-        return await self._data("POST", f"/conversation/{session_id}/message", json={
+        return await self._data("POST", f"/conversation/{quote(session_id, safe='')}/message", json={
             "type": "note" if note else "text", "from": "operator", "origin": "chat", "content": content}) or {}
 
     async def resolve(self, session_id: str) -> None:

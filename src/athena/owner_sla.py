@@ -52,6 +52,7 @@ from sqlalchemy import select
 
 from . import routines
 from .db import Case, Customer, Draft, Outbound, Product, now
+from .db_inbound import has_reply_channel
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
 from .profile import Profile, get_profile
 
@@ -710,7 +711,7 @@ async def _answered_in_helpdesk(athena: Athena, case: Case) -> bool:
     helpdesk can't say: for an apology, not sending is the safe side. A connector that can't be asked: False, as before."""
     conn = athena.connectors.get(case.connector) if case.connector else None
     check = getattr(conn, "answered_since", None)
-    if check is None or not case.thread_ref:
+    if check is None or not case.thread_ref or not has_reply_channel(case.thread_ref, case.meta):
         return False
     with athena.db.session() as s:
         own = {str(r) for r in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).where(
@@ -785,7 +786,7 @@ async def take(athena: Athena, case_id: str, user_id: str) -> str:
     assign = getattr(conn, "assign", None)
     fs_user = freescout_user_id(athena.db, conn.name, user_id) if conn is not None and assign is not None else None
     note, done = "", False
-    if assign is not None and fs_user and case.thread_ref:
+    if assign is not None and fs_user and case.thread_ref and has_reply_channel(case.thread_ref, case.meta):
         try:
             await assign(case.thread_ref, fs_user)
             done = True
