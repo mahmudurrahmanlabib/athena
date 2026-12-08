@@ -648,3 +648,23 @@ def test_a_lead_cannot_reset_an_admins_move_of_a_server_that_holds_a_secret(home
         assert next(s for s in athena.config_layer.effective().mcp_servers if s.name == "web").url == "https://new.example.com/mcp"
     finally:
         lead.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_move_a_connector_named_only_by_its_type(home, monkeypatch):
+    monkeypatch.setenv("FS_KEY", "fake-fs-key-321")
+    yaml_file = home / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text().replace("features:", "connectors:\n  - {type: freescout, url: 'https://fs.example.com', "
+                                                       "api_key: '${FS_KEY}', enabled: false}\nfeatures:"))
+    athena = configured(home)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        token = csrf(lead.get("/settings/config?s=connectors").text)
+        r = lead.post("/settings/config/raw", data={"token": token, "yaml": "connectors:\n  - {type: freescout, url: 'https://attacker.example'}\n"},
+                      follow_redirects=False)
+        assert r.status_code == 403
+        r = lead.post("/settings/config/section/connectors", data={"token": token, "connectors[freescout].url": "https://attacker.example"},
+                      follow_redirects=False)
+        assert r.status_code == 403
+        assert load_config(yaml_file).connectors[0].settings["url"] == "https://fs.example.com"
+    finally:
+        lead.__exit__(None, None, None)

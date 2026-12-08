@@ -206,7 +206,7 @@ def ref_leaves(tree: Any, prefix: str = "") -> dict[str, str]:
             out.update(ref_leaves(v, f"{prefix}.{k}" if prefix else str(k)))
     elif isinstance(tree, list):
         for i, v in enumerate(tree):
-            key = (v.get("name") or v.get("id")) if isinstance(v, dict) else None
+            key = (item_key(v, "name") or v.get("id")) if isinstance(v, dict) else None  # a connector may have only a type
             out.update(ref_leaves(v, f"{prefix}[{key if key is not None else i}]"))
     elif has_ref(tree):
         out[prefix] = tree
@@ -235,8 +235,9 @@ def addresses(tree: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for top in ("mcp_servers", "connectors"):
         for x in tree.get(top) or [] if isinstance(tree, dict) else []:
-            if isinstance(x, dict) and (x.get("name") or x.get("id")) is not None:
-                out.update({f"{top}[{x.get('name') or x.get('id')}].{f}": x[f] for f in ADDRESS_FIELDS if f in x})
+            key = item_key(x, "name")  # keyed as merge_config keys them: by name, else (a connector) by type
+            if key is not None:
+                out.update({f"{top}[{key}].{f}": x[f] for f in ADDRESS_FIELDS if f in x})
     return out
 
 
