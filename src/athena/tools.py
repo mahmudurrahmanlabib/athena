@@ -24,7 +24,7 @@ from .identity import Principal, read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
 from .scope import Scope, scope_for
-from .tooling import MUTATING_KINDS, Tool, ToolContext, schema
+from .tooling import Tool, ToolContext, schema
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -43,19 +43,24 @@ READ_ONLY_ORIGINS = ("onboarding",)
 # can ask for anything. It may only investigate and write its one draft: no note, no status change, no team alert, no
 # outbound check (run_diagnostic would carry case text to any host), whatever the levels say.
 DRAFT_ORIGINS = ("draft",)
-DRAFT_RUN_WRITES = frozenset({"draft_reply"})
+# What a draft run may call, by what the tool is. Never by its level: a product may lower a tool's level to stop prompts
+# in chat, and that must not hand notify_team or run_diagnostic to a run a customer's message steers.
+DRAFT_RUN_WRITES = frozenset({"draft_reply", "draft_resolution", "propose_no_reply"})  # each only makes a draft a person approves
+DRAFT_RUN_READS = frozenset({"get_case", "list_cases", "search_cases", "search_knowledge", "get_incident", "list_incidents",
+                             "list_pending_drafts", "get_product", "code_search", "read_file"})
+READ_KINDS = frozenset({"read", "search"})
 
 
-def draft_run_may(tool: Tool, level: int) -> bool:
-    """Whether a draft run may call `tool` at `level`: Athena's own reads, the read-only tools of connected MCP servers
-    and connectors (the ones runtime.investigation_tools lists), and draft_reply."""
+def draft_run_may(tool: Tool) -> bool:
+    """Whether a draft run may call `tool`: Athena's own reads, the tools of connected MCP servers and connectors that
+    declare they only read (an MCP tool without readOnlyHint is a write), and the tools that only make drafts."""
     if tool.name in DRAFT_RUN_WRITES:
-        return True
-    if tool.confirm or tool.kind in MUTATING_KINDS:
+        return tool.source == "athena"
+    if tool.confirm or tool.kind not in READ_KINDS:
         return False
-    if level == Level.READ:
-        return True
-    return tool.source.startswith(("mcp:", "connector:")) and level <= Level.DIAGNOSE
+    if tool.source.startswith(("mcp:", "connector:")):
+        return tool.level <= Level.DIAGNOSE  # as declared, not a product's override
+    return tool.name in DRAFT_RUN_READS and tool.level == Level.READ
 
 
 @dataclass
@@ -86,7 +91,7 @@ class Toolbox:
         # Sorted, so the tool block is byte-stable and the prompt prefix stays cached.
         tools = {**self.tools, **{t.name: t for t in extra or []}}
         return [tools[n].to_api() for n in sorted(tools) if not tools[n].approved_only and tools[n].offered_to(origin)
-                and (origin not in DRAFT_ORIGINS or draft_run_may(tools[n], tools[n].level))]
+                and (origin not in DRAFT_ORIGINS or draft_run_may(tools[n]))]
 
     async def call(self, name: str, tool_input: dict[str, Any], ctx: ToolContext, *,
                    permission: PermissionFn | None = None, extra: list[Tool] | None = None) -> ToolOutcome:
@@ -116,7 +121,7 @@ class Toolbox:
         # The case the call is about: the one in its input, else the chat's. Its product's levels apply (PRD R18).
         case_id = tool_input["case_id"] if isinstance(tool_input.get("case_id"), str) and tool_input["case_id"] else ctx.case_id
         level = athena.levels.for_tool(tool, case_id)  # the product's override, never below the floor
-        if ctx.origin in DRAFT_ORIGINS and not draft_run_may(tool, level):
+        if ctx.origin in DRAFT_ORIGINS and not draft_run_may(tool):
             return ToolOutcome(f"{name} isn't available in a draft run, which only investigates and writes a draft with "
                                "draft_reply. Say in your summary what a person should do.", is_error=True)
         if tool.confirm or athena.policy.needs_human(level):

@@ -383,7 +383,8 @@ def test_chat_stands_for_every_run_a_person_drives_by_chatting():
 
 def mcp_tools(origins: list[str] | None) -> list[Tool]:
     conn = McpConnection(McpServerConfig(name="crm", url="https://crm.example", level=0, origins=origins))
-    conn.tools = [SimpleNamespace(name="lookup", description="Find a customer", input_schema={"type": "object", "properties": {}})]
+    conn.tools = [SimpleNamespace(name="lookup", description="Find a customer", input_schema={"type": "object", "properties": {}},
+                                  annotations=SimpleNamespace(readOnlyHint=True, destructiveHint=None))]
     return conn.as_tools()
 
 
@@ -436,20 +437,21 @@ def test_an_mcp_tools_kind_comes_from_its_hints():
         ("wipe", SimpleNamespace(readOnlyHint=False, destructiveHint=True)),
         ("plain", None))]
     assert {t.name: t.kind for t in conn.as_tools()} == {"mcp__crm__lookup": "read", "mcp__crm__wipe": "delete",
-                                                        "mcp__crm__plain": "other"}
+                                                        "mcp__crm__plain": "edit"}  # no hints: treated as a write
 
 
 async def test_the_draft_task_names_only_tools_that_only_read(tmp_path, monkeypatch):
     athena = build(tmp_path, monkeypatch, on=False)
     schema = {"type": "object", "properties": {}}
     for name, level, hints in (("crm", 0, SimpleNamespace(readOnlyHint=False, destructiveHint=True)),
-                               ("billing", 3, None), ("logs", 1, None)):
+                               ("billing", 3, SimpleNamespace(readOnlyHint=True, destructiveHint=None)), ("chat", 0, None),
+                               ("logs", 1, SimpleNamespace(readOnlyHint=True, destructiveHint=None))):
         conn = McpConnection(McpServerConfig(name=name, url=f"https://{name}.example", level=level))
         conn.tools = [SimpleNamespace(name="go", description="", input_schema=schema, annotations=hints)]
         for tool in conn.as_tools():
             athena.toolbox.register(tool)
     steps = athena.draft_steps(ToolContext(origin="draft"))
-    assert "logs (1 tool)" in steps and "crm" not in steps and "billing" not in steps
+    assert "logs (1 tool)" in steps and "crm" not in steps and "billing" not in steps and "chat (" not in steps
 
 
 def test_the_console_keeps_which_runs_a_server_is_offered_to(tmp_path):

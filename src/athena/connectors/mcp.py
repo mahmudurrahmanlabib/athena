@@ -110,14 +110,14 @@ class McpConnection:
 
 
 def _kind(t: Any) -> str:
-    """The tool's ACP kind from its own MCP hints: read-only "read", destructive "delete", otherwise "other". The
-    draft task lists only tools that aren't known to change anything (runtime.investigation_tools)."""
+    """The tool's ACP kind from its own MCP hints: read-only "read", destructive "delete", otherwise "edit". A tool
+    with no hints may send or change anything, so it counts as a write: draft runs never get it (tools.draft_run_may)."""
     notes = getattr(t, "annotations", None)
     if notes is not None and getattr(notes, "readOnlyHint", None):
         return "read"
     if notes is not None and getattr(notes, "destructiveHint", None):
         return "delete"
-    return "other"
+    return "edit"
 
 
 class McpHub:
