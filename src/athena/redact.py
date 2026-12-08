@@ -9,6 +9,7 @@ from typing import Any
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[REDACTED PRIVATE KEY]"),
     (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{10,}"), "[REDACTED API KEY]"),
+    (re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{20,}"), "[REDACTED API KEY]"),  # OpenAI
     (re.compile(r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"), "[REDACTED API KEY]"),
     (re.compile(r"\bwhk_[A-Za-z0-9_\-]{20,}"), "[REDACTED WEBHOOK SECRET]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), "[REDACTED GITHUB TOKEN]"),
@@ -84,7 +85,7 @@ _factory_installed = False
 
 
 def install_log_redaction() -> None:
-    """Every log record, from any logger or handler, loses the secrets Athena knows. Safe to call more than once."""
+    """Every log record, from any logger or handler, loses the secrets Athena knows or recognises. Safe to call more than once."""
     global _factory_installed
     if _factory_installed:
         return
@@ -92,14 +93,14 @@ def install_log_redaction() -> None:
 
     def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = previous(*args, **kwargs)
-        if _KNOWN or "/webhooks/in/" in repr((record.msg, record.args)):
-            try:
-                message = record.getMessage()
-            except Exception:  # a malformed record is the logging module's problem, not ours
-                return record
-            clean = forget_url_secrets(forget_known(message))
-            if clean != message:
-                record.msg, record.args = clean, None
+        try:
+            message = record.getMessage()
+        except Exception:  # a malformed record is the logging module's problem, not ours
+            return record
+        # Known values and the patterns both: a token Athena never saw (an OpenAI key in an error) is still caught.
+        clean = forget_url_secrets(redact(message))
+        if clean != message:
+            record.msg, record.args = clean, None
         return record
 
     logging.setLogRecordFactory(factory)

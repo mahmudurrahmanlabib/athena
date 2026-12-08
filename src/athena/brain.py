@@ -161,12 +161,13 @@ class Brain:
             run_env = None  # a team model never gets a person's sign-in
         result = RunResult(text="", stop_reason="end_turn", messages=list(history or []))
         # A person's own AI is recorded by its id (personal:…): their plan pays for it, not the team's budget.
-        run = AgentRun(case_id=ctx.case_id, incident_id=ctx.incident_id, origin=ctx.origin, task=task[:4000],
+        clean = redact(task)  # the stored task too: it holds case text and open drafts, which can carry a token
+        run = AgentRun(case_id=ctx.case_id, incident_id=ctx.incident_id, origin=ctx.origin, task=clean[:4000],
                        model=(model_id if own else provider.describe())[:160])
         with self.db.session() as s:
             s.add(run)
         ctx.run_id = run.id
-        req = RunRequest(task=redact(task), ctx=ctx, history=list(history or []), listener=listener or NullListener(),
+        req = RunRequest(task=clean, ctx=ctx, history=list(history or []), listener=listener or NullListener(),
                          permission=permission if provider.supports_permission else None,
                          cancel=cancel, extra_tools=extra_tools, env=run_env)
         try:
