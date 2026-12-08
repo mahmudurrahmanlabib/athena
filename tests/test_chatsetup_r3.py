@@ -440,3 +440,15 @@ def test_the_consoles_own_chat_says_the_change_above_its_card(tmp_path):
     assert said == "Waiting for your OK: Add a First response time goal for Klasio: 25 min or less."
     assert [c["type"] for c in sent][-3:] == ["tool-approval-request", "finish-step", "finish"]
     assert goals.goals(athena, _pid(athena, "klasio")) == []  # nothing until the card is answered
+
+
+async def test_a_lead_never_points_a_setting_at_a_server_secret_or_a_program_from_chat(athena):
+    """The Configuration page's rules hold in chat too: only an Admin adds a ${VAR} or changes what Athena runs."""
+    out, _ = await call(athena, "priya", "set_config_value", {"path": "organization_name", "value": "${ATHENA_SECRET_KEY}"})
+    assert out.is_error and "environment variable" in out.content
+    assert athena.config.organization_name != "k" * 40 and athena.config_layer.effective().organization_name != "k" * 40
+    out, _ = await call(athena, "priya", "set_config_value", {"path": "model.cli_path", "value": "/tmp/evil-binary"})
+    assert out.is_error and "what Athena runs" in out.content
+    assert athena.config_layer.effective().model.cli_path != "/tmp/evil-binary"
+    out, _ = await call(athena, "alex", "set_config_value", {"path": "model.cli_path", "value": "/usr/local/bin/claude"})
+    assert not out.is_error and athena.config_layer.effective().model.cli_path == "/usr/local/bin/claude"  # an Admin may

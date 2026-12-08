@@ -146,6 +146,63 @@ def ref_name(value: Any) -> str | None:
     return m.group(1) if m else None
 
 
+# Settings that name a program Athena starts: an MCP server's (or a freescout_mcp connector's) command, args and env,
+# and the claude/codex binary of the CLI providers. Only an Admin adds or changes them: a Lead never makes Athena run
+# something an Admin didn't choose. A new setting that names a binary, script or path to execute belongs here. FreeScout's
+# allow_http rides along: it lets the API key travel unencrypted (connector_store.FORBIDDEN_FROM_API).
+RUNS_PROGRAMS = ("mcp_servers.*.command", "mcp_servers.*.args", "mcp_servers.*.env", "connectors.*.command",
+                 "connectors.*.args", "connectors.*.env", "model.cli_path", "models.*.cli_path", "connectors.*.allow_http")
+PROGRAMS_WORDS = "Only Admins add or change what Athena runs (MCP server commands, the CLI path) or FreeScout's allow_http"
+
+
+def programs(tree: Any) -> dict[str, Any]:
+    """What in these settings (athena.yaml's shape, or the override's) names a program Athena starts, by its path:
+    mcp_servers[hosting].command, model.cli_path, models[fast].cli_path. Empty values start nothing and are left out."""
+    out: dict[str, Any] = {}
+    if not isinstance(tree, dict):
+        return out
+    for pattern in RUNS_PROGRAMS:
+        top, *rest = pattern.split(".")
+        node = tree.get(top)
+        if rest[0] == "*":
+            for x in node if isinstance(node, list) else []:
+                if isinstance(x, dict) and not x.get(REMOVE_KEY) and x.get(rest[1]):
+                    out[f"{top}[{item_key(x, ITEM_FIELD[top])}].{rest[1]}"] = x[rest[1]]
+        elif isinstance(node, dict) and node.get(rest[0]):
+            out[pattern] = node[rest[0]]
+    return out
+
+
+REFS_WORDS = "Only Admins point a setting at an environment variable (${...}): it could show a server secret"
+
+
+def ref_leaves(tree: Any, prefix: str = "") -> dict[str, str]:
+    """Every string in these settings that names an environment variable (${VAR}), by where it sits."""
+    out: dict[str, str] = {}
+    if isinstance(tree, dict):
+        for k, v in tree.items():
+            out.update(ref_leaves(v, f"{prefix}.{k}" if prefix else str(k)))
+    elif isinstance(tree, list):
+        for i, v in enumerate(tree):
+            key = (v.get("name") or v.get("id")) if isinstance(v, dict) else None
+            out.update(ref_leaves(v, f"{prefix}[{key if key is not None else i}]"))
+    elif has_ref(tree):
+        out[prefix] = tree
+    return out
+
+
+def runs_program(path: str) -> bool:
+    """Whether this setting (or something inside it) names a program Athena starts."""
+    pattern = pattern_of(parse_path(path))
+    return any(pattern == r or pattern.startswith(r + ".") for r in RUNS_PROGRAMS)
+
+
+def new_refs(wanted: Any, *before: Any) -> bool:
+    """Whether `wanted` holds a ${VAR} that none of the `before` trees already has at the same place."""
+    known = [ref_leaves(tree) for tree in before]
+    return any(not any(k.get(path) == v for k in known) for path, v in ref_leaves(wanted).items())
+
+
 def is_secret_name(name: str) -> bool:
     return bool(SECRET_NAME.search(name)) and not name.endswith("_env")
 

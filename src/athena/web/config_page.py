@@ -23,8 +23,22 @@ from starlette.background import BackgroundTask
 
 from .. import config_layer as cl
 from .. import restart
-from ..config import FEATURES, REMOVE_KEY, item_key
-from ..config_layer import ITEM_FIELD, LIVE, ConfigError, FieldSpec, Form, Item, path_str, raw_get
+from ..config import FEATURES, item_key
+from ..config_layer import (
+    ITEM_FIELD,
+    LIVE,
+    PROGRAMS_WORDS,
+    REFS_WORDS,
+    RUNS_PROGRAMS,
+    ConfigError,
+    FieldSpec,
+    Form,
+    Item,
+    path_str,
+    programs,
+    raw_get,
+    ref_leaves,
+)
 from ..identity import Principal
 from ..readiness import waiting_for
 from .ui import ICONS, SettingsLink, add_settings_link
@@ -37,51 +51,6 @@ if TYPE_CHECKING:
 ICONS.setdefault("sliders", '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>')
 add_settings_link(SettingsLink("config", "Configuration", "/settings/config", icon="sliders", order=75,
                                section="system", desc="Every athena.yaml setting, changed here."))
-
-# Settings that name a program Athena starts: an MCP server's (or a freescout_mcp connector's) command, args and env,
-# and the claude/codex binary of the CLI providers. Only an Admin adds or changes them: a Lead never makes Athena run
-# something an Admin didn't choose. A new setting that names a binary, script or path to execute belongs here. FreeScout's
-# allow_http rides along: it lets the API key travel unencrypted (connector_store.FORBIDDEN_FROM_API).
-RUNS_PROGRAMS = ("mcp_servers.*.command", "mcp_servers.*.args", "mcp_servers.*.env", "connectors.*.command",
-                 "connectors.*.args", "connectors.*.env", "model.cli_path", "models.*.cli_path", "connectors.*.allow_http")
-PROGRAMS_WORDS = "Only Admins add or change what Athena runs (MCP server commands, the CLI path) or FreeScout's allow_http"
-
-
-def programs(tree: Any) -> dict[str, Any]:
-    """What in these settings (athena.yaml's shape, or the override's) names a program Athena starts, by its path:
-    mcp_servers[hosting].command, model.cli_path, models[fast].cli_path. Empty values start nothing and are left out."""
-    out: dict[str, Any] = {}
-    if not isinstance(tree, dict):
-        return out
-    for pattern in RUNS_PROGRAMS:
-        top, *rest = pattern.split(".")
-        node = tree.get(top)
-        if rest[0] == "*":
-            for x in node if isinstance(node, list) else []:
-                if isinstance(x, dict) and not x.get(REMOVE_KEY) and x.get(rest[1]):
-                    out[f"{top}[{item_key(x, ITEM_FIELD[top])}].{rest[1]}"] = x[rest[1]]
-        elif isinstance(node, dict) and node.get(rest[0]):
-            out[pattern] = node[rest[0]]
-    return out
-
-
-REFS_WORDS = "Only Admins point a setting at an environment variable (${...}): it could show a server secret"
-
-
-def ref_leaves(tree: Any, prefix: str = "") -> dict[str, str]:
-    """Every string in these settings that names an environment variable (${VAR}), by where it sits."""
-    out: dict[str, str] = {}
-    if isinstance(tree, dict):
-        for k, v in tree.items():
-            out.update(ref_leaves(v, f"{prefix}.{k}" if prefix else str(k)))
-    elif isinstance(tree, list):
-        for i, v in enumerate(tree):
-            key = (v.get("name") or v.get("id")) if isinstance(v, dict) else None
-            out.update(ref_leaves(v, f"{prefix}[{key if key is not None else i}]"))
-    elif cl.has_ref(tree):
-        out[prefix] = tree
-    return out
-
 
 SOURCE_TONE = {"dashboard": "info", "environment": "muted", "athena.yaml": "", "setup wizard": "", "default": "muted"}
 ITEM_TITLE = {"models": ("label", "id"), "reviewers": ("name", "id"), "mcp_servers": ("name",), "connectors": ("name", "type")}
@@ -216,8 +185,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         could name ATHENA_SECRET_KEY in a plain setting and read it back. One already there, left as it is, is fine."""
         if p.role == "admin":
             return
-        known = [ref_leaves(tree) for tree in before]
-        if any(not any(k.get(path) == v for k in known) for path, v in ref_leaves(wanted).items()):
+        if cl.new_refs(wanted, *before):
             raise HTTPException(403, REFS_WORDS)
 
     def programs_path_guard(p: Principal, path: str | None, section: str | None = None) -> None:
@@ -225,10 +193,8 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         counts as a change: it puts back athena.yaml's command in place of the one an Admin chose."""
         if p.role == "admin":
             return
-        if path:
-            pattern = cl.pattern_of(cl.parse_path(path))
-            if any(pattern == r or pattern.startswith(r + ".") for r in RUNS_PROGRAMS):
-                raise HTTPException(403, PROGRAMS_WORDS)
+        if path and cl.runs_program(path):
+            raise HTTPException(403, PROGRAMS_WORDS)
         over = programs(layer.read_override())
         tops = {spec.path for spec in cl.section(section)["fields"]} if section else set()
         for k in over:
