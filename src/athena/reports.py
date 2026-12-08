@@ -85,14 +85,18 @@ def _replies_by_person(athena: Athena, since: Any, scope: Scope) -> list[dict[st
     return by_person(athena, replies(athena, since, case_ids=visible))
 
 
-def daily_briefing(athena: Athena) -> str:
-    m = metrics(athena, days=1)
+def daily_briefing(athena: Athena, *, scope: Scope | None = None) -> str:
+    """With `scope`, only the cases (and counts) that person may see; without, the whole team's (the team channel)."""
+    m = metrics(athena, days=1, scope=scope)
     org = athena.config.organization_id
+    scope = scope or Scope(None)
     with athena.db.session() as s:
-        urgent = s.scalars(select(Case).where(Case.org_id == org, Case.status.in_(OPEN_STATUSES),
-                                              Case.severity.in_(("sev1", "sev2"))).limit(10)).all()
-        waiting = s.scalars(select(Case).where(Case.org_id == org, Case.status.in_(OPEN_STATUSES),
-                                               Case.needs_attention.is_(True)).limit(10)).all()
+        urgent = s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.status.in_(OPEN_STATUSES),
+                                                                 Case.severity.in_(("sev1", "sev2")))).limit(10)).all()
+        waiting = s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.status.in_(OPEN_STATUSES),
+                                                                  Case.needs_attention.is_(True))).limit(10)).all()
+    urgent = [c for c in urgent if scope.allows_case(c)]
+    waiting = [c for c in waiting if scope.allows_case(c)]
     lines = [f"Athena daily briefing — {now():%Y-%m-%d}"]
     lines.append(f"New cases (24h): {m['new_customer_cases']} · resolved: {m['resolved']} · "
                  f"pending approvals: {m['pending_approvals']} · follow-ups due: {m['followups_due_24h']}")

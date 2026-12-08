@@ -85,13 +85,15 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
                 raise ValueError(f"unknown case {args[0]}")
             await say("```json\n" + json.dumps(snap, indent=1, default=str)[:15000] + "\n```")
         elif name == "work":
+            if not scope.allows_case(case_snapshot(athena, args[0])["case"]):
+                raise ValueError(f"unknown case {args[0]}")
             result = await athena.work_case(args[0], listener=listener)
             return "end_turn" if result is None else result.stop_reason
         elif name == "tick":
             stats = await athena.tick(wait=True, force_poll=True)
             await say(f"Cycle complete: {stats}")
         elif name == "briefing":
-            await say(daily_briefing(athena))
+            await say(daily_briefing(athena, scope=scope))
         else:
             await say("Commands: " + ", ".join(f"/{n}" for n, _, _ in COMMANDS))
     except (DispatchError, ValueError, IndexError) as e:

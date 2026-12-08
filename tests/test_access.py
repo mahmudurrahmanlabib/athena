@@ -297,3 +297,26 @@ def test_chat_commands_use_the_full_case_check(world):
     assert "unknown case" in said[-1]
     asyncio.run(run_command(athena, f"/case {cases['personal']}", Listener(), via="slack", operator=sam))
     assert cases["personal"] in said[-1] and "unknown case" not in said[-1]
+
+
+def test_work_and_briefing_commands_stay_in_the_persons_products(world):
+    from athena.commands import run_command
+    from athena.db import Case
+
+    athena, cases, _, _ = world
+    with athena.db.session() as s:
+        for key in ("klasio", "dokan"):
+            s.get(Case, cases[key]).needs_attention = True
+    said: list[str] = []
+
+    class Listener:
+        async def text(self, chunk: str) -> None:
+            said.append(chunk)
+
+    kim = athena.identity.get("kim")
+    asyncio.run(run_command(athena, f"/work {cases['dokan']}", Listener(), via="slack", operator=kim))
+    assert "unknown case" in said[-1]
+    asyncio.run(run_command(athena, "/briefing", Listener(), via="slack", operator=kim))
+    assert cases["klasio"] in said[-1] and cases["dokan"] not in said[-1]
+    asyncio.run(run_command(athena, "/briefing", Listener(), via="slack", operator=athena.identity.get("lou")))
+    assert cases["dokan"] in said[-1]
