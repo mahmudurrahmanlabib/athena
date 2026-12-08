@@ -213,6 +213,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             changes: dict[str, Any] = {"enabled": form.get("enabled") == "on"}
             if form.get("level", "") != "":
                 changes["level"] = form["level"]
+            if form.get("secret_env", "").strip():  # renaming a variable saved under the old N8N_ names
+                changes["secret_env"] = form["secret_env"].strip()
             try:
                 athena.n8n.save(changes, actor=p.id, existing=row)
             except (N8nError, ValueError) as e:

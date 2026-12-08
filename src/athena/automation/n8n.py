@@ -76,7 +76,8 @@ class N8nTools:
         if unknown:
             raise N8nError(f"unknown field(s) {sorted(unknown)}")
         merged = {**(_as_dict(existing) if existing else {}), **data}
-        fields = self._validate(merged)
+        # A tool saved before only ATHENA_N8N_ names were allowed can still be turned off or have its level changed.
+        fields = self._validate(merged, keep_env=existing.secret_env if existing and "secret_env" not in data else None)
         try:
             with self.db.session() as s:
                 row = s.get(N8nTool, existing.id) if existing else N8nTool(org_id=self.org_id, created_by=actor)
@@ -102,7 +103,7 @@ class N8nTools:
         self.db.audit(self.org_id, actor, "n8n_tool.deleted", None, tool=row.name)
         self.reload()
 
-    def _validate(self, d: dict[str, Any]) -> dict[str, Any]:
+    def _validate(self, d: dict[str, Any], *, keep_env: str | None = None) -> dict[str, Any]:
         name = str(d.get("name") or "").strip()
         if not _NAME.match(name):
             raise N8nError("name: lowercase letters, digits and _, starting with a letter (the tool becomes n8n_<name>)")
@@ -127,7 +128,7 @@ class N8nTools:
             raise N8nError("auth_header and secret_env go together: the header's name, and the env var holding its value")
         if auth_header and not _HEADER.match(auth_header):
             raise N8nError("auth_header: a header name such as X-N8N-Token")
-        if secret_env and not _ENV.match(secret_env):
+        if secret_env and secret_env != keep_env and not _ENV.match(secret_env):
             raise N8nError(ENV_WORDS)
         product_id = None
         product_ref = d["product"] if "product" in d else d.get("product_id")  # "product": null clears it
@@ -151,6 +152,9 @@ class N8nTools:
         if not self.enabled:
             return 0
         rows = [r for r in self.all() if r.enabled]
+        for row in [r for r in rows if r.secret_env and not _ENV.match(r.secret_env)]:
+            log.warning("n8n_%s isn't offered: its secret_env %s doesn't start with ATHENA_N8N_", row.name, row.secret_env)
+            rows.remove(row)
         for row in rows:
             self.athena.toolbox.register(self._tool(row))
         return len(rows)
@@ -225,5 +229,9 @@ def _as_dict(row: N8nTool) -> dict[str, Any]:
 
 
 def describe(row: N8nTool) -> dict[str, Any]:
-    return {"id": row.id, "tool": f"n8n_{row.name}", **_as_dict(row), "secret_set": bool(row.secret_env and os.environ.get(row.secret_env)),
+    legacy = bool(row.secret_env and not _ENV.match(row.secret_env))
+    return {"id": row.id, "tool": f"n8n_{row.name}", **_as_dict(row),
+            "secret_set": bool(row.secret_env and not legacy and os.environ.get(row.secret_env)),
+            "secret_note": f"Rename {row.secret_env} to an ATHENA_N8N_ name, in .env and here: until then Athena doesn't "
+                           "offer this workflow" if legacy else "",
             "created_by": row.created_by, "updated_at": row.updated_at.isoformat(timespec="seconds") if row.updated_at else None}

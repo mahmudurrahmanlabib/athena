@@ -121,6 +121,7 @@
             {% for n in range(6) %}<label><input type="radio" name="level" value="{{ n }}"{% if t.level == n %} checked{% endif %}{% if (t.changes_customer_data and n < 4) or not can_edit_tools %} disabled{% endif %}><span>L{{ n }}</span></label>{% endfor %}
           </div>
           <span class="note">{% if t.enabled %}{{ levels[t.level][2] }}{% if t.changes_customer_data %} · L4 at least{% endif %}{% else %}Not offered to Athena{% endif %}</span>
+          {% if t.secret_note %}<span class="note bad">{{ t.secret_note }}</span>{% if can_edit_tools %}<input type="text" name="secret_env" class="mono" aria-label="New secret_env for {{ t.tool }}" placeholder="ATHENA_N8N_…">{% endif %}{% endif %}
           {% if can_edit_tools %}<span class="cluster" style="margin-left:auto"><button class="sm">Save</button><button class="sm ghost" name="remove" value="1">Remove</button></span>{% endif %}
         </div>
       </form>
