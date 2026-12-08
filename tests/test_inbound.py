@@ -1204,3 +1204,48 @@ def test_settings_webhooks_is_closed_to_those_without_the_connections_permission
             c.__exit__(None, None, None)
     anon = TestClient(create_app(athena, run_loop=False))
     assert anon.get("/settings/webhooks", follow_redirects=False).status_code in (303, 401, 403)
+
+
+# ----- the approvals re-check (#82) -------------------------------------------------------------------------------------
+
+
+def test_the_recheck_never_reads_the_helpdesk_for_a_webhook_case_and_never_takes_it_as_gone(athena, client):
+    import asyncio
+
+    from athena.events import InboundEvent
+
+    athena.config.features["recheck_approvals"] = True
+    asked: list[str] = []
+
+    async def live_state(ref: str) -> dict[str, Any]:
+        asked.append(ref)
+        return {"gone": True}  # what a helpdesk says about an id it never had
+
+    athena.connectors.get("desk").live_state = live_state
+    ep, secret = make(athena)
+    hook = post(client, ep, headers=bearer(secret)).json()["cases"][0]
+    normal = asyncio.run(athena.ingest(InboundEvent(event_type="case.message.received", source="desk", idempotency_key="n-2",
+                                                    payload={"body": "hello", "thread_ref": "t-real"}))).case_id
+    drafts = {c: athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=c) for c in (hook, normal)}
+    result = asyncio.run(athena.recheck.check([d.id for d in drafts.values()], actor="ada", via="test", scope=None))
+    assert asked == ["t-real"]  # the control case is read, the webhook case's in:… ref never leaves Athena
+    with athena.db.session() as s:
+        from athena.db import Draft
+
+        assert s.get(Draft, drafts[hook].id).status == "pending"  # kept, and not counted as unread
+        assert s.get(Draft, drafts[normal].id).status == "superseded"
+    assert result.withdrawn == 1 and result.unread == 0
+    assert [d.kind for d in athena.connectors.get("desk").sent] == ["ack"]  # the control case's own acknowledgment, nothing else
+
+
+def test_the_recheck_still_withdraws_a_webhook_cases_draft_by_athenas_own_record(athena, client):
+    import asyncio
+
+    athena.config.features["recheck_approvals"] = True
+    ep, secret = make(athena)
+    cid = post(client, ep, headers=bearer(secret)).json()["cases"][0]
+    d = athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=cid)
+    with athena.db.session() as s:
+        s.get(Case, cid).status = "closed"
+    result = asyncio.run(athena.recheck.check([d.id], actor="ada", via="test", scope=None))
+    assert result.reasons == {"case_closed": 1}, result.as_dict()

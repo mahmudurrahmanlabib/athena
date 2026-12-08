@@ -224,6 +224,16 @@ def answered_after_customer(turns: list[Turn], own: set[str]) -> dict[str, Any] 
     return next((t.by for t in turns if t.who == "team" and t.id > last_customer and str(t.id) not in own), None)
 
 
+def live_state(conv: dict[str, Any] | None, turns: list[Turn]) -> dict[str, Any]:
+    """Where a conversation stands, for a check of a waiting draft (recheck.py): gone, merged, spam or closed, and who
+    wrote when. Only who and when: never the text."""
+    if conv is None:
+        return {"gone": True}
+    merged = conv.get("mergedIntoId") or conv.get("merged_into") or conv.get("mergedInto") or conv.get("state") == "merged"
+    return {"gone": conv.get("state") == "deleted", "merged": bool(merged), "status": str(conv.get("status") or "").lower(),
+            "turns": [{"id": str(t.id), "who": t.who, "at": t.at} for t in turns if t.who in ("customer", "team")]}
+
+
 @register
 class FreeScout(Connector):
     type = "freescout"
@@ -533,6 +543,11 @@ class FreeScout(Connector):
             return None
         r.raise_for_status()
         return r.json()
+
+    async def live_state(self, thread_ref: str) -> dict[str, Any]:
+        """Read only, for a check of a waiting draft (recheck.py). An error is raised, never taken as "gone"."""
+        conv = await self.live(thread_ref)
+        return live_state(conv, rest_turns(conv, holding_ids(self.ctx.db, self.name, str(thread_ref))) if conv else [])
 
     def sync_events(self, conv: dict[str, Any]) -> list[InboundEvent]:
         """For a sync: every team reply and the status, never the customer's messages (those came in already)."""
@@ -891,6 +906,11 @@ class FreeScoutMcp(Connector):
         if (status := status_event(self.name, conv, turns, None)) is not None:
             out.append(status)
         return out
+
+    async def live_state(self, thread_ref: str) -> dict[str, Any]:
+        """Read only, for a check of a waiting draft (recheck.py). An error is raised, never taken as "gone"."""
+        conv = await self.read_conversation(thread_ref)
+        return live_state(conv, mcp_turns(conv, holding_ids(self.ctx.db, self.name, str(thread_ref))) if conv else [])
 
     async def answered_since(self, thread_ref: str, created: datetime, own: set[str]) -> str | None:
         """Right before Athena saves its reply as a draft (dispatch.py): has a teammate replied after the customer's

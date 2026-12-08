@@ -10,6 +10,8 @@
     {% if d.case_id %}{% set link = (case_links or {}).get(d.case_id) %}{% if link %}<a class="chip chip-ext" href="{{ link.url }}" target="_blank" rel="noopener" title="{{ link.title }}">{{ link.label }} ↗</a>{% endif %}<a href="/cases/{{ d.case_id }}">{{ d.case_id }}</a>{% endif %}
     <span class="note">by {{ d.created_by }} · {{ d.created_at.strftime('%Y-%m-%d %H:%M') }} UTC{% if d.confidence is not none %} · confidence {{ '%.0f' % (d.confidence * 100) }}%{% endif %}</span>
   </div>
+  {% set gone = (d.meta or {}).get('withdrawn') %}
+  {% if gone %}<p class="note"><span class="chip warn">{{ 'Dismissed' if gone.dismissed else 'Withdrawn' }}</span> by {{ gone.by }}{% if gone.at %} · {{ gone.at }}{% endif %}{% if gone.via %} · via {{ gone.via }}{% endif %}: {{ gone.reason }}. Nothing was sent.</p>{% endif %}
   {% if handed %}<p class="note"><b>Handed over by {{ handed.submitted_by_name or handed.submitted_by }}'s agent</b>{% if handed.client %} ({{ handed.client }}){% endif %}. Athena did not check it. Nothing is sent until a person approves.</p>{% endif %}
   {% if d.internal_summary %}<p class="note"><b>For the reviewer:</b> {{ d.internal_summary }}</p>{% endif %}
   {% if handed and handed.unconfirmed %}<p class="note"><b>Could not confirm:</b></p><ul class="note">{% for x in handed.unconfirmed %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}

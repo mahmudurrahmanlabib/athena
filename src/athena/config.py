@@ -198,6 +198,7 @@ FEATURES: dict[str, str] = {
     "external_investigation": "Remote MCP: a person's own agent finds a case by its helpdesk ticket and hands over its investigation as a draft for approval (investigations.py). Needs remote_mcp",
     "customer_technical_level": "A person sets each customer's technical level (beginner, intermediate, expert) and replies are written to match; Athena may only suggest one for a person to confirm (technical_level.py)",
     "draft_verification": "Before reviewers see a customer reply, a second model checks each claim in it against the draft's evidence; unsupported claims lower its confidence and add a warning (verification.py)",
+    "recheck_approvals": "Waiting approvals kept current: resolving or closing a case withdraws its drafts that no longer apply, an action draft older than recheck.action_max_age_hours is refused on approval, and the scheduled check (recheck.scheduled) withdraws closed, answered or gone drafts (recheck.py)",
     "inbound_webhooks": "Managed inbound webhook endpoints at /webhooks/in/<id>: a secret per sender, bound to one inbox, with Crisp and Chatwoot presets or a JSON field mapping",
 }
 
@@ -246,6 +247,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "external_investigation": ("feature:remote_mcp",),
     "customer_technical_level": (),
     "draft_verification": ("team_ai",),
+    "recheck_approvals": (),
     "inbound_webhooks": (),
 }
 
@@ -353,6 +355,20 @@ class VerificationConfig(BaseModel):
     confidence_ceiling: float = Field(0.5, ge=0, le=1)  # the most confidence a reply with an unsupported claim keeps
 
 
+class RecheckConfig(BaseModel):
+    """Checking waiting approvals again (recheck.py). Check again and Dismiss always work for reviewers; the automatic
+    parts below run only with `features: {recheck_approvals: true}`."""
+
+    action_max_age_hours: float = Field(24, gt=0)  # an action draft older than this is refused on approval; check it again
+    scheduled: bool = False  # also run "check only" on a schedule, over drafts waiting longer than `scheduled_after_hours`
+    scheduled_after_hours: float = Field(24, gt=0)
+    scheduled_every_minutes: float = Field(60, ge=5)  # how often the scheduled check runs
+    scheduled_batch: int = Field(50, ge=1, le=500)  # drafts read per scheduled run, oldest first
+    live_read_timeout_seconds: float = Field(10, gt=0, le=120)  # a helpdesk read slower than this keeps the draft
+    redrafts_per_hour: int = Field(20, ge=0)  # new drafts "Check and redraft" may start for the whole team, per hour
+    redrafts_per_day: int = Field(100, ge=0)  # ... and per day (config.timezone)
+
+
 class BaselineConfig(BaseModel):
     """The team's numbers from before Athena, so the weekly digest (`features: {weekly_digest: true}`) and /api/metrics
     can show them next to this week's. All optional; copy them from the helpdesk's own reports."""
@@ -439,6 +455,7 @@ class Config(BaseModel):
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
+    recheck: RecheckConfig = Field(default_factory=RecheckConfig)  # checking waiting approvals again (recheck.py)
 
     _source_path: str | None = PrivateAttr(default=None)
     _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in

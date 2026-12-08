@@ -72,7 +72,9 @@ class Supervisor:
             case.last_activity_at = now()
             case.meta = {**(case.meta or {}), "verification_evidence": evidence}
             resolved_at, kind = case.resolved_at, case.kind
+            withdrawn = self._withdraw(s, case_id, "resolve" if kind == "customer" else "close", actor)
         self.db.audit(self.org_id, actor, "case.resolved", case_id, root_cause=root_cause, evidence=evidence)
+        self._audit_withdrawn(withdrawn)
         if kind == "customer":
             p = self.config.policy
             stamp = resolved_at.isoformat(timespec="seconds")
@@ -85,6 +87,19 @@ class Supervisor:
                 c = s.get(Case, case_id)
                 c.status, c.closed_at = "closed", now()
         return case
+
+    def _withdraw(self, s: Any, case_id: str, step: str, actor: str) -> list[dict[str, Any]]:
+        """features.recheck_approvals: in the same session as the resolve or close, withdraw the case's drafts that no
+        longer apply (recheck.py). Off: nothing changes."""
+        if not self.config.feature("recheck_approvals"):
+            return []
+        from .recheck import withdraw_on_step
+
+        return withdraw_on_step(self.dispatcher, s, case_id, step, actor)
+
+    def _audit_withdrawn(self, withdrawn: list[dict[str, Any]]) -> None:
+        for done in withdrawn:
+            self.dispatcher.audit_withdrawn(done)
 
     # ----- the tick ---------------------------------------------------------------
 
@@ -148,7 +163,9 @@ class Supervisor:
                     # One last pass for Athena: capture what this case taught us.
                     c.needs_attention = True
                     c.meta = {**(c.meta or {}), "learning_pending": True}
+                    withdrawn = self._withdraw(s, case.id, "close", "supervisor")
                 self.db.audit(self.org_id, "supervisor", "case.closed", case.id, reason="follow-ups complete, no reply")
+                self._audit_withdrawn(withdrawn)
         elif job.kind == "reminder":
             await self.dispatcher.notify_team(f"Reminder for {case.id}: {job.payload.get('text', '')}", case=case.id, kind="reminder")
 
