@@ -53,7 +53,7 @@ class Email(Connector):
                              "body": body.get_content() if body else "", "external_message_id": message_id,
                              "reply_to": addr, "customer": {"name": name, "email": addr},
                              # only the headers that say a machine sent it (followups.py): no follow-up for those
-                             "headers": {k: str(msg[k]) for k in AUTOMATION_HEADERS if msg.get(k) is not None}},
+                             "headers": {k: ", ".join(map(str, msg.get_all(k))) for k in AUTOMATION_HEADERS if msg.get_all(k)}},
                 ))
         finally:
             try:

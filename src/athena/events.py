@@ -286,8 +286,9 @@ class Intake:
             case.last_inbound_at = case.last_activity_at = now()
             case.needs_attention = True
             # An autoresponder, a mailing list or a no-reply sender gets no follow-up once resolved (followups.py, #86).
+            # A message from an address not yet confirmed as the customer's (held) can't vouch that a person writes.
             note_inbound(case, p.get("headers") if isinstance(p.get("headers"), dict) else None,
-                         str((p.get("customer") or {}).get("email") or "") or None)
+                         str((p.get("customer") or {}).get("email") or "") or None, person_counts=held is None)
             # The customer waits from their first message after the team's last reply (helpdesk.py).
             if case.kind == "customer" and case.waiting_since is None and (
                     case.last_outbound_at is None or written > case.last_outbound_at):

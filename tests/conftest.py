@@ -151,3 +151,11 @@ def message_event(body: str = "My site is down", thread: str = "t1", key: str = 
     return InboundEvent(event_type="case.message.received", source="desk", idempotency_key=key,
                         payload={"thread_ref": thread, "subject": "Help", "body": body,
                                  "customer": {"name": "Priya Raman", "email": "priya@example.com"}, **payload})
+
+
+def team_replied(athena: Athena, case_id: str, ref: str = "fs-reply-1") -> None:
+    """A teammate answered the case in the helpdesk (recorded without its text): resolved, it gets follow-ups (#86)."""
+    from athena.db import Message
+
+    with athena.db.session() as s:
+        s.add(Message(case_id=case_id, direction="outbound", author="Sam", body="", connector="desk", external_id=ref))

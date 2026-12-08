@@ -101,9 +101,6 @@ def local_verdict(s: Any, d: Draft, case: Case, *, followup_max_age: timedelta |
         return "case_closed", "the case is closed"
     if case.status == "resolved" and d.kind not in KEEP_ON_RESOLVED:
         return "case_resolved", "the case is resolved"
-    if d.kind == "followup" and followup_max_age is not None and d.created_at < (at or now()) - followup_max_age:
-        hours = followup_max_age.total_seconds() / 3600
-        return "followup_window_passed", f"follow-up window passed: it has waited longer than {hours:g} hours"
     after = list(s.scalars(select(Message).where(Message.case_id == case.id, Message.created_at > d.created_at,
                                                  Message.direction.in_(("inbound", "outbound"))).order_by(Message.created_at)))
     for m in after:  # internal notes don't count
@@ -111,6 +108,11 @@ def local_verdict(s: Any, d: Draft, case: Case, *, followup_max_age: timedelta |
             return "customer_wrote", "the customer wrote after this draft was made"
         if is_team_reply(m):
             return "teammate_replied", f"{m.author or 'a teammate'} replied after this draft was made"
+    # Only on a resolved case: a reopened one that lost its follow-up may still get a fresh draft (Check and redraft).
+    if (d.kind == "followup" and case.status == "resolved" and followup_max_age is not None
+            and d.created_at < (at or now()) - followup_max_age):
+        hours = followup_max_age.total_seconds() / 3600
+        return "followup_window_passed", f"follow-up window passed: it has waited longer than {hours:g} hours"
     if d.kind != "action":
         return None
     newer = s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.created_at > d.created_at,

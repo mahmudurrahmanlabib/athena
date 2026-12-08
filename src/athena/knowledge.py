@@ -39,15 +39,70 @@ UNSEARCHABLE = ("rejected", "deprecated")
 _FTS = table("knowledge_fts", column("kid"))
 # A draft that repeats this many consecutive words of an internal entry is quoting it.
 INTERNAL_QUOTE_WORDS = 12
-# Web addresses leave both texts before that count: a ticket note and a reply that link the same public doc share its
-# address, which is not the note's wording (issue #88). Full links, www. links and bare domain paths such as
-# example.com/docs/ssh; the brackets that close a Markdown link stay outside it.
-_URL = re.compile(r"(?:\b[a-z][a-z0-9+.-]*://|\bwww\.)[^\s<>()\[\]]+|\b[\w-]+(?:\.[\w-]+)+/[^\s<>()\[\]]*", re.IGNORECASE)
+# Web addresses and the internal-quote check (issue #88). A ticket note and a reply that link the same public doc share
+# its address, which is not the note's wording. So in the internal entry a link is a break between two stretches of
+# prose, and only words inside one stretch make a run; in the draft, a link the entry also has is skipped (the prose
+# on both sides still runs on), and any other link is read as words like the rest, so nothing can hide in a link.
+# Links are found token by token (whitespace splits), never by one regex over the whole text: a long "a.a.a..." or
+# "a-a-a..." costs linear time.
+_LINK_START = re.compile(r"https?://|www\.", re.IGNORECASE)
+_LINK_EDGE = "<>()[]{}\"'`*_,.;:!?"
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.IGNORECASE)
 
 
-def _prose_words(text_: str) -> list[str]:
-    """The lower-cased words of a text with its web addresses taken out, for the internal-quote check."""
-    return [w.lower() for w in _WORD.findall(_URL.sub(" ", text_))]
+def _bare_link(token: str) -> bool:
+    """example.com/docs/ssh: a plausible domain (letters-only top-level part) followed by a path."""
+    host, slash, _ = token.partition("/")
+    if not slash or len(host) > 253:
+        return False
+    labels = host.split(".")
+    return (len(labels) >= 2 and labels[-1].isascii() and labels[-1].isalpha() and len(labels[-1]) >= 2
+            and all(_HOST_LABEL.fullmatch(label) for label in labels))
+
+
+def _pieces(text_: str) -> list[tuple[str, str]]:
+    """A text as ("w", word) and ("u", link) pieces in order. A link is lower-cased without its trailing slash."""
+    out: list[tuple[str, str]] = []
+    for token in text_.split():
+        found = _LINK_START.search(token)
+        if found is not None:
+            before, link = token[:found.start()], token[found.start():]
+        else:
+            before, link = "", token.strip(_LINK_EDGE)
+            if not _bare_link(link):
+                before, link = token, ""
+        link = link.rstrip(_LINK_EDGE)
+        out.extend(("w", w.lower()) for w in _WORD.findall(before))
+        if link:
+            out.append(("u", link.lower().rstrip("/")))
+    return out
+
+
+def _entry_runs(pieces: list[tuple[str, str]]) -> list[list[str]]:
+    """An internal entry's stretches of prose, split at every link."""
+    runs: list[list[str]] = [[]]
+    for kind, value in pieces:
+        if kind == "u":
+            runs.append([])
+        else:
+            runs[-1].append(value)
+    return [r for r in runs if r]
+
+
+def _draft_words(pieces: list[tuple[str, str]], shared: set[str]) -> list[str]:
+    """A draft's words: links the entry also has are skipped; any other link counts as its words."""
+    words: list[str] = []
+    for kind, value in pieces:
+        if kind == "w":
+            words.append(value)
+        elif value not in shared:
+            words.extend(_WORD.findall(value))
+    return words
+
+
+def _grams(words: list[str]) -> set[str]:
+    n = INTERNAL_QUOTE_WORDS
+    return {" ".join(words[i:i + n]) for i in range(len(words) - n + 1)}
 
 
 class KnowledgeError(ValueError):
@@ -234,17 +289,20 @@ class KnowledgeStore:
 
     def internal_quote(self, text_: str) -> Knowledge | None:
         """The internal entry a customer-facing text repeats word for word, if any (INTERNAL_QUOTE_WORDS in a row).
-        Web addresses don't count as words: linking the same public doc as a ticket note is not quoting it."""
-        words = _prose_words(text_)
-        if len(words) < INTERNAL_QUOTE_WORDS:
-            return None
-        grams = {" ".join(words[i:i + INTERNAL_QUOTE_WORDS]) for i in range(len(words) - INTERNAL_QUOTE_WORDS + 1)}
+        A link the entry also has doesn't count: linking the same public doc as a ticket note is not quoting it."""
+        pieces = _pieces(text_)
+        links = {value for kind, value in pieces if kind == "u"}
+        everything = _grams(_draft_words(pieces, set()))  # no shared link: every link read as words
+        if not everything:
+            return None  # fewer words than a run, even with every link read as words
         with self.db.session() as s:
             stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.visibility == "internal",
                                            Knowledge.status.in_(("verified", "proposed")))
             for entry in s.scalars(stmt):
-                ew = _prose_words(entry.body)
-                if any(" ".join(ew[i:i + INTERNAL_QUOTE_WORDS]) in grams for i in range(len(ew) - INTERNAL_QUOTE_WORDS + 1)):
+                entry_pieces = _pieces(entry.body)
+                shared = links & {value for kind, value in entry_pieces if kind == "u"}
+                grams = _grams(_draft_words(pieces, shared)) if shared else everything
+                if any(g in grams for run in _entry_runs(entry_pieces) for g in _grams(run)):
                     return entry
         return None
 
