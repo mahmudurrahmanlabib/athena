@@ -229,6 +229,12 @@ class Access:
 
     # ----- per-product levels -----------------------------------------------------------
 
+    def check_user_save(self, user_id: str, teams: list[str], levels: dict[str, int | None], *, by: str) -> None:
+        """A person's access page saved as a whole: joining a team and clearing your own level on a product in the same
+        save raises nobody's own level either. Writes nothing."""
+        if user_id == by:
+            self._no_rise(by, teams=set(teams), changes=[(pid, f"user:{by}", lvl) for pid, lvl in levels.items()])
+
     def set_level(self, product_id: str, *, max_level: int | None, by: str, user_id: str | None = None,
                   team_id: str | None = None, dry_run: bool = False) -> None:
         """Set (or with max_level None, remove) a person's or a team's level on one product. `dry_run` checks the

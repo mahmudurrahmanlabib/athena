@@ -206,6 +206,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 raise AccountError("no such account")
             access.set_user_teams(user_id, form.get("teams", []), by=p.id, dry_run=True)
             save_levels(form, by=p.id, user_id=user_id, dry_run=True)
+            access.check_user_save(user_id, form.get("teams", []), levels_of(form), by=p.id)
             access.set_user_teams(user_id, form.get("teams", []), by=p.id)
             save_levels(form, by=p.id, user_id=user_id)
         except (AccountError, ValueError) as e:
@@ -226,6 +227,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     @app.post("/api/teams", tags=["teams"], status_code=201)
     async def api_create_team(payload: dict[str, Any], p: Principal = Depends(admin)) -> dict[str, Any]:
         try:
+            _apply("", payload, p.id, dry_run=True)  # a new team: nothing in it yet
             team = access.create_team(str(payload.get("name", "")), by=p.id)
             _apply(team.id, payload, p.id)
         except AccountError as e:
@@ -238,6 +240,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if team is None:
             raise HTTPException(404, "no such team")
         try:
+            _apply(team.id, payload, p.id, dry_run=True)  # every part checked before any is written
             if payload.get("name"):
                 access.rename_team(team.id, str(payload["name"]), by=p.id)
             _apply(team.id, payload, p.id)
@@ -253,11 +256,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(404, str(e)) from None
         return {"deleted": team_id}
 
-    def _apply(team_id: str, payload: dict[str, Any], by: str) -> None:
+    def _apply(team_id: str, payload: dict[str, Any], by: str, *, dry_run: bool = False) -> None:
         if "members" in payload:
-            access.set_members(team_id, [str(x) for x in payload["members"] or []], by=by)
+            access.set_members(team_id, [str(x) for x in payload["members"] or []], by=by, dry_run=dry_run)
         if "products" in payload:
-            access.set_products(team_id, [str(x) for x in payload["products"] or []], by=by)
+            access.set_products(team_id, [str(x) for x in payload["products"] or []], by=by, dry_run=dry_run)
 
     @app.put("/api/users/{user_id}/teams", tags=["teams"])
     async def api_user_teams(user_id: str, payload: dict[str, Any], p: Principal = Depends(admin)) -> dict[str, Any]:

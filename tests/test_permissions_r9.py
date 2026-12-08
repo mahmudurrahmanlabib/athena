@@ -569,3 +569,32 @@ def test_saving_your_own_team_or_role_card_unchanged_or_lower_works_and_nothing_
     access.set_user_projects("eve", [klasio], by="ada")
     People(athena).save_projects(athena.accounts.get("eve"), [klasio], ["klasio-chat"], {}, by="sam")
     assert access.user_inboxes("eve") == ["klasio-chat"]
+
+
+def test_a_refused_access_or_team_save_writes_nothing_at_all(athena, clients):
+    """The user access page and /api/teams check the save as a whole before writing any part of it."""
+    import re
+
+    klasio, dokan = _pid(athena, "klasio"), _pid(athena, "dokan")
+    access = athena.access
+    # Kim (account L1, her own L1 on Klasio) joins Seniors (L3 there) and clears her own level in one save.
+    athena.accounts.update("kim", by="ada", max_level=1)
+    access.set_level(klasio, max_level=1, by="ada", user_id="kim")
+    seniors = access.create_team("Seniors", by="ada")
+    access.set_level(klasio, max_level=3, by="ada", team_id=seniors.id)
+    kim = clients("kim")
+    tok = re.search(r'name="token" value="([^"]+)"', kim.get("/settings/users/kim").text).group(1)
+    r = kim.post("/settings/users/kim/access", data={"token": tok, "teams": [seniors.id], f"level:{klasio}": ""},
+                 follow_redirects=False)
+    assert "error=" in r.headers["location"]
+    assert access.members(seniors.id) == [] and scope_for(athena.identity.get("kim")).level_for(klasio) == 1
+    # An Engineer managing People, narrowed to Klasio, renames a team, adds Eve, and gives it Dokan: all refused.
+    _set(athena, "engineer", people=True)
+    mixed = access.create_team("Mixed", by="ada")
+    sam = clients("sam")
+    r = sam.patch(f"/api/teams/{mixed.id}", json={"name": "Renamed", "members": ["eve"], "products": [klasio, dokan]})
+    assert r.status_code == 422
+    assert access.team(mixed.id).name == "Mixed" and access.members(mixed.id) == []
+    before = len(access.teams())
+    r = sam.post("/api/teams", json={"name": "Sams", "members": ["eve"], "products": [klasio, dokan]})
+    assert r.status_code == 422 and len(access.teams()) == before
