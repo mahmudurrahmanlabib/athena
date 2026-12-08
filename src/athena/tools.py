@@ -24,7 +24,7 @@ from .identity import Principal, read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
 from .scope import Scope, scope_for
-from .tooling import Tool, ToolContext, schema
+from .tooling import MUTATING_KINDS, Tool, ToolContext, schema
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -39,6 +39,23 @@ MAX_RESULT_CHARS = 20000
 # Runs that read untrusted documents (crawled pages, imported KBs) may only read: a page can't talk Athena into acting.
 # A Claude Code or Codex run's tool calls run here too (run_bridge.py, with the run's own origin): every provider.
 READ_ONLY_ORIGINS = ("onboarding",)
+# A draft run (a person's "Draft a reply", or a background draft for a ticket's owner) reads the customer's text, which
+# can ask for anything. It may only investigate and write its one draft: no note, no status change, no team alert, no
+# outbound check (run_diagnostic would carry case text to any host), whatever the levels say.
+DRAFT_ORIGINS = ("draft",)
+DRAFT_RUN_WRITES = frozenset({"draft_reply"})
+
+
+def draft_run_may(tool: Tool, level: int) -> bool:
+    """Whether a draft run may call `tool` at `level`: Athena's own reads, the read-only tools of connected MCP servers
+    and connectors (the ones runtime.investigation_tools lists), and draft_reply."""
+    if tool.name in DRAFT_RUN_WRITES:
+        return True
+    if tool.confirm or tool.kind in MUTATING_KINDS:
+        return False
+    if level == Level.READ:
+        return True
+    return tool.source.startswith(("mcp:", "connector:")) and level <= Level.DIAGNOSE
 
 
 @dataclass
@@ -68,7 +85,8 @@ class Toolbox:
         """The tools a run from `origin` is offered: an MCP server limited to other runs (its `origins`) is left out."""
         # Sorted, so the tool block is byte-stable and the prompt prefix stays cached.
         tools = {**self.tools, **{t.name: t for t in extra or []}}
-        return [tools[n].to_api() for n in sorted(tools) if not tools[n].approved_only and tools[n].offered_to(origin)]
+        return [tools[n].to_api() for n in sorted(tools) if not tools[n].approved_only and tools[n].offered_to(origin)
+                and (origin not in DRAFT_ORIGINS or draft_run_may(tools[n], tools[n].level))]
 
     async def call(self, name: str, tool_input: dict[str, Any], ctx: ToolContext, *,
                    permission: PermissionFn | None = None, extra: list[Tool] | None = None) -> ToolOutcome:
@@ -98,6 +116,9 @@ class Toolbox:
         # The case the call is about: the one in its input, else the chat's. Its product's levels apply (PRD R18).
         case_id = tool_input["case_id"] if isinstance(tool_input.get("case_id"), str) and tool_input["case_id"] else ctx.case_id
         level = athena.levels.for_tool(tool, case_id)  # the product's override, never below the floor
+        if ctx.origin in DRAFT_ORIGINS and not draft_run_may(tool, level):
+            return ToolOutcome(f"{name} isn't available in a draft run, which only investigates and writes a draft with "
+                               "draft_reply. Say in your summary what a person should do.", is_error=True)
         if tool.confirm or athena.policy.needs_human(level):
             operator = driver(athena, ctx)
             case = _case_row(athena, case_id) if case_id and operator is not None else None

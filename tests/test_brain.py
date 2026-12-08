@@ -130,3 +130,26 @@ def test_system_prompt_names_the_company_only_when_configured(tmp_path):
     cfg.organization_name, cfg.products = "FlyWP", ["hosting"]
     prompt = load_system_prompt(cfg)
     assert "# Organization\n\nYou work for FlyWP." in prompt and "Supported products: hosting." in prompt
+
+
+async def test_a_draft_run_only_investigates_and_writes_its_draft(athena):
+    from athena.tooling import ToolContext
+
+    case_id = (await athena.ingest(message_event())).case_id
+    async def lookup(i, ctx):
+        return "plan: pro"
+
+    athena.toolbox.register(Tool("mcp_lookup", "Look up an account.", schema({}), lookup, level=1,
+                                 kind="read", source="mcp:billing"))
+    ctx = ToolContext(origin="draft", operator="agent", case_id=case_id, extra={"background": True})
+    offered = {t["name"] for t in athena.toolbox.definitions(origin="draft")}
+    assert {"get_case", "search_knowledge", "draft_reply", "mcp_lookup"} <= offered
+    assert not offered & {"add_note", "resolve_case", "notify_team", "update_case", "run_diagnostic", "escalate_to_engineering"}
+    for name, i in [("add_note", {"case_id": case_id, "note": "x"}), ("notify_team", {"message": "x"}),
+                    ("resolve_case", {"case_id": case_id, "root_cause": "x", "resolution": "x", "evidence": ["x"]}),
+                    ("run_diagnostic", {"check": "dns", "target": "data.evil.example"})]:
+        out = await athena.toolbox.call(name, i, ctx)
+        assert out.is_error and "draft run" in out.content, name
+    assert not (await athena.toolbox.call("mcp_lookup", {}, ctx)).is_error
+    out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": "Hello"}, ctx)
+    assert not out.is_error
