@@ -660,7 +660,8 @@ class Athena:
 
     # ----- working a case or incident ---------------------------------------------
 
-    async def work_case(self, case_id: str, *, listener: Listener | None = None) -> RunResult | None:
+    async def work_case(self, case_id: str, *, listener: Listener | None = None, ctx: ToolContext | None = None) -> RunResult | None:
+        """Athena's own work on a case; with `ctx`, a person's (/work), whose tools see only what they may."""
         if not await self._model_ready(listener):
             return None  # the case stays flagged: it is worked once the model is back
         with self.db.session() as s:
@@ -678,7 +679,7 @@ class Athena:
             reason = "There is new activity on this case, or it has gone quiet. Do the next useful step."
         task = self._case_task(case_id, reason, snapshot=snapshot)
 
-        result = await self._guarded_run(f"case:{case_id}", task, ToolContext(origin="proactive", case_id=case_id),
+        result = await self._guarded_run(f"case:{case_id}", task, ctx or ToolContext(origin="proactive", case_id=case_id),
                                          listener=listener, case_id=case_id)
         if result is not None:
             with self.db.session() as s:

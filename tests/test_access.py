@@ -354,3 +354,26 @@ def test_the_handoff_quests_and_incident_tool_stay_in_the_persons_products(world
     later = now() + timedelta(minutes=1)
     assert not [q for q in athena.team.quests(kim, later, member) if q.kind == "knowledge"]  # Engineers don't verify knowledge
     assert [q for q in athena.team.quests(lou, later, member) if q.kind == "knowledge"]
+
+
+def test_work_runs_in_the_persons_scope_so_its_tools_never_reach_another_product(world):
+    """/work on your own case runs with your view: a tool call on another product's case comes back unknown."""
+    from athena.commands import run_command
+
+    from conftest import response, text_block, tool_block
+
+    athena, cases, _, _ = world
+    athena.brain.provider._client = FakeClient([response(tool_block("get_case", {"case_id": cases["dokan"]})),
+                                                response(text_block("done"))])
+    outs: list[tuple[str, bool, str]] = []
+
+    class Listener:
+        async def text(self, chunk: str) -> None: ...
+        async def thought(self, chunk: str) -> None: ...
+        async def tool_start(self, *a) -> None: ...
+
+        async def tool_end(self, call_id, name, output, is_error) -> None:
+            outs.append((name, is_error, output))
+
+    asyncio.run(run_command(athena, f"/work {cases['klasio']}", Listener(), via="web", operator=athena.identity.get("kim")))
+    assert [(name, is_error) for name, is_error, _ in outs] == [("get_case", True)] and "unknown case" in outs[0][2]

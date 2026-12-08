@@ -11,6 +11,7 @@ from .identity import read_only, read_only_words
 from .providers.base import Listener
 from .reports import daily_briefing
 from .scope import scope_for
+from .tooling import ToolContext
 from .tools import case_snapshot
 
 COMMANDS = [
@@ -87,7 +88,10 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
         elif name == "work":
             if not scope.allows_case(case_snapshot(athena, args[0])["case"]):
                 raise ValueError(f"unknown case {args[0]}")
-            result = await athena.work_case(args[0], listener=listener)
+            # Someone who sees only some products works the case with their own view, not Athena's: its tool
+            # results stream back to them.
+            ctx = None if scope.everything else ToolContext(origin=via, operator=operator.id, case_id=args[0])
+            result = await athena.work_case(args[0], listener=listener, ctx=ctx)
             return "end_turn" if result is None else result.stop_reason
         elif name == "tick":
             stats = await athena.tick(wait=True, force_poll=True)
