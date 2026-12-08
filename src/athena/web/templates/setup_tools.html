@@ -67,13 +67,21 @@
   {% elif editing.stored %}
   <form id="edit-form" method="post" action="/setup/tools/{{ editing.name|urlencode }}/tools"><input type="hidden" name="token" value="{{ csrf }}"></form>
   {{ tools_table(editing.tools, 'edit-form') }}
+  <fieldset class="origins">
+    <legend>Offered to</legend>
+    <input type="hidden" name="origins_shown" value="1" form="edit-form">
+    {% for key, words in origin_choices.items() %}
+    <label class="check"><input type="checkbox" name="origins" value="{{ key }}" form="edit-form"{% if editing.origins is none or key in editing.origins %} checked{% endif %}> {{ words }}</label>
+    {% endfor %}
+    <p class="muted">A run that isn't ticked never sees this server's tools. Tick them all to offer them everywhere.</p>
+  </fieldset>
   <div class="cluster card-foot">
     <span>Turning a tool off removes it from Athena at once.</span>
     <span class="cluster"><button class="primary sm" form="edit-form">Save tools</button></span>
   </div>
   {% else %}
   {{ tools_table(editing.tools, none, disabled=true) }}
-  <p class="section-foot">Set in athena.yaml: change its <code>level</code>, <code>levels</code> or <code>allow</code> there.</p>
+  <p class="section-foot">Set in athena.yaml: change its <code>level</code>, <code>levels</code>, <code>allow</code> or <code>origins</code> there.{% if editing.origins is not none %} Offered to: {{ editing.origins|join(', ') }}.{% endif %}</p>
   {% endif %}
   {% if editing.stored %}
   <form method="post" action="/setup/tools/{{ editing.name|urlencode }}/remove" class="remove-form"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger sm">{{ ui.icon('trash', 15) }}Remove {{ editing.name }}</button></form>

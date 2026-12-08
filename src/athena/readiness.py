@@ -33,6 +33,7 @@ WORDS: dict[str, str] = {
     "setting:feedback.reviews.invite_url|product_setting:feedback.invite_url": "a review link (feedback.reviews.invite_url)",
     "product_setting:auto_send": "a product that allows auto-send (its auto_send setting)",
     "connector:slack|connector:mattermost": "a Slack or Mattermost bot connection",
+    "setting:code.checkouts": "a product checkout (code.checkouts in athena.yaml)",
 }
 CONNECTOR_NAMES = {"crisp": "Crisp", "slack": "Slack bot", "mattermost": "Mattermost bot", "marketplace": "marketplace",
                    "github": "GitHub", "freescout": "FreeScout"}

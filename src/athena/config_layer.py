@@ -40,6 +40,7 @@ from .config import (
     FILE_ENV,
     KEYED_LISTS,
     REMOVE_KEY,
+    YAML_ONLY,
     Config,
     _interpolate,
     item_key,
@@ -285,7 +286,7 @@ def sections() -> list[dict[str, Any]]:
     named = {f for _, _, _, fields in config_help.SECTIONS for f in fields}
     out = []
     for key, title, line, fields in config_help.SECTIONS:
-        names = list(fields) + ([f for f in Config.model_fields if f not in named] if key == "advanced" else [])
+        names = list(fields) + ([f for f in Config.model_fields if f not in named and f not in YAML_ONLY] if key == "advanced" else [])
         out.append({"key": key, "title": title, "line": line,
                     "fields": [spec_for(n, n, Config.model_fields[n]) for n in names]})
     return out
@@ -555,6 +556,9 @@ class ConfigLayer:
             if name in over:
                 ordered[name] = over[name]
         unknown = sorted(k for k in over if k not in ordered)
+        yaml_only = sorted(k for k in over if k in YAML_ONLY)
+        if yaml_only:  # folders on the server the model may read: only whoever runs the install picks them
+            raise ConfigError(f"{', '.join(yaml_only)} can only be set in athena.yaml", yaml_only[0])
         if unknown:
             raise ConfigError(f"unknown setting{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)}")
         try:  # checked even while switched off, so turning it on can't break the next start

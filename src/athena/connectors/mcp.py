@@ -8,7 +8,7 @@ import logging
 import re
 from typing import Any
 
-from ..config import McpServerConfig
+from ..config import McpServerConfig, run_origins
 from ..tooling import Tool, ToolContext
 
 log = logging.getLogger("athena.mcp")
@@ -104,7 +104,7 @@ class McpConnection:
                 name=tool_name(self.cfg.name, t.name),
                 description=f"[{self.cfg.name} via MCP] {(t.description or t.name)[:900]}",
                 input_schema=sch, handler=handler, level=self.cfg.levels.get(t.name, self.cfg.level), kind="other",
-                source=f"mcp:{self.cfg.name}",
+                source=f"mcp:{self.cfg.name}", origins=run_origins(self.cfg.origins),
             ))
         return out
 

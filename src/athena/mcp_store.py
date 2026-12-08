@@ -37,6 +37,13 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.mcp")
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 LEVELS = range(0, 6)
+# The runs the Tools & MCP page can limit a server to (McpServerConfig.origins), in its words.
+ORIGIN_CHOICES = {
+    "proactive": "Athena's own background work",
+    "draft": "Drafts (asked for, or on an owner's own AI)",
+    "chat": "Chats (chat app, editor, terminal)",
+    "mcp": "MCP clients connected to Athena",
+}
 
 # Crisp's official MCP server: one workspace token, and everything it sends is the workspace's. Athena uses it for its
 # own private notes. A message to a visitor, or deleting or blocking, is customer-facing, so it always waits for a person.
@@ -150,7 +157,7 @@ class McpStore:
         for r in self._rows():
             level, levels = _guard_levels(r["url"], r.get("level", 3), r.get("allow"), dict(r.get("levels") or {}))
             out.append({"name": r["name"], "url": r["url"], "headers": sorted(r.get("headers") or {}), "level": level,
-                        "allow": r.get("allow"), "levels": levels, "added_by": r.get("added_by"), "added_at": r.get("added_at")})
+                        "allow": r.get("allow"), "levels": levels, "origins": r.get("origins"), "added_by": r.get("added_by"), "added_at": r.get("added_at")})
         return out
 
     def get(self, name: str) -> dict[str, Any] | None:
@@ -167,7 +174,8 @@ class McpStore:
             remember(*headers.values())
             # Read back through the guard: a level saved before it existed, or edited in the database, can't lower it.
             out.append(guard_config(McpServerConfig(name=r["name"], url=r["url"], headers=headers, level=r.get("level", 3),
-                                                    allow=r.get("allow"), levels=dict(r.get("levels") or {}))))
+                                                    allow=r.get("allow"), levels=dict(r.get("levels") or {}),
+                                                    origins=r.get("origins"))))
         return out
 
     def config(self, name: str) -> McpServerConfig | None:
@@ -198,18 +206,24 @@ class McpStore:
         self.db.audit(self.org_id, by, "mcp.server_added", server=cfg.name, url=cfg.url, level=cfg.level,
                       tools=None if cfg.allow is None else len(cfg.allow), headers=sorted(cfg.headers))
 
-    def set_tools(self, name: str, *, allow: list[str] | None, levels: dict[str, int], by: str) -> None:
+    def set_tools(self, name: str, *, allow: list[str] | None, levels: dict[str, int], by: str,
+                  origins: list[str] | None | object = ...) -> None:
+        """`origins`: the runs offered this server's tools (None: every run); left out, they stay as they were."""
         if any(v not in LEVELS for v in levels.values()):
             raise McpStoreError("a level is L0 to L5")
+        if origins is not ... and origins is not None and not set(origins) <= set(ORIGIN_CHOICES):  # type: ignore[arg-type]
+            raise McpStoreError("those aren't runs Athena knows")
         rows = self._rows()
         row = next((r for r in rows if r["name"] == name), None)
         if row is None:
             raise McpStoreError(f"no MCP server named {name} was added here")
         row["level"], levels = _guard_levels(row["url"], row.get("level", 3), allow, dict(levels))
         row["allow"], row["levels"] = allow, levels
+        if origins is not ...:
+            row["origins"] = None if origins is None else sorted(origins)  # type: ignore[arg-type]
         self._save(rows)
         self.db.audit(self.org_id, by, "mcp.tools_changed", server=name, allowed=None if allow is None else sorted(allow),
-                      levels=dict(levels))
+                      levels=dict(levels), origins=row.get("origins"))
 
     def remove(self, name: str, *, by: str) -> None:
         rows = self._rows()
