@@ -167,6 +167,14 @@ async def test_customer_messages_and_privileged_actions_keep_their_floor(setup):
     assert row["override"] is None and row["effective"] == 3
 
 
+async def test_a_dev_issue_draft_cannot_go_below_the_level_it_is_filed_at(setup):
+    athena, _ = setup
+    klasio = athena.products.resolve("Klasio")
+    assert athena.levels.catalog()["draft:dev_issue"] == 3  # escalate_to_engineering drafts at L3
+    with pytest.raises(LevelError, match="can't go below L3"):
+        athena.levels.set(klasio.id, "draft:dev_issue", 2, actor="lead")
+
+
 async def test_overrides_are_ignored_while_the_flag_is_off(setup):
     athena, _ = setup
     klasio = athena.products.resolve("klasio")

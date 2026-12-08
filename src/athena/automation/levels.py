@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 # Draft kinds and the level they're created at by default (dispatch, supervisor, tools).
 DRAFT_DEFAULTS = {
-    "ack": Level.TEMPLATED, "survey": Level.TEMPLATED, "dev_issue": Level.TEMPLATED, "notice": Level.TEMPLATED,
+    "ack": Level.TEMPLATED, "survey": Level.TEMPLATED, "dev_issue": Level.CUSTOMER, "notice": Level.TEMPLATED,
     "reply": Level.CUSTOMER, "info_request": Level.CUSTOMER, "resolution": Level.CUSTOMER, "followup": Level.CUSTOMER,
     "community_reply": Level.CUSTOMER, "review_invite": Level.CUSTOMER, "no_reply": Level.CUSTOMER,
 }
