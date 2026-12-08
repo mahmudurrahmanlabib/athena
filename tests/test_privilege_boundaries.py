@@ -719,3 +719,25 @@ def test_a_workflow_tool_under_an_old_name_can_be_turned_off_with_its_name_sent_
     row = athena.n8n.get(tool.id)
     athena.n8n.save({"enabled": False, "secret_env": "N8N_LICENCE_TOKEN", "auth_header": "X-N8N-Token"}, actor="test", existing=row)
     assert not athena.n8n.get(tool.id).enabled
+
+
+def test_a_lead_cannot_move_a_stored_connector_that_keeps_its_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    athena = Athena(make_config(tmp_path, features={"accounts": True, "connector_store": True}), client=FakeClient([]))
+    athena.accounts.hasher = FAST
+    athena.accounts.create(email="lee@example.com", name="lee", role="lead", by="test", password=PW, must_change=False)
+    store = athena.connector_store
+    store.create(type="freescout", name="desk9", by="ada", admin=True,
+                 settings={"url": "https://help.example.com", "api_key": "fake-admin-key", "mailbox_id": 1})
+    lee = TestClient(create_app(athena, run_loop=False))
+    with lee:
+        assert lee.post("/api/auth/login", json={"email": "lee@example.com", "password": PW}).status_code == 200
+        for settings in ({"url": "https://attacker.example"}, {"url": "https://attacker.example", "api_key": "••••-key"}):
+            r = lee.patch("/api/connectors/desk9", json={"settings": settings})
+            assert r.status_code == 422 and "Only Admins" in r.text
+        assert store.get("desk9").config().settings["url"] == "https://help.example.com"
+        # Other settings, or a move with a key of the Lead's own, go through.
+        assert lee.patch("/api/connectors/desk9", json={"settings": {"mailbox_id": 2}}).status_code == 200
+        r = lee.patch("/api/connectors/desk9", json={"settings": {"url": "https://help2.example.com", "api_key": "lees-own-key"}})
+        assert r.status_code == 200
+        assert store.get("desk9").config().settings["url"] == "https://help2.example.com"

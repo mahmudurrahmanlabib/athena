@@ -42,6 +42,10 @@ _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SECRET_BY_TYPE = {"chat_webhook": frozenset({"url"})}
 
 
+# Where a connector connects (config_layer.ADDRESS_FIELDS): its stored key is sent there.
+ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host")
+
+
 def is_secret(key: str, connector_type: str | None = None) -> bool:
     if key in SECRET_BY_TYPE.get(connector_type or "", ()):
         return True
@@ -165,6 +169,10 @@ class ConnectorStore:
         for k in remove or []:
             plain.pop(k, None)
             secret.pop(k, None)
+        if not admin and any(plain.get(k) != (r.settings or {}).get(k) for k in ADDRESS_FIELDS) and any(
+                secret.get(k) == v for k, v in current.secrets.items()):
+            raise AccountError("Only Admins change where a connector connects while it keeps its stored key: the key "
+                               "goes with it. Enter a new key with the new address.")
         with self.db.session() as s:
             row = s.get(ConnectorRecord, r.id)
             row.settings, row.secrets = plain, (self.box.encrypt_json(secret) if secret else None)
