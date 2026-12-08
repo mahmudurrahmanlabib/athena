@@ -541,6 +541,15 @@ def test_saving_your_own_team_or_role_card_unchanged_or_lower_works_and_nothing_
     r = kim.post(f"/settings/teams/{team.id}", data={"token": tok, "name": "Support desk", "members": ["kim", "sam"],
                                                      "products": [klasio], f"level:{klasio}": "9"}, follow_redirects=False)
     assert "error=" in r.headers["location"] and access.members(team.id) == ["eve", "kim", "sam"]
+    # Joining a team and raising its level in one save is refused as a whole: neither part is written.
+    athena.accounts.update("kim", by="ada", max_level=1)
+    other = access.create_team("Seniors", by="ada")
+    access.set_products(other.id, [klasio], by="ada")
+    r = kim.post(f"/settings/teams/{other.id}", data={"token": tok, "name": "Seniors", "members": ["kim"],
+                                                      "products": [klasio], f"level:{klasio}": "4"}, follow_redirects=False)
+    assert "error=" in r.headers["location"] and access.members(other.id) == []
+    assert not [x for x in access.product_levels() if x["subject"] == f"team:{other.id}"]
+    athena.accounts.update("kim", by="ada", max_level=4)
     # The role card: lowering your own product level saves; raising it is refused before the account level changes.
     access.set_level(klasio, max_level=4, by="ada", user_id="kim")
     tok = re.search(r'name="token" value="([^"]+)"', kim.get("/settings/users/kim").text).group(1)

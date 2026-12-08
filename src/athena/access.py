@@ -186,7 +186,15 @@ class Access:
     def _team_ids(self, user_id: str) -> set[str]:
         return {t.id for t in self.teams_of(user_id)}
 
-    def _no_rise(self, by: str, *, teams: set[str] | None = None, change: tuple[str, str, int | None] | None = None) -> None:
+    def check_team_save(self, team_id: str, members: list[str], levels: dict[str, int | None], *, by: str) -> None:
+        """A team page's save as a whole: joining the team and raising its level in the same save raises nobody's own
+        level either. Writes nothing."""
+        if by in members or by in self.members(team_id):
+            teams = (self._team_ids(by) - {team_id}) | ({team_id} if by in members else set())
+            self._no_rise(by, teams=teams, changes=[(pid, f"team:{team_id}", lvl) for pid, lvl in levels.items()])
+
+    def _no_rise(self, by: str, *, teams: set[str] | None = None, change: tuple[str, str, int | None] | None = None,
+                 changes: list[tuple[str, str, int | None]] | None = None) -> None:
         """An Admin may have set a level on purpose: nobody else raises their own on any product, whether by a level,
         joining or leaving a team, or deleting one (accounts.update keeps the account level the same way)."""
         actor = self.accounts.get(by) if by else None
@@ -194,12 +202,12 @@ class Access:
             return
         current = self._team_ids(by)
         before = self._own_levels(actor, current)
-        after = self._own_levels(actor, current if teams is None else teams, change)
+        after = self._own_levels(actor, current if teams is None else teams, [*([change] if change else []), *(changes or [])])
         if any(after[pid] > before[pid] for pid in after):
             raise NotAllowed("only an Admin raises their own approval level: ask an Admin")
 
-    def _own_levels(self, actor: Any, team_ids: set[str], change: tuple[str, str, int | None] | None = None) -> dict[str, int]:
-        """The level `actor` would approve at on every product, in these teams and with `change` (product, subject,
+    def _own_levels(self, actor: Any, team_ids: set[str], changes: list[tuple[str, str, int | None]] | None = None) -> dict[str, int]:
+        """The level `actor` would approve at on every product, in these teams and with `changes` (product, subject,
         level or None) made: like Scope.level_for."""
         role = normalize_role(actor.role)
         cap, base = ROLE_MAX_LEVEL.get(role, 0), effective_level(role, actor.max_level)
@@ -207,10 +215,11 @@ class Access:
         with self.db.session() as s:
             products = set(s.scalars(select(Product.id)))
             rows = {(r.product_id, r.subject): r.max_level for r in s.scalars(select(ProductLevel).where(ProductLevel.subject.in_(subjects)))}
-        if change is not None and change[1] in subjects:
-            rows.pop((change[0], change[1]), None)
-            if change[2] is not None:
-                rows[(change[0], change[1])] = int(change[2])
+        for pid, subj, lvl in changes or []:
+            if subj in subjects:
+                rows.pop((pid, subj), None)
+                if lvl is not None:
+                    rows[(pid, subj)] = int(lvl)
         mine = {pid: lvl for (pid, subj), lvl in rows.items() if subj.startswith("user:")}
         teams: dict[str, int] = {}
         for (pid, subj), lvl in rows.items():

@@ -51,6 +51,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         check_csrf(p, str(form.get("token", "")))
         return {k: [str(v) for v in form.getlist(k)] for k in form}
 
+    def levels_of(form: dict[str, list[str]]) -> dict[str, int | None]:
+        """The per-product levels a form sets: product id -> level, or None to remove it."""
+        return {k[6:]: int(v[-1].strip()) if v[-1].strip() else None for k, v in form.items() if k.startswith("level:")}
+
     def save_levels(form: dict[str, list[str]], *, by: str, user_id: str | None = None, team_id: str | None = None,
                     dry_run: bool = False) -> None:
         for key, values in form.items():
@@ -184,6 +188,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             access.set_members(team_id, form.get("members", []), by=p.id, dry_run=True)
             access.set_products(team_id, form.get("products", []), by=p.id, dry_run=True)
             save_levels(form, by=p.id, team_id=team_id, dry_run=True)
+            access.check_team_save(team_id, form.get("members", []), levels_of(form), by=p.id)
             if form.get("name"):
                 access.rename_team(team_id, form["name"][-1], by=p.id)
             access.set_members(team_id, form.get("members", []), by=p.id)
