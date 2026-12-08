@@ -528,3 +528,10 @@ async def test_onboarding_runs_can_only_read(tmp_path):
     assert out.is_error and "only reads" in out.content
     assert not athena.connectors.get("desk").notices
     assert not (await athena.toolbox.call("search_knowledge", {"query": "billing"}, ctx)).is_error
+
+
+def test_an_internal_entry_waiting_for_review_is_still_never_quoted(tmp_path):
+    athena = klasio(tmp_path)
+    entry = athena.knowledge.add("Ticket note", SSH_NOTE, status="needs_review", visibility="internal", product="Klasio")
+    copied = "asked them to open the server page and add your SSH key"
+    assert athena.knowledge.internal_quote(f"Hi! {copied}.").id == entry.id  # type: ignore[union-attr]

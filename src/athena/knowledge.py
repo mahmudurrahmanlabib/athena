@@ -297,7 +297,7 @@ class KnowledgeStore:
             return None  # fewer words than a run, even with every link read as words
         with self.db.session() as s:
             stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.visibility == "internal",
-                                           Knowledge.status.in_(("verified", "proposed")))
+                                           Knowledge.status.in_(("verified", "proposed", "needs_review")))
             for entry in s.scalars(stmt):
                 entry_pieces = _pieces(entry.body)
                 shared = links & {value for kind, value in entry_pieces if kind == "u"}
