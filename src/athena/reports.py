@@ -112,5 +112,5 @@ def daily_briefing(athena: Athena, *, scope: Scope | None = None) -> str:
         lines.append(f"Agent errors in the last 24h: {m['agent_errors']}")
     releases = getattr(athena, "releases", None)  # Phase 2: release readiness items still open
     if releases is not None:
-        lines += releases.briefing_lines()
+        lines += releases.briefing_lines(scope)
     return "\n".join(lines)
