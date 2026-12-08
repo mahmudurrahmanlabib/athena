@@ -95,6 +95,13 @@ def age(athena: Athena, draft_id: str, hours: float) -> None:
         s.get(Draft, draft_id).created_at = now() - timedelta(hours=hours)
 
 
+def earlier_messages(athena: Athena, case_id: str, hours: float) -> None:
+    """Move the case's messages back in time: the customer last wrote before an old draft was made."""
+    with athena.db.session() as s:
+        for m in s.scalars(select(Message).where(Message.case_id == case_id)):
+            m.created_at = now() - timedelta(hours=hours)
+
+
 def get(athena: Athena, draft_id: str) -> Draft:
     with athena.db.session() as s:
         d = s.get(Draft, draft_id)
@@ -167,6 +174,74 @@ def test_on_a_resolved_case_a_reply_is_withdrawn_but_a_followup_or_resolution_is
     assert result.reasons == {"case_resolved": 1} and result.kept == 2
     assert get(athena, followup.id).status == "pending" and get(athena, resolution.id).status == "pending"
     assert case_status(athena, case_id) == "resolved"
+
+
+def test_an_old_followup_on_a_resolved_case_is_withdrawn_as_past_its_window_and_a_fresh_one_is_kept(tmp_path, no_sends):
+    # Issue #86: 282 templated "final check" follow-ups waited for days on resolved cases and were kept.
+    athena = build(tmp_path, followup_max_age_hours=48)
+    case_id = asyncio.run(new_case(athena))
+    old, fresh = draft(athena, case_id, "followup"), draft(athena, case_id, "followup")
+    set_case(athena, case_id, status="resolved", resolved_at=now() - timedelta(days=6))
+    earlier_messages(athena, case_id, 24 * 7)
+    age(athena, old.id, 49)
+    result = check(athena, [old.id, fresh.id])
+    assert (result.withdrawn, result.kept, result.reasons) == (1, 1, {"followup_window_passed": 1})
+    record = withdrawn(athena, old.id)
+    assert record["code"] == "followup_window_passed" and record["reason"].startswith("follow-up window passed")
+    assert get(athena, fresh.id).status == "pending"
+    assert case_status(athena, case_id) == "resolved" and no_sends == []
+
+
+def test_check_and_redraft_starts_no_run_for_a_followup_past_its_window(tmp_path, no_sends, monkeypatch):
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    old = draft(athena, case_id, "followup")
+    set_case(athena, case_id, status="resolved", resolved_at=now() - timedelta(days=8))
+    earlier_messages(athena, case_id, 24 * 8)
+    age(athena, old.id, 24 * 7)
+    monkeypatch.setattr(athena, "queue_case", lambda *a: pytest.fail("a follow-up past its window is not redrafted"))
+    result = check(athena, [old.id], redraft=True)
+    assert result.reasons == {"followup_window_passed": 1} and result.redraft["started"] == 0
+
+
+def test_an_old_followup_on_a_case_the_customer_reopened_is_redrafted_not_retired(tmp_path, no_sends, monkeypatch):
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    old = draft(athena, case_id, "followup")
+    earlier_messages(athena, case_id, 24 * 8)
+    age(athena, old.id, 24 * 7)
+    with athena.db.session() as s:  # recorded without new triage (intake itself supersedes the drafts it rethinks)
+        s.add(Message(case_id=case_id, direction="inbound", author="Priya", body="It broke again", created_at=now()))
+    set_case(athena, case_id, status="investigating", waiting_since=now())  # the customer reopened it
+    asked: list[str] = []
+    monkeypatch.setattr(athena, "queue_case", lambda c, p: (asked.append(c), {"queued": True, "with": "the team's AI"})[1])
+    result = check(athena, [old.id], redraft=True)
+    assert "followup_window_passed" not in result.reasons and result.withdrawn == 1
+    assert result.redraft["started"] == 1 and asked == [case_id]
+
+
+def test_only_a_followup_has_a_window_other_old_drafts_are_not_retired_by_it(tmp_path, no_sends):
+    athena = build(tmp_path, followup_max_age_hours=48)
+    case_id = asyncio.run(new_case(athena))
+    drafts = [draft(athena, case_id, kind) for kind in ("reply", "resolution", "survey", "review_invite")]
+    set_case(athena, case_id, status="resolved", resolved_at=now() - timedelta(days=8))
+    earlier_messages(athena, case_id, 24 * 8)
+    for d in drafts:
+        age(athena, d.id, 24 * 7)
+    result = check(athena, [d.id for d in drafts])
+    assert "followup_window_passed" not in result.reasons
+    assert [get(athena, d.id).status for d in drafts][1:] == ["pending"] * 3
+
+
+def test_the_scheduled_check_withdraws_an_old_followup(tmp_path, no_sends):
+    athena = build(tmp_path, on=True, scheduled=True, scheduled_after_hours=1)
+    case_id = asyncio.run(new_case(athena))
+    old = draft(athena, case_id, "followup")
+    set_case(athena, case_id, status="resolved", resolved_at=now() - timedelta(days=6))
+    earlier_messages(athena, case_id, 24 * 7)
+    age(athena, old.id, 72)
+    assert asyncio.run(athena.recheck.tick())["reasons"] == {"followup_window_passed": 1}
+    assert withdrawn(athena, old.id)["by"] == "athena" and no_sends == []
 
 
 def test_a_reply_is_withdrawn_when_the_customer_wrote_after_it(tmp_path, no_sends):

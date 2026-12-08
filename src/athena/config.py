@@ -368,6 +368,8 @@ class RecheckConfig(BaseModel):
     parts below run only with `features: {recheck_approvals: true}`."""
 
     action_max_age_hours: float = Field(24, gt=0)  # an action draft older than this is refused on approval; check it again
+    # A follow-up draft waiting longer than this is withdrawn by Check again (and the scheduled check): its moment passed
+    followup_max_age_hours: float = Field(48, gt=0)
     scheduled: bool = False  # also run "check only" on a schedule, over drafts waiting longer than `scheduled_after_hours`
     scheduled_after_hours: float = Field(24, gt=0)
     scheduled_every_minutes: float = Field(60, ge=5)  # how often the scheduled check runs

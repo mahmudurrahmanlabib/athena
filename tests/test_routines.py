@@ -19,7 +19,7 @@ from athena.db_techwatch import VulnItem
 from athena.runtime import Athena
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config, message_event
+from conftest import FakeClient, make_config, message_event, team_replied
 
 LEAD = ("lead", "lead-token")
 AGENT = ("agent", "agent-token")
@@ -122,6 +122,7 @@ async def test_follow_ups_are_skipped_for_a_switched_off_project(athena):
     routines.set_switches(athena, klasio, {"followup_24h": False}, by="lead")
     k, d = _case(athena, klasio, status="investigating"), _case(athena, dokan, status="investigating")
     for cid in (k, d):
+        team_replied(athena, cid, ref=f"fs-{cid}")  # a case nobody answered gets no follow-up at all (#86)
         athena.supervisor.resolve(cid, root_cause="cache", resolution="cleared", evidence=["customer confirmed"], actor="lead")
     with athena.db.session() as s:
         for j in s.scalars(select(ScheduledJob).where(ScheduledJob.kind == "followup_1")):

@@ -58,7 +58,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Reopening.** A message on a resolved or recently closed case (within `reopen_window_days`) reopens it. An older closed case gets a new, linked case.
 - **Statuses.** new → triaged → investigating → awaiting_customer / escalated → resolved → closed.
 - **Resolution needs evidence.** A case can't be resolved without verification evidence such as a health check, backup run, deployed fix, or customer confirmation.
-- **Two follow-ups.** Follow-ups go out at 24 h and 72 h after resolution, through approval by default. They are skipped if the case was reopened.
+- **Two follow-ups.** Follow-ups go out at 24 h and 72 h after resolution, through approval by default. They are skipped if the case was reopened. No follow-up is drafted for a case closed as needing no reply (until the customer writes again), a case marked spam, marketing, bounce or auto-reply, a case whose mail looks automated (`Auto-Submitted`, `Precedence: bulk/list/junk`, `List-Unsubscribe`, `List-Id` or `X-Autoreply`/`X-Autorespond` headers other than "no", or a `noreply@`/`no-reply@` sender), or a case the team never replied on (a teammate's reply in the helpdesk or an answer Athena sent; an acknowledgment doesn't count); each skip is audited as `followup.skipped` with the reason. A person writing from the customer's own address after an autoreply makes it a normal case again.
 - **Auto-close and learning pass.** 48 h after the second follow-up with no reply, the case closes and Athena does one last pass to capture reusable knowledge.
 
 ## Incidents and monitoring
@@ -196,7 +196,7 @@ code:
 
 A draft is written at one moment; days later its ticket may be answered, closed or gone (`src/athena/recheck.py`, issue #81). On the Approvals page, **Check again** works on one draft, the ticked drafts, or everything the filter shows. It reads where each case stands now (Athena's record, and the FreeScout conversation when the connector can read it) and withdraws the drafts that no longer apply, with the reason. The rest are kept and show when they were last checked.
 
-- **Withdrawn when:** the case is closed (a review invite is kept); the case is resolved and the draft is not a follow-up, resolution, survey or review invite; the customer wrote or a teammate replied after the draft; the conversation is gone, merged or spam in the helpdesk, or closed there. An action draft is also withdrawn after a newer message, a newer draft or a status change. Internal notes don't count. Internal drafts (an engineering issue, a notice) are never withdrawn by a check.
+- **Withdrawn when:** the case is closed (a review invite is kept); the case is resolved and the draft is not a follow-up, resolution, survey or review invite; the customer wrote or a teammate replied after the draft; the conversation is gone, merged or spam in the helpdesk, or closed there; on a resolved case, a follow-up has waited longer than `recheck.followup_max_age_hours` (48), reason "follow-up window passed" (`followup_window_passed`; Check and redraft starts nothing for it). On a case the customer reopened, the customer's newer message comes first, so the old follow-up can be redrafted. An action draft is also withdrawn after a newer message, a newer draft or a status change. Internal notes don't count. Internal drafts (an engineering issue, a notice) are never withdrawn by a check.
 - **Kept when unsure.** A helpdesk read that fails or times out (`recheck.live_read_timeout_seconds`), or a draft with no case, is kept and counted in the result.
 - **Check and redraft** also asks for a fresh draft on each case that lost its draft and still waits on the team, through the same path as "Draft a reply": one run per case, the hourly per-case cap, and the team limits `recheck.redrafts_per_hour` and `recheck.redrafts_per_day`. The result says how many cases got no new draft and why.
 - **Dismiss** sets aside a selection, or the whole filter, with one reason. Dismissing a whole filter says how many first, and nothing happens when the list changed since. Like Reject it needs a reviewer with the case in view; unlike Reject it doesn't flag the case for Athena to rethink.
@@ -209,6 +209,7 @@ Behind `features: {recheck_approvals: true}`, Athena also does it on its own: re
 features: {recheck_approvals: true}
 recheck:
   action_max_age_hours: 24
+  followup_max_age_hours: 48  # Check again withdraws a follow-up waiting longer
   scheduled: false          # true: check only, on its own
   scheduled_after_hours: 24
   scheduled_every_minutes: 60

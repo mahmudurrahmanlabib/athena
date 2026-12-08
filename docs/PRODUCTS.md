@@ -60,7 +60,7 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
 
 - `search_knowledge` returns them marked internal, with a note.
 - Voice answers (`search_product_knowledge`) leave them out.
-- `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry.
+- `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry. A link the entry also has is left out of the draft's count, so a reply that links the same public doc as a ticket note is not refused for the link (issue #88). Any other link in the draft counts as words, so internal text can't hide in an address. In the entry, every link breaks the run: two short phrases around different links don't join into one quote.
 
 MCP imports only call tools their server marks `readOnlyHint`. For a tool that isn't marked, a lead must check it and set `settings.read_only_confirmed: true`. The tool's answer can be a JSON list of documents (`title`, and one of `body`, `content`, `text` or `markdown`, plus `url` or `id`), or a single text.
 
