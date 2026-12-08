@@ -68,7 +68,7 @@ class Quest:
     title: str
     ref: str
     url: str | None = None
-    draft_value: str | None = None  # draft_id:revision, for an Approve button
+    draft_value: str | None = None  # revision:hash16 of the draft the quest names, pinned on its Approve button
 
     @property
     def points(self) -> int:
@@ -494,7 +494,8 @@ class TeamDesk:
             for d in s.scalars(_drafts_in(scope, select(Draft).where(Draft.status == "pending", Draft.required_level <= who.max_level))
                                .order_by(Draft.created_at).limit(MAX_QUESTS)):
                 out.append(Quest(f"approval:{d.id}", "approval", f"Approve or reject {d.kind} {d.id} r{d.revision}"
-                                 + (f" on {d.case_id}" if d.case_id else ""), d.id, f"{base}/drafts/{d.id}", f"{d.id}:{d.revision}"))
+                                 + (f" on {d.case_id}" if d.case_id else ""), d.id, f"{base}/drafts/{d.id}",
+                                 f"{d.revision}:{d.content_hash[:16]}"))
             mine = self._mine(who)
             near = at - timedelta(minutes=policy.first_response_minutes / 2)
             for c in s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
@@ -557,14 +558,15 @@ class TeamDesk:
         return False
 
     async def _quest_action(self, bot: ChatBot, member: TeamMember, user: str, verb: str, value: str, channel: str) -> None:
+        value, _, pinned = value.partition(":")  # Approve carries revision:hash16 after the quest's id
         with self.db.session() as s:
             q = s.get(QuestLog, value)
         if q is None or q.principal_id != member.principal_id:
             await self._say(bot, channel, "That quest isn't yours.")
             return
         if verb == "approve" and q.kind == "approval":
-            d = self.athena.dispatcher.get(q.ref)
-            done, outcome = await bot.decision(user, "approve", q.ref, d.revision if d else 0)
+            rev, _, shown = pinned.partition(":")
+            done, outcome = await bot.decision(user, "approve", q.ref, int(rev) if rev.isdigit() else 0, content_hash=shown)
             if done:
                 self._finish(q)
             await self._say(bot, channel, outcome + (f" (+{q.points} points)" if done and q.points else ""))
@@ -638,7 +640,8 @@ class TeamDesk:
             for q, row in open_quests:
                 buttons = [Button("Open", "athena_quest_open", row.id, url=q.url)] if q.url else []
                 if q.draft_value:
-                    buttons.append(Button("Approve", "athena_quest_approve", row.id, style="primary"))
+                    # Pinned to the revision the briefing names: a draft changed since then isn't approved unseen.
+                    buttons.append(Button("Approve", "athena_quest_approve", f"{row.id}:{q.draft_value}", style="primary"))
                 buttons += [Button("Snooze", "athena_quest_snooze", row.id), Button("Done", "athena_quest_done", row.id)]
                 pts = f" · **{q.points} pts**" if q.points else ""
                 rows.append(Row(bot.markup(f"• {bot.escape(private(q.title))}{pts}"), buttons))

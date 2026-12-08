@@ -360,7 +360,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     async def api_approve(draft_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         try:
             d = await athena.dispatcher.approve(draft_id, r.id, revision=int(payload["revision"]),
-                                                content_hash=payload.get("content_hash"), note=payload.get("note", ""), via="api")
+                                                content_hash=str(payload.get("content_hash") or ""), note=payload.get("note", ""), via="api")
         except (DispatchError, KeyError) as e:
             raise HTTPException(409, str(e)) from e
         return {"id": d.id, "status": d.status}
@@ -633,14 +633,15 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.post("/ui/drafts/{draft_id}/{verb}")
     async def ui_decide(draft_id: str, verb: str, request: Request, revision: int = Form(0), body: str = Form(""),
-                        note: str = Form(""), token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
+                        note: str = Form(""), token: str = Form(""), content_hash: str = Form(""),
+                        r: Reviewer = Depends(reviewer)) -> RedirectResponse:
         check_csrf(r, token)
         acting(r)
         d = athena.dispatcher.get(draft_id)
         back = f"/cases/{d.case_id}" if d and d.case_id else "/approvals"
         try:
             if verb == "approve":
-                await athena.dispatcher.approve(draft_id, r.id, revision=revision, note=note, via="web")
+                await athena.dispatcher.approve(draft_id, r.id, revision=revision, content_hash=content_hash, note=note, via="web")
             elif verb == "reject":
                 await athena.dispatcher.reject(draft_id, r.id, note=note, via="web")
             elif verb == "edit":

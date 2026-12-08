@@ -92,7 +92,7 @@ def draft(athena, body: str = "Clear the export cache, then try again."):
 
 
 def approve(athena, d, who: str = "lou"):
-    return asyncio.run(athena.dispatcher.approve(d.id, who, revision=d.revision))
+    return asyncio.run(athena.dispatcher.approve(d.id, who, revision=d.revision, content_hash=d.content_hash))
 
 
 def audits(athena, action: str) -> list[AuditEvent]:

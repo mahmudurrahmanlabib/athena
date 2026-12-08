@@ -66,9 +66,9 @@ def test_approve_through_api_and_csrf_on_forms(setup):
 
     case_id = asyncio.run(athena.ingest(message_event())).case_id
     d = athena.dispatcher.create_draft(kind="reply", body="All fixed.", case_id=case_id)
-    r = client.post(f"/ui/drafts/{d.id}/approve", data={"revision": d.revision, "token": "forged"}, auth=("agent", "agent-token"))
+    r = client.post(f"/ui/drafts/{d.id}/approve", data={"revision": d.revision, "token": "forged", "content_hash": d.content_hash}, auth=("agent", "agent-token"))
     assert r.status_code == 403
-    r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": d.revision}, auth=("junior", "junior-token"))
+    r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": d.revision, "content_hash": d.content_hash}, auth=("junior", "junior-token"))
     assert r.status_code == 409
     r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": d.revision, "content_hash": d.content_hash},
                     auth=("agent", "agent-token"))

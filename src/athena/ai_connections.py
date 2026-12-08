@@ -96,6 +96,17 @@ SCRUB: dict[str, tuple[str, ...]] = {
                     "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "SSH_CONNECTION", "BROWSER"),
 }
 SCRUB_ALL = tuple(dict.fromkeys(k for keys in SCRUB.values() for k in keys))  # no CLI sees the server's keys for another
+# What the team's model needs when it runs on Bedrock or Vertex (Claude Code's documented settings). Only the team's
+# run keeps these; a person's run never does, so it can only ever use what that person connected.
+TEAM_CLOUD_ENV = ("CLOUD_ML_REGION", "ANTHROPIC_VERTEX_PROJECT_ID", "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL",
+                  "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+                  "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION")
+TEAM_CLOUD_PREFIXES = ("AWS_", "VERTEX_REGION_", "ANTHROPIC_DEFAULT_")
+
+
+def team_cloud_env() -> dict[str, str]:
+    """The server's Bedrock or Vertex settings, for the team's model only."""
+    return {k: v for k, v in os.environ.items() if k in TEAM_CLOUD_ENV or k.startswith(TEAM_CLOUD_PREFIXES)}
 TEST_TIMEOUT = 90.0  # seconds for a Test run
 LOGIN_START_TIMEOUT = 30.0  # seconds for `codex login --device-auth` to show its link and code
 DEVICE_TIMEOUT = 15 * 60.0  # the one-time code expires after 15 minutes

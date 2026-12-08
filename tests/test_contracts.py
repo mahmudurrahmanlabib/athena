@@ -87,7 +87,7 @@ async def test_approvals_ask_the_identity_provider(athena):
     athena.dispatcher.identity = Accounts(athena.config)
     case_id = (await athena.ingest(message_event())).case_id
     d = athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=case_id)
-    assert (await athena.dispatcher.approve(d.id, "ext", revision=d.revision)).status == "sent"
+    assert (await athena.dispatcher.approve(d.id, "ext", revision=d.revision, content_hash=d.content_hash)).status == "sent"
 
 
 async def test_telegram_buttons_map_through_identity(athena):

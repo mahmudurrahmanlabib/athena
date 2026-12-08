@@ -159,7 +159,9 @@ def test_a_reviewer_below_the_tools_level_gets_a_draft_not_a_card(setup):
     assert not any(isinstance(c, dict) and c["type"] == "tool-approval-request" for c in cs)
     assert "Waiting for approval: " in texts(cs) and calls == []
     with athena.db.session() as s:
-        assert s.scalars(select(Draft).where(Draft.kind == "action")).one().status == "pending"
+        d = s.scalars(select(Draft).where(Draft.kind == "action")).one()
+        assert d.status == "pending"
+    assert f"/approve {d.id} {d.revision} {d.content_hash[:16]}" in texts(cs)  # the command that binds to this revision
 
 
 def test_slash_commands_approve_as_the_signed_in_reviewer(setup):
@@ -170,7 +172,7 @@ def test_slash_commands_approve_as_the_signed_in_reviewer(setup):
     case_id = asyncio.run(athena.ingest(message_event())).case_id
     d = athena.dispatcher.create_draft(kind="reply", body="Try clearing the cache", case_id=case_id)
     assert d.id in texts(chunks(chat(client, [user("/approvals")])))
-    assert "Approved" in texts(chunks(chat(client, [user(f"/approve {d.id}", id="u2")], id="chat-b")))
+    assert "Approved" in texts(chunks(chat(client, [user(f"/approve {d.id} {d.revision} {d.content_hash[:16]}", id="u2")], id="chat-b")))
     assert channel.sent[-1].body == "Try clearing the cache"
     with athena.db.session() as s:
         assert s.scalars(select(AuditEvent).where(AuditEvent.action.like("%approv%"))).first().actor == "agent"

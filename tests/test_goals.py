@@ -131,7 +131,7 @@ async def test_points_come_only_from_outcomes(athena):
     start, end = now() - timedelta(hours=1), now() + timedelta(minutes=1)
     case_id = _case(athena, klasio, assignee="agent", status="investigating")
     d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Fixed it", case_id=case_id))
-    await athena.dispatcher.approve(d.id, "agent", revision=d.revision)  # approving earns nothing on its own
+    await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)  # approving earns nothing on its own
     assert goals.points_for(athena, "agent", start, end)["total"] == 0
     athena.supervisor.resolve(case_id, root_cause="x", resolution="y", evidence=["customer confirmed"], actor="agent")
     with athena.db.session() as s:
@@ -170,7 +170,7 @@ async def test_quests_come_from_records_and_finish_when_the_record_does(athena):
     with pytest.raises(goals.GoalError, match="isn't yours"):
         goals.snooze(athena, by_kind["approval"]["id"], by="lead")
     goals.snooze(athena, by_kind["knowledge"]["id"], by="agent")
-    await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)
     again = {q["kind"]: q for q in goals.quests_for(athena, "agent")}
     assert again["approval"]["done"] and again["sla"]["done"]  # the reply went out: the record says both are done
     assert again["knowledge"]["status"] == "snoozed" and not again["knowledge"]["done"]

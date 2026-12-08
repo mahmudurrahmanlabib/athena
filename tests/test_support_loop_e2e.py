@@ -87,12 +87,12 @@ def test_a_ticket_is_drafted_from_knowledge_approved_and_sent_once(tmp_path, mon
 
     sam = signed_in(athena, ENGINEER)
     try:
-        r = sam.post(f"/api/drafts/{draft.id}/approve", json={"revision": 1})
+        r = sam.post(f"/api/drafts/{draft.id}/approve", json={"revision": 1, "content_hash": draft.content_hash})
         assert r.status_code == 200, r.text
         replies = [d for d in channel.sent if d.kind == "reply"]
         assert [d.body for d in replies] == [ANSWER]
         assert athena.dispatcher.get(draft.id).status == "sent"
-        again = sam.post(f"/api/drafts/{draft.id}/approve", json={"revision": 1})
+        again = sam.post(f"/api/drafts/{draft.id}/approve", json={"revision": 1, "content_hash": draft.content_hash})
         assert again.status_code in (409, 422), again.text
         assert [d.kind for d in channel.sent] == [*acks, "reply"], "never sent twice"
     finally:
@@ -125,11 +125,11 @@ def test_an_edit_makes_a_new_revision_and_the_old_approval_does_not_apply(tmp_pa
         assert second.id != first.id and second.revision == 2
         assert athena.dispatcher.get(first.id).status == "superseded"
         # Approving what Sam read before the edit applies to nothing: the old draft is gone, the new one is revision 2.
-        assert sam.post(f"/api/drafts/{first.id}/approve", json={"revision": 1}).status_code in (409, 422)
-        assert sam.post(f"/api/drafts/{second.id}/approve", json={"revision": 1}).status_code in (409, 422)
+        assert sam.post(f"/api/drafts/{first.id}/approve", json={"revision": 1, "content_hash": first.content_hash}).status_code in (409, 422)
+        assert sam.post(f"/api/drafts/{second.id}/approve", json={"revision": 1, "content_hash": second.content_hash}).status_code in (409, 422)
         assert [d.kind for d in channel.sent] == acks
         assert athena.dispatcher.get(second.id).status == "pending"
-        r = sam.post(f"/api/drafts/{second.id}/approve", json={"revision": 2})
+        r = sam.post(f"/api/drafts/{second.id}/approve", json={"revision": 2, "content_hash": second.content_hash})
         assert r.status_code == 200, r.text
     finally:
         sam.__exit__(None, None, None)
@@ -151,7 +151,7 @@ def test_a_draft_is_not_sent_when_the_team_already_answered_in_the_helpdesk(tmp_
 
     sam = signed_in(athena, "sam@example.com")
     try:
-        r = sam.post(f"/api/drafts/{draft.id}/approve", json={"revision": 1})
+        r = sam.post(f"/api/drafts/{draft.id}/approve", json={"revision": 1, "content_hash": draft.content_hash})
         assert r.status_code in (409, 422), r.text
         assert "already answered" in r.json()["detail"]
     finally:

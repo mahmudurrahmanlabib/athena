@@ -150,7 +150,7 @@ You don't need an API key to try it. Set `model.provider: claude-code` (or `code
 › /appro
 ────────────────────────────────────────────────
   /approvals                    Drafts waiting for approval
-  /approve draft_id [revision]  Approve a draft as the operator
+  /approve draft_id revision hash  Approve a draft as the operator
 ```
 
 `ATHENA_BANNER=off` hides the banner (`text` or `image` forces a form). `NO_COLOR` drops the colours. `ATHENA_TUI=plain` gives the line-by-line session instead.

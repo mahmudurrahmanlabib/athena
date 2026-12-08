@@ -208,7 +208,7 @@ async def test_approved_answers_wait_in_the_to_post_queue(tmp_path):
                                     ToolContext(case_id=case.id))
     assert not out.is_error
     draft = next(d for d in athena.dispatcher.pending() if d.case_id == case.id)
-    await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision)
+    await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision, content_hash=draft.content_hash)
     with athena.db.session() as s:
         item = s.scalars(select(PostQueueItem)).one()
     assert (item.status, item.site, item.where, item.body) == ("queued", "appsumo", "https://appsumo.com/products/klasio/questions/q-30/",

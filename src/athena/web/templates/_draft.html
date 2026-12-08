@@ -59,7 +59,7 @@
   <div class="actions fx-decide">
     {% if issue_card %}{% elif me.max_level >= d.required_level %}
     <form method="post" action="/ui/drafts/{{ d.id }}/approve">
-      <input type="hidden" name="revision" value="{{ d.revision }}"><input type="hidden" name="token" value="{{ csrf }}">
+      <input type="hidden" name="revision" value="{{ d.revision }}"><input type="hidden" name="content_hash" value="{{ d.content_hash }}"><input type="hidden" name="token" value="{{ csrf }}">
       <button class="primary">Approve r{{ d.revision }} and {{ 'close without a reply' if no_reply else 'send' }}</button>
     </form>
     {% else %}<span class="note">Needs a reviewer cleared for L{{ d.required_level }}.</span>{% endif %}

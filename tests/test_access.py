@@ -116,7 +116,7 @@ def test_the_gate_refuses_other_teams_drafts_and_applies_product_levels(world):
     athena, cases, products, teams = world
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=cases["dokan"])
     with pytest.raises(DispatchError, match="draft not found"):
-        asyncio.run(athena.dispatcher.approve(d.id, "kim", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "kim", revision=1, content_hash=d.content_hash))
     with pytest.raises(DispatchError, match="draft not found"):
         asyncio.run(athena.dispatcher.reject(d.id, "kim"))
     with pytest.raises(DispatchError, match="draft not found"):
@@ -124,9 +124,9 @@ def test_the_gate_refuses_other_teams_drafts_and_applies_product_levels(world):
     # L3 on Klasio but L1 on Dokan: sam (support, L3) is lowered to L1 on Dokan by his team's level.
     athena.access.set_level(products["dokan"], team_id=teams["dokan"], max_level=1, by="ada")
     with pytest.raises(DispatchError, match="may not approve L3"):
-        asyncio.run(athena.dispatcher.approve(d.id, "sam", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "sam", revision=1, content_hash=d.content_hash))
     athena.access.set_level(products["dokan"], user_id="sam", max_level=3, by="ada")  # a person's own level wins
-    assert asyncio.run(athena.dispatcher.approve(d.id, "sam", revision=1)).status == "sent"
+    assert asyncio.run(athena.dispatcher.approve(d.id, "sam", revision=1, content_hash=d.content_hash)).status == "sent"
     # A level never goes above the role's cap.
     athena.access.set_level(products["dokan"], user_id="sam", max_level=5, by="ada")
     assert scope_for(athena.identity.get("sam")).level_for(products["dokan"]) == 3
@@ -138,7 +138,7 @@ def test_an_approval_stops_counting_when_access_ends(world):
     channel.fail_next = True  # the first send fails, so the approval is still waiting to be used
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=cases["klasio"])
     with pytest.raises(DispatchError):
-        asyncio.run(athena.dispatcher.approve(d.id, "kim", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "kim", revision=1, content_hash=d.content_hash))
     athena.access.set_members(teams["klasio"], ["vic"], by="ada")  # kim leaves the Klasio team
     with pytest.raises(DispatchError, match="lacks a valid approval"):
         asyncio.run(athena.dispatcher.execute(d.id))
@@ -179,7 +179,7 @@ def test_roles_lead_engineer_viewer(world):
     finally:
         vic.__exit__(None, None, None)
     with pytest.raises(DispatchError):  # the gate refuses a Viewer too, whatever the route
-        asyncio.run(athena.dispatcher.approve(d.id, "vic", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "vic", revision=1, content_hash=d.content_hash))
 
 
 def test_unassigned_cases_can_be_admins_only(world):

@@ -199,7 +199,7 @@ async def test_waits_reopens_and_low_scores_mean_at_risk(tmp_path):
     waiting = (await athena.ingest(message_event(body="Any update?", product="Klasio"))).case_id
     answered = (await athena.ingest(message_event(body="Any update?", thread="a", key="a0", product="Klasio"))).case_id
     reply = athena.dispatcher.create_draft(kind="reply", body="Fixed: the cache is purged.", case_id=answered)
-    await athena.dispatcher.approve(reply.id, "agent", revision=reply.revision)
+    await athena.dispatcher.approve(reply.id, "agent", revision=reply.revision, content_hash=reply.content_hash)
     await athena.riskflags.tick(now() + timedelta(hours=9))
     assert "waited 9h" in flags(athena, waiting)["at_risk"].reason  # the automatic acknowledgment isn't an answer
     assert "at_risk" not in flags(athena, answered)

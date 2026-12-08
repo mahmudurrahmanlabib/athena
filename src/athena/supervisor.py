@@ -155,7 +155,7 @@ class Supervisor:
             body = FOLLOWUP_TEMPLATES[stage].format(name=name, title=case.title, case_id=case.id, team=self.config.policy.team_name)
             level = Level.CUSTOMER if self.config.policy.followups_require_approval else Level.TEMPLATED
             draft = self.dispatcher.create_draft(
-                kind="followup", body=body, case_id=case.id, required_level=level, meta={"stage": stage},
+                kind="followup", body=body, case_id=case.id, required_level=level, meta={"stage": stage, "template": f"followup_{stage}"},
                 internal_summary=f"Scheduled follow-up {stage}/2 after resolution.", created_by="supervisor",
                 thread_key=f"{case.id}:followup:{stage}",
             )

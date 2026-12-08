@@ -358,8 +358,8 @@ async def test_the_proposal_is_an_l4_draft_a_lead_approves(tmp_path):
     assert any("Approval needed (L4)" in text for text, _ in channel.notices)
 
     with pytest.raises(DispatchError, match="may not approve L4"):
-        await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision)
-    await athena.dispatcher.approve(draft.id, "lead", revision=draft.revision)
+        await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision, content_hash=draft.content_hash)
+    await athena.dispatcher.approve(draft.id, "lead", revision=draft.revision, content_hash=draft.content_hash)
 
     with athena.db.session() as s:
         prod = s.get(Product, p.id)
@@ -410,7 +410,7 @@ async def test_an_applied_acknowledgment_template_is_used_for_that_product(tmp_p
     settings, _ = athena.onboarding.proposed_settings(p, {"acknowledgment_template": "Hi {customer_name}, {product_name} support has {case_id}."})
     prp = await athena.onboarding.propose(p.id, settings, actor="lead")
     d = athena.dispatcher.get(prp.draft_id)
-    await athena.dispatcher.approve(d.id, "lead", revision=d.revision)
+    await athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash)
     await athena.ingest(message_event("Help", product="Klasio"))
     ack = channel.sent[-1]
     assert ack.kind == "ack" and ack.body.startswith("Hi Priya, Klasio support has case_")

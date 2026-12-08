@@ -66,7 +66,9 @@ class Telegram(Connector):
             text = f"{text}\n\nCase: {title}\nReviewer note: {note}\n\n---\n{body}\n---\n{draft['console_url']}"
             if (link := draft.get("case_link")) and str(link.get("url") or "").startswith("http"):  # round 10
                 text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
-            key = f"{draft['id']}:{draft['revision']}"
+            from .chat_bot import approval_key
+
+            key = approval_key(draft)  # a:drf_…:rev:hash16 stays inside Telegram's 64 bytes
             markup = {"inline_keyboard": [[
                 {"text": "✅ Approve", "callback_data": f"a:{key}"},
                 {"text": "✖️ Reject", "callback_data": f"r:{key}"},
@@ -127,11 +129,12 @@ class Telegram(Connector):
             log.warning("Telegram couldn't answer button %s: %s", cq.get("id"), e)
         reviewer = self.ctx.identity.find_by_chat("telegram", tg_user) if self.ctx.identity else None
         try:
-            verb, draft_id, rev = cq.get("data", "").split(":")
+            verb, draft_id, rev, *rest = cq.get("data", "").split(":")
+            shown = rest[0] if len(rest) == 1 else ""  # a button from before the hash was carried rejects, but can't approve
             if reviewer is None:
                 raise DispatchError("your Telegram account is not mapped to a reviewer")
             if verb == "a":
-                d = await self.ctx.dispatcher.approve(draft_id, reviewer.id, revision=int(rev), via="telegram")
+                d = await self.ctx.dispatcher.approve(draft_id, reviewer.id, revision=int(rev), content_hash=shown, via="telegram")
                 answer = f"Approved r{rev} — {d.status}"
             else:
                 await self.ctx.dispatcher.reject(draft_id, reviewer.id, note="Rejected from Telegram", via="telegram")

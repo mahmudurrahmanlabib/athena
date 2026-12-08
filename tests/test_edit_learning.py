@@ -30,7 +30,7 @@ async def send(athena: Athena, case_id: str, body: str, *, edit: str | None = No
     d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body=body, case_id=case_id, created_by="athena"))
     if edit is not None:
         d = athena.dispatcher.edit(d.id, body=edit, editor=editor)
-    return await athena.dispatcher.approve(d.id, editor, revision=d.revision)
+    return await athena.dispatcher.approve(d.id, editor, revision=d.revision, content_hash=d.content_hash)
 
 
 def test_edits_are_tagged_by_what_changed():
@@ -91,7 +91,7 @@ async def test_a_weekly_style_profile_is_approved_by_a_lead_and_used(tmp_path):
     d = next(x for x in athena.dispatcher.pending() if x.action and x.action["tool"] == APPLY_TOOL)
     assert d.required_level == 4 and "Greeting: \"Hi [name],\"" in d.body
     assert athena.learning.style_prompt(pid) is None  # not until a lead approves it
-    await athena.dispatcher.approve(d.id, "lead", revision=d.revision)
+    await athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash)
     with athena.db.session() as s:
         assert s.get(Product, pid).style_profile["verified_at"]
     assert "Sign-off: \"The Klasio team\"" in athena.learning.style_prompt(pid)

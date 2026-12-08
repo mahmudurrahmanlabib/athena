@@ -207,7 +207,8 @@ class Issues:
                 internal_summary=d.internal_summary, evidence=d.evidence, confidence=d.confidence, required_level=d.required_level,
                 action={**(d.action or {}), "file_as": target}, meta={**(d.meta or {}), "edited_from": d.id},
                 created_by=d.created_by, thread_key=d.thread_key)
-        return await self.athena.dispatcher.approve(d.id, approver, revision=d.revision, via=via, note=f"file as {as_}")
+        return await self.athena.dispatcher.approve(d.id, approver, revision=d.revision, content_hash=d.content_hash, via=via,
+                                                   note=f"file as {as_}")
 
     async def link_existing(self, draft_id: str, url: str, reviewer: str) -> Draft:
         """Don't file a duplicate: attach the case to the existing issue, and draft a "+N customers" comment on it."""

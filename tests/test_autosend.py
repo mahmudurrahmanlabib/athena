@@ -35,14 +35,36 @@ def _key(monkeypatch):
 
 
 def build(tmp_path: Any, *, on: bool = True, project: str = "all", person: str = "all", permitted: bool = True,
-          cap: int = 50, **features: bool) -> Athena:
+          cap: int = 50, checked: bool = True, **features: bool) -> Athena:
     cfg = make_config(tmp_path, products=["Klasio", "Dokan"], features={"accounts": True, "auto_send": on, **features})
     athena = Athena(cfg, client=FakeClient([]))
     with athena.db.session() as s:
         s.get(Product, klasio(athena)).settings = {"auto_send": project}
     for who in ("agent", "junior", "lead"):
         update_profile(athena.db, who, by="test", auto_send=person, auto_send_permitted=permitted, daily_send_cap=cap)
+    if checked:
+        stamp_claim_checks(athena)
     return athena
+
+
+PASSED_CHECK = {"status": "verified", "counts": {"supported": 1, "unsupported": 0, "unverifiable": 0}}
+
+
+def stamp_claim_checks(athena: Athena) -> None:
+    """Every reply these tests write passes the claim check (verification.py) on its revision, as a checker model's
+    clean result would, unless the test gives its own meta.verification. Auto-send needs that check."""
+    create = athena.dispatcher.create_draft
+
+    def create_draft(**kw: Any) -> Draft:
+        d = create(**kw)
+        if d.kind in ("reply", "info_request") and "verification" not in (kw.get("meta") or {}):
+            with athena.db.session() as s:
+                row = s.get(Draft, d.id)
+                row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, **PASSED_CHECK}}
+            d.meta = {**(d.meta or {}), "verification": {"revision": d.revision, **PASSED_CHECK}}
+        return d
+
+    athena.dispatcher.create_draft = create_draft  # type: ignore[method-assign]
 
 
 def klasio(athena: Athena) -> str:
@@ -167,6 +189,35 @@ async def test_a_scheduled_followup_from_the_supervisor(tmp_path):
     assert row.status == "scheduled"
     assert await athena.supervisor.autosend.tick(now() + DELAY + timedelta(seconds=1)) == 1
     assert len(sent_bodies(athena)) == 1 and "Just checking in" in sent_bodies(athena)[0]
+
+
+@pytest.mark.parametrize("check", [None, {"status": "not_verified", "reason": "timeout"},
+                                   {"status": "verified", "counts": {"supported": 1, "unsupported": 1}}, "old"])
+async def test_a_reply_without_a_clean_claim_check_on_its_revision_waits(tmp_path, check):
+    athena = build(tmp_path, checked=False)
+    case_id = await new_case(athena)
+    meta = {} if check is None else {"verification": {"revision": 0, **PASSED_CHECK} if check == "old" else {"revision": 1, **check}}
+    d = await reply(athena, case_id, meta=meta)
+    assert d.revision == 1 and rows(athena) == []
+    assert verdict(athena, d).reason == "not_verified" and audits(athena)[0].detail["reason"] == "not_verified"
+
+
+async def test_a_claim_check_that_turns_bad_after_scheduling_stops_the_send(tmp_path):
+    athena = build(tmp_path)
+    d = await reply(athena, await new_case(athena))
+    assert rows(athena)[0].status == "scheduled"
+    with athena.db.session() as s:
+        row = s.get(Draft, d.id)
+        row.meta = {**row.meta, "verification": {"revision": d.revision, "status": "verified", "counts": {"unsupported": 2}}}
+    assert await athena.supervisor.autosend.tick(now() + DELAY + timedelta(seconds=1)) == 0
+    assert rows(athena)[0].status == "skipped" and rows(athena)[0].reason.startswith("not_verified")
+    assert sent_bodies(athena) == []
+
+
+async def test_only_the_supervisors_own_templates_skip_the_confidence_and_claim_checks(tmp_path):
+    athena = build(tmp_path, checked=False)
+    d = await reply(athena, await new_case(athena), kind="followup", created_by="supervisor", confidence=None)
+    assert rows(athena) == [] and verdict(athena, d).reason == "low_confidence"  # the name alone isn't a template
 
 
 def test_plan_auto_send_is_a_plain_function(tmp_path):
@@ -357,7 +408,7 @@ async def test_everything_is_checked_again_when_due(tmp_path):
         case = s.get(Case, flagged.case_id)
         s.add(CaseFlag(org_id="test", case_id=case.id, customer_id=None, type="legal", reason="x", evidence=["x"], source="rule"))
     newer = athena.dispatcher.edit(edited.id, body=ANSWER + " P.S.", editor="agent")
-    await athena.dispatcher.approve(handled.id, "lead", revision=handled.revision)  # a person got there first
+    await athena.dispatcher.approve(handled.id, "lead", revision=handled.revision, content_hash=handled.content_hash)  # a person got there first
     with athena.db.session() as s:
         s.get(Case, reassigned.case_id).assignee = "lead"  # it no longer goes out in the agent's name
 
@@ -569,7 +620,7 @@ async def test_a_persons_approval_still_sends_when_the_check_fails(tmp_path, mon
     athena = build(tmp_path, on=False)
     d = await reply(athena, await new_case(athena))
     helpdesk_down(athena, monkeypatch)
-    done = await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    done = await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)
     assert done.status == "sent" and sent_bodies(athena) == [ANSWER]
 
 

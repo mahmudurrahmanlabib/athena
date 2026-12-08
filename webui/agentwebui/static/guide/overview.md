@@ -85,7 +85,7 @@ Your chats with Athena run on **your own** Claude Code (your Claude plan) or Cod
 |---|---|
 | `/inbox` | Open cases and incidents that need attention |
 | `/approvals` | Drafts waiting for approval |
-| `/approve <draft> [revision]` | Approve a draft |
+| `/approve <draft> <revision> <hash>` | Approve the draft `/approvals` showed you |
 | `/reject <draft> <note>` | Send a draft back with a note; Athena reworks it |
 | `/case <id>` | Show a case record |
 | `/work <id>` | Have Athena work a case now (uses the team AI) |

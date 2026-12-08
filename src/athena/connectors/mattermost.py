@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import Button, ChatBot, ChatMessage, Field, Posted, Row
+from .chat_bot import Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
 
 log = logging.getLogger("athena.mattermost")
 
@@ -93,7 +93,7 @@ class Mattermost(ChatBot):
         if outcome:
             attachment["text"] += f"\n\n{outcome}"
         else:
-            value = f"{draft['id']}:{draft['revision']}"
+            value = approval_key(draft)
             attachment["actions"] = [
                 {"id": "approve", "name": "Approve", "style": "primary", "integration": self._integration(APPROVE, value)},
                 {"id": "reject", "name": "Reject", "style": "danger", "integration": self._integration(REJECT, value)},

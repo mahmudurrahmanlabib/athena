@@ -47,9 +47,9 @@ async def test_a_stale_button_does_not_stall_polling(athena, monkeypatch):
     bot, calls = bot_for(athena, [-100], fail={("answerCallbackQuery", "cb-1"): "query is too old and response timeout expired"})
     card = {"chat": {"id": -100}, "message_id": 77}
     bot.updates += [  # type: ignore[attr-defined]
-        {"update_id": 10, "callback_query": {"id": "cb-1", "from": {"id": 111}, "data": f"r:{d1.id}:{d1.revision}", "message": card}},
+        {"update_id": 10, "callback_query": {"id": "cb-1", "from": {"id": 111}, "data": f"r:{d1.id}:{d1.revision}:{d1.content_hash[:16]}", "message": card}},
         {"update_id": 11, "callback_query": {"id": "cb-2", "from": {"id": 111}, "data": "r:boom:1", "message": card}},
-        {"update_id": 12, "callback_query": {"id": "cb-3", "from": {"id": 111}, "data": f"r:{d2.id}:{d2.revision}", "message": card}},
+        {"update_id": 12, "callback_query": {"id": "cb-3", "from": {"id": 111}, "data": f"r:{d2.id}:{d2.revision}:{d2.content_hash[:16]}", "message": card}},
     ]
     real = bot._on_decision
 
@@ -81,4 +81,4 @@ async def test_telegram_notices_hide_customer_emails_and_phones(athena):
     text = sent["text"]
     assert "priya@example.com" not in text and "1712-345678" not in text and "123-4567" not in text
     assert text.count("[email]") == 4 and text.count("[phone]") == 2
-    assert sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"a:{d.id}:{d.revision}"
+    assert sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"a:{d.id}:{d.revision}:{d.content_hash[:16]}"

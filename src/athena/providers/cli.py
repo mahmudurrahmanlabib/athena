@@ -199,10 +199,13 @@ class CliProvider(Provider):
     @staticmethod
     def run_environment(req: RunRequest) -> dict[str, str]:
         """A person's run: a few plain variables of the server's, their own folder as HOME and their own sign-in, and
-        nothing else (ai_connections.apply_env). The team's model: the server's environment, whose sign-in it uses."""
+        nothing else (ai_connections.apply_env). The team's model: the same plain variables plus the server's own AI
+        sign-ins (ai_connections.SCRUB) and Bedrock or Vertex settings, never its other keys (ATHENA_SECRET_KEY, the
+        database URL, connector tokens)."""
+        from ..ai_connections import SCRUB_ALL, apply_env, clean_env, team_cloud_env
+
         if req.env is None:
-            return {**os.environ, "NO_COLOR": "1"}
-        from ..ai_connections import apply_env
+            return {**clean_env(""), **team_cloud_env(), **{k: os.environ[k] for k in SCRUB_ALL if k in os.environ}, "NO_COLOR": "1"}
 
         return apply_env(req.env)
 

@@ -279,7 +279,10 @@ def test_an_action_is_withdrawn_after_a_newer_draft_or_a_status_change(tmp_path,
     athena = build(tmp_path)
     case_id = asyncio.run(new_case(athena))
     a1 = draft(athena, case_id, "action")
-    later(athena, Draft, draft(athena, case_id, "info_request").id)
+    later(athena, Draft, draft(athena, case_id, "info_request").id)  # another kind of draft leaves the action alone
+    later(athena, Draft, draft(athena, case_id, "action", action={"tool": "refund", "input": {}}).id)  # so does another action
+    assert check(athena, [a1.id]).reasons == {} and get(athena, a1.id).status == "pending"
+    later(athena, Draft, draft(athena, case_id, "action").id)  # a newer proposal of the same action replaces it
     assert check(athena, [a1.id]).reasons == {"newer_draft": 1}
 
     other = asyncio.run(new_case(athena, thread="t2", key="n1"))
@@ -372,7 +375,7 @@ def test_a_withdrawn_draft_cannot_be_approved_and_a_stale_revision_is_never_with
     set_case(athena, case_id, status="closed")
     check(athena, [d.id])
     with pytest.raises(DispatchError):
-        asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=d.revision))
+        asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash))
     assert get(athena, d.id).status == "superseded" and no_sends == []
     with athena.db.session() as s:
         assert not s.scalars(select(Approval).where(Approval.draft_id == d.id)).all()
@@ -388,7 +391,7 @@ def test_approve_and_check_at_the_same_moment_never_both_win(tmp_path, monkeypat
 
     async def approve_meanwhile(items):
         set_case(athena, case_id, status="investigating")
-        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)
         await real(items)
 
     monkeypatch.setattr(athena.recheck, "_read_live", approve_meanwhile)
@@ -639,7 +642,7 @@ def test_with_the_flag_off_an_old_action_is_approved_as_before(tmp_path):
     case_id = asyncio.run(new_case(athena))
     d = draft(athena, case_id, "action")
     age(athena, d.id, 48)
-    out = asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision))
+    out = asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash))
     assert out.status == "sent" and len(ran) == 1
 
 
@@ -670,7 +673,7 @@ def test_with_the_flag_on_an_old_action_is_refused_on_approval_and_stays_pending
     d = draft(athena, case_id, "action")
     age(athena, d.id, 25)
     with pytest.raises(DispatchError, match="out of date"):
-        asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision))
+        asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash))
     assert get(athena, d.id).status == "pending" and no_sends == []
     with athena.db.session() as s:
         assert not s.scalars(select(Approval).where(Approval.draft_id == d.id)).all()
@@ -678,7 +681,7 @@ def test_with_the_flag_on_an_old_action_is_refused_on_approval_and_stays_pending
     # editing doesn't make it fresh
     d2 = athena.dispatcher.edit(d.id, body="restart again", editor="lead")
     with pytest.raises(DispatchError):
-        asyncio.run(athena.dispatcher.approve(d2.id, "lead", revision=d2.revision))
+        asyncio.run(athena.dispatcher.approve(d2.id, "lead", revision=d2.revision, content_hash=d2.content_hash))
     assert get(athena, d2.id).status == "pending"
 
 
@@ -694,7 +697,7 @@ def test_with_the_flag_on_a_fresh_action_still_runs_on_approval(tmp_path):
     case_id = asyncio.run(new_case(athena))
     d = draft(athena, case_id, "action")
     age(athena, d.id, 2)
-    assert asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision)).status == "sent" and len(ran) == 1
+    assert asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash)).status == "sent" and len(ran) == 1
 
 
 def test_with_the_flag_on_a_draft_refused_because_its_case_closed_is_withdrawn(tmp_path, monkeypatch):
@@ -710,7 +713,7 @@ def test_with_the_flag_on_a_draft_refused_because_its_case_closed_is_withdrawn(t
 
         monkeypatch.setattr(athena.dispatcher, "execute", close_then_execute)
         with pytest.raises(DispatchError, match="closed"):
-            asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=d.revision))
+            asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash))
         after = get(athena, d.id)
         if on:
             assert after.status == "superseded" and after.meta[WITHDRAWN]["code"] == "case_closed"
@@ -868,3 +871,17 @@ def test_the_mcp_tool_checks_only_in_the_callers_scope_and_only_with_the_flag(sc
     assert RECHECK_TOOL not in tools_for(alex, athena)
     text, error = asyncio.run(call_tool(athena, alex, RECHECK_TOOL, {}))
     assert error and "isn't available" in text
+
+
+def test_the_cases_owner_hears_when_an_action_draft_is_withdrawn(tmp_path, no_sends):
+    from athena import notifications
+
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    set_case(athena, case_id, assignee="agent")
+    a1 = draft(athena, case_id, "action")
+    set_case(athena, case_id, status="awaiting_customer")
+    assert check(athena, [a1.id], actor="lead").reasons == {"status_changed": 1}
+    [item] = [i for i in notifications.for_principal(athena, athena.identity.get("agent")) if i["kind"] == "withdrawn"]
+    assert "restart" in item["title"] and "status changed" in item["detail"] and item["href"] == f"/cases/{case_id}"
+    assert not [i for i in notifications.for_principal(athena, athena.identity.get("lead")) if i["kind"] == "withdrawn"]
