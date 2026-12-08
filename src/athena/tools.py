@@ -64,15 +64,16 @@ class Toolbox:
         for name in [n for n, t in self.tools.items() if t.source == source]:
             del self.tools[name]
 
-    def definitions(self, extra: list[Tool] | None = None) -> list[dict[str, Any]]:
+    def definitions(self, extra: list[Tool] | None = None, origin: str | None = None) -> list[dict[str, Any]]:
+        """The tools a run from `origin` is offered: an MCP server limited to other runs (its `origins`) is left out."""
         # Sorted, so the tool block is byte-stable and the prompt prefix stays cached.
         tools = {**self.tools, **{t.name: t for t in extra or []}}
-        return [tools[n].to_api() for n in sorted(tools) if not tools[n].approved_only]
+        return [tools[n].to_api() for n in sorted(tools) if not tools[n].approved_only and tools[n].offered_to(origin)]
 
     async def call(self, name: str, tool_input: dict[str, Any], ctx: ToolContext, *,
                    permission: PermissionFn | None = None, extra: list[Tool] | None = None) -> ToolOutcome:
         tool = self.tools.get(name) or next((t for t in extra or [] if t.name == name), None)
-        if tool is None or tool.approved_only:
+        if tool is None or tool.approved_only or not tool.offered_to(ctx.origin):
             return ToolOutcome(f"Unknown tool '{name}'.", is_error=True)
         problem = _validate(tool.input_schema, tool_input)
         if problem:

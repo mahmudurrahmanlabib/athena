@@ -467,6 +467,20 @@ async def test_a_background_draft_is_still_a_candidate(tmp_path):
     assert sent_bodies(athena) == [ANSWER] and athena.dispatcher.get(d.id).status == "sent"
 
 
+async def test_a_background_draft_after_reading_the_products_code_waits_for_a_person(tmp_path):
+    from athena.code_tools import READ_MARK
+
+    athena = build(tmp_path)
+    case_id = await new_case(athena)
+    athena.db.kv_set(READ_MARK, case_id, 1.0)  # what code_search and read_file leave on a case they read code for
+    d = await draft_from(athena, ToolContext(origin="proactive", case_id=case_id), case_id)
+    v = verdict(athena, d)
+    assert v.plan is None and v.reason == "read_code"
+    assert rows(athena) == []
+    await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
+    assert sent_bodies(athena) == [] and athena.dispatcher.get(d.id).status == "pending"
+
+
 async def test_a_low_confidence_draft_is_held(tmp_path):
     athena = build(tmp_path)
     case_id = await new_case(athena)
