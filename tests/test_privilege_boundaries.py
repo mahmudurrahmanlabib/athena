@@ -668,3 +668,20 @@ def test_a_lead_cannot_move_a_connector_named_only_by_its_type(home, monkeypatch
         assert load_config(yaml_file).connectors[0].settings["url"] == "https://fs.example.com"
     finally:
         lead.__exit__(None, None, None)
+
+
+def test_only_an_admin_turns_the_override_off_or_on(home):
+    athena = configured(home)
+    athena.config_layer.remove_item("mcp_servers", "hosting", by="ada")
+    lead, admin = signed_in(athena, "lee@example.com", "lead"), signed_in(athena, "ada@example.com", "admin")
+    try:
+        token = csrf(lead.get("/settings/config?s=mcp_servers").text)
+        r = lead.post("/settings/config/switch", data={"token": token}, follow_redirects=False)  # unticked: off
+        assert r.status_code == 403
+        assert athena.config_layer.enabled() and all(s.name != "hosting" for s in athena.config_layer.effective().mcp_servers)
+        token = csrf(admin.get("/settings/config?s=mcp_servers").text)
+        r = admin.post("/settings/config/switch", data={"token": token}, follow_redirects=False)
+        assert r.status_code == 303 and not athena.config_layer.enabled()
+    finally:
+        lead.__exit__(None, None, None)
+        admin.__exit__(None, None, None)

@@ -502,6 +502,8 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     @app.post("/settings/config/switch", include_in_schema=False)
     async def switch(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
+        if p.role != "admin":  # off, every Admin override goes at once (a removed server back, a command undone)
+            raise HTTPException(403, "Only Admins turn the override on or off")
         on = form.get("enabled") == "on"
         before = layer.effective().model_dump(mode="json")
         try:
