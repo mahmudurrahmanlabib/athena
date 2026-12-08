@@ -6,7 +6,7 @@
 {% block content %}
 {%- set st = o.stats %}
 <div class="ov">
-  {% if not model_available %}{{ ui.callout("Athena has no model access right now. The supervisor keeps working (follow-ups, reply clocks, alerts), but cases wait for people.", 'warn', title="Supervisor only") }}{% endif %}
+  {% if model_callout %}{{ ui.callout(model_callout.text, 'warn', title=model_callout.title) }}{% endif %}
 
   <div class="ov-head">
     <div>

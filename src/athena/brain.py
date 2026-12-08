@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import ai_connections as personal_ai
+from . import model_health
 from .db import AgentRun, now
 from .providers import BrainUnavailable, Listener, NullListener, Provider, RunRequest, RunResult, make_provider
 from .tooling import Tool, ToolContext
@@ -169,10 +170,17 @@ class Brain:
                          cancel=cancel, extra_tools=extra_tools, env=run_env)
         try:
             await provider.run(req, result)
+        except BrainUnavailable as e:
+            self._finish(run, result, error=f"{type(e).__name__}: {e}"[:500])
+            if not own:  # the team's model can't be reached: /healthz and the console say so (model_health.py)
+                model_health.note_run(self.db, provider.describe(), str(e))
+            raise
         except BaseException as e:
             self._finish(run, result, error=f"{type(e).__name__}: {e}"[:500])
             raise
         self._finish(run, result)
+        if not own:
+            model_health.note_run(self.db, provider.describe(), None)
         return result
 
     def _finish(self, run: AgentRun, result: RunResult, error: str = "") -> None:

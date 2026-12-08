@@ -92,7 +92,12 @@ athena.example.com {
 
 - Set `web.public_url` so Telegram and Slack approval links point at the console.
 - Webhook endpoints: `/webhooks/<connector-name>`. Generic events: `POST /api/events` with `Authorization: Bearer $ATHENA_INTAKE_TOKEN`.
-- Health check: `GET /healthz`.
+- Health check: `GET /healthz`. It answers 200 while Athena runs. `model_available` is false while the team's model
+  can't run: it isn't set up, or its runs fail (a Claude Code or Codex sign-in that stopped working, no credits). Then
+  `model_reason` says why in a few fixed words, never the provider's own error text, and `model_down_since` says since
+  when. The next run that works clears both. When background drafts or claim checks run on each owner's own AI,
+  `owner_ai` counts people by state (`ready`, `failing`, `not_connected`, `switched_off`, `over_cap`) without naming
+  anyone. Settings → Health names them.
 - A full example deployment, weDevs' pilot, is in [`deploy/wedevs.example.yaml`](../deploy/wedevs.example.yaml) with its guide [`deploy/wedevs.md`](../deploy/wedevs.md). The guide covers the Slack app, Telegram alerts, FreeScout, Crisp, and AppSumo questions arriving from n8n through `/api/events`.
 
 ### Model providers in Docker
