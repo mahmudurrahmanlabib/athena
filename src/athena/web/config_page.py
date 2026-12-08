@@ -64,6 +64,24 @@ def programs(tree: Any) -> dict[str, Any]:
     return out
 
 
+REFS_WORDS = "Only Admins point a setting at an environment variable (${...}): it could show a server secret"
+
+
+def ref_leaves(tree: Any, prefix: str = "") -> dict[str, str]:
+    """Every string in these settings that names an environment variable (${VAR}), by where it sits."""
+    out: dict[str, str] = {}
+    if isinstance(tree, dict):
+        for k, v in tree.items():
+            out.update(ref_leaves(v, f"{prefix}.{k}" if prefix else str(k)))
+    elif isinstance(tree, list):
+        for i, v in enumerate(tree):
+            key = (v.get("name") or v.get("id")) if isinstance(v, dict) else None
+            out.update(ref_leaves(v, f"{prefix}[{key if key is not None else i}]"))
+    elif cl.has_ref(tree):
+        out[prefix] = tree
+    return out
+
+
 SOURCE_TONE = {"dashboard": "info", "environment": "muted", "athena.yaml": "", "setup wizard": "", "default": "muted"}
 ITEM_TITLE = {"models": ("label", "id"), "reviewers": ("name", "id"), "mcp_servers": ("name",), "connectors": ("name", "type")}
 ADD_HINT = {
@@ -192,6 +210,15 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         if any(v != now.get(k) for k, v in asked.items()):
             raise HTTPException(403, PROGRAMS_WORDS)
 
+    def refs_guard(p: Principal, wanted: Any, *before: Any) -> None:
+        """A ${VAR} is filled in from the server's environment, where every secret is: only an Admin adds one, or a Lead
+        could name ATHENA_SECRET_KEY in a plain setting and read it back. One already there, left as it is, is fine."""
+        if p.role == "admin":
+            return
+        known = [ref_leaves(tree) for tree in before]
+        if any(not any(k.get(path) == v for k in known) for path, v in ref_leaves(wanted).items()):
+            raise HTTPException(403, REFS_WORDS)
+
     async def posted(request: Request, p: Principal) -> Form:
         form = await request.form()
         items = [(k, v) for k, v in form.multi_items() if isinstance(v, str)]
@@ -234,6 +261,9 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
             src = self.source(segs)
             value = raw_get(self.running if src["source"] == "setup wizard" else self.eff, segs)
             value = None if value is cl.MISSING else value
+            raw = raw_get(self.raw, segs)
+            if spec.kind in ("text", "long", "lines") and ref_leaves(raw):  # ${VAR} as written: its value may be a secret
+                value = raw
             if spec.kind == "number" and isinstance(value, float) and value.is_integer():
                 value = int(value)  # 48, not 48.0
             f: dict[str, Any] = {"kind": spec.kind, "path": path, "id": slug(path), "label": spec.label, "help": spec.help,
@@ -399,6 +429,8 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
             cl.section(key)
             values = collect(key, form)
             programs_guard(p, None, before, values=values, also=(layer.merged_raw(),))
+            raw_now = layer.merged_raw()
+            refs_guard(p, values, {path: raw_get(raw_now, cl.parse_path(path)) for path in values})
             changed = layer.set_values(values, by=p.id)
         except ConfigError as e:
             return go(key, error=str(e), field=e.path)
@@ -465,6 +497,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 if not isinstance(value, dict):
                     raise ConfigError("Describe the new item as YAML settings, like the example")
                 programs_guard(p, {top: [value]}, {})  # a new item: anything it would run is new
+                refs_guard(p, value)
                 layer.add_item(top, value, by=p.id)
                 audit(p, "config.item_added", top=top, key=item_key(value, ITEM_FIELD.get(top, "name")))
         except ConfigError as e:
@@ -499,6 +532,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 if wanted.get("reviewers") != over.get("reviewers"):
                     reviewers_guard(p, "reviewers")
                 programs_guard(p, wanted, over)
+                refs_guard(p, wanted, over, layer.read_base())
         before = layer.effective().model_dump(mode="json")
         try:
             moved = layer.save_raw(text, by=p.id)

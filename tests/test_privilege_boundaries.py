@@ -3,8 +3,9 @@
 - Settings → Configuration: an MCP server's command, args and env, and the CLI providers' cli_path, are an Admin's to add
   or change (web/config_page.py programs_guard). A URL-only MCP server stays open to Leads.
 - /api/connectors: a freescout_mcp connector's command, args and env are an Admin's (connector_store.FORBIDDEN_FROM_API).
-- n8n workflow tools read only N8N_ variables, also for tools saved before that rule (automation/n8n.py).
+- n8n workflow tools read only ATHENA_N8N_ variables, also for tools saved before that rule (automation/n8n.py).
 - Who works a product needs the people permission and goes through the People guards (web/products.py).
+- A plain setting never names an environment variable a Lead could read back (web/config_page.py refs_guard).
 """
 
 from __future__ import annotations
@@ -373,3 +374,29 @@ def test_a_viewer_cannot_set_clear_confirm_or_dismiss_a_technical_level(tmp_path
     finally:
         vic.__exit__(None, None, None)
         sam.__exit__(None, None, None)
+
+
+# ----- ${VAR} references and secrets on the Configuration page ------------------------------------------------------
+
+
+def test_a_lead_cannot_read_a_server_secret_through_a_plain_setting(home):
+    athena = configured(home)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        token = csrf(lead.get("/settings/config?s=organization").text)
+        r = lead.post("/settings/config/section/organization",
+                      data={"token": token, "organization_name": "${ATHENA_SECRET_KEY}"}, follow_redirects=False)
+        assert r.status_code == 403 and "organization_name" not in override(home)
+        r = lead.post("/settings/config/raw", data={"token": token, "yaml": "organization_name: ${ATHENA_SECRET_KEY}\n"})
+        assert r.status_code == 403 and "organization_name" not in override(home)
+        # Already in the override (written before this rule): the page shows the reference, never the value.
+        athena.config_layer.set_values({"organization_name": "${ATHENA_SECRET_KEY}"}, by="ada")
+        page = lead.get("/settings/config?s=organization").text
+        assert "k" * 40 not in page and "${ATHENA_SECRET_KEY}" in page
+        # Saving the section with that reference left as it is goes through.
+        r = lead.post("/settings/config/section/organization",
+                      data={"token": token, "organization_name": "${ATHENA_SECRET_KEY}", "timezone": "UTC"},
+                      follow_redirects=False)
+        assert r.status_code == 303
+    finally:
+        lead.__exit__(None, None, None)
