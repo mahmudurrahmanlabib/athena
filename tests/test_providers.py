@@ -529,3 +529,19 @@ def test_the_team_models_cli_gets_its_sign_in_but_not_the_servers_other_keys(mon
                                                          permission=None, cancel=None, extra_tools=None))
     assert "ATHENA_SECRET_KEY" not in env and "FREESCOUT_API_KEY" not in env
     assert env["ANTHROPIC_API_KEY"] == "team-model-key" and env["PATH"] == "/usr/bin"
+
+
+def test_the_team_models_cli_keeps_the_cloud_settings_bedrock_or_vertex_need(monkeypatch):
+    cloud = {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": "fake-id", "AWS_SECRET_ACCESS_KEY": "fake",
+             "AWS_SESSION_TOKEN": "fake-session", "AWS_PROFILE": "team", "AWS_BEARER_TOKEN_BEDROCK": "fake-bearer",
+             "CLOUD_ML_REGION": "us-east5", "ANTHROPIC_VERTEX_PROJECT_ID": "team-project", "VERTEX_REGION_CLAUDE_4_0_OPUS": "europe-west1",
+             "ANTHROPIC_MODEL": "team-model", "ANTHROPIC_DEFAULT_SONNET_MODEL": "team-sonnet"}
+    for k, v in cloud.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://athena:secret@db/athena")
+    req = RunRequest(task="x", ctx=ToolContext(), history=[], listener=NullListener(), permission=None, cancel=None, extra_tools=None)
+    env = ClaudeCodeProvider.run_environment(req)
+    assert {k: env.get(k) for k in cloud} == cloud and "DATABASE_URL" not in env
+    # A person's own run never gets the server's cloud sign-in.
+    req.env = {}
+    assert not set(cloud) & set(ClaudeCodeProvider.run_environment(req))
