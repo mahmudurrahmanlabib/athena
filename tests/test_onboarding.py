@@ -430,10 +430,10 @@ def test_settings_validation():
 
 
 def test_brief_validation_keeps_only_cited_lines():
-    brief, dropped = validate_brief("## A\n- yes [kb_aaaaaaaaaaaa, kb_bbbbbbbbbbbb]\n- no\n## B\n- fake [kb_cccccccccccc]",
-                                    {"kb_aaaaaaaaaaaa"})
-    assert brief == "## A\n- yes [kb_aaaaaaaaaaaa]"
-    assert "## B" not in brief and dropped == ["- no", "- fake [kb_cccccccccccc]"]
+    brief, dropped = validate_brief("## What it is\n- yes [kb_aaaaaaaaaaaa, kb_bbbbbbbbbbbb]\n- no\n## How it works\n"
+                                    "- fake [kb_cccccccccccc]", {"kb_aaaaaaaaaaaa"})
+    assert brief == "## What it is\n- yes [kb_aaaaaaaaaaaa]"
+    assert "## How it works" not in brief and dropped == ["- no", "- fake [kb_cccccccccccc]"]
 
 
 def test_the_apply_tool_is_never_offered_to_a_model(tmp_path):
@@ -551,7 +551,9 @@ async def test_the_brief_is_built_from_public_entries_only(tmp_path):
     athena.brain.provider.client.script.append(response(text_block(json.dumps({  # type: ignore[attr-defined]
         "brief": f"## What it is\n- Online classes for schools [{ids['Klasio docs']}]\n"
                  f"## Plans, pricing and limits\n- Billed monthly, 20% off yearly [{ids['Billing']}, {ids['Limits']}]\n"
-                 f"- Starter: 3 classrooms [{ids['Limits']}]", "knowledge": [], "suggestions": {}}))))
+                 f"- Starter: 3 classrooms [{ids['Limits']}]\n"
+                 f"## Refunds within 90 days on request [{ids['Billing']}]\n- Starter: 3 classrooms [{ids['Limits']}]",
+        "knowledge": [], "suggestions": {}}))))
     await athena.onboarding.run(p.id, actor="lead")
     task = str(athena.brain.provider.client.requests[-1]["messages"][0]["content"])  # type: ignore[attr-defined]
     assert "cite only public entries, never an internal one" in task
@@ -560,3 +562,4 @@ async def test_the_brief_is_built_from_public_entries_only(tmp_path):
     assert "Billed monthly" not in prod.brief and ids["Billing"] not in prod.brief
     assert "Starter: 3 classrooms" in prod.brief and "Online classes" in prod.brief
     assert any("Billed monthly" in line for line in prod.brief_meta["dropped_uncited"])
+    assert "Refunds within 90 days" not in prod.brief  # a heading is only ever one of the brief's sections
