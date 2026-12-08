@@ -199,6 +199,7 @@ FEATURES: dict[str, str] = {
     "customer_technical_level": "A person sets each customer's technical level (beginner, intermediate, expert) and replies are written to match; Athena may only suggest one for a person to confirm (technical_level.py)",
     "draft_verification": "Before reviewers see a customer reply, a second model checks each claim in it against the draft's evidence; unsupported claims lower its confidence and add a warning (verification.py)",
     "recheck_approvals": "Waiting approvals kept current: resolving or closing a case withdraws its drafts that no longer apply, an action draft older than recheck.action_max_age_hours is refused on approval, and the scheduled check (recheck.scheduled) withdraws closed, answered or gone drafts (recheck.py)",
+    "inbound_webhooks": "Managed inbound webhook endpoints at /webhooks/in/<id>: a secret per sender, bound to one inbox, with Crisp and Chatwoot presets or a JSON field mapping",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -247,6 +248,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "customer_technical_level": (),
     "draft_verification": ("team_ai",),
     "recheck_approvals": (),
+    "inbound_webhooks": (),
 }
 
 

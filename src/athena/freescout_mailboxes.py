@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func, select
 
 from .db import Case, Database, Product
+from .db_inbound import WEBHOOK_REF
 from .products import slugify
 
 if TYPE_CHECKING:
@@ -137,7 +138,8 @@ def db_products(db: Database) -> list[Product]:
 def unknown(db: Database, connector: str, *, skip: set[str] | frozenset[str] = frozenset(), limit: int = 20) -> list[str]:
     """Conversation ids (thread_ref) of this connector's cases whose mailbox isn't known yet, newest activity first."""
     with db.session() as s:
-        stmt = select(Case.thread_ref).where(Case.source == connector, Case.mailbox_id.is_(None), Case.thread_ref.is_not(None))
+        stmt = select(Case.thread_ref).where(Case.source == connector, Case.mailbox_id.is_(None), Case.thread_ref.is_not(None),
+                                      ~Case.thread_ref.startswith(WEBHOOK_REF))
         if skip:
             stmt = stmt.where(Case.thread_ref.not_in(sorted(skip)))
         return [r for r in s.scalars(stmt.order_by(Case.last_activity_at.desc()).limit(limit)) if r]

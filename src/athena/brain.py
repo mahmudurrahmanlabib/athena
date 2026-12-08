@@ -11,6 +11,7 @@ from . import ai_connections as personal_ai
 from . import model_health
 from .db import AgentRun, now
 from .providers import BrainUnavailable, Listener, NullListener, Provider, RunRequest, RunResult, make_provider
+from .redact import redact
 from .tooling import Tool, ToolContext
 
 if TYPE_CHECKING:
@@ -165,7 +166,7 @@ class Brain:
         with self.db.session() as s:
             s.add(run)
         ctx.run_id = run.id
-        req = RunRequest(task=task, ctx=ctx, history=list(history or []), listener=listener or NullListener(),
+        req = RunRequest(task=redact(task), ctx=ctx, history=list(history or []), listener=listener or NullListener(),
                          permission=permission if provider.supports_permission else None,
                          cancel=cancel, extra_tools=extra_tools, env=run_env)
         try:

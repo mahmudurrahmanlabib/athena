@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 
 from .db import Approval, Case, Draft, Message, ScheduledJob, now
+from .db_inbound import has_reply_channel
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
 from .helpdesk import team_answered
 from .policy import Level
@@ -131,7 +132,8 @@ def tools(athena: Athena) -> list[Tool]:
                 case.needs_attention = True
                 s.add(Message(case_id=case_id, direction="internal", author="athena",
                               body=f"Not closed: {why}. The case stays open."))
-            connector, thread_ref = case.connector, case.thread_ref
+            connector = case.connector
+            thread_ref = case.thread_ref if has_reply_channel(case.thread_ref, case.meta) else None  # a webhook's case: nothing to close remotely
             category = (d.meta or {}).get("no_reply", {}).get("category") or i.get("category")
             reason = (d.meta or {}).get("no_reply", {}).get("reason") or i.get("reason") or ""
         if why:
