@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, select
 
-from . import no_reply, permissions
+from . import model_health, no_reply, permissions
 from .db import AgentRun, Case, Customer, Draft, Incident, Knowledge, Message, now
 from .identity import SEE_ALL_ROLES
 from .knowledge_coverage import coverage
@@ -66,7 +66,7 @@ def duty(athena: Athena, at: datetime | None = None) -> dict[str, Any]:
     interval = float(athena.config.proactive.interval_seconds)
     row = athena.db.kv_get("supervisor", "last_tick") or {}
     last = _parse(row.get("at"))
-    model = bool(athena.brain.available)
+    model = bool(model_health.team_model(athena)["available"])
     if last is None:
         return {"state": "waiting", "label": "Waiting for the first check", "last_tick": None, "next_in": None,
                 "interval": interval, "model": model}
@@ -361,8 +361,9 @@ def checklist(athena: Athena, principal: Principal, *, proposed: int | None = No
         items.append({"key": "project", "done": has_products, "href": "/products",
                       "label": "Your first product is set up" if has_products else "Add your first product"})
     if admin:
-        items.append({"key": "model", "done": bool(athena.brain.available), "href": "/settings/health",
-                      "label": "Athena can reach her model" if athena.brain.available else "Give Athena a model"})
+        model_ok = bool(model_health.team_model(athena)["available"])
+        items.append({"key": "model", "done": model_ok, "href": "/settings/health",
+                      "label": "Athena can reach her model" if model_ok else "Give Athena a model"})
         inbox = bool(athena.connectors.with_capability("deliver"))
         items.append({"key": "inbox", "done": inbox, "href": "/settings/connectors",
                       "label": "A customer inbox is connected" if inbox else "Connect a customer inbox"})
@@ -399,7 +400,7 @@ def system_status(athena: Athena, at: datetime | None = None) -> dict[str, Any]:
     at = at or now()
     rows: list[dict[str, Any]] = []
     bad = 0
-    model_ok = bool(athena.brain.available)
+    model_ok = bool(model_health.team_model(athena)["available"])
     bad += 0 if model_ok else 1
     rows.append({"name": "Model", "brand": _model_brand(athena), "icon": "cpu", "ok": model_ok,
                  "value": "Ready" if model_ok else "No model access"})

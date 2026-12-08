@@ -15,6 +15,7 @@ working still looks available, so for seven hours every run failed while `/healt
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from .db import now
@@ -24,7 +25,10 @@ if TYPE_CHECKING:
     from .runtime import Athena
 
 NS = "health"
-RUNS_KEY = "team_runs"  # {provider.describe(): {"since", "reason"}} while that team model's runs can't reach it
+RUNS_KEY = "team_runs"  # {provider.describe(): {"since", "last", "reason"}} while that team model's runs can't reach it
+# A failure nobody has repeated for this long no longer counts: the model may have been fixed while nothing ran on it
+# (Background mode "Each owner's own AI", a restart after a new sign-in), and health must not stay red for good.
+STALE_AFTER = timedelta(hours=1)
 
 # Why a team model can't run, as a short code: the same few words for /healthz, Health and the claim-check badge.
 WORDS = {
@@ -67,10 +71,20 @@ def note_run(db: Any, model: str, error: str | None) -> None:
         if model in runs:
             db.kv_set(NS, RUNS_KEY, {k: v for k, v in runs.items() if k != model})
         return
-    since = (runs.get(model) or {}).get("since") or now().isoformat() + "Z"
-    entry = {"since": since, "reason": forget_known(str(error))[:300]}
-    if runs.get(model) != entry:
-        db.kv_set(NS, RUNS_KEY, {**runs, model: entry})
+    stamp = now().isoformat() + "Z"
+    since = (runs.get(model) or {}).get("since") or stamp
+    db.kv_set(NS, RUNS_KEY, {**runs, model: {"since": since, "last": stamp, "reason": forget_known(str(error))[:300]}})
+
+
+def _fresh(entry: Any) -> bool:
+    """A failure entry still counts: it has a start, and its last failure (or its start, for older entries) is recent."""
+    if not isinstance(entry, dict) or not entry.get("since"):
+        return False
+    try:
+        last = datetime.fromisoformat(str(entry.get("last") or entry["since"]).removesuffix("Z"))
+    except ValueError:
+        return True
+    return now() - last < STALE_AFTER
 
 
 def team_model(athena: Athena) -> dict[str, Any]:
@@ -78,15 +92,14 @@ def team_model(athena: Athena) -> dict[str, Any]:
     why (`reason` in the provider's words for signed-in pages, `words` from WORDS for anyone) and since when."""
     brain = athena.brain
     model = brain.describe()
-    reason, since = None, None
-    if not brain.available:
+    failing = (athena.db.kv_get(NS, RUNS_KEY) or {}).get(model)
+    down = athena.db.kv_get(NS, "brain_down")  # the tick found it unreachable (runtime.brain_down)
+    found = failing if _fresh(failing) else (down if isinstance(down, dict) and down.get("since") else None)
+    reason, since = None, (found or {}).get("since")
+    if not brain.available:  # the provider's own cool-down after a failed run, or nothing configured
         reason = brain.provider.unavailable_reason or "no model access"
-    else:
-        failing = (athena.db.kv_get(NS, RUNS_KEY) or {}).get(model)
-        down = athena.db.kv_get(NS, "brain_down")  # the tick found it unreachable (runtime.brain_down)
-        found = failing or (down if isinstance(down, dict) and down.get("since") else None)
-        if found:
-            reason, since = str(found.get("reason") or "no reason given"), found.get("since")
+    elif found:
+        reason = str(found.get("reason") or "no reason given")
     if reason is None:
         return {"model": model, "available": True, "reason": None, "code": None, "words": None, "since": None}
     code = reason_code(reason)

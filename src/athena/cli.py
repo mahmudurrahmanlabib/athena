@@ -426,6 +426,7 @@ def cmd_prune_unqueued(args: argparse.Namespace) -> None:
             backup_sqlite(Path(url.database), target)
             verify(target)
         except BackupError as e:
+            target.unlink(missing_ok=True)
             sys.exit(f"athena prune-unqueued: the backup failed, so nothing was deleted: {e}")
         print(f"Backed up to {target}")
     elif not args.backed_up:

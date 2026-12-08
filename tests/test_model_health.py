@@ -148,3 +148,39 @@ async def test_a_claim_check_on_a_signed_out_team_cli_says_not_signed_in(tmp_pat
         row = s.scalars(select(AuditEvent).where(AuditEvent.action == "draft.not_verified")).one()
     assert row.detail["reason"] == "not_signed_in"
 
+
+
+def test_outage_start_shows_during_the_providers_cool_down_too(tmp_path, monkeypatch):
+    """After a failed run the provider marks itself unavailable for a while; the outage's start must not blink to null."""
+    from athena import model_health
+    athena = build(tmp_path, monkeypatch)
+    model = athena.brain.describe()
+    model_health.note_run(athena.db, model, SIGNED_OUT)
+    athena.brain.provider.mark_unavailable(SIGNED_OUT)
+    state = model_health.team_model(athena)
+    assert state["available"] is False and state["since"]
+
+
+def test_an_old_failure_nobody_repeated_stops_counting(tmp_path, monkeypatch):
+    """Fixed while nothing ran on the team model (owner_ai mode, a restart): health doesn't stay red for good."""
+    from datetime import timedelta
+
+    from athena import model_health
+    from athena.db import now
+    athena = build(tmp_path, monkeypatch)
+    model = athena.brain.describe()
+    old = (now() - timedelta(hours=2)).isoformat() + "Z"
+    athena.db.kv_set(model_health.NS, model_health.RUNS_KEY, {model: {"since": old, "last": old, "reason": SIGNED_OUT}})
+    assert model_health.team_model(athena)["available"] is True
+    model_health.note_run(athena.db, model, SIGNED_OUT)  # it fails again: the outage keeps its first start
+    state = model_health.team_model(athena)
+    assert state["available"] is False and state["since"] == old
+
+
+def test_overview_status_agrees_with_the_health_check(tmp_path, monkeypatch):
+    from athena import model_health, overview
+    athena = build(tmp_path, monkeypatch)
+    model_health.note_run(athena.db, athena.brain.describe(), SIGNED_OUT)
+    assert model_health.team_model(athena)["available"] is False
+    src = overview.__file__
+    assert "brain.available" not in open(src).read()

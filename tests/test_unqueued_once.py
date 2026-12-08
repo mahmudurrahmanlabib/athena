@@ -7,7 +7,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from athena.db import AuditEvent, Case, now
+from athena.db import AuditEvent, Case, Message, now
 
 from conftest import message_event
 
@@ -54,7 +54,6 @@ def test_prune_unqueued_backs_up_then_keeps_the_first_row_of_each_idle_stretch(t
     from pathlib import Path
 
     from athena import cli
-    from athena.db import Message
     from athena.runtime import Athena
 
     home = tmp_path / "home"
@@ -82,3 +81,26 @@ def test_prune_unqueued_backs_up_then_keeps_the_first_row_of_each_idle_stretch(t
     assert kept == [start, start + timedelta(minutes=31)]
     backups = list((home / "backups").glob("athena-before-prune-unqueued-*.db"))
     assert len(backups) == 1 and Path(backups[0]).stat().st_size > 0
+
+
+def test_a_reply_polled_after_the_earlier_row_still_starts_a_new_stretch(tmp_path):
+    """The helpdesk's time on the message is before the first row (poll lag, clock skew); our ingest row is after it."""
+    from athena.retention import repeated_unqueued
+    from athena.runtime import Athena
+
+    from conftest import make_config
+    athena = Athena(make_config(tmp_path))
+    with athena.db.session() as s:
+        c = Case(org_id="test", kind="customer", title="Help")
+        s.add(c)
+        s.flush()
+        case_id = c.id
+    start = now() - timedelta(days=1)
+    with athena.db.session() as s:
+        s.add(AuditEvent(org_id="test", actor="athena", action="case.unqueued", case_id=case_id, created_at=start + timedelta(seconds=30)))
+    with athena.db.session() as s:
+        s.add(Message(case_id=case_id, direction="inbound", body="Still broken", created_at=start + timedelta(seconds=15)))
+        s.add(AuditEvent(org_id="test", actor="freescout", action="case.message", case_id=case_id, created_at=start + timedelta(seconds=40)))
+    with athena.db.session() as s:
+        s.add(AuditEvent(org_id="test", actor="athena", action="case.unqueued", case_id=case_id, created_at=start + timedelta(minutes=5)))
+    assert repeated_unqueued(athena.db) == (2, [])

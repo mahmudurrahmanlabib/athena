@@ -271,14 +271,24 @@ def repeated_unqueued(db: Any) -> tuple[int, list[int]]:
                          .where(AuditEvent.action == "case.unqueued", AuditEvent.case_id.is_not(None))
                          .order_by(AuditEvent.case_id, AuditEvent.created_at, AuditEvent.id)).all()
         inbound: dict[str, list[datetime]] = {}
-        for case_id, at in s.execute(select(Message.case_id, Message.created_at).where(Message.direction == "inbound")):
+        cases = {case_id for _, case_id, _ in rows}
+        for case_id, at in s.execute(select(Message.case_id, Message.created_at).where(Message.direction == "inbound",
+                                                                                     Message.case_id.in_(cases))):
             inbound.setdefault(case_id, []).append(at)
+        # Ingest is also audited with our own clock and id order (events.py): a message written on the helpdesk just
+        # before an earlier row, but polled after it, still starts a new stretch.
+        ingested: dict[str, list[int]] = {}
+        for row_id, case_id in s.execute(select(AuditEvent.id, AuditEvent.case_id).where(
+                AuditEvent.action.in_(("case.message", "case.reopened", "case.created")), AuditEvent.case_id.in_(cases))):
+            ingested.setdefault(case_id, []).append(row_id)
     repeats: list[int] = []
-    last: tuple[str, datetime] | None = None
+    last: tuple[str, datetime, int] | None = None
     for row_id, case_id, at in rows:
-        if last is not None and last[0] == case_id and not any(last[1] < t <= at for t in inbound.get(case_id, ())):
+        if last is not None and last[0] == case_id \
+                and not any(last[1] < t <= at for t in inbound.get(case_id, ())) \
+                and not any(last[2] < i < row_id for i in ingested.get(case_id, ())):
             repeats.append(row_id)
-        last = (case_id, at)
+        last = (case_id, at, row_id)
     return len(rows), repeats
 
 
