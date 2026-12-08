@@ -327,7 +327,7 @@ def test_the_handoff_quests_and_incident_tool_stay_in_the_persons_products(world
     the knowledge permission, not the approval level."""
     from datetime import timedelta
 
-    from athena.db import Case, Incident, Knowledge, TeamMember, now
+    from athena.db import Case, Incident, Knowledge, ScheduledJob, TeamMember, now
     from athena.tooling import ToolContext
 
     athena, cases, products, _ = world
@@ -340,13 +340,15 @@ def test_the_handoff_quests_and_incident_tool_stay_in_the_persons_products(world
         s.get(Case, cases["dokan"]).incident_id = inc.id
         s.add(Knowledge(org_id=athena.config.organization_id, title="Quiz retakes", body="Allowed twice.", status="proposed",
                         product_id=products["klasio"]))
+        s.add(ScheduledJob(case_id=cases["dokan"], kind="followup_1", due_at=now() + timedelta(hours=2), dedupe_key="fu-dokan"))
         incident_id = inc.id
     athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=cases["dokan"], required_level=1)
     kim, lou = athena.identity.get("kim"), athena.identity.get("lou")
     member = TeamMember(timezone="UTC")
     text = athena.team.handoff(member, kim, now())
-    assert "1 case waiting on customers" in text and "0 approvals pending" in text
-    assert "2 cases waiting on customers" in athena.team.handoff(member, lou, now())
+    assert "1 case waiting on customers" in text and "0 approvals pending" in text and "0 promised updates due" in text
+    text = athena.team.handoff(member, lou, now())
+    assert "2 cases waiting on customers" in text and "1 promised update due" in text
     snap = asyncio.run(athena.toolbox.call("get_incident", {"incident_id": incident_id}, ToolContext(origin="slack", operator="kim")))
     assert cases["dokan"] not in snap.content
     snap = asyncio.run(athena.toolbox.call("get_incident", {"incident_id": incident_id}, ToolContext(origin="slack", operator="lou")))
