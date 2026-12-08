@@ -555,3 +555,18 @@ def test_saving_one_setting_leaves_untouched_references_out_of_the_override(home
     saved = yaml.safe_load((home / "athena.override.yaml").read_text())
     assert saved["mcp_servers"] == [{"name": "hosting", "level": 2}]
 
+
+def test_athena_data_dir_is_where_the_override_is_looked_for(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    monkeypatch.delenv("ATHENA_OVERRIDE", raising=False)
+    conf, data = tmp_path / "conf", tmp_path / "volume"
+    conf.mkdir()
+    data.mkdir()
+    (conf / "athena.yaml").write_text(YAML.format(data="./data"))
+    (data / "athena.override.yaml").write_text("organization_name: From the volume\n")
+    monkeypatch.setenv("ATHENA_DATA_DIR", str(data))
+    cfg = load_config(conf / "athena.yaml")
+    assert cfg.organization_name == "From the volume" and cfg.data_dir == str(data)
+    athena = Athena(cfg, client=FakeClient([]))
+    assert athena.config_layer.override_file == data / "athena.override.yaml"
+    assert athena.config_layer.pending_restart() == []

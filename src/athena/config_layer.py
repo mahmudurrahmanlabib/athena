@@ -504,6 +504,8 @@ class ConfigLayer:
         cfg = Config.model_validate(_interpolate(raw, self.environ() if env is None else env))
         if os.environ.get("ATHENA_DATABASE_URL"):
             cfg.database_url = os.environ["ATHENA_DATABASE_URL"]
+        if os.environ.get("ATHENA_DATA_DIR"):  # as load_config does
+            cfg.data_dir = os.environ["ATHENA_DATA_DIR"]
         return cfg
 
     def effective(self) -> Config:
