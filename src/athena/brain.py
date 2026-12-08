@@ -33,7 +33,10 @@ def load_system_prompt(config: Config) -> str:
         parts[care] = parts[care].rstrip("\n") + "\n\n" + (SKILLS_DIR / "customer-technical-level.md").read_text()
     # Without organization_name Athena names no company, so it never invents one or repeats a placeholder.
     lines = [f"You work for {config.organization_name}."] if config.organization_name else []
-    lines.append(f"Sign customer messages as \"{config.policy.team_name}\".")
+    # A case on a helpdesk that adds its own signature says so in its <product_voice> block (product_voice.py), and
+    # that rule wins: this line must not read as an instruction to sign there too.
+    lines.append(f"Sign customer messages as \"{config.policy.team_name}\", unless the case's sign-off rule says otherwise. "
+                 "Where it says the helpdesk adds its own signature, end with the closing line only and write no name.")
     if config.products:
         lines.append(f"Supported products: {', '.join(config.products)}.")
     parts.append(("# Organization" if config.organization_name else "# Your team") + "\n\n" + " ".join(lines))
