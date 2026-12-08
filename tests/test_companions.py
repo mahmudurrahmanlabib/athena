@@ -105,7 +105,7 @@ def test_a_stricter_policy_waits_for_a_reviewer(athena):
     pid = athena.products.all()[0].id
     draft = asyncio.run(athena.kuma.request(pid, ["https://app.klasio.example.com"], by="lead"))
     assert draft.status == "pending" and fake.added == []
-    asyncio.run(athena.dispatcher.approve(draft.id, "lead", revision=draft.revision))
+    asyncio.run(athena.dispatcher.approve(draft.id, "lead", revision=draft.revision, content_hash=draft.content_hash))
     assert fake.added == [("Klasio app", "https://app.klasio.example.com")]
 
 

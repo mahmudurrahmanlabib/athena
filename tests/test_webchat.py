@@ -170,7 +170,7 @@ def test_slash_commands_approve_as_the_signed_in_reviewer(setup):
     case_id = asyncio.run(athena.ingest(message_event())).case_id
     d = athena.dispatcher.create_draft(kind="reply", body="Try clearing the cache", case_id=case_id)
     assert d.id in texts(chunks(chat(client, [user("/approvals")])))
-    assert "Approved" in texts(chunks(chat(client, [user(f"/approve {d.id}", id="u2")], id="chat-b")))
+    assert "Approved" in texts(chunks(chat(client, [user(f"/approve {d.id} {d.revision} {d.content_hash[:16]}", id="u2")], id="chat-b")))
     assert channel.sent[-1].body == "Try clearing the cache"
     with athena.db.session() as s:
         assert s.scalars(select(AuditEvent).where(AuditEvent.action.like("%approv%"))).first().actor == "agent"

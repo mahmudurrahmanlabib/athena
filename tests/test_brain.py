@@ -65,8 +65,8 @@ async def test_high_level_tool_is_queued_for_approval_then_runs(athena):
     from athena.dispatch import DispatchError
 
     with pytest.raises(DispatchError):
-        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)  # L3 reviewer
-    d = await athena.dispatcher.approve(d.id, "lead", revision=d.revision)
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)  # L3 reviewer
+    d = await athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash)
     assert d.status == "sent" and calls == [{"site": "shop.example.com"}]
 
 

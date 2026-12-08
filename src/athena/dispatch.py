@@ -77,6 +77,19 @@ class DispatchError(Exception):
     pass
 
 
+HASH_PREFIX = 16  # what chat buttons and typed commands carry: Telegram allows 64 bytes of button data
+
+
+def short_hash(draft_hash: str | None) -> str:
+    return (draft_hash or "")[:HASH_PREFIX]
+
+
+def hash_matches(shown: str | None, draft_hash: str | None) -> bool:
+    """The hash a reviewer was shown, whole or its first HASH_PREFIX characters, against the draft's current one."""
+    shown = (shown or "").strip().lower()
+    return bool(draft_hash) and len(shown) >= HASH_PREFIX and draft_hash.startswith(shown)
+
+
 def content_hash(*, body: str, subject: str | None, connector: str | None, destination: str | None,
                  action: dict[str, Any] | None) -> str:
     blob = json.dumps({"body": body, "subject": subject, "connector": connector, "destination": destination,
@@ -321,9 +334,12 @@ class Dispatcher:
             if case is not None and not has_reply_channel(case.thread_ref, case.meta):
                 raise DispatchError(NO_CHANNEL)
 
-    async def approve(self, draft_id: str, approver: str, *, revision: int, content_hash: str | None = None,
+    async def approve(self, draft_id: str, approver: str, *, revision: int, content_hash: str,
                       via: str = "web", note: str = "", strict_helpdesk_check: bool = False) -> Draft:
-        """`strict_helpdesk_check` (auto-send): when the helpdesk can't say whether a teammate already answered, refuse
+        """Approve the revision and content the reviewer saw: both are required, so nobody approves whatever happens to be
+        current. Chat buttons and typed commands carry the first HASH_PREFIX characters of the hash (`short_hash`).
+
+        `strict_helpdesk_check` (auto-send): when the helpdesk can't say whether a teammate already answered, refuse
         and leave the draft pending for a person. Checked here first, before the draft is marked approved, so a refusal
         changes nothing. A person's own approval keeps the old behavior: the send goes ahead."""
         if strict_helpdesk_check and (who := await self._already_answered(draft_id, strict=True)) is not None:
@@ -342,7 +358,7 @@ class Dispatcher:
             if d.status != "pending":
                 raise DispatchError(f"draft is {d.status}; nothing to approve")
             self._check_channel(s, d)
-            if revision != d.revision or (content_hash and content_hash != d.content_hash):
+            if revision != d.revision or not hash_matches(content_hash, d.content_hash):
                 raise DispatchError("stale approval: the draft changed since you reviewed it")
             if d.created_by == approver and d.required_level >= Level.RESTRICTED:
                 raise DispatchError("restricted actions need a reviewer other than the author")

@@ -220,7 +220,7 @@ def test_athenas_own_reply_is_not_counted_as_the_teams(tmp_path, monkeypatch, fa
     poll(athena)
     case = case_for(athena, "11")
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed in 2.4.1.", case_id=case.id)
-    asyncio.run(athena.dispatcher.approve(d.id, "lou", revision=1))
+    asyncio.run(athena.dispatcher.approve(d.id, "lou", revision=1, content_hash=d.content_hash))
     assert athena.dispatcher.get(d.id).status == "sent"
     thread(fake, 11, "message", minutes_ago=0.1, user=4, thread_id=9001)  # FreeScout shows Athena's post (Resource-ID 9001)
     poll(athena)
@@ -240,7 +240,7 @@ def test_a_reply_seen_by_the_poll_sets_athenas_draft_aside(tmp_path, monkeypatch
     assert athena.dispatcher.get(d.id).status == "superseded"
     fake.calls.clear()
     with pytest.raises(DispatchError):
-        asyncio.run(athena.dispatcher.approve(d.id, "lou", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "lou", revision=1, content_hash=d.content_hash))
     assert posted_replies(fake) == []
 
 
@@ -253,7 +253,7 @@ def test_approving_after_a_reply_the_poll_hasnt_seen_sends_nothing(tmp_path, mon
     thread(fake, 11, "message", minutes_ago=0.5)  # a teammate answered a moment ago; no poll since
     sam = signed_in(athena, "sam@example.com")
     try:
-        r = sam.post(f"/api/drafts/{d.id}/approve", json={"revision": 1})
+        r = sam.post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash})
         assert r.status_code in (409, 422), r.text
         assert "already answered" in r.json()["detail"]
     finally:

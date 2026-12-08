@@ -1116,7 +1116,8 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             if prp is None or prp.draft_id != str(form.get("draft_id") or ""):
                 return go(back, error="This version was replaced. Check the new one, then approve.")
             try:
-                await athena.dispatcher.approve(prp.draft_id, r.id, revision=int(str(form.get("revision") or "0") or 0), via="web")
+                await athena.dispatcher.approve(prp.draft_id, r.id, revision=int(str(form.get("revision") or "0") or 0),
+                                                content_hash=str(form.get("content_hash") or ""), via="web")
             except DispatchError as e:
                 return go(back, error=str(e))
             if setup:

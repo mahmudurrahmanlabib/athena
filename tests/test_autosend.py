@@ -408,7 +408,7 @@ async def test_everything_is_checked_again_when_due(tmp_path):
         case = s.get(Case, flagged.case_id)
         s.add(CaseFlag(org_id="test", case_id=case.id, customer_id=None, type="legal", reason="x", evidence=["x"], source="rule"))
     newer = athena.dispatcher.edit(edited.id, body=ANSWER + " P.S.", editor="agent")
-    await athena.dispatcher.approve(handled.id, "lead", revision=handled.revision)  # a person got there first
+    await athena.dispatcher.approve(handled.id, "lead", revision=handled.revision, content_hash=handled.content_hash)  # a person got there first
     with athena.db.session() as s:
         s.get(Case, reassigned.case_id).assignee = "lead"  # it no longer goes out in the agent's name
 
@@ -620,7 +620,7 @@ async def test_a_persons_approval_still_sends_when_the_check_fails(tmp_path, mon
     athena = build(tmp_path, on=False)
     d = await reply(athena, await new_case(athena))
     helpdesk_down(athena, monkeypatch)
-    done = await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    done = await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)
     assert done.status == "sent" and sent_bodies(athena) == [ANSWER]
 
 

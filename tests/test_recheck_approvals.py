@@ -372,7 +372,7 @@ def test_a_withdrawn_draft_cannot_be_approved_and_a_stale_revision_is_never_with
     set_case(athena, case_id, status="closed")
     check(athena, [d.id])
     with pytest.raises(DispatchError):
-        asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=d.revision))
+        asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash))
     assert get(athena, d.id).status == "superseded" and no_sends == []
     with athena.db.session() as s:
         assert not s.scalars(select(Approval).where(Approval.draft_id == d.id)).all()
@@ -388,7 +388,7 @@ def test_approve_and_check_at_the_same_moment_never_both_win(tmp_path, monkeypat
 
     async def approve_meanwhile(items):
         set_case(athena, case_id, status="investigating")
-        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)
         await real(items)
 
     monkeypatch.setattr(athena.recheck, "_read_live", approve_meanwhile)
@@ -639,7 +639,7 @@ def test_with_the_flag_off_an_old_action_is_approved_as_before(tmp_path):
     case_id = asyncio.run(new_case(athena))
     d = draft(athena, case_id, "action")
     age(athena, d.id, 48)
-    out = asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision))
+    out = asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash))
     assert out.status == "sent" and len(ran) == 1
 
 
@@ -670,7 +670,7 @@ def test_with_the_flag_on_an_old_action_is_refused_on_approval_and_stays_pending
     d = draft(athena, case_id, "action")
     age(athena, d.id, 25)
     with pytest.raises(DispatchError, match="out of date"):
-        asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision))
+        asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash))
     assert get(athena, d.id).status == "pending" and no_sends == []
     with athena.db.session() as s:
         assert not s.scalars(select(Approval).where(Approval.draft_id == d.id)).all()
@@ -678,7 +678,7 @@ def test_with_the_flag_on_an_old_action_is_refused_on_approval_and_stays_pending
     # editing doesn't make it fresh
     d2 = athena.dispatcher.edit(d.id, body="restart again", editor="lead")
     with pytest.raises(DispatchError):
-        asyncio.run(athena.dispatcher.approve(d2.id, "lead", revision=d2.revision))
+        asyncio.run(athena.dispatcher.approve(d2.id, "lead", revision=d2.revision, content_hash=d2.content_hash))
     assert get(athena, d2.id).status == "pending"
 
 
@@ -694,7 +694,7 @@ def test_with_the_flag_on_a_fresh_action_still_runs_on_approval(tmp_path):
     case_id = asyncio.run(new_case(athena))
     d = draft(athena, case_id, "action")
     age(athena, d.id, 2)
-    assert asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision)).status == "sent" and len(ran) == 1
+    assert asyncio.run(athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash)).status == "sent" and len(ran) == 1
 
 
 def test_with_the_flag_on_a_draft_refused_because_its_case_closed_is_withdrawn(tmp_path, monkeypatch):
@@ -710,7 +710,7 @@ def test_with_the_flag_on_a_draft_refused_because_its_case_closed_is_withdrawn(t
 
         monkeypatch.setattr(athena.dispatcher, "execute", close_then_execute)
         with pytest.raises(DispatchError, match="closed"):
-            asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=d.revision))
+            asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash))
         after = get(athena, d.id)
         if on:
             assert after.status == "superseded" and after.meta[WITHDRAWN]["code"] == "case_closed"

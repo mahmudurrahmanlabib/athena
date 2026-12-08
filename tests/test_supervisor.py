@@ -34,12 +34,12 @@ async def test_two_followups_then_auto_close(athena, channel):
     with athena.db.session() as s:
         f1 = s.scalars(select(Draft).where(Draft.kind == "followup")).one()
     assert f1.status == "pending" and f1.meta["stage"] == 1  # follow-ups go through approval by default
-    await athena.dispatcher.approve(f1.id, "agent", revision=f1.revision)
+    await athena.dispatcher.approve(f1.id, "agent", revision=f1.revision, content_hash=f1.content_hash)
 
     await athena.supervisor.tick(now() + timedelta(hours=73))
     with athena.db.session() as s:
         f2 = s.scalars(select(Draft).where(Draft.kind == "followup", Draft.status == "pending")).one()
-    await athena.dispatcher.approve(f2.id, "agent", revision=f2.revision)
+    await athena.dispatcher.approve(f2.id, "agent", revision=f2.revision, content_hash=f2.content_hash)
     assert [d.kind for d in channel.sent] == ["ack", "followup", "followup"]
 
     await athena.supervisor.tick(now() + timedelta(hours=73 + 49))
@@ -181,7 +181,7 @@ async def test_a_resolved_case_the_team_never_replied_on_gets_no_followup_even_a
 async def test_a_reply_athena_sent_counts_as_the_team_replying(athena, channel):
     case_id = (await athena.ingest(message_event())).case_id
     d = athena.dispatcher.create_draft(kind="reply", body="Cleared the cache; try now.", case_id=case_id)
-    await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+    await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)
     assert [x.kind for x in channel.sent] == ["ack", "reply"]
     drafts, skipped = await _resolve_and_wait(athena, case_id)
     assert len(drafts) == 2 and skipped == []

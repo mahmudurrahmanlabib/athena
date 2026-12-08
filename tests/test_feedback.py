@@ -186,7 +186,7 @@ async def test_every_closed_case_gets_an_invite_draft_for_the_engineer(tmp_path)
     [prompt] = [n for n in desk.notices if n["kind"] == "review_prompt"]
     assert prompt["draft"]["id"] == draft.id and prompt["case"]["id"] == case_id
 
-    await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision)
+    await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision, content_hash=draft.content_hash)
     sent = [d for d in desk.sent if d.kind == "review_invite"]
     with athena.db.session() as s:
         invite = s.get(ReviewInvite, invite.id)
@@ -214,7 +214,7 @@ async def test_cooldown_and_opt_out(tmp_path):
     await athena.feedback.prompt_reviews(now())
     with athena.db.session() as s:
         draft = s.get(Draft, s.scalars(select(ReviewInvite)).one().draft_id)
-    await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision)
+    await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision, content_hash=draft.content_hash)
 
     second = await resolved_case(athena, thread="t2", key="m9")
     close(athena, second)

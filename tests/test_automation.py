@@ -85,9 +85,9 @@ async def test_a_refund_runs_only_after_an_l4_approval(setup):
     assert draft.kind == "action" and draft.required_level == 4 and draft.action["input"]["order_id"] == "A-1001"
 
     with pytest.raises(DispatchError, match="may not approve L4"):
-        await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision)
+        await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision, content_hash=draft.content_hash)
     assert fake.calls == []
-    await athena.dispatcher.approve(draft.id, "lead", revision=draft.revision)
+    await athena.dispatcher.approve(draft.id, "lead", revision=draft.revision, content_hash=draft.content_hash)
     [call] = fake.calls
     body = json.loads(call.content)
     assert call.headers["X-N8N-Token"] == "n8n-secret" and call.headers["X-Athena-Idempotency-Key"] == f"{draft.id}:r1"
@@ -161,7 +161,7 @@ async def test_customer_messages_and_privileged_actions_keep_their_floor(setup):
     reply = athena.dispatcher.create_draft(kind="reply", body="We refunded you.", case_id=case_id)
     assert reply.required_level == 4
     with pytest.raises(DispatchError, match="may not approve L4"):
-        await athena.dispatcher.approve(reply.id, "agent", revision=reply.revision)
+        await athena.dispatcher.approve(reply.id, "agent", revision=reply.revision, content_hash=reply.content_hash)
 
     row = athena.levels.set(klasio.id, "draft:reply", None, actor="lead")
     assert row["override"] is None and row["effective"] == 3

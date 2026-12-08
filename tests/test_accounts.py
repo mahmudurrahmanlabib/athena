@@ -86,7 +86,7 @@ def test_yaml_tokens_still_sign_in_and_approve(athena, client):
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=case_id)
     assert client.get("/api/inbox", headers=_basic("lead", "lead-token")).status_code == 200
     assert client.get("/api/inbox", headers=_basic("lead", "wrong")).status_code == 401
-    r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": 1}, headers=_basic("agent", "agent-token"))
+    r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash}, headers=_basic("agent", "agent-token"))
     assert r.status_code == 200 and r.json()["status"] == "sent"
 
 
@@ -96,7 +96,7 @@ def test_a_disabled_account_can_neither_sign_in_nor_approve(athena, client):
     athena.accounts.update("agent", by="cto", disabled=True)
     assert client.get("/api/inbox", headers=_basic("agent", "agent-token")).status_code == 401
     with pytest.raises(DispatchError):
-        asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=1, content_hash=d.content_hash))
     with pytest.raises(AccountError, match="your own account"):
         athena.accounts.update("cto", by="cto", disabled=True)
 

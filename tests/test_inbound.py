@@ -1183,7 +1183,7 @@ def test_approving_a_reply_on_a_webhook_case_never_calls_deliver(athena, client)
     cid = post(client, ep, headers=bearer(secret)).json()["cases"][0]
     d = athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=cid)
     with pytest.raises(DispatchError, match="no reply channel"):
-        asyncio.run(athena.dispatcher.approve(d.id, "ada", revision=d.revision))
+        asyncio.run(athena.dispatcher.approve(d.id, "ada", revision=d.revision, content_hash=d.content_hash))
     assert athena.connectors.get("desk").sent == []
 
 

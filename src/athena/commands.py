@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from . import permissions
-from .dispatch import DispatchError
+from .dispatch import DispatchError, short_hash
 from .identity import read_only, read_only_words
 from .providers.base import Listener
 from .reports import daily_briefing
@@ -16,7 +16,7 @@ from .tools import case_snapshot
 COMMANDS = [
     ("inbox", "Open cases that need attention", None),
     ("approvals", "Drafts waiting for approval", None),
-    ("approve", "Approve a draft as the operator", "draft_id [revision]"),
+    ("approve", "Approve a draft as the operator", "draft_id revision hash"),
     ("reject", "Reject a draft with a note", "draft_id note"),
     ("case", "Show a case record", "case_id"),
     ("work", "Have Athena work a case now", "case_id"),
@@ -62,7 +62,7 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
                 await say("No drafts waiting.")
             for d in drafts:
                 how = (f"[Review in the console]({athena.dispatcher.describe(d)['console_url']})" if via in TEAM_CHAT
-                       else f"`/approve {d.id} {d.revision}`")
+                       else f"`/approve {d.id} {d.revision} {short_hash(d.content_hash)}`")
                 await say(f"**{d.id}** r{d.revision} · {d.kind} · L{d.required_level} · case `{d.case_id}`\n"
                           f"> {d.internal_summary or '-'}\n\n{d.body}\n\n{how}\n\n---\n")
         elif name in ("approve", "reject"):
@@ -71,9 +71,10 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
             if not args:
                 raise DispatchError(f"usage: /{name} <draft_id> ...")
             if name == "approve":
-                d = athena.dispatcher.get(args[0])
-                rev = int(args[1]) if len(args) > 1 else (d.revision if d else 0)
-                d = await athena.dispatcher.approve(args[0], operator.id, revision=rev, via=via)
+                # The revision and hash come from the /approvals listing the person read, never from the draft as it is now.
+                if len(args) < 3 or not args[1].isdigit():
+                    raise DispatchError("usage: /approve <draft_id> <revision> <hash>, as /approvals shows them")
+                d = await athena.dispatcher.approve(args[0], operator.id, revision=int(args[1]), content_hash=args[2], via=via)
                 await say(f"Approved {d.id} r{d.revision} as {operator.id}: now **{d.status}**.")
             else:
                 await athena.dispatcher.reject(args[0], operator.id, note=" ".join(args[1:]), via=via)

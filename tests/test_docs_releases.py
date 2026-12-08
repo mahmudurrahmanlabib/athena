@@ -184,7 +184,7 @@ async def test_follow_ups_wait_for_deploy_and_the_checklist_fills_itself(tmp_pat
 
     assert done() == dict.fromkeys(("known_issues_documented", "kb_updated", "saved_replies_updated", "team_briefed", "followups_sent"), False)
     for d in drafts:
-        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)
     athena.knowledge.set_status(known.id, "deprecated", "lead")
     athena.upkeep.close_finished_reviews()
     athena.releases.refresh(rel.id)

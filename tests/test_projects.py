@@ -281,11 +281,11 @@ def test_add_a_product_learns_it_and_goes_live(tmp_path):
         draft = athena.dispatcher.get(new.draft_id)
         denied = c.post(f"/products/{p.id}/review/approve", auth=("agent", "agent-token"), follow_redirects=False,
                         data={"token": token(c.get(f"/drafts/{new.draft_id}", auth=("agent", "agent-token")).text),
-                              "draft_id": new.draft_id, "revision": str(draft.revision)})
+                              "draft_id": new.draft_id, "revision": str(draft.revision), "content_hash": draft.content_hash})
         assert "may%20not%20approve" in denied.headers["location"]
 
         go = c.post(f"/products/{p.id}/review/approve", auth=("lead", "lead-token"), follow_redirects=False,
-                    data={"token": csrf, "draft_id": new.draft_id, "revision": str(draft.revision)})
+                    data={"token": csrf, "draft_id": new.draft_id, "revision": str(draft.revision), "content_hash": draft.content_hash})
         assert go.status_code == 303 and go.headers["location"].startswith(f"/products/{p.id}?notice=")
         p = athena.products.get(p.id)
         assert p.onboarded_at is not None and p.settings["slack_channel"] == "#acme-urgent"
@@ -413,7 +413,7 @@ def test_setup_step_six_uses_the_same_flow(tmp_path, monkeypatch):
         review = c.get(f"/products/{p.id}/review?setup=1")
         draft = athena.dispatcher.get(athena.onboarding.pending_proposal(p.id).draft_id)
         go = c.post(f"/products/{p.id}/review/approve?setup=1", follow_redirects=False,
-                    data={"token": token(review.text), "draft_id": draft.id, "revision": str(draft.revision)})
+                    data={"token": token(review.text), "draft_id": draft.id, "revision": str(draft.revision), "content_hash": draft.content_hash})
         assert go.status_code == 303 and go.headers["location"].startswith("/setup")
         again = c.post("/projects/new", data={"token": token(review.text), "name": "Klasio"})
         assert again.status_code == 400 and "already a product called Klasio" in again.text

@@ -3,7 +3,7 @@
 [Agent Client Protocol](https://agentclientprotocol.com) is JSON-RPC 2.0 over stdio between a *client* (an editor or console) and an *agent*. `athena acp` makes Athena an ACP agent. Any ACP client can then:
 
 - **talk to Athena** ("what's stuck?", "investigate case_…", "draft a reply to the backup ticket"), with reasoning and tool calls streamed back;
-- **approve work**: `/approvals`, `/approve <draft> [rev]`, `/reject <draft> <note>`. These commands are handled in code, never by the model;
+- **approve work**: `/approvals`, `/approve <draft> <rev> <hash>` (as `/approvals` shows them), `/reject <draft> <note>`. These commands are handled in code, never by the model;
 - **attach tools**: MCP servers the client passes in `session/new` become Athena tools for that session;
 - **gate privileged calls**: any L3+ tool call becomes a `session/request_permission` prompt (Allow once / Reject).
 

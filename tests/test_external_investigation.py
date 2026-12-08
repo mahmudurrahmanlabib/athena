@@ -233,7 +233,7 @@ def test_a_submission_follows_the_same_gate_as_any_draft(world):
     from athena.dispatch import DispatchError
 
     with pytest.raises(DispatchError):  # another team's engineer can't approve it, as with any draft
-        asyncio.run(athena.dispatcher.approve(handed.id, "sam", revision=handed.revision))
+        asyncio.run(athena.dispatcher.approve(handed.id, "sam", revision=handed.revision, content_hash=handed.content_hash))
 
 
 def test_the_agent_cannot_approve_its_own_submission_over_mcp(world):
@@ -310,7 +310,7 @@ def test_when_a_product_queues_draft_reply_for_approval_the_queued_card_is_alrea
     assert action.kind == "action" and told == ["external_agent"]
     text, error = run(athena, "kim", "approve_draft", draft_id=action.id, revision=action.revision)
     assert error and "a person approves it in Athena" in text
-    asyncio.run(athena.dispatcher.approve(action.id, "ada", revision=action.revision))
+    asyncio.run(athena.dispatcher.approve(action.id, "ada", revision=action.revision, content_hash=action.content_hash))
     with athena.db.session() as s:
         reply = s.scalars(select(Draft).where(Draft.case_id == cases["fs"], Draft.kind == "reply")).one()
     assert reply.status == "pending" and reply.meta["investigation"]["id"] == action.meta["investigation"]["id"]
