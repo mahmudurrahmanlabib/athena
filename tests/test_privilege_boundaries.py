@@ -494,7 +494,7 @@ def test_a_lead_cannot_change_where_a_models_key_is_sent(home):
         admin.__exit__(None, None, None)
 
 
-def test_a_lead_switching_the_models_provider_keeps_the_endpoint_an_admin_set(home):
+def test_only_an_admin_changes_the_models_provider_whichever_page_a_lead_uses(home):
     yaml_file = home / "athena.yaml"
     yaml_file.write_text(yaml_file.read_text().replace("features: {accounts: true}", "features: {accounts: true, setup_ui: true}"))
     athena = configured(home)
@@ -504,9 +504,19 @@ def test_a_lead_switching_the_models_provider_keeps_the_endpoint_an_admin_set(ho
         token = csrf(lead.get("/settings/config?s=model").text)
         r = lead.post("/setup/model", data={"token": token, "provider": "openrouter", "api_key": "fake-openrouter-key-0000"},
                       follow_redirects=False)
-        assert "error=" not in r.headers["location"], r.headers["location"]
+        assert "Only%20an%20Admin%20changes%20the%20model%20provider" in r.headers["location"], r.headers["location"]
+        assert lead_raw(athena, yaml.safe_dump({**override(home), "model": {**override(home)["model"], "provider": "openrouter"}})) == 403
+        from athena.config_layer import ConfigError
+
+        lee = athena.accounts.by_email("lee@example.com").id
+        with pytest.raises(ConfigError, match="Only an Admin changes the model provider"):
+            athena.config_layer.set_values({"model.provider": "openrouter", "model.name": "x/y"}, by=lee)
         cfg = athena.config_layer.effective()
-        assert cfg.model.provider == "openrouter" and cfg.model.base_url == "https://gateway.example.com/v1"
+        assert cfg.model.provider == "anthropic" and cfg.model.base_url == "https://gateway.example.com/v1"
+        # The same provider's model and key are still a Lead's to change.
+        r = lead.post("/setup/model", data={"token": token, "provider": "anthropic", "name": "claude-sonnet-5-5",
+                                            "api_key": "fake-anthropic-key-0000"}, follow_redirects=False)
+        assert "error=" not in r.headers["location"], r.headers["location"]
     finally:
         lead.__exit__(None, None, None)
 
