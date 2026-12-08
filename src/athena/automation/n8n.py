@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..db import Case, now
 from ..db_automation import N8nTool
+from ..identity import normalize_role
 from ..policy import Level
 from ..tooling import Tool, ToolContext
 
@@ -77,7 +78,10 @@ class N8nTools:
             raise N8nError(f"unknown field(s) {sorted(unknown)}")
         merged = {**(_as_dict(existing) if existing else {}), **data}
         # A tool saved before only ATHENA_N8N_ names were allowed can still be turned off or have its level changed.
-        fields = self._validate(merged, keep_env=existing.secret_env if existing and "secret_env" not in data else None)
+        fields = self._validate(merged, keep_env=existing.secret_env if existing else None)
+        who = self.athena.identity.get(actor)
+        if who is not None and normalize_role(who.role) != "admin":
+            self._secret_stays(fields, existing)
         try:
             with self.db.session() as s:
                 row = s.get(N8nTool, existing.id) if existing else N8nTool(org_id=self.org_id, created_by=actor)
@@ -96,6 +100,16 @@ class N8nTools:
         self.reload()
         with self.db.session() as s:
             return s.get(N8nTool, tool_id)
+
+    def _secret_stays(self, fields: dict[str, Any], existing: N8nTool | None) -> None:
+        """Anyone but an Admin: a tool's secret is sent to its URL, so a tool keeping a secret keeps its URL, and a
+        new or renamed variable is never one another tool already sends."""
+        env = fields["secret_env"]
+        if env and existing is not None and env == existing.secret_env and fields["url"] != existing.url:
+            raise N8nError(f"url: Only Admins move a workflow tool that sends a secret ({env}): the secret goes with it")
+        if env and (existing is None or env != existing.secret_env) and any(
+                t.secret_env == env for t in self.all() if existing is None or t.id != existing.id):
+            raise N8nError(f"secret_env: Only Admins give a workflow tool a secret another tool sends ({env})")
 
     def delete(self, row: N8nTool, *, actor: str) -> None:
         with self.db.session() as s:

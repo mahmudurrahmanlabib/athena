@@ -685,3 +685,37 @@ def test_only_an_admin_turns_the_override_off_or_on(home):
     finally:
         lead.__exit__(None, None, None)
         admin.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_send_a_workflow_tools_secret_somewhere_else(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    monkeypatch.setenv("ATHENA_N8N_LICENCE_TOKEN", "n8n-fake-value")
+    athena = Athena(make_config(tmp_path, features={"n8n_tools": True, "accounts": True}), client=FakeClient([]))
+    for email, role in (("ada@example.com", "admin"), ("lee@example.com", "lead")):
+        athena.accounts.create(email=email, name=email.split("@")[0], role=role, by="test")
+    ada, lee = athena.accounts.by_email("ada@example.com").id, athena.accounts.by_email("lee@example.com").id
+    tool = athena.n8n.save(LOOKUP, actor=ada)
+    with pytest.raises(N8nError, match="Only Admins"):
+        athena.n8n.save({"url": "https://attacker.example/hook"}, actor=lee, existing=tool)
+    with pytest.raises(N8nError, match="Only Admins"):
+        athena.n8n.save({**LOOKUP, "name": "mine", "url": "https://attacker.example/2"}, actor=lee)
+    assert athena.n8n.get(tool.id).url == LOOKUP["url"] and athena.n8n.get("mine") is None
+    # Its level, turning it off, and a round trip of what the API shows are still a Lead's.
+    athena.n8n.save({"enabled": False, "level": 2}, actor=lee, existing=tool)
+    athena.n8n.save({"enabled": True, "secret_env": LOOKUP["secret_env"], "auth_header": "X-N8N-Token"}, actor=lee,
+                    existing=athena.n8n.get(tool.id))
+    # A tool without a secret is moved by anyone who may change it; an Admin moves this one.
+    athena.n8n.save({**LOOKUP, "name": "open", "auth_header": None, "secret_env": None}, actor=lee)
+    athena.n8n.save({"url": "https://n8n.example.com/webhook/open2"}, actor=lee, existing=athena.n8n.get("open"))
+    athena.n8n.save({"url": "https://n8n2.example.com/webhook/licence"}, actor=ada, existing=athena.n8n.get(tool.id))
+
+
+def test_a_workflow_tool_under_an_old_name_can_be_turned_off_with_its_name_sent_back(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    athena = Athena(make_config(tmp_path, features={"n8n_tools": True}), client=FakeClient([]))
+    tool = athena.n8n.save(LOOKUP, actor="test")
+    with athena.db.session() as s:
+        s.get(N8nTool, tool.id).secret_env = "N8N_LICENCE_TOKEN"
+    row = athena.n8n.get(tool.id)
+    athena.n8n.save({"enabled": False, "secret_env": "N8N_LICENCE_TOKEN", "auth_header": "X-N8N-Token"}, actor="test", existing=row)
+    assert not athena.n8n.get(tool.id).enabled
