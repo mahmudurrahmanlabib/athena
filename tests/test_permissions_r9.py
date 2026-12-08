@@ -475,3 +475,17 @@ def test_managing_people_never_widens_your_own_reach_through_teams_levels_or_inb
             access.set_user_inboxes(target, names, by="sam")
     assert access.user_inboxes("sam") == ["klasio-chat"]
     access.set_user_inboxes("eve", ["klasio-chat"], by="sam")  # within their own: fine
+
+
+def test_only_an_admin_raises_their_own_approval_level(athena):
+    """A Lead, or an Engineer who manages People, can't undo an Admin lowering their approval level."""
+    from athena.accounts import NotAllowed
+    _set(athena, "engineer", people=True)
+    for who in ("kim", "sam"):
+        athena.accounts.update(who, by="ada", max_level=1)
+        with pytest.raises(NotAllowed, match="only an Admin"):
+            athena.accounts.update(who, by=who, max_level=3)
+        assert athena.identity.get(who).max_level == 1
+        athena.accounts.update(who, by=who, max_level=1, name="Same level")  # an unchanged level is fine
+    athena.accounts.update("ada", by="ada", max_level=4)  # an Admin may
+    assert athena.identity.get("ada").max_level == 4
