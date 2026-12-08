@@ -400,3 +400,33 @@ def test_a_lead_cannot_read_a_server_secret_through_a_plain_setting(home):
         assert r.status_code == 303
     finally:
         lead.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_change_what_runs_through_a_secret_or_a_reset(home):
+    athena = configured(home)
+    lead, admin = signed_in(athena, "lee@example.com", "lead"), signed_in(athena, "ada@example.com", "admin")
+    try:
+        token = csrf(lead.get("/settings/config?s=mcp_servers").text)
+        r = lead.post("/settings/config/secret", data={"token": token, "path": "mcp_servers[hosting].env.API_KEY",
+                                                       "value": "fake-value"}, follow_redirects=False)
+        assert r.status_code == 403 and REFUSED in r.text and "mcp_servers" not in override(home)
+        # An Admin's change to what a server runs: a Lead's reset would put athena.yaml's back.
+        athena.config_layer.set_values({"mcp_servers[hosting].args": ["-y", "hosting-mcp@2"]}, by="ada")
+        for data in ({"path": "mcp_servers[hosting].args"}, {"section": "mcp_servers"}):
+            r = lead.post("/settings/config/reset", data={"token": token, **data}, follow_redirects=False)
+            assert r.status_code == 403 and override(home)["mcp_servers"][0]["args"] == ["-y", "hosting-mcp@2"]
+        # FreeScout's allow_http lets its API key travel unencrypted: an Admin's, here as through /api/connectors.
+        athena.config_layer.add_item("connectors", {"type": "freescout", "name": "desk", "url": "https://desk.example.com",
+                                                    "api_key": "fake-key", "allow_http": False}, by="ada")
+        token = csrf(lead.get("/settings/config?s=connectors").text)
+        r = lead.post("/settings/config/section/connectors", data={"token": token, "connectors[desk].allow_http": "on",
+                                                                   "connectors[desk].enabled": "on"}, follow_redirects=False)
+        assert r.status_code == 403 and override(home)["connectors"][0]["allow_http"] is False
+        # An Admin does all of it.
+        token = csrf(admin.get("/settings/config?s=mcp_servers").text)
+        r = admin.post("/settings/config/secret", data={"token": token, "path": "mcp_servers[hosting].env.API_KEY",
+                                                        "value": "fake-value"}, follow_redirects=False)
+        assert r.status_code == 303 and "error=" not in r.headers["location"]
+    finally:
+        lead.__exit__(None, None, None)
+        admin.__exit__(None, None, None)

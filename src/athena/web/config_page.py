@@ -40,10 +40,11 @@ add_settings_link(SettingsLink("config", "Configuration", "/settings/config", ic
 
 # Settings that name a program Athena starts: an MCP server's (or a freescout_mcp connector's) command, args and env,
 # and the claude/codex binary of the CLI providers. Only an Admin adds or changes them: a Lead never makes Athena run
-# something an Admin didn't choose. A new setting that names a binary, script or path to execute belongs here.
+# something an Admin didn't choose. A new setting that names a binary, script or path to execute belongs here. FreeScout's
+# allow_http rides along: it lets the API key travel unencrypted (connector_store.FORBIDDEN_FROM_API).
 RUNS_PROGRAMS = ("mcp_servers.*.command", "mcp_servers.*.args", "mcp_servers.*.env", "connectors.*.command",
-                 "connectors.*.args", "connectors.*.env", "model.cli_path", "models.*.cli_path")
-PROGRAMS_WORDS = "Only Admins add or change what Athena runs (MCP server commands, the CLI path)"
+                 "connectors.*.args", "connectors.*.env", "model.cli_path", "models.*.cli_path", "connectors.*.allow_http")
+PROGRAMS_WORDS = "Only Admins add or change what Athena runs (MCP server commands, the CLI path) or FreeScout's allow_http"
 
 
 def programs(tree: Any) -> dict[str, Any]:
@@ -218,6 +219,21 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         known = [ref_leaves(tree) for tree in before]
         if any(not any(k.get(path) == v for k in known) for path, v in ref_leaves(wanted).items()):
             raise HTTPException(403, REFS_WORDS)
+
+    def programs_path_guard(p: Principal, path: str | None, section: str | None = None) -> None:
+        """A secret replaced, or a setting or section reset, inside what starts a program: an Admin's too. A reset
+        counts as a change: it puts back athena.yaml's command in place of the one an Admin chose."""
+        if p.role == "admin":
+            return
+        if path:
+            pattern = cl.pattern_of(cl.parse_path(path))
+            if any(pattern == r or pattern.startswith(r + ".") for r in RUNS_PROGRAMS):
+                raise HTTPException(403, PROGRAMS_WORDS)
+        over = programs(layer.read_override())
+        tops = {spec.path for spec in cl.section(section)["fields"]} if section else set()
+        for k in over:
+            if path and (k == path or k.startswith((path + ".", path + "["))) or k.split(".")[0].split("[")[0] in tops:
+                raise HTTPException(403, PROGRAMS_WORDS)
 
     async def posted(request: Request, p: Principal) -> Form:
         form = await request.form()
@@ -444,6 +460,10 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         form = await posted(request, p)
         path, section = form.get("path") or "", form.get("s") or None
         reviewers_guard(p, path)
+        try:
+            programs_path_guard(p, path)
+        except ConfigError as e:
+            return go(section, error=str(e), field=path)
         before = layer.effective().model_dump(mode="json")
         try:
             if form.get("key"):
@@ -465,6 +485,10 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         form = await posted(request, p)
         section = form.get("s") or None
         reviewers_guard(p, form.get("section"), form.get("path"))
+        try:
+            programs_path_guard(p, form.get("path"), form.get("section"))
+        except ConfigError as e:
+            return go(section, error=str(e))
         before = layer.effective().model_dump(mode="json")
         try:
             if form.get("section"):
