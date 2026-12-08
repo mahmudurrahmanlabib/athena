@@ -154,6 +154,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
                                                           "chat": True, "accounts": auth.on,
                                                           "teams_on": athena.access is not None,
                                                           "connectors_on": athena.connector_store is not None,
+                                                          "inbound_on": athena.inbound is not None,
                                                           "setup_on": athena.setup is not None,
                                                           "setup_pending": athena.setup is not None and r.role == "admin"
                                                           and not athena.setup.complete(),
@@ -208,6 +209,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             return PlainTextResponse(reply.body) if isinstance(reply.body, str) else JSONResponse(reply.body)
         return {"accepted": sum(not r.deduped for r in results), "duplicates": sum(r.deduped for r in results),
                 "cases": [r.case_id for r in results if r.case_id], "incidents": [r.incident_id for r in results if r.incident_id]}
+
+    if athena.inbound is not None:  # features.inbound_webhooks: POST /webhooks/in/<id>, /api/webhook-endpoints, Settings → Webhooks
+        from .inbound_api import install as install_inbound
+
+        install_inbound(app, athena, page=page, require=auth.require, client_ip=auth.client_ip, check_csrf=check_csrf)
 
     @app.post("/api/events", dependencies=[Depends(intake_auth)])
     async def post_event(ev: InboundEvent) -> dict[str, Any]:

@@ -216,10 +216,10 @@ class Intake:
         with self.db.session() as s:
             case = s.get(Case, ev.case_id) if ev.case_id else None
             if case is None and thread_ref:
-                case = s.scalars(
-                    select(Case).where(Case.org_id == self.org_id, Case.source == ev.source, Case.thread_ref == thread_ref)
-                    .order_by(Case.created_at.desc())
-                ).first()
+                lookup = select(Case).where(Case.org_id == self.org_id, Case.source == ev.source, Case.thread_ref == thread_ref)
+                if p.get("scope_bound"):  # a managed webhook endpoint (inbound.py): only cases of its own product (or of none)
+                    lookup = lookup.where(Case.product_id == p["product_id"] if p.get("product_id") else Case.product_id.is_(None))
+                case = s.scalars(lookup.order_by(Case.created_at.desc())).first()
             if (seen := self._recorded(s, ev, message_key, case, thread_ref)) is not None:
                 return IngestResult(event_id=ev.event_id, case_id=seen)  # handled before, all but the bookkeeping
             customer = self._customer(s, p.get("customer") or {}, ev.source)
@@ -242,10 +242,12 @@ class Intake:
                     case.severity, case.severity_set_by = p["severity"], ev.source[:100]
                 if isinstance(p.get("case_meta"), dict):
                     case.meta = {**p["case_meta"], **case.meta}
-                if case.product:
+                if p.get("scope_bound"):  # the endpoint already resolved the product it is bound to
+                    case.product_id = p.get("product_id")
+                elif case.product:
                     product = ProductStore(self.db).resolve(case.product)
                     case.product_id = product.id if product else None
-                if not case.product_id:  # an inbox attached to one project (Settings → Projects) tags its new cases
+                if not case.product_id and not p.get("scope_bound"):  # an inbox attached to one product (Settings → Projects) tags its new cases
                     from .db_connectors import ConnectorRecord
 
                     attached = s.scalars(select(ConnectorRecord.product_id).where(
@@ -302,7 +304,8 @@ class Intake:
         result = IngestResult(event_id=ev.event_id, case_id=case_id, created=created)
         # Round 10 (D11): with the SLA clock on, the acknowledgment waits for the ticket's target (owner_sla.py), and
         # goes only if nobody has replied by then. Without it, as before: right away (once the event is recorded).
-        if created and acknowledge and self.config.policy.auto_acknowledge and not self.config.feature("owner_sla"):
+        # A managed inbound webhook (scope_bound) never sends: not even the templated ack, whose destination is a thread the sender named
+        if created and acknowledge and self.config.policy.auto_acknowledge and not self.config.feature("owner_sla") and not p.get("scope_bound"):
             result.then.append(lambda: self.dispatcher.acknowledge(case_id))
         return result
 

@@ -111,6 +111,7 @@ def cmd_secret_key(args: argparse.Namespace) -> None:
         from .config import load_config
         from .connector_store import ConnectorStore
         from .db import Database
+        from .inbound import rotate_key as rotate_endpoint_secrets
 
         cfg = load_config(args.config)
         db = Database(cfg.db_url)
@@ -121,7 +122,8 @@ def cmd_secret_key(args: argparse.Namespace) -> None:
         from .setup import Setup
 
         others = Setup(db, cfg, box).rotate_key()  # the setup wizard's model key and MCP server headers
-        print(f"Re-encrypted {connectors} connectors, {seeds} 2FA seeds and {others} setup secrets with the first key. "
+        endpoints = rotate_endpoint_secrets(db, box)
+        print(f"Re-encrypted {connectors} connectors, {endpoints} webhook endpoints, {seeds} 2FA seeds and {others} setup secrets with the first key. "
               "You can drop the old key now.")
         return
     print(new_key())

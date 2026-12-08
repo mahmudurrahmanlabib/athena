@@ -429,6 +429,104 @@ curl -X POST https://athena.example.com/webhooks/community-intake \
 
 Approved replies go to a "to post" queue for a person to publish. For Facebook *Pages*, use an MCP server or a custom connector built on the Graph API.
 
+## Managed inbound webhook endpoints
+
+Behind `features: {inbound_webhooks: true}`. Any tool that can send an HTTP request can open cases in one inbox, without a code change. Each endpoint has its own URL and revocable secret and is bound to **one inbox**: a connector instance, optionally narrowed to a product (and so a team). What it receives becomes a customer message on that connector, so the case lands in the same scope as that inbox's other cases. A case made by an endpoint bound to Klasio is invisible to someone whose teams don't include Klasio, and a case from a personal inbox is visible only to its owner and their team. The existing `POST /webhooks/<connector>` routes are unchanged.
+
+**The product.** An endpoint's cases take the endpoint's own product. With none, they take the product the inbox is attached to (Settings → Connectors), as every other case of that inbox does. An endpoint whose product is not the inbox's attached one is refused when it is made, and a delivery that finds the two disagree (the inbox was attached later) is a 422 `binding_conflict` that creates nothing: change one of them.
+
+**An endpoint never sends.** It creates cases and messages and nothing else. Athena sends no acknowledgment for its cases, with or without the SLA clock, because the sender chose the conversation. Replies stay behind approval as usual:
+
+- A **custom endpoint** (a field mapping, or the `message` preset) has no reply channel. Its sender names the conversation, so a case's `thread_ref` is namespaced (`in:<endpoint id>:<ref>`): it can never equal or join a real helpdesk or chat conversation, and nothing is ever looked up, closed, assigned or delivered with it. Such a case says "this case came from a webhook and has no reply channel", and approving a customer reply on it is refused before anything is sent. A person answers in the inbox's own tool.
+- The **`crisp` and `chatwoot` presets** keep the tool's own conversation id, because the case is that conversation and replies go to it, behind approval.
+
+Inbound text is marked untrusted to the model: the case title and the customer's name, address and messages, on every path that gives a case to a model (the team's AI, a check of a draft, a person's own AI, a remote MCP client). The whole record is redacted of secrets first.
+
+**Create one** (people with the `connections` permission: Admins and Leads, and Engineers once an Admin grants it; Settings → Webhooks, or the API):
+
+```
+POST /api/webhook-endpoints
+{"name": "klasio-chat", "connector": "crisp", "preset": "crisp", "product_id": "prd_klasio"}
+→ {"id": "whe_…", "url": "https://athena.example.com/webhooks/in/whe_…", "secret": "whk_…", "signature": "none", …}
+```
+
+The secret is returned **once**, here and from `POST /api/webhook-endpoints/{id}/rotate-secret`, and the Settings page shows it once too (as the full URL to give the sender). Afterwards it is masked (`••••ab12`), stored encrypted with `ATHENA_SECRET_KEY` (and re-encrypted by `athena secret-key --rotate`), and replaced in logs, tool output and model input. Deleting an endpoint asks for its name.
+
+| API | |
+|---|---|
+| `GET /api/webhook-endpoints`, `GET /{id}` | list and read (secret masked) |
+| `PATCH /{id}` | change settings; `{"enabled": false}` switches it off at once. The secret changes only by rotating |
+| `POST /{id}/rotate-secret` | a new secret; the old one gets 401 immediately. For a sender that signs, pass the new `signing_secret` |
+| `DELETE /{id}` | remove it and its delivery log |
+| `POST /{id}/test`, `POST /preview` | **test delivery**: `{"payload": {...}}` shows the event it would become and any mapping errors, and creates nothing |
+| `GET /{id}/deliveries` | the last 100 deliveries: status, outcome, whether it was a duplicate, case. Never a body or a secret |
+
+An endpoint on someone else's personal inbox is "not found" to everyone else, and a `team_id` (with `features.team_scope`) shares the endpoint with that team only.
+
+**Two ways to authenticate**, by who makes the secret:
+
+1. **The secret in the URL (the default, `signature: "none"`).** Athena makes the secret (`whk_…`). The sender posts to `<url>?key=<secret>` (or `?token=<secret>`), or sends it as `Authorization: Bearer <secret>` or `X-Athena-Secret: <secret>`. Use this for any sender that can't sign, such as Crisp's website hooks and Chatwoot before 4.13. The URL is then a credential: keep it out of chats and screenshots.
+2. **A signature with the sender's own secret (`signature: "crisp" | "chatwoot" | "github" | "hmac_sha256"`).** Some senders make a secret themselves and sign every request with it (HMAC-SHA256). Athena cannot choose it, so paste it in as `signing_secret` when creating the endpoint, and again when you rotate. It is never shown or returned afterwards. It must be 16 to 256 characters, and a secret you pasted has no `whk_` prefix. Schemes: `crisp` (`X-Crisp-Signature` over `[timestamp;body]`, with `X-Crisp-Request-Timestamp`), `chatwoot` (`X-Chatwoot-Signature: sha256=…` over `timestamp.body`, with `X-Chatwoot-Timestamp`), `github` (`X-Hub-Signature-256` over the body), `hmac_sha256` (`X-Athena-Signature` over `X-Athena-Timestamp.body`, or over the body alone with `tolerance_seconds: 0`). A signed endpoint refuses the bare secret.
+
+What protects a pasted signing secret: it is encrypted at rest with `ATHENA_SECRET_KEY`, left out of every API answer, delivery log and audit entry, and replaced in logs and model input (each worker learns it from the database when it first uses it and at startup, so it holds with several workers). A signature is stateless: any worker can check it with the stored secret, and a captured request can't be sent again later because its timestamp is refused after `tolerance_seconds` (default 300) and its message id is already recorded. A secret that can't be decrypted (the install's key changed) is a 401 in the delivery log, never a 500: rotate it.
+
+A plain-secret endpoint checks the secret before reading the body, and a signed one needs its signature header first. Secrets are compared in constant time. Rotating or disabling applies on the next request.
+
+| Status | Meaning |
+|---|---|
+| 200 | accepted, `duplicates: 1` for a redelivery, or `ignored` (an event the endpoint understood and chose not to turn into a case) |
+| 400 | the body isn't JSON |
+| 401 | bad or missing secret or signature, a stale timestamp, or a secret that can't be read |
+| 404 | unknown or disabled endpoint |
+| 413 | body over `max_body_bytes` (default 256 KiB, at most 1 MiB), whether declared or streamed |
+| 422 | the payload doesn't fit the mapping or preset (the message names the field that found nothing), or `binding_conflict` |
+| 429 | over `rate_limit_per_minute` (default 60) for the endpoint, or too many failed attempts from one client address (`Retry-After` is set) |
+
+**Limits with several workers or a proxy.** The rate limit and the failed-attempt throttle are counted in each worker process, so with N workers the real ceiling is up to N times the setting. The throttle is checked before the secret is, per client address: behind a reverse proxy that is not in `web.trusted_proxies`, every sender shares the proxy's address, so one sender's wrong secrets can lock out the rest. Set `web.trusted_proxies` to your proxy.
+
+**Joining a conversation.** A delivery with a `thread_ref` joins the open case with that ref in the same inbox **and the same product** (an endpoint with no product joins only cases with no product), so two endpoints can never reach each other's product-bound cases. A custom endpoint's refs are also namespaced by endpoint (above), so two custom endpoints never share a case, and neither reaches a real conversation.
+
+**Dedupe.** A delivery's key is the sender's own id (the mapped `idempotency_key`) or, without one, a hash of the body, namespaced by endpoint, so redelivering the same payload creates no second case or message. A key over 200 characters is hashed, not cut. A Crisp or Chatwoot payload with no message id falls back to the body hash. The `crisp` and `chatwoot` presets use the connector's own key, so a message the native webhook or the catch-up poll already took isn't taken again. That key is shared by every preset endpoint on the inbox, so use one `crisp` endpoint per Crisp inbox. An event that fails part way is retried by intake with its endpoint, product and scope intact.
+
+**Readings of the payload.**
+
+- Presets: `crisp` (a visitor's `message:send`, read by the Crisp connector's own parser; other events, operator messages and another website's payloads are ignored or refused), `chatwoot` (a customer's `message_created`) and `message` (the common chat shapes: `text`, `conversation_id`, `user.email`, and so on, tried in order). `crisp` and `chatwoot` need a connector of that type.
+- Field mapping, for anything else:
+
+```json
+{"body": "message.text", "thread_ref": ["conversation.id", "ticket_id"], "subject": "title",
+ "customer": {"name": "user.name", "email": "user.email", "external_id": "user.id"},
+ "idempotency_key": "message.id", "event_type": "kind", "accept_events": ["message.created"]}
+```
+
+Paths are dotted names with `[n]` indexes (`data.items[0].id`). A list is tried in order. Nothing is evaluated: no wildcards, filters or expressions. `body` is required. `thread_ref` joins a conversation (without one every delivery opens a case). `accept_events` filters on the sender's own event name. Fields not listed are never read: the payload can't choose the inbox, product, case, event type or approval level. Values are length-limited, `customer.email` must look like an address, and a `thread_ref` is limited to letters, digits and `_ . : @ + = -` because connectors put it in an API path (and they quote it there too).
+
+### Walkthrough: Crisp
+
+Have a `crisp` connector running (see [Crisp](#crisp)): it is the inbox the endpoint feeds. Crisp has two kinds of web hook, and they authenticate differently.
+
+**A. A website web hook (the default: no signature, the secret in the URL).**
+
+1. In Athena, **Settings → Webhooks → New webhook**: a name (for example `klasio-chat`), Inbox = your Crisp connector, "Reads the payload as" = crisp preset, "How the sender proves itself" = the secret in the URL, and a Product if its cases belong to one. Create it.
+2. Copy the URL Athena shows once. It ends in `?key=<secret>`. It cannot be shown again.
+3. In Crisp, open the website's settings, then **Advanced configuration → Web Hooks → Add a Web Hook**. Give it a name, paste Athena's URL (with `?key=…`) as the endpoint URL, choose the `message:send` event, and press **Add Hook Target**.
+4. In Athena, use **Test delivery** on the endpoint with a sample `message:send` payload to see the case it would make. Then send a message from the chat widget: the case appears in that inbox's scope, and Recent deliveries shows `accepted`.
+
+**B. A plugin web hook (signed with the secret Crisp issued).** Plugin hooks are signed, and the secret is Crisp's, not Athena's.
+
+1. In Crisp, open the Marketplace, then your plugin, then **Settings → Events → Create Web Hook**. Set the URL to the endpoint's plain URL (no `?key=`) and the event to `message:send`. Copy the signing secret Crisp shows.
+2. In Athena, create the endpoint as above, but choose "signed requests: crisp" and paste Crisp's secret into "Signing secret". Athena shows only the URL, with no secret to copy.
+3. Athena checks `X-Crisp-Signature` and `X-Crisp-Request-Timestamp` on every request and refuses any older than 5 minutes. If Crisp ever gives you a new secret, use **Rotate** and paste it again.
+
+Either way the endpoint keeps Crisp's own conversation id, so replies to that case still go to Crisp, behind approval. To retire it, switch the endpoint off, rotate it, or delete it: Crisp's next call gets 404 or 401.
+
+### Walkthrough: Chatwoot
+
+1. In Athena, create an endpoint with Inbox = your Chatwoot connector and "Reads the payload as" = chatwoot preset.
+2. In Chatwoot, **Settings → Integrations → Webhooks → Add new webhook**: set the URL and tick **Message created**.
+3. **Chatwoot 4.13 or later signs webhooks**, with a secret Chatwoot makes and shows on the webhook: choose "signed requests: chatwoot" in Athena, leave the URL plain and paste that secret as the signing secret. Athena checks `X-Chatwoot-Signature` (`sha256=` over `timestamp.body`) and `X-Chatwoot-Timestamp`.
+4. **Older Chatwoot sends no signature.** Keep the default (the secret in the URL) and paste the URL Athena showed once, ending in `?key=<secret>`.
+
 ## MCP servers
 
 ```yaml

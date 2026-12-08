@@ -331,6 +331,7 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 - `GET /api/drafts`, `POST /api/drafts/{id}/approve | reject | edit`
 - `GET /api/metrics`, `POST /api/knowledge`
 - `POST /api/events` (any automation, e.g. n8n), `POST /webhooks/{connector}`
+- `POST /webhooks/in/{endpoint}` and `/api/webhook-endpoints` (`features: {inbound_webhooks: true}`): managed per-inbox webhook endpoints with their own secrets (or the sender's own signing secret), presets (Crisp, Chatwoot, generic) and JSON field mapping, managed in Settings → Webhooks; they create cases and never send ([CONNECTORS.md](CONNECTORS.md#managed-inbound-webhook-endpoints))
 - `POST /api/chat`, `POST /api/ag-ui`, `GET /api/configure`, `GET /api/health` (browser chat)
 - `POST /voice/tools/{tool}`, `GET /healthz`
 - OpenAPI docs at `/api/docs`
