@@ -236,7 +236,7 @@ recheck:
 
 ## Engineering coordination
 
-- **Structured escalation.** `escalate_to_engineering` opens a GitHub issue with impact, environment, reproduction, expected vs. actual, sanitized evidence, and linked cases.
+- **Structured escalation.** `escalate_to_engineering` drafts a GitHub issue (a person approves it at L3 before it is filed, and only into the connector's or a product's repo) with impact, environment, reproduction, expected vs. actual, sanitized evidence, and linked cases.
 - **Duplicate search first.** Athena uses the GitHub tools to search issues, read issues with comments, and list releases with notes.
 - **State tracking.** open → fix_proposed → merged → released → deployed → verified, with owner and next-update deadline. Merged is never treated as fixed for the customer.
 - **Automatic updates.** Merged PRs that say "fixes #n" and issue close/reopen events update linked cases and wake Athena.

@@ -281,6 +281,16 @@ def is_web_link(url: Any) -> bool:
     return isinstance(url, str) and url.lower().startswith(("http://", "https://"))
 
 
+def _known_repos(athena: Athena, connector: str) -> set[str]:
+    """The repos an escalation may go to: the GitHub connector's own and the products' github_repo sources."""
+    from .db_sources import ProductSource
+    from .issues import _repo_from_url
+    repos = {c.repo for c in athena.connectors.all() if c.type == "github" and c.name == connector}
+    with athena.db.session() as s:
+        urls = s.scalars(select(ProductSource.url).where(ProductSource.kind == "github_repo")).all()
+    return repos | {r for r in (_repo_from_url(u) for u in urls if u) if r}
+
+
 def _case_row(athena: Athena, case_id: str) -> Case | None:
     with athena.db.session() as s:
         return s.get(Case, case_id)
@@ -614,9 +624,13 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         connector = i.get("connector") or next((c.name for c in athena.connectors.all() if c.type == "github"), None)
         if connector is None:
             raise ValueError("no issue-tracker connector is configured; use add_note and notify_team instead")
+        repo = i.get("repo") or None
+        if repo and repo not in _known_repos(athena, connector):  # a customer's message can't send an issue to any repo
+            raise ValueError(f"{repo} isn't one of the repos Athena files in; leave repo out to use the connector's")
+        # A person approves before anything is filed (L3): a background run reads customer text, which can ask for an issue.
         draft = athena.dispatcher.create_draft(
             kind="dev_issue", body=i["body"], subject=i["title"], case_id=i["case_id"], connector=connector,
-            destination=i.get("repo"), required_level=Level.TEMPLATED, created_by=ctx.actor,
+            destination=repo, required_level=Level.CUSTOMER, created_by=ctx.actor,
             internal_summary="Engineering escalation", meta={"labels": i.get("labels") or []},
         )
         draft = await athena.dispatcher.submit(draft)
@@ -717,7 +731,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "product": {"type": "string", "description": "The product's name or slug, when there's no case or chat product."},
                      "version": S, "source": S, "case_id": S}, ["title", "body"]),
              propose_knowledge, Level.DIAGNOSE, "edit"),
-        Tool("escalate_to_engineering", "Open a structured engineering issue for a case (search for duplicates first).",
+        Tool("escalate_to_engineering", "Draft a structured engineering issue for a case (search for duplicates first). "
+                                        "A person approves it before it is filed.",
              schema({"case_id": S, "title": S, "body": {"type": "string", "description": "Impact, reproduction, sanitized evidence, expected vs actual."},
                      "repo": {"type": "string", "description": "owner/repo; defaults to the connector's repo"},
                      "labels": {"type": "array", "items": S}, "connector": S}, ["case_id", "title", "body"]),
