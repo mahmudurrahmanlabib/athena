@@ -261,7 +261,8 @@ class Dispatcher:
     async def acknowledge(self, case_id: str, *, stage: str = "new", act_as: str | None = None) -> Draft | None:
         """A templated acknowledgment (L2). `stage`: "new" (a case just opened, the old way), "late" (round 10, D11: the
         ticket reached its target and nobody has replied) or "still" (overdue: the short "still working on it" reply).
-        `act_as`: the person it is sent as (the case owner), when the helpdesk can send as them."""
+        `act_as`: the person it is sent as (the case owner), when the helpdesk can send as them. Words in a person's name
+        wait for a person's approval (L3); only the team-signed acknowledgment goes out on its own."""
         with self.db.session() as s:
             case = s.get(Case, case_id)
             if case is None:
@@ -290,7 +291,7 @@ class Dispatcher:
             body = (fallback if stage == "still" else (template or fallback)).format(**fields)
         except (KeyError, IndexError, ValueError):
             body = fallback.format(**fields)
-        draft = self.create_draft(kind="ack", body=body, case_id=case_id, required_level=Level.TEMPLATED,
+        draft = self.create_draft(kind="ack", body=body, case_id=case_id, required_level=Level.CUSTOMER if act_as else Level.TEMPLATED,
                                   created_by="policy:auto_acknowledge",
                                   meta={"stage": stage, **({"act_as": act_as} if act_as else {})})
         return await self.submit(draft)

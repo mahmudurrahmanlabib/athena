@@ -4,8 +4,8 @@ The clock counts real minutes from the customer's first unanswered message. Targ
 has rated; 60 min in this world). 50% and 80% go to one person: the owner, else Athena's pick (on the inbox, on shift,
 fewest waiting). Take it / I'm on it / Not me. Missed: the on-shift people on the inbox and the hourly team digest;
 overdue (12 h, or 1.5 × the target): everyone on the inbox. A backlog message replaces per-ticket misses. Limits: one
-message per person per digest gap, a daily cap, the rest held for the start-of-shift message. Late acknowledgments go
-as the owner. Shadow mode writes `sla.would_warn` and sends nothing.
+message per person per digest gap, a daily cap, the rest held for the start-of-shift message. Late acknowledgments are
+drafted as the owner and wait for a person's approval. Shadow mode writes `sla.would_warn` and sends nothing.
 
 The world (test_freescout_scope_r6.build): Klasio and Dokan; alex Admin; sam and tom Engineers on Klasio; kim Engineer
 on Dokan; lou a Lead. Conversation 11 is in mailbox 1 (Klasio): sam, tom, lou and alex work it; kim doesn't.
@@ -465,6 +465,14 @@ def posted(fake) -> list[dict[str, Any]]:
     return [json.loads(r.content) for r in fake.calls if r.method == "POST" and r.url.path.endswith("/threads")]
 
 
+def approve_ack(athena, stage: str) -> Draft:
+    """The ack in the owner's name waits for a person (L3): the owner approves it, and only then is it posted."""
+    with athena.db.session() as s:
+        [d] = s.scalars(select(Draft).where(Draft.kind == "ack", Draft.status == "pending")).all()
+    assert d.required_level == 3 and d.meta["stage"] == stage and d.meta["act_as"] == "sam"
+    return asyncio.run(athena.dispatcher.approve(d.id, "sam", revision=d.revision, content_hash=d.content_hash))
+
+
 def test_no_instant_ack_then_late_ack_as_the_owner_and_a_second_reply_when_overdue(tmp_path, monkeypatch, fake):
     athena, case_id = world(tmp_path, monkeypatch, fake, ack=True, live=True)  # shadow mode sends customers nothing
     assert posted(fake) == []  # nothing the moment the ticket came in
@@ -472,11 +480,16 @@ def test_no_instant_ack_then_late_ack_as_the_owner_and_a_second_reply_when_overd
     tick(athena, WED + timedelta(minutes=59))
     assert posted(fake) == []
     tick(athena, WED + timedelta(minutes=61))
+    assert posted(fake) == []  # in sam's name, so it waits for a person
+    with athena.db.session() as s:
+        assert s.scalars(select(AuditEvent).where(AuditEvent.action == "sla.ack_drafted")).first().case_id == case_id
+    approve_ack(athena, "late")
     [late] = posted(fake)
     assert late["user"] == 7 and "(reference #11)" in late["text"]  # as sam, with the number the customer sees
     case = case_of(athena, case_id)
     assert case.waiting_since == WED and case.first_response_at is None  # it holds the customer; it isn't an answer
     tick(athena, WED + timedelta(hours=12, minutes=1))
+    approve_ack(athena, "still")
     [_, still] = posted(fake)
     assert still["user"] == 7 and "still working on your request" in still["text"]
     tick(athena, WED + timedelta(hours=14))
@@ -486,6 +499,7 @@ def test_no_instant_ack_then_late_ack_as_the_owner_and_a_second_reply_when_overd
 def test_athenas_own_ack_in_freescout_does_not_end_the_wait(tmp_path, monkeypatch, fake):
     athena, case_id = world(tmp_path, monkeypatch, fake, ack=True, live=True)
     tick(athena, WED + timedelta(minutes=61))
+    approve_ack(athena, "late")
     assert len(posted(fake)) == 1  # FreeScout answers with thread 9001
     conv = fake.convs[11]
     conv["threads"].append({"id": 9001, "type": "message", "state": "published", "createdAt": stamp(WED + timedelta(minutes=61)),

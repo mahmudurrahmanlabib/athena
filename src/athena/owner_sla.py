@@ -676,7 +676,8 @@ async def _team_digest(athena: Athena, plan: Plan, at: datetime, live: bool) -> 
 
 
 async def _acknowledge(athena: Athena, plan: Plan) -> None:
-    """The late acknowledgment and the "still working on it" reply (D11), sent as the case owner. A reply that came in
+    """The late acknowledgment and the "still working on it" reply (D11), drafted as the case owner. One in the owner's
+    name waits for a person's approval (L3) like any reply, and the owner is nudged to approve it. A reply that came in
     meanwhile (helpdesk.py), a teammate's reply the helpdesk shows right now, or a closed case stops them. In shadow
     mode (policy.sla_warnings_live off) customers get nothing either: each one is written to the audit log as
     `sla.would_ack`."""
@@ -702,7 +703,8 @@ async def _acknowledge(athena: Athena, plan: Plan) -> None:
             continue
         if draft is not None:
             plan.stats["acks"] += 1
-            athena.db.audit(org, "athena", "sla.ack_sent", case_id, stage=stage, act_as=act_as, draft_id=draft.id)
+            athena.db.audit(org, "athena", "sla.ack_sent" if draft.status == "sent" else "sla.ack_drafted", case_id, stage=stage,
+                            act_as=act_as, draft_id=draft.id, status=draft.status)
 
 
 async def _answered_in_helpdesk(athena: Athena, case: Case) -> bool:
