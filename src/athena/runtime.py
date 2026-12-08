@@ -534,10 +534,18 @@ class Athena:
             else:
                 keep.append(c)
         if idle:
+            # The stall watchdog and other sweeps flag these cases again on later ticks, so the audit row is written
+            # once per idle stretch, not once per tick: the stretch is named by the customer's last message, and a new
+            # message from them starts a new one.
+            left: list[str] = []
             with self.db.session() as s:
                 for c in s.scalars(select(Case).where(Case.id.in_(idle))):
                     c.needs_attention = False
-            for case_id in idle:
+                    stretch = (c.last_inbound_at or c.created_at).isoformat()
+                    if (c.meta or {}).get("unqueued_for") != stretch:
+                        c.meta = {**(c.meta or {}), "unqueued_for": stretch}
+                        left.append(c.id)
+            for case_id in left:
                 self.db.audit(self.config.organization_id, "athena", "case.unqueued", case_id, reason="nobody is waiting on the team")
         keep.sort(key=lambda c: c.waiting_since or c.last_inbound_at or c.created_at, reverse=True)
         keep.sort(key=lambda c: SEVERITY_ORDER.get(c.severity, 9))  # stable: newest first within each severity

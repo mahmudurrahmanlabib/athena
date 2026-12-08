@@ -400,6 +400,40 @@ def cmd_backup(args: argparse.Namespace) -> None:
         print(path)
 
 
+def cmd_prune_unqueued(args: argparse.Namespace) -> None:
+    """Delete the repeated `case.unqueued` audit rows written before the fix for issue #83, keeping the first row of
+    each idle stretch. Backs the database up first and stops if that fails. Run by hand only, never on its own."""
+    import time
+
+    from sqlalchemy.engine import make_url
+
+    from .backup import BackupError, backup_sqlite, verify
+    from .db import Database
+    from .retention import delete_audit_rows, repeated_unqueued
+
+    cfg = load_config(args.config)
+    db = Database(cfg.db_url)
+    total, repeats = repeated_unqueued(db)
+    print(f"{total} case.unqueued rows; {len(repeats)} repeat an idle stretch already recorded.")
+    if args.dry_run or not repeats:
+        return
+    url = make_url(cfg.db_url)
+    if url.get_backend_name() == "sqlite" and url.database and url.database != ":memory:":
+        out = Path(args.out) if args.out else Path(args.config).resolve().parent / "backups"
+        out.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = out / f"athena-before-prune-unqueued-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.db"
+        try:
+            backup_sqlite(Path(url.database), target)
+            verify(target)
+        except BackupError as e:
+            sys.exit(f"athena prune-unqueued: the backup failed, so nothing was deleted: {e}")
+        print(f"Backed up to {target}")
+    elif not args.backed_up:
+        sys.exit("athena prune-unqueued backs up SQLite databases only. Back this one up with pg_dump "
+                 "(docs/DEPLOYMENT.md, Backups), then run it again with --backed-up.")
+    print(f"Deleted {delete_audit_rows(db, repeats)} rows. The file shrinks only after VACUUM, which can wait for a quiet hour.")
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
 
     cfg = load_config(args.config)
@@ -615,6 +649,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--keep", type=int, default=14, help="how many copies to keep in that folder (default 14)")
     p.add_argument("--verify", action="store_true", help="check the copy opens and passes SQLite's integrity check")
     p.set_defaults(fn=cmd_backup)
+
+    p = sub.add_parser("prune-unqueued", help="delete repeated case.unqueued audit rows (issue #83), after a backup")
+    p.add_argument("--dry-run", action="store_true", help="count them, delete nothing")
+    p.add_argument("--out", help="folder for the backup (default: backups/ beside athena.yaml)")
+    p.add_argument("--backed-up", action="store_true", help="PostgreSQL: you have taken a pg_dump yourself")
+    p.set_defaults(fn=cmd_prune_unqueued)
 
     p = sub.add_parser("doctor", help="check configuration, credentials, connectors")
     p.set_defaults(fn=cmd_doctor)

@@ -208,6 +208,15 @@ never rotated away, as long as their names differ from the nightly ones (for exa
 
 On bare metal (systemd, no Docker), run `athena backup --verify` from a timer or cron as the `athena` user instead.
 
+### Repeated `case.unqueued` rows
+
+Before issue #83 was fixed, the loop wrote a `case.unqueued` audit row for the same idle case on every tick.
+`athena prune-unqueued --dry-run` counts them. Without `--dry-run` it copies the SQLite database to
+`backups/athena-before-prune-unqueued-<UTC time>.db`, checks the copy, and only then deletes the repeats. It keeps the
+first row of each idle stretch (a stretch ends when the customer writes again). With PostgreSQL, take a `pg_dump`
+first and add `--backed-up`. It never runs on its own. The file shrinks only after `VACUUM`, which needs Athena
+stopped and free disk space the size of the database.
+
 ### Restore
 
 Restore onto a stopped stack, so nothing writes while the file is replaced. From the compose folder, with the backup
