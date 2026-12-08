@@ -320,3 +320,37 @@ def test_work_and_briefing_commands_stay_in_the_persons_products(world):
     assert cases["klasio"] in said[-1] and cases["dokan"] not in said[-1]
     asyncio.run(run_command(athena, "/briefing", Listener(), via="slack", operator=athena.identity.get("lou")))
     assert cases["dokan"] in said[-1]
+
+
+def test_the_handoff_quests_and_incident_tool_stay_in_the_persons_products(world):
+    """An Engineer's handoff counts and incident case list come from their own products; knowledge quests follow
+    the knowledge permission, not the approval level."""
+    from datetime import timedelta
+
+    from athena.db import Case, Incident, Knowledge, TeamMember, now
+    from athena.tooling import ToolContext
+
+    athena, cases, products, _ = world
+    with athena.db.session() as s:
+        for key in ("klasio", "dokan"):
+            s.get(Case, cases[key]).status = "awaiting_customer"
+        inc = Incident(org_id=athena.config.organization_id, title="Mail is down", signature="mail", status="open")
+        s.add(inc)
+        s.flush()
+        s.get(Case, cases["dokan"]).incident_id = inc.id
+        s.add(Knowledge(org_id=athena.config.organization_id, title="Quiz retakes", body="Allowed twice.", status="proposed",
+                        product_id=products["klasio"]))
+        incident_id = inc.id
+    athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=cases["dokan"], required_level=1)
+    kim, lou = athena.identity.get("kim"), athena.identity.get("lou")
+    member = TeamMember(timezone="UTC")
+    text = athena.team.handoff(member, kim, now())
+    assert "1 case waiting on customers" in text and "0 approvals pending" in text
+    assert "2 cases waiting on customers" in athena.team.handoff(member, lou, now())
+    snap = asyncio.run(athena.toolbox.call("get_incident", {"incident_id": incident_id}, ToolContext(origin="slack", operator="kim")))
+    assert cases["dokan"] not in snap.content
+    snap = asyncio.run(athena.toolbox.call("get_incident", {"incident_id": incident_id}, ToolContext(origin="slack", operator="lou")))
+    assert cases["dokan"] in snap.content
+    later = now() + timedelta(minutes=1)
+    assert not [q for q in athena.team.quests(kim, later, member) if q.kind == "knowledge"]  # Engineers don't verify knowledge
+    assert [q for q in athena.team.quests(lou, later, member) if q.kind == "knowledge"]

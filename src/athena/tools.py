@@ -388,13 +388,15 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
     return snapshot
 
 
-def incident_snapshot(athena: Athena, incident_id: str) -> dict[str, Any]:
+def incident_snapshot(athena: Athena, incident_id: str, scope: Scope | None = None) -> dict[str, Any]:
+    """An incident and its linked cases; with a scope, only the cases that person may see."""
     with athena.db.session() as s:
         inc = s.get(Incident, incident_id)
         if inc is None:
             raise ValueError(f"unknown incident {incident_id}")
         res = list(s.scalars(select(IncidentResource).where(IncidentResource.incident_id == incident_id)))
-        cases = list(s.scalars(select(Case).where(Case.incident_id == incident_id)))
+        linked = select(Case).where(Case.incident_id == incident_id)
+        cases = list(s.scalars(scope.filter_cases(linked) if scope is not None else linked))
     return {
         "id": inc.id, "title": inc.title, "status": inc.status, "severity": inc.severity, "signature": inc.signature,
         "summary": inc.summary, "first_seen": _iso(inc.first_seen), "last_seen": _iso(inc.last_seen),
@@ -534,7 +536,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "last_seen": _iso(x.last_seen)} for x in s.scalars(stmt.order_by(Incident.last_seen.desc()).limit(25))]
 
     async def get_incident(i: dict[str, Any], ctx: ToolContext) -> Any:
-        return incident_snapshot(athena, i["incident_id"])
+        return incident_snapshot(athena, i["incident_id"], tool_scope(athena, ctx))
 
     async def diagnostic(i: dict[str, Any], ctx: ToolContext) -> Any:
         return await run_diagnostic(i["check"], i["target"], athena.config.diagnostics_allow_private_targets)

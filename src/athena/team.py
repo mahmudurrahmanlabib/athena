@@ -513,7 +513,7 @@ class TeamDesk:
                 for c in s.scalars(scope.filter_cases(select(Case).where(Case.id.in_(waiting))).limit(MAX_QUESTS)):
                     out.append(Quest(f"work:{c.id}", "work", f"Work {_ref(c)} \"{c.title[:80]}\" in your Claude (Athena is waiting)", c.id,
                                      f"{base}/cases/{c.id}"))
-            if who.max_level >= 3:
+            if permissions.allows(who, "knowledge"):
                 for k in s.scalars(scope.filter_knowledge(select(Knowledge).where(Knowledge.org_id == org, Knowledge.status == "proposed"))
                                    .order_by(Knowledge.created_at).limit(3)):
                     out.append(Quest(f"knowledge:{k.id}", "knowledge", f"Verify or reject knowledge \"{k.title[:80]}\"", k.id, f"{base}/knowledge"))
@@ -661,16 +661,21 @@ class TeamDesk:
     def handoff(self, member: TeamMember, who: Principal, at: datetime) -> str:
         org, policy = self.config.organization_id, self.config.policy
         horizon = at + timedelta(hours=18)
+        scope = scope_for(who)  # the counts cover only what this person may see
         with self.db.session() as s:
-            waiting = s.scalar(select(func.count()).select_from(Case).where(Case.org_id == org, Case.status == "awaiting_customer")) or 0
-            at_risk = s.scalar(select(func.count()).select_from(Case).where(
+            waiting = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
+                Case.org_id == org, Case.status == "awaiting_customer"))) or 0
+            at_risk = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
                 Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES), Case.first_response_at.is_(None),
-                Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2))) or 0
-            pending = s.scalar(select(func.count()).select_from(Draft).where(Draft.status == "pending",
-                                                                              Draft.required_level <= who.max_level)) or 0
-            due = list(s.scalars(select(ScheduledJob.due_at).where(
+                Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2)))) or 0
+            pending = s.scalar(_drafts_in(scope, select(func.count()).select_from(Draft).where(
+                Draft.status == "pending", Draft.required_level <= who.max_level))) or 0
+            jobs = select(ScheduledJob.due_at).where(
                 ScheduledJob.status == "pending", ScheduledJob.kind.in_(("reminder", "followup_1", "followup_2")),
-                ScheduledJob.due_at <= horizon).order_by(ScheduledJob.due_at)))
+                ScheduledJob.due_at <= horizon)
+            if not scope.everything:
+                jobs = jobs.where(or_(ScheduledJob.case_id.is_(None), ScheduledJob.case_id.in_(scope.filter_cases(select(Case.id)))))
+            due = list(s.scalars(jobs.order_by(ScheduledJob.due_at)))
         promised = f"{len(due)} promised update{'s' if len(due) != 1 else ''} due"
         if due:
             promised += f" (first at {local(member, due[0]):%H:%M})"
