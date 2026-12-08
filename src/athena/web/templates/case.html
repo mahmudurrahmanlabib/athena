@@ -53,7 +53,7 @@
 
 <h2>Conversation</h2>
 {% for m in snap.messages_newest_first %}
-<div class="msg {{ m.direction }}"><div class="meta">{{ m.direction }} · {{ m.author }} · {{ (m.at|string|replace('T', ' '))[:16] }}</div><pre class="body">{{ m.body }}</pre></div>
+<div class="msg {{ m.direction }}"><div class="meta">{{ m.direction }}{% if m.from_helpdesk %} · from {{ 'FreeScout' if m.from_helpdesk == 'freescout' else m.from_helpdesk }}{% endif %} · {{ m.author }} · {{ (m.at|string|replace('T', ' '))[:16] }}</div><pre class="body">{{ m.body }}</pre></div>
 {% endfor %}
 
 <h2>Activity</h2>

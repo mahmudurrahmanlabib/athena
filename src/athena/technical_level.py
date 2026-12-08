@@ -35,7 +35,8 @@ REASON_MAX = 200
 FORM_LABEL = "Technical Experience"
 STATED = "stated_technical_level"  # case.meta: the customer's answer on the form, as they chose it
 _FORM_WORDS = (  # first match wins: "not technical" before "technical"
-    ("beginner", ("not technical", "non-technical", "non technical", "no technical", "beginner", "not a developer")),
+    ("beginner", ("not technical", "not very technical", "not that technical", "non-technical", "non technical", "no technical",
+                  "beginner", "not a developer", "non-developer", "non developer")),
     ("expert", ("developer", "expert", "very technical", "advanced", "engineer")),
     ("intermediate", ("somewhat", "some technical", "a little", "a bit", "intermediate", "fairly technical", "technical")),
 )
@@ -85,8 +86,12 @@ def stated_on_form(text: str, label: str | None = None) -> str | None:
 
 def level_from_form(answer: str | None) -> str | None:
     """One of the three levels for a form's answer ("I am not technical" is a beginner), or None when it isn't clear."""
-    words = (answer or "").lower()
-    return next((level for level, keys in _FORM_WORDS if any(k in words for k in keys)), None)
+    words = (answer or "").lower().replace("’", "'")
+    level = next((level for level, keys in _FORM_WORDS if any(k in words for k in keys)), None)
+    # "Not an expert" or "I'm no developer" must never read as an expert: a negated answer isn't clear enough.
+    if level == "expert" and re.search(r"\b(not|no|non|never)\b|n't", words):
+        return None
+    return level
 
 
 def suggest_from_form(customer: Customer, answer: str, *, actor: str, case_id: str | None) -> str | None:

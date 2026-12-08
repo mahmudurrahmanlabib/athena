@@ -49,9 +49,10 @@ def note_messages(athena, case_id: str) -> list[Message]:
 
 
 def customer_meta(athena, case_id: str) -> dict:
+    from athena.db import Case
+
     with athena.db.session() as s:
-        case = case_for(athena, "11")
-        return dict(s.get(Customer, case.customer_id).meta or {})
+        return dict(s.get(Customer, s.get(Case, case_id).customer_id).meta or {})
 
 
 def test_a_dashboard_tickets_note_is_on_the_case_and_in_what_the_model_sees(tmp_path, monkeypatch, fake):
@@ -70,7 +71,7 @@ def test_a_dashboard_tickets_note_is_on_the_case_and_in_what_the_model_sees(tmp_
     shown = snap["messages_newest_first"]
     assert [m["direction"] for m in shown] == ["inbound", "internal"]  # in FreeScout's order: the note came first
     assert shown[1]["untrusted"] is True and "Site: 14265" in shown[1]["body"]
-    assert snap["case"]["meta"]["stated_technical_level"] == "I am not technical"
+    assert snap["case"]["meta"]["stated_technical_level"] == {"answer": "I am not technical", "level": "beginner", "untrusted": True}
     # The form's answer is a suggestion for a person to confirm, never a level set on the customer's behalf.
     meta = customer_meta(athena, case.id)
     assert "technical_level" not in meta and meta["technical_level_suggestion"]["level"] == "beginner"
@@ -155,7 +156,7 @@ def test_a_product_can_name_its_own_technical_level_field(tmp_path, monkeypatch,
         klasio.settings = {**(klasio.settings or {}), "technical_level_label": "Skill level"}
     poll(athena)
     case = case_for(athena, "11")
-    assert case.meta["stated_technical_level"] == "I am a developer"
+    assert case.meta["stated_technical_level"]["answer"] == "I am a developer"
     assert customer_meta(athena, case.id)["technical_level_suggestion"]["level"] == "expert"
 
 
@@ -176,4 +177,138 @@ def test_a_level_a_person_already_set_is_left_alone(tmp_path, monkeypatch, fake)
     poll(athena)
     meta = customer_meta(athena, case.id)
     assert meta["technical_level"] == "expert" and "technical_level_suggestion" not in meta
-    assert case_for(athena, "11").meta["stated_technical_level"] == "I am not technical"
+    assert case_for(athena, "11").meta["stated_technical_level"]["answer"] == "I am not technical"
+
+
+# ----- review fixes: nothing lost, nothing trusted that shouldn't be ------------------------------------------------------
+
+
+def test_a_note_whose_opening_message_failed_waits_and_lands_once_the_case_exists(tmp_path, monkeypatch, fake):
+    from datetime import timedelta
+
+    from athena.db import now
+    from athena.events import Intake
+
+    dashboard_ticket(fake, 11)
+    athena = build(tmp_path, monkeypatch)
+    real = Intake._on_message
+
+    async def down(self, ev, acknowledge=True):
+        raise RuntimeError("database busy")
+
+    monkeypatch.setattr(Intake, "_on_message", down)
+    poll(athena)
+    assert "11" not in {c.thread_ref for c in __import__("test_freescout_scope_r6").cases_by_ref(athena).values()}
+    with athena.db.session() as s:
+        waiting = {e.event_type: e.processed_at for e in s.scalars(select(Event))
+                   if e.event_type in ("case.message.received", "case.note.added")}
+        assert waiting == {"case.message.received": None, "case.note.added": None}  # both kept for a retry
+        for e in s.scalars(select(Event)):
+            e.created_at = now() - timedelta(minutes=10 if e.event_type == "case.message.received" else 5)
+    monkeypatch.setattr(Intake, "_on_message", real)
+    asyncio.run(athena.retry_unprocessed())
+    [note] = note_messages(athena, case_for(athena, "11").id)
+    assert "Site: 14265" in note.body
+
+
+def test_a_note_for_a_case_athena_doesnt_have_leaves_no_mark_that_stops_a_later_sync(tmp_path, monkeypatch, fake):
+    from athena.events import InboundEvent
+
+    athena = build(tmp_path, monkeypatch)
+    ev = InboundEvent(event_type="case.note.added", source="freescout", idempotency_key="note:4242",
+                      payload={"thread_ref": "999", "external_message_id": "4242", "at": at(1), "body": "Site: 1", "by": {}})
+    assert asyncio.run(athena.ingest(ev)).case_id is None
+    with athena.db.session() as s:
+        assert s.scalars(select(Event).where(Event.idempotency_key == "freescout:note:4242")).first() is None
+
+
+def test_a_conversation_without_a_customer_message_holds_its_notes_until_the_customer_writes(tmp_path, monkeypatch, fake):
+    note_id = dashboard_ticket(fake, 11)
+    customer = fake.convs[11]["threads"].pop()  # only the note so far
+    athena = build(tmp_path, monkeypatch)
+    poll(athena)
+    with athena.db.session() as s:
+        assert s.scalars(select(Event).where(Event.event_type == "case.note.added")).first() is None
+    fake.convs[11]["threads"].append(customer)
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    [note] = note_messages(athena, case_for(athena, "11").id)
+    assert note.external_id == str(note_id)
+
+
+def test_the_stated_level_is_redacted_marked_untrusted_and_kept_from_the_first_note(tmp_path, monkeypatch, fake):
+    secret = "sk-ant-" + "a" * 40
+    dashboard_ticket(fake, 11, note=f"Technical Experience: I am not technical {secret}")
+    athena = build(tmp_path, monkeypatch)
+    poll(athena)
+    thread(fake, 11, "note", minutes_ago=1)
+    fake.convs[11]["threads"][-1]["body"] = "Quoting the form: <br>Technical Experience: I am a developer"
+    poll(athena)
+    stated = case_for(athena, "11").meta["stated_technical_level"]
+    assert stated["untrusted"] is True and stated["level"] == "beginner" and secret not in stated["answer"]
+
+
+def test_a_helpdesk_note_is_untrusted_even_without_its_thread_id():
+    from athena.tools import untrusted_message
+
+    assert untrusted_message(Message(direction="internal", connector="freescout", external_id=None)) is True
+    assert untrusted_message(Message(direction="internal", connector=None, author="athena")) is False
+
+
+def test_messages_in_the_same_second_sort_by_the_helpdesks_number_not_its_text(tmp_path, monkeypatch, fake):
+    from athena.db import now
+
+    dashboard_ticket(fake, 11)
+    athena = build(tmp_path, monkeypatch)
+    poll(athena)
+    case = case_for(athena, "11")
+    when = now().replace(microsecond=0)
+    with athena.db.session() as s:
+        for ext in ("999999", "1000000", None):
+            s.add(Message(case_id=case.id, direction="internal", author="x", body=str(ext), connector="freescout",
+                          external_id=ext, created_at=when))
+    shown = [m["body"] for m in case_snapshot(athena, case.id)["messages_newest_first"][:3]]
+    assert shown == ["1000000", "999999", "None"]
+
+
+def test_block_markup_becomes_lines_so_the_form_field_is_found():
+    from athena.technical_level import stated_on_form
+
+    text = _text("<div>Site: 1</div><div>Technical Experience: I am not technical</div><ul><li>a</li><li>b</li></ul>")
+    assert text.splitlines()[:2] == ["Site: 1", "Technical Experience: I am not technical"]
+    assert stated_on_form(text) == "I am not technical"
+
+
+def test_negated_answers_never_read_as_expert():
+    from athena.technical_level import level_from_form
+
+    assert level_from_form("not very technical") == "beginner"
+    assert level_from_form("non-developer") == "beginner"
+    assert level_from_form("I'm not an expert") != "expert"
+    assert level_from_form("I am a developer") == "expert"
+
+
+def test_a_sync_with_nothing_new_hands_intake_only_the_status(tmp_path, monkeypatch, fake):
+    dashboard_ticket(fake, 11)
+    athena = build(tmp_path, monkeypatch)
+    poll(athena)
+    thread(fake, 11, "message", minutes_ago=1)
+    poll(athena)
+    seen: list[str] = []
+    real = athena.ingest
+
+    async def spy(ev):
+        seen.append(ev.event_type)
+        return await real(ev)
+
+    monkeypatch.setattr(athena, "ingest", spy)
+    asyncio.run(sync(athena, pace=0))
+    assert seen == ["case.status.changed"]
+
+
+def test_scripts_in_a_customer_message_are_dropped(tmp_path, monkeypatch, fake):
+    dashboard_ticket(fake, 11, customer="<p>Hi</p><script>alert(1)</script><style>p{}</style>")
+    athena = build(tmp_path, monkeypatch)
+    poll(athena)
+    [inbound] = [m for m in messages(athena, case_for(athena, "11").id) if m.direction == "inbound"]
+    assert inbound.body == "Hi"

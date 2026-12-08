@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .helpdesk import display_name, parse_time, person_for, status_after
 from .products import ProductStore, product_for_repo
-from .redact import forget_known
+from .redact import forget_known, redact
 
 if TYPE_CHECKING:
     from .config import Config
@@ -480,6 +480,21 @@ class Intake:
         return s.scalars(select(Case).where(Case.org_id == self.org_id, Case.source == ev.source,
                                             Case.thread_ref == str(thread_ref)).order_by(Case.created_at.desc())).first()
 
+    def _without_case(self, s: Any, ev: InboundEvent) -> IngestResult:
+        """A reply or note for a conversation Athena has no case for. When the conversation's first message is still
+        waiting for a retry, this waits too (it raises, so intake keeps it for after the message). Otherwise the event's
+        own record is dropped, so it leaves no mark that would stop a later poll or sync from bringing it in (issue #87)."""
+        ref = str(ev.payload.get("thread_ref") or "")
+        pending = s.scalars(select(Event).where(Event.source == ev.source, Event.event_type == "case.message.received",
+                                                Event.processed_at.is_(None),
+                                                func.coalesce(Event.attempts, 0) < MAX_ATTEMPTS)).all()
+        if ref and any(str((e.payload or {}).get("thread_ref") or "") == ref for e in pending):
+            raise RuntimeError("waiting for the conversation's first message")
+        row = s.get(Event, ev.event_id)
+        if row is not None:
+            s.delete(row)
+        return IngestResult(event_id=ev.event_id)
+
     async def _on_team_reply(self, ev: InboundEvent) -> IngestResult:
         """A teammate replied in the helpdesk. Recorded without its text: who, when, and that the customer isn't waiting
         any more. Athena's own drafts for what was just answered are set aside, so the customer never gets two answers."""
@@ -494,7 +509,7 @@ class Intake:
         with self.db.session() as s:
             case = self._helpdesk_case(s, ev)
             if case is None:
-                return IngestResult(event_id=ev.event_id)
+                return self._without_case(s, ev)
             if ext and s.scalars(select(Message.id).where(Message.case_id == case.id, Message.external_id == ext)).first():
                 return IngestResult(event_id=ev.event_id, case_id=case.id)  # Athena sent it, or it's recorded already
             case_id = case.id
@@ -540,8 +555,10 @@ class Intake:
         suggested: str | None = None
         with self.db.session() as s:
             case = self._helpdesk_case(s, ev)
-            if case is None or not body:
-                return IngestResult(event_id=ev.event_id)
+            if case is None:
+                return self._without_case(s, ev)
+            if not body:
+                return IngestResult(event_id=ev.event_id, case_id=case.id)
             case_id = case.id
             if ext and s.scalars(select(Message.id).where(Message.case_id == case.id, Message.external_id == ext)).first():
                 return IngestResult(event_id=ev.event_id, case_id=case_id)  # recorded by an earlier poll or sync
@@ -551,8 +568,11 @@ class Intake:
             product = s.get(Product, case.product_id) if case.product_id else None
             label = str(((product.settings if product else None) or {}).get("technical_level_label") or "")
             answer = technical_level.stated_on_form(body, label)
-            if answer and case.kind == "customer":
-                case.meta = {**(case.meta or {}), technical_level.STATED: answer}
+            # The first note's answer stands. It is the customer's own words: redacted, and marked as data for the model.
+            if answer and case.kind == "customer" and technical_level.STATED not in (case.meta or {}):
+                answer = redact(answer)
+                case.meta = {**(case.meta or {}), technical_level.STATED: {
+                    "answer": answer, "level": technical_level.level_from_form(answer), "untrusted": True}}
                 customer = s.get(Customer, case.customer_id) if case.customer_id else None
                 if customer is not None and self.config.feature(technical_level.FEATURE):
                     suggested = technical_level.suggest_from_form(customer, answer, actor=ev.source, case_id=case_id)

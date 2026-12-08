@@ -26,6 +26,7 @@ from .mcp import McpConnection
 
 _TAGS = re.compile(r"<[^>]+>")
 _SCRIPTS = re.compile(r"<(script|style)\b[^>]*>.*?(</\1\s*>|$)", re.I | re.S)
+_BREAKS = re.compile(r"<br\b[^>]*>|</(?:p|div|li|tr|h[1-6])\s*>", re.I)  # where a line ends on the page
 _MCP_KEYS = ("command", "args", "env", "url", "headers")
 PAGE_SIZE = 50  # FreeScout's own default page
 FIRST_POLL = 30  # a mailbox's first poll: its 30 most recently updated active conversations (as before round 6)
@@ -63,7 +64,7 @@ def included_mailboxes(settings: Mapping[str, Any]) -> list[str] | None:
 def _text(html: str | None) -> str:
     """A FreeScout body as plain text: line breaks kept, markup dropped, entities (`&#039;`) decoded once, last, so
     an escaped `&lt;b&gt;` in the text stays text instead of turning into markup that is then stripped."""
-    text = _TAGS.sub("", re.sub(r"<br\s*/?>|</p>", "\n", html or "", flags=re.I))
+    text = _TAGS.sub("", _BREAKS.sub("\n", html or ""))
     return re.sub(r"\n{3,}", "\n\n", htmllib.unescape(text)).strip()
 
 
@@ -385,16 +386,25 @@ class FreeScout(Connector):
         after = seen.get(cid, 0)
         turns = rest_turns(conv, holding_ids(self.ctx.db, self.name, cid))
         out = self._customer_threads(conv, after=after, names=names) if customers else []
-        out += reply_events(self.name, cid, turns, after)
+        # Replies and notes belong on a case. With no case yet and no customer message here to open one, they wait, and
+        # so does the `seen` mark: a later poll that brings the customer's message brings them too (issue #87).
+        known = any(e.event_type == "case.message.received" for e in out) or self._has_case(cid)
+        if known:
+            out += reply_events(self.name, cid, turns, after)
         out.sort(key=lambda e: int(e.payload["external_message_id"]))  # in the order they happened
         # Notes after the messages: a dashboard ticket's note comes before the customer's first message, and only that
         # message opens the case the note belongs on. Each keeps its FreeScout time, so the case shows them in order.
-        out += note_events(self.name, conv, after)
+        if known:
+            out += note_events(self.name, conv, after)
         if (status := status_event(self.name, conv, turns, reported, self.setting("user_id"))) is not None:
             out.append(status)
-        if turns:
+        if turns and known:
             seen[cid] = max(t.id for t in turns)
         return out
+
+    def _has_case(self, cid: str) -> bool:
+        with self.ctx.db.session() as s:
+            return s.scalars(select(Case.id).where(Case.source == self.name, Case.thread_ref == cid).limit(1)).first() is not None
 
     async def backfill(self, names: dict[str, str] | None = None) -> int:
         """Cases from before mailboxes were recorded: look up a few conversations per poll (BACKFILL, paced) and record
@@ -506,7 +516,7 @@ class FreeScout(Connector):
             out.append(InboundEvent(
                 event_type="case.message.received", source=self.name, idempotency_key=f"thread:{t['id']}",
                 payload={
-                    "thread_ref": str(conv["id"]), "subject": conv.get("subject"), "body": _text(t.get("body")),
+                    "thread_ref": str(conv["id"]), "subject": conv.get("subject"), "body": _text(_SCRIPTS.sub("", t.get("body") or "")),
                     "external_message_id": str(t["id"]), "at": t.get("createdAt"), "number": conv.get("number"),
                     "customer": {"name": " ".join(filter(None, [customer.get("firstName"), customer.get("lastName")])),
                                  "email": customer.get("email"), "external_id": customer.get("id")},

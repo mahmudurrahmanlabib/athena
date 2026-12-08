@@ -24,7 +24,7 @@ from sqlalchemy import select
 
 from .db import Case, Event, Message, now
 from .events import OPEN_STATUSES
-from .helpdesk import is_team_reply, parse_time, status_after
+from .helpdesk import parse_time, status_after
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -93,14 +93,20 @@ def _snapshot(c: Case) -> dict[str, Any]:
             "waiting_since": c.waiting_since, "external_number": c.external_number, "last_reply_by": c.last_reply_by}
 
 
-def _team_replies(s: Any, case_id: str) -> int:
-    return sum(1 for m in s.scalars(select(Message).where(Message.case_id == case_id, Message.direction == "outbound"))
-               if is_team_reply(m))
-
-
-def _notes(s: Any, case_id: str) -> int:
-    return len(s.scalars(select(Message.id).where(Message.case_id == case_id, Message.direction == "internal",
-                                                  Message.external_id.is_not(None), Message.connector.is_not(None))).all())
+def _recorded(s: Any, case_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """For each case, in one query: the helpdesk thread ids already on it, and how many are teammates' replies (kept
+    without text, helpdesk.is_team_reply) and helpdesk notes."""
+    out: dict[str, dict[str, Any]] = {cid: {"ids": set(), "team_replies": 0, "notes": 0} for cid in case_ids}
+    rows = s.execute(select(Message.case_id, Message.direction, Message.body, Message.connector, Message.external_id)
+                     .where(Message.case_id.in_(case_ids), Message.external_id.is_not(None))) if case_ids else []
+    for case_id, direction, body, connector, ext in rows:
+        seen = out[case_id]
+        seen["ids"].add(str(ext))
+        if direction == "outbound" and not (body or ""):
+            seen["team_replies"] += 1
+        elif direction == "internal" and connector:
+            seen["notes"] += 1
+    return out
 
 
 def _cases(athena: Athena, connector: str, *, open_only: bool, limit: int | None) -> list[dict[str, Any]]:
@@ -112,9 +118,11 @@ def _cases(athena: Athena, connector: str, *, open_only: bool, limit: int | None
         stmt = stmt.order_by(Case.last_activity_at.desc())
         if limit:
             stmt = stmt.limit(limit)
-        return [{"id": c.id, "ref": c.thread_ref, "title": c.title, "team_replies": _team_replies(s, c.id),
-                 "notes": _notes(s, c.id), **_snapshot(c)}
-                for c in s.scalars(stmt)]
+        cases = list(s.scalars(stmt))
+        recorded = _recorded(s, [c.id for c in cases])
+        return [{"id": c.id, "ref": c.thread_ref, "title": c.title, "recorded": recorded[c.id]["ids"],
+                 "team_replies": recorded[c.id]["team_replies"], "notes": recorded[c.id]["notes"], **_snapshot(c)}
+                for c in cases]
 
 
 def _predict(athena: Athena, case: dict[str, Any], events: list[Any]) -> CaseChange:
@@ -189,7 +197,12 @@ async def sync(athena: Athena, *, open_only: bool = True, dry_run: bool = False,
             if dry_run:
                 change = _predict(athena, case, events)
             else:
+                # A reply or note already on the case is skipped here, so a daily sync doesn't hand intake every
+                # one of them again (issue #87).
                 for ev in events:
+                    if ev.event_type in ("case.reply.sent", "case.note.added") \
+                            and str(ev.payload.get("external_message_id") or "") in case["recorded"]:
+                        continue
                     await athena.ingest(ev)
                 change = _applied(athena, case)
             if change.changed:
@@ -205,8 +218,9 @@ def _applied(athena: Athena, before: dict[str, Any]) -> CaseChange:
         c = s.get(Case, before["id"])
         after = _snapshot(c) if c else before
         if c is not None:
-            change.replies = _team_replies(s, c.id) - before["team_replies"]
-            change.notes = _notes(s, c.id) - before["notes"]
+            now_recorded = _recorded(s, [c.id])[c.id]
+            change.replies = now_recorded["team_replies"] - before["team_replies"]
+            change.notes = now_recorded["notes"] - before["notes"]
     if before["first_response_at"] is None and after["first_response_at"] is not None:
         change.first_response = _iso(after["first_response_at"])
     if after["status"] != before["status"]:
