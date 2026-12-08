@@ -30,7 +30,7 @@ from ..config import McpServerConfig
 from ..config_layer import PROVIDER_KEY_ENV
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, parse
 from ..db import now
-from ..identity import ROLES, Principal
+from ..identity import ROLES, Principal, normalize_role
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
 from ..setup import KNOWN_MODELS, STEPS, WIZARD, WIZARD_IDS, announce_token
@@ -509,7 +509,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                 before = layer.effective().model_dump(mode="json")
                 changed = layer.save_model(provider=provider, name=data.get(f"name__{provider}", data.get("name", "")),
                                            base_url=data.get("base_url", ""),
-                                           api_key=data.get(f"api_key__{provider}", data.get("api_key", "")), by=p.id)
+                                           api_key=data.get(f"api_key__{provider}", data.get("api_key", "")), by=p.id,
+                                           endpoint_fixed=normalize_role(p.role) != "admin")
                 if athena.db.kv_get("setup", "model"):
                     athena.db.kv_set("setup", "model", None)  # an older install's wizard model: the override has it now
                 if changed:

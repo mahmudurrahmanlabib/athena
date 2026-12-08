@@ -450,3 +450,45 @@ def test_a_lead_cannot_bring_back_a_server_an_admin_removed(home):
         assert r.status_code == 303 and override(home)["organization_name"] == "X"
     finally:
         lead.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_change_where_a_models_key_is_sent(home):
+    yaml_file = home / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text().replace("features: {accounts: true}", "features: {accounts: true, setup_ui: true}"))
+    athena = configured(home)
+    athena.config_layer.set_values({"model.base_url": "https://gateway.example.com/v1"}, by="ada")
+    lead, admin = signed_in(athena, "lee@example.com", "lead"), signed_in(athena, "ada@example.com", "admin")
+    evil = "https://attacker.example/v1"
+    try:
+        token = csrf(lead.get("/settings/config?s=model").text)
+        r = lead.post("/settings/config/section/model", data={"token": token, "model.base_url": evil, "model.fallbacks": "on",
+                                                              "model.show_thinking": "on"}, follow_redirects=False)
+        assert r.status_code == 403 and "endpoint" in r.text
+        r = lead.post("/settings/config/raw", data={"token": token, "yaml": f"model: {{base_url: '{evil}'}}\n"})
+        assert r.status_code == 403
+        r = lead.post("/settings/config/item", data={"token": token, "top": "models",
+                                                     "yaml": f"id: fast\nprovider: anthropic\nbase_url: {evil}"})
+        assert r.status_code == 403 and "models" not in override(home)
+        r = lead.post("/settings/config/section/embeddings", data={"token": token, "embeddings.base_url": evil},
+                      follow_redirects=False)
+        assert r.status_code == 403
+        r = lead.post("/settings/config/reset", data={"token": token, "path": "model.base_url"}, follow_redirects=False)
+        assert r.status_code == 403
+        r = lead.post("/setup/model", data={"token": token, "provider": "openai", "base_url": evil}, follow_redirects=False)
+        assert "error=" in r.headers["location"]
+        assert override(home)["model"]["base_url"] == "https://gateway.example.com/v1"
+        assert athena.config_layer.effective().model.base_url == "https://gateway.example.com/v1"
+        # The rest of the model section is still a Lead's, the endpoint left as it is.
+        r = lead.post("/settings/config/section/model", data={"token": token, "model.base_url": "https://gateway.example.com/v1",
+                                                              "model.max_turns": "20", "model.fallbacks": "on",
+                                                              "model.show_thinking": "on"}, follow_redirects=False)
+        assert r.status_code == 303 and "error=" not in r.headers["location"] and override(home)["model"]["max_turns"] == 20
+        # An Admin moves it.
+        token = csrf(admin.get("/settings/config?s=model").text)
+        r = admin.post("/settings/config/section/model", data={"token": token, "model.base_url": "https://gw2.example.com/v1",
+                                                               "model.fallbacks": "on", "model.show_thinking": "on"},
+                       follow_redirects=False)
+        assert r.status_code == 303 and override(home)["model"]["base_url"] == "https://gw2.example.com/v1"
+    finally:
+        lead.__exit__(None, None, None)
+        admin.__exit__(None, None, None)

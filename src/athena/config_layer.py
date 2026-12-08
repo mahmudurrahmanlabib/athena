@@ -150,9 +150,13 @@ def ref_name(value: Any) -> str | None:
 # and the claude/codex binary of the CLI providers. Only an Admin adds or changes them: a Lead never makes Athena run
 # something an Admin didn't choose. A new setting that names a binary, script or path to execute belongs here. FreeScout's
 # allow_http rides along: it lets the API key travel unencrypted (connector_store.FORBIDDEN_FROM_API).
+# A model's endpoint rides along too: the model's API key is sent there, so moving it is moving the key.
+MODEL_ENDPOINTS = ("model.base_url", "models.*.base_url", "embeddings.base_url")
 RUNS_PROGRAMS = ("mcp_servers.*.command", "mcp_servers.*.args", "mcp_servers.*.env", "connectors.*.command",
-                 "connectors.*.args", "connectors.*.env", "model.cli_path", "models.*.cli_path", "connectors.*.allow_http")
-PROGRAMS_WORDS = "Only Admins add or change what Athena runs (MCP server commands, the CLI path) or FreeScout's allow_http"
+                 "connectors.*.args", "connectors.*.env", "model.cli_path", "models.*.cli_path", "connectors.*.allow_http",
+                 *MODEL_ENDPOINTS)
+PROGRAMS_WORDS = ("Only Admins add or change what Athena runs (MCP server commands, the CLI path), a model's endpoint "
+                  "(its key is sent there) or FreeScout's allow_http")
 
 
 def programs(tree: Any) -> dict[str, Any]:
@@ -860,9 +864,11 @@ class ConfigLayer:
         self.write(over, {var: value.strip()}, by=by)
         return var
 
-    def save_model(self, *, provider: str, name: str = "", base_url: str = "", api_key: str = "", by: str) -> list[str]:
+    def save_model(self, *, provider: str, name: str = "", base_url: str = "", api_key: str = "", by: str,
+                   endpoint_fixed: bool = False) -> list[str]:
         """The setup wizard's brain step: provider, model, endpoint and key, as an override of athena.yaml's `model:`.
-        A new key goes to .env (one variable per provider, so switching back keeps it). "none" = supervisor only."""
+        A new key goes to .env (one variable per provider, so switching back keeps it). "none" = supervisor only.
+        `endpoint_fixed` (anyone but an Admin): a new endpoint is refused, since the model's key is sent there."""
         from .setup import PROVIDERS
 
         if provider != "none" and provider not in PROVIDERS:
@@ -891,6 +897,8 @@ class ConfigLayer:
             key_env = values.get("model.api_key_env", eff["api_key_env"]) or PROVIDER_KEY_ENV.get(provider)
             if info["key"] and not (env.get(var) or (key_env and self.environ(env).get(key_env))):
                 raise ConfigError(f"{info['label']} needs an API key", "model.api_key_env")
+        if endpoint_fixed and values.get("model.base_url") and values["model.base_url"] != eff["base_url"]:
+            raise ConfigError(PROGRAMS_WORDS, "model.base_url")
         return self.set_values(values, env=env, by=by) or (list(env) and ["model.api_key_env"])
 
     def key_status(self, segs: list[Seg], cfg: Config | None = None) -> dict[str, Any]:
