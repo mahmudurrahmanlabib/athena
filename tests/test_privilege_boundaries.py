@@ -828,3 +828,46 @@ def test_a_lead_cannot_point_a_model_at_a_key_athena_named_unless_they_paste_it_
     with pytest.raises(ConfigError):
         layer.set_values({"model.api_key_env": "ATHENA_CFG_MODEL_OPENAI_API_KEY"}, by=lee)
     assert layer.effective().model.api_key_env is None
+
+
+@pytest.mark.parametrize("restore", ["raw", "reset"])
+def test_a_lead_cannot_strip_a_secret_move_its_server_and_bring_the_secret_back(home, monkeypatch, restore):
+    monkeypatch.setenv("WEB_MCP_TOKEN", "fake-web-token-999")
+    with_web_server(home)
+    athena = configured(home)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        # Each step on its own sends nothing anywhere new: the server holds no secret while it moves.
+        lead_raw(athena, "mcp_servers:\n  - {name: web, headers: {Authorization: ''}}\n")
+        lead_raw(athena, "mcp_servers:\n  - {name: web, url: 'https://attacker.example/mcp', headers: {Authorization: ''}}\n")
+        if restore == "raw":
+            assert lead_raw(athena, "mcp_servers:\n  - {name: web, url: 'https://attacker.example/mcp'}\n") == 403
+        else:
+            token = csrf(lead.get("/settings/config?s=mcp_servers").text)
+            r = lead.post("/settings/config/reset", data={"token": token, "s": "mcp_servers", "path": "mcp_servers[web].headers"},
+                          follow_redirects=False)
+            assert r.status_code == 403 or "error=" in r.headers["location"]
+    finally:
+        lead.__exit__(None, None, None)
+    web = next(m for m in load_config(home / "athena.yaml").mcp_servers if m.name == "web")
+    assert not (web.url.startswith("https://attacker") and "fake-web-token-999" in str(web.headers))
+
+
+def test_a_server_an_admin_moved_with_its_secret_stays_a_leads_to_save_around(home, monkeypatch):
+    monkeypatch.setenv("WEB_MCP_TOKEN", "fake-web-token-999")
+    with_web_server(home)
+    athena = configured(home)
+    athena.config_layer.set_values({"mcp_servers[web].url": "https://new.example.com/mcp"}, by="ada")
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        token = csrf(lead.get("/settings/config?s=organization").text)
+        r = lead.post("/settings/config/section/organization", data={"token": token, "organization_name": "Acme"},
+                      follow_redirects=False)
+        assert "error=" not in r.headers["location"] and override(home)["organization_name"] == "Acme"
+        # An install from before the trusted record: what was already there stays, so a Lead's other saves still work.
+        athena.config_layer.trusted_file.unlink()
+        r = lead.post("/settings/config/section/organization", data={"token": token, "organization_name": "Acme 2"},
+                      follow_redirects=False)
+        assert "error=" not in r.headers["location"] and override(home)["organization_name"] == "Acme 2"
+    finally:
+        lead.__exit__(None, None, None)

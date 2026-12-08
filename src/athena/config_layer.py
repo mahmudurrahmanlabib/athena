@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -276,31 +277,57 @@ def _secret_leaves(item: Any, segs: list[Seg], kind: str | None) -> list[list[Se
             out += _secret_leaves(v, [*segs, k], kind)
     elif isinstance(item, list):
         for i, v in enumerate(item):
-            out += _secret_leaves(v, [*segs, i], kind)
+            out += _secret_leaves(v, [*segs, str(i)], kind)
     elif isinstance(item, str) and item and (has_ref(item) or is_secret_path(segs, kind)):
         out.append(segs)
     return out
 
 
-def moved_secrets(after: Any, *before: Any) -> list[str]:
-    """MCP servers and connectors that connect somewhere new (or are back) while keeping a secret they already had:
-    the secret is sent to the new address. A secret typed in with the move is the mover's own and fine."""
-    out = []
+def held_secrets(tree: Any) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
+    """Each MCP server and connector that holds a secret, by item (mcp_servers[web]): its address, and its secrets by
+    path."""
+    out: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     for top in ("mcp_servers", "connectors"):
-        for x in after.get(top) or [] if isinstance(after, dict) else []:
-            key = item_key(x, "name")
-            if key is None:
+        for x in tree.get(top) or [] if isinstance(tree, dict) else []:
+            key = item_key(x, "name")  # keyed as merge_config keys them: by name, else (a connector) by type
+            if key is None or not isinstance(x, dict) or x.get(REMOVE_KEY):
                 continue
-            old = [next((b for b in (t.get(top) or [] if isinstance(t, dict) else []) if item_key(b, "name") == key), None)
-                   for t in before]
-            if all(isinstance(o, dict) and all(o.get(f) == x.get(f) for f in ADDRESS_FIELDS) for o in old[:1]):
-                continue
-            kind = x.get("type") if top == "connectors" else None
-            for segs in _secret_leaves(x, [top, Item(key)], kind):
-                value = raw_get(x, segs[2:])
-                if any(isinstance(o, dict) and raw_get(o, segs[2:]) == value for o in old):
-                    out.append(f"{top}[{key}]")
-                    break
+            leaves = {"/".join(map(str, segs[2:])): raw_get(x, segs[2:])
+                      for segs in _secret_leaves(x, [top, Item(key)], x.get("type") if top == "connectors" else None)}
+            if leaves:
+                out[f"{top}[{key}]"] = ({f: x[f] for f in ADDRESS_FIELDS if x.get(f)}, leaves)
+    return out
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(str(value).encode()).hexdigest()
+
+
+def trust_of(tree: Any) -> dict[str, Any]:
+    """What an Admin's settings say about secrets: where each item that holds one connects, and which secrets (as
+    hashes, so the file holds none) they hold. A Lead's save may not put one of these secrets anywhere else."""
+    items = held_secrets(tree)
+    return {"addresses": {k: addr for k, (addr, _) in items.items()},
+            "secrets": sorted({_digest(v) for _, leaves in items.values() for v in leaves.values()})}
+
+
+def moved_secrets(after: Any, before: Any, base: Any, trusted: dict[str, Any] | None,
+                  given: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """MCP servers and connectors whose final settings put an Admin's secret (one in athena.yaml or the override as an
+    Admin last saved it) at an address the Admin didn't choose. Judged on the result, not the step, so stripping the
+    secret, moving the item and putting the secret back is caught. A key just typed in (`given`) is the typist's own;
+    a pairing that was already there before this save sends nothing new."""
+    ours, theirs = trust_of(base), trusted or trust_of(base)
+    known = {*ours["secrets"], *theirs.get("secrets", [])}
+    then = held_secrets(before)
+    out = []
+    for item, (addr, leaves) in held_secrets(after).items():
+        if addr == theirs.get("addresses", {}).get(item, {}):
+            continue
+        old_addr, old_leaves = then.get(item, ({}, {}))
+        if any(ref_name(v) not in given and _digest(v) in known and not (old_addr == addr and old_leaves.get(p) == v)
+               for p, v in leaves.items()):
+            out.append(item)
     return out
 
 
@@ -315,7 +342,7 @@ def held(tree: Any) -> dict[str, Any]:
 
 
 def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, Any],
-                 env: dict[str, str | None] | None = None) -> str | None:
+                 env: dict[str, str | None] | None = None, trusted: dict[str, Any] | None = None) -> str | None:
     """Why a non-Admin may not make this change to the merged settings (athena.yaml with the override), or None.
     Compared as a whole, before and after, so every way of getting there is caught: a reset, a raw save that leaves
     an Admin's line out, an item removed and added back. Whoever calls it merges as if the override were on, so a
@@ -329,7 +356,7 @@ def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, 
     known = (ref_leaves(before), ref_leaves(base))
     if any(not (ref_name(v) in given or any(k.get(p) == v for k in known)) for p, v in ref_leaves(after).items()):
         return REFS_WORDS
-    if moved_secrets(after, before, base):
+    if moved_secrets(after, before, base, trusted, given):
         return MOVES_REFS_WORDS
     return None
 
@@ -643,6 +670,8 @@ class ConfigLayer:
         self.override_file = Path(config.override_path) if config.override_path else override_location(
             self.config_file, self._base_fallback)
         self.env_file = self.override_file.parent / ".env"
+        # Where each item holding a secret connects, as an Admin last saved it (trust_of): a Lead keeps secrets there.
+        self.trusted_file = self.override_file.with_name(self.override_file.name + ".trusted.json")
         self.boot = copy.deepcopy(config._boot_dump) if config._boot_dump is not None else config.model_dump(mode="json")
         self.error: str | None = config._override_error
         self._yaml_error: str | None = None
@@ -668,6 +697,14 @@ class ConfigLayer:
             self._yaml_error = f"{self.override_file.name} couldn't be read, so it was left out: {e}"
             return {}
         return loaded if isinstance(loaded, dict) else {}
+
+    def read_trusted(self) -> dict[str, Any] | None:
+        """The settings as an Admin last saved them (trust_of); None before the first save, when athena.yaml stands in."""
+        try:
+            loaded = json.loads(self.trusted_file.read_text())
+        except (OSError, ValueError):
+            return None
+        return loaded if isinstance(loaded, dict) else None
 
     def read_override_text(self) -> str:
         return self.override_file.read_text() if self.override_file.is_file() else ""
@@ -767,7 +804,7 @@ class ConfigLayer:
             base, current = self.read_base(), self.read_override()
             # Both merged as if the override were on: what an Admin turns on later is checked now.
             why = ENABLED_WORDS if self.enabled(current) != self.enabled(over) else lead_refusal(
-                merge_config(base, current), merge_config(base, over), base, env)
+                merge_config(base, current), merge_config(base, over), base, env, self.read_trusted())
             if why:
                 raise NotAllowed(why)
         moved = self._externalize(over, env)
@@ -798,6 +835,8 @@ class ConfigLayer:
                   "# beside this file. Turn the whole file off with _dashboard: {enabled: false}.\n")
         body = yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, default_flow_style=False, width=120)
         atomic_write(self.override_file, header + body, 0o600)
+        if self.restricted is None or not self.restricted(by):  # an Admin's (or the operator's) settings are the trusted ones
+            atomic_write(self.trusted_file, json.dumps(trust_of(merge_config(self.read_base(), ordered))), 0o600)
         for k, v in env.items():  # this process sees them now; a restart reads the files again
             if v is None:
                 if k.startswith(ENV_PREFIX):
