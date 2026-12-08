@@ -41,7 +41,7 @@ model:
   provider: anthropic
   name: claude-opus-5-5
 mcp_servers:
-  - {{name: hosting, command: npx, args: [-y, hosting-mcp], level: 1}}
+  - {{name: hosting, command: /nonexistent/hosting-mcp, args: [-y, hosting-mcp], level: 1}}
 features: {{accounts: true}}
 """
 
@@ -126,7 +126,7 @@ def test_a_lead_cannot_add_a_command_mcp_server(home):
         # An Admin adds one.
         token = csrf(admin.get("/settings/config?s=mcp_servers").text)
         r = admin.post("/settings/config/item", data={"token": token, "s": "mcp_servers", "top": "mcp_servers",
-                                                      "yaml": "name: local\ncommand: uvx\nargs: [local-mcp]"}, follow_redirects=False)
+                                                      "yaml": "name: local\ncommand: /nonexistent/uvx\nargs: [local-mcp]"}, follow_redirects=False)
         assert r.status_code == 303 and "error=" not in r.headers["location"] and "local" in mcp_names(home)
         # A Lead may then save the raw override with the Admin's server left exactly as it is.
         text = (home / "athena.override.yaml").read_text()
@@ -232,8 +232,8 @@ def test_the_api_refuses_a_command_on_freescout_mcp_from_a_lead(stored):
     # anyone's who manages connections; a command is an Admin's (what the API passes for an Admin).
     stored.connector_store.update("desk-mcp", by="olga", settings={"url": "https://fs-mcp2.example.com/mcp"})
     assert stored.connector_store.get("desk-mcp").record.settings["url"].startswith("https://fs-mcp2")
-    stored.connector_store.update("desk-mcp", by="ada", settings={"command": "uvx", "args": ["freescout-mcp"]}, admin=True)
-    assert stored.connector_store.get("desk-mcp").record.settings["command"] == "uvx"
+    stored.connector_store.update("desk-mcp", by="ada", settings={"command": "/nonexistent/uvx", "args": ["freescout-mcp"]}, admin=True)
+    assert stored.connector_store.get("desk-mcp").record.settings["command"] == "/nonexistent/uvx"
 
 
 def test_a_lead_cannot_let_freescout_run_over_plain_http(stored):
@@ -758,3 +758,12 @@ def test_a_lead_cannot_move_a_stored_connector_that_keeps_its_key(tmp_path, monk
         r = lee.patch("/api/connectors/desk9", json={"settings": {"url": "https://help2.example.com", "api_key": "lees-own-key"}})
         assert r.status_code == 200
         assert store.get("desk9").config().settings["url"] == "https://help2.example.com"
+
+
+def test_the_test_installs_mcp_servers_point_at_programs_that_cannot_run():
+    """A test never fetches or runs third-party code: the hosting server in these YAMLs names a path that doesn't exist."""
+    from test_config_r2 import YAML as R2_YAML
+
+    for text in (YAML, R2_YAML):
+        server = yaml.safe_load(text.format(data="/tmp/x"))["mcp_servers"][0]
+        assert server["command"].startswith("/nonexistent/") and not Path(server["command"]).exists(), server

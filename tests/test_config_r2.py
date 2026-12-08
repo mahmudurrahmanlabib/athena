@@ -44,7 +44,7 @@ connectors:
   - {{type: monitoring, name: monitoring, token: "${{CFG_TEST_MONITORING}}"}}
   - {{type: manual, name: intake, token: plain-secret}}
 mcp_servers:
-  - {{name: hosting, command: npx, args: [-y, hosting-mcp], level: 1}}
+  - {{name: hosting, command: /nonexistent/hosting-mcp, args: [-y, hosting-mcp], level: 1}}
 features: {{accounts: true, setup_ui: true}}
 proactive: {{daily_briefing_hour: null}}
 """
@@ -575,8 +575,8 @@ def test_athena_data_dir_is_where_the_override_is_looked_for(tmp_path, monkeypat
 def test_a_lead_cannot_send_a_server_secret_to_another_address(home, monkeypatch):
     monkeypatch.setenv("WEB_MCP_TOKEN", "fake-web-token-999")
     text = (home / "athena.yaml").read_text().replace(
-        "command: npx, args: [-y, hosting-mcp], level: 1}",
-        "command: npx, args: [-y, hosting-mcp], level: 1}\n"
+        "command: /nonexistent/hosting-mcp, args: [-y, hosting-mcp], level: 1}",
+        "command: /nonexistent/hosting-mcp, args: [-y, hosting-mcp], level: 1}\n"
         "  - {name: web, url: 'https://mcp.example.com/mcp', level: 1, headers: {Authorization: 'Bearer ${WEB_MCP_TOKEN}'}}\n"
         "  - {name: open, url: 'https://open.example.com/mcp', level: 1}")
     (home / "athena.yaml").write_text(text)
