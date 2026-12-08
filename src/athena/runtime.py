@@ -48,7 +48,7 @@ from .events import InboundEvent, IngestResult, Intake
 from .feedback.service import Feedback
 from .github_links import GitHubLinks
 from .hybrid import HybridSearch
-from .identity import ConfigIdentityProvider, IdentityProvider
+from .identity import ConfigIdentityProvider, IdentityProvider, normalize_role
 from .inbound import InboundEndpoints
 from .issues import Issues
 from .knowledge import KnowledgeStore
@@ -115,6 +115,8 @@ class Athena:
             # A FreeScout case follows its mailbox (round 6): the person's own FreeScout list, else their projects' mailboxes.
             self.access.mailbox_rule = lambda p, product_ids: freescout_mailboxes.scope_part(self, p, product_ids)
         scope.use(self.access.scope if self.access else None)
+        # A Lead's (or anyone's but an Admin's) config changes are checked as a whole (config_layer.lead_refusal).
+        self.config_layer.restricted = lambda by: (who := self.identity.get(by)) is not None and normalize_role(who.role) != "admin"
         # Roles & permissions (round 9): what Leads, Engineers and Viewers may do, as an Admin set it (permissions.py).
         self.permissions = permissions.PermissionStore(self.db, config.organization_id)
         permissions.use(self.permissions if self.accounts is not None else None)

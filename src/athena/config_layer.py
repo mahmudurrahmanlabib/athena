@@ -24,6 +24,7 @@ import re
 import shutil
 import tempfile
 import types
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -248,6 +249,81 @@ def moves_refs(values: dict[str, Any], tree: Any) -> bool:
                 and (value or None) != (None if now is MISSING else now or None) and ref_leaves(raw_get(tree, segs[:-1]))):
             return True
     return False
+
+
+def athena_named_key(path: str, value: Any, tree: Any) -> bool:
+    """A key field pointing at the variable Athena itself names for it when someone pastes a key (set_key, the setup
+    wizard): nobody chose another secret."""
+    segs = parse_path(path)
+    if pattern_of(segs) not in KEY_REFS or not isinstance(value, str):
+        return False
+    provider = raw_get(tree, ["model", "provider"])
+    return value == env_var_for([*segs[:-1], str(segs[-1]).removesuffix("_env")]) or (
+        path == "model.api_key_env" and isinstance(provider, str)
+        and value == f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY")
+
+
+def _secret_leaves(item: Any, segs: list[Seg], kind: str | None) -> list[list[Seg]]:
+    """Where an MCP server or connector holds a secret: a ${VAR}, or a value under a secret's name."""
+    out: list[list[Seg]] = []
+    if isinstance(item, dict):
+        for k, v in item.items():
+            out += _secret_leaves(v, [*segs, k], kind)
+    elif isinstance(item, list):
+        for i, v in enumerate(item):
+            out += _secret_leaves(v, [*segs, i], kind)
+    elif isinstance(item, str) and item and (has_ref(item) or is_secret_path(segs, kind)):
+        out.append(segs)
+    return out
+
+
+def moved_secrets(after: Any, *before: Any) -> list[str]:
+    """MCP servers and connectors that connect somewhere new (or are back) while keeping a secret they already had:
+    the secret is sent to the new address. A secret typed in with the move is the mover's own and fine."""
+    out = []
+    for top in ("mcp_servers", "connectors"):
+        for x in after.get(top) or [] if isinstance(after, dict) else []:
+            key = item_key(x, "name")
+            if key is None:
+                continue
+            old = [next((b for b in (t.get(top) or [] if isinstance(t, dict) else []) if item_key(b, "name") == key), None)
+                   for t in before]
+            if all(isinstance(o, dict) and all(o.get(f) == x.get(f) for f in ADDRESS_FIELDS) for o in old[:1]):
+                continue
+            kind = x.get("type") if top == "connectors" else None
+            for segs in _secret_leaves(x, [top, Item(key)], kind):
+                value = raw_get(x, segs[2:])
+                if any(isinstance(o, dict) and raw_get(o, segs[2:]) == value for o in old):
+                    out.append(f"{top}[{key}]")
+                    break
+    return out
+
+
+DB_WORDS = "Only Admins change database_url or data_dir: they hold every case, sign-in and secret"
+
+
+def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, Any],
+                 env: dict[str, str | None] | None = None) -> str | None:
+    """Why a non-Admin may not make this change to the merged settings (athena.yaml with the override), or None.
+    Compared as a whole, before and after, so every way of getting there is caught: a reset, a raw save that leaves
+    an Admin's line out, an item removed and added back."""
+    now, then = programs(after), programs(before)
+    for path, value in now.items():
+        if value != then.get(path) and not athena_named_key(path, value, after):
+            return PROGRAMS_WORDS
+    for path in then.keys() - now.keys():  # a model's endpoint or key dropped while the model stays: the key goes elsewhere
+        pattern = pattern_of(parse_path(path))
+        if (pattern in MODEL_ENDPOINTS or pattern in KEY_REFS) and raw_get(after, parse_path(path)[:-1]) is not MISSING:
+            return PROGRAMS_WORDS
+    given = {k for k, v in (env or {}).items() if v is not None}  # secrets typed in with this change
+    if any(not (ref_name(v) in given or any(k.get(p) == v for k in (ref_leaves(before), ref_leaves(base))))
+           for p, v in ref_leaves(after).items()):
+        return REFS_WORDS
+    if moved_secrets(after, before, base):
+        return MOVES_REFS_WORDS
+    if any(after.get(k) != before.get(k) for k in ("database_url", "data_dir")):
+        return DB_WORDS
+    return None
 
 
 def is_secret_name(name: str) -> bool:
@@ -563,6 +639,8 @@ class ConfigLayer:
         self.error: str | None = config._override_error
         self._yaml_error: str | None = None
         self._version: tuple[tuple[Any, ...], str] | None = None
+        # Whether a write by this person is held to lead_refusal (anyone but an Admin); set by Athena, which knows people.
+        self.restricted: Callable[[str], bool] | None = None
 
     # ----- reading ---------------------------------------------------------------------------------------------------
 
@@ -677,6 +755,11 @@ class ConfigLayer:
         literal secrets moved from YAML into .env."""
         env = dict(env or {})
         over = copy.deepcopy(over)
+        if self.restricted is not None and self.restricted(by):  # before secrets move to .env: they'd look like new ${VAR}s
+            base = self.read_base()
+            why = lead_refusal(self.merged_raw(base=base), self.merged_raw(over=over, base=base), base, env)
+            if why:
+                raise ConfigError(why)
         moved = self._externalize(over, env)
         over = _prune(over)
         meta = over.get(DASHBOARD_KEY) if isinstance(over.get(DASHBOARD_KEY), dict) else {}

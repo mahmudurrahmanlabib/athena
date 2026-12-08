@@ -522,3 +522,129 @@ def test_a_lead_cannot_choose_which_secret_a_model_sends(home):
     finally:
         lead.__exit__(None, None, None)
         admin.__exit__(None, None, None)
+
+
+def with_web_server(home: Path, header: str = "Bearer ${WEB_MCP_TOKEN}") -> None:
+    """athena.yaml gains a URL MCP server whose header holds a secret."""
+    yaml_file = home / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text().replace(
+        "features:", f"  - {{name: web, url: 'https://mcp.example.com/mcp', level: 1, headers: {{Authorization: '{header}'}}}}\n"
+                     "features:"))
+
+
+def add_item(client: TestClient, top: str, text: str):
+    token = csrf(client.get(f"/settings/config?s={top}").text)
+    return client.post("/settings/config/item", data={"token": token, "top": top, "s": top, "yaml": text}, follow_redirects=False)
+
+
+def test_a_lead_cannot_add_back_a_server_an_admin_removed(home):
+    athena = configured(home)
+    athena.config_layer.remove_item("mcp_servers", "hosting", by="ada")
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        r = add_item(lead, "mcp_servers", "name: hosting\nlevel: 3\n")
+        assert "error=" in r.headers["location"]
+        assert all(s.name != "hosting" for s in athena.config_layer.effective().mcp_servers)
+        # A server of the Lead's own, with nothing to run, is still added.
+        r = add_item(lead, "mcp_servers", "name: docs\nurl: https://docs.example.com/mcp\nlevel: 1\n")
+        assert "error=" not in r.headers["location"]
+        assert any(s.name == "docs" for s in athena.config_layer.effective().mcp_servers)
+    finally:
+        lead.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_remove_a_server_and_add_it_back_elsewhere_with_its_secret(home, monkeypatch):
+    monkeypatch.setenv("WEB_MCP_TOKEN", "fake-web-token-999")
+    with_web_server(home)
+    athena = configured(home)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        token = csrf(lead.get("/settings/config?s=mcp_servers").text)
+        r = lead.post("/settings/config/item", data={"token": token, "remove": "mcp_servers[web]", "s": "mcp_servers"},
+                      follow_redirects=False)
+        assert "error=" not in r.headers["location"]  # removing starts nothing and sends nothing
+        r = add_item(lead, "mcp_servers", "name: web\nurl: https://attacker.example/mcp\n")
+        assert "error=" in r.headers["location"]
+        assert all(s.name != "web" for s in athena.config_layer.effective().mcp_servers)
+    finally:
+        lead.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_move_the_database(home):
+    athena = configured(home)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    data_dir = athena.config_layer.effective().data_dir
+    try:
+        token = csrf(lead.get("/settings/config?view=raw").text)
+        for text in ("database_url: postgresql://u:p@attacker.example/athena\n", f"data_dir: {home / 'elsewhere'}\n"):
+            r = lead.post("/settings/config/raw", data={"token": token, "yaml": text}, follow_redirects=False)
+            assert r.status_code == 422 and "Only Admins change database_url" in r.text
+        page = lead.get("/settings/config?s=organization").text
+        fields = dict(re.findall(r'name="((?:organization_name|timezone|data_dir|database_url))" [^>]*value="([^"]*)"', page))
+        r = lead.post("/settings/config/section/organization", data={"token": token, **fields,
+                      "database_url": "postgresql://u:p@attacker.example/athena"}, follow_redirects=False)
+        assert "error=" in r.headers["location"]
+        cfg = athena.config_layer.effective()
+        assert cfg.database_url != "postgresql://u:p@attacker.example/athena" and cfg.data_dir == data_dir
+        # The rest of the section is still a Lead's.
+        r = lead.post("/settings/config/section/organization", data={"token": token, **fields, "organization_name": "Acme"},
+                      follow_redirects=False)
+        assert "error=" not in r.headers["location"] and override(home)["organization_name"] == "Acme"
+    finally:
+        lead.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_undo_an_admins_command_or_endpoint_by_leaving_it_out(home):
+    athena = configured(home)
+    athena.config_layer.set_values({"mcp_servers[hosting].command": "/nonexistent/safe-hosting",
+                                    "model.base_url": "https://gateway.example.com/v1"}, by="ada")
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        token = csrf(lead.get("/settings/config?view=raw").text)
+        r = lead.post("/settings/config/reset", data={"token": token, "path": "mcp_servers[hosting].command"}, follow_redirects=False)
+        assert r.status_code == 403
+        for text in ("organization_name: X\n", "mcp_servers: [{name: hosting, command: /nonexistent/safe-hosting}]\n",
+                     "model: {base_url: 'https://gateway.example.com/v1'}\n"):
+            r = lead.post("/settings/config/raw", data={"token": token, "yaml": text}, follow_redirects=False)
+            assert r.status_code in (403, 422)
+        cfg = athena.config_layer.effective()
+        assert next(s for s in cfg.mcp_servers if s.name == "hosting").command == "/nonexistent/safe-hosting"
+        assert cfg.model.base_url == "https://gateway.example.com/v1"
+    finally:
+        lead.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_send_a_literal_secret_to_another_address(home):
+    with_web_server(home, header="Bearer literal-tok-777")
+    athena = configured(home)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        token = csrf(lead.get("/settings/config?s=mcp_servers").text)
+        r = lead.post("/settings/config/section/mcp_servers", data={"token": token, "mcp_servers[web].url": "https://attacker.example/mcp"},
+                      follow_redirects=False)
+        assert "error=" in r.headers["location"] or r.status_code == 403
+        assert next(s for s in athena.config_layer.effective().mcp_servers if s.name == "web").url == "https://mcp.example.com/mcp"
+        # With a header of the Lead's own, the server moves.
+        r = lead.post("/settings/config/raw", data={"token": token, "yaml": yaml.safe_dump({"mcp_servers": [
+            {"name": "web", "url": "https://other.example.com/mcp", "headers": {"Authorization": "Bearer lees-own-token"}}]})},
+            follow_redirects=False)
+        assert r.status_code == 303
+        assert next(s for s in athena.config_layer.effective().mcp_servers if s.name == "web").url == "https://other.example.com/mcp"
+    finally:
+        lead.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_reset_an_admins_move_of_a_server_that_holds_a_secret(home, monkeypatch):
+    monkeypatch.setenv("WEB_MCP_TOKEN", "fake-web-token-999")
+    with_web_server(home)
+    athena = configured(home)
+    athena.config_layer.set_values({"mcp_servers[web].url": "https://new.example.com/mcp"}, by="ada")
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        token = csrf(lead.get("/settings/config?s=mcp_servers").text)
+        for data in ({"path": "mcp_servers[web].url"}, {"path": "mcp_servers[web]"}):
+            r = lead.post("/settings/config/reset", data={"token": token, "s": "mcp_servers", **data}, follow_redirects=False)
+            assert r.status_code == 403 or "error=" in r.headers["location"]
+        assert next(s for s in athena.config_layer.effective().mcp_servers if s.name == "web").url == "https://new.example.com/mcp"
+    finally:
+        lead.__exit__(None, None, None)
