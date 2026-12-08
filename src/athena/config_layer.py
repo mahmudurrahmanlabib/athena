@@ -969,8 +969,9 @@ class ConfigLayer:
                 if not base_url.strip().startswith(("http://", "https://")):
                     raise ConfigError("enter the endpoint's URL, such as http://localhost:11434/v1", "model.base_url")
                 values["model.base_url"] = base_url.strip()
-            elif switching:  # an endpoint belongs to the provider it was written for
+            elif switching and not endpoint_fixed:  # an endpoint belongs to the provider it was written for
                 values["model.base_url"] = base["base_url"] if base["provider"] == provider else None
+            # Anyone but an Admin switching provider leaves the endpoint as an Admin set it: only an Admin moves it.
             var = f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY"
             stored = self.environ()
             if api_key.strip():

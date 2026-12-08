@@ -494,6 +494,23 @@ def test_a_lead_cannot_change_where_a_models_key_is_sent(home):
         admin.__exit__(None, None, None)
 
 
+def test_a_lead_switching_the_models_provider_keeps_the_endpoint_an_admin_set(home):
+    yaml_file = home / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text().replace("features: {accounts: true}", "features: {accounts: true, setup_ui: true}"))
+    athena = configured(home)
+    athena.config_layer.set_values({"model.base_url": "https://gateway.example.com/v1"}, by="ada")
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        token = csrf(lead.get("/settings/config?s=model").text)
+        r = lead.post("/setup/model", data={"token": token, "provider": "openrouter", "api_key": "fake-openrouter-key-0000"},
+                      follow_redirects=False)
+        assert "error=" not in r.headers["location"], r.headers["location"]
+        cfg = athena.config_layer.effective()
+        assert cfg.model.provider == "openrouter" and cfg.model.base_url == "https://gateway.example.com/v1"
+    finally:
+        lead.__exit__(None, None, None)
+
+
 def test_a_lead_cannot_choose_which_secret_a_model_sends(home):
     athena = configured(home)
     lead, admin = signed_in(athena, "lee@example.com", "lead"), signed_in(athena, "ada@example.com", "admin")
