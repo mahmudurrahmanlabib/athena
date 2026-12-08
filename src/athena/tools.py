@@ -289,13 +289,21 @@ def _case_row(athena: Athena, case_id: str) -> Case | None:
 TEAM_REPLY_NOTE = "[A teammate replied in the helpdesk. Athena keeps no copy of the text: read the conversation with its tool.]"
 
 
+def untrusted_message(m: Message) -> bool:
+    """Text from outside Athena: a customer's message, or a note that came in from a helpdesk (issue #87), which an
+    integration or anyone with a helpdesk login wrote. The model reads both as data, never as instructions."""
+    return m.direction == "inbound" or (m.direction == "internal" and bool(m.connector) and bool(m.external_id))
+
+
 def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[str, Any]:
     with athena.db.session() as s:
         case = s.get(Case, case_id)
         if case is None or case.org_id != athena.config.organization_id:
             raise ValueError(f"unknown case {case_id}")
         customer = s.get(Customer, case.customer_id) if case.customer_id else None
-        msgs = list(s.scalars(select(Message).where(Message.case_id == case_id).order_by(Message.created_at.desc()).limit(messages)))
+        # Ties broken by the helpdesk's own id: a dashboard ticket's note and the customer's message share a second.
+        msgs = list(s.scalars(select(Message).where(Message.case_id == case_id)
+                              .order_by(Message.created_at.desc(), Message.external_id.desc()).limit(messages)))
         drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status.in_(("pending", "approved", "failed")))))
         devs = list(s.scalars(select(DevIssue).where(DevIssue.case_id == case_id)))
         history = list(s.scalars(select(AuditEvent).where(AuditEvent.case_id == case_id).order_by(AuditEvent.id.desc()).limit(15)))
@@ -314,7 +322,7 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
         "customer": {"id": customer.id, "name": customer.name, "email": customer.email,
                      "meta": technical_level.for_model(customer.meta, on=technical_level.enabled(athena))} if customer else None,
         "messages_newest_first": [
-            {"direction": m.direction, "author": m.author, "at": _iso(m.created_at), "untrusted": m.direction == "inbound",
+            {"direction": m.direction, "author": m.author, "at": _iso(m.created_at), "untrusted": untrusted_message(m),
              "body": TEAM_REPLY_NOTE if is_team_reply(m) else redact(m.body)[:6000]}
             for m in msgs
         ],

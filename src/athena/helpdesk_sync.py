@@ -1,9 +1,10 @@
 """Round 10: bring Athena's record of helpdesk conversations in line with the helpdesk (helpdesk.py).
 
 `athena sync helpdesk` reads each case's conversation once and reports what Athena missed: replies the team made in
-FreeScout, the status, the owner, and since when the customer waits. Nothing about a conversation's text is kept.
-Customer messages are never re-read into Athena here (they came in already); only the team's replies and the status
-are, through intake, so a sync and a poll record things the same way and never twice.
+FreeScout, internal notes, the status, the owner, and since when the customer waits. The team's replies are kept
+without their text; a note keeps its text (issue #87: a dashboard ticket's note says which site it is about). Customer
+messages are never re-read into Athena here (they came in already); the rest goes through intake, so a sync and a poll
+record things the same way and never twice. A sync is how cases taken in before notes were kept get theirs.
 
 The same pass runs once a day for open cases (`tick`), capped, so a missed webhook or poll can't leave a case wrong
 for long. Its last result shows on the Health page (health_report.py).
@@ -41,6 +42,7 @@ class CaseChange:
     ref: str
     title: str
     replies: int = 0  # team replies Athena hadn't recorded
+    notes: int = 0  # internal notes Athena hadn't recorded (issue #87)
     first_response: str | None = None  # the first response time it would record ("" when unchanged)
     status: tuple[str, str] | None = None  # (from, to)
     assignee: tuple[str | None, str | None] | None = None
@@ -49,7 +51,7 @@ class CaseChange:
 
     @property
     def changed(self) -> bool:
-        return bool(self.replies or self.first_response or self.status or self.assignee or self.waiting_since or self.number)
+        return bool(self.replies or self.notes or self.first_response or self.status or self.assignee or self.waiting_since or self.number)
 
     def line(self) -> str:
         parts = []
@@ -57,6 +59,8 @@ class CaseChange:
             parts.append(f"#{self.number}")
         if self.replies:
             parts.append(f"{self.replies} team repl{'y' if self.replies == 1 else 'ies'}")
+        if self.notes:
+            parts.append(f"{self.notes} note{'' if self.notes == 1 else 's'}")
         if self.first_response:
             parts.append(f"first response {self.first_response}")
         if self.status:
@@ -94,6 +98,11 @@ def _team_replies(s: Any, case_id: str) -> int:
                if is_team_reply(m))
 
 
+def _notes(s: Any, case_id: str) -> int:
+    return len(s.scalars(select(Message.id).where(Message.case_id == case_id, Message.direction == "internal",
+                                                  Message.external_id.is_not(None), Message.connector.is_not(None))).all())
+
+
 def _cases(athena: Athena, connector: str, *, open_only: bool, limit: int | None) -> list[dict[str, Any]]:
     with athena.db.session() as s:
         stmt = select(Case).where(Case.org_id == athena.config.organization_id, Case.kind == "customer",
@@ -103,7 +112,8 @@ def _cases(athena: Athena, connector: str, *, open_only: bool, limit: int | None
         stmt = stmt.order_by(Case.last_activity_at.desc())
         if limit:
             stmt = stmt.limit(limit)
-        return [{"id": c.id, "ref": c.thread_ref, "title": c.title, "team_replies": _team_replies(s, c.id), **_snapshot(c)}
+        return [{"id": c.id, "ref": c.thread_ref, "title": c.title, "team_replies": _team_replies(s, c.id),
+                 "notes": _notes(s, c.id), **_snapshot(c)}
                 for c in s.scalars(stmt)]
 
 
@@ -122,6 +132,9 @@ def _predict(athena: Athena, case: dict[str, Any], events: list[Any]) -> CaseCha
                    and str(e.payload.get("external_message_id")) not in recorded
                    and f"{e.source}:{e.idempotency_key}" not in seen_keys]
     change.replies = len(new_replies)
+    change.notes = sum(1 for e in events if e.event_type == "case.note.added" and (e.payload.get("body") or "").strip()
+                       and str(e.payload.get("external_message_id")) not in recorded
+                       and f"{e.source}:{e.idempotency_key}" not in seen_keys)
     if case["first_response_at"] is None and new_replies:
         first = min((parse_time(e.payload.get("at")) or now()) for e in new_replies)
         change.first_response = first.isoformat(timespec="minutes")
@@ -193,6 +206,7 @@ def _applied(athena: Athena, before: dict[str, Any]) -> CaseChange:
         after = _snapshot(c) if c else before
         if c is not None:
             change.replies = _team_replies(s, c.id) - before["team_replies"]
+            change.notes = _notes(s, c.id) - before["notes"]
     if before["first_response_at"] is None and after["first_response_at"] is not None:
         change.first_response = _iso(after["first_response_at"])
     if after["status"] != before["status"]:

@@ -30,6 +30,15 @@ SUGGESTION = "technical_level_suggestion"
 TOOL = "suggest_technical_level"
 # The model's reason is shown to people on the case page: one short line, nothing that could pass for markup or a prompt.
 REASON_MAX = 200
+# A helpdesk form can ask the customer (issue #87): FlyWP's dashboard sends "Technical Experience: I am not technical"
+# in an internal note. A product names its own field in its settings (`technical_level_label`).
+FORM_LABEL = "Technical Experience"
+STATED = "stated_technical_level"  # case.meta: the customer's answer on the form, as they chose it
+_FORM_WORDS = (  # first match wins: "not technical" before "technical"
+    ("beginner", ("not technical", "non-technical", "non technical", "no technical", "beginner", "not a developer")),
+    ("expert", ("developer", "expert", "very technical", "advanced", "engineer")),
+    ("intermediate", ("somewhat", "some technical", "a little", "a bit", "intermediate", "fairly technical", "technical")),
+)
 
 
 class LevelError(ValueError):
@@ -64,6 +73,34 @@ def for_model(meta: dict[str, Any] | None, *, on: bool) -> dict[str, Any]:
     if on and level:
         shown[KEY] = level
     return shown
+
+
+def stated_on_form(text: str, label: str | None = None) -> str | None:
+    """The customer's answer to the form's technical level field (`label: answer` on a line of a note), as one plain
+    line, or None when the note has no such field."""
+    name = (label or "").strip() or FORM_LABEL
+    found = re.search(rf"^[ \t]*{re.escape(name)}[ \t]*:[ \t]*(.+)$", text or "", re.I | re.M)
+    return short_reason(found.group(1)) or None if found else None
+
+
+def level_from_form(answer: str | None) -> str | None:
+    """One of the three levels for a form's answer ("I am not technical" is a beginner), or None when it isn't clear."""
+    words = (answer or "").lower()
+    return next((level for level, keys in _FORM_WORDS if any(k in words for k in keys)), None)
+
+
+def suggest_from_form(customer: Customer, answer: str, *, actor: str, case_id: str | None) -> str | None:
+    """The form's answer as a suggestion for a person to confirm (session-bound `customer`). Nothing when a person set a
+    level already, a suggestion waits, or the answer doesn't name a level. Returns the level suggested; the caller
+    audits it."""
+    level = level_from_form(answer)
+    meta = dict(customer.meta or {})
+    if level is None or valid(meta.get(KEY)) or isinstance(meta.get(SUGGESTION), dict):
+        return None
+    meta[SUGGESTION] = {"level": level, "reason": short_reason(f"The customer chose on the form: {answer}"),
+                        "case_id": case_id, "by": actor, "at": now().isoformat(timespec="seconds")}
+    customer.meta = meta
+    return level
 
 
 def view(customer: Customer | None) -> dict[str, Any]:
