@@ -535,3 +535,28 @@ def test_an_internal_entry_waiting_for_review_is_still_never_quoted(tmp_path):
     entry = athena.knowledge.add("Ticket note", SSH_NOTE, status="needs_review", visibility="internal", product="Klasio")
     copied = "asked them to open the server page and add your SSH key"
     assert athena.knowledge.internal_quote(f"Hi! {copied}.").id == entry.id  # type: ignore[union-attr]
+
+
+async def test_the_brief_is_built_from_public_entries_only(tmp_path):
+    """The brief reaches every customer draft, so a line resting on an internal entry is dropped, even when it also
+    cites a public one."""
+    athena = klasio(tmp_path)
+    serve(athena, docs_site())
+    p = product(athena)
+    athena.sources.add(p.id, kind="docs", url=f"{DOCS}/docs/", actor="lead")
+    await athena.sources.sync_product(p.id)
+    with athena.db.session() as s:
+        ids = {k.title: k.id for k in s.scalars(select(Knowledge).where(Knowledge.product_id == p.id))}
+        s.get(Knowledge, ids["Billing"]).visibility = "internal"
+    athena.brain.provider.client.script.append(response(text_block(json.dumps({  # type: ignore[attr-defined]
+        "brief": f"## What it is\n- Online classes for schools [{ids['Klasio docs']}]\n"
+                 f"## Plans, pricing and limits\n- Billed monthly, 20% off yearly [{ids['Billing']}, {ids['Limits']}]\n"
+                 f"- Starter: 3 classrooms [{ids['Limits']}]", "knowledge": [], "suggestions": {}}))))
+    await athena.onboarding.run(p.id, actor="lead")
+    task = str(athena.brain.provider.client.requests[-1]["messages"][0]["content"])  # type: ignore[attr-defined]
+    assert "cite only public entries, never an internal one" in task
+    with athena.db.session() as s:
+        prod = s.get(Product, p.id)
+    assert "Billed monthly" not in prod.brief and ids["Billing"] not in prod.brief
+    assert "Starter: 3 classrooms" in prod.brief and "Online classes" in prod.brief
+    assert any("Billed monthly" in line for line in prod.brief_meta["dropped_uncited"])

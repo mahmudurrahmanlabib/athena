@@ -256,7 +256,10 @@ class Onboarding:
             else:
                 valid = {e.id for e in entries}
                 extracted = self._store_extracted(product, answer.get("knowledge"), valid)
-                brief, dropped = validate_brief(str(answer.get("brief") or ""), valid)
+                # The brief reaches every customer draft, so it rests on public entries only (internal_quote can't
+                # catch an internal fact reworded into it).
+                internal = {e.id for e in entries if e.visibility == "internal"}
+                brief, dropped = validate_brief(str(answer.get("brief") or ""), valid - internal, internal)
                 with self.db.session() as s:
                     p = s.get(Product, product.id)
                     p.brief = brief
@@ -519,7 +522,7 @@ visibility="internal" are for the team; don't copy them into anything a customer
 
 Answer with ONE JSON object and nothing else:
 {{
-  "brief": "markdown, exactly these sections:\\n{sections}\\nUnder each, short bullet points. EVERY bullet ends with the id(s) of the entries that support it, like [kb_0123456789ab]. Leave a section empty rather than guess.",
+  "brief": "markdown, exactly these sections:\\n{sections}\\nUnder each, short bullet points. EVERY bullet ends with the id(s) of the entries that support it, like [kb_0123456789ab]. The brief reaches customer drafts: cite only public entries, never an internal one. Leave a section empty rather than guess.",
   "knowledge": [{{"type": "faq | limit | known_issue", "title": "...", "body": "a self-contained answer", "cites": ["kb_..."]}}],
   "suggestions": {{"description": "one paragraph", "tone": "how replies about it should sound", "signature": "how to sign them",
                   "categories": ["5-12 triage categories"], "acknowledgment_template": "optional; may use {{customer_name}}, {{case_id}}, {{team_name}}, {{product_name}}"}}
@@ -537,8 +540,9 @@ def _attr(value: str | None) -> str:
     return (value or "").replace('"', "'").replace("<", "(").replace(">", ")")[:200]
 
 
-def validate_brief(text: str, valid: set[str]) -> tuple[str, list[str]]:
-    """Keep headings and lines citing at least one real entry; strip ids that don't exist. Returns (brief, dropped lines)."""
+def validate_brief(text: str, valid: set[str], internal: set[str] | frozenset[str] = frozenset()) -> tuple[str, list[str]]:
+    """Keep headings and lines citing at least one real entry; strip ids that don't exist, and drop a line that cites an
+    internal entry at all. Returns (brief, dropped lines)."""
     kept: list[str] = []
     dropped: list[str] = []
     for line in text.replace("\r\n", "\n").split("\n"):
@@ -548,7 +552,7 @@ def validate_brief(text: str, valid: set[str]) -> tuple[str, list[str]]:
             continue
         ids = _KB_ID.findall(line)
         good = [i for i in ids if i in valid]
-        if not good:
+        if not good or internal.intersection(ids):
             dropped.append(stripped[:300])
             continue
         for bad in set(ids) - set(good):
