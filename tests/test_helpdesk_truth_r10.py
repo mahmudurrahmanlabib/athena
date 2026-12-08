@@ -84,7 +84,7 @@ def internal_cases(athena) -> int:
 def test_only_published_replies_by_a_user_count_and_never_carry_text(tmp_path, monkeypatch, fake):
     conversation(fake, 11, minutes_ago=90)
     reply = thread(fake, 11, "message", minutes_ago=80)
-    thread(fake, 11, "note", minutes_ago=70)
+    note = thread(fake, 11, "note", minutes_ago=70)
     thread(fake, 11, "lineitem", minutes_ago=65)
     thread(fake, 11, "message", minutes_ago=60, state="draft")  # a teammate's unsent draft
     later = thread(fake, 11, "customer", minutes_ago=50)
@@ -94,7 +94,7 @@ def test_only_published_replies_by_a_user_count_and_never_carry_text(tmp_path, m
     events = conn.conversation_events(conv, {}, {})
     assert [(e.event_type, e.payload.get("external_message_id")) for e in events] == [
         ("case.message.received", "1101"), ("case.reply.sent", str(reply)), ("case.message.received", str(later)),
-        ("case.status.changed", None)]
+        ("case.note.added", str(note)), ("case.status.changed", None)]  # notes keep their text and come last (issue #87)
     sent = events[1].payload
     assert "body" not in sent and sent["by"] == {"external_user_id": "7", "name": "Sam Teammate", "email": "sam@example.com"}
     status = events[-1].payload
