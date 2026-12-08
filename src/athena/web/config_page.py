@@ -430,7 +430,8 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         path, section = form.get("path") or "", form.get("s") or None
         reviewers_guard(p, path)
         try:
-            programs_path_guard(p, path)
+            if not (form.get("key") and cl.pattern_of(cl.parse_path(path)) in cl.KEY_REFS):  # a pasted key: Athena names it
+                programs_path_guard(p, path)
         except ConfigError as e:
             return go(section, error=str(e), field=path)
         before = layer.effective().model_dump(mode="json")

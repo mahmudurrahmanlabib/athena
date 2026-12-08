@@ -150,13 +150,14 @@ def ref_name(value: Any) -> str | None:
 # and the claude/codex binary of the CLI providers. Only an Admin adds or changes them: a Lead never makes Athena run
 # something an Admin didn't choose. A new setting that names a binary, script or path to execute belongs here. FreeScout's
 # allow_http rides along: it lets the API key travel unencrypted (connector_store.FORBIDDEN_FROM_API).
-# A model's endpoint rides along too: the model's API key is sent there, so moving it is moving the key.
+# A model's endpoint rides along too: the model's API key is sent there, so moving it is moving the key. So does a
+# field naming the variable a key is read from (KEY_REFS): naming ATHENA_SECRET_KEY there would send that instead.
 MODEL_ENDPOINTS = ("model.base_url", "models.*.base_url", "embeddings.base_url")
 RUNS_PROGRAMS = ("mcp_servers.*.command", "mcp_servers.*.args", "mcp_servers.*.env", "connectors.*.command",
                  "connectors.*.args", "connectors.*.env", "model.cli_path", "models.*.cli_path", "connectors.*.allow_http",
-                 *MODEL_ENDPOINTS)
+                 *MODEL_ENDPOINTS, *sorted(KEY_REFS))
 PROGRAMS_WORDS = ("Only Admins add or change what Athena runs (MCP server commands, the CLI path), a model's endpoint "
-                  "(its key is sent there) or FreeScout's allow_http")
+                  "(its key is sent there), which variable a key is read from, or FreeScout's allow_http")
 
 
 def programs(tree: Any) -> dict[str, Any]:

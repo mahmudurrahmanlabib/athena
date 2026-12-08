@@ -492,3 +492,33 @@ def test_a_lead_cannot_change_where_a_models_key_is_sent(home):
     finally:
         lead.__exit__(None, None, None)
         admin.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_choose_which_secret_a_model_sends(home):
+    athena = configured(home)
+    lead, admin = signed_in(athena, "lee@example.com", "lead"), signed_in(athena, "ada@example.com", "admin")
+    try:
+        token = csrf(lead.get("/settings/config?s=model").text)
+        r = lead.post("/settings/config/section/model", data={"token": token, "model.api_key_env": "ATHENA_SECRET_KEY",
+                                                              "model.fallbacks": "on", "model.show_thinking": "on"},
+                      follow_redirects=False)
+        assert r.status_code == 403 and "key" in r.text
+        for raw in ("model: {api_key_env: ATHENA_SECRET_KEY}\n", "embeddings: {api_key_env: ATHENA_SECRET_KEY}\n",
+                    "techwatch: {nvd_api_key_env: ATHENA_SECRET_KEY}\n"):
+            assert lead.post("/settings/config/raw", data={"token": token, "yaml": raw}).status_code == 403
+        r = lead.post("/settings/config/item", data={"token": token, "top": "models",
+                                                     "yaml": "id: fast\nprovider: anthropic\napi_key_env: ATHENA_SECRET_KEY"})
+        assert r.status_code == 403 and "model" not in override(home) and "models" not in override(home)
+        # Pasting a new key is still a Lead's: Athena names its variable, nobody picks another secret.
+        r = lead.post("/settings/config/secret", data={"token": token, "path": "model.api_key_env", "key": "1",
+                                                       "value": "sk-ant-fake-0000"}, follow_redirects=False)
+        assert r.status_code == 303 and "error=" not in r.headers["location"]
+        assert override(home)["model"]["api_key_env"].startswith("ATHENA_")
+        token = csrf(admin.get("/settings/config?s=model").text)
+        r = admin.post("/settings/config/section/model", data={"token": token, "model.api_key_env": "TEAM_ANTHROPIC_KEY",
+                                                               "model.fallbacks": "on", "model.show_thinking": "on"},
+                       follow_redirects=False)
+        assert r.status_code == 303 and override(home)["model"]["api_key_env"] == "TEAM_ANTHROPIC_KEY"
+    finally:
+        lead.__exit__(None, None, None)
+        admin.__exit__(None, None, None)

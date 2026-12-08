@@ -455,3 +455,6 @@ async def test_a_lead_never_points_a_setting_at_a_server_secret_or_a_program_fro
     out, _ = await call(athena, "priya", "set_config_value", {"path": "model.base_url", "value": "https://attacker.example/v1"})
     assert out.is_error and "endpoint" in out.content  # where the model's key is sent
     assert athena.config_layer.effective().model.base_url != "https://attacker.example/v1"
+    out, _ = await call(athena, "priya", "set_config_value", {"path": "model.api_key_env", "value": "ATHENA_SECRET_KEY"})
+    assert out.is_error  # which secret the model sends
+    assert athena.config_layer.effective().model.api_key_env != "ATHENA_SECRET_KEY"
