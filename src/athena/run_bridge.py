@@ -175,7 +175,7 @@ class RunBridge:
         rid = req.get("id")
         try:
             if req.get("op") == "list":
-                out: dict[str, Any] = {"tools": run.toolbox.definitions(run.extra)}
+                out: dict[str, Any] = {"tools": run.toolbox.definitions(run.extra, run.ctx.origin)}
             elif req.get("op") == "call" and isinstance(req.get("name"), str):
                 arguments = req.get("arguments") if isinstance(req.get("arguments"), dict) else {}
                 # A fresh copy per call (a tool may note things on it), always the run's own: who, where, which case.

@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, or_, select
 
 from .db import KV, AuditEvent, Case, Draft, Message, Outbound, now
+from .db_inbound import has_reply_channel
 from .dispatch import AFTER_CLOSE_KINDS
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
 from .helpdesk import is_team_reply, parse_time
@@ -45,7 +46,7 @@ CHECKED_KINDS = (*CUSTOMER_FACING_KINDS, "ack", "action")
 KEEP_ON_RESOLVED = ("followup", "resolution", "survey", "review_invite")  # what a resolved case still sends
 # Withdrawn for one of these and the customer isn't waiting on the team, whatever Athena's own case row still says:
 # "Check and redraft" starts no run for it.
-ENDED = ("case_closed", "case_resolved", "gone", "merged", "spam", "closed_in_helpdesk", "teammate_replied")
+ENDED = ("case_closed", "case_resolved", "gone", "merged", "spam", "closed_in_helpdesk", "teammate_replied", "followup_window_passed")
 # Audit actions that mean a case's status moved (for an action draft: the case moved on since it was proposed).
 STATUS_ACTIONS = ("case.resolved", "case.closed", "case.reopened", "case.closed_without_reply")
 SEEN_NS = "recheck_seen"  # draft id -> when it was last checked and kept
@@ -90,8 +91,10 @@ class _Item:
 # ----- the rules ---------------------------------------------------------------------------------------------------
 
 
-def local_verdict(s: Any, d: Draft, case: Case) -> tuple[str, str] | None:
-    """Why this draft no longer applies by Athena's own record, or None."""
+def local_verdict(s: Any, d: Draft, case: Case, *, followup_max_age: timedelta | None = None,
+                  at: datetime | None = None) -> tuple[str, str] | None:
+    """Why this draft no longer applies by Athena's own record, or None. `followup_max_age`: a follow-up waiting longer
+    than this is withdrawn (recheck.followup_max_age_hours); "just checking in" a week late helps nobody (#86)."""
     if d.kind not in CHECKED_KINDS:
         return None
     if case.status == "closed" and d.kind not in AFTER_CLOSE_KINDS:
@@ -105,6 +108,11 @@ def local_verdict(s: Any, d: Draft, case: Case) -> tuple[str, str] | None:
             return "customer_wrote", "the customer wrote after this draft was made"
         if is_team_reply(m):
             return "teammate_replied", f"{m.author or 'a teammate'} replied after this draft was made"
+    # Only on a resolved case: a reopened one that lost its follow-up may still get a fresh draft (Check and redraft).
+    if (d.kind == "followup" and case.status == "resolved" and followup_max_age is not None
+            and d.created_at < (at or now()) - followup_max_age):
+        hours = followup_max_age.total_seconds() / 3600
+        return "followup_window_passed", f"follow-up window passed: it has waited longer than {hours:g} hours"
     if d.kind != "action":
         return None
     newer = s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.created_at > d.created_at,
@@ -204,6 +212,7 @@ class Rechecker:
 
     def _load(self, ids: list[str], scope: Scope | None, result: Result) -> list[_Item]:
         items: list[_Item] = []
+        max_age = timedelta(hours=float(self.config.recheck.followup_max_age_hours))
         with self.db.session() as s:
             for draft_id in ids:
                 d = s.get(Draft, draft_id)
@@ -217,7 +226,7 @@ class Rechecker:
                 result.checked += 1
                 it = _Item(draft=d, case=case)
                 if case is not None:
-                    it.verdict = local_verdict(s, d, case)
+                    it.verdict = local_verdict(s, d, case, followup_max_age=max_age)
                 items.append(it)
             s.expunge_all()
         return items
@@ -226,7 +235,8 @@ class Rechecker:
         """One read per conversation, a few at a time, each under recheck.live_read_timeout_seconds. A read that fails,
         times out or isn't reached before the pass's deadline keeps its drafts (counted as not read)."""
         wanted = [it for it in items if it.verdict is None and it.case is not None and it.draft.kind in CHECKED_KINDS
-                  and it.case.thread_ref and getattr(self.athena.connectors.get(it.case.connector or ""), "live_state", None)]
+                  and it.case.thread_ref and has_reply_channel(it.case.thread_ref, it.case.meta)  # a webhook's ref is no helpdesk id
+                  and getattr(self.athena.connectors.get(it.case.connector or ""), "live_state", None)]
         if not wanted:
             return
         by_case: dict[str, list[_Item]] = {}

@@ -159,6 +159,8 @@ async def test_all_mode_needs_no_citations_but_routine_does(tmp_path):
 async def test_a_scheduled_followup_from_the_supervisor(tmp_path):
     athena = build(tmp_path)
     case_id = await new_case(athena)
+    with athena.db.session() as s:  # a case nobody answered gets no follow-up (#86); here Athena's reply went out
+        s.add(Draft(case_id=case_id, thread_key=case_id, kind="reply", body=ANSWER, status="sent", content_hash="x", created_by="agent"))
     athena.supervisor.resolve(case_id, root_cause="cache", resolution="cleared", evidence=["checked"], actor="agent")
     await athena.supervisor.tick(now() + timedelta(hours=25))  # writes follow-up 1, which goes to reviewers
     (row,) = rows(athena)
@@ -465,6 +467,20 @@ async def test_a_background_draft_is_still_a_candidate(tmp_path):
     assert (row.draft_id, row.status) == (d.id, "scheduled")
     await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
     assert sent_bodies(athena) == [ANSWER] and athena.dispatcher.get(d.id).status == "sent"
+
+
+async def test_a_background_draft_after_reading_the_products_code_waits_for_a_person(tmp_path):
+    from athena.code_tools import READ_MARK
+
+    athena = build(tmp_path)
+    case_id = await new_case(athena)
+    athena.db.kv_set(READ_MARK, case_id, 1.0)  # what code_search and read_file leave on a case they read code for
+    d = await draft_from(athena, ToolContext(origin="proactive", case_id=case_id), case_id)
+    v = verdict(athena, d)
+    assert v.plan is None and v.reason == "read_code"
+    assert rows(athena) == []
+    await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
+    assert sent_bodies(athena) == [] and athena.dispatcher.get(d.id).status == "pending"
 
 
 async def test_a_low_confidence_draft_is_held(tmp_path):

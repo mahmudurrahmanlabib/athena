@@ -110,7 +110,8 @@ AREAS: dict[str, tuple[str, ...]] = {
     "settings": ("/settings/access", "/api/access", "/settings/config", "/settings/retention", "/api/retention",
                  "/settings/background", "/api/background", "/settings/roles", "/api/permissions", "/setup", "/api/setup"),
     "connections": ("/settings/connections", "/settings/connectors", "/api/connectors", "/settings/services",
-                    "/api/services", "/settings/health", "/api/health", "/api/n8n-tools"),
+                    "/api/services", "/settings/health", "/api/health", "/api/n8n-tools", "/settings/webhooks",
+                    "/api/webhook-endpoints"),
     "goals": ("/settings/routines", "/routines", "/api/routines", "/watched-pages", "/api/watched-pages"),
     "products": ("/settings/projects",),  # the product pages themselves (/products/…) check "products" per action
 }

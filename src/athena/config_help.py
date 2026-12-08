@@ -40,6 +40,7 @@ LABELS: dict[str, str] = {
     "verification.timeout_seconds": "Time limit (s)",
     "verification.confidence_ceiling": "Confidence cap for unsupported claims",
     "recheck.action_max_age_hours": "Oldest action draft that may run (hours)",
+    "recheck.followup_max_age_hours": "Withdraw follow-ups waiting longer than (hours)",
     "recheck.scheduled": "Check waiting drafts on a schedule",
     "recheck.scheduled_after_hours": "Check drafts waiting longer than (hours)",
     "recheck.scheduled_every_minutes": "Run the scheduled check every (minutes)",

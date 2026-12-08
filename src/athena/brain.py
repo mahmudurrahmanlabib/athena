@@ -8,8 +8,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import ai_connections as personal_ai
+from . import model_health
 from .db import AgentRun, now
 from .providers import BrainUnavailable, Listener, NullListener, Provider, RunRequest, RunResult, make_provider
+from .redact import redact
 from .tooling import Tool, ToolContext
 
 if TYPE_CHECKING:
@@ -33,7 +35,10 @@ def load_system_prompt(config: Config) -> str:
         parts[care] = parts[care].rstrip("\n") + "\n\n" + (SKILLS_DIR / "customer-technical-level.md").read_text()
     # Without organization_name Athena names no company, so it never invents one or repeats a placeholder.
     lines = [f"You work for {config.organization_name}."] if config.organization_name else []
-    lines.append(f"Sign customer messages as \"{config.policy.team_name}\".")
+    # A case on a helpdesk that adds its own signature says so in its <product_voice> block (product_voice.py), and
+    # that rule wins: this line must not read as an instruction to sign there too.
+    lines.append(f"Sign customer messages as \"{config.policy.team_name}\", unless the case's sign-off rule says otherwise. "
+                 "Where it says the helpdesk adds its own signature, end with the closing line only and write no name.")
     if config.products:
         lines.append(f"Supported products: {', '.join(config.products)}.")
     parts.append(("# Organization" if config.organization_name else "# Your team") + "\n\n" + " ".join(lines))
@@ -161,15 +166,22 @@ class Brain:
         with self.db.session() as s:
             s.add(run)
         ctx.run_id = run.id
-        req = RunRequest(task=task, ctx=ctx, history=list(history or []), listener=listener or NullListener(),
+        req = RunRequest(task=redact(task), ctx=ctx, history=list(history or []), listener=listener or NullListener(),
                          permission=permission if provider.supports_permission else None,
                          cancel=cancel, extra_tools=extra_tools, env=run_env)
         try:
             await provider.run(req, result)
+        except BrainUnavailable as e:
+            self._finish(run, result, error=f"{type(e).__name__}: {e}"[:500])
+            if not own:  # the team's model can't be reached: /healthz and the console say so (model_health.py)
+                model_health.note_run(self.db, provider.describe(), str(e))
+            raise
         except BaseException as e:
             self._finish(run, result, error=f"{type(e).__name__}: {e}"[:500])
             raise
         self._finish(run, result)
+        if not own:
+            model_health.note_run(self.db, provider.describe(), None)
         return result
 
     def _finish(self, run: AgentRun, result: RunResult, error: str = "") -> None:

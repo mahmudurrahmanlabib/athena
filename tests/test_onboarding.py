@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -156,6 +157,79 @@ async def test_internal_knowledge_is_for_the_team_only(tmp_path):
     assert again.id == entry.id  # re-uploading a file revises its entry
     with pytest.raises(SourceError, match="markdown, text, or PDF"):
         await athena.sources.import_upload(p.id, "evil.exe", b"MZ", actor="lead")
+
+
+SSH_DOC = "https://docs.klasio.com/docs/server/ssh-keys"
+SSH_NOTE = (f"Customer could not deploy. I asked them to open the server page and add your SSH key under {SSH_DOC} "
+            "then retry the deploy, which worked for them.")
+
+
+async def test_a_draft_that_shares_only_a_public_link_and_five_words_with_a_ticket_note_passes(tmp_path):
+    # Issue #88: the link's seven words plus "add your ssh key under" used to make twelve in a row.
+    athena = klasio(tmp_path)
+    athena.knowledge.add("Ticket note", SSH_NOTE, status="verified", visibility="internal", product="Klasio")
+    body = f"Hi! Please add your SSH key under {SSH_DOC} and try once more. Let us know how it goes."
+    assert athena.knowledge.internal_quote(body) is None
+    assert athena.knowledge.internal_quote(f"Hi! Please add your SSH key under [our guide]({SSH_DOC}). Then try again.") is None
+
+    case = (await athena.ingest(message_event("How do I add my SSH key?", product="Klasio"))).case_id
+    out = await athena.toolbox.call("draft_reply", {"case_id": case, "body": body}, ToolContext(case_id=case))
+    assert not out.is_error, out.content
+
+
+async def test_a_twelve_word_prose_copy_of_a_ticket_note_is_still_blocked(tmp_path):
+    athena = klasio(tmp_path)
+    entry = athena.knowledge.add("Ticket note", SSH_NOTE, status="verified", visibility="internal", product="Klasio")
+    copied = "asked them to open the server page and add your SSH key"
+    assert len(copied.split()) == 12
+    assert athena.knowledge.internal_quote(f"Hi! {copied}.").id == entry.id  # type: ignore[union-attr]
+    # A link in the middle of the copied words doesn't hide the copy either.
+    assert athena.knowledge.internal_quote(f"Hi! {copied} under {SSH_DOC} then retry the deploy.").id == entry.id  # type: ignore[union-attr]
+
+    case = (await athena.ingest(message_event("How do I add my SSH key?", product="Klasio"))).case_id
+    out = await athena.toolbox.call("draft_reply", {"case_id": case, "body": f"Hi! {copied}."}, ToolContext(case_id=case))
+    assert out.is_error and "internal knowledge" in out.content
+
+
+async def test_a_resolution_that_shares_a_public_link_with_a_ticket_note_passes(tmp_path):
+    athena = klasio(tmp_path)
+    athena.knowledge.add("Ticket note", SSH_NOTE, status="verified", visibility="internal", product="Klasio")
+    case = (await athena.ingest(message_event("How do I add my SSH key?", product="Klasio"))).case_id
+    out = await athena.toolbox.call("draft_resolution", {
+        "case_id": case, "body": f"Hi! Please add your SSH key under {SSH_DOC}/ and try once more.", "root_cause": "no key",
+        "evidence": ["the deploy log"]}, ToolContext(case_id=case))
+    assert not out.is_error, out.content
+
+
+def test_internal_words_hidden_inside_a_link_are_still_caught(tmp_path):
+    athena = klasio(tmp_path)
+    entry = athena.knowledge.add("Ledger", "Refund disputes go to the private ledger and we never tell the customer about it at all.",
+                                 status="verified", visibility="internal", product="Klasio")
+    slug = "refund-disputes-go-to-the-private-ledger-and-we-never-tell-the-customer"
+    for body in (f"See https://example.com/{slug} for more.", f"See https://example.com/?q={slug.replace('-', '+')}",
+                 f"See www.example.com/{slug} for more.", f"See example.com/{slug} for more."):
+        assert athena.knowledge.internal_quote(body).id == entry.id, body  # type: ignore[union-attr]
+
+
+def test_short_phrases_around_different_links_in_a_note_do_not_join_into_a_quote(tmp_path):
+    athena = klasio(tmp_path)
+    athena.knowledge.add("Ticket note", "Open https://a.example.com/x first, check the panel settings page now. Then visit "
+                         "https://b.example.com/y and run the deploy command again.", status="verified", visibility="internal",
+                         product="Klasio")
+    # Fourteen words in a row here, but in the note no run of twelve goes without a link breaking it.
+    assert athena.knowledge.internal_quote("first, check the panel settings page now. Then visit and run the deploy command again.") is None
+    # A version number is a word, not a link: "v1.2/something" in a note stays prose.
+    athena.knowledge.add("Upgrade note", "Move every site to v1.2/something before the end of the month so nothing breaks on renewal.",
+                         status="verified", visibility="internal", product="Klasio")
+    assert athena.knowledge.internal_quote("Hi! Move every site to v1.2/something before the end of the month please.") is not None
+
+
+def test_the_quote_check_stays_fast_on_a_long_run_of_dots(tmp_path):
+    athena = klasio(tmp_path)
+    athena.knowledge.add("Ticket note", SSH_NOTE, status="verified", visibility="internal", product="Klasio")
+    started = time.perf_counter()
+    assert athena.knowledge.internal_quote("a." * 25000) is None
+    assert time.perf_counter() - started < 1.0
 
 
 def test_voice_never_reads_out_internal_knowledge(tmp_path):

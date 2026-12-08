@@ -92,7 +92,7 @@ export function Inbox() {
   return html`
     <${Title} title="Inbox" lead=${lead} action=${html`<${ProjectScope} scope=${scope} base="#/athena/inbox" />`} />
     ${st?.model_available === false && html`<div class="nt warn" role="status"><${Icon} name="unverified" />
-      <div><b>Supervisor only</b><p>Athena has no model access right now. The supervisor keeps working (follow-ups, reply clocks, alerts), but cases wait for people.</p></div></div>`}
+      <div><b>${st.model_callout?.title || 'Supervisor only'}</b><p>${st.model_callout?.text || 'Athena has no model access right now. The supervisor keeps working (follow-ups, reply clocks, alerts), but cases wait for people.'}</p></div></div>`}
     ${!st && stats.error ? html`<${Failure} error=${stats.error} what="the inbox" onRetry=${stats.reload} />`
       : !st ? html`<div class="ib-grid three">${[0, 1, 2].map((i) => html`<${Skeleton} key=${i} rows=${2} />`)}</div><${Skeleton} rows=${5} />`
       : html`<${Stale} error=${stats.error} /><${InboxNumbers} st=${st} query=${query} />

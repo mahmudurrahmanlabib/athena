@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from .. import permissions, verification
+from .. import model_health, permissions, verification
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
@@ -154,6 +154,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
                                                           "chat": True, "accounts": auth.on,
                                                           "teams_on": athena.access is not None,
                                                           "connectors_on": athena.connector_store is not None,
+                                                          "inbound_on": athena.inbound is not None,
                                                           "setup_on": athena.setup is not None,
                                                           "setup_pending": athena.setup is not None and r.role == "admin"
                                                           and not athena.setup.complete(),
@@ -184,9 +185,17 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "model": athena.brain.describe(), "model_available": athena.brain.available,
-                "connectors": [{"name": c.name, "type": c.type} for c in athena.connectors.all()],
-                "tools": len(athena.toolbox.tools)}
+        """Anyone may read this (deploy/release.sh, uptime checks), so it says what is down in a few fixed words, never a
+        provider's own error text, and counts owners' AI without naming anyone (Settings → Health names them)."""
+        team = model_health.team_model(athena)
+        out: dict[str, Any] = {
+            "ok": True, "model": team["model"], "model_available": team["available"],
+            "model_reason": team["words"], "model_down_since": team["since"],
+            "connectors": [{"name": c.name, "type": c.type} for c in athena.connectors.all()],
+            "tools": len(athena.toolbox.tools)}
+        if model_health.owners_in_use(athena):
+            out["owner_ai"] = model_health.owner_counts(model_health.owners(athena))
+        return out
 
     @app.post("/webhooks/{name}", response_model=None)
     async def webhook(name: str, request: Request) -> Any:
@@ -208,6 +217,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             return PlainTextResponse(reply.body) if isinstance(reply.body, str) else JSONResponse(reply.body)
         return {"accepted": sum(not r.deduped for r in results), "duplicates": sum(r.deduped for r in results),
                 "cases": [r.case_id for r in results if r.case_id], "incidents": [r.incident_id for r in results if r.incident_id]}
+
+    if athena.inbound is not None:  # features.inbound_webhooks: POST /webhooks/in/<id>, /api/webhook-endpoints, Settings → Webhooks
+        from .inbound_api import install as install_inbound
+
+        install_inbound(app, athena, page=page, require=auth.require, client_ip=auth.client_ip, check_csrf=check_csrf)
 
     @app.post("/api/events", dependencies=[Depends(intake_auth)])
     async def post_event(ev: InboundEvent) -> dict[str, Any]:
@@ -233,7 +247,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         cases = [c for c in cases if scope.allows_case(c)]
         with athena.db.session() as s:
             return {"cases": _case_rows(s, cases), "incidents": _incident_rows(s, incidents),
-                    "pending_approvals": len(athena.dispatcher.pending(scope=scope)), "model_available": athena.brain.available}
+                    "pending_approvals": len(athena.dispatcher.pending(scope=scope)),
+                "model_available": model_health.team_model(athena)["available"]}
 
     @app.get("/api/cases")
     async def api_cases(status: str | None = None, r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:

@@ -58,7 +58,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Reopening.** A message on a resolved or recently closed case (within `reopen_window_days`) reopens it. An older closed case gets a new, linked case.
 - **Statuses.** new → triaged → investigating → awaiting_customer / escalated → resolved → closed.
 - **Resolution needs evidence.** A case can't be resolved without verification evidence such as a health check, backup run, deployed fix, or customer confirmation.
-- **Two follow-ups.** Follow-ups go out at 24 h and 72 h after resolution, through approval by default. They are skipped if the case was reopened.
+- **Two follow-ups.** Follow-ups go out at 24 h and 72 h after resolution, through approval by default. They are skipped if the case was reopened. No follow-up is drafted for a case closed as needing no reply (until the customer writes again), a case marked spam, marketing, bounce or auto-reply, a case whose mail looks automated (`Auto-Submitted`, `Precedence: bulk/list/junk`, `List-Unsubscribe`, `List-Id` or `X-Autoreply`/`X-Autorespond` headers other than "no", or a `noreply@`/`no-reply@` sender), or a case the team never replied on (a teammate's reply in the helpdesk or an answer Athena sent; an acknowledgment doesn't count); each skip is audited as `followup.skipped` with the reason. A person writing from the customer's own address after an autoreply makes it a normal case again.
 - **Auto-close and learning pass.** 48 h after the second follow-up with no reply, the case closes and Athena does one last pass to capture reusable knowledge.
 
 ## Incidents and monitoring
@@ -134,11 +134,69 @@ verification:
   # not_the_writer: true   # never let the model that wrote a draft check it
 ```
 
+### Investigating before a draft, and reading the product's code
+
+A draft run (one someone asks for, or a background draft on an owner's own AI) is told to investigate before it writes
+(issue #59, plan 044). Its task names the read-only tools it has beyond the case and the knowledge: each connected MCP
+server or connector with a tool at L0 or L1 that is offered to drafts, and the product's code when that is on. It is
+told to use the ones that bear on the ticket to check the facts its reply depends on, and to give the results as
+evidence. Before, it was told only to search the knowledge and draft, and it did just that.
+
+When a Claude Code run starts, the server log says how many tools reached the model, how many are Athena's and how
+many come from MCP servers (`claude-code run (draft, case …): N tools offered, …`). If a server's tools are never used,
+that line says whether they arrived at all.
+
+Behind `features: {code_search: true}` (`src/athena/code_tools.py`), Athena can also read the source of a product from
+a local checkout on the Athena server. Two tools, both L0 and read-only: `code_search` (plain text or a regular
+expression, optionally in one folder or for one file pattern) and `read_file` (numbered lines, a range at a time).
+
+- **Only athena.yaml names checkouts.** `code` can't be set from the console or the override file, so nobody signed in
+  can point Athena at another folder. Restart Athena after changing it or turning the flag on.
+- **Only inside the checkout.** Every path is resolved, links too. An absolute path, `..` or a link that leads out is
+  refused. Hidden files and folders (`.git`, `.env`) are never read.
+- **Never secrets or vendored code.** `code.deny` (default: `.env*`, `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`,
+  keystores, certificates, SSH keys, `.npmrc`, `.pypirc`, `.netrc`, `.htpasswd`, `auth.json`, any name with
+  `secret` or `credential` in it, Terraform state and variables, PuTTY keys, VPN profiles, database files,
+  `node_modules`, `vendor`). A search's own file pattern can't reach a denied file. A checkout's own `deny` adds to
+  it; its `allow`, when set, is the only thing it may read, and a search may still go into a folder an `allow`
+  pattern reaches into (`src` for `src/*.php`). The default also hides code files such as `SecretManager.php`; set
+  `code.deny` yourself to change that.
+- **Within limits.** Files over `code.max_file_bytes` and binary files are left out. A search stops at
+  `code.max_matches` matches or `code.timeout_seconds`; a read shows at most `code.max_read_lines` lines; either stops
+  at `code.max_output_chars`. Results are redacted like every tool result.
+- **Within scope.** A person's run reads only the checkouts of products their scope allows. Athena's own background work
+  reads them all. A run about a case reads only that case's product: naming another product is refused, and a case
+  whose product has no checkout has no code to read. Other runs read the product they name, else their chat's, else
+  every checkout they may.
+- **A person checks the reply.** Once a run has read code for a case, auto-send never sends that case's draft on its
+  own (reason `read_code`): code is internal, and a person reads what the reply says first.
+- **ripgrep when it's there.** `code_search` uses `rg` when the server has it (it also skips what `.gitignore`
+  ignores). Without it, a plain Python search with the same rules looks for plain text only: a regular expression
+  is refused, so one can't tie the server up.
+
+```yaml
+features: {code_search: true}
+code:
+  checkouts:
+    - product: FlyWP                 # a product's name, slug or id
+      path: /srv/checkouts/flywp     # absolute; keep it up to date yourself (git pull)
+    - product: Klasio
+      path: /srv/checkouts/klasio-api
+      name: api                      # shown in results; default: the folder's name
+      allow: ["app/", "config/*.php"]
+      deny: ["tests/fixtures"]
+  # max_file_bytes: 262144
+  # max_read_lines: 400
+  # max_matches: 50
+  # max_output_chars: 12000
+  # timeout_seconds: 15
+```
+
 ### Checking waiting approvals again
 
 A draft is written at one moment; days later its ticket may be answered, closed or gone (`src/athena/recheck.py`, issue #81). On the Approvals page, **Check again** works on one draft, the ticked drafts, or everything the filter shows. It reads where each case stands now (Athena's record, and the FreeScout conversation when the connector can read it) and withdraws the drafts that no longer apply, with the reason. The rest are kept and show when they were last checked.
 
-- **Withdrawn when:** the case is closed (a review invite is kept); the case is resolved and the draft is not a follow-up, resolution, survey or review invite; the customer wrote or a teammate replied after the draft; the conversation is gone, merged or spam in the helpdesk, or closed there. An action draft is also withdrawn after a newer message, a newer draft or a status change. Internal notes don't count. Internal drafts (an engineering issue, a notice) are never withdrawn by a check.
+- **Withdrawn when:** the case is closed (a review invite is kept); the case is resolved and the draft is not a follow-up, resolution, survey or review invite; the customer wrote or a teammate replied after the draft; the conversation is gone, merged or spam in the helpdesk, or closed there; on a resolved case, a follow-up has waited longer than `recheck.followup_max_age_hours` (48), reason "follow-up window passed" (`followup_window_passed`; Check and redraft starts nothing for it). On a case the customer reopened, the customer's newer message comes first, so the old follow-up can be redrafted. An action draft is also withdrawn after a newer message, a newer draft or a status change. Internal notes don't count. Internal drafts (an engineering issue, a notice) are never withdrawn by a check.
 - **Kept when unsure.** A helpdesk read that fails or times out (`recheck.live_read_timeout_seconds`), or a draft with no case, is kept and counted in the result.
 - **Check and redraft** also asks for a fresh draft on each case that lost its draft and still waits on the team, through the same path as "Draft a reply": one run per case, the hourly per-case cap, and the team limits `recheck.redrafts_per_hour` and `recheck.redrafts_per_day`. The result says how many cases got no new draft and why.
 - **Dismiss** sets aside a selection, or the whole filter, with one reason. Dismissing a whole filter says how many first, and nothing happens when the list changed since. Like Reject it needs a reviewer with the case in view; unlike Reject it doesn't flag the case for Athena to rethink.
@@ -151,6 +209,7 @@ Behind `features: {recheck_approvals: true}`, Athena also does it on its own: re
 features: {recheck_approvals: true}
 recheck:
   action_max_age_hours: 24
+  followup_max_age_hours: 48  # Check again withdraws a follow-up waiting longer
   scheduled: false          # true: check only, on its own
   scheduled_after_hours: 24
   scheduled_every_minutes: 60
@@ -252,6 +311,7 @@ Behind `features: {customer_technical_level: true}` (`src/athena/technical_level
 - **Who sets it.** Anyone who works cases (Admins, Leads and Engineers by default; never a Viewer), for a customer with a case they may see. On the case page, under the customer, pick a level and Save; "Not set" clears it.
 - **What the model sees.** `customer.meta.technical_level` in the case record, only one of the three values.
 - **The model only suggests.** `suggest_technical_level` (L1) records a suggestion with a one-line reason (at most 200 characters, treated as untrusted). It changes nothing until a person presses Confirm on the case page; Dismiss drops it. Setting the level by hand settles a waiting suggestion. The model never sees the suggestion, and no other tool writes the level.
+- **From a helpdesk form (issue #87).** A FreeScout note with a `Technical Experience: <answer>` line (a FlyWP dashboard ticket; a product names its own field with `technical_level_label` in its settings) keeps the answer on the case as `case.meta.stated_technical_level`: `{answer, level, untrusted: true}`, the answer redacted and marked as the customer's words, which the model sees. The first note's answer stands; a later one doesn't replace it. While the flag is on, an answer that names a level ("I am not technical" is beginner, "developer" is expert, "somewhat technical" is intermediate; a negated answer such as "not an expert" never reads as expert) becomes a suggestion for a person to confirm, by the connector, never a level set on the customer's behalf. Nothing is suggested when a person set a level already or a suggestion waits.
 - **Audited** as `customer.technical_level_set`, `_cleared`, `_suggested`, `_confirmed` and `_dismissed`.
 - **API.** `GET /api/customers/{id}/technical-level` (the level and any suggestion), `POST /api/customers/{id}/technical-level` with `{level}` (`null` clears), `POST .../confirm` with `{level}` (the level the person saw; refused with 409 if it changed) and `POST .../dismiss`. All answer 404 while the flag is off.
 - **Off.** No tool, no case-page section, no snapshot field (a saved level stays in the database but is not shown), and the customer-care hat reads as before. Changing the flag takes a restart, like other flags.
@@ -302,7 +362,7 @@ Built-in tools available to the model, with their autonomy level:
 | L1 | `run_diagnostic`, `update_case`, `add_note`, `draft_reply`, `draft_resolution`, `propose_knowledge`, `link_dev_issue`, `update_incident`, `schedule_reminder` |
 | L2 | `resolve_case`, `escalate_to_engineering`, `notify_team` |
 
-Connectors add their own tools: FreeScout conversation reader, GitHub issue search and reader, and release lister. Every tool on a configured MCP server becomes an Athena tool at that server's level, with an optional allowlist. Tool inputs are validated against their schemas, tool output is redacted and truncated, and every tool failure is returned to the model rather than crashing the run.
+Connectors add their own tools: FreeScout conversation reader, GitHub issue search and reader, and release lister. Every tool on a configured MCP server becomes an Athena tool at that server's level, with an optional allowlist. A server's `origins` says which runs are offered its tools (docs/CONNECTORS.md). Tool inputs are validated against their schemas, tool output is redacted and truncated, and every tool failure is returned to the model rather than crashing the run.
 
 ## Ways to work with Athena
 
@@ -331,6 +391,7 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 - `GET /api/drafts`, `POST /api/drafts/{id}/approve | reject | edit`
 - `GET /api/metrics`, `POST /api/knowledge`
 - `POST /api/events` (any automation, e.g. n8n), `POST /webhooks/{connector}`
+- `POST /webhooks/in/{endpoint}` and `/api/webhook-endpoints` (`features: {inbound_webhooks: true}`): managed per-inbox webhook endpoints with their own secrets (or the sender's own signing secret), presets (Crisp, Chatwoot, generic) and JSON field mapping, managed in Settings → Webhooks; they create cases and never send ([CONNECTORS.md](CONNECTORS.md#managed-inbound-webhook-endpoints))
 - `POST /api/chat`, `POST /api/ag-ui`, `GET /api/configure`, `GET /api/health` (browser chat)
 - `POST /voice/tools/{tool}`, `GET /healthz`
 - OpenAPI docs at `/api/docs`

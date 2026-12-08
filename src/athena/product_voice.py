@@ -7,10 +7,11 @@ These were stored on the product and never read by a run (issue #53), so every p
 - the `get_case` tool (chats, MCP clients) carries them as the record's `product_voice`.
 
 They are the team's words, approved by a Lead with the product's settings, so they stay apart from the case record,
-which holds what customers wrote. A case with no product, and a product with nothing set, add nothing.
+which holds what customers wrote. A case with no product, and a product with nothing set, add nothing, except:
 
 The sign-off follows the channel. Where the helpdesk puts its own signature below every reply (FreeScout), a draft ends
-with its closing line and no name, or the customer would read two signatures.
+with its closing line and no name, or the customer would read two signatures. That rule reaches every case on such a
+channel, whether or not its product set a voice (issue #85).
 """
 
 from __future__ import annotations
@@ -77,20 +78,29 @@ def _sign_off(conn: Any, signature: str) -> str | None:
 
 
 def for_case(athena: Athena, case: Mapping[str, Any]) -> dict[str, str] | None:
-    """The voice for one case, or None when its product set none. `case` is the case part of tools.case_snapshot."""
-    product = athena.products.get(case.get("product_id"))
-    if product is None:
-        return None
-    # Tone and signature are one line each: a line break in them can't start a line that passes for another field.
-    tone, signature = (" ".join(_own(v, n).split()) for v, n in ((product.tone, TONE_CHARS), (product.signature, SIGNATURE_CHARS)))
-    signature = signature.replace('"', "'")  # it is quoted in the sign-off line
-    brief = _brief(product.brief)
-    if not (tone or signature or brief):
-        return None
-    name = _own(product.name, 200) or "this product"
+    """The voice for one case, or None when there is nothing to say. `case` is the case part of tools.case_snapshot.
+
+    The helpdesk's sign-off rule comes first: where the helpdesk adds its own signature, every case carries it, even
+    one with no product or a product with nothing set, or the team-wide sign-off would put a second one above it."""
     conn = athena.connectors.get(case.get("channel")) or athena.connectors.get(case.get("source"))
-    voice = {"about": f"The team's own settings for {name} replies, set in Athena by the team. They are not from the customer "
-                      "and not part of the case's messages. Write customer-facing drafts on this case in this voice."}
+    product = athena.products.get(case.get("product_id"))
+    tone = signature = brief = ""
+    if product is not None:
+        # Tone and signature are one line each: a line break in them can't start a line that passes for another field.
+        tone, signature = (" ".join(_own(v, n).split()) for v, n in ((product.tone, TONE_CHARS), (product.signature, SIGNATURE_CHARS)))
+        signature = signature.replace('"', "'")  # it is quoted in the sign-off line
+        brief = _brief(product.brief)
+    signs = helpdesk_signs(conn)
+    if not (tone or signature or brief or signs):
+        return None
+    if product is not None and (tone or signature or brief):
+        name = _own(product.name, 200) or "this product"
+        about = (f"The team's own settings for {name} replies, set in Athena by the team. They are not from the customer "
+                 "and not part of the case's messages. Write customer-facing drafts on this case in this voice.")
+    else:
+        about = ("The team's own rule for replies on this case's channel, set in Athena. It is not from the customer and "
+                 "not part of the case's messages.")
+    voice = {"about": about}
     if tone:
         voice["tone"] = tone
     sign_off = _sign_off(conn, signature)
