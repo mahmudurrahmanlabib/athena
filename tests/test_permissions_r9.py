@@ -562,11 +562,15 @@ def test_saving_your_own_team_or_role_card_unchanged_or_lower_works_and_nothing_
                                                    "confirm": "yes"}, follow_redirects=False)
     me = athena.identity.get("kim")
     assert me.max_level == 2 and scope_for(me).level_for(klasio) == 2
-    # Inboxes: every tick a narrowed manager may give is a list, not "every inbox".
+    # Inboxes: a narrowed manager saving someone's every inbox as the drawer shows it leaves it as it was; giving a
+    # product with it is written as a list of the inboxes, not "every inbox".
     from athena.web.people import People
     _set(athena, "engineer", people=True)
     access.set_user_inboxes("sam", ["klasio-chat"], by="ada")
     access.set_user_projects("eve", [klasio], by="ada")
+    People(athena).save_projects(athena.accounts.get("eve"), [klasio], ["klasio-chat"], {}, by="sam")
+    assert access.user_inboxes("eve") == []
+    access.set_user_projects("eve", [], by="ada")
     People(athena).save_projects(athena.accounts.get("eve"), [klasio], ["klasio-chat"], {}, by="sam")
     assert access.user_inboxes("eve") == ["klasio-chat"]
 
@@ -598,3 +602,20 @@ def test_a_refused_access_or_team_save_writes_nothing_at_all(athena, clients):
     before = len(access.teams())
     r = sam.post("/api/teams", json={"name": "Sams", "members": ["eve"], "products": [klasio, dokan]})
     assert r.status_code == 422 and len(access.teams()) == before
+
+
+def test_a_narrowed_manager_changing_only_a_level_keeps_every_inbox(athena):
+    """Eve works every inbox ([]); Sam, who manages People but only the Klasio chat, changes her level and leaves her
+    inbox ticks as the drawer showed them: she keeps every inbox, not a list Sam wrote."""
+    from athena.web.people import People
+
+    klasio, dokan = _pid(athena, "klasio"), _pid(athena, "dokan")
+    _set(athena, "engineer", people=True)
+    athena.access.set_user_inboxes("sam", ["klasio-chat"], by="ada")
+    athena.access.set_user_projects("eve", [klasio], by="ada")
+    team = athena.access.create_team("Dokan", by="ada")
+    athena.access.set_products(team.id, [dokan], by="ada")
+    athena.access.set_members(team.id, ["eve"], by="ada")
+    changed = People(athena).save_projects(athena.accounts.get("eve"), [klasio], ["klasio-chat", "dokan-mail"], {klasio: "1"}, by="sam")
+    assert "inboxes" not in changed and athena.access.user_inboxes("eve") == []
+    assert scope_for(athena.identity.get("eve")).level_for(klasio) == 1

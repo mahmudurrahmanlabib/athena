@@ -456,9 +456,12 @@ class People:
         if role in INBOX_ROLES:
             catalog = inbox_catalog(self.athena)
             wanted = inbox_selection(projects, ticked, catalog)
-            if not wanted and self.access.narrowed_inboxes(by):  # "every inbox" is wider than someone narrowed: say which
+            stored = access_mod.user_inboxes(self.db, u.id)
+            if not wanted and not stored and "projects" not in changed:
+                pass  # every inbox, ticked as the drawer showed it: unchanged, so nobody narrowed rewrites it as a list
+            elif not wanted and self.access.narrowed_inboxes(by):  # "every inbox" is wider than someone narrowed: say which
                 wanted = sorted(i.name for i in catalog if i.product_id in projects or i.product_id is None)
-            if wanted != access_mod.user_inboxes(self.db, u.id):
+            if wanted != stored:
                 self.access.set_user_inboxes(u.id, wanted, by=by)
                 changed.append("inboxes")
         cap = ROLE_MAX_LEVEL.get(role, 0)
