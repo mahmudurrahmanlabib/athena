@@ -139,18 +139,22 @@ async def test_bad_tool_arguments_are_reported_back(tmp_path, monkeypatch):
 # ----- Claude Code / Codex CLIs -------------------------------------------------------------
 
 
+def fake_env(tmp_path, **values: str) -> None:
+    with (tmp_path / "fake-env.sh").open("a") as f:
+        f.writelines(f"export {k}='{v}'\n" for k, v in values.items())
+
+
 def fake_cli(tmp_path, flavor, monkeypatch, mode="ok") -> tuple[str, Path]:
     import athena
 
-    # The helper the fake CLI starts is this checkout's code (the shared venv's editable install may be another's).
-    monkeypatch.setenv("PYTHONPATH", str(Path(athena.__file__).parents[1]))
+    # The team model's CLI only gets plain variables of the server's (run_environment), so the fake's own settings ride
+    # in a file its wrapper reads (fake_env). The helper it starts is this checkout's code (PYTHONPATH).
     script = tmp_path / f"fake-{flavor}"
-    script.write_text(f"#!/bin/sh\nexec {sys.executable} {FAKE_CLI} \"$@\"\n")
+    script.write_text(f"#!/bin/sh\n. {tmp_path / 'fake-env.sh'}\nexec {sys.executable} {FAKE_CLI} \"$@\"\n")
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     record = tmp_path / f"{flavor}-record.json"
-    monkeypatch.setenv("FAKE_CLI_FLAVOR", flavor)
-    monkeypatch.setenv("FAKE_CLI_RECORD", str(record))
-    monkeypatch.setenv("FAKE_CLI_MODE", mode)
+    fake_env(tmp_path, PYTHONPATH=str(Path(athena.__file__).parents[1]), FAKE_CLI_FLAVOR=flavor, FAKE_CLI_RECORD=str(record),
+             FAKE_CLI_MODE=mode)
     # The fake CLI plays its own sign-in state (FAKE_CLI_MODE); this only gets it past Athena's Linux pre-check.
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "fake-token")
     return str(script), record
@@ -178,7 +182,7 @@ async def test_cli_provider_uses_athena_tools_over_mcp(tmp_path, monkeypatch, fl
     path, record = fake_cli(tmp_path, flavor, monkeypatch)
     athena = Athena(plain_config(tmp_path, provider=provider, cli_path=path, timeout_seconds=120))
     case_id = await new_case(athena)
-    monkeypatch.setenv("FAKE_CASE_ID", case_id)
+    fake_env(tmp_path, FAKE_CASE_ID=case_id)
     rec = Recorder()
 
     result = await athena.work_case(case_id, listener=rec)
@@ -514,3 +518,14 @@ async def test_a_personal_run_gives_the_helper_only_the_bridge_and_a_token_file(
     answer = await asyncio.wait_for(reader.readline(), 10)
     writer.close()
     assert "tools" not in answer.decode()
+
+
+def test_the_team_models_cli_gets_its_sign_in_but_not_the_servers_other_keys(monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "server-secret-value")
+    monkeypatch.setenv("FREESCOUT_API_KEY", "connector-token-value")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "team-model-key")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    env = ClaudeCodeProvider.run_environment(RunRequest(task="x", ctx=ToolContext(), history=[], listener=NullListener(),
+                                                         permission=None, cancel=None, extra_tools=None))
+    assert "ATHENA_SECRET_KEY" not in env and "FREESCOUT_API_KEY" not in env
+    assert env["ANTHROPIC_API_KEY"] == "team-model-key" and env["PATH"] == "/usr/bin"
