@@ -379,3 +379,42 @@ def test_work_runs_in_the_persons_scope_so_its_tools_never_reach_another_product
 
     asyncio.run(run_command(athena, f"/work {cases['klasio']}", Listener(), via="web", operator=athena.identity.get("kim")))
     assert [(name, is_error) for name, is_error, _ in outs] == [("get_case", True)] and "unknown case" in outs[0][2]
+
+
+def test_work_writes_follow_the_persons_role_not_their_products_and_every_persons_drafts_wait(world):
+    """Someone who sees some products (kim) and someone who sees all (lou), with the same permissions, get the same /work:
+    it follows the role's permissions (work cases), not "chats with tools that change things", and every draft a
+    person's /work makes names them, so it never sends itself."""
+    from sqlalchemy import select
+
+    from athena.commands import run_command
+    from athena.db import Draft
+
+    from conftest import response, text_block, tool_block
+
+    athena, cases, _, _ = world
+
+    def work(case: str, who: str) -> list[tuple[str, bool]]:
+        athena.brain.provider._client = FakeClient([
+            response(tool_block("add_note", {"case_id": case, "note": "checked logs"})),
+            response(tool_block("draft_reply", {"case_id": case, "body": "Hi, we're on it."})),
+            response(text_block("done"))])
+        outs: list[tuple[str, bool]] = []
+
+        class Listener:
+            async def text(self, chunk: str) -> None: ...
+            async def thought(self, chunk: str) -> None: ...
+            async def tool_start(self, *a) -> None: ...
+
+            async def tool_end(self, call_id, name, output, is_error) -> None:
+                outs.append((name, is_error))
+
+        asyncio.run(run_command(athena, f"/work {case}", Listener(), via="web", operator=athena.identity.get(who)))
+        return outs
+
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}, "lead": {"perms": {"chat_tools": False}}},
+                            actor=athena.identity.get("ada"))
+    assert work(cases["klasio"], "kim") == work(cases["dokan"], "lou") == [("add_note", False), ("draft_reply", False)]
+    with athena.db.session() as s:
+        asked = {(d.case_id, (d.meta or {}).get("requested_by")) for d in s.scalars(select(Draft)) if d.body == "Hi, we're on it."}
+    assert asked == {(cases["klasio"], "kim"), (cases["dokan"], "lou")}

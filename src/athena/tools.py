@@ -194,7 +194,7 @@ def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: bool) ->
     if read_only(p):
         return (f"{read_only_words(p)}, so {name} can't run for them. Answer from what you can read, and tell them "
                 f"{permissions.holders_words('change').replace(' and ', ' or ')} can make the change.")
-    if permissions.lacks(p, "chat_tools"):
+    if permissions.lacks(p, "chat_tools") and not ctx.extra.get("work"):  # /work is the right to work cases, below
         return (f"{p.role.capitalize()}s don't make changes from chat here, so {name} can't run for them. Answer from what "
                 "you can read, and tell them to make the change in the Athena tab or ask an Admin.")
     if case and permissions.lacks(p, "work_cases"):
