@@ -89,10 +89,25 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(403, f"only {permissions.holders_words('connections')} manage webhook endpoints")
         return p
 
+    def outside(scope: Any, connector: str, product_id: str | None) -> str | None:
+        """Why a narrowed person may not reach this inbox or product (None: they may). Both the endpoint's own product and the one
+        its inbox is attached to count: delivery routes cases into whichever is set."""
+        if scope.everything:
+            return None
+        if scope.inboxes is not None and connector not in scope.inboxes:
+            return "that inbox isn't one you work"
+        for product in (product_id, inbound.attached_product(connector)):
+            if product and product not in scope.products:
+                return "that product isn't one of your teams'"
+        return None
+
     def visible(p: Principal, ep: WebhookEndpoint) -> bool:
-        if ep.connector in scope_for(p).hidden_connectors:
+        scope = scope_for(p)
+        if ep.connector in scope.hidden_connectors:
             return False  # someone else's personal connector
-        if ep.team_id and not scope_for(p).everything and athena.access is not None:
+        if outside(scope, ep.connector, ep.product_id):
+            return False  # another team's inbox or product
+        if ep.team_id and not scope.everything and athena.access is not None:
             return ep.team_id in {t.id for t in athena.access.teams_of(p.id)}
         return True
 
@@ -109,14 +124,19 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             masked = "(can't be read with the current ATHENA_SECRET_KEY: rotate the secret)"
         return describe(ep, secret=secret, masked=masked, public_url=public_url)
 
-    def check_binding(p: Principal, fields: dict[str, Any]) -> dict[str, Any]:
-        """The inbox, product and team an endpoint is bound to must be ones this person may reach."""
+    def check_binding(p: Principal, fields: dict[str, Any], current: WebhookEndpoint | None = None) -> dict[str, Any]:
+        """The inbox, product and team an endpoint is bound to must be ones this person may reach. On a change, the whole endpoint
+        as it would be afterwards is checked (what it has now plus the patch), not only the keys the patch sends."""
         scope = scope_for(p)
         if fields.get("connector") in scope.hidden_connectors:
             raise HTTPException(422, f"no running connector named '{fields['connector']}'")
-        product = fields.get("product_id")
-        if product and not (scope.everything or product in scope.products):
-            raise HTTPException(403, "that product isn't one of your teams'")
+        merged = {"connector": current.connector, "product_id": current.product_id} if current is not None else {}
+        merged |= {k: fields[k] for k in ("connector", "product_id") if k in fields}
+        connector = str(merged.get("connector") or "")
+        if connector:
+            why = outside(scope, connector, merged.get("product_id") or None)
+            if why:
+                raise HTTPException(403, why)
         team = fields.get("team_id")
         if team:
             if athena.access is None:
@@ -200,10 +220,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     @app.patch("/api/webhook-endpoints/{endpoint_id}", tags=["inbound"])
     async def update_endpoint(endpoint_id: str, payload: dict[str, Any], p: Principal = Depends(manager)) -> dict[str, Any]:
         """Change settings, or `{"enabled": false}` to switch it off at once. The secret changes only through rotate-secret."""
-        mine(p, endpoint_id)
+        ep = mine(p, endpoint_id)
         if "signing_secret" in payload:
             raise HTTPException(422, "a signing secret is set with rotate-secret")
-        fields = check_binding(p, clean(payload))
+        fields = check_binding(p, clean(payload), ep)
         try:
             return shown(inbound.update(endpoint_id, by=p.id, **fields))
         except AccountError as e:

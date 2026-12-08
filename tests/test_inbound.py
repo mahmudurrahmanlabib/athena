@@ -684,6 +684,99 @@ def test_an_engineer_cant_bind_an_endpoint_to_a_team_or_product_they_are_not_on(
         c.__exit__(None, None, None)
 
 
+def _touch_all(c: TestClient, eid: str) -> dict[str, int]:
+    return {"get": c.get(f"/api/webhook-endpoints/{eid}").status_code,
+            "test": c.post(f"/api/webhook-endpoints/{eid}/test", json={"payload": PAYLOAD}).status_code,
+            "deliveries": c.get(f"/api/webhook-endpoints/{eid}/deliveries").status_code,
+            "patch": c.patch(f"/api/webhook-endpoints/{eid}", json={"enabled": False}).status_code,
+            "rotate": c.post(f"/api/webhook-endpoints/{eid}/rotate-secret").status_code,
+            "delete": c.delete(f"/api/webhook-endpoints/{eid}").status_code}
+
+
+@pytest.mark.parametrize("how", ["explicit product", "inbox attached to the product"])
+def test_an_engineer_cant_see_or_change_another_teams_endpoint(athena, how):
+    dokan = athena.test_products["dokan"]
+    if how == "explicit product":
+        ep, _ = make(athena, "dokan-hook", "desk", product_id=dokan)
+    else:
+        attach(athena, "desk", dokan)
+        ep, _ = make(athena, "dokan-hook", "desk")
+    let_engineers_manage(athena)
+    c = signed_in(athena, "kim")  # Klasio's engineer
+    try:
+        assert c.get("/api/webhook-endpoints").json() == []
+        assert set(_touch_all(c, ep.id).values()) == {404}
+    finally:
+        c.__exit__(None, None, None)
+    assert athena.inbound.get(ep.id).enabled is True
+    for who in ("ada", "olga", "sam"):  # an Admin, a Lead (reach everything) and the Dokan engineer still see it
+        c = signed_in(athena, who)
+        try:
+            assert c.get(f"/api/webhook-endpoints/{ep.id}").status_code == 200, who
+        finally:
+            c.__exit__(None, None, None)
+
+
+def test_an_engineer_cant_bind_an_endpoint_through_an_inbox_attached_to_another_teams_product(athena):
+    attach(athena, "desk", athena.test_products["dokan"])
+    let_engineers_manage(athena)
+    c = signed_in(athena, "kim")
+    try:
+        r = c.post("/api/webhook-endpoints", json={"name": "sneaky", "connector": "desk", "mapping": {"body": "t"}})
+        assert r.status_code == 403, r.text
+        r = c.post("/api/webhook-endpoints/preview", json={"connector": "desk", "mapping": {"body": "message.text"}, "payload": PAYLOAD})
+        assert r.status_code == 403, r.text
+        r = c.post("/api/webhook-endpoints", json={"name": "own", "connector": "desk", "mapping": {"body": "t"},
+                                                    "product_id": athena.test_products["klasio"]})
+        assert r.status_code == 403, r.text  # the inbox is Dokan's: Klasio's product doesn't make it theirs
+    finally:
+        c.__exit__(None, None, None)
+    assert athena.inbound.all() == []
+    for who in ("ada", "sam"):
+        c = signed_in(athena, who)
+        try:
+            r = c.post("/api/webhook-endpoints", json={"name": f"ok-{who}", "connector": "desk", "mapping": {"body": "t"}})
+            assert r.status_code == 201, (who, r.text)
+            assert c.post("/api/webhook-endpoints/preview", json={"connector": "desk", "mapping": {"body": "message.text"},
+                                                                    "payload": PAYLOAD}).status_code == 200
+        finally:
+            c.__exit__(None, None, None)
+
+
+def test_a_patch_is_checked_as_the_whole_endpoint_it_would_leave(athena):
+    attach(athena, "crisp", athena.test_products["dokan"])
+    klasio = athena.test_products["klasio"]
+    own, _ = make(athena, "own", "desk", product_id=klasio)
+    let_engineers_manage(athena)
+    c = signed_in(athena, "kim")
+    try:
+        assert c.patch(f"/api/webhook-endpoints/{own.id}", json={"name": "renamed"}).status_code == 200
+        # moving it to Dokan's inbox, with the product left as it was or cleared, lands cases in Dokan
+        assert c.patch(f"/api/webhook-endpoints/{own.id}", json={"connector": "crisp"}).status_code == 403
+        assert c.patch(f"/api/webhook-endpoints/{own.id}", json={"connector": "crisp", "product_id": None}).status_code == 403
+        assert c.patch(f"/api/webhook-endpoints/{own.id}", json={"product_id": athena.test_products["dokan"]}).status_code == 403
+    finally:
+        c.__exit__(None, None, None)
+    fresh = athena.inbound.get(own.id)
+    assert (fresh.name, fresh.connector, fresh.product_id) == ("renamed", "desk", klasio)
+
+
+def test_an_engineer_limited_to_some_inboxes_cant_reach_the_others(athena):
+    elsewhere, _ = make(athena, "elsewhere", "crisp", preset="crisp", mapping=None)
+    athena.access.set_user_inboxes("kim", ["desk"], by="ada")
+    let_engineers_manage(athena)
+    c = signed_in(athena, "kim")
+    try:
+        assert c.get("/api/webhook-endpoints").json() == []
+        assert set(_touch_all(c, elsewhere.id).values()) == {404}
+        assert c.post("/api/webhook-endpoints", json={"name": "x", "connector": "crisp", "preset": "crisp"}).status_code == 403
+        assert c.post("/api/webhook-endpoints/preview", json={"connector": "crisp", "preset": "crisp", "payload": {}}).status_code == 403
+        assert c.post("/api/webhook-endpoints", json={"name": "mine", "connector": "desk", "mapping": {"body": "t"}}).status_code == 201
+    finally:
+        c.__exit__(None, None, None)
+    assert athena.inbound.get(elsewhere.id) is not None
+
+
 def test_the_test_delivery_shows_the_event_and_creates_nothing(athena):
     ep, _ = make(athena)
     c = signed_in(athena, "ada")
