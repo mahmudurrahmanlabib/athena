@@ -21,7 +21,7 @@ from conftest import FakeClient, make_config, message_event
 
 REFUND = {"name": "refund", "description": "Refund the customer's last payment through the billing system.",
           "url": "https://n8n.example.com/webhook/refund", "level": 4, "changes_customer_data": True, "product": "klasio",
-          "auth_header": "X-N8N-Token", "secret_env": "N8N_REFUND_TOKEN",
+          "auth_header": "X-N8N-Token", "secret_env": "ATHENA_N8N_REFUND_TOKEN",
           "input_schema": {"type": "object", "properties": {"order_id": {"type": "string"}, "reason": {"type": "string"}},
                            "required": ["order_id"]}}
 LOOKUP = {"name": "licence_lookup", "description": "Look up a customer's licence status and plan by email.",
@@ -42,7 +42,7 @@ class FakeN8n:
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    monkeypatch.setenv("N8N_REFUND_TOKEN", "n8n-secret")
+    monkeypatch.setenv("ATHENA_N8N_REFUND_TOKEN", "n8n-secret")
     cfg = make_config(tmp_path, products=["Klasio", "Other"], features={"n8n_tools": True, "product_levels": True})
     athena = Athena(cfg, client=FakeClient([]))
     fake = FakeN8n()

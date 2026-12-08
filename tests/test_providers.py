@@ -280,7 +280,7 @@ def test_the_helper_gets_no_configuration_no_env_file_and_no_secret(tmp_path, mo
     monkeypatch.setenv("OPENROUTER_API_KEY", "fake-model-key-222")
     monkeypatch.setenv("ATHENA_SECRET_KEY", "fake-server-key-" + "x" * 32)
     monkeypatch.setenv("FREESCOUT_MCP_TOKEN", "fake-fsmcp-token-333")
-    monkeypatch.setenv("N8N_REFUND_TOKEN", "fake-n8n-444")
+    monkeypatch.setenv("ATHENA_N8N_REFUND_TOKEN", "fake-n8n-444")
     cfg = plain_config(tmp_path, provider="codex")
     cfg.reviewers = [Reviewer(id="agent", max_level=3, token="fake-reviewer-token-555")]
     cfg.web.intake_token = "fake-intake-666"

@@ -84,7 +84,7 @@ sandbox for the platform) and read whether it runs, fails with a sandbox error, 
   gets one line saying so.
 - `athena mcp-serve` gets a configuration without reviewer tokens, the intake token, or connector settings that only
   check incoming webhooks (`Config.for_mcp_serve`). The few server variables it needs (`ATHENA_SECRET_KEY`, the team's
-  freescout-mcp address and token, `N8N_*` workflow secrets) go in a `.env` beside that file, in a private folder,
+  freescout-mcp address and token, `ATHENA_N8N_*` workflow secrets) go in a `.env` beside that file, in a private folder,
   instead of in the CLI's environment.
 - A person's run starts from a short list of the server's variables (`PATH`, `LANG`, `TZ`, proxies and CA files...)
   with `HOME` set to their own folder, plus their own sign-in, instead of the whole server environment. The team's

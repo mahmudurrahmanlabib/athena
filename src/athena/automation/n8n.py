@@ -31,10 +31,12 @@ log = logging.getLogger("athena.n8n")
 
 SOURCE = "n8n"
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
-# Only N8N_ variables: a tool's URL is whatever its creator typed, so any other name could send out the key that
-# decrypts every stored secret (ATHENA_SECRET_KEY) or a model's key.
-_ENV = re.compile(r"^N8N_[A-Z0-9_]{1,95}$")
-ENV_WORDS = "secret_env: the NAME of an environment variable that starts with N8N_ (e.g. N8N_REFUND_TOKEN), never the secret"
+# Only ATHENA_N8N_ variables: a tool's URL is whatever its creator typed, so any other name could send out the key that
+# decrypts every stored secret (ATHENA_SECRET_KEY), a model's key, or n8n's own settings (the bundled n8n reads the same
+# .env, so plain N8N_ names include N8N_ENCRYPTION_KEY, which decrypts every credential stored in n8n).
+_ENV = re.compile(r"^ATHENA_N8N_[A-Z0-9_]{1,88}$")
+ENV_WORDS = ("secret_env: the NAME of an environment variable that starts with ATHENA_N8N_ (e.g. ATHENA_N8N_REFUND_TOKEN), "
+             "never the secret")
 _HEADER = re.compile(r"^[A-Za-z0-9-]{1,100}$")
 MAX_RESPONSE_CHARS = 8000
 FIELDS = ("name", "description", "input_schema", "url", "level", "changes_customer_data", "product", "auth_header",
@@ -176,8 +178,8 @@ class N8nTools:
             raise PermissionError(f"n8n_{row.name} is only for its product's cases")
         headers = {"Content-Type": "application/json", "User-Agent": "Athena-Support/0.1"}
         if row.auth_header and row.secret_env:
-            if not _ENV.match(row.secret_env):  # a tool saved before only N8N_ names were allowed
-                raise RuntimeError(f"n8n_{row.name} reads {row.secret_env}, which doesn't start with N8N_: "
+            if not _ENV.match(row.secret_env):  # a tool saved before only ATHENA_N8N_ names were allowed
+                raise RuntimeError(f"n8n_{row.name} reads {row.secret_env}, which doesn't start with ATHENA_N8N_: "
                                    "an Admin or Lead changes its secret_env before it runs again")
             secret = os.environ.get(row.secret_env)
             if not secret:

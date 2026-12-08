@@ -252,30 +252,33 @@ def test_a_lead_cannot_let_freescout_run_over_plain_http(stored):
 
 LOOKUP = {"name": "licence_lookup", "description": "Look up a customer's licence status and plan by email.",
           "url": "https://n8n.example.com/webhook/licence", "level": 1, "auth_header": "X-N8N-Token",
-          "secret_env": "N8N_LICENCE_TOKEN",
+          "secret_env": "ATHENA_N8N_LICENCE_TOKEN",
           "input_schema": {"type": "object", "properties": {"email": {"type": "string"}}, "required": ["email"]}}
 
 
-async def test_an_n8n_tool_reads_only_n8n_prefixed_variables(tmp_path, monkeypatch):
+async def test_an_n8n_tool_reads_only_athena_n8n_prefixed_variables(tmp_path, monkeypatch):
+    """n8n reads the same .env, so N8N_ names include its own settings such as N8N_ENCRYPTION_KEY."""
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
-    monkeypatch.setenv("N8N_LICENCE_TOKEN", "n8n-fake-value")
+    monkeypatch.setenv("N8N_ENCRYPTION_KEY", "e" * 40)
+    monkeypatch.setenv("ATHENA_N8N_LICENCE_TOKEN", "n8n-fake-value")
     athena = Athena(make_config(tmp_path, features={"n8n_tools": True}), client=FakeClient([]))
     calls: list[httpx.Request] = []
     athena.n8n.transport = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={"ok": 1}))
-    for name in ("ATHENA_SECRET_KEY", "ANTHROPIC_API_KEY", "N8N_", "n8n_lower"):
-        with pytest.raises(N8nError, match="starts with N8N_"):
+    for name in ("ATHENA_SECRET_KEY", "ANTHROPIC_API_KEY", "N8N_ENCRYPTION_KEY", "N8N_LICENCE_TOKEN", "ATHENA_N8N_",
+                 "athena_n8n_lower"):
+        with pytest.raises(N8nError, match="starts with ATHENA_N8N_"):
             athena.n8n.save({**LOOKUP, "secret_env": name}, actor="lead")
     tool = athena.n8n.save(LOOKUP, actor="lead")
     created = [a for a in audit_rows(athena) if a.action == "n8n_tool.created"]
-    assert created and created[-1].detail["secret_env"] == "N8N_LICENCE_TOKEN"
+    assert created and created[-1].detail["secret_env"] == "ATHENA_N8N_LICENCE_TOKEN"
     await athena.n8n.call(tool.id, {"email": "a@example.com"}, ToolContext())
     assert calls[-1].headers["X-N8N-Token"] == "n8n-fake-value"
     # A tool saved before the rule, naming another variable: refused when it runs, and nothing is sent.
     with athena.db.session() as s:
-        s.get(N8nTool, tool.id).secret_env = "ATHENA_SECRET_KEY"
-    with pytest.raises(RuntimeError, match="N8N_"):
+        s.get(N8nTool, tool.id).secret_env = "N8N_ENCRYPTION_KEY"
+    with pytest.raises(RuntimeError, match="ATHENA_N8N_"):
         await athena.n8n.call(tool.id, {"email": "a@example.com"}, ToolContext())
-    assert len(calls) == 1 and all("k" * 40 not in str(c.headers) for c in calls)
+    assert len(calls) == 1 and all("k" * 40 not in str(c.headers) and "e" * 40 not in str(c.headers) for c in calls)
 
 
 # ----- who works a product ----------------------------------------------------------------------------------------------
