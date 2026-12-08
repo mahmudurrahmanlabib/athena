@@ -1074,11 +1074,17 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         u = people.user(user_id)
         guard(p, u)
         form = await form_of(request, p)
+        self_grant(p, u, form.get("permitted") == "on")
         try:
             set_permission(u, form.get("permitted") == "on", by=p.id)
         except (AccountError, ProfileError) as e:
             return answer(request, user_id, error=str(e))
         return answer(request, user_id, "auto-send")
+
+    def self_grant(p: Principal, u: User, permitted: bool) -> None:
+        """Auto-send sends without a per-reply approval, so nobody allows it for their own replies: someone else does."""
+        if permitted and u.id == p.id and not get_profile(athena.db, u.id).auto_send_permitted:
+            raise HTTPException(403, "someone else allows Athena to send your replies: ask an Admin")
 
     def set_permission(u: User, permitted: bool, *, by: str) -> bool:
         if permitted and (ROLE_MAX_LEVEL.get(u.role, 0) == 0 or u.role == "admin"):
@@ -1182,6 +1188,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         u = need(user_id, p)
         if not isinstance(payload.get("permitted"), bool):
             raise HTTPException(422, "send permitted as true or false")
+        self_grant(p, u, payload["permitted"])
         try:
             set_permission(u, payload["permitted"], by=p.id)
         except (AccountError, ProfileError) as e:
