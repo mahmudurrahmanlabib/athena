@@ -84,7 +84,8 @@ def met(athena: Athena, need: str) -> bool:
                                                Case.category != ""),
     }
     if kind == "n8n_tool" and not arg:
-        return bool(athena.n8n.offered())  # a tool under an old N8N_ key name is turned on but never offered
+        # Off with the flag; a tool under an old N8N_ key name is turned on but never offered.
+        return athena.n8n.enabled and bool(athena.n8n.offered())
     if kind not in queries or arg:
         raise ValueError(f"unknown need '{need}'")
     with athena.db.session() as s:

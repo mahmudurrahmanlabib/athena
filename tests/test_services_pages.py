@@ -189,6 +189,19 @@ def test_a_workflow_tool_under_an_old_n8n_name_is_not_counted_as_offered_or_read
     rows = [r for r in collect(athena)["groups"] if r["key"] == "companions"][0]["rows"]
     assert any("0 workflows offered as tools" in r["meta"] for r in rows), rows
     assert not readiness.met(athena, "n8n_tool")
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        page = c.get("/settings/services/n8n", auth=ADMIN).text
+        assert "0 of 1 offered" in page and "Not offered to Athena" in page
+
+
+def test_a_workflow_tool_is_not_ready_while_workflow_tools_are_off(athena):
+    from athena import readiness
+
+    athena.n8n.save({"name": "licence_lookup", "description": "Look up a licence by the customer's email.",
+                     "url": "https://n8n.example.com/webhook/licence", "level": 1}, actor="cto")
+    assert readiness.met(athena, "n8n_tool")
+    athena.config.features["n8n_tools"] = False
+    assert not readiness.met(athena, "n8n_tool")
 
 
 def test_without_n8n_tools_the_page_says_how_to_turn_them_on(athena):

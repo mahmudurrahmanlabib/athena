@@ -252,7 +252,7 @@ def _as_dict(row: N8nTool) -> dict[str, Any]:
 
 def describe(row: N8nTool) -> dict[str, Any]:
     legacy = bool(row.secret_env and not _ENV.match(row.secret_env))
-    return {"id": row.id, "tool": f"n8n_{row.name}", **_as_dict(row),
+    return {"id": row.id, "tool": f"n8n_{row.name}", **_as_dict(row), "offered": bool(row.enabled and not legacy),
             "secret_set": bool(row.secret_env and not legacy and os.environ.get(row.secret_env)),
             "secret_note": f"Rename {row.secret_env} to an ATHENA_N8N_ name, in .env and here: until then Athena doesn't "
                            "offer this workflow" if legacy else "",

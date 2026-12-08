@@ -770,6 +770,22 @@ def test_a_lead_cannot_move_a_stored_connector_that_keeps_its_key(tmp_path, monk
         assert store.get("desk9").config().settings["url"] == "https://help2.example.com"
 
 
+def test_a_lead_moves_a_stored_connector_with_a_new_key_while_its_inbound_only_secret_stays(tmp_path, monkeypatch):
+    """A webhook or signing secret only checks what comes in; it is never sent to the connector's address."""
+    from athena.accounts import AccountError
+
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    athena = Athena(make_config(tmp_path, features={"accounts": True, "connector_store": True}), client=FakeClient([]))
+    store = athena.connector_store
+    store.create(type="freescout", name="desk9", by="ada", admin=True,
+                 settings={"url": "https://help.example.com", "api_key": "fake-admin-key", "mailbox_id": 1,
+                           "webhook_secret": "fake-hook-secret"})
+    with pytest.raises(AccountError, match="Only Admins"):
+        store.update("desk9", by="lee", settings={"url": "https://help2.example.com"})
+    store.update("desk9", by="lee", settings={"url": "https://help2.example.com", "api_key": "lees-own-key"})
+    assert store.get("desk9").secrets == {"api_key": "lees-own-key", "webhook_secret": "fake-hook-secret"}
+
+
 def test_the_test_installs_mcp_servers_point_at_programs_that_cannot_run():
     """A test never fetches or runs third-party code: the hosting server in these YAMLs names a path that doesn't exist."""
     from test_config_r2 import YAML as R2_YAML
