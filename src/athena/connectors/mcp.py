@@ -103,10 +103,21 @@ class McpConnection:
             out.append(Tool(
                 name=tool_name(self.cfg.name, t.name),
                 description=f"[{self.cfg.name} via MCP] {(t.description or t.name)[:900]}",
-                input_schema=sch, handler=handler, level=self.cfg.levels.get(t.name, self.cfg.level), kind="other",
+                input_schema=sch, handler=handler, level=self.cfg.levels.get(t.name, self.cfg.level), kind=_kind(t),
                 source=f"mcp:{self.cfg.name}", origins=run_origins(self.cfg.origins),
             ))
         return out
+
+
+def _kind(t: Any) -> str:
+    """The tool's ACP kind from its own MCP hints: read-only "read", destructive "delete", otherwise "other". The
+    draft task lists only tools that aren't known to change anything (runtime.investigation_tools)."""
+    notes = getattr(t, "annotations", None)
+    if notes is not None and getattr(notes, "readOnlyHint", None):
+        return "read"
+    if notes is not None and getattr(notes, "destructiveHint", None):
+        return "delete"
+    return "other"
 
 
 class McpHub:

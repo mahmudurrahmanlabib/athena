@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
+from typing import Any, get_args
 
 import pytest
 import yaml
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from athena import config_layer as cl
 from athena import restart
-from athena.config import FEATURES, FILE_ENV, Config, load_config, merge_config, read_env_file
+from athena.config import FEATURES, FILE_ENV, Config, McpOrigin, load_config, merge_config, read_env_file
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -442,3 +443,72 @@ def test_an_unreadable_env_or_override_is_skipped(home):
     finally:
         os.chmod(home / ".env", 0o600)
         os.chmod(home / "athena.override.yaml", 0o600)
+
+
+def _form_fields(page: str, form_id: str) -> list[tuple[str, str]]:
+    """What a browser posts for one form: its inputs (checked boxes only), textareas and selected options."""
+    from html.parser import HTMLParser
+
+    class Collect(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.inside, self.out, self.text, self.select = False, [], None, None
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == "form":
+                self.inside = a.get("id") == form_id
+            if not self.inside or "name" not in a and tag != "option":
+                return
+            if tag == "input" and (a.get("type") not in ("checkbox", "radio") or "checked" in a):
+                self.out.append((a["name"], a.get("value") or ""))
+            elif tag == "textarea":
+                self.text = [a["name"], ""]
+            elif tag == "select":
+                self.select = a["name"]
+            elif tag == "option" and self.select and "selected" in a:
+                self.out.append((self.select, a.get("value") or ""))
+
+        def handle_data(self, data):
+            if self.text is not None:
+                self.text[1] += data
+
+        def handle_endtag(self, tag):
+            if tag == "textarea" and self.text is not None:
+                self.out.append(tuple(self.text))
+                self.text = None
+            elif tag == "select":
+                self.select = None
+            elif tag == "form":
+                self.inside = False
+
+    p = Collect()
+    p.feed(page)
+    return p.out
+
+
+def post_form(c: TestClient, url: str, fields: list[tuple[str, str]]) -> Any:
+    from urllib.parse import urlencode
+
+    return c.post(url, content=urlencode(fields), headers={"content-type": "application/x-www-form-urlencoded"},
+                  follow_redirects=False)
+
+
+def test_saving_the_mcp_servers_section_unchanged_keeps_a_servers_runs_unset(home):
+    athena = make(home)
+    c = client(athena)
+    try:
+        page = c.get("/settings/config?s=mcp_servers").text
+        fields = _form_fields(page, "cfg-form")
+        assert len([v for k, v in fields if k == "mcp_servers[hosting].origins"]) == len(get_args(McpOrigin))  # unset: all ticked
+        r = post_form(c, "/settings/config/section/mcp_servers", fields)
+        assert r.status_code == 303 and "error=" not in r.headers["location"]
+        saved = yaml.safe_load((home / "athena.override.yaml").read_text()) if (home / "athena.override.yaml").exists() else {}
+        assert all(s.get("origins") is None for s in saved.get("mcp_servers", []))
+        assert load_config(home / "athena.yaml").mcp_servers[0].origins is None
+        # Unticking one keeps the rest.
+        fields = [(k, v) for k, v in fields if not (k == "mcp_servers[hosting].origins" and v == "proactive")]
+        post_form(c, "/settings/config/section/mcp_servers", fields)
+        assert "proactive" not in load_config(home / "athena.yaml").mcp_servers[0].origins
+    finally:
+        c.__exit__(None, None, None)

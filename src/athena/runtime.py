@@ -55,7 +55,7 @@ from .knowledge_repo import KnowledgeRepo
 from .learning import Learning
 from .onboarding import Onboarding
 from .overview import note_tick
-from .policy import Policy
+from .policy import Level, Policy
 from .products import ProductStore
 from .recheck import Rechecker
 from .redact import forget_known, install_log_redaction, remember
@@ -69,7 +69,7 @@ from .sources import Sources
 from .supervisor import Supervisor
 from .team import TeamDesk
 from .techwatch.runner import TechWatch
-from .tooling import Tool, ToolContext
+from .tooling import MUTATING_KINDS, Tool, ToolContext
 from .tools import PermissionFn, Toolbox, case_snapshot, incident_snapshot
 from .upkeep import Upkeep
 from .verification import Verifier
@@ -777,25 +777,28 @@ class Athena:
                                      listener)
         return result
 
-    def investigation_tools(self, origin: str) -> list[str]:
-        """The read-only tools a run from `origin` has beyond Athena's own records, by where they come from: each
-        connected MCP server and connector with a tool that runs without approval (L0-L1), and the product's code."""
+    def investigation_tools(self, ctx: ToolContext) -> list[str]:
+        """The read-only tools a run has beyond Athena's own records, by where they come from: each connected MCP server
+        and connector with a tool offered to this run that runs at L0-L1 here (the product's own levels count) and isn't
+        known to change anything, and the product's code when this run has a checkout to read."""
         found: dict[str, int] = {}
-        code = False
         for tool in self.toolbox.tools.values():
-            if tool.approved_only or not tool.offered_to(origin) or self.policy.needs_human(tool.level):
+            if (tool.approved_only or tool.confirm or not tool.offered_to(ctx.origin) or tool.kind in MUTATING_KINDS
+                    or not tool.source.startswith(("mcp:", "connector:"))):
                 continue
-            if tool.source.startswith(("mcp:", "connector:")):
-                where = tool.source.split(":", 1)[1]
-                found[where] = found.get(where, 0) + 1
-            code = code or tool.source == "code"
+            level = self.levels.for_tool(tool, ctx.case_id)
+            if level > Level.DIAGNOSE or self.policy.needs_human(level):
+                continue
+            where = tool.source.split(":", 1)[1]
+            found[where] = found.get(where, 0) + 1
         out = [f"{where} ({n} tool{'s' * (n != 1)})" for where, n in sorted(found.items())]
-        return out + (["the product's source code (`code_search`, `read_file`)"] if code else [])
+        code = "code_search" in self.toolbox.tools and self.toolbox.tools["code_search"].offered_to(ctx.origin)
+        return out + (["the product's source code (`code_search`, `read_file`)"] if code and self.code.readable_by(ctx) else [])
 
     def draft_steps(self, ctx: ToolContext) -> str:
         """What a draft run is told to do: investigate with the tools it has, then write one draft. Before #59 this
         said only "search the knowledge, then draft", and runs did exactly that: two tool calls, connected tools unused."""
-        sources = self.investigation_tools(ctx.origin)
+        sources = self.investigation_tools(ctx)
         tools_line = (f"Read-only tools you have for this, beyond the case and the knowledge: {'; '.join(sources)}. Use the ones "
                       "that bear on this ticket (the customer's account, site, server, logs, settings, issues or code) to check "
                       "the facts your reply depends on, instead of assuming them. ") if sources else ""

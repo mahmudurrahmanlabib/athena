@@ -155,16 +155,24 @@ expression, optionally in one folder or for one file pattern) and `read_file` (n
 - **Only inside the checkout.** Every path is resolved, links too. An absolute path, `..` or a link that leads out is
   refused. Hidden files and folders (`.git`, `.env`) are never read.
 - **Never secrets or vendored code.** `code.deny` (default: `.env*`, `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`,
-  keystores, certificates, SSH keys, `.npmrc`, `.pypirc`, `.netrc`, `.htpasswd`, `auth.json`, `credentials*`,
-  `secrets*`, database files, `node_modules`, `vendor`). A checkout's own `deny` adds to it; its `allow`, when set, is
-  the only thing it may read.
+  keystores, certificates, SSH keys, `.npmrc`, `.pypirc`, `.netrc`, `.htpasswd`, `auth.json`, any name with
+  `secret` or `credential` in it, Terraform state and variables, PuTTY keys, VPN profiles, database files,
+  `node_modules`, `vendor`). A search's own file pattern can't reach a denied file. A checkout's own `deny` adds to
+  it; its `allow`, when set, is the only thing it may read, and a search may still go into a folder an `allow`
+  pattern reaches into (`src` for `src/*.php`). The default also hides code files such as `SecretManager.php`; set
+  `code.deny` yourself to change that.
 - **Within limits.** Files over `code.max_file_bytes` and binary files are left out. A search stops at
   `code.max_matches` matches or `code.timeout_seconds`; a read shows at most `code.max_read_lines` lines; either stops
   at `code.max_output_chars`. Results are redacted like every tool result.
 - **Within scope.** A person's run reads only the checkouts of products their scope allows. Athena's own background work
-  reads them all. With no product named, a run reads its case's product (or its chat's), else every checkout it may.
+  reads them all. A run about a case reads only that case's product: naming another product is refused, and a case
+  whose product has no checkout has no code to read. Other runs read the product they name, else their chat's, else
+  every checkout they may.
+- **A person checks the reply.** Once a run has read code for a case, auto-send never sends that case's draft on its
+  own (reason `read_code`): code is internal, and a person reads what the reply says first.
 - **ripgrep when it's there.** `code_search` uses `rg` when the server has it (it also skips what `.gitignore`
-  ignores), else a plain Python search with the same rules.
+  ignores). Without it, a plain Python search with the same rules looks for plain text only: a regular expression
+  is refused, so one can't tie the server up.
 
 ```yaml
 features: {code_search: true}

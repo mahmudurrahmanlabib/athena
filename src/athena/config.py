@@ -22,8 +22,9 @@ _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\
 
 # The runs an MCP server can be limited to (McpServerConfig.origins). "chat" is a person's chat in the chat app, an
 # editor or a terminal: an alias, expanded by run_origins().
-McpOrigin = Literal["proactive", "draft", "web", "acp", "cli", "mcp", "voice", "chat"]
-ORIGIN_ALIASES: dict[str, tuple[str, ...]] = {"chat": ("web", "acp", "cli")}
+McpOrigin = Literal["proactive", "draft", "web", "acp", "cli", "slack", "mattermost", "mcp", "voice", "chat"]
+# "chat": every run a person drives by chatting: the chat app, an editor, the terminal, and the Slack or Mattermost bot.
+ORIGIN_ALIASES: dict[str, tuple[str, ...]] = {"chat": ("web", "acp", "cli", "slack", "mattermost")}
 
 # "none": no model at all. Athena runs supervisor-only (the setup wizard's "Supervisor only" card).
 ProviderName = Literal["anthropic", "openrouter", "openai", "claude-code", "codex", "none"]
@@ -448,7 +449,8 @@ class CodeCheckout(BaseModel):
 # file's name or any folder on its path.
 DEFAULT_CODE_DENY = [".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.crt", "*.der",
                      "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".git", ".npmrc", ".pypirc", ".netrc", ".htpasswd",
-                     "auth.json", "credentials*", "secrets*", "*.sqlite", "*.sqlite3", "*.db", "node_modules", "vendor"]
+                     "auth.json", "*credential*", "*secret*", "*.tfstate*", "*.tfvars", "*.ppk", "*.ovpn", "*.sqlite", "*.sqlite3",
+                     "*.db", "node_modules", "vendor"]
 
 
 class CodeConfig(BaseModel):

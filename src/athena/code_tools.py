@@ -15,8 +15,10 @@ keeps on the Athena server, and nothing else:
 - Both tools are L0 (they only read), and their results pass through the same redaction as every tool result
   (Toolbox.run), capped by `code.max_matches` and `code.max_output_chars`.
 
-`code_search` uses ripgrep (`rg`) when the server has it, else a plain Python search with the same rules. Nothing here
-writes, runs code or reaches the network.
+`code_search` uses ripgrep (`rg`) when the server has it, else a plain Python search with the same rules. Without `rg`
+a search is plain text only: Python's regular expressions can backtrack for minutes on one line, and nothing can stop
+a thread once it is in one. A case run reads only its case's product. A case whose code was read waits for a person
+before anything is sent on it (autosend.py). Nothing here writes, runs code or reaches the network.
 """
 
 from __future__ import annotations
@@ -47,6 +49,8 @@ log = logging.getLogger("athena.code")
 MAX_QUERY = 200  # characters in a search
 MAX_LINE = 300  # characters of one matching line shown
 SNIFF = 8192  # bytes read to tell a binary file
+READ_MARK = "code_read"  # kv namespace: case id -> when a run on it last read the product's code (autosend holds those)
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 class CodeAccessError(ValueError):
@@ -81,6 +85,34 @@ def _matches(rel: str, patterns: tuple[str, ...] | list[str]) -> bool:
         elif any(fnmatch.fnmatchcase(part, p) for part in parts):
             return True
     return False
+
+
+def _could_hold(rel: str, patterns: tuple[str, ...] | list[str]) -> bool:
+    """Whether a folder may hold something `patterns` allow, so a search may go into it: `src` for `src/**` or
+    `src/*.php`, `config` for `config/*.php`. A pattern with no slash names files anywhere, so any folder may."""
+    parts = PurePosixPath(rel.lower()).parts
+    for pat in patterns:
+        p = pat.lower().strip().rstrip("/")
+        if not p:
+            continue
+        if "/" not in p:
+            return True
+        segs = p.split("/")
+        for i, part in enumerate(parts):
+            if i >= len(segs):
+                return True  # the pattern names a folder above this one: everything in it is allowed
+            if segs[i] == "**":
+                return True
+            if not fnmatch.fnmatchcase(part, segs[i]):
+                break
+        else:
+            return True  # every part of the folder fits the pattern's start
+    return False
+
+
+def _open_nofollow(path: Path) -> Any:
+    """Open a file for reading, refusing a link put in its place since it was checked."""
+    return os.fdopen(os.open(path, os.O_RDONLY | _NOFOLLOW), "rb")
 
 
 class CodeTools:
@@ -133,15 +165,22 @@ class CodeTools:
             raise CodeAccessError("there's no product checkout you can read. An operator adds them under `code.checkouts` "
                                   "in athena.yaml.")
         names = sorted({c.product_name for c in mine})
-        if product:
+        pinned = self._case_product(ctx, scope)
+        if pinned is not None:  # a case run reads its case's product only, like its knowledge (tools.knowledge_product)
+            wanted = product_named(self.athena.products.all(), product) if product else None
+            if product and (wanted is None or wanted.id != pinned):
+                raise CodeAccessError("this run is about one case, so it reads only that case's product's code")
+            chosen = [c for c in mine if c.product_id == pinned]
+            if not chosen:
+                raise CodeAccessError("there's no checkout of this case's product")
+        elif product:
             wanted = product_named(self.athena.products.all(), product)
             chosen = [c for c in mine if wanted is not None and c.product_id == wanted.id]
             if not chosen:
                 raise CodeAccessError(f"there's no checkout of “{product[:80]}” you can read. Products with checkouts: "
                                       f"{', '.join(names)}.")
         else:
-            own = self._run_product(ctx, scope)
-            chosen = [c for c in mine if c.product_id == own] if own else []
+            chosen = [c for c in mine if c.product_id == ctx.product_id] if ctx.product_id else []
             chosen = chosen or mine
         if checkout:
             named = [c for c in chosen if c.name == checkout]
@@ -151,24 +190,37 @@ class CodeTools:
             chosen = named
         return chosen
 
-    def _run_product(self, ctx: ToolContext, scope: Any) -> str | None:
+    def _case_product(self, ctx: ToolContext, scope: Any) -> str | None:
+        """The product of the run's case, when it has one. A case out of scope reads as unknown."""
+        if not ctx.case_id:
+            return None
+        with self.athena.db.session() as s:
+            case = s.get(Case, ctx.case_id)
+            if case is None or not scope.allows_case(case):
+                raise CodeAccessError(f"unknown case {ctx.case_id}")
+            return case.product_id or None
+
+    def readable_by(self, ctx: ToolContext) -> bool:
+        """Whether this run has any checkout to read (the draft task only names the code tools then)."""
+        try:
+            return bool(self.visible(ctx))
+        except CodeAccessError:
+            return False
+
+    def _mark(self, ctx: ToolContext) -> None:
         if ctx.case_id:
-            with self.athena.db.session() as s:
-                case = s.get(Case, ctx.case_id)
-                if case is not None and scope.allows_case(case) and case.product_id:
-                    return case.product_id
-        return ctx.product_id
+            self.athena.db.kv_set(READ_MARK, ctx.case_id, time.time())
 
     # ----- paths -------------------------------------------------------------------------------------------------
 
-    def _readable(self, co: Checkout, rel: str) -> bool:
+    def _readable(self, co: Checkout, rel: str, *, folder: bool = False) -> bool:
         if not rel or rel == ".":
             return True
         if any(part.startswith(".") for part in PurePosixPath(rel).parts):  # hidden files and folders, .git among them
             return False
         if _matches(rel, co.deny):
             return False
-        return not co.allow or _matches(rel, co.allow)
+        return not co.allow or _matches(rel, co.allow) or (folder and _could_hold(rel, co.allow))
 
     def locate(self, co: Checkout, path: str, *, folder: bool = False) -> tuple[Path, str]:
         """A path the model gave, as (real path, its path inside the checkout). Refuses anything outside the checkout,
@@ -179,7 +231,7 @@ class CodeTools:
         if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw) or ".." in PurePosixPath(raw).parts:
             raise CodeAccessError("give a path inside the checkout, such as src/app.py (no leading / and no ..)")
         asked = PurePosixPath(raw or ".").as_posix()
-        if asked != "." and not self._readable(co, asked):
+        if asked != "." and not self._readable(co, asked, folder=folder):
             raise CodeAccessError(f"{asked} can't be read: it is hidden, a secret or outside what this checkout allows")
         try:
             real = (co.root / asked).resolve(strict=True)
@@ -188,7 +240,7 @@ class CodeTools:
         if real != co.root and not real.is_relative_to(co.root):
             raise CodeAccessError(f"{asked} leads outside {co.name}, so it can't be read")
         rel = real.relative_to(co.root).as_posix() if real != co.root else "."
-        if rel != "." and not self._readable(co, rel):  # where a link inside the checkout really leads
+        if rel != "." and not self._readable(co, rel, folder=folder):  # where a link inside the checkout really leads
             raise CodeAccessError(f"{asked} can't be read: it is hidden, a secret or outside what this checkout allows")
         if folder and not real.is_dir():
             raise CodeAccessError(f"{asked} isn't a folder")
@@ -196,20 +248,21 @@ class CodeTools:
             raise CodeAccessError(f"{asked} isn't a file")
         return real, rel
 
-    def _file_ok(self, co: Checkout, real: Path) -> bool:
-        """A file the search may open: inside the checkout once resolved, allowed, not too big, not binary."""
+    def _file_ok(self, co: Checkout, real: Path) -> Path | None:
+        """The real path of a file the search may open (inside the checkout once resolved, allowed, not too big, not
+        binary), else None."""
         try:
             target = real.resolve(strict=True)
             if target != co.root and not target.is_relative_to(co.root):
-                return False
+                return None
             if not self._readable(co, target.relative_to(co.root).as_posix()) or not target.is_file():
-                return False
+                return None
             if target.stat().st_size > self.cfg.max_file_bytes:
-                return False
-            with open(target, "rb") as f:
-                return b"\x00" not in f.read(SNIFF)
+                return None
+            with _open_nofollow(target) as f:
+                return target if b"\x00" not in f.read(SNIFF) else None
         except OSError:
-            return False
+            return None
 
     # ----- the tools ---------------------------------------------------------------------------------------------
 
@@ -248,7 +301,9 @@ class CodeTools:
             except CodeAccessError as e:
                 errors.append(str(e))
                 continue
-            return await asyncio.to_thread(self._read, co, real, rel, i)
+            out = await asyncio.to_thread(self._read, co, real, rel, i)
+            self._mark(ctx)
+            return out
         raise CodeAccessError(errors[0] if len(chosen) == 1 else f"{i['path']} isn't readable in "
                               f"{', '.join(c.name for c in chosen)}")
 
@@ -257,7 +312,11 @@ class CodeTools:
         if size > self.cfg.max_file_bytes:
             raise CodeAccessError(f"{rel} is {size // 1024} KB, over the {self.cfg.max_file_bytes // 1024} KB limit. "
                                   "Use code_search to find the lines you need.")
-        data = real.read_bytes()
+        try:
+            with _open_nofollow(real) as f:
+                data = f.read(self.cfg.max_file_bytes + 1)
+        except OSError:
+            raise CodeAccessError(f"{rel} can't be read") from None
         if b"\x00" in data[:SNIFF]:
             raise CodeAccessError(f"{rel} is a binary file")
         lines = data.decode("utf-8", errors="replace").splitlines()
@@ -285,6 +344,10 @@ class CodeTools:
         if len(query) > MAX_QUERY:
             raise CodeAccessError(f"keep the search under {MAX_QUERY} characters")
         regex = bool(i.get("regex"))
+        rg = shutil.which("rg")
+        if regex and not rg:
+            raise CodeAccessError("regular expressions need ripgrep (rg) on the Athena server, and it isn't there. "
+                                  "Search for plain text instead (regex: false).")
         if regex:
             try:
                 re.compile(query)
@@ -297,15 +360,26 @@ class CodeTools:
         hits: list[str] = []
         more = False
         deadline = time.monotonic() + self.cfg.timeout_seconds
+        searched: list[Checkout] = []
+        errors: list[str] = []
         for co in chosen:
-            base, _ = self.locate(co, str(i.get("path") or "."), folder=True)
+            try:  # a folder one checkout lacks doesn't stop the search in the others
+                base, _ = self.locate(co, str(i.get("path") or "."), folder=True)
+            except CodeAccessError as e:
+                errors.append(str(e))
+                continue
+            searched.append(co)
             left = self.cfg.max_matches - len(hits)
             if left <= 0:
                 more = True
                 break
-            found, cut = await self._search(co, base, query, regex, glob, left, deadline)
+            found, cut = await self._search(rg, co, base, query, regex, glob, left, deadline)
             hits += found
             more = more or cut
+        if not searched:
+            raise CodeAccessError(errors[0] if len(errors) == 1 else "; ".join(errors[:3]))
+        self._mark(ctx)
+        chosen = searched
         if not hits:
             where = ", ".join(c.name for c in chosen)
             return f"No matches for {query!r} in {where}."
@@ -317,15 +391,22 @@ class CodeTools:
             text += "\n[more matches not shown: narrow the search with path, glob or a longer query]"
         return text
 
-    async def _search(self, co: Checkout, base: Path, query: str, regex: bool, glob: str | None, limit: int,
+    async def _search(self, rg: str | None, co: Checkout, base: Path, query: str, regex: bool, glob: str | None, limit: int,
                       deadline: float) -> tuple[list[str], bool]:
-        rg = shutil.which("rg")
         if rg:
             try:
                 return await self._ripgrep(rg, co, base, query, regex, glob, limit, deadline)
-            except OSError as e:  # rg there but won't run: the plain search still works
+            except OSError as e:  # rg there but won't run
+                if regex:
+                    raise CodeAccessError("the search couldn't run; try plain text (regex: false)") from None
                 log.warning("code_search: rg failed (%s); searching without it", e)
-        return await asyncio.to_thread(self._python_search, co, base, query, regex, glob, limit, deadline)
+        # Plain text only, with the deadline checked on every line; wait_for gives the run its answer on time even if
+        # one read is slow (the thread then stops at its next line).
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(self._python_search, co, base, query, glob, limit, deadline),
+                                          max(0.1, deadline - time.monotonic()) + 1)
+        except TimeoutError:
+            return [], True
 
     def _format(self, co: Checkout, rel: str, line_no: int, text: str) -> str:
         text = text.rstrip("\r\n")
@@ -335,18 +416,18 @@ class CodeTools:
 
     async def _ripgrep(self, rg: str, co: Checkout, base: Path, query: str, regex: bool, glob: str | None, limit: int,
                        deadline: float) -> tuple[list[str], bool]:
-        args = [rg, "--no-config", "--line-number", "--with-filename", "--no-heading", "--color", "never", "--smart-case", "--null",
+        args = [rg, "--no-config", "--no-messages", "--line-number", "--with-filename", "--no-heading", "--color", "never", "--smart-case", "--null",
                 "--no-follow", "--max-filesize", str(self.cfg.max_file_bytes), "--max-columns", str(MAX_LINE * 2),
                 "--max-count", str(limit)]
         if not regex:
             args.append("--fixed-strings")
+        if glob:  # before the deny globs: in rg the last matching glob wins, so a deny always does
+            args += ["--glob", glob]
         for pat in co.deny:
             args += ["--glob", f"!{pat}"]
-        if glob:
-            args += ["--glob", glob]
         args += ["-e", query, "--", "."]
         proc = await asyncio.create_subprocess_exec(*args, cwd=str(base), stdin=asyncio.subprocess.DEVNULL,
-                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                     env={"PATH": os.environ.get("PATH", ""), "LC_ALL": "C.UTF-8"})
         assert proc.stdout is not None
         hits: list[str] = []
@@ -370,26 +451,37 @@ class CodeTools:
                 if not path or not m:
                     continue
                 path = path[2:] if path.startswith("./") else path
-                real = base / path
-                if not self._file_ok(co, real):  # rg's own rules and ours: a file ours refuse never shows
+                target = self._file_ok(co, base / path)
+                if target is None:  # rg's own rules and ours: a file ours refuse never shows
                     continue
-                rel = real.resolve().relative_to(co.root).as_posix()
+                rel = target.relative_to(co.root).as_posix()
                 if len(hits) >= limit:
                     cut = True
                     break
                 hits.append(self._format(co, rel, int(m.group(1)), m.group(2)))
         finally:
-            if proc.returncode is None:
+            if proc.returncode is None and cut:
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(proc.wait(), 5)
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+        if proc.returncode == 2 and not hits and not cut:  # 2: rg failed (a pattern it can't use), not "no matches"
+            err = b""
+            if proc.stderr is not None:
+                with contextlib.suppress(Exception):
+                    err = await asyncio.wait_for(proc.stderr.read(2000), 1)
+            words = " ".join(err.decode("utf-8", errors="replace").split())[:300]
+            raise CodeAccessError(f"the search couldn't run: {words or 'ripgrep refused it'}")
         return hits, cut
 
-    def _python_search(self, co: Checkout, base: Path, query: str, regex: bool, glob: str | None, limit: int,
+    def _python_search(self, co: Checkout, base: Path, query: str, glob: str | None, limit: int,
                        deadline: float) -> tuple[list[str], bool]:
-        flags = 0 if any(ch.isupper() for ch in query) else re.IGNORECASE
-        pattern = re.compile(query if regex else re.escape(query), flags)
+        """Plain text, smart case like rg: no regular expressions here (see the module docstring)."""
+        fold = not any(ch.isupper() for ch in query)
+        needle = query.lower() if fold else query
         hits: list[str] = []
         for folder, dirs, files in os.walk(base, followlinks=False):
             here = Path(folder)
@@ -401,16 +493,17 @@ class CodeTools:
                 rel = f"{rel_dir}/{name}".lstrip("/")
                 if glob and not (fnmatch.fnmatch(name, glob) or fnmatch.fnmatch(rel, glob)):
                     continue
-                real = here / name
-                if not self._file_ok(co, real):
+                target = self._file_ok(co, here / name)
+                if target is None:
                     continue
-                shown = real.resolve().relative_to(co.root).as_posix()
+                shown = target.relative_to(co.root).as_posix()
                 try:
-                    with open(real, encoding="utf-8", errors="replace") as f:
-                        for n, line in enumerate(f, start=1):
-                            if len(line) > 4 * MAX_LINE and regex:  # a long line can make a regex crawl
-                                continue
-                            if pattern.search(line):
+                    with _open_nofollow(target) as raw:
+                        for n, bline in enumerate(raw, start=1):
+                            if time.monotonic() > deadline:
+                                return hits, True
+                            line = bline.decode("utf-8", errors="replace")
+                            if needle in (line.lower() if fold else line):
                                 if len(hits) >= limit:
                                     return hits, True
                                 hits.append(self._format(co, shown, n, line))

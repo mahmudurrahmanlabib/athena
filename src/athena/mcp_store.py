@@ -41,7 +41,7 @@ LEVELS = range(0, 6)
 ORIGIN_CHOICES = {
     "proactive": "Athena's own background work",
     "draft": "Drafts (asked for, or on an owner's own AI)",
-    "chat": "Chats (chat app, editor, terminal)",
+    "chat": "Chats (chat app, editor, terminal, Slack, Mattermost)",
     "mcp": "MCP clients connected to Athena",
 }
 

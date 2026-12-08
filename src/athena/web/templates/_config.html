@@ -63,7 +63,7 @@
 {%- elif f.kind == 'checks' %}
 <fieldset class="cfg-field wide cfg-checks">
   <legend class="cfg-label"><span>{{ f.label }}</span>{{ source(f) }}</legend>
-  <div class="cluster">{% for v, l in f.options %}<label class="check"><input type="checkbox" name="{{ f.path }}" value="{{ v }}"{% if v in (f.value or []) %} checked{% endif %}> {{ l }}</label>{% endfor %}</div>
+  <div class="cluster">{% for v, l in f.options %}<label class="check"><input type="checkbox" name="{{ f.path }}" value="{{ v }}"{% if v in (f.value or []) or (f.optional and f.value is none) %} checked{% endif %}> {{ l }}</label>{% endfor %}</div>
   {{ help(f) }}
 </fieldset>
 {%- elif f.kind == 'model' %}

@@ -34,7 +34,7 @@ Checked before anything was built:
    code); use the ones that bear on the ticket to check facts; then one `draft_reply` with the results as evidence, or
    an `info_request` that says what was checked. Used by a draft someone asks for and by background drafts.
 2. **MCP servers by run** (`McpServerConfig.origins`, `Tool.origins`): `proactive`, `draft`, `web`, `acp`, `cli`,
-   `mcp`, `voice`; `chat` = web + acp + cli. `Toolbox.definitions(extra, origin)` leaves out a tool the run isn't
+   `slack`, `mattermost`, `mcp`, `voice`; `chat` = web + acp + cli + slack + mattermost. `Toolbox.definitions(extra, origin)` leaves out a tool the run isn't
    offered, and `Toolbox.call` refuses it as unknown. `execute_approved` is unchanged: an approved action still runs.
    Every caller passes its run's origin (run bridge, mcp-serve, both API providers). Console-added servers get an
    "Offered to" fieldset on their Edit form (`mcp_store.set_tools(origins=)`, audited).
@@ -53,6 +53,20 @@ Checked before anything was built:
    - Results go through `Toolbox.run`, so redaction applies.
 4. **Logging** (`ClaudeCodeProvider.note_init`): one info line per Claude Code run start.
 
+## Review fixes
+
+- Without `rg` the Python search is plain text only (a regular expression is refused), checks its deadline on every
+  line and is bounded by `asyncio.wait_for`; `rg` exit code 2 is an error, not "No matches".
+- The config form shows an unset `origins` as every box ticked and saves every box ticked as unset, so saving the
+  section unchanged doesn't write `origins: []`.
+- A folder search goes into a folder an `allow` pattern reaches into; a path one checkout lacks no longer stops the
+  others, and the search fails only when no checkout could be searched.
+- A case run is pinned to its case's product; another product is refused, and a product with no checkout has no code.
+  A case whose code was read is marked (`kv code_read`), and auto-send holds its draft (`read_code`).
+- Files open with `O_NOFOLLOW`; the user's glob comes before the deny globs for `rg`; more default deny patterns.
+- The draft task lists only tools that read: not approval-only, not a mutating kind, L0-L1 after the product's own
+  levels, and the code tools only when the run has a checkout. MCP tools take their kind from their hints.
+
 ## Not done, on purpose
 
 - No console editing of checkouts, and no git pull: the operator keeps the folders current.
@@ -63,7 +77,7 @@ Checked before anything was built:
 
 ## Tests
 
-`tests/test_code_tools.py` (35): the flag off, L0 only, search with and without `rg`, denied files absent from search,
+`tests/test_code_tools.py` (53): the flag off, L0 only, search with and without `rg`, denied files absent from search,
 numbered reads, redaction, refused paths (secrets, vendored, absolute, `..`, drive), links out (file and folder) and in,
 allow lists, size and binary limits, caps, bad searches, a case's product, scope for an Engineer, missing checkouts,
 YAML-only, the `chat` alias, a chat-only server hidden from background work, the draft task naming tools, a background

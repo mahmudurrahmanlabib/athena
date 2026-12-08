@@ -25,6 +25,10 @@ class ToolContext:
     product_id: str | None = None
 
 
+# ACP kinds that change something: the draft task never lists these as tools to investigate with.
+MUTATING_KINDS = frozenset({"edit", "delete", "move", "execute"})
+
+
 @dataclass
 class Tool:
     name: str

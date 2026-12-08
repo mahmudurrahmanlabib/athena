@@ -451,8 +451,9 @@ Tools appear to Athena as `mcp__<server>__<tool>`. Use the `level` field to say 
 
 `origins` limits which runs are offered a server's tools. Leave it out and every run gets them. The values are
 `proactive` (Athena's own background work), `draft` (a draft someone asked for, or a background draft on an owner's own
-AI), `web` (the chat app), `acp` (an editor), `cli` (the terminal), `mcp` (an MCP client connected to Athena) and
-`voice`. `chat` stands for `web`, `acp` and `cli` together. A run that isn't offered a server never sees its tools in
+AI), `web` (the chat app), `acp` (an editor), `cli` (the terminal), `slack` and `mattermost` (a chat with Athena's
+bot there), `mcp` (an MCP client connected to Athena) and `voice`. `chat` stands for `web`, `acp`, `cli`, `slack` and
+`mattermost` together. A run that isn't offered a server never sees its tools in
 its tool list, and a call to one is refused as an unknown tool. An action someone already approved still runs.
 
 ```yaml

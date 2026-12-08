@@ -326,7 +326,10 @@ def parse_value(spec: FieldSpec, form: Form, name: str, current: Any = MISSING) 
         return form.get(name) in ("on", "true", "1")
     if spec.kind == "checks":
         allowed = {v for v, _ in spec.options}
-        return [v for v in form.getlist(name) if v in allowed]
+        picked = [v for v in form.getlist(name) if v in allowed]
+        if spec.optional and set(picked) >= allowed:  # every box: unset (an MCP server's `origins`: every run), as shown
+            return None
+        return picked
     if raw is None:
         return current
     if spec.kind == "number" or (spec.kind == "select" and spec.options and spec.path.endswith("weekday")):
