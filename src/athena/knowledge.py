@@ -39,6 +39,15 @@ UNSEARCHABLE = ("rejected", "deprecated")
 _FTS = table("knowledge_fts", column("kid"))
 # A draft that repeats this many consecutive words of an internal entry is quoting it.
 INTERNAL_QUOTE_WORDS = 12
+# Web addresses leave both texts before that count: a ticket note and a reply that link the same public doc share its
+# address, which is not the note's wording (issue #88). Full links, www. links and bare domain paths such as
+# example.com/docs/ssh; the brackets that close a Markdown link stay outside it.
+_URL = re.compile(r"(?:\b[a-z][a-z0-9+.-]*://|\bwww\.)[^\s<>()\[\]]+|\b[\w-]+(?:\.[\w-]+)+/[^\s<>()\[\]]*", re.IGNORECASE)
+
+
+def _prose_words(text_: str) -> list[str]:
+    """The lower-cased words of a text with its web addresses taken out, for the internal-quote check."""
+    return [w.lower() for w in _WORD.findall(_URL.sub(" ", text_))]
 
 
 class KnowledgeError(ValueError):
@@ -224,8 +233,9 @@ class KnowledgeStore:
         return live.version + 1
 
     def internal_quote(self, text_: str) -> Knowledge | None:
-        """The internal entry a customer-facing text repeats word for word, if any (INTERNAL_QUOTE_WORDS in a row)."""
-        words = [w.lower() for w in _WORD.findall(text_)]
+        """The internal entry a customer-facing text repeats word for word, if any (INTERNAL_QUOTE_WORDS in a row).
+        Web addresses don't count as words: linking the same public doc as a ticket note is not quoting it."""
+        words = _prose_words(text_)
         if len(words) < INTERNAL_QUOTE_WORDS:
             return None
         grams = {" ".join(words[i:i + INTERNAL_QUOTE_WORDS]) for i in range(len(words) - INTERNAL_QUOTE_WORDS + 1)}
@@ -233,7 +243,7 @@ class KnowledgeStore:
             stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.visibility == "internal",
                                            Knowledge.status.in_(("verified", "proposed")))
             for entry in s.scalars(stmt):
-                ew = [w.lower() for w in _WORD.findall(entry.body)]
+                ew = _prose_words(entry.body)
                 if any(" ".join(ew[i:i + INTERNAL_QUOTE_WORDS]) in grams for i in range(len(ew) - INTERNAL_QUOTE_WORDS + 1)):
                     return entry
         return None

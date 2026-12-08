@@ -158,6 +158,38 @@ async def test_internal_knowledge_is_for_the_team_only(tmp_path):
         await athena.sources.import_upload(p.id, "evil.exe", b"MZ", actor="lead")
 
 
+SSH_DOC = "https://docs.klasio.com/docs/server/ssh-keys"
+SSH_NOTE = (f"Customer could not deploy. I asked them to open the server page and add your SSH key under {SSH_DOC} "
+            "then retry the deploy, which worked for them.")
+
+
+async def test_a_draft_that_shares_only_a_public_link_and_five_words_with_a_ticket_note_passes(tmp_path):
+    # Issue #88: the link's seven words plus "add your ssh key under" used to make twelve in a row.
+    athena = klasio(tmp_path)
+    athena.knowledge.add("Ticket note", SSH_NOTE, status="verified", visibility="internal", product="Klasio")
+    body = f"Hi! Please add your SSH key under {SSH_DOC} and try once more. Let us know how it goes."
+    assert athena.knowledge.internal_quote(body) is None
+    assert athena.knowledge.internal_quote(f"Hi! Please add your SSH key under [our guide]({SSH_DOC}). Then try again.") is None
+
+    case = (await athena.ingest(message_event("How do I add my SSH key?", product="Klasio"))).case_id
+    out = await athena.toolbox.call("draft_reply", {"case_id": case, "body": body}, ToolContext(case_id=case))
+    assert not out.is_error, out.content
+
+
+async def test_a_twelve_word_prose_copy_of_a_ticket_note_is_still_blocked(tmp_path):
+    athena = klasio(tmp_path)
+    entry = athena.knowledge.add("Ticket note", SSH_NOTE, status="verified", visibility="internal", product="Klasio")
+    copied = "asked them to open the server page and add your SSH key"
+    assert len(copied.split()) == 12
+    assert athena.knowledge.internal_quote(f"Hi! {copied}.").id == entry.id  # type: ignore[union-attr]
+    # A link in the middle of the copied words doesn't hide the copy either.
+    assert athena.knowledge.internal_quote(f"Hi! {copied} under {SSH_DOC} then retry the deploy.").id == entry.id  # type: ignore[union-attr]
+
+    case = (await athena.ingest(message_event("How do I add my SSH key?", product="Klasio"))).case_id
+    out = await athena.toolbox.call("draft_reply", {"case_id": case, "body": f"Hi! {copied}."}, ToolContext(case_id=case))
+    assert out.is_error and "internal knowledge" in out.content
+
+
 def test_voice_never_reads_out_internal_knowledge(tmp_path):
     from athena.config import ConnectorConfig
 
