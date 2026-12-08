@@ -115,8 +115,9 @@ class Access:
             ids = list(s.scalars(select(TeamUser.team_id).where(TeamUser.user_id == user_id)))
             return list(s.scalars(select(Team).where(Team.id.in_(ids)).order_by(Team.name))) if ids else []
 
-    def set_members(self, team_id: str, user_ids: list[str], *, by: str, dry_run: bool = False) -> None:
-        """Who is in a team. `dry_run` checks the change and writes nothing."""
+    def set_members(self, team_id: str, user_ids: list[str], *, by: str, dry_run: bool = False, checked: bool = False) -> None:
+        """Who is in a team. `dry_run` checks the change and writes nothing; `checked`: the caller checked the whole save
+        for a rise in its own level (check_team_save), so this part alone isn't."""
         known = self._known_users(user_ids)
         joining = set(known) - set(self.members(team_id))
         moving = set(known) ^ set(self.members(team_id))
@@ -124,7 +125,7 @@ class Access:
             self._may(by, uid)
         if joining:
             self._products_within_reach(by, self.team_products(team_id))
-        if by in moving:
+        if by in moving and not checked:
             self._no_rise(by, teams=(self._team_ids(by) - {team_id}) | ({team_id} if by in known else set()))
         if dry_run:
             return
@@ -143,8 +144,9 @@ class Access:
         self._replace(TeamProduct, team_id, "product_id", sorted(known))
         self.db.audit(self.org_id, by, "team.products_set", team_id=team_id, products=sorted(known))
 
-    def set_user_teams(self, user_id: str, team_ids: list[str], *, by: str, dry_run: bool = False) -> None:
-        """Which teams one person is in (Settings → Users). `dry_run` checks the change and writes nothing."""
+    def set_user_teams(self, user_id: str, team_ids: list[str], *, by: str, dry_run: bool = False, checked: bool = False) -> None:
+        """Which teams one person is in (Settings → Users). `dry_run` checks the change and writes nothing; `checked`: the
+        caller checked the whole save (check_user_save)."""
         self._may(by, user_id)
         with self.db.session() as s:
             known = set(s.scalars(select(Team.id).where(Team.id.in_(team_ids)))) if team_ids else set()
@@ -154,7 +156,7 @@ class Access:
             joining = known - set(s.scalars(select(TeamUser.team_id).where(TeamUser.user_id == user_id)))
             given = set(s.scalars(select(TeamProduct.product_id).where(TeamProduct.team_id.in_(joining)))) if joining else set()
             self._products_within_reach(by, sorted(given))
-            if user_id == by:
+            if user_id == by and not checked:
                 self._no_rise(by, teams=known)
             if dry_run:
                 return
@@ -236,9 +238,9 @@ class Access:
             self._no_rise(by, teams=set(teams), changes=[(pid, f"user:{by}", lvl) for pid, lvl in levels.items()])
 
     def set_level(self, product_id: str, *, max_level: int | None, by: str, user_id: str | None = None,
-                  team_id: str | None = None, dry_run: bool = False) -> None:
+                  team_id: str | None = None, dry_run: bool = False, checked: bool = False) -> None:
         """Set (or with max_level None, remove) a person's or a team's level on one product. `dry_run` checks the
-        change and writes nothing."""
+        change and writes nothing; `checked`: the caller checked the whole save (check_team_save, check_user_save)."""
         if (user_id is None) == (team_id is None):
             raise AccountError("a level is for one person or one team")
         if max_level is not None and not 0 <= int(max_level) <= 5:
@@ -247,7 +249,7 @@ class Access:
         affected = [user_id] if user_id else (self.members(team_id) if team_id else [])
         for uid in affected:
             self._may(by, uid)
-        if by in affected:
+        if by in affected and not checked:
             self._no_rise(by, change=(product_id, subject, max_level))
         self._products_within_reach(by, [product_id])
         with self.db.session() as s:

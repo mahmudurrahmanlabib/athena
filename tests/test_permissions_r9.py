@@ -619,3 +619,32 @@ def test_a_narrowed_manager_changing_only_a_level_keeps_every_inbox(athena):
     changed = People(athena).save_projects(athena.accounts.get("eve"), [klasio], ["klasio-chat", "dokan-mail"], {klasio: "1"}, by="sam")
     assert "inboxes" not in changed and athena.access.user_inboxes("eve") == []
     assert scope_for(athena.identity.get("eve")).level_for(klasio) == 1
+
+
+def test_joining_a_team_and_lowering_a_level_in_the_same_save_works(athena, clients):
+    """Kim (account L2) joins a team that approves at L4 on Klasio and, in the same save, lowers that team's level, or
+    sets her own, to L1: her own level doesn't rise, so the save goes through."""
+    import re
+
+    klasio = _pid(athena, "klasio")
+    access = athena.access
+    athena.accounts.update("kim", by="ada", max_level=2)
+    seniors = access.create_team("Seniors", by="ada")
+    access.set_products(seniors.id, [klasio], by="ada")
+    access.set_level(klasio, max_level=4, by="ada", team_id=seniors.id)
+    kim = clients("kim")
+    tok = re.search(r'name="token" value="([^"]+)"', kim.get(f"/settings/teams/{seniors.id}").text).group(1)
+    r = kim.post(f"/settings/teams/{seniors.id}", data={"token": tok, "name": "Seniors", "members": ["kim"],
+                                                         "products": [klasio], f"level:{klasio}": "1"}, follow_redirects=False)
+    assert "error=" not in r.headers["location"], r.headers["location"]
+    assert access.members(seniors.id) == ["kim"]
+    assert {(lv["subject"], lv["max_level"]) for lv in access.product_levels() if lv["product_id"] == klasio} >= {(f"team:{seniors.id}", 1)}
+
+    # The person's own page: leave, then join again while setting her own level on Klasio to L1.
+    access.set_members(seniors.id, [], by="ada")
+    access.set_level(klasio, max_level=4, by="ada", team_id=seniors.id)
+    tok = re.search(r'name="token" value="([^"]+)"', kim.get("/settings/users/kim").text).group(1)
+    r = kim.post("/settings/users/kim/access", data={"token": tok, "teams": [seniors.id], f"level:{klasio}": "1"},
+                 follow_redirects=False)
+    assert "error=" not in r.headers["location"], r.headers["location"]
+    assert access.members(seniors.id) == ["kim"]
