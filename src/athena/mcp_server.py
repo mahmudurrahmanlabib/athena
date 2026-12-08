@@ -50,7 +50,7 @@ def build_server(athena: Any, extra: list[Any] | None = None) -> Any:
     async def list_tools(_ctx: Any, _params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=[
             types.Tool(name=t["name"], description=t["description"], input_schema=t["input_schema"])
-            for t in athena.toolbox.definitions(extra)
+            for t in athena.toolbox.definitions(extra, base.origin)
         ])
 
     async def call_tool(_ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:

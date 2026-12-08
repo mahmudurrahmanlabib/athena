@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import String, cast, delete, func, or_, select, update
 
 from .accounts import AccountError
-from .db import AgentRun, AuditEvent, Base, Case, Customer, Draft, Event, Knowledge, now
+from .db import AgentRun, AuditEvent, Base, Case, Customer, Draft, Event, Knowledge, Message, now
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -257,3 +257,44 @@ def _int(value: Any) -> int:
 
 def _like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+# ----- one-off: repeated case.unqueued rows (issue #83) -------------------------------------------------------------
+
+
+def repeated_unqueued(db: Any) -> tuple[int, list[int]]:
+    """Before the fix for issue #83 the loop wrote a `case.unqueued` row for the same idle case on every tick.
+    Returns (how many such rows there are, the ids of the repeats). The first row of each idle stretch is kept: a
+    stretch ends when the customer writes again. Reads only; `athena prune-unqueued` deletes them after a backup."""
+    with db.session() as s:
+        rows = s.execute(select(AuditEvent.id, AuditEvent.case_id, AuditEvent.created_at)
+                         .where(AuditEvent.action == "case.unqueued", AuditEvent.case_id.is_not(None))
+                         .order_by(AuditEvent.case_id, AuditEvent.created_at, AuditEvent.id)).all()
+        inbound: dict[str, list[datetime]] = {}
+        cases = {case_id for _, case_id, _ in rows}
+        for case_id, at in s.execute(select(Message.case_id, Message.created_at).where(Message.direction == "inbound",
+                                                                                     Message.case_id.in_(cases))):
+            inbound.setdefault(case_id, []).append(at)
+        # Ingest is also audited with our own clock and id order (events.py): a message written on the helpdesk just
+        # before an earlier row, but polled after it, still starts a new stretch.
+        ingested: dict[str, list[int]] = {}
+        for row_id, case_id in s.execute(select(AuditEvent.id, AuditEvent.case_id).where(
+                AuditEvent.action.in_(("case.message", "case.reopened", "case.created")), AuditEvent.case_id.in_(cases))):
+            ingested.setdefault(case_id, []).append(row_id)
+    repeats: list[int] = []
+    last: tuple[str, datetime, int] | None = None
+    for row_id, case_id, at in rows:
+        if last is not None and last[0] == case_id \
+                and not any(last[1] < t <= at for t in inbound.get(case_id, ())) \
+                and not any(last[2] < i < row_id for i in ingested.get(case_id, ())):
+            repeats.append(row_id)
+        last = (case_id, at, row_id)
+    return len(rows), repeats
+
+
+def delete_audit_rows(db: Any, ids: list[int], *, chunk: int = 500) -> int:
+    """Delete these audit rows, a chunk per transaction so a large cleanup doesn't hold the database for long."""
+    for i in range(0, len(ids), chunk):
+        with db.session() as s:
+            s.execute(delete(AuditEvent).where(AuditEvent.id.in_(ids[i:i + chunk])))
+    return len(ids)

@@ -140,10 +140,12 @@ alike. This needs no feature flag, and it does not need `get_product` or a learn
   `<product_voice>` block of its own. It says these are the team's settings, not the customer's words.
 - **Chats and MCP clients** get them from `get_case`, as the record's `product_voice`.
 - **Nothing set, nothing said.** A case with no product, or a product with no tone, signature or brief, is worked as
-  before, with the team-wide sign-off (`policy.team_name`). A setting left empty is left out.
+  before, with the team-wide sign-off (`policy.team_name`), unless its helpdesk signs (next point). A setting left
+  empty is left out.
 - **The sign-off follows the channel.** Where the helpdesk adds its own signature below every reply (FreeScout),
   the draft ends with its closing line ("Best regards,") and no name after it, so the customer does not read two
-  signatures. On other channels (Crisp, email) the draft is signed with the product's signature. A connector's
+  signatures. This holds on every case on that channel, with or without a product voice, and it wins over
+  `policy.team_name`. On other channels (Crisp, email) the draft is signed with the product's signature. A connector's
   `adds_signature: true` or `false` overrides its kind, for a FreeScout mailbox with no signature of its own.
 - A brief longer than 6,000 characters is cut at a line, and the model is told to search the knowledge for the rest.
 - Nothing is appended to a draft by code: the draft a person approves is the text that goes out.

@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from .. import permissions, verification
+from .. import model_health, permissions, verification
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
@@ -185,9 +185,17 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "model": athena.brain.describe(), "model_available": athena.brain.available,
-                "connectors": [{"name": c.name, "type": c.type} for c in athena.connectors.all()],
-                "tools": len(athena.toolbox.tools)}
+        """Anyone may read this (deploy/release.sh, uptime checks), so it says what is down in a few fixed words, never a
+        provider's own error text, and counts owners' AI without naming anyone (Settings → Health names them)."""
+        team = model_health.team_model(athena)
+        out: dict[str, Any] = {
+            "ok": True, "model": team["model"], "model_available": team["available"],
+            "model_reason": team["words"], "model_down_since": team["since"],
+            "connectors": [{"name": c.name, "type": c.type} for c in athena.connectors.all()],
+            "tools": len(athena.toolbox.tools)}
+        if model_health.owners_in_use(athena):
+            out["owner_ai"] = model_health.owner_counts(model_health.owners(athena))
+        return out
 
     @app.post("/webhooks/{name}", response_model=None)
     async def webhook(name: str, request: Request) -> Any:
@@ -239,7 +247,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         cases = [c for c in cases if scope.allows_case(c)]
         with athena.db.session() as s:
             return {"cases": _case_rows(s, cases), "incidents": _incident_rows(s, incidents),
-                    "pending_approvals": len(athena.dispatcher.pending(scope=scope)), "model_available": athena.brain.available}
+                    "pending_approvals": len(athena.dispatcher.pending(scope=scope)),
+                "model_available": model_health.team_model(athena)["available"]}
 
     @app.get("/api/cases")
     async def api_cases(status: str | None = None, r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:

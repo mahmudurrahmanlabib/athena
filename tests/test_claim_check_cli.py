@@ -323,7 +323,7 @@ async def test_the_main_model_on_a_cli_never_checks_unless_it_is_chosen(tmp_path
                       model=ModelConfig(provider="claude-code", cli_path=str(clis.bin / "claude")))
     athena = Athena(cfg)
     d = await draft(athena, await new_case(athena))
-    assert d.meta["verification"]["reason"] == "unavailable" and clis.calls() == [] and checks(athena) == []
+    assert d.meta["verification"]["reason"] == "checker_not_set" and clis.calls() == [] and checks(athena) == []
 
 
 async def test_new_settings_unset_store_what_a_check_stored_before(tmp_path):

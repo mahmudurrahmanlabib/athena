@@ -28,7 +28,7 @@ raw list.
 
 | type | In | Out | Settings |
 |---|---|---|---|
-| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts for a product with a voice end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout") |
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout") |
 | `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `adds_signature` (default `true`, as above) |
 
 Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
@@ -548,6 +548,23 @@ mcp_servers:
 Tools appear to Athena as `mcp__<server>__<tool>`. Use the `level` field to say what a server's tools are allowed to do. Split read-only and mutating tools into two entries with different levels.
 
 `levels: {tool_name: n}` sets one tool's level over the server's `level`. With `setup_ui` on, Admins can also add a remote server (a URL) in the console under Setup → Tools & MCP: Athena lists its tools first, each starting at a level from its own hints (read-only L1, destructive L5), and nothing is added until the Admin has chosen. Those servers live in the database with their headers encrypted by the server key. A server that runs as a command stays in athena.yaml; the page writes the lines to paste.
+
+`origins` limits which runs are offered a server's tools. Leave it out and every run gets them. The values are
+`proactive` (Athena's own background work), `draft` (a draft someone asked for, or a background draft on an owner's own
+AI), `web` (the chat app), `acp` (an editor), `cli` (the terminal), `slack` and `mattermost` (a chat with Athena's
+bot there), `mcp` (an MCP client connected to Athena) and `voice`. `chat` stands for `web`, `acp`, `cli`, `slack` and
+`mattermost` together. A run that isn't offered a server never sees its tools in
+its tool list, and a call to one is refused as an unknown tool. An action someone already approved still runs.
+
+```yaml
+mcp_servers:
+  - name: crm
+    url: https://mcp.acme.internal/crm
+    level: 1
+    origins: [chat, draft]       # people's chats and drafts; never Athena's own background work
+```
+
+For a server added in the console, **Offered to** on its Edit form sets the same thing. Every box ticked means every run.
 
 ## Writing a connector
 

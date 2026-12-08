@@ -10,7 +10,7 @@
 {% block content %}
 {%- set fr = st.first_response %}{%- set tr = st.resolution %}{%- set w = st.waiting %}{%- set fu = st.followups %}{%- set res = st.resolved %}
 <div class="ib">
-  {% if not model_available %}{{ ui.callout("Athena has no model access right now. The supervisor keeps working (follow-ups, reply clocks, alerts), but cases wait for people.", 'warn', title="Supervisor only") }}{% endif %}
+  {% if model_callout %}{{ ui.callout(model_callout.text, 'warn', title=model_callout.title) }}{% endif %}
 
   {{ ui.page_head("Inbox", ((project.name ~ ' only. ') if project else '') ~ "The last 7 days against the 7 days before, which the charts show muted.") }}
 

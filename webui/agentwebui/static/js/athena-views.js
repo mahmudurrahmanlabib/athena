@@ -27,7 +27,7 @@ export function Overview() {
     <${Title} title="Overview" lead=${`What needs you now${where}, and how the week went.`}
       action=${html`<${ProjectScope} scope=${scope} base="#/athena/overview" />`} />
     ${d?.model_available === false && html`<div class="nt warn" role="status"><${Icon} name="unverified" />
-      <div><b>Athena’s model is unavailable</b><p>Nothing new is investigated or drafted until it is back. SLAs, follow-ups and approvals keep running. Usage says why.</p></div></div>`}
+      <div><b>${d.model_callout?.title || 'Athena’s model is unavailable'}</b><p>${d.model_callout?.text || 'Nothing new is investigated or drafted until it is back. SLAs, follow-ups and approvals keep running. Usage says why.'}</p></div></div>`}
     ${!d && now.error ? html`<${Failure} error=${now.error} what="the overview" onRetry=${now.reload} />`
       : !d ? html`<${Skeleton} rows=${2} /><div class="ov-grid three">${[0, 1, 2].map((i) => html`<${Skeleton} key=${i} rows=${2} />`)}</div>`
       : html`<${Stale} error=${now.error} /><${OverviewBody} d=${d} where=${where} />`}`;

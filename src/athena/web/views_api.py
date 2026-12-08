@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import false, func, or_, select
 
-from .. import no_reply, permissions, verification
+from .. import model_health, no_reply, permissions, verification
 from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident, Knowledge, Product, now
 from ..identity import Principal, sees_all
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, sla_words, via_name
@@ -157,7 +157,8 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             if chosen is None:
                 raise HTTPException(422, "kind is tickets, live-chats or queries")
         out: dict[str, Any] = {**inbox_stats(athena, p, product_id=pid), "project": project_json(product), "kind": chosen,
-                               "model_available": athena.brain.available, "can_see_cases": scope_for(p).cases,
+                               "model_available": model_health.team_model(athena)["available"],
+                               "model_callout": model_health.callout(athena), "can_see_cases": scope_for(p).cases,
                                "can_approve": Policy.is_reviewer(p), "role": p.role}
         if cases:
             rows, counts = open_cases(athena, p, product_id=pid, kind=chosen)
@@ -206,7 +207,8 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
         except Exception:  # noqa: BLE001 - quests are a nicety; the rest of the overview stands without them
             quests = None
         return {
-            "project": project_json(product), "model_available": athena.brain.available, "role": p.role,
+            "project": project_json(product), "model_available": model_health.team_model(athena)["available"],
+            "model_callout": model_health.callout(athena), "role": p.role,
             "can_approve": Policy.is_reviewer(p), "can_see_cases": scope.cases,
             "now": {"approvals": st["waiting"]["count"], "approvals_oldest": st["waiting"]["oldest_words"],
                     "pending": pending, "attention": len(attention), "incidents": len(incidents),

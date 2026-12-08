@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from .. import health, permissions
+from .. import health, model_health, permissions
 from ..db import now
 from ..health_report import run_all
 from ..identity import Principal
@@ -45,7 +45,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         """Admins, Leads and Viewers get the overview; Engineers their morning (or the inbox)."""
         if r.role in OVERVIEW_ROLES:
             data = overview(athena, r, product_id=project_for(request, r))
-            return page(request, "home_overview.html", r, o=data, model_available=athena.brain.available)
+            return page(request, "home_overview.html", r, o=data, model_callout=model_health.callout(athena))
         if permissions.allows(r, "work_cases") and route_exists(app, "/morning"):
             return RedirectResponse("/morning", status_code=303)
         return await inbox(request, r)

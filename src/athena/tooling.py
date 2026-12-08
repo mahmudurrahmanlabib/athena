@@ -25,6 +25,10 @@ class ToolContext:
     product_id: str | None = None
 
 
+# ACP kinds that change something: the draft task never lists these as tools to investigate with.
+MUTATING_KINDS = frozenset({"edit", "delete", "move", "execute"})
+
+
 @dataclass
 class Tool:
     name: str
@@ -43,6 +47,12 @@ class Tool:
     # Runs before any approval card: raises ValueError with a message the person can act on (who may, what's allowed),
     # or returns the change in plain words for the card ("Set Klasio's First response time goal to 30 min").
     preview: Callable[[dict[str, Any], ToolContext], str] | None = None
+    # The runs (ToolContext.origin) that are offered this tool; None: every run. An MCP server's `origins` set it.
+    origins: frozenset[str] | None = None
+
+    def offered_to(self, origin: str | None) -> bool:
+        """Whether a run from `origin` sees this tool (None: no run in particular, so every tool)."""
+        return self.origins is None or origin is None or origin in self.origins
 
     def to_api(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "input_schema": self.input_schema}

@@ -13,7 +13,8 @@ What qualifies (evaluate(), checked when the draft goes to reviewers and again w
 1. The draft is a reply, info_request or followup to a customer case, at exactly L3 (the customer-reply level). Never
    L4+, never actions, resolutions (they close the case) or community replies (public posts).
 2. It is still pending, the case isn't closed, and Athena wrote it on her own (a person's own draft or edit waits for
-   them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`). Only drafts
+   them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`; and so does
+   any draft on a case whose product code a run read with code_search or read_file). Only drafts
    from background work (origin proactive, no operator) and the supervisor's follow-up templates qualify.
    Its confidence is at least auto_send.min_confidence (0.8); a model draft without one waits. Nothing goes out while
    an Admin has paused auto-send (pause()/resume(), the kv marker auto_send/paused).
@@ -57,6 +58,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import false, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from .code_tools import READ_MARK as CODE_READ
 from .db import Case, Customer, Database, Draft, Knowledge, Message, Product, now
 from .db_autosend import AutoSend
 from .db_flags import CaseFlag
@@ -101,6 +103,7 @@ REASONS = {
     "may_not_approve": "This person couldn't approve the reply themselves.",
     "written_by_person": "A person wrote this draft, so it waits for a person.",
     "requested_in_chat": "Someone asked for this draft, so it waits for a person.",
+    "read_code": "Athena read the product's source code for this case, so a person checks what the reply says.",
     "low_confidence": "Athena isn't sure enough of this reply.",
     "paused": "An Admin paused auto-send.",
     "flagged": "The case or the customer is flagged.",
@@ -249,6 +252,8 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     requested_by = (draft.meta or {}).get("requested_by")
     if requested_by:  # asked for in a chat, the CLI or an MCP client: a person sends it, never Athena in the owner's name
         return held("requested_in_chat", f"Asked for by {requested_by}.")
+    if db.kv_get(CODE_READ, case.id) is not None:  # code_tools.READ_MARK: code is internal; a person reads the reply first
+        return held("read_code")
     least = config.auto_send.min_confidence
     if draft.created_by not in TEMPLATE_AUTHORS and (draft.confidence is None or draft.confidence < least):
         return held("low_confidence", f"{draft.confidence or 0:.0%} is under {least:.0%}.")
