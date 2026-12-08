@@ -439,6 +439,7 @@ class People:
         """Apply the drawer's products form; only what changed is written (and audited). Returns what changed. A Lead
         sees every product, so for them only the per-product levels are read."""
         changed: list[str] = []
+        writes: list[Callable[[], None]] = []  # everything is checked first, so a refused part writes nothing
         role = normalize_role(u.role)
         known = {p.id for p in self.athena.products.all()}
         if role in SEE_ALL_ROLES:
@@ -450,7 +451,8 @@ class People:
             if missing:
                 raise AccountError(f"no such product: {', '.join(missing)}")
             if chosen != access_mod.user_projects(self.db, u.id):
-                self.access.set_user_projects(u.id, chosen, by=by)
+                self.access.set_user_projects(u.id, chosen, by=by, dry_run=True)
+                writes.append(lambda: self.access.set_user_projects(u.id, chosen, by=by))
                 changed.append("projects")
             projects = set(chosen) | set(self.team_projects(u.id))
         if role in INBOX_ROLES:
@@ -462,7 +464,8 @@ class People:
             elif not wanted and self.access.narrowed_inboxes(by):  # "every inbox" is wider than someone narrowed: say which
                 wanted = sorted(i.name for i in catalog if i.product_id in projects or i.product_id is None)
             if wanted != stored:
-                self.access.set_user_inboxes(u.id, wanted, by=by)
+                self.access.set_user_inboxes(u.id, wanted, by=by, dry_run=True)
+                writes.append(lambda: self.access.set_user_inboxes(u.id, wanted, by=by))
                 changed.append("inboxes")
         cap = ROLE_MAX_LEVEL.get(role, 0)
         if cap:
@@ -478,8 +481,11 @@ class People:
                 if not 0 <= level <= cap:
                     raise AccountError(f"{article(ROLE_LABELS[role]).capitalize()} {ROLE_LABELS[role]} can approve up to L{cap}")
                 if level != self.level_on(u, pid, own, teams)[0]:
-                    self.access.set_level(pid, max_level=level, by=by, user_id=u.id)
+                    self.access.set_level(pid, max_level=level, by=by, user_id=u.id, dry_run=True)
+                    writes.append(lambda pid=pid, level=level: self.access.set_level(pid, max_level=level, by=by, user_id=u.id))
                     changed.append(f"level:{pid}")
+        for write in writes:
+            write()
         return changed
 
     # --- the drawer ---

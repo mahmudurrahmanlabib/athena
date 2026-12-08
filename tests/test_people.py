@@ -501,3 +501,15 @@ def test_nobody_lets_athena_send_their_own_replies_without_someone_else_saying_s
         assert get_profile(athena.db, "kim").auto_send_permitted is False
     finally:
         kim.__exit__(None, None, None)
+
+
+def test_a_refused_level_leaves_the_persons_products_and_inboxes_as_they_were(athena, ada):
+    klasio, dokan = _pid(athena, "klasio"), _pid(athena, "dokan")
+    token = _token(ada)
+    r = ada.post("/settings/users/sam/projects", headers=FETCH, data={"token": token, "project": [klasio], "inbox": ["klasio-chat"]})
+    assert r.json()["ok"]
+    before = access_mod.user_projects(athena.db, "sam"), access_mod.user_inboxes(athena.db, "sam")
+    r = ada.post("/settings/users/sam/projects", headers=FETCH,
+                 data={"token": token, "project": [klasio, dokan], "inbox": ["dokan-mail"], f"level:{dokan}": "4"})
+    assert r.status_code == 422  # an Engineer approves up to L3: the whole save is refused, before any of it is written
+    assert (access_mod.user_projects(athena.db, "sam"), access_mod.user_inboxes(athena.db, "sam")) == before

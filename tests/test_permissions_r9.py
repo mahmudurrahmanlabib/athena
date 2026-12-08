@@ -648,3 +648,24 @@ def test_joining_a_team_and_lowering_a_level_in_the_same_save_works(athena, clie
                  follow_redirects=False)
     assert "error=" not in r.headers["location"], r.headers["location"]
     assert access.members(seniors.id) == ["kim"]
+
+
+def test_a_narrowed_manager_takes_a_product_from_someone_on_every_inbox(athena, monkeypatch):
+    """Eve works Klasio and Dokan on every inbox; Sam, who manages People but only the Klasio chat, takes Dokan away and
+    leaves the Klasio ticks as the drawer showed them, Klasio's mail included: Eve had it already, so nothing widens."""
+    from athena.web.people import Inbox, People
+
+    klasio, dokan = _pid(athena, "klasio"), _pid(athena, "dokan")
+    real = people_mod.inbox_catalog
+    monkeypatch.setattr(people_mod, "inbox_catalog", lambda a: [*real(a), Inbox("klasio-mail", "fake", "Klasio mail", "", "", klasio)])
+    _set(athena, "engineer", people=True)
+    athena.access.set_user_inboxes("sam", ["klasio-chat"], by="ada")
+    athena.access.set_user_projects("eve", [klasio, dokan], by="ada")
+    People(athena).save_projects(athena.accounts.get("eve"), [klasio], ["klasio-chat", "klasio-mail"], {}, by="sam")
+    assert access_mod.user_projects(athena.db, "eve") == [klasio]
+    assert sorted(access_mod.user_inboxes(athena.db, "eve")) == ["klasio-chat", "klasio-mail"]
+    # Giving someone an inbox they don't have and Sam doesn't work is still refused, and nothing of that save is written.
+    athena.access.set_user_inboxes("eve", ["klasio-chat"], by="ada")
+    with pytest.raises(NotAllowed):
+        People(athena).save_projects(athena.accounts.get("eve"), [], ["klasio-chat", "klasio-mail"], {}, by="sam")
+    assert access_mod.user_projects(athena.db, "eve") == [klasio]

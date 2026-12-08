@@ -290,9 +290,11 @@ class Access:
 
     # ----- projects and inboxes per person -------------------------------------------------
 
-    def set_user_projects(self, user_id: str, product_ids: list[str], *, by: str) -> None:
+    def set_user_projects(self, user_id: str, product_ids: list[str], *, by: str, dry_run: bool = False) -> None:
         self._may(by, user_id)
         self._within_reach(by, user_id, product_ids)
+        if dry_run:
+            return
         set_user_projects(self.db, user_id, product_ids, by=by, org_id=self.org_id)
 
     def _within_reach(self, by: str, user_id: str, product_ids: list[str]) -> None:
@@ -323,13 +325,18 @@ class Access:
         """The inboxes `by` is narrowed to when they see only some products and some inboxes; empty otherwise."""
         return set(user_inboxes(self.db, by)) if self._scoped_actor(by) is not None else set()
 
-    def set_user_inboxes(self, user_id: str, connectors: list[str], *, by: str) -> None:
+    def set_user_inboxes(self, user_id: str, connectors: list[str], *, by: str, dry_run: bool = False) -> None:
+        """Someone narrowed to some inboxes gives only inboxes they work themselves; an inbox the person already has
+        stays, and narrowing someone who has every inbox ([]) to a list is always theirs to do."""
         self._may(by, user_id)
         actor = self._scoped_actor(by)
         own = set(user_inboxes(self.db, by)) if actor is not None else set()
         wanted = {c.strip() for c in connectors if c and c.strip()}
-        if own and (not wanted or wanted - own):  # [] is every inbox: wider than someone narrowed to some
+        had = set(user_inboxes(self.db, user_id))
+        if own and (not wanted or (had and wanted - own - had)):  # [] is every inbox: wider than someone narrowed
             raise NotAllowed("you can only give inboxes you work yourself: ask an Admin or someone who sees every product")
+        if dry_run:
+            return
         set_user_inboxes(self.db, user_id, connectors, by=by, org_id=self.org_id)
 
     def user_inboxes(self, user_id: str) -> list[str]:
