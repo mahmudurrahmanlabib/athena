@@ -115,10 +115,13 @@ def local_verdict(s: Any, d: Draft, case: Case, *, followup_max_age: timedelta |
         return "followup_window_passed", f"follow-up window passed: it has waited longer than {hours:g} hours"
     if d.kind != "action":
         return None
-    newer = s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.created_at > d.created_at,
-                                          Draft.thread_key != d.thread_key).limit(1)).first()
+    # Only a newer proposal of the same action replaces this one: an ack, a note or a reply on the case doesn't (#93).
+    tool = (d.action or {}).get("tool")
+    newer = next((n for n in s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.kind == "action",
+                                                           Draft.created_at > d.created_at, Draft.thread_key != d.thread_key))
+                  if (n.action or {}).get("tool") == tool), None)
     if newer is not None:
-        return "newer_draft", f"a newer draft ({newer.kind}) was made on the case after this action was proposed"
+        return "newer_draft", f"a newer {tool or 'action'} draft was made on the case after this action was proposed"
     if _status_moved(s, d, case):
         return "status_changed", "the case's status changed after this action was proposed"
     return None

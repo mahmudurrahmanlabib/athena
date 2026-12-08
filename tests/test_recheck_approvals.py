@@ -279,7 +279,10 @@ def test_an_action_is_withdrawn_after_a_newer_draft_or_a_status_change(tmp_path,
     athena = build(tmp_path)
     case_id = asyncio.run(new_case(athena))
     a1 = draft(athena, case_id, "action")
-    later(athena, Draft, draft(athena, case_id, "info_request").id)
+    later(athena, Draft, draft(athena, case_id, "info_request").id)  # another kind of draft leaves the action alone
+    later(athena, Draft, draft(athena, case_id, "action", action={"tool": "refund", "input": {}}).id)  # so does another action
+    assert check(athena, [a1.id]).reasons == {} and get(athena, a1.id).status == "pending"
+    later(athena, Draft, draft(athena, case_id, "action").id)  # a newer proposal of the same action replaces it
     assert check(athena, [a1.id]).reasons == {"newer_draft": 1}
 
     other = asyncio.run(new_case(athena, thread="t2", key="n1"))
@@ -868,3 +871,17 @@ def test_the_mcp_tool_checks_only_in_the_callers_scope_and_only_with_the_flag(sc
     assert RECHECK_TOOL not in tools_for(alex, athena)
     text, error = asyncio.run(call_tool(athena, alex, RECHECK_TOOL, {}))
     assert error and "isn't available" in text
+
+
+def test_the_cases_owner_hears_when_an_action_draft_is_withdrawn(tmp_path, no_sends):
+    from athena import notifications
+
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    set_case(athena, case_id, assignee="agent")
+    a1 = draft(athena, case_id, "action")
+    set_case(athena, case_id, status="awaiting_customer")
+    assert check(athena, [a1.id], actor="lead").reasons == {"status_changed": 1}
+    [item] = [i for i in notifications.for_principal(athena, athena.identity.get("agent")) if i["kind"] == "withdrawn"]
+    assert "restart" in item["title"] and "status changed" in item["detail"] and item["href"] == f"/cases/{case_id}"
+    assert not [i for i in notifications.for_principal(athena, athena.identity.get("lead")) if i["kind"] == "withdrawn"]

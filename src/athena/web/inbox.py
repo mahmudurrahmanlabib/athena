@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from ..runtime import Athena
 
 ICONS = {"approval": "check-circle", "new_cases": "inbox", "assigned": "user", "incident": "alert-triangle",
-         "auto_send": "send", "send_failed": "alert-circle", "knowledge": "book", "password": "key"}
+         "auto_send": "send", "send_failed": "alert-circle", "withdrawn": "alert-triangle", "knowledge": "book", "password": "key"}
 
 
 def _when(at: datetime) -> str:
