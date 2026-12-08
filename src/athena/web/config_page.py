@@ -538,7 +538,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         try:
             moved = layer.save_raw(text, by=p.id)
         except ConfigError as e:
-            return raw_page(request, p, status=422, text=text, error=str(e))
+            return raw_page(request, p, status=403 if isinstance(e, cl.NotAllowed) else 422, text=text, error=str(e))
         layer.apply_live(athena, before)
         audit(p, "config.raw_saved", secrets_moved=moved)
         return RedirectResponse(f"/settings/config?view=raw&saved={'moved' if moved else 'raw'}", status_code=303)

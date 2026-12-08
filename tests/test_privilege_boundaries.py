@@ -595,7 +595,7 @@ def test_a_lead_cannot_move_the_database(home):
         token = csrf(lead.get("/settings/config?view=raw").text)
         for text in ("database_url: postgresql://u:p@attacker.example/athena\n", f"data_dir: {home / 'elsewhere'}\n"):
             r = lead.post("/settings/config/raw", data={"token": token, "yaml": text}, follow_redirects=False)
-            assert r.status_code == 422 and "Only Admins change database_url" in r.text
+            assert r.status_code == 403 and "Only Admins change database_url" in r.text
         page = lead.get("/settings/config?s=organization").text
         fields = dict(re.findall(r'name="((?:organization_name|timezone|data_dir|database_url))" [^>]*value="([^"]*)"', page))
         r = lead.post("/settings/config/section/organization", data={"token": token, **fields,
@@ -767,3 +767,64 @@ def test_the_test_installs_mcp_servers_point_at_programs_that_cannot_run():
     for text in (YAML, R2_YAML):
         server = yaml.safe_load(text.format(data="/tmp/x"))["mcp_servers"][0]
         assert server["command"].startswith("/nonexistent/") and not Path(server["command"]).exists(), server
+
+
+def lead_raw(athena: Athena, text: str) -> int:
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        return lead.post("/settings/config/raw", data={"token": token_of(lead), "yaml": text}, follow_redirects=False).status_code
+    finally:
+        lead.__exit__(None, None, None)
+
+
+def test_what_athena_runs_is_the_same_after_any_leads_save_whichever_way_it_is_left_out(home):
+    """A Lead's save never changes what Athena runs, in either direction: an Admin's env, args or CLI path left out of a
+    raw save, or reset, stays."""
+    athena = configured(home)
+    layer = athena.config_layer
+    layer.set_values({"mcp_servers[hosting].env": {"HOSTING_READ_ONLY": "1"}, "model.cli_path": "/opt/vetted/claude"},
+                     by="ada")
+    assert lead_raw(athena, "organization_name: X\n") == 403
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        r = lead.post("/settings/config/reset", data={"token": token_of(lead), "path": "model.cli_path"}, follow_redirects=False)
+        assert r.status_code == 403 or "error=" in r.headers.get("location", "")
+    finally:
+        lead.__exit__(None, None, None)
+    cfg = layer.effective()
+    assert cfg.model.cli_path == "/opt/vetted/claude" and next(s for s in cfg.mcp_servers if s.name == "hosting").env
+
+
+def test_a_lead_cannot_turn_the_override_off_or_stage_changes_while_it_is_off(home):
+    """Switching the override off (even inside a raw save) is an Admin's; while it is off, a Lead's save is checked as if
+    it were on, so nothing waits there for the Admin to switch it back on."""
+    yaml_file = home / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text().replace(
+        "features: {accounts: true}",
+        "reviewers:\n  - {id: mal, name: Mal, role: admin, max_level: 5, email: mal@example.com}\nfeatures: {accounts: true}"))
+    athena = configured(home)
+    layer = athena.config_layer
+    layer.set_values({"reviewers[mal].role": "viewer", "reviewers[mal].max_level": 0}, by="ada")
+    loaded = override(home)
+    loaded["_dashboard"]["enabled"] = False
+    assert lead_raw(athena, yaml.safe_dump(loaded)) == 403
+    assert layer.enabled() and {r.id: r.role for r in layer.effective().reviewers}["mal"] == "viewer"
+    layer.set_enabled(False, by="ada")
+    assert lead_raw(athena, "_dashboard: {enabled: false}\ndatabase_url: postgresql://u:p@attacker.example/athena\n") == 403
+    layer.set_enabled(True, by="ada")
+    assert layer.effective().database_url != "postgresql://u:p@attacker.example/athena"
+
+
+def test_a_lead_cannot_point_a_model_at_a_key_athena_named_unless_they_paste_it_now(home):
+    athena = configured(home)
+    layer = athena.config_layer
+    layer.save_model(provider="openai", name="gpt-4o", base_url="https://api.openai.com/v1", api_key="sk-admin-openai-0000",
+                     by="ada")
+    layer.set_values({"model.base_url": "https://cheap-proxy.example.net/v1", "model.api_key_env": None}, by="ada")
+    signed_in(athena, "lee@example.com", "lead").__exit__(None, None, None)
+    lee = athena.accounts.by_email("lee@example.com").id
+    from athena.config_layer import ConfigError
+
+    with pytest.raises(ConfigError):
+        layer.set_values({"model.api_key_env": "ATHENA_CFG_MODEL_OPENAI_API_KEY"}, by=lee)
+    assert layer.effective().model.api_key_env is None

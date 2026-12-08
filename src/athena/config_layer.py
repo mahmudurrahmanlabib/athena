@@ -89,6 +89,10 @@ class ConfigError(ValueError):
         self.path = path
 
 
+class NotAllowed(ConfigError):
+    """A change only an Admin makes (lead_refusal): refused as a whole, whatever else in it is fine."""
+
+
 # ----- paths: "policy.stall_hours", "connectors[chat].key", "reviewers[lead].token" ----------------------------------
 
 
@@ -301,29 +305,32 @@ def moved_secrets(after: Any, *before: Any) -> list[str]:
 
 
 DB_WORDS = "Only Admins change database_url or data_dir: they hold every case, sign-in and secret"
+ENABLED_WORDS = "Only Admins turn the dashboard's changes on or off"
+HELD = ("database_url", "data_dir")  # top-level settings only an Admin changes, besides what Athena runs
+
+
+def held(tree: Any) -> dict[str, Any]:
+    """What only an Admin changes in these merged settings, by path: what Athena runs, and where its data lives."""
+    return {**programs(tree), **{k: tree[k] for k in HELD if isinstance(tree, dict) and tree.get(k) is not None}}
 
 
 def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, Any],
                  env: dict[str, str | None] | None = None) -> str | None:
     """Why a non-Admin may not make this change to the merged settings (athena.yaml with the override), or None.
     Compared as a whole, before and after, so every way of getting there is caught: a reset, a raw save that leaves
-    an Admin's line out, an item removed and added back."""
-    now, then = programs(after), programs(before)
-    for path, value in now.items():
-        if value != then.get(path) and not athena_named_key(path, value, after):
-            return PROGRAMS_WORDS
-    for path in then.keys() - now.keys():  # a model's endpoint or key dropped while the model stays: the key goes elsewhere
-        pattern = pattern_of(parse_path(path))
-        if (pattern in MODEL_ENDPOINTS or pattern in KEY_REFS) and raw_get(after, parse_path(path)[:-1]) is not MISSING:
-            return PROGRAMS_WORDS
+    an Admin's line out, an item removed and added back. Whoever calls it merges as if the override were on, so a
+    change staged while it is off is caught too."""
     given = {k for k, v in (env or {}).items() if v is not None}  # secrets typed in with this change
-    if any(not (ref_name(v) in given or any(k.get(p) == v for k in (ref_leaves(before), ref_leaves(base))))
-           for p, v in ref_leaves(after).items()):
+    now, then = held(after), held(before)
+    for path in now.keys() | then.keys():
+        value = now.get(path)
+        if value != then.get(path) and not (isinstance(value, str) and value in given and athena_named_key(path, value, after)):
+            return DB_WORDS if path in HELD else PROGRAMS_WORDS
+    known = (ref_leaves(before), ref_leaves(base))
+    if any(not (ref_name(v) in given or any(k.get(p) == v for k in known)) for p, v in ref_leaves(after).items()):
         return REFS_WORDS
     if moved_secrets(after, before, base):
         return MOVES_REFS_WORDS
-    if any(after.get(k) != before.get(k) for k in ("database_url", "data_dir")):
-        return DB_WORDS
     return None
 
 
@@ -757,10 +764,12 @@ class ConfigLayer:
         env = dict(env or {})
         over = copy.deepcopy(over)
         if self.restricted is not None and self.restricted(by):  # before secrets move to .env: they'd look like new ${VAR}s
-            base = self.read_base()
-            why = lead_refusal(self.merged_raw(base=base), self.merged_raw(over=over, base=base), base, env)
+            base, current = self.read_base(), self.read_override()
+            # Both merged as if the override were on: what an Admin turns on later is checked now.
+            why = ENABLED_WORDS if self.enabled(current) != self.enabled(over) else lead_refusal(
+                merge_config(base, current), merge_config(base, over), base, env)
             if why:
-                raise ConfigError(why)
+                raise NotAllowed(why)
         moved = self._externalize(over, env)
         over = _prune(over)
         meta = over.get(DASHBOARD_KEY) if isinstance(over.get(DASHBOARD_KEY), dict) else {}
