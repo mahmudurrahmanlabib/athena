@@ -173,6 +173,22 @@ def programs(tree: Any) -> dict[str, Any]:
     return out
 
 
+def removed_programs(over: Any, base: Any) -> set[str]:
+    """Items an Admin removed whose athena.yaml entry starts a program, by path (mcp_servers[hosting]). Dropping the
+    removal brings the program back, so it counts as a change to what Athena runs."""
+    out: set[str] = set()
+    if not isinstance(over, dict):
+        return out
+    for path in programs(base):
+        if "[" not in path:
+            continue
+        top, key = path.split("[", 1)[0], path.split("[", 1)[1].split("]", 1)[0]
+        if any(isinstance(x, dict) and x.get(REMOVE_KEY) and item_key(x, ITEM_FIELD[top]) == key
+               for x in over.get(top) or []):
+            out.add(f"{top}[{key}]")
+    return out
+
+
 REFS_WORDS = "Only Admins point a setting at an environment variable (${...}): it could show a server secret"
 
 

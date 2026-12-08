@@ -195,7 +195,8 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
             return
         if path and cl.runs_program(path):
             raise HTTPException(403, PROGRAMS_WORDS)
-        over = programs(layer.read_override())
+        override = layer.read_override()
+        over = [*programs(override), *cl.removed_programs(override, layer.read_base())]
         tops = {spec.path for spec in cl.section(section)["fields"]} if section else set()
         for k in over:
             if path and (k == path or k.startswith((path + ".", path + "["))) or k.split(".")[0].split("[")[0] in tops:
@@ -522,6 +523,8 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 if wanted.get("reviewers") != over.get("reviewers"):
                     reviewers_guard(p, "reviewers")
                 programs_guard(p, wanted, over)
+                if cl.removed_programs(over, base := layer.read_base()) - cl.removed_programs(wanted, base):
+                    raise HTTPException(403, PROGRAMS_WORDS)
                 refs_guard(p, wanted, over, layer.read_base())
         before = layer.effective().model_dump(mode="json")
         try:

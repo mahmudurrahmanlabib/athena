@@ -430,3 +430,23 @@ def test_a_lead_cannot_change_what_runs_through_a_secret_or_a_reset(home):
     finally:
         lead.__exit__(None, None, None)
         admin.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_bring_back_a_server_an_admin_removed(home):
+    athena = configured(home)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        athena.config_layer.remove_item("mcp_servers", "hosting", by="ada")
+        token = csrf(lead.get("/settings/config?s=mcp_servers").text)
+        for data in ({"path": "mcp_servers[hosting]"}, {"path": "mcp_servers"}, {"section": "mcp_servers"}):
+            r = lead.post("/settings/config/reset", data={"token": token, **data}, follow_redirects=False)
+            assert r.status_code == 403
+        r = lead.post("/settings/config/raw", data={"token": token, "yaml": "organization_name: X\n"}, follow_redirects=False)
+        assert r.status_code == 403
+        assert all(s.name != "hosting" for s in athena.config_layer.effective().mcp_servers)
+        # Keeping the Admin's removal, a Lead's raw save goes through.
+        text = yaml.safe_dump({**override(home), "organization_name": "X"})
+        r = lead.post("/settings/config/raw", data={"token": token, "yaml": text}, follow_redirects=False)
+        assert r.status_code == 303 and override(home)["organization_name"] == "X"
+    finally:
+        lead.__exit__(None, None, None)
