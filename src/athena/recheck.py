@@ -46,7 +46,7 @@ CHECKED_KINDS = (*CUSTOMER_FACING_KINDS, "ack", "action")
 KEEP_ON_RESOLVED = ("followup", "resolution", "survey", "review_invite")  # what a resolved case still sends
 # Withdrawn for one of these and the customer isn't waiting on the team, whatever Athena's own case row still says:
 # "Check and redraft" starts no run for it.
-ENDED = ("case_closed", "case_resolved", "gone", "merged", "spam", "closed_in_helpdesk", "teammate_replied")
+ENDED = ("case_closed", "case_resolved", "gone", "merged", "spam", "closed_in_helpdesk", "teammate_replied", "followup_window_passed")
 # Audit actions that mean a case's status moved (for an action draft: the case moved on since it was proposed).
 STATUS_ACTIONS = ("case.resolved", "case.closed", "case.reopened", "case.closed_without_reply")
 SEEN_NS = "recheck_seen"  # draft id -> when it was last checked and kept
@@ -91,14 +91,19 @@ class _Item:
 # ----- the rules ---------------------------------------------------------------------------------------------------
 
 
-def local_verdict(s: Any, d: Draft, case: Case) -> tuple[str, str] | None:
-    """Why this draft no longer applies by Athena's own record, or None."""
+def local_verdict(s: Any, d: Draft, case: Case, *, followup_max_age: timedelta | None = None,
+                  at: datetime | None = None) -> tuple[str, str] | None:
+    """Why this draft no longer applies by Athena's own record, or None. `followup_max_age`: a follow-up waiting longer
+    than this is withdrawn (recheck.followup_max_age_hours); "just checking in" a week late helps nobody (#86)."""
     if d.kind not in CHECKED_KINDS:
         return None
     if case.status == "closed" and d.kind not in AFTER_CLOSE_KINDS:
         return "case_closed", "the case is closed"
     if case.status == "resolved" and d.kind not in KEEP_ON_RESOLVED:
         return "case_resolved", "the case is resolved"
+    if d.kind == "followup" and followup_max_age is not None and d.created_at < (at or now()) - followup_max_age:
+        hours = followup_max_age.total_seconds() / 3600
+        return "followup_window_passed", f"follow-up window passed: it has waited longer than {hours:g} hours"
     after = list(s.scalars(select(Message).where(Message.case_id == case.id, Message.created_at > d.created_at,
                                                  Message.direction.in_(("inbound", "outbound"))).order_by(Message.created_at)))
     for m in after:  # internal notes don't count
@@ -205,6 +210,7 @@ class Rechecker:
 
     def _load(self, ids: list[str], scope: Scope | None, result: Result) -> list[_Item]:
         items: list[_Item] = []
+        max_age = timedelta(hours=float(self.config.recheck.followup_max_age_hours))
         with self.db.session() as s:
             for draft_id in ids:
                 d = s.get(Draft, draft_id)
@@ -218,7 +224,7 @@ class Rechecker:
                 result.checked += 1
                 it = _Item(draft=d, case=case)
                 if case is not None:
-                    it.verdict = local_verdict(s, d, case)
+                    it.verdict = local_verdict(s, d, case, followup_max_age=max_age)
                 items.append(it)
             s.expunge_all()
         return items

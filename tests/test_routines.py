@@ -120,7 +120,8 @@ async def test_supervisor_watchdogs_skip_switched_off_projects(athena):
 async def test_follow_ups_are_skipped_for_a_switched_off_project(athena):
     klasio, dokan = _ids(athena)
     routines.set_switches(athena, klasio, {"followup_24h": False}, by="lead")
-    k, d = _case(athena, klasio, status="investigating"), _case(athena, dokan, status="investigating")
+    # The team replied on both (a case nobody answered gets no follow-up at all, issue #86).
+    k, d = (_case(athena, pid, status="investigating", first_response_at=now()) for pid in (klasio, dokan))
     for cid in (k, d):
         athena.supervisor.resolve(cid, root_cause="cache", resolution="cleared", evidence=["customer confirmed"], actor="lead")
     with athena.db.session() as s:

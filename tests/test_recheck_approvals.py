@@ -169,6 +169,41 @@ def test_on_a_resolved_case_a_reply_is_withdrawn_but_a_followup_or_resolution_is
     assert case_status(athena, case_id) == "resolved"
 
 
+def test_an_old_followup_on_a_resolved_case_is_withdrawn_as_past_its_window_and_a_fresh_one_is_kept(tmp_path, no_sends):
+    # Issue #86: 282 templated "final check" follow-ups waited for days on resolved cases and were kept.
+    athena = build(tmp_path, followup_max_age_hours=48)
+    case_id = asyncio.run(new_case(athena))
+    old, fresh = draft(athena, case_id, "followup"), draft(athena, case_id, "followup")
+    set_case(athena, case_id, status="resolved", resolved_at=now() - timedelta(days=6))
+    age(athena, old.id, 49)
+    result = check(athena, [old.id, fresh.id])
+    assert (result.withdrawn, result.kept, result.reasons) == (1, 1, {"followup_window_passed": 1})
+    record = withdrawn(athena, old.id)
+    assert record["code"] == "followup_window_passed" and record["reason"].startswith("follow-up window passed")
+    assert get(athena, fresh.id).status == "pending"
+    assert case_status(athena, case_id) == "resolved" and no_sends == []
+
+
+def test_check_and_redraft_starts_no_run_for_a_followup_past_its_window(tmp_path, no_sends, monkeypatch):
+    athena = build(tmp_path)
+    case_id = asyncio.run(new_case(athena))
+    old = draft(athena, case_id, "followup")
+    age(athena, old.id, 24 * 7)
+    monkeypatch.setattr(athena, "queue_case", lambda *a: pytest.fail("a follow-up past its window is not redrafted"))
+    result = check(athena, [old.id], redraft=True)
+    assert result.reasons == {"followup_window_passed": 1} and result.redraft["started"] == 0
+
+
+def test_the_scheduled_check_withdraws_an_old_followup(tmp_path, no_sends):
+    athena = build(tmp_path, on=True, scheduled=True, scheduled_after_hours=1)
+    case_id = asyncio.run(new_case(athena))
+    old = draft(athena, case_id, "followup")
+    set_case(athena, case_id, status="resolved", resolved_at=now() - timedelta(days=6))
+    age(athena, old.id, 72)
+    assert asyncio.run(athena.recheck.tick())["reasons"] == {"followup_window_passed": 1}
+    assert withdrawn(athena, old.id)["by"] == "athena" and no_sends == []
+
+
 def test_a_reply_is_withdrawn_when_the_customer_wrote_after_it(tmp_path, no_sends):
     athena = build(tmp_path)
     case_id = asyncio.run(new_case(athena))

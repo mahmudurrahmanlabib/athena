@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from . import routines
+from . import followups, routines
 from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
 from .events import OPEN_STATUSES
@@ -146,6 +146,11 @@ class Supervisor:
             if not routines.runs(self.db, "followup_24h" if stage == 1 else "followup_72h", case.product_id):
                 self.db.audit(self.org_id, "supervisor", "routine.skipped", case.id, routine=f"followup_{stage}")
                 return  # switched off for this project (Routines page)
+            with self.db.session() as s:
+                skip = followups.skip_reason(s, s.get(Case, case.id))
+            if skip is not None:  # spam, a newsletter or autoresponder, or nobody on the team ever replied (#86)
+                self.db.audit(self.org_id, "supervisor", "followup.skipped", case.id, stage=stage, reason=skip)
+                return
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
             body = FOLLOWUP_TEMPLATES[stage].format(name=name, title=case.title, case_id=case.id, team=self.config.policy.team_name)
             level = Level.CUSTOMER if self.config.policy.followups_require_approval else Level.TEMPLATED

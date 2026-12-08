@@ -12,6 +12,7 @@ from email.message import EmailMessage
 from email.utils import make_msgid, parseaddr
 
 from ..events import InboundEvent
+from ..followups import AUTOMATION_HEADERS
 from .base import Connector, Delivery, register
 
 
@@ -50,7 +51,9 @@ class Email(Connector):
                     event_type="case.message.received", source=self.name, idempotency_key=message_id,
                     payload={"thread_ref": refs[0] if refs else message_id, "subject": msg.get("Subject"),
                              "body": body.get_content() if body else "", "external_message_id": message_id,
-                             "reply_to": addr, "customer": {"name": name, "email": addr}},
+                             "reply_to": addr, "customer": {"name": name, "email": addr},
+                             # only the headers that say a machine sent it (followups.py): no follow-up for those
+                             "headers": {k: str(msg[k]) for k in AUTOMATION_HEADERS if msg.get(k) is not None}},
                 ))
         finally:
             try:

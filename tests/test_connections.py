@@ -16,7 +16,7 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from athena.config import ConnectorConfig
-from athena.db import Product
+from athena.db import Case, Product
 from athena.runtime import Athena
 from athena.web import brands, connections
 from athena.web.app import create_app
@@ -612,3 +612,30 @@ async def test_the_email_connector_verifies_certificates(tmp_path, monkeypatch):
     for _, context in contexts:
         assert context is not None and context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
     assert "ca_file" in [f.key for f in form_for("email")]  # a mail server with a private certificate sets its CA bundle
+
+
+async def test_the_mail_connector_passes_on_only_the_headers_that_say_a_machine_sent_it(tmp_path, monkeypatch):
+    # Issue #86: an autoresponder's mail is recorded as automated on its case, so it gets no follow-up once resolved.
+    import imaplib
+
+    raw = (b"From: Shop <shop@example.com>\r\nTo: support@example.test\r\nSubject: We received your request\r\n"
+           b"Message-ID: <m1@example.com>\r\nAuto-Submitted: auto-replied\r\nList-Unsubscribe: <mailto:u@example.com>\r\n"
+           b"X-Secret: not passed on\r\n\r\nThanks, we got it.\r\n")
+
+    class FakeImap:
+        def __init__(self, *_: Any, **__: Any): ...
+        def login(self, *_: Any) -> None: ...
+        def select(self, *_: Any, **__: Any) -> tuple[str, list[Any]]: return "OK", []
+        def search(self, *_: Any) -> tuple[str, list[bytes]]: return "OK", [b"1"]
+        def fetch(self, *_: Any) -> tuple[str, list[Any]]: return "OK", [(b"1", raw)]
+        def logout(self) -> None: ...
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeImap)
+    athena = build(tmp_path, monkeypatch, connectors=[ConnectorConfig(
+        type="email", name="mail", imap_host="imap.example.test", username="support", password="fake-password",
+        from_address="support@example.test")])
+    [ev] = await athena.connectors.get("mail").poll()
+    assert ev.payload["headers"] == {"Auto-Submitted": "auto-replied", "List-Unsubscribe": "<mailto:u@example.com>"}
+    case_id = (await athena.ingest(ev)).case_id
+    with athena.db.session() as s:
+        assert s.get(Case, case_id).meta["automated_inbound"] == "Auto-Submitted: auto-replied"
