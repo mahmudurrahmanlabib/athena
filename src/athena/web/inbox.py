@@ -24,6 +24,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 
+from .. import model_health
 from .. import notifications as notes
 from ..db import Incident, now
 from ..identity import Principal
@@ -96,7 +97,7 @@ def install(app: FastAPI, athena: Athena, *, templates: Jinja2Templates, page: C
         return page(request, "inbox.html", r, st=st, figures=figures, rows=rows, counts=counts, kind=kind,
                     kinds=[{"key": k, "slug": SLUG[k], "label": PLURAL[k], "one": LABEL[k]} for k in KINDS],
                     project=project, incidents=incidents, attention={c.id for c in cases},
-                    model_available=athena.brain.available, can_see_cases=scope_for(r).cases)
+                    model_callout=model_health.callout(athena), can_see_cases=scope_for(r).cases)
 
     app.add_api_route("/inbox", inbox, methods=["GET"], response_class=HTMLResponse)
 

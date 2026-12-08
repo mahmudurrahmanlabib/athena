@@ -60,10 +60,21 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
     g = groups["model"]
     model = collected["model"]
     g["available"] = bool(model["available"])
-    _row(g, model["describe"], "The model Athena drafts and investigates with",
-         "Ready" if model["available"] else "No model access", "ok" if model["available"] else "bad")
+    meta = "The model Athena drafts and investigates with"
+    if not model["available"] and model.get("reason"):
+        meta = f"{model['reason']}" + (f" · since {ago_iso(model['since'], at)}" if model.get("since") else "")
+    _row(g, model["describe"], meta, "Ready" if model["available"] else "No model access", "ok" if model["available"] else "bad")
     if model["available"]:
         _check(g, "ok", "a model is configured")
+    # Owners' own AI (Background "Each owner's own AI", claim checks on it): whose works, so a dead team model isn't
+    # read as "nothing drafts", nor a working team model as "every owner's AI works".
+    for person in model.get("owners") or []:
+        tone = {"ready": "ok", "failing": "bad", "over_cap": "warn"}.get(person["state"], "muted")
+        _row(g, f"{person['name']}'s own AI", " · ".join(x for x in (person["provider"], person["detail"]) if x) or "Background drafts and claim checks",
+             person["words"], tone)
+    failing = [p["name"] for p in model.get("owners") or [] if p["state"] == "failing"]
+    if failing:
+        _check(g, "warn", f"own AI not working for {', '.join(failing)}: their tickets wait for them", "/account/ai", "Connect your AI")
     with athena.db.session() as s:
         last_run = s.scalars(select(AgentRun).order_by(AgentRun.started_at.desc()).limit(1)).first()
         runs_today = s.scalar(select(func.count()).select_from(AgentRun).where(

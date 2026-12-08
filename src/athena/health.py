@@ -103,7 +103,7 @@ def collect(athena: Athena) -> dict[str, Any]:
             checks.append(Check("bad", "mcp", f"MCP server {server.name} isn't connected"))
     order = {"bad": 0, "warn": 1, "ok": 2}
     out = {"checks": [asdict(c) for c in sorted(checks, key=lambda c: order[c.level])],
-           "model": {"describe": brain.describe(), "available": brain.available, "reason": reason},
+           "model": _model(athena),
            "connectors": connectors, "mcp_servers": mcp,
            "features": {k: bool(cfg.features.get(k)) for k in FEATURES}, "features_waiting": waiting,
            "public_url": cfg.web.public_url, "webhooks": athena.db.kv_get("health", "webhooks")}
@@ -144,12 +144,33 @@ def down(athena: Athena, *, at: datetime | None = None, bell: bool = False) -> l
         out.append({"key": "brain_down", "area": "model", "since": since,
                     "title": f"Athena's AI has been unreachable since {time_words(since, at)}",
                     "detail": f"{n} ticket{'s' if n != 1 else ''} waiting for it · {brain.get('reason') or 'no reason given'}"})
+    if since is None:  # the tick didn't find it down, but runs on it fail (a sign-in that stopped working: issue #84)
+        from .model_health import NS, RUNS_KEY
+
+        failing = (athena.db.kv_get(NS, RUNS_KEY) or {}).get(athena.brain.describe()) or {}
+        when = _when(failing.get("since"))
+        if when is not None and not (bell and at - when < BELL_AFTER):
+            out.append({"key": "team_model_failing", "area": "model", "since": when,
+                        "title": f"Runs on the team's AI have failed since {time_words(when, at)}",
+                        "detail": str(failing.get("reason") or "no reason given")})
     for step, err in sorted((athena.db.kv_get("health", "tick_errors") or {}).items()):
         when = _when((err or {}).get("at"))
         if when is None or (bell and at - when > BELL_AFTER):
             continue
         out.append({"key": f"step:{step}", "area": "supervisor", "since": when, "title": f"A background step is failing: {step}",
                     "detail": str((err or {}).get("error") or "no reason given")})
+    return out
+
+
+def _model(athena: Athena) -> dict[str, Any]:
+    """The team's model as the Health page shows it, and, when anything runs on owners' own AI, whose works."""
+    from . import model_health
+
+    team = model_health.team_model(athena)
+    out = {"describe": team["model"], "available": team["available"], "reason": team["reason"], "words": team["words"],
+           "since": team["since"]}
+    if model_health.owners_in_use(athena):
+        out["owners"] = model_health.owners(athena)
     return out
 
 

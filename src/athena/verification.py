@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from . import ai_connections
+from . import ai_connections, model_health
 from .db import AgentRun, Case, Draft, Message, now
 from .dispatch import ANSWER_KINDS
 from .investigations import evidence_view
@@ -84,6 +84,15 @@ REASONS = {
     "error": "the check failed",
     "malformed": "the checker's answer could not be read",
     "unavailable": "the checker model can't run",
+    # Why the team's checker couldn't run, in the words /healthz uses (model_health.WORDS), so the badge says what to fix.
+    "not_signed_in": "the team model isn't signed in",
+    "not_installed": "the team model's program isn't installed on the server",
+    "out_of_credits": "the team model is out of credits",
+    "unreachable": "the team model can't be reached",
+    "no_model": "no team model is set",
+    "checker_not_set": "the team model runs on Claude Code or Codex and no checker model is set (verification.model)",
+    "unknown_checker": "verification.model names a model Athena doesn't have",
+    "owner_not_signed_in": "the owner's own AI isn't signed in",
     "cancelled": "the check was stopped",
     "lost": "the check never finished",
     "edited": "a person edited it after the check",
@@ -96,6 +105,14 @@ REASONS = {
     "over_cap": "the owner's AI reached today's limit",
     "owner_ai_unusable": "the owner's AI can't be used now",
 }
+
+class NoChecker(BrainUnavailable):
+    """No team checker can be built from the settings; `code` is its REASONS key."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
 
 SYSTEM = """You check a customer support reply before a person reviews it. You have no tools.
 
@@ -184,7 +201,7 @@ class Verifier:
         for m in cfg.model_choices():
             if m.id == wanted:
                 return m
-        raise BrainUnavailable(f"verification.model '{wanted}' is not one of the models")
+        raise NoChecker("unknown_checker", f"verification.model '{wanted}' is not one of the models")
 
     def provider(self) -> Provider:
         return self.team().provider
@@ -195,8 +212,8 @@ class Verifier:
         v = self.athena.config.verification
         m = self.model()
         if m.provider not in API_PROVIDERS and not (v.model and m.provider in TEAM_CLI_PROVIDERS):
-            raise BrainUnavailable(f"the checker must be an API model, or the team's Claude Code or Codex set as "
-                                   f"verification.model; '{m.id}' runs on {m.provider}")
+            raise NoChecker("checker_not_set", f"the checker must be an API model, or the team's Claude Code or Codex set as "
+                                               f"verification.model; '{m.id}' runs on {m.provider}")
         cli = m.provider in TEAM_CLI_PROVIDERS
         client = None if cli else self.client or (self.default_client if m.id == self.athena.config.model.id else None)
         changes: dict[str, Any] = {"max_turns": 1}
@@ -275,9 +292,12 @@ class Verifier:
             fallback = why
         try:
             team = self.team()
+        except NoChecker as e:
+            log.warning("no team checker: %s", e)
+            return None, e.code, fallback
         except (BrainUnavailable, KeyError, ValueError) as e:
             log.warning("no team checker: %s", e)
-            return None, "unavailable", fallback
+            return None, model_health.reason_code(str(e)) if isinstance(e, BrainUnavailable) else "unavailable", fallback
         if v.not_the_writer and writer and team.key == writer:
             return None, "same_model", fallback
         return team, "", fallback
@@ -386,10 +406,21 @@ class Verifier:
         except asyncio.CancelledError:
             self._finish(run.id, result, "cancelled")
             raise
+        except BrainUnavailable as e:  # couldn't reach it: say why on the badge, not only "the check failed"
+            code = model_health.reason_code(str(e))
+            if checker.account:
+                reason = "owner_not_signed_in" if code == "not_signed_in" else "owner_ai_unusable"
+            else:
+                reason = code
+                model_health.note_run(db, provider.describe(), str(e))
+            error = f"{type(e).__name__}: {e}"[:500]
+            log.warning("draft %s not verified: %s", draft_id, error)
         except Exception as e:  # noqa: BLE001 - a checker failure never holds a draft back
             reason, error = "error", f"{type(e).__name__}: {e}"[:500]
             log.warning("draft %s not verified: %s", draft_id, error)
         self._finish(run.id, result, error)
+        if not checker.account and reason in ("", "malformed", "tool"):  # it answered: the team model works
+            model_health.note_run(db, provider.describe(), None)
         return result.text, label, reason, by
 
     def _finish(self, run_id: str, result: RunResult, error: str) -> None:

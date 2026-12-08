@@ -97,7 +97,13 @@ athena.example.com {
   - Per-endpoint rate limits and the failed-attempt throttle are counted in each worker process, so with several workers the real limit is up to that many times the setting.
   - The failed-attempt throttle is per client address and runs before the secret is checked. Set `web.trusted_proxies` to your proxy, or every sender will share its address and one sender's wrong secrets can lock out the others.
   - Setup, both ways to sign in, and Crisp and Chatwoot walkthroughs: [CONNECTORS.md](CONNECTORS.md#managed-inbound-webhook-endpoints). The migration (`1303_inbound_webhooks`) adds two tables and runs on its own at startup.
-- Health check: `GET /healthz`.
+- Health check: `GET /healthz`. It answers 200 while Athena runs. `model_available` is false while the team's model
+  can't run: it isn't set up, or its runs fail (a Claude Code or Codex sign-in that stopped working, no credits). Then
+  `model_reason` says why in a few fixed words, never the provider's own error text, and `model_down_since` says since
+  when. The next run that works clears both, and so does an hour with no
+  failed run. When background drafts or claim checks run on each owner's own AI,
+  `owner_ai` counts people by state (`ready`, `failing`, `not_connected`, `switched_off`, `over_cap`) without naming
+  anyone. Settings → Health names them.
 - A full example deployment, weDevs' pilot, is in [`deploy/wedevs.example.yaml`](../deploy/wedevs.example.yaml) with its guide [`deploy/wedevs.md`](../deploy/wedevs.md). The guide covers the Slack app, Telegram alerts, FreeScout, Crisp, and AppSumo questions arriving from n8n through `/api/events`.
 
 ### Model providers in Docker
@@ -212,6 +218,15 @@ night's line; `systemctl list-timers athena-backup` shows the next run. Backups 
 never rotated away, as long as their names differ from the nightly ones (for example `athena-before-upgrade.db`).
 
 On bare metal (systemd, no Docker), run `athena backup --verify` from a timer or cron as the `athena` user instead.
+
+### Repeated `case.unqueued` rows
+
+Before issue #83 was fixed, the loop wrote a `case.unqueued` audit row for the same idle case on every tick.
+`athena prune-unqueued --dry-run` counts them. Without `--dry-run` it copies the SQLite database to
+`backups/athena-before-prune-unqueued-<UTC time>.db`, checks the copy, and only then deletes the repeats. It keeps the
+first row of each idle stretch (a stretch ends when the customer writes again). With PostgreSQL, take a `pg_dump`
+first and add `--backed-up`. It never runs on its own. The file shrinks only after `VACUUM`, which needs Athena
+stopped and free disk space the size of the database.
 
 ### Restore
 

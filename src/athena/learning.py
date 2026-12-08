@@ -361,7 +361,7 @@ def render_profile(profile: dict[str, Any]) -> str:
     if profile.get("greeting"):
         lines.append(f"- Greeting: \"{profile['greeting']}\"")
     if profile.get("sign_off"):
-        lines.append(f"- Sign-off: \"{profile['sign_off']}\"")
+        lines.append(f"- Sign-off: \"{profile['sign_off']}\" (unless the case's sign-off rule says otherwise)")
     if profile.get("prefer"):
         lines.append("- Phrases reviewers add: " + "; ".join(f"\"{p}\"" for p in profile["prefer"]))
     if profile.get("avoid"):

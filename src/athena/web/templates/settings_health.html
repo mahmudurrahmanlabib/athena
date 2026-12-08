@@ -18,7 +18,7 @@
   {{ ui.ring(sm.pass, sm.total, 'of ' ~ sm.total ~ ' pass', tone='bad' if sm.bad else 'warn' if sm.warn else '') }}
   <div class="hl-summary-text">
     <h2>{{ sm.headline }}</h2>
-    <p>{% if health.model.available %}Athena can draft and investigate.{% else %}Athena has no model access, so she runs supervisor-only.{% endif %} {% if sm.bad %}Everything else keeps working while you fix it.{% endif %}</p>
+    <p>{% if health.model.available %}Athena can draft and investigate.{% else %}Athena has no model access{% if health.model.words %} ({{ health.model.words }}){% endif %}, so she runs supervisor-only.{% endif %} {% if sm.bad %}Everything else keeps working while you fix it.{% endif %}</p>
     <div class="cluster">
       {% if sm.bad %}{{ ui.pill(sm.bad ~ ' failing', 'bad', dot=true) }}{% endif %}
       {% if sm.warn %}{{ ui.pill(sm.warn ~ (' warning' if sm.warn == 1 else ' warnings'), 'warn', dot=true) }}{% endif %}
