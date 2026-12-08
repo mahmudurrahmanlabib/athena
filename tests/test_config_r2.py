@@ -512,3 +512,33 @@ def test_saving_the_mcp_servers_section_unchanged_keeps_a_servers_runs_unset(hom
         assert "proactive" not in load_config(home / "athena.yaml").mcp_servers[0].origins
     finally:
         c.__exit__(None, None, None)
+
+
+def test_every_mcp_header_and_env_value_and_a_webhook_url_is_kept_as_a_secret(home):
+    text = (home / "athena.yaml").read_text().replace("hosting-mcp], level: 1}", "hosting-mcp], level: 1, env: {OTHER_PAT: fake-base-555}}")
+    (home / "athena.yaml").write_text(text)
+    athena = make(home)
+    layer = athena.config_layer
+    layer.add_item("mcp_servers", {"name": "linear", "url": "https://mcp.example.com/mcp", "level": 1,
+                                   "headers": {"X-API-Key": "fake-header-111"}}, by="ada")
+    layer.save_raw("mcp_servers:\n  - {name: hosting, env: {GITHUB_PAT: fake-pat-222}}\n"
+                   "connectors:\n  - {type: chat_webhook, name: hook, url: 'https://hooks.example.com/fake-333'}\n", by="ada")
+    over = (home / "athena.override.yaml").read_text()
+    assert not any(x in over for x in ("fake-header-111", "fake-pat-222", "fake-333"))
+    env = read_env_file(home / ".env")
+    assert {"fake-pat-222", "https://hooks.example.com/fake-333"} <= set(env.values())
+    cfg = load_config(home / "athena.yaml")
+    assert next(c for c in cfg.connectors if c.name == "hook").settings["url"] == "https://hooks.example.com/fake-333"
+    # The page never shows them either, and the webhook's URL is replaced like any secret.
+    c = client(athena)
+    try:
+        for s in ("mcp_servers", "connectors"):
+            page = c.get(f"/settings/config?s={s}").text
+            assert not any(x in page for x in ("fake-header-111", "fake-pat-222", "fake-333", "fake-base-555")), s
+        token = csrf_of(c.get("/settings/config").text)
+        r = c.post("/settings/config/secret", data={"token": token, "path": "connectors[hook].url",
+                                                    "value": "https://hooks.example.com/fake-444"}, follow_redirects=False)
+        assert r.status_code == 303 and "error=" not in r.headers["location"]
+        assert "fake-444" not in (home / "athena.override.yaml").read_text()
+    finally:
+        c.__exit__(None, None, None)

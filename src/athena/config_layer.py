@@ -59,7 +59,10 @@ BACKUPS = ".athena-backups"
 KEEP_BACKUPS = 10
 REF = re.compile(r"\$\{([A-Za-z0-9_]+)(?::-[^}]*)?\}")
 # A field holding a secret, by its name (any depth: connector settings, MCP env and headers too).
-SECRET_NAME = re.compile(r"(?i)(^|_)(token|secret|password|passwd|private_key|api_key|apikey|cookie|key|authorization)$")
+SECRET_NAME = re.compile(r"(?i)(^|[_-])(token|secret|password|passwd|private_key|api_key|apikey|cookie|key|authorization)$")
+# Every value under these is a secret, whatever its name (X-Workspace, GITHUB_PAT): MCP servers' and connectors' env
+# vars and HTTP headers carry tokens, as connector_store already treats them.
+SECRET_PARENTS = {"env", "headers"}
 SECRET_PATHS = {"web.intake_token", "reviewers.*.token"}  # named explicitly, whatever the pattern says
 # Fields naming the environment variable that holds a key: shown as "API key: set / not set" with Replace.
 KEY_REFS = {"model.api_key_env", "models.*.api_key_env", "embeddings.api_key_env", "techwatch.nvd_api_key_env"}
@@ -145,6 +148,23 @@ def ref_name(value: Any) -> str | None:
 
 def is_secret_name(name: str) -> bool:
     return bool(SECRET_NAME.search(name)) and not name.endswith("_env")
+
+
+def is_secret_path(segs: list[Seg], connector_type: str | None = None) -> bool:
+    """A setting that holds a secret: by its name, under env or headers, or by its connector's type (a chat_webhook's
+    url is its credential)."""
+    if not segs:
+        return False
+    name = str(segs[-1])
+    if pattern_of(segs) in SECRET_PATHS or is_secret_name(name):
+        return True
+    if len(segs) > 1 and not isinstance(segs[-2], Item) and segs[-2] in SECRET_PARENTS:
+        return True
+    if connector_type and len(segs) == 3 and segs[0] == "connectors":
+        from .connector_store import is_secret  # connector_store imports accounts and the database: not at import time
+
+        return is_secret(name, connector_type)
+    return False
 
 
 def env_var_for(segs: list[Seg]) -> str:
@@ -383,11 +403,12 @@ def parse_yaml(text: str, label: str, path: str | None = None, *, empty: Any = N
     return restore_kept(value, current)
 
 
-def mask_secrets(value: Any) -> Any:
-    """A value for a YAML snippet: literal secrets (by key name) become SECRET_KEEP; ${VAR}s stay as they are."""
+def mask_secrets(value: Any, every: bool = False) -> Any:
+    """A value for a YAML snippet: literal secrets (by key name, or every value of an env or headers mapping) become
+    SECRET_KEEP; ${VAR}s stay as they are."""
     if isinstance(value, dict):
-        return {k: (SECRET_KEEP if is_secret_name(str(k)) and isinstance(v, str) and v and not has_ref(v)
-                    else mask_secrets(v)) for k, v in value.items()}
+        return {k: (SECRET_KEEP if (every or is_secret_name(str(k))) and isinstance(v, str) and v and not has_ref(v)
+                    else mask_secrets(v, str(k) in SECRET_PARENTS)) for k, v in value.items()}
     if isinstance(value, list):
         return [mask_secrets(v) for v in value]
     return value
@@ -406,10 +427,11 @@ def restore_kept(value: Any, current: Any) -> Any:
     return value
 
 
-def snippet(value: Any) -> str:
+def snippet(value: Any, every: bool = False) -> str:
+    """`every`: the value is an env or headers mapping, all of whose values are secrets."""
     if value in (None, [], {}):
         return ""
-    return yaml.safe_dump(mask_secrets(value), sort_keys=False, allow_unicode=True, default_flow_style=False, width=100)
+    return yaml.safe_dump(mask_secrets(value, every), sort_keys=False, allow_unicode=True, default_flow_style=False, width=100)
 
 
 # ----- the layer -------------------------------------------------------------------------------------------------------
@@ -595,10 +617,10 @@ class ConfigLayer:
         def walk(node: Any, segs: list[Seg], top: str | None) -> None:
             nonlocal moved
             if isinstance(node, dict):
+                kind = node.get("type") if top == "connectors" and len(segs) == 2 else None
                 for k, v in list(node.items()):
                     here = [*segs, k]
-                    secret = isinstance(v, str) and v and not has_ref(v) and (
-                        is_secret_name(str(k)) or pattern_of(here) in SECRET_PATHS)
+                    secret = isinstance(v, str) and v and not has_ref(v) and is_secret_path(here, kind)
                     if secret:
                         var = env_var_for(here)
                         env[var] = v
@@ -709,7 +731,8 @@ class ConfigLayer:
     def set_secret(self, path: str, value: str | None, *, by: str) -> None:
         """Replace (value) or clear (None) a secret: the value goes to .env, the override names it."""
         segs = parse_path(path)
-        if not (pattern_of(segs) in SECRET_PATHS or is_secret_name(str(segs[-1]))):
+        item = raw_get(self.merged_raw(), segs[:2]) if segs[0] == "connectors" else None
+        if not is_secret_path(segs, item.get("type") if isinstance(item, dict) else None):
             raise ConfigError(f"{path} isn't a secret")
         var = env_var_for(segs)
         over = self.read_override()

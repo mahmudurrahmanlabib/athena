@@ -129,7 +129,7 @@ def connector_specs(item: dict[str, Any]) -> list[FieldSpec]:
         if name in ("type", "name", "enabled"):
             continue
         spec = FieldSpec(path=f"connectors.*.{name}", name=name, kind="yaml")
-        if cl.is_secret_name(name) and (isinstance(value, str) or value is None):
+        if cl.is_secret_path(["connectors", Item(""), name], item.get("type")) and (isinstance(value, str) or value is None):
             spec.kind = "secret"
         elif isinstance(value, bool):
             spec.kind = "toggle"
@@ -275,7 +275,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 f["text"] = "\n".join(str(x) for x in value or [])
             elif spec.kind == "yaml":
                 raw = raw_get(self.raw, segs)
-                f["text"] = cl.snippet(value if raw is cl.MISSING else raw)
+                f["text"] = cl.snippet(value if raw is cl.MISSING else raw, str(segs[-1]) in cl.SECRET_PARENTS)
             elif spec.kind == "secret":
                 f["set"] = bool(value)
                 f["form"] = "sf-" + f["id"]
