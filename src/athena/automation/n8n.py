@@ -83,8 +83,7 @@ class N8nTools:
         merged = {**(_as_dict(existing) if existing else {}), **data}
         # A tool saved before only ATHENA_N8N_ names were allowed can still be turned off or have its level changed.
         fields = self._validate(merged, keep_env=existing.secret_env if existing else None)
-        who = self.athena.identity.get(actor)
-        if who is not None and normalize_role(who.role) != "admin":
+        if self._not_admin(actor):
             self._secret_stays(fields, existing)
         try:
             with self.db.session() as s:
@@ -105,17 +104,23 @@ class N8nTools:
         with self.db.session() as s:
             return s.get(N8nTool, tool_id)
 
+    def _not_admin(self, actor: str) -> bool:
+        who = self.athena.identity.get(actor)
+        return who is not None and normalize_role(who.role) != "admin"
+
     def _secret_stays(self, fields: dict[str, Any], existing: N8nTool | None) -> None:
-        """Anyone but an Admin: a tool's secret is sent to its URL, so a tool keeping a secret keeps its URL, and a
-        new or renamed variable is never one another tool already sends."""
+        """Anyone but an Admin: a tool's secret is sent to its URL, so only an Admin gives a tool a secret (new, changed,
+        or back after it was cleared), and a tool keeping its secret keeps its URL. Clearing it is anyone's."""
         env = fields["secret_env"]
-        if env and existing is not None and env == existing.secret_env and fields["url"] != existing.url:
+        old = (existing.auth_header, existing.secret_env) if existing is not None else (None, None)
+        if env and (fields["auth_header"], env) != old:
+            raise N8nError(f"secret_env: Only Admins give a workflow tool a secret to send ({env})")
+        if env and existing is not None and fields["url"] != existing.url:
             raise N8nError(f"url: Only Admins move a workflow tool that sends a secret ({env}): the secret goes with it")
-        if env and (existing is None or env != existing.secret_env) and any(
-                t.secret_env == env for t in self.all() if existing is None or t.id != existing.id):
-            raise N8nError(f"secret_env: Only Admins give a workflow tool a secret another tool sends ({env})")
 
     def delete(self, row: N8nTool, *, actor: str) -> None:
+        if row.secret_env and self._not_admin(actor):  # deleting it is half of making it again somewhere else
+            raise N8nError(f"Only Admins remove a workflow tool that sends a secret ({row.secret_env})")
         with self.db.session() as s:
             s.delete(s.get(N8nTool, row.id))
         self.db.audit(self.org_id, actor, "n8n_tool.deleted", None, tool=row.name)

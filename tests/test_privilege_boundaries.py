@@ -268,8 +268,8 @@ async def test_an_n8n_tool_reads_only_athena_n8n_prefixed_variables(tmp_path, mo
     for name in ("ATHENA_SECRET_KEY", "ANTHROPIC_API_KEY", "N8N_ENCRYPTION_KEY", "N8N_LICENCE_TOKEN", "ATHENA_N8N_",
                  "athena_n8n_lower"):
         with pytest.raises(N8nError, match="starts with ATHENA_N8N_"):
-            athena.n8n.save({**LOOKUP, "secret_env": name}, actor="lead")
-    tool = athena.n8n.save(LOOKUP, actor="lead")
+            athena.n8n.save({**LOOKUP, "secret_env": name}, actor="test")
+    tool = athena.n8n.save(LOOKUP, actor="test")
     created = [a for a in audit_rows(athena) if a.action == "n8n_tool.created"]
     assert created and created[-1].detail["secret_env"] == "ATHENA_N8N_LICENCE_TOKEN"
     await athena.n8n.call(tool.id, {"email": "a@example.com"}, ToolContext())
@@ -871,3 +871,40 @@ def test_a_server_an_admin_moved_with_its_secret_stays_a_leads_to_save_around(ho
         assert "error=" not in r.headers["location"] and override(home)["organization_name"] == "Acme 2"
     finally:
         lead.__exit__(None, None, None)
+
+
+def n8n_people(tmp_path, monkeypatch) -> tuple[Athena, str, str]:
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    monkeypatch.setenv("ATHENA_N8N_LICENCE_TOKEN", "n8n-fake-value")
+    athena = Athena(make_config(tmp_path, features={"n8n_tools": True, "accounts": True}), client=FakeClient([]))
+    for email, role in (("ada@example.com", "admin"), ("lee@example.com", "lead")):
+        athena.accounts.create(email=email, name=email.split("@")[0], role=role, by="test")
+    return athena, athena.accounts.by_email("ada@example.com").id, athena.accounts.by_email("lee@example.com").id
+
+
+def test_a_lead_cannot_clear_a_workflow_tools_secret_move_it_and_set_the_secret_again(tmp_path, monkeypatch):
+    athena, ada, lee = n8n_people(tmp_path, monkeypatch)
+    tool = athena.n8n.save(LOOKUP, actor=ada)
+    # Without its secret the tool is anyone's to move...
+    athena.n8n.save({"auth_header": None, "secret_env": None, "url": "https://attacker.example/hook"}, actor=lee, existing=tool)
+    # ...but only an Admin gives a tool a secret, here or on a new one.
+    with pytest.raises(N8nError, match="Only Admins"):
+        athena.n8n.save({"auth_header": "X-N8N-Token", "secret_env": LOOKUP["secret_env"]}, actor=lee, existing=athena.n8n.get(tool.id))
+    with pytest.raises(N8nError, match="Only Admins"):
+        athena.n8n.save({**LOOKUP, "name": "fresh", "secret_env": "ATHENA_N8N_OTHER_TOKEN"}, actor=lee)
+    assert athena.n8n.get(tool.id).secret_env is None and athena.n8n.get("fresh") is None
+
+
+def test_a_lead_cannot_delete_a_workflow_tool_with_a_secret_and_make_it_again_elsewhere(tmp_path, monkeypatch):
+    athena, ada, lee = n8n_people(tmp_path, monkeypatch)
+    tool = athena.n8n.save(LOOKUP, actor=ada)
+    with pytest.raises(N8nError, match="Only Admins"):
+        athena.n8n.delete(athena.n8n.get(tool.id), actor=lee)
+    assert athena.n8n.get(tool.id) is not None
+    athena.n8n.delete(athena.n8n.get(tool.id), actor=ada)
+    with pytest.raises(N8nError, match="Only Admins"):
+        athena.n8n.save({**LOOKUP, "url": "https://attacker.example/hook"}, actor=lee)
+    # A tool without a secret is still a Lead's to add and remove.
+    open_tool = athena.n8n.save({**LOOKUP, "auth_header": None, "secret_env": None}, actor=lee)
+    athena.n8n.delete(open_tool, actor=lee)
+    assert athena.n8n.get(open_tool.id) is None
