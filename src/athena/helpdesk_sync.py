@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 
 from .db import Case, Event, Message, now
+from .db_inbound import WEBHOOK_REF
 from .events import OPEN_STATUSES
 from .helpdesk import is_team_reply, parse_time, status_after
 
@@ -97,7 +98,8 @@ def _team_replies(s: Any, case_id: str) -> int:
 def _cases(athena: Athena, connector: str, *, open_only: bool, limit: int | None) -> list[dict[str, Any]]:
     with athena.db.session() as s:
         stmt = select(Case).where(Case.org_id == athena.config.organization_id, Case.kind == "customer",
-                                  Case.source == connector, Case.thread_ref.is_not(None))
+                                  Case.source == connector, Case.thread_ref.is_not(None),
+                                  ~Case.thread_ref.startswith(WEBHOOK_REF))
         if open_only:
             stmt = stmt.where(Case.status.in_(OPEN_STATUSES))
         stmt = stmt.order_by(Case.last_activity_at.desc())

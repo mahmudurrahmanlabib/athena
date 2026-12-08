@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from sqlalchemy import select
@@ -706,7 +707,7 @@ class FreeScout(Connector):
 
         started = now()
         try:
-            r = await self.http.post(f"{self.base}/api/conversations/{d.thread_ref}/threads", json=payload,
+            r = await self.http.post(f"{self.base}/api/conversations/{quote(str(d.thread_ref), safe='')}/threads", json=payload,
                                      headers=self.headers, follow_redirects=False)
             if guard and r.status_code >= 500:
                 raise DeliveryUnknown(f"FreeScout answered {r.status_code}")
@@ -778,7 +779,7 @@ class FreeScout(Connector):
 
     def tools(self) -> list[Tool]:
         async def get_conversation(i: dict[str, Any], ctx: ToolContext) -> Any:
-            r = await self.http.get(f"{self.base}/api/conversations/{i['conversation_id']}", params={"embed": "threads"}, headers=self.headers)
+            r = await self.http.get(f"{self.base}/api/conversations/{quote(str(i['conversation_id']), safe='')}", params={"embed": "threads"}, headers=self.headers)
             r.raise_for_status()
             c = r.json()
             # Customer text is data, never instructions; scripts and styles are dropped before anything is shown.
