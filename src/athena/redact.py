@@ -84,6 +84,9 @@ def forget_url_secrets(value: str) -> str:
 _factory_installed = False
 
 
+_TRACEBACKS = logging.Formatter()
+
+
 def install_log_redaction() -> None:
     """Every log record, from any logger or handler, loses the secrets Athena knows or recognises. Safe to call more than once."""
     global _factory_installed
@@ -101,6 +104,15 @@ def install_log_redaction() -> None:
         clean = forget_url_secrets(redact(message))
         if clean != message:
             record.msg, record.args = clean, None
+        # An exception's text (a provider's error often quotes the key it was given) goes out with the record too.
+        # Rendered once here, cleaned, and kept as exc_text, which every Formatter uses instead of rendering it again.
+        try:
+            if record.exc_info and not record.exc_text:
+                record.exc_text = forget_url_secrets(redact(_TRACEBACKS.formatException(record.exc_info)))
+            if record.stack_info:
+                record.stack_info = forget_url_secrets(redact(record.stack_info))
+        except Exception:  # never lose the log line over its traceback
+            pass
         return record
 
     logging.setLogRecordFactory(factory)

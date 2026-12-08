@@ -120,3 +120,23 @@ async def test_a_runs_stored_task_is_redacted(athena):
     with athena.db.session() as s:
         task = s.scalars(select(AgentRun)).one().task
     assert "ghp_" not in task and "[REDACTED GITHUB TOKEN]" in task
+
+
+def test_a_logged_traceback_loses_secrets_too(athena):
+    import io
+    import logging
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    logger = logging.getLogger("athena.test.traceback")
+    logger.addHandler(handler)
+    try:
+        try:
+            raise RuntimeError("401 for key sk-proj-abcdefghijklmnopqrstuvwxyz0123")
+        except RuntimeError:
+            logger.exception("provider call failed")
+    finally:
+        logger.removeHandler(handler)
+    out = stream.getvalue()
+    assert "Traceback" in out and "RuntimeError" in out
+    assert "abcdefghijklmnopqrstuvwxyz" not in out and "[REDACTED API KEY]" in out
