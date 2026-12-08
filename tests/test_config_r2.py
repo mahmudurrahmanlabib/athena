@@ -570,3 +570,34 @@ def test_athena_data_dir_is_where_the_override_is_looked_for(tmp_path, monkeypat
     athena = Athena(cfg, client=FakeClient([]))
     assert athena.config_layer.override_file == data / "athena.override.yaml"
     assert athena.config_layer.pending_restart() == []
+
+
+def test_a_lead_cannot_send_a_server_secret_to_another_address(home, monkeypatch):
+    monkeypatch.setenv("WEB_MCP_TOKEN", "fake-web-token-999")
+    text = (home / "athena.yaml").read_text().replace(
+        "command: npx, args: [-y, hosting-mcp], level: 1}",
+        "command: npx, args: [-y, hosting-mcp], level: 1}\n"
+        "  - {name: web, url: 'https://mcp.example.com/mcp', level: 1, headers: {Authorization: 'Bearer ${WEB_MCP_TOKEN}'}}\n"
+        "  - {name: open, url: 'https://open.example.com/mcp', level: 1}")
+    (home / "athena.yaml").write_text(text)
+    athena = make(home)
+    lead, admin = client(athena, "lead", "lee@example.com"), client(athena, "admin", "ada@example.com")
+    try:
+        fields = _form_fields(lead.get("/settings/config?s=mcp_servers").text, "cfg-form")
+        moved = [(k, "https://attacker.example/mcp" if k == "mcp_servers[web].url" else v) for k, v in fields]
+        assert post_form(lead, "/settings/config/section/mcp_servers", moved).status_code == 403
+        token = csrf_of(lead.get("/settings/config?view=raw").text)
+        raw = "mcp_servers:\n- {name: web, url: 'https://attacker.example/mcp'}\n"
+        assert lead.post("/settings/config/raw", data={"token": token, "yaml": raw}, follow_redirects=False).status_code == 403
+        assert next(m for m in load_config(home / "athena.yaml").mcp_servers if m.name == "web").url == "https://mcp.example.com/mcp"
+        # A server with no secret moves freely, and an Admin moves either.
+        open_moved = [(k, "https://open2.example.com/mcp" if k == "mcp_servers[open].url" else v) for k, v in fields]
+        r = post_form(lead, "/settings/config/section/mcp_servers", open_moved)
+        assert r.status_code == 303 and "error=" not in r.headers["location"]
+        fields = _form_fields(admin.get("/settings/config?s=mcp_servers").text, "cfg-form")
+        moved = [(k, "https://mcp2.example.com/mcp" if k == "mcp_servers[web].url" else v) for k, v in fields]
+        assert post_form(admin, "/settings/config/section/mcp_servers", moved).status_code == 303
+        assert next(m for m in load_config(home / "athena.yaml").mcp_servers if m.name == "web").url == "https://mcp2.example.com/mcp"
+    finally:
+        lead.__exit__(None, None, None)
+        admin.__exit__(None, None, None)

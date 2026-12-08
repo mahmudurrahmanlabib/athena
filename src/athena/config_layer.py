@@ -219,6 +219,32 @@ def new_refs(wanted: Any, *before: Any) -> bool:
     return any(not any(k.get(path) == v for k in known) for path, v in ref_leaves(wanted).items())
 
 
+# Where an MCP server or connector connects. Its ${VAR}s are sent there, so moving it is moving the secret.
+ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host")
+MOVES_REFS_WORDS = "Only Admins change where an item that holds a secret (${...}) connects: the secret goes with it"
+
+
+def addresses(tree: Any) -> dict[str, Any]:
+    """Every MCP server's and connector's address, by path: mcp_servers[web].url."""
+    out: dict[str, Any] = {}
+    for top in ("mcp_servers", "connectors"):
+        for x in tree.get(top) or [] if isinstance(tree, dict) else []:
+            if isinstance(x, dict) and (x.get("name") or x.get("id")) is not None:
+                out.update({f"{top}[{x.get('name') or x.get('id')}].{f}": x[f] for f in ADDRESS_FIELDS if f in x})
+    return out
+
+
+def moves_refs(values: dict[str, Any], tree: Any) -> bool:
+    """Whether these settings (by path) change the address of an item in `tree` that holds a ${VAR}."""
+    for path, value in values.items():
+        segs = parse_path(path)
+        now = raw_get(tree, segs)
+        if (len(segs) == 3 and segs[0] in ("mcp_servers", "connectors") and str(segs[-1]) in ADDRESS_FIELDS
+                and (value or None) != (None if now is MISSING else now or None) and ref_leaves(raw_get(tree, segs[:-1]))):
+            return True
+    return False
+
+
 def is_secret_name(name: str) -> bool:
     return bool(SECRET_NAME.search(name)) and not name.endswith("_env")
 

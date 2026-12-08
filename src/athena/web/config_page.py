@@ -414,6 +414,8 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
             programs_guard(p, None, before, values=values, also=(layer.merged_raw(),))
             raw_now = layer.merged_raw()
             refs_guard(p, values, {path: raw_get(raw_now, cl.parse_path(path)) for path in values})
+            if p.role != "admin" and cl.moves_refs(values, raw_now):
+                raise HTTPException(403, cl.MOVES_REFS_WORDS)
             changed = layer.set_values(values, by=p.id)
         except ConfigError as e:
             return go(key, error=str(e), field=e.path)
@@ -526,6 +528,9 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 if cl.removed_programs(over, base := layer.read_base()) - cl.removed_programs(wanted, base):
                     raise HTTPException(403, PROGRAMS_WORDS)
                 refs_guard(p, wanted, over, layer.read_base())
+                now = layer.merged_raw()
+                if cl.moves_refs(cl.addresses(layer.merged_raw(over=wanted)), now):
+                    raise HTTPException(403, cl.MOVES_REFS_WORDS)
         before = layer.effective().model_dump(mode="json")
         try:
             moved = layer.save_raw(text, by=p.id)
