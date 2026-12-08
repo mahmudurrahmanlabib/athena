@@ -84,7 +84,7 @@ class OpenAICompatProvider(Provider):
             messages.insert(0, {"role": "system", "content": self.system_prompt})
         messages.append({"role": "user", "content": req.task})
         tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
-                 for t in self.toolbox.definitions(req.extra_tools)]
+                 for t in self.toolbox.definitions(req.extra_tools, req.ctx.origin)]
 
         async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=15.0), transport=self._transport) as http:
             for _ in range(cfg.max_turns):

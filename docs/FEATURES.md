@@ -134,6 +134,64 @@ verification:
   # not_the_writer: true   # never let the model that wrote a draft check it
 ```
 
+### Investigating before a draft, and reading the product's code
+
+A draft run (one someone asks for, or a background draft on an owner's own AI) is told to investigate before it writes
+(issue #59, plan 044). Its task names the read-only tools it has beyond the case and the knowledge: each connected MCP
+server or connector with a tool at L0 or L1 that is offered to drafts, and the product's code when that is on. It is
+told to use the ones that bear on the ticket to check the facts its reply depends on, and to give the results as
+evidence. Before, it was told only to search the knowledge and draft, and it did just that.
+
+When a Claude Code run starts, the server log says how many tools reached the model, how many are Athena's and how
+many come from MCP servers (`claude-code run (draft, case …): N tools offered, …`). If a server's tools are never used,
+that line says whether they arrived at all.
+
+Behind `features: {code_search: true}` (`src/athena/code_tools.py`), Athena can also read the source of a product from
+a local checkout on the Athena server. Two tools, both L0 and read-only: `code_search` (plain text or a regular
+expression, optionally in one folder or for one file pattern) and `read_file` (numbered lines, a range at a time).
+
+- **Only athena.yaml names checkouts.** `code` can't be set from the console or the override file, so nobody signed in
+  can point Athena at another folder. Restart Athena after changing it or turning the flag on.
+- **Only inside the checkout.** Every path is resolved, links too. An absolute path, `..` or a link that leads out is
+  refused. Hidden files and folders (`.git`, `.env`) are never read.
+- **Never secrets or vendored code.** `code.deny` (default: `.env*`, `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`,
+  keystores, certificates, SSH keys, `.npmrc`, `.pypirc`, `.netrc`, `.htpasswd`, `auth.json`, any name with
+  `secret` or `credential` in it, Terraform state and variables, PuTTY keys, VPN profiles, database files,
+  `node_modules`, `vendor`). A search's own file pattern can't reach a denied file. A checkout's own `deny` adds to
+  it; its `allow`, when set, is the only thing it may read, and a search may still go into a folder an `allow`
+  pattern reaches into (`src` for `src/*.php`). The default also hides code files such as `SecretManager.php`; set
+  `code.deny` yourself to change that.
+- **Within limits.** Files over `code.max_file_bytes` and binary files are left out. A search stops at
+  `code.max_matches` matches or `code.timeout_seconds`; a read shows at most `code.max_read_lines` lines; either stops
+  at `code.max_output_chars`. Results are redacted like every tool result.
+- **Within scope.** A person's run reads only the checkouts of products their scope allows. Athena's own background work
+  reads them all. A run about a case reads only that case's product: naming another product is refused, and a case
+  whose product has no checkout has no code to read. Other runs read the product they name, else their chat's, else
+  every checkout they may.
+- **A person checks the reply.** Once a run has read code for a case, auto-send never sends that case's draft on its
+  own (reason `read_code`): code is internal, and a person reads what the reply says first.
+- **ripgrep when it's there.** `code_search` uses `rg` when the server has it (it also skips what `.gitignore`
+  ignores). Without it, a plain Python search with the same rules looks for plain text only: a regular expression
+  is refused, so one can't tie the server up.
+
+```yaml
+features: {code_search: true}
+code:
+  checkouts:
+    - product: FlyWP                 # a product's name, slug or id
+      path: /srv/checkouts/flywp     # absolute; keep it up to date yourself (git pull)
+    - product: Klasio
+      path: /srv/checkouts/klasio-api
+      name: api                      # shown in results; default: the folder's name
+      allow: ["app/", "config/*.php"]
+      deny: ["tests/fixtures"]
+  # max_file_bytes: 262144
+  # max_read_lines: 400
+  # max_matches: 50
+  # max_output_chars: 12000
+  # timeout_seconds: 15
+```
+
 ### Checking waiting approvals again
 
 A draft is written at one moment; days later its ticket may be answered, closed or gone (`src/athena/recheck.py`, issue #81). On the Approvals page, **Check again** works on one draft, the ticked drafts, or everything the filter shows. It reads where each case stands now (Athena's record, and the FreeScout conversation when the connector can read it) and withdraws the drafts that no longer apply, with the reason. The rest are kept and show when they were last checked.
@@ -302,7 +360,7 @@ Built-in tools available to the model, with their autonomy level:
 | L1 | `run_diagnostic`, `update_case`, `add_note`, `draft_reply`, `draft_resolution`, `propose_knowledge`, `link_dev_issue`, `update_incident`, `schedule_reminder` |
 | L2 | `resolve_case`, `escalate_to_engineering`, `notify_team` |
 
-Connectors add their own tools: FreeScout conversation reader, GitHub issue search and reader, and release lister. Every tool on a configured MCP server becomes an Athena tool at that server's level, with an optional allowlist. Tool inputs are validated against their schemas, tool output is redacted and truncated, and every tool failure is returned to the model rather than crashing the run.
+Connectors add their own tools: FreeScout conversation reader, GitHub issue search and reader, and release lister. Every tool on a configured MCP server becomes an Athena tool at that server's level, with an optional allowlist. A server's `origins` says which runs are offered its tools (docs/CONNECTORS.md). Tool inputs are validated against their schemas, tool output is redacted and truncated, and every tool failure is returned to the model rather than crashing the run.
 
 ## Ways to work with Athena
 

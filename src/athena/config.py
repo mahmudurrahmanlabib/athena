@@ -20,6 +20,12 @@ _ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 
 
+# The runs an MCP server can be limited to (McpServerConfig.origins). "chat" is a person's chat in the chat app, an
+# editor or a terminal: an alias, expanded by run_origins().
+McpOrigin = Literal["proactive", "draft", "web", "acp", "cli", "slack", "mattermost", "mcp", "voice", "chat"]
+# "chat": every run a person drives by chatting: the chat app, an editor, the terminal, and the Slack or Mattermost bot.
+ORIGIN_ALIASES: dict[str, tuple[str, ...]] = {"chat": ("web", "acp", "cli", "slack", "mattermost")}
+
 # "none": no model at all. Athena runs supervisor-only (the setup wizard's "Supervisor only" card).
 ProviderName = Literal["anthropic", "openrouter", "openai", "claude-code", "codex", "none"]
 
@@ -200,6 +206,7 @@ FEATURES: dict[str, str] = {
     "draft_verification": "Before reviewers see a customer reply, a second model checks each claim in it against the draft's evidence; unsupported claims lower its confidence and add a warning (verification.py)",
     "recheck_approvals": "Waiting approvals kept current: resolving or closing a case withdraws its drafts that no longer apply, an action draft older than recheck.action_max_age_hours is refused on approval, and the scheduled check (recheck.scheduled) withdraws closed, answered or gone drafts (recheck.py)",
     "inbound_webhooks": "Managed inbound webhook endpoints at /webhooks/in/<id>: a secret per sender, bound to one inbox, with Crisp and Chatwoot presets or a JSON field mapping",
+    "code_search": "Read-only code_search and read_file tools (L0) over the product checkouts athena.yaml names under `code:`, for investigating a ticket in the product's source (code_tools.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -249,6 +256,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "draft_verification": ("team_ai",),
     "recheck_approvals": (),
     "inbound_webhooks": (),
+    "code_search": ("setting:code.checkouts",),
 }
 
 
@@ -417,6 +425,48 @@ class McpServerConfig(BaseModel):
     level: int = 3
     allow: list[str] | None = None  # tool allowlist; None = all tools
     levels: dict[str, int] = Field(default_factory=dict)  # a level per tool name, over `level` (Setup → Tools & MCP)
+    # Which runs are offered this server's tools (ToolContext.origin); None = every run. "chat" means web, acp and cli.
+    origins: list[McpOrigin] | None = None
+
+
+def run_origins(origins: list[str] | None) -> frozenset[str] | None:
+    """The ToolContext.origin values a server limited to `origins` may be used from (None: every run)."""
+    if origins is None:
+        return None
+    return frozenset(o for name in origins for o in ORIGIN_ALIASES.get(name, (name,)))
+
+
+class CodeCheckout(BaseModel):
+    """A local checkout of a product's source that the code tools may read (features.code_search)."""
+
+    model_config = ConfigDict(extra="forbid")
+    product: str  # the product's slug, name or id
+    path: str  # an absolute directory on the Athena server; a link inside it may not lead out of it
+    name: str = ""  # how the model names it when a product has more than one checkout; default: the folder's name
+    allow: list[str] = Field(default_factory=list)  # glob patterns a file must match (e.g. "src/**"); empty = every file
+    deny: list[str] = Field(default_factory=list)  # more patterns never read, on top of CodeConfig.deny
+
+
+# Never read, whatever a checkout's allow says: secrets, keys, local databases and vendored code. A pattern matches a
+# file's name or any folder on its path.
+DEFAULT_CODE_DENY = [".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.crt", "*.der",
+                     "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".git", ".npmrc", ".pypirc", ".netrc", ".htpasswd",
+                     "auth.json", "*credential*", "*secret*", "*.tfstate*", "*.tfvars", "*.ppk", "*.ovpn", "*.sqlite", "*.sqlite3",
+                     "*.db", "node_modules", "vendor"]
+
+
+class CodeConfig(BaseModel):
+    """The product checkouts the read-only code tools search (features.code_search). Set in athena.yaml only: the
+    console's override can't add, change or point one elsewhere (YAML_ONLY)."""
+
+    model_config = ConfigDict(extra="forbid")
+    checkouts: list[CodeCheckout] = Field(default_factory=list)
+    deny: list[str] = Field(default_factory=lambda: list(DEFAULT_CODE_DENY))
+    max_file_bytes: int = Field(256 * 1024, ge=1024, le=10 * 1024 * 1024)  # a bigger file is neither searched nor read
+    max_read_lines: int = Field(400, ge=10, le=5000)  # lines read_file returns at most per call
+    max_matches: int = Field(50, ge=1, le=500)  # matching lines code_search returns at most
+    max_output_chars: int = Field(12000, ge=1000, le=20000)  # characters either tool returns at most
+    timeout_seconds: float = Field(15, gt=0, le=120)  # a search slower than this stops with what it found
 
 
 # What a connector does from a chat run (`athena mcp-serve`): its tools, a reply or note it delivers, the team notice or
@@ -456,6 +506,7 @@ class Config(BaseModel):
     baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
     recheck: RecheckConfig = Field(default_factory=RecheckConfig)  # checking waiting approvals again (recheck.py)
+    code: CodeConfig = Field(default_factory=CodeConfig)  # product checkouts for the code tools (athena.yaml only)
 
     _source_path: str | None = PrivateAttr(default=None)
     _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in
@@ -550,6 +601,9 @@ OVERRIDE_NAME = "athena.override.yaml"
 DASHBOARD_KEY = "_dashboard"  # the override's own settings: {enabled: true|false, updated_at, updated_by}
 REMOVE_KEY = "_remove"  # in an override's connectors or mcp_servers: {name: x, _remove: true} drops x
 KEYED_LISTS = {"connectors": "name", "mcp_servers": "name"}  # merged item by item; every other list replaces
+# Settings only athena.yaml may hold: the console's override never changes them. `code` names folders on the server
+# that the model may read, so only whoever runs the install chooses them.
+YAML_ONLY = frozenset({"code"})
 FILE_ENV: set[str] = set()  # variables load_env took from a .env file (a restart reads those files again)
 
 
@@ -579,7 +633,7 @@ def merge_config(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
     Keys starting with "_" (the override's own settings) never reach the config."""
     out = dict(base)
     for key, value in over.items():
-        if key.startswith("_"):
+        if key.startswith("_") or key in YAML_ONLY:
             continue
         if key in KEYED_LISTS and isinstance(value, list) and isinstance(base.get(key), list):
             out[key] = _merge_items(base[key], value, KEYED_LISTS[key])

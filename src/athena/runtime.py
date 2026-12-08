@@ -34,6 +34,7 @@ from .automation.n8n import N8nTools
 from .background import Background
 from .brain import Brain, BrainUnavailable, Listener, RunResult
 from .chatsetup import ChatSetup
+from .code_tools import CodeTools
 from .companions import wire as wire_companions
 from .config import Config
 from .config_layer import ConfigLayer
@@ -55,7 +56,7 @@ from .knowledge_repo import KnowledgeRepo
 from .learning import Learning
 from .onboarding import Onboarding
 from .overview import note_tick
-from .policy import Policy
+from .policy import Level, Policy
 from .products import ProductStore
 from .recheck import Rechecker
 from .redact import forget_known, install_log_redaction, redact, remember
@@ -69,7 +70,7 @@ from .sources import Sources
 from .supervisor import Supervisor
 from .team import TeamDesk
 from .techwatch.runner import TechWatch
-from .tooling import Tool, ToolContext
+from .tooling import MUTATING_KINDS, Tool, ToolContext
 from .tools import PermissionFn, Toolbox, case_snapshot, incident_snapshot
 from .upkeep import Upkeep
 from .verification import Verifier
@@ -176,6 +177,11 @@ class Athena:
         self.dispatcher.on_sent.append(self.learning.on_sent)
         for tool in self.learning.tools():
             self.toolbox.register(tool)
+        # Read-only code_search and read_file over athena.yaml's product checkouts (feature: code_search); off, no tools
+        self.code = CodeTools(self)
+        if config.feature("code_search"):
+            for tool in self.code.tools():
+                self.toolbox.register(tool)
         self.brain = Brain(config, self.toolbox, self.db, client)
         self.verifier = Verifier(self, client)  # a second model checks a reply's claims (features.draft_verification)
         self.techwatch = TechWatch(self)  # off until `features: {vuln_watch: true}`
@@ -739,22 +745,16 @@ class Athena:
                 case.needs_attention = False  # claimed, as work_case claims it; new activity raises the flag again
         who = self.identity.get(person)
         name = (who.display_name if who is not None else "") or person
-        if background:
-            reason = (f"This ticket is waiting and {name} owns it. Write the draft they would send: search the product's "
-                      "knowledge, then write one customer-facing draft with `draft_reply`, citing the knowledge entries you "
-                      "used. If the knowledge has no answer, write an `info_request` draft that asks the customer for what is "
-                      "missing, and say in your summary that no knowledge matched. Do not send anything.")
-            work = f"Background draft for {name}"
-        else:
-            reason = (f"{name} asked for a draft reply on this case. Search the product's knowledge, then write one "
-                      "customer-facing draft with `draft_reply`, citing the knowledge entries you used. If the knowledge has no "
-                      "answer, write an `info_request` draft that asks the customer for what is missing, and say in your summary "
-                      "that no knowledge matched. Do not send anything.")
-            work = f"Draft requested by {name}"
-        task = self._case_task(case_id, reason, work=work)
         # origin "draft" with the person as operator keeps their scope (tools.tool_scope); "proactive" would see every product
         ctx = ToolContext(origin="draft", actor=f"athena (for {person})", operator=person, case_id=case_id, product_id=product_id,
                           extra={"background": True} if background else {})
+        if background:
+            reason = f"This ticket is waiting and {name} owns it. Write the draft they would send. " + self.draft_steps(ctx)
+            work = f"Background draft for {name}"
+        else:
+            reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
+            work = f"Draft requested by {name}"
+        task = self._case_task(case_id, reason, work=work)
         try:
             result = await self._guarded_run(f"case:{case_id}", task, ctx, listener=listener, case_id=case_id,
                                              model_id=model_id, run_env=run_env)
@@ -786,6 +786,37 @@ class Athena:
             await self._draft_failed(case_id, person, "the run stopped before it finished. The case stays flagged for the next try.",
                                      listener)
         return result
+
+    def investigation_tools(self, ctx: ToolContext) -> list[str]:
+        """The read-only tools a run has beyond Athena's own records, by where they come from: each connected MCP server
+        and connector with a tool offered to this run that runs at L0-L1 here (the product's own levels count) and isn't
+        known to change anything, and the product's code when this run has a checkout to read."""
+        found: dict[str, int] = {}
+        for tool in self.toolbox.tools.values():
+            if (tool.approved_only or tool.confirm or not tool.offered_to(ctx.origin) or tool.kind in MUTATING_KINDS
+                    or not tool.source.startswith(("mcp:", "connector:"))):
+                continue
+            level = self.levels.for_tool(tool, ctx.case_id)
+            if level > Level.DIAGNOSE or self.policy.needs_human(level):
+                continue
+            where = tool.source.split(":", 1)[1]
+            found[where] = found.get(where, 0) + 1
+        out = [f"{where} ({n} tool{'s' * (n != 1)})" for where, n in sorted(found.items())]
+        code = "code_search" in self.toolbox.tools and self.toolbox.tools["code_search"].offered_to(ctx.origin)
+        return out + (["the product's source code (`code_search`, `read_file`)"] if code and self.code.readable_by(ctx) else [])
+
+    def draft_steps(self, ctx: ToolContext) -> str:
+        """What a draft run is told to do: investigate with the tools it has, then write one draft. Before #59 this
+        said only "search the knowledge, then draft", and runs did exactly that: two tool calls, connected tools unused."""
+        sources = self.investigation_tools(ctx)
+        tools_line = (f"Read-only tools you have for this, beyond the case and the knowledge: {'; '.join(sources)}. Use the ones "
+                      "that bear on this ticket (the customer's account, site, server, logs, settings, issues or code) to check "
+                      "the facts your reply depends on, instead of assuming them. ") if sources else ""
+        return ("Investigate first: read the customer's exact words, search the product's knowledge, and check what you can "
+                "with your tools. " + tools_line +
+                "Then write one customer-facing draft with `draft_reply`, giving as evidence the knowledge entries and tool "
+                "results you relied on. If neither the knowledge nor your tools answer it, write an `info_request` draft that "
+                "asks the customer for what is missing, and say in your summary what you checked. Do not send anything.")
 
     async def _background_failed(self, case_id: str, person: str, provider: str | None, words: str, *, noted: bool = False) -> None:
         """A background draft on someone's own AI couldn't sign in or start: their card says so (note_problem), their

@@ -730,7 +730,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             conn = mcp_store.connection(athena, name)
             rows = tool_rows(mcp_store.tool_infos(conn.tools, cfg.level), cfg) if conn else []
             editing = {"name": name, "url": cfg.url, "stored": setup.mcp.get(name) is not None, "running": conn is not None,
-                       "tools": rows, "tally": tally(rows), "level": cfg.level}
+                       "tools": rows, "tally": tally(rows), "level": cfg.level, "origins": cfg.origins}
         snippet = None
         if runs == "command" and q.get("command"):
             cmd_name = re.sub(r"[^a-z0-9_-]", "", (q.get("name") or "").lower())[:40] or "tools"
@@ -742,7 +742,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                                  "    # env: {API_KEY: ${MY_SERVICE_API_KEY}}   # secrets go in .env, referenced like this"])
         return render(request, p, "setup_tools.html", "tools", status=status, servers=servers(), runs=runs, preset=preset,
                       presets=MCP_PRESETS, review=review, editing=editing, snippet=snippet, remote_on=athena.remote_mcp is not None,
-                      **ctx)
+                      origin_choices=mcp_store.ORIGIN_CHOICES, **ctx)
 
     @app.get("/setup/tools", response_class=HTMLResponse, include_in_schema=False)
     async def setup_tools(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
@@ -803,8 +803,13 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         if setup.mcp.get(name) is None or conn is None:
             return go("/setup/tools", f"{name} isn't running or wasn't added here")
         allow, levels = await chosen_tools(request, [t.name for t in conn.tools])
+        raw = await request.form()
+        origins: list[str] | None | object = ...  # a form without the "Offered to" boxes leaves them as they were
+        if raw.get("origins_shown"):
+            picked = [o for o in raw.getlist("origins") if isinstance(o, str)]
+            origins = None if set(picked) >= set(mcp_store.ORIGIN_CHOICES) else picked
         try:
-            setup.mcp.set_tools(name, allow=allow, levels=levels, by=p.id)
+            setup.mcp.set_tools(name, allow=allow, levels=levels, by=p.id, origins=origins)
         except mcp_store.McpStoreError as e:
             return go("/setup/tools", str(e), server=name)
         athena.apply_setup()

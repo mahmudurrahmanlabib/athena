@@ -185,6 +185,18 @@ class CliProvider(Provider):
             raise BrainUnavailable("a person's own AI runs only with that person's own sign-in")
 
     @staticmethod
+    def note_init(ev: dict[str, Any], req: RunRequest) -> None:
+        """Log what the CLI says it offers the model when the run starts: how many of Athena's tools arrived, and how
+        many of those come from connected MCP servers. If a server's tools never get used, this says whether they
+        reached the model at all (issue #59)."""
+        tools = [t for t in ev.get("tools") or [] if isinstance(t, str)]
+        ours = [t for t in tools if t.startswith(f"mcp__{MCP_SERVER_NAME}__")]
+        servers = {s.get("name"): s.get("status") for s in ev.get("mcp_servers") or [] if isinstance(s, dict)}
+        log.info("claude-code run (%s, case %s): %d tools offered, %d of Athena's, %d from MCP servers; athena MCP %s",
+                 req.ctx.origin, req.ctx.case_id or "-", len(tools), len(ours),
+                 sum(1 for t in ours if t.startswith(f"mcp__{MCP_SERVER_NAME}__mcp__")), servers.get(MCP_SERVER_NAME, "not listed"))
+
+    @staticmethod
     def run_environment(req: RunRequest) -> dict[str, str]:
         """A person's run: a few plain variables of the server's, their own folder as HOME and their own sign-in, and
         nothing else (ai_connections.apply_env). The team's model: the server's environment, whose sign-in it uses."""
@@ -350,6 +362,8 @@ class ClaudeCodeProvider(CliProvider):
                             await req.listener.tool_end(tid, names.get(tid, ""), text, bool(block.get("is_error")))
                 elif kind == "result":
                     final.update(ev)
+                elif kind == "system" and ev.get("subtype") == "init":
+                    self.note_init(ev, req)
 
             code, stderr = await self.spawn(argv, self.prompt(req), work, req, on_event)
         if code == -1:

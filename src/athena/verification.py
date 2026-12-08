@@ -139,7 +139,7 @@ class _NoTools:
 
     tools: dict[str, Any] = {}
 
-    def definitions(self, extra: Any = None) -> list[dict[str, Any]]:
+    def definitions(self, extra: Any = None, origin: str | None = None) -> list[dict[str, Any]]:
         return []
 
     async def call(self, name: str, *_: Any, **__: Any) -> Any:
