@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .helpdesk import display_name, parse_time, person_for, status_after
 from .products import ProductStore, product_for_repo
-from .redact import forget_known
+from .redact import forget_known, redact
 
 if TYPE_CHECKING:
     from .config import Config
@@ -196,6 +196,7 @@ class Intake:
             # Round 10 (helpdesk.py): what happened in the helpdesk, without its text. Neither opens a case.
             "case.reply.sent": self._on_team_reply,
             "case.status.changed": self._on_status,
+            "case.note.added": self._on_note,  # issue #87: a helpdesk's internal note, kept on the case it belongs to
         }.get(ev.event_type, self._on_generic)
         return claimed if claimed is not None else await handler(ev)
 
@@ -482,6 +483,21 @@ class Intake:
         return s.scalars(select(Case).where(Case.org_id == self.org_id, Case.source == ev.source,
                                             Case.thread_ref == str(thread_ref)).order_by(Case.created_at.desc())).first()
 
+    def _without_case(self, s: Any, ev: InboundEvent) -> IngestResult:
+        """A reply or note for a conversation Athena has no case for. When the conversation's first message is still
+        waiting for a retry, this waits too (it raises, so intake keeps it for after the message). Otherwise the event's
+        own record is dropped, so it leaves no mark that would stop a later poll or sync from bringing it in (issue #87)."""
+        ref = str(ev.payload.get("thread_ref") or "")
+        pending = s.scalars(select(Event).where(Event.source == ev.source, Event.event_type == "case.message.received",
+                                                Event.processed_at.is_(None),
+                                                func.coalesce(Event.attempts, 0) < MAX_ATTEMPTS)).all()
+        if ref and any(str((e.payload or {}).get("thread_ref") or "") == ref for e in pending):
+            raise RuntimeError("waiting for the conversation's first message")
+        row = s.get(Event, ev.event_id)
+        if row is not None:
+            s.delete(row)
+        return IngestResult(event_id=ev.event_id)
+
     async def _on_team_reply(self, ev: InboundEvent) -> IngestResult:
         """A teammate replied in the helpdesk. Recorded without its text: who, when, and that the customer isn't waiting
         any more. Athena's own drafts for what was just answered are set aside, so the customer never gets two answers."""
@@ -496,7 +512,7 @@ class Intake:
         with self.db.session() as s:
             case = self._helpdesk_case(s, ev)
             if case is None:
-                return IngestResult(event_id=ev.event_id)
+                return self._without_case(s, ev)
             if ext and s.scalars(select(Message.id).where(Message.case_id == case.id, Message.external_id == ext)).first():
                 return IngestResult(event_id=ev.event_id, case_id=case.id)  # Athena sent it, or it's recorded already
             case_id = case.id
@@ -525,6 +541,50 @@ class Intake:
                         job.status = "cancelled"  # the teammate who answered owns what happens next
         self.db.audit(self.org_id, ev.source, "case.replied_in_helpdesk", case_id, event_id=ev.event_id, by=person or name,
                       name=name, at=at.isoformat(), waited_min=waited, drafts_set_aside=superseded)
+        return IngestResult(event_id=ev.event_id, case_id=case_id)
+
+    async def _on_note(self, ev: InboundEvent) -> IngestResult:
+        """An internal note in the helpdesk (issue #87), kept on the case as an internal message with its text, at the
+        helpdesk's own time, so the model and reviewers see what a dashboard form said (the site, the plan). A note is
+        never the customer speaking and never the team's reply: it doesn't open, reopen or wake a case, and leaves the
+        customer's wait alone. A "Technical Experience:" line (or the product's own field) is kept on the case and,
+        with features.customer_technical_level, becomes a suggestion for a person to confirm."""
+        from . import technical_level
+
+        p = ev.payload
+        ext = str(p.get("external_message_id") or "").strip() or None
+        body = str(p.get("body") or "").strip()
+        by = p.get("by") if isinstance(p.get("by"), dict) else {}
+        suggested: str | None = None
+        with self.db.session() as s:
+            case = self._helpdesk_case(s, ev)
+            if case is None:
+                return self._without_case(s, ev)
+            if not body:
+                return IngestResult(event_id=ev.event_id, case_id=case.id)
+            case_id = case.id
+            if ext and s.scalars(select(Message.id).where(Message.case_id == case.id, Message.external_id == ext)).first():
+                return IngestResult(event_id=ev.event_id, case_id=case_id)  # recorded by an earlier poll or sync
+            written = min(parse_time(p.get("at")) or now(), now())
+            s.add(Message(case_id=case.id, direction="internal", author=(by.get("name") or by.get("email") or "helpdesk note")[:200],
+                          body=body, connector=ev.source, external_id=ext, created_at=written))
+            product = s.get(Product, case.product_id) if case.product_id else None
+            label = str(((product.settings if product else None) or {}).get("technical_level_label") or "")
+            answer = technical_level.stated_on_form(body, label)
+            # The first note's answer stands. It is the customer's own words: redacted, and marked as data for the model.
+            if answer and case.kind == "customer" and technical_level.STATED not in (case.meta or {}):
+                answer = redact(answer)
+                case.meta = {**(case.meta or {}), technical_level.STATED: {
+                    "answer": answer, "level": technical_level.level_from_form(answer), "untrusted": True}}
+                customer = s.get(Customer, case.customer_id) if case.customer_id else None
+                if customer is not None and self.config.feature(technical_level.FEATURE):
+                    suggested = technical_level.suggest_from_form(customer, answer, actor=ev.source, case_id=case_id)
+                    customer_id = customer.id
+        self.db.audit(self.org_id, ev.source, "case.note_from_helpdesk", case_id, event_id=ev.event_id, external_id=ext,
+                      by=by.get("name") or by.get("email"))
+        if suggested:
+            self.db.audit(self.org_id, ev.source, "customer.technical_level_suggested", case_id, customer_id=customer_id,
+                          level=suggested, reason="from the helpdesk form")
         return IngestResult(event_id=ev.event_id, case_id=case_id)
 
     async def _on_status(self, ev: InboundEvent) -> IngestResult:

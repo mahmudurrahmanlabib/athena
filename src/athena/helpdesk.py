@@ -6,6 +6,8 @@ waiting, and who replied when. Connectors report three things for every conversa
 - a customer wrote (`case.message.received`, as before)
 - the team replied (`case.reply.sent`): no text, only who and when
 - the status changed (`case.status.changed`): status, assignee, number, waiting since
+- someone left an internal note (`case.note.added`, issue #87): with its text, kept as an internal message on the
+  case, never a customer message or a team reply
 
 This module holds what intake (events.py), sending (dispatch.py) and auto-send share about those: reading helpdesk
 times, finding the Athena person behind a helpdesk user, and asking whether a teammate already answered.
