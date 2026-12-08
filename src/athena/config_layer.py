@@ -691,13 +691,15 @@ class ConfigLayer:
         base_raw = self.read_base()
         eff = self.effective().model_dump(mode="json")
         base = self.base_config().model_dump(mode="json")
+        eff_raw = self.merged_raw(over=over, base=base_raw)
         changed = []
         for path, value in values.items():
             segs = parse_path(path)
-            if value == raw_get(eff, segs):
+            # Compared as written too: yaml fields come back with their ${VAR}s, not the values filled in.
+            if value == raw_get(eff, segs) or value == raw_get(eff_raw, segs):
                 continue
             changed.append(path)
-            if value == raw_get(base, segs):  # athena.yaml (or the default) says the same: nothing to override
+            if value in (raw_get(base, segs), raw_get(base_raw, segs)):  # athena.yaml (or the default) says the same
                 _delete(over, segs, base_raw)
             else:
                 _set(over, segs, value, self.merged_raw(over=over, base=base_raw))

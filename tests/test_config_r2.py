@@ -542,3 +542,16 @@ def test_every_mcp_header_and_env_value_and_a_webhook_url_is_kept_as_a_secret(ho
         assert "fake-444" not in (home / "athena.override.yaml").read_text()
     finally:
         c.__exit__(None, None, None)
+
+
+def test_saving_one_setting_leaves_untouched_references_out_of_the_override(home, monkeypatch):
+    text = (home / "athena.yaml").read_text().replace("hosting-mcp], level: 1}", "hosting-mcp], level: 1, env: {TOKEN: '${HOSTING_TOKEN}'}}")
+    (home / "athena.yaml").write_text(text)
+    monkeypatch.setenv("HOSTING_TOKEN", "fake-hosting-777")
+    athena = make(home)
+    # What the section form posts: yaml fields as written (${VAR}), the one changed setting beside them.
+    athena.config_layer.set_values({"mcp_servers[hosting].env": {"TOKEN": "${HOSTING_TOKEN}"},
+                                    "mcp_servers[hosting].level": 2}, by="ada")
+    saved = yaml.safe_load((home / "athena.override.yaml").read_text())
+    assert saved["mcp_servers"] == [{"name": "hosting", "level": 2}]
+
