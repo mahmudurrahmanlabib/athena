@@ -113,10 +113,10 @@ class Toolbox:
                 return ToolOutcome(_no_card(operator, level, interactive=permission is not None), is_error=True)
             else:
                 draft = athena.dispatcher.create_draft(
-                    kind="action", body=_describe_action(tool, tool_input, level, summary), case_id=ctx.case_id,
+                    kind="action", body=_describe_action(tool, tool_input, level, summary), case_id=case_id,
                     incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
                     internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
-                    thread_key=f"{ctx.case_id or ctx.incident_id or 'org'}:action:{name}",
+                    thread_key=f"{case_id or ctx.incident_id or 'org'}:action:{name}",
                     meta=investigations.carried(athena, ctx) or None,  # marked before anyone is told of it
                 )
                 await athena.dispatcher.submit(draft)

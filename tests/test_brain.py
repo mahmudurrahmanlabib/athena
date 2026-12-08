@@ -70,6 +70,17 @@ async def test_high_level_tool_is_queued_for_approval_then_runs(athena):
     assert d.status == "sent" and calls == [{"site": "shop.example.com"}]
 
 
+async def test_an_action_draft_from_a_run_with_no_case_keeps_the_case_it_is_about(athena):
+    from athena.tooling import ToolContext
+
+    case_id = (await athena.ingest(message_event())).case_id
+    athena.toolbox.register(Tool("refund", "Refund an order.", schema({"case_id": {"type": "string"}}, ["case_id"]),
+                                 lambda i, ctx: "refunded", level=4, kind="execute"))
+    out = await athena.toolbox.call("refund", {"case_id": case_id}, ToolContext(origin="proactive"))
+    d = athena.dispatcher.get(out.queued_draft)
+    assert d.kind == "action" and d.case_id == case_id  # its product's levels and scope apply, not everyone's
+
+
 async def test_tool_output_is_redacted_before_the_model_sees_it(athena):
     async def leaky(i, ctx):
         return "DB_PASSWORD=hunter2 and key sk-ant-abcdefghijklmnop"
