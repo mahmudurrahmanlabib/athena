@@ -174,6 +174,23 @@ def test_a_workflow_tool_saved_under_the_old_n8n_names_says_so_and_can_be_fixed_
         assert "error=" not in r.headers["location"] and athena.n8n.get(tool.id).secret_env == "ATHENA_N8N_REFUND_TOKEN"
         assert "n8n_licence_lookup" in athena.toolbox.tools
 
+def test_a_workflow_tool_under_an_old_n8n_name_is_not_counted_as_offered_or_ready(athena, monkeypatch):
+    from athena import readiness
+    from athena.db_automation import N8nTool
+    from athena.health import collect
+
+    athena.services.save("n8n", by="cto", mode="existing", url="https://n8n.example.com", values={"api_key": N8N_KEY})
+    tool = athena.n8n.save({"name": "licence_lookup", "description": "Look up a licence by the customer's email.",
+                            "url": "https://n8n.example.com/webhook/licence", "level": 1, "auth_header": "X-N8N-Token",
+                            "secret_env": "ATHENA_N8N_LICENCE_TOKEN"}, actor="cto")
+    with athena.db.session() as s:  # saved before only ATHENA_N8N_ names were allowed
+        s.get(N8nTool, tool.id).secret_env = "N8N_REFUND_TOKEN"
+    athena.n8n.reload()
+    rows = [r for r in collect(athena)["groups"] if r["key"] == "companions"][0]["rows"]
+    assert any("0 workflows offered as tools" in r["meta"] for r in rows), rows
+    assert not readiness.met(athena, "n8n_tool")
+
+
 def test_without_n8n_tools_the_page_says_how_to_turn_them_on(athena):
     athena.config.features["n8n_tools"] = False
     with TestClient(create_app(athena, run_loop=False)) as c:

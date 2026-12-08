@@ -225,7 +225,7 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
     if services is not None:
         from .companions import last_test
 
-        n8n_tools = len(athena.n8n.all()) if cfg.feature("n8n_tools") else None
+        n8n_tools = len(athena.n8n.offered()) if cfg.feature("n8n_tools") else None
         for name, href, extra in (("n8n", "/settings/services/n8n",
                                    f"{n8n_tools} workflow{'s' if n8n_tools != 1 else ''} offered as tools" if n8n_tools is not None else "workflow tools off"),
                                   ("uptime_kuma", "/settings/services/kuma",

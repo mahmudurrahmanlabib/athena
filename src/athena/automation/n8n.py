@@ -66,6 +66,10 @@ class N8nTools:
         with self.db.session() as s:
             return list(s.scalars(select(N8nTool).where(N8nTool.org_id == self.org_id).order_by(N8nTool.name)))
 
+    def offered(self) -> list[N8nTool]:
+        """The workflows Athena offers as tools: turned on, and not reading a key under an old N8N_ name."""
+        return [r for r in self.all() if r.enabled and not (r.secret_env and not _ENV.match(r.secret_env))]
+
     def get(self, name_or_id: str) -> N8nTool | None:
         with self.db.session() as s:
             return s.scalars(select(N8nTool).where(N8nTool.org_id == self.org_id,
@@ -165,10 +169,9 @@ class N8nTools:
         self.athena.toolbox.unregister_source(SOURCE)
         if not self.enabled:
             return 0
-        rows = [r for r in self.all() if r.enabled]
-        for row in [r for r in rows if r.secret_env and not _ENV.match(r.secret_env)]:
+        rows = self.offered()
+        for row in [r for r in self.all() if r.enabled and r.id not in {o.id for o in rows}]:
             log.warning("n8n_%s isn't offered: its secret_env %s doesn't start with ATHENA_N8N_", row.name, row.secret_env)
-            rows.remove(row)
         for row in rows:
             self.athena.toolbox.register(self._tool(row))
         return len(rows)
