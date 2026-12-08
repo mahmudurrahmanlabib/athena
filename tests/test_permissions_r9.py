@@ -440,3 +440,38 @@ def test_managing_people_never_widens_your_own_products(athena, clients):
     assert not scope_for(athena.identity.get("sam")).allows(dokan)
     # someone who sees every product (a Lead) gives any product, as before
     assert clients("kim").post("/api/users/eve/projects", json={"product_ids": [klasio, dokan]}).status_code == 200
+
+
+def test_managing_people_never_widens_your_own_reach_through_teams_levels_or_inboxes(athena):
+    """Teams, per-product levels and inboxes follow the same rule as products: no self-edit way around it."""
+    klasio, dokan = _pid(athena, "klasio"), _pid(athena, "dokan")
+    _set(athena, "engineer", people=True)
+    access = athena.access
+    mine = access.create_team("Sam's", by="sam")
+    with pytest.raises(NotAllowed):
+        access.set_products(mine.id, [klasio, dokan], by="sam")
+    access.set_products(mine.id, [klasio], by="sam")  # a product Sam works: fine
+    dokan_team = access.create_team("Dokan", by="ada")
+    access.set_products(dokan_team.id, [dokan], by="ada")
+    with pytest.raises(NotAllowed):
+        access.set_members(dokan_team.id, ["sam"], by="sam")
+    with pytest.raises(NotAllowed):
+        access.set_user_teams("sam", [dokan_team.id], by="sam")
+    with pytest.raises(NotAllowed):
+        access.set_user_teams("eve", [dokan_team.id], by="sam")
+    assert access.members(dokan_team.id) == [] and not scope_for(athena.identity.get("sam")).allows(dokan)
+    # Levels: not on a product out of reach, and nobody but an Admin sets their own (or their team's).
+    access.set_level(klasio, max_level=1, by="ada", user_id="sam")
+    for kwargs in ({"user_id": "sam"}, {"user_id": "eve", "product_id": dokan}, {"team_id": mine.id}):
+        product = kwargs.pop("product_id", klasio)
+        if "team_id" in kwargs:
+            access.set_members(mine.id, ["sam"], by="ada")
+        with pytest.raises(NotAllowed):
+            access.set_level(product, max_level=3, by="sam", **kwargs)
+    # Inboxes: someone narrowed to some inboxes doesn't widen them, or anyone else, past their own.
+    access.set_user_inboxes("sam", ["klasio-chat"], by="ada")
+    for target, names in (("sam", []), ("sam", ["klasio-chat", "dokan-mail"]), ("eve", [])):
+        with pytest.raises(NotAllowed):
+            access.set_user_inboxes(target, names, by="sam")
+    assert access.user_inboxes("sam") == ["klasio-chat"]
+    access.set_user_inboxes("eve", ["klasio-chat"], by="sam")  # within their own: fine
