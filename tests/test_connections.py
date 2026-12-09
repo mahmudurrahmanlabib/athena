@@ -772,3 +772,12 @@ def test_the_app_starts_when_the_server_key_file_cant_be_made(tmp_path, monkeypa
     blocker.write_text("x")
     cfg.data_dir = str(blocker / "data")  # a file is in the way
     create_app(Athena(cfg, client=FakeClient([])), run_loop=False)  # form tokens fall back to a per-process secret
+
+
+def test_a_voice_connection_without_a_caller_check_shows_status_only_like_it_behaves(tmp_path, monkeypatch):
+    athena = build(tmp_path, monkeypatch, connectors=[
+        ConnectorConfig(type="fake", name="desk"),
+        ConnectorConfig(type="elevenlabs", name="voice", webhook_secret="el-secret", tool_secret="voice-secret")])
+    with signed_in(athena) as c:
+        page = c.get("/settings/connections/voice").text
+    assert 'value="status_only" checked' in page and 'value="email" checked' not in page
