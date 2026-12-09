@@ -738,6 +738,12 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
         email = str(p.get("email", "")).strip().lower()
         return case if cust and cust.email and email and cust.email == email else None
 
+    def unverified_note(s: Any, case: Case, text: str) -> None:
+        # Knowing the case's email doesn't prove who is calling: the team reads it as a note, nothing asks for a reply,
+        # and the AI reads it as untrusted text from outside (a note with a connector), not as the team's own words.
+        s.add(Message(case_id=case.id, direction="internal", author="voice caller", connector=voice.name if voice else "voice",
+                      body=f"From a caller who gave the case's email (not verified): {text}"))
+
     with athena.db.session() as s:
         if tool in ("find_customer_case", "get_case_status"):
             case = verified_case(s)
@@ -760,10 +766,7 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
                 return {"result": "I couldn't verify that case."}
             note = str(p.get("note", ""))[:4000]
             if status_only:
-                # Knowing the case's email doesn't prove who is calling: the team reads it as a note, and the AI doesn't
-                # answer it as the customer's own message.
-                s.add(Message(case_id=case.id, direction="internal", author="voice caller",
-                              body=f"From a caller who gave the case's email (not verified): {note}"))
+                unverified_note(s, case, note)
                 return {"result": "I've added that to your case for the team."}
             s.add(Message(case_id=case.id, direction="inbound", author="voice caller", body=note))
             case.needs_attention, case.last_inbound_at = True, now()
@@ -787,9 +790,16 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
         with athena.db.session() as s:
             known = verified_case(s)
             case_id = known.id if known is not None else None
-            # The case's own customer email is theirs to give, whatever other cases they have.
+            noted = known is not None and status_only
+            if noted:
+                unverified_note(s, known, body)
+            # With `caller_check: email`, the case's own customer email is theirs to give, whatever other cases they have.
             taken = known is None and bool(claimed) and s.scalars(select(Case.id).join(Customer, Customer.id == Case.customer_id).where(
                 Customer.org_id == org, Customer.email == claimed.lower(), Case.source != "voice")).first() is not None
+        if noted:
+            if tool != "create_support_case":
+                await athena.dispatcher.notify_team(f"{label} on {case_id}: {p.get('reason') or p.get('summary') or ''}")
+            return {"result": f"Done. Your reference is {case_id}.", "case_id": case_id}
         email = None if taken else (claimed or None)
         if taken:
             body += f"\nEmail given by the caller (not verified): {claimed}"

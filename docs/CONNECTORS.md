@@ -380,7 +380,7 @@ receivers:
   - `get_known_incidents`
   - `request_callback`
   - `request_human_transfer`
-- Case lookups require the caller's email to match the case. An email address isn't a secret, so `caller_check: status_only` (the default, also for a connection that doesn't set it) speaks only the case's status; `caller_check: email` also reads out the title, summary and last update.
+- Case lookups require the caller's email to match the case. An email address isn't a secret, so `caller_check: status_only` (the default, also for a connection that doesn't set it) speaks only the case's status; `caller_check: email` also reads out the title, summary and last update. Under `status_only`, a note, callback or transfer request on a named case is stored as a team note marked "not verified": the AI reads it as untrusted and doesn't answer it as the customer. Under `email`, it joins the case as the customer's message.
 - `tools_off: [get_known_incidents, …]` stops offering those tools: a call to one answers 404.
 - The agent's first message must disclose that it is an AI assistant.
 
