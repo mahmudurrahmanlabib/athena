@@ -64,7 +64,7 @@ def guarded_route(guard: Callable[[str], Awaitable[None]]) -> Callable[[Any], Aw
     async def handle(route: Any) -> None:
         try:
             await guard(route.request.url)
-        except FetchError:
+        except Exception:  # refused, or the name doesn't resolve: either way the browser must not wait on it
             await route.abort("blockedbyclient")
             return
         await route.continue_()

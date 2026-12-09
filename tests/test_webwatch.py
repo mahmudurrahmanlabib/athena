@@ -249,3 +249,29 @@ def test_a_page_larger_than_the_cap_is_refused_while_streaming(tmp_path, monkeyp
     page = athena.watches.add(by="lead", url="https://big.example.com/", label="Big")
     asyncio.run(conn.poll())
     assert "larger than" in athena.watches.get(page.id).last_error
+
+
+def test_the_browser_drops_a_request_whose_name_does_not_resolve(tmp_path, monkeypatch):
+    import socket
+
+    from athena.connectors.webwatch import WebWatch, guarded_route
+
+    def no_dns(host: str, allow_private: bool) -> list[str]:
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr(tools_mod, "_guard_host", no_dns)
+    athena, _, _ = make(tmp_path, features={"watched_pages": True})
+    conn: WebWatch = athena.connectors.get("webwatch")
+    done: list[str] = []
+
+    class Route:
+        request = type("R", (), {"url": "https://tracker.invalid/pixel.gif"})()
+
+        async def abort(self, reason: str) -> None:
+            done.append("abort")
+
+        async def continue_(self) -> None:
+            done.append("go")
+
+    asyncio.run(guarded_route(conn._guard)(Route()))
+    assert done == ["abort"]  # dropped, not left hanging until the page times out
