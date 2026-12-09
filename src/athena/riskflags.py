@@ -283,16 +283,30 @@ class RiskFlags:
             self.db.audit(self.org_id, "riskflags", "flag.cleared", case_id, flag=type, note="the customer is no longer waiting")
         return len(cleared)
 
+    def _at_risk(self, s: Any) -> dict[str, datetime | None]:
+        """This org's at_risk flags: case id → when a person cleared it (None while it is up)."""
+        return dict(s.execute(select(CaseFlag.case_id, CaseFlag.cleared_at).where(
+            CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk")).all())
+
+    @staticmethod
+    def _fresh(flagged: dict[str, datetime | None], case_id: str, evidence_at: datetime | None) -> bool:
+        """A rule raises the flag if there is none, or if a person cleared it and the rule saw something new since:
+        a cleared flag isn't raised again by the same old reopens or score."""
+        if case_id not in flagged:
+            return True
+        cleared = flagged[case_id]
+        return cleared is not None and evidence_at is not None and evidence_at > cleared
+
     async def _reopens(self) -> int:
         n = self.config.risk_flags.reopen_threshold
         with self.db.session() as s:
-            counts = s.execute(select(AuditEvent.case_id, func.count()).where(
+            counts = s.execute(select(AuditEvent.case_id, func.count(), func.max(AuditEvent.created_at)).where(
                 AuditEvent.org_id == self.org_id, AuditEvent.action == "case.reopened", AuditEvent.case_id.is_not(None))
                 .group_by(AuditEvent.case_id).having(func.count() >= n)).all()
-            flagged = set(s.scalars(select(CaseFlag.case_id).where(CaseFlag.type == "at_risk")))
+            flagged = self._at_risk(s)
         raised = 0
-        for case_id, count in counts:
-            if case_id in flagged:
+        for case_id, count, last in counts:
+            if not self._fresh(flagged, case_id, last):
                 continue
             _, created = await self.raise_flag(case_id, "at_risk", reason=f"The case has been reopened {count} times.",
                                                evidence=[f"{count} reopens"], source="rule", actor="riskflags")
@@ -304,12 +318,14 @@ class RiskFlags:
 
         low = self.config.feedback.csat.low_score
         with self.db.session() as s:
-            rows = s.execute(select(CsatResponse.case_id, CsatResponse.score).where(
-                CsatResponse.score.is_not(None), CsatResponse.score <= low, CsatResponse.answered_at >= at - timedelta(days=30))).all()
-            flagged = set(s.scalars(select(CaseFlag.case_id).where(CaseFlag.type == "at_risk")))
+            rows = s.execute(select(CsatResponse.case_id, CsatResponse.score, CsatResponse.answered_at)
+                             .join(Case, Case.id == CsatResponse.case_id).where(
+                Case.org_id == self.org_id, CsatResponse.score.is_not(None), CsatResponse.score <= low,
+                CsatResponse.answered_at >= at - timedelta(days=30))).all()
+            flagged = self._at_risk(s)
         raised = 0
-        for case_id, score in rows:
-            if case_id in flagged:
+        for case_id, score, answered in rows:
+            if not self._fresh(flagged, case_id, answered):
                 continue
             _, created = await self.raise_flag(case_id, "at_risk", reason=f"The customer rated their case {score}/5.",
                                                evidence=[f"satisfaction {score}/5"], source="rule", actor="riskflags")

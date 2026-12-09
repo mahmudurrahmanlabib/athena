@@ -359,3 +359,23 @@ async def test_the_migration_clears_old_long_wait_flags_once(tmp_path):
     with athena.db.session() as s:
         cleared = {(f.case_id, f.type): f.cleared_by for f in s.scalars(select(CaseFlag))}
     assert cleared == {(case_id, "at_risk"): "migration:1203", (case_id, "refund"): None, (other, "at_risk"): None}
+
+
+async def test_a_cleared_at_risk_flag_comes_back_only_on_new_reopens_or_scores(tmp_path):
+    athena, _ = build(tmp_path, reopen_threshold=2)
+    reopened = (await athena.ingest(message_event(body="Hi", thread="r", key="r0", product="Klasio"))).case_id
+    rated = (await athena.ingest(message_event(body="Hi", thread="c", key="c0", product="Klasio"))).case_id
+    with athena.db.session() as s:
+        s.add_all([AuditEvent(org_id="test", case_id=reopened, actor="desk", action="case.reopened") for _ in range(2)])
+        s.add(CsatResponse(org_id="test", case_id=rated, token="tok", score=1, answered_at=now()))
+    await athena.riskflags.tick()
+    for case_id in (reopened, rated):
+        athena.riskflags.clear(flags(athena, case_id)["at_risk"].id, actor="agent")
+    await athena.riskflags.tick()
+    assert "at_risk" not in flags(athena, reopened) and "at_risk" not in flags(athena, rated)  # the same old evidence
+    later = now() + timedelta(seconds=5)
+    with athena.db.session() as s:
+        s.add(AuditEvent(org_id="test", case_id=reopened, actor="desk", action="case.reopened", created_at=later))
+        s.get(CsatResponse, s.scalars(select(CsatResponse.id).where(CsatResponse.case_id == rated)).one()).answered_at = later
+    await athena.riskflags.tick()
+    assert "reopened 3 times" in flags(athena, reopened)["at_risk"].reason and "at_risk" in flags(athena, rated)
