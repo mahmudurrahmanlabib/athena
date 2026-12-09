@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import sys
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -58,7 +57,6 @@ HATS = (("Triage", "filter"), ("Investigation", "search"), ("Customer care", "me
         ("Voice", "mic"), ("Coordination", "calendar"))
 STEP_INTRO = {
     "account": ("1 min", "The first Admin, a password, and optional two-factor sign-in."),
-    "brain": ("2 min", "A model provider, a local model, your Claude Code login, or none at all."),
     "workspace": ("3 min", "Your organization, the team's sign-off, and who may approve what."),
     "connections": ("3 min", "Your own team bot, the inboxes customers write to, your monitors."),
     "tools": ("2 min", "MCP servers become Athena's tools, each behind an autonomy level."),
@@ -426,20 +424,6 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         raise HTTPException(404)
 
     # ----- 2 · Connect AI ------------------------------------------------------------------------
-
-    def cli_status(pid: str) -> dict[str, Any]:
-        """Claude Code or Codex on this server: found, and signed in where that can be checked (not macOS)."""
-        from ..providers import PROVIDERS as PROVIDER_CLASSES
-
-        model = athena.config.model.model_copy(update={"provider": pid, "cli_path": athena.config.model.cli_path
-                                                       if athena.config.model.provider == pid else None})
-        provider = PROVIDER_CLASSES[pid](athena.config.model_copy(update={"model": model}), athena.toolbox, "")
-        found = bool(provider.executable())  # type: ignore[attr-defined]
-        reason = provider.unavailable_reason
-        verified = sys.platform != "darwin"
-        return {"found": found, "ok": found and reason is None, "reason": reason,
-                "text": (("Found on this server · signed in" if verified else "Found on this server · uses its own sign-in")
-                         if found and reason is None else reason or "Not found on this server")}
 
     def provider_default(pid: str) -> str:
         """The model a provider uses when none is named (what the empty Model field means)."""
