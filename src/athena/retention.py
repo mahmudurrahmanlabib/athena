@@ -155,12 +155,14 @@ class Retention:
     def tick(self, at: datetime | None = None) -> dict[str, int] | None:
         """Once a day, from the supervisor's tick (plain code). None when nothing is set or it already ran today."""
         at = at or now()
+        return self.apply(by="retention", at=at) if self.due(at) else None
+
+    def due(self, at: datetime | None = None) -> bool:
+        """A keep period is set and today's run hasn't happened yet."""
+        at = at or now()
         if not any(self.periods().values()):
-            return None
-        last = (self.last_run() or {}).get("at", "")
-        if last[:10] == at.date().isoformat():
-            return None
-        return self.apply(by="retention", at=at)
+            return False
+        return (self.last_run() or {}).get("at", "")[:10] != at.date().isoformat()
 
     # ----- deleting -----------------------------------------------------------------------------------------------
 

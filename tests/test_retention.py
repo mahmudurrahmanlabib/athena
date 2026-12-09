@@ -144,6 +144,9 @@ def test_the_daily_retention_run_happens_off_the_event_loop(athena, monkeypatch)
     seen: list[str] = []
     monkeypatch.setattr(Retention, "tick", lambda self, at=None: seen.append(threading.current_thread().name))
     asyncio.run(athena.tick())
+    assert seen == []  # no keep period set: the tick doesn't leave the event loop at all
+    monkeypatch.setattr(Retention, "due", lambda self, at=None: True)
+    asyncio.run(athena.tick())
     assert seen and seen[0] != threading.main_thread().name
 
 
