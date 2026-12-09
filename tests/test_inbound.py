@@ -492,6 +492,15 @@ def test_a_thread_ref_collision_cant_attach_to_another_products_case(athena, cli
         assert s.scalar(select(func.count()).select_from(Message).where(Message.case_id == cb, Message.direction == "inbound")) == 1
 
 
+def test_a_thread_from_an_endpoint_with_no_product_stays_one_case_after_the_case_gets_a_product(athena, client):
+    ep, secret = make(athena, "any", mapping={"body": "text", "thread_ref": "thread"})
+    first = post(client, ep, {"text": "hello", "thread": "same"}, headers=bearer(secret)).json()["cases"][0]
+    with athena.db.session() as s:
+        s.get(Case, first).product_id = athena.test_products["klasio"]
+    again = post(client, ep, {"text": "still there?", "thread": "same"}, headers=bearer(secret)).json()["cases"][0]
+    assert again == first and len(cases(athena)) == 1
+
+
 def test_a_webhook_creates_cases_and_notes_but_never_sends(athena, client):
     ep, secret = make(athena)
     post(client, ep, headers=bearer(secret))
