@@ -725,6 +725,9 @@ def fake_mailbox(monkeypatch: Any, box: dict[bytes, bytes], fail: set[bytes] = f
     return calls
 
 
+HASHED_ID = re.compile(r"<sha256\.[0-9a-f]{64}@athena\.invalid>")
+
+
 def mail_athena(tmp_path: Any, monkeypatch: Any) -> Athena:
     return build(tmp_path, monkeypatch, connectors=[ConnectorConfig(
         type="email", name="mail", imap_host="imap.example.test", username="support", password="fake-password",
@@ -747,6 +750,7 @@ async def test_a_long_message_id_fits_the_case_and_message_columns_and_its_reply
         [case] = list(s.scalars(select(Case)))
         ext = [m.external_id for m in s.scalars(select(Message).where(Message.case_id == case.id))]
     assert len(case.thread_ref) <= 300 and len(ext) == 2 and all(len(e or "") <= 300 for e in ext)
+    assert HASHED_ID.fullmatch(case.thread_ref)  # still a valid Message-ID for a reply's In-Reply-To and References
 
 
 async def test_a_mail_in_an_unknown_charset_is_read_and_one_that_keeps_failing_stops_taking_a_place(tmp_path, monkeypatch):
@@ -784,6 +788,7 @@ async def test_a_mail_without_a_message_id_gets_the_same_key_every_time(tmp_path
     mail = mail_athena(tmp_path, monkeypatch).connectors.get("mail")
     first, again = await mail.poll(), await mail.poll()
     assert first[0].idempotency_key == again[0].idempotency_key
+    assert HASHED_ID.fullmatch(first[0].payload["thread_ref"]) and first[0].payload["thread_ref"] == first[0].idempotency_key
 
 
 def test_the_app_starts_when_the_server_key_file_cant_be_made(tmp_path, monkeypatch):

@@ -26,7 +26,13 @@ KEY_LIMIT = 200  # events keep "<source>:<key>" in 300 characters; a longer Mess
 
 
 def message_key(message_id: str) -> str:
-    return message_id if len(message_id) <= KEY_LIMIT else "sha256:" + hashlib.sha256(message_id.encode()).hexdigest()
+    return message_id if len(message_id) <= KEY_LIMIT else hashed_id(message_id.encode())
+
+
+def hashed_id(data: bytes) -> str:
+    """A stand-in Message-ID made from a hash. It keeps the <left@right> form, so a reply's In-Reply-To and References
+    that carry it are still valid headers."""
+    return f"<sha256.{hashlib.sha256(data).hexdigest()}@athena.invalid>"
 
 
 def tls_context(conn: Connector) -> ssl.SSLContext:
@@ -84,7 +90,7 @@ class Email(Connector):
                         imap.uid("store", uid, "+FLAGS", "(\\Seen)")  # our own mail: nothing to take in
                         continue
                     # Without a Message-ID the message's own bytes name it, so a second read finds the same event.
-                    message_id = (msg.get("Message-ID") or "").strip() or "sha256:" + hashlib.sha256(raw).hexdigest()
+                    message_id = (msg.get("Message-ID") or "").strip() or hashed_id(raw)
                     refs = (msg.get("References") or msg.get("In-Reply-To") or "").split()
                     body = msg.get_body(preferencelist=("plain", "html"))
                     key = message_key(message_id)
