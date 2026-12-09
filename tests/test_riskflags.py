@@ -408,3 +408,31 @@ async def test_reopens_raise_the_flag_after_athena_took_down_its_own_wait_flag(t
         s.get(Case, case_id).waiting_since = None  # someone replied: the wait flag comes down on this tick
     await athena.riskflags.tick()
     assert "reopened 2 times" in flags(athena, case_id)["at_risk"].reason
+
+
+async def test_a_persons_clear_of_a_reopens_flag_survives_a_wait_cycle(tmp_path):
+    athena, _ = build(tmp_path, reopen_threshold=2, long_wait_hours=8)
+    case_id = (await athena.ingest(message_event(body="Hi", thread="r", key="r0", product="Klasio"))).case_id
+    earlier = now() - timedelta(hours=3)
+    with athena.db.session() as s:
+        s.add_all([AuditEvent(org_id="test", case_id=case_id, actor="desk", action="case.reopened", created_at=earlier)
+                   for _ in range(2)])
+        s.get(Case, case_id).waiting_since = None
+    await athena.riskflags.tick()
+    flag = flags(athena, case_id)["at_risk"]
+    athena.riskflags.clear(flag.id, actor="ada", note="handled, the customer is fine")
+    # The customer then waits 9h: the wait rule raises the same at_risk row again ...
+    with athena.db.session() as s:
+        s.get(Case, case_id).waiting_since = now() - timedelta(hours=9)
+    await athena.riskflags.tick()
+    assert flags(athena, case_id)["at_risk"].reason.startswith("The customer has waited")
+    # ... a teammate replies and the wait rule takes its flag down. Ada's clear still holds against the same old reopens.
+    with athena.db.session() as s:
+        s.get(Case, case_id).waiting_since = None
+    await athena.riskflags.tick()
+    assert "at_risk" not in flags(athena, case_id)
+    # A new reopen is new evidence and raises it again.
+    with athena.db.session() as s:
+        s.add(AuditEvent(org_id="test", case_id=case_id, actor="desk", action="case.reopened", created_at=now()))
+    await athena.riskflags.tick()
+    assert "reopened 3 times" in flags(athena, case_id)["at_risk"].reason

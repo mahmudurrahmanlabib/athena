@@ -284,12 +284,28 @@ class RiskFlags:
         return len(cleared)
 
     def _at_risk(self, s: Any) -> dict[str, datetime | None]:
-        """This org's at_risk flags: case id → when a person cleared it (None while it is up). One that Athena took
-        down itself (the wait rule, a migration) counts as no flag: only a person's clear waits for new evidence."""
+        """This org's at_risk flags: case id → when a person last cleared it (None while it is up). Athena's own clears
+        (the wait rule, a migration) don't count: only a person's clear waits for new evidence, and it still holds after
+        the wait rule has raised and cleared the same flag in between."""
         rows = s.execute(select(CaseFlag.case_id, CaseFlag.cleared_at, CaseFlag.cleared_by).where(
             CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk")).all()
-        return {case_id: cleared for case_id, cleared, by in rows
-                if cleared is None or not (by == "riskflags" or (by or "").startswith("migration:"))}
+        out: dict[str, datetime | None] = {}
+        for case_id, cleared, by in rows:
+            if cleared is None:
+                out[case_id] = None
+            elif not _system_clear(by):
+                out[case_id] = cleared
+        # The row only keeps its latest clear, so a person's earlier one is read back from the audit log.
+        clears = s.execute(select(AuditEvent.case_id, AuditEvent.actor, AuditEvent.detail, AuditEvent.created_at)
+                           .join(CaseFlag, CaseFlag.case_id == AuditEvent.case_id).where(
+            CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk", CaseFlag.cleared_at.is_not(None),
+            AuditEvent.org_id == self.org_id, AuditEvent.action == "flag.cleared")).all()
+        for case_id, actor, detail, at in clears:
+            if (detail or {}).get("flag") != "at_risk" or _system_clear(actor) or out.get(case_id, at) is None:
+                continue
+            if case_id not in out or at > out[case_id]:
+                out[case_id] = at
+        return out
 
     @staticmethod
     def _fresh(flagged: dict[str, datetime | None], case_id: str, evidence_at: datetime | None) -> bool:
@@ -370,3 +386,8 @@ def as_dict(f: CaseFlag) -> dict[str, Any]:
             "reason": f.reason, "evidence": f.evidence, "source": f.source, "created_by": f.created_by,
             "created_at": f.created_at.isoformat(timespec="minutes") if f.created_at else None, "routed_to": f.routed_to,
             "cleared_at": f.cleared_at.isoformat(timespec="minutes") if f.cleared_at else None, "cleared_by": f.cleared_by}
+
+
+def _system_clear(actor: str | None) -> bool:
+    """A clear Athena made itself rather than a person: the wait rule or a migration."""
+    return actor == "riskflags" or (actor or "").startswith("migration:")
