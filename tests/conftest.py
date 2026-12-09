@@ -126,6 +126,13 @@ def response(*blocks: Any, stop_reason: str | None = None) -> Any:
 
 
 @pytest.fixture(autouse=True)
+def _server_key(monkeypatch: Any) -> None:
+    """A fake server key for every test, so nothing makes `<data_dir>/secret.key` in the checkout when a config keeps the
+    default ./data. Tests about the key file take it away with monkeypatch.delenv."""
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "fake-test-server-key-" + "k" * 32)
+
+
+@pytest.fixture(autouse=True)
 def _default_permissions() -> Any:
     """Each test starts from the default roles & permissions (permissions.use is process-wide, like scope.use)."""
     from athena import permissions

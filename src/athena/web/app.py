@@ -61,7 +61,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     # From the server key, so a form rendered by one worker (or before a restart) is accepted by another.
     try:
         csrf_secret = athena.secret_box.derive("csrf")
-    except SecretBoxError:
+    except (SecretBoxError, OSError):  # no key, or its file can't be read or made
         log.warning("the server key can't be read: form tokens change on every restart")
         csrf_secret = secrets.token_bytes(32)
 

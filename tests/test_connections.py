@@ -762,3 +762,13 @@ async def test_a_mail_without_a_message_id_gets_the_same_key_every_time(tmp_path
     mail = mail_athena(tmp_path, monkeypatch).connectors.get("mail")
     first, again = await mail.poll(), await mail.poll()
     assert first[0].idempotency_key == again[0].idempotency_key
+
+
+def test_the_app_starts_when_the_server_key_file_cant_be_made(tmp_path, monkeypatch):
+    monkeypatch.delenv("ATHENA_SECRET_KEY", raising=False)
+    cfg = make_config(tmp_path)
+    cfg.database_url = f"sqlite:///{tmp_path / 'athena.db'}"
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    cfg.data_dir = str(blocker / "data")  # a file is in the way
+    create_app(Athena(cfg, client=FakeClient([])), run_loop=False)  # form tokens fall back to a per-process secret
