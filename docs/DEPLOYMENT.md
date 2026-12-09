@@ -158,6 +158,8 @@ Mappings merge and lists replace; `connectors` and `mcp_servers` merge by name, 
 one. Secrets never go into the override: each is a `${ATHENA_CFG_…}` variable in the `.env` beside it (mode 600).
 The previous override and `.env` are kept in `.athena-backups/` (the last 10). `_dashboard: {enabled: false}` in the
 file, or the switch at the top of the page, makes Athena use athena.yaml alone.
+Each Admin save also writes `athena.override.yaml.trusted.json` (hashes, no secrets): where each server and
+connector holding a secret connects as an Admin left it. A Lead's save may not put one of those secrets anywhere else.
 
 Where the files go: beside athena.yaml when its folder is writable, else in `data_dir` (Docker mounts athena.yaml
 read-only, so the override lands in the `athena-data` volume), or wherever `ATHENA_OVERRIDE` points.

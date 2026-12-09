@@ -692,7 +692,7 @@ def override_location(config_file: Path | None, base_raw: dict[str, Any]) -> Pat
     there already, or that folder is writable); else in data_dir (Docker mounts athena.yaml read-only)."""
     if os.environ.get("ATHENA_OVERRIDE"):
         return Path(os.environ["ATHENA_OVERRIDE"]).expanduser()
-    data_dir = Path(str(_interpolate(base_raw.get("data_dir") or "./data"))).expanduser()
+    data_dir = Path(os.environ.get("ATHENA_DATA_DIR") or str(_interpolate(base_raw.get("data_dir") or "./data"))).expanduser()
     if config_file is not None and config_file.exists():
         beside = config_file.parent / OVERRIDE_NAME
         if beside.exists() or (not (data_dir / OVERRIDE_NAME).exists() and _writable_dir(config_file.parent)):

@@ -208,11 +208,16 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             if row is None:
                 raise HTTPException(404, "unknown workflow tool")
             if form.get("remove") == "1":
-                athena.n8n.delete(row, actor=p.id)
+                try:
+                    athena.n8n.delete(row, actor=p.id)
+                except N8nError as e:
+                    return go("/settings/services/n8n", error=str(e), anchor="#tools")
                 return go("/settings/services/n8n", done="removed", anchor="#tools")
             changes: dict[str, Any] = {"enabled": form.get("enabled") == "on"}
             if form.get("level", "") != "":
                 changes["level"] = form["level"]
+            if form.get("secret_env", "").strip():  # renaming a variable saved under the old N8N_ names
+                changes["secret_env"] = form["secret_env"].strip()
             try:
                 athena.n8n.save(changes, actor=p.id, existing=row)
             except (N8nError, ValueError) as e:

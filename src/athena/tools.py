@@ -107,7 +107,7 @@ class Toolbox:
         if ctx.origin in READ_ONLY_ORIGINS and tool.level > Level.READ:
             return ToolOutcome(f"{name} isn't available in a {ctx.origin} run, which only reads. Answer from what you have.", is_error=True)
         if (tool.level > Level.READ or tool.confirm) and ctx.origin not in UNSCOPED_ORIGINS:
-            refusal = _chat_refusal(self.athena, ctx, name, case=bool(tool_input.get("case_id")))
+            refusal = _chat_refusal(self.athena, ctx, name, case=tool_input.get("case_id") or None)
             if refusal:  # a read-only person's chat only reads (round 8): nothing changes, no draft, no approval card
                 return ToolOutcome(refusal, is_error=True)
         summary = None
@@ -181,11 +181,12 @@ class Toolbox:
         return out.content[:300]
 
 
-def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: bool) -> str | None:
+def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: Any) -> str | None:
     """Why the person driving this chat (driver()) may not run a tool that changes something, or None: nobody known
     outside the operator's own editor or terminal (an unmapped Slack user, say), read-only people (Viewers by default),
     people whose role doesn't chat with tools that change things, and, for a tool on a case, people whose role doesn't
-    work cases (Settings → Roles & permissions)."""
+    work cases (Settings → Roles & permissions). /work runs the case's own tools on the right to work cases; anything
+    else it does (an incident, the team channel, the knowledge base) still needs chat tools."""
     p = driver(athena, ctx)
     if p is None:
         if ctx.origin in OPERATOR_ORIGINS:  # the operator's own tools with no `acp: true` reviewer: the gate decides
@@ -194,7 +195,8 @@ def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: bool) ->
     if read_only(p):
         return (f"{read_only_words(p)}, so {name} can't run for them. Answer from what you can read, and tell them "
                 f"{permissions.holders_words('change').replace(' and ', ' or ')} can make the change.")
-    if permissions.lacks(p, "chat_tools"):
+    own_case = bool(ctx.extra.get("work")) and case is not None and case == ctx.case_id
+    if permissions.lacks(p, "chat_tools") and not own_case:  # /work on its case is the right to work cases, below
         return (f"{p.role.capitalize()}s don't make changes from chat here, so {name} can't run for them. Answer from what "
                 "you can read, and tell them to make the change in the Athena tab or ask an Admin.")
     if case and permissions.lacks(p, "work_cases"):
@@ -388,13 +390,15 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
     return snapshot
 
 
-def incident_snapshot(athena: Athena, incident_id: str) -> dict[str, Any]:
+def incident_snapshot(athena: Athena, incident_id: str, scope: Scope | None = None) -> dict[str, Any]:
+    """An incident and its linked cases; with a scope, only the cases that person may see."""
     with athena.db.session() as s:
         inc = s.get(Incident, incident_id)
         if inc is None:
             raise ValueError(f"unknown incident {incident_id}")
         res = list(s.scalars(select(IncidentResource).where(IncidentResource.incident_id == incident_id)))
-        cases = list(s.scalars(select(Case).where(Case.incident_id == incident_id)))
+        linked = select(Case).where(Case.incident_id == incident_id)
+        cases = list(s.scalars(scope.filter_cases(linked) if scope is not None else linked))
     return {
         "id": inc.id, "title": inc.title, "status": inc.status, "severity": inc.severity, "signature": inc.signature,
         "summary": inc.summary, "first_seen": _iso(inc.first_seen), "last_seen": _iso(inc.last_seen),
@@ -534,7 +538,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "last_seen": _iso(x.last_seen)} for x in s.scalars(stmt.order_by(Incident.last_seen.desc()).limit(25))]
 
     async def get_incident(i: dict[str, Any], ctx: ToolContext) -> Any:
-        return incident_snapshot(athena, i["incident_id"])
+        return incident_snapshot(athena, i["incident_id"], tool_scope(athena, ctx))
 
     async def diagnostic(i: dict[str, Any], ctx: ToolContext) -> Any:
         return await run_diagnostic(i["check"], i["target"], athena.config.diagnostics_allow_private_targets)

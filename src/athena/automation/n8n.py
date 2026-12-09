@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..db import Case, now
 from ..db_automation import N8nTool
+from ..identity import normalize_role
 from ..policy import Level
 from ..tooling import Tool, ToolContext
 
@@ -31,10 +32,12 @@ log = logging.getLogger("athena.n8n")
 
 SOURCE = "n8n"
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
-# Only N8N_ variables: a tool's URL is whatever its creator typed, so any other name could send out the key that
-# decrypts every stored secret (ATHENA_SECRET_KEY) or a model's key.
-_ENV = re.compile(r"^N8N_[A-Z0-9_]{1,95}$")
-ENV_WORDS = "secret_env: the NAME of an environment variable that starts with N8N_ (e.g. N8N_REFUND_TOKEN), never the secret"
+# Only ATHENA_N8N_ variables: a tool's URL is whatever its creator typed, so any other name could send out the key that
+# decrypts every stored secret (ATHENA_SECRET_KEY), a model's key, or n8n's own settings (the bundled n8n reads the same
+# .env, so plain N8N_ names include N8N_ENCRYPTION_KEY, which decrypts every credential stored in n8n).
+_ENV = re.compile(r"^ATHENA_N8N_[A-Z0-9_]{1,88}$")
+ENV_WORDS = ("secret_env: the NAME of an environment variable that starts with ATHENA_N8N_ (e.g. ATHENA_N8N_REFUND_TOKEN), "
+             "never the secret")
 _HEADER = re.compile(r"^[A-Za-z0-9-]{1,100}$")
 MAX_RESPONSE_CHARS = 8000
 FIELDS = ("name", "description", "input_schema", "url", "level", "changes_customer_data", "product", "auth_header",
@@ -63,6 +66,10 @@ class N8nTools:
         with self.db.session() as s:
             return list(s.scalars(select(N8nTool).where(N8nTool.org_id == self.org_id).order_by(N8nTool.name)))
 
+    def offered(self) -> list[N8nTool]:
+        """The workflows Athena offers as tools: turned on, and not reading a key under an old N8N_ name."""
+        return [r for r in self.all() if r.enabled and not (r.secret_env and not _ENV.match(r.secret_env))]
+
     def get(self, name_or_id: str) -> N8nTool | None:
         with self.db.session() as s:
             return s.scalars(select(N8nTool).where(N8nTool.org_id == self.org_id,
@@ -74,7 +81,10 @@ class N8nTools:
         if unknown:
             raise N8nError(f"unknown field(s) {sorted(unknown)}")
         merged = {**(_as_dict(existing) if existing else {}), **data}
-        fields = self._validate(merged)
+        # A tool saved before only ATHENA_N8N_ names were allowed can still be turned off or have its level changed.
+        fields = self._validate(merged, keep_env=existing.secret_env if existing else None)
+        if self._not_admin(actor):
+            self._secret_stays(fields, existing)
         try:
             with self.db.session() as s:
                 row = s.get(N8nTool, existing.id) if existing else N8nTool(org_id=self.org_id, created_by=actor)
@@ -94,13 +104,29 @@ class N8nTools:
         with self.db.session() as s:
             return s.get(N8nTool, tool_id)
 
+    def _not_admin(self, actor: str) -> bool:
+        who = self.athena.identity.get(actor)
+        return who is not None and normalize_role(who.role) != "admin"
+
+    def _secret_stays(self, fields: dict[str, Any], existing: N8nTool | None) -> None:
+        """Anyone but an Admin: a tool's secret is sent to its URL, so only an Admin gives a tool a secret (new, changed,
+        or back after it was cleared), and a tool keeping its secret keeps its URL. Clearing it is anyone's."""
+        env = fields["secret_env"]
+        old = (existing.auth_header, existing.secret_env) if existing is not None else (None, None)
+        if env and (fields["auth_header"], env) != old:
+            raise N8nError(f"secret_env: Only Admins give a workflow tool a secret to send ({env})")
+        if env and existing is not None and fields["url"] != existing.url:
+            raise N8nError(f"url: Only Admins move a workflow tool that sends a secret ({env}): the secret goes with it")
+
     def delete(self, row: N8nTool, *, actor: str) -> None:
+        if row.secret_env and self._not_admin(actor):  # deleting it is half of making it again somewhere else
+            raise N8nError(f"Only Admins remove a workflow tool that sends a secret ({row.secret_env})")
         with self.db.session() as s:
             s.delete(s.get(N8nTool, row.id))
         self.db.audit(self.org_id, actor, "n8n_tool.deleted", None, tool=row.name)
         self.reload()
 
-    def _validate(self, d: dict[str, Any]) -> dict[str, Any]:
+    def _validate(self, d: dict[str, Any], *, keep_env: str | None = None) -> dict[str, Any]:
         name = str(d.get("name") or "").strip()
         if not _NAME.match(name):
             raise N8nError("name: lowercase letters, digits and _, starting with a letter (the tool becomes n8n_<name>)")
@@ -125,7 +151,7 @@ class N8nTools:
             raise N8nError("auth_header and secret_env go together: the header's name, and the env var holding its value")
         if auth_header and not _HEADER.match(auth_header):
             raise N8nError("auth_header: a header name such as X-N8N-Token")
-        if secret_env and not _ENV.match(secret_env):
+        if secret_env and secret_env != keep_env and not _ENV.match(secret_env):
             raise N8nError(ENV_WORDS)
         product_id = None
         product_ref = d["product"] if "product" in d else d.get("product_id")  # "product": null clears it
@@ -148,7 +174,9 @@ class N8nTools:
         self.athena.toolbox.unregister_source(SOURCE)
         if not self.enabled:
             return 0
-        rows = [r for r in self.all() if r.enabled]
+        rows = self.offered()
+        for row in [r for r in self.all() if r.enabled and r.id not in {o.id for o in rows}]:
+            log.warning("n8n_%s isn't offered: its secret_env %s doesn't start with ATHENA_N8N_", row.name, row.secret_env)
         for row in rows:
             self.athena.toolbox.register(self._tool(row))
         return len(rows)
@@ -176,8 +204,8 @@ class N8nTools:
             raise PermissionError(f"n8n_{row.name} is only for its product's cases")
         headers = {"Content-Type": "application/json", "User-Agent": "Athena-Support/0.1"}
         if row.auth_header and row.secret_env:
-            if not _ENV.match(row.secret_env):  # a tool saved before only N8N_ names were allowed
-                raise RuntimeError(f"n8n_{row.name} reads {row.secret_env}, which doesn't start with N8N_: "
+            if not _ENV.match(row.secret_env):  # a tool saved before only ATHENA_N8N_ names were allowed
+                raise RuntimeError(f"n8n_{row.name} reads {row.secret_env}, which doesn't start with ATHENA_N8N_: "
                                    "an Admin or Lead changes its secret_env before it runs again")
             secret = os.environ.get(row.secret_env)
             if not secret:
@@ -223,5 +251,9 @@ def _as_dict(row: N8nTool) -> dict[str, Any]:
 
 
 def describe(row: N8nTool) -> dict[str, Any]:
-    return {"id": row.id, "tool": f"n8n_{row.name}", **_as_dict(row), "secret_set": bool(row.secret_env and os.environ.get(row.secret_env)),
+    legacy = bool(row.secret_env and not _ENV.match(row.secret_env))
+    return {"id": row.id, "tool": f"n8n_{row.name}", **_as_dict(row), "offered": bool(row.enabled and not legacy),
+            "secret_set": bool(row.secret_env and not legacy and os.environ.get(row.secret_env)),
+            "secret_note": f"Rename {row.secret_env} to an ATHENA_N8N_ name, in .env and here: until then Athena doesn't "
+                           "offer this workflow" if legacy else "",
             "created_by": row.created_by, "updated_at": row.updated_at.isoformat(timespec="seconds") if row.updated_at else None}

@@ -439,6 +439,7 @@ class People:
         """Apply the drawer's products form; only what changed is written (and audited). Returns what changed. A Lead
         sees every product, so for them only the per-product levels are read."""
         changed: list[str] = []
+        writes: list[Callable[[], None]] = []  # everything is checked first, so a refused part writes nothing
         role = normalize_role(u.role)
         known = {p.id for p in self.athena.products.all()}
         if role in SEE_ALL_ROLES:
@@ -450,13 +451,21 @@ class People:
             if missing:
                 raise AccountError(f"no such product: {', '.join(missing)}")
             if chosen != access_mod.user_projects(self.db, u.id):
-                self.access.set_user_projects(u.id, chosen, by=by)
+                self.access.set_user_projects(u.id, chosen, by=by, dry_run=True)
+                writes.append(lambda: self.access.set_user_projects(u.id, chosen, by=by))
                 changed.append("projects")
             projects = set(chosen) | set(self.team_projects(u.id))
         if role in INBOX_ROLES:
-            wanted = inbox_selection(projects, ticked, inbox_catalog(self.athena))
-            if wanted != access_mod.user_inboxes(self.db, u.id):
-                self.access.set_user_inboxes(u.id, wanted, by=by)
+            catalog = inbox_catalog(self.athena)
+            wanted = inbox_selection(projects, ticked, catalog)
+            stored = access_mod.user_inboxes(self.db, u.id)
+            if not wanted and not stored and "projects" not in changed:
+                pass  # every inbox, ticked as the drawer showed it: unchanged, so nobody narrowed rewrites it as a list
+            elif not wanted and self.access.narrowed_inboxes(by):  # "every inbox" is wider than someone narrowed: say which
+                wanted = sorted(i.name for i in catalog if i.product_id in projects or i.product_id is None)
+            if wanted != stored:
+                self.access.set_user_inboxes(u.id, wanted, by=by, dry_run=True)
+                writes.append(lambda: self.access.set_user_inboxes(u.id, wanted, by=by))
                 changed.append("inboxes")
         cap = ROLE_MAX_LEVEL.get(role, 0)
         if cap:
@@ -472,8 +481,11 @@ class People:
                 if not 0 <= level <= cap:
                     raise AccountError(f"{article(ROLE_LABELS[role]).capitalize()} {ROLE_LABELS[role]} can approve up to L{cap}")
                 if level != self.level_on(u, pid, own, teams)[0]:
-                    self.access.set_level(pid, max_level=level, by=by, user_id=u.id)
+                    self.access.set_level(pid, max_level=level, by=by, user_id=u.id, dry_run=True)
+                    writes.append(lambda pid=pid, level=level: self.access.set_level(pid, max_level=level, by=by, user_id=u.id))
                     changed.append(f"level:{pid}")
+        for write in writes:
+            write()
         return changed
 
     # --- the drawer ---
@@ -1074,11 +1086,17 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         u = people.user(user_id)
         guard(p, u)
         form = await form_of(request, p)
+        self_grant(p, u, form.get("permitted") == "on")
         try:
             set_permission(u, form.get("permitted") == "on", by=p.id)
         except (AccountError, ProfileError) as e:
             return answer(request, user_id, error=str(e))
         return answer(request, user_id, "auto-send")
+
+    def self_grant(p: Principal, u: User, permitted: bool) -> None:
+        """Auto-send sends without a per-reply approval, so nobody allows it for their own replies: someone else does."""
+        if permitted and u.id == p.id and not get_profile(athena.db, u.id).auto_send_permitted:
+            raise HTTPException(403, "someone else allows Athena to send your replies: ask an Admin")
 
     def set_permission(u: User, permitted: bool, *, by: str) -> bool:
         if permitted and (ROLE_MAX_LEVEL.get(u.role, 0) == 0 or u.role == "admin"):
@@ -1182,6 +1200,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         u = need(user_id, p)
         if not isinstance(payload.get("permitted"), bool):
             raise HTTPException(422, "send permitted as true or false")
+        self_grant(p, u, payload["permitted"])
         try:
             set_permission(u, payload["permitted"], by=p.id)
         except (AccountError, ProfileError) as e:

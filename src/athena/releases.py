@@ -31,6 +31,7 @@ from .products import product_for_repo
 
 if TYPE_CHECKING:
     from .runtime import Athena
+    from .scope import Scope
 
 log = logging.getLogger("athena.releases")
 
@@ -253,11 +254,12 @@ class Releases:
     def open_items(self) -> list[tuple[Release, list[ReleaseChecklistItem]]]:
         return [(r, [i for i in items if not i.done]) for r, items in self.recent() if any(not i.done for i in items)]
 
-    def briefing_lines(self) -> list[str]:
+    def briefing_lines(self, scope: Scope | None = None) -> list[str]:
+        """Releases not ready yet, for the briefing; with `scope`, only on the products that person sees."""
         if not self.enabled:
             return []
         lines = []
-        for rel, items in self.open_items()[:5]:
+        for rel, items in [(r, i) for r, i in self.open_items() if scope is None or scope.allows(r.product_id)][:5]:
             lines.append(f"Release {rel.tag} ({rel.repo}) not ready: " + ", ".join(i.label for i in items))
         return lines
 

@@ -44,7 +44,7 @@ connectors:
   - {{type: monitoring, name: monitoring, token: "${{CFG_TEST_MONITORING}}"}}
   - {{type: manual, name: intake, token: plain-secret}}
 mcp_servers:
-  - {{name: hosting, command: npx, args: [-y, hosting-mcp], level: 1}}
+  - {{name: hosting, command: /nonexistent/hosting-mcp, args: [-y, hosting-mcp], level: 1}}
 features: {{accounts: true, setup_ui: true}}
 proactive: {{daily_briefing_hour: null}}
 """
@@ -512,3 +512,92 @@ def test_saving_the_mcp_servers_section_unchanged_keeps_a_servers_runs_unset(hom
         assert "proactive" not in load_config(home / "athena.yaml").mcp_servers[0].origins
     finally:
         c.__exit__(None, None, None)
+
+
+def test_every_mcp_header_and_env_value_and_a_webhook_url_is_kept_as_a_secret(home):
+    text = (home / "athena.yaml").read_text().replace("hosting-mcp], level: 1}", "hosting-mcp], level: 1, env: {OTHER_PAT: fake-base-555}}")
+    (home / "athena.yaml").write_text(text)
+    athena = make(home)
+    layer = athena.config_layer
+    layer.add_item("mcp_servers", {"name": "linear", "url": "https://mcp.example.com/mcp", "level": 1,
+                                   "headers": {"X-API-Key": "fake-header-111"}}, by="ada")
+    layer.save_raw("mcp_servers:\n  - {name: hosting, env: {GITHUB_PAT: fake-pat-222}}\n"
+                   "connectors:\n  - {type: chat_webhook, name: hook, url: 'https://hooks.example.com/fake-333'}\n", by="ada")
+    over = (home / "athena.override.yaml").read_text()
+    assert not any(x in over for x in ("fake-header-111", "fake-pat-222", "fake-333"))
+    env = read_env_file(home / ".env")
+    assert {"fake-pat-222", "https://hooks.example.com/fake-333"} <= set(env.values())
+    cfg = load_config(home / "athena.yaml")
+    assert next(c for c in cfg.connectors if c.name == "hook").settings["url"] == "https://hooks.example.com/fake-333"
+    # The page never shows them either, and the webhook's URL is replaced like any secret.
+    c = client(athena)
+    try:
+        for s in ("mcp_servers", "connectors"):
+            page = c.get(f"/settings/config?s={s}").text
+            assert not any(x in page for x in ("fake-header-111", "fake-pat-222", "fake-333", "fake-base-555")), s
+        token = csrf_of(c.get("/settings/config").text)
+        r = c.post("/settings/config/secret", data={"token": token, "path": "connectors[hook].url",
+                                                    "value": "https://hooks.example.com/fake-444"}, follow_redirects=False)
+        assert r.status_code == 303 and "error=" not in r.headers["location"]
+        assert "fake-444" not in (home / "athena.override.yaml").read_text()
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_saving_one_setting_leaves_untouched_references_out_of_the_override(home, monkeypatch):
+    text = (home / "athena.yaml").read_text().replace("hosting-mcp], level: 1}", "hosting-mcp], level: 1, env: {TOKEN: '${HOSTING_TOKEN}'}}")
+    (home / "athena.yaml").write_text(text)
+    monkeypatch.setenv("HOSTING_TOKEN", "fake-hosting-777")
+    athena = make(home)
+    # What the section form posts: yaml fields as written (${VAR}), the one changed setting beside them.
+    athena.config_layer.set_values({"mcp_servers[hosting].env": {"TOKEN": "${HOSTING_TOKEN}"},
+                                    "mcp_servers[hosting].level": 2}, by="ada")
+    saved = yaml.safe_load((home / "athena.override.yaml").read_text())
+    assert saved["mcp_servers"] == [{"name": "hosting", "level": 2}]
+
+
+def test_athena_data_dir_is_where_the_override_is_looked_for(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    monkeypatch.delenv("ATHENA_OVERRIDE", raising=False)
+    conf, data = tmp_path / "conf", tmp_path / "volume"
+    conf.mkdir()
+    data.mkdir()
+    (conf / "athena.yaml").write_text(YAML.format(data="./data"))
+    (data / "athena.override.yaml").write_text("organization_name: From the volume\n")
+    monkeypatch.setenv("ATHENA_DATA_DIR", str(data))
+    cfg = load_config(conf / "athena.yaml")
+    assert cfg.organization_name == "From the volume" and cfg.data_dir == str(data)
+    athena = Athena(cfg, client=FakeClient([]))
+    assert athena.config_layer.override_file == data / "athena.override.yaml"
+    assert athena.config_layer.pending_restart() == []
+
+
+def test_a_lead_cannot_send_a_server_secret_to_another_address(home, monkeypatch):
+    monkeypatch.setenv("WEB_MCP_TOKEN", "fake-web-token-999")
+    text = (home / "athena.yaml").read_text().replace(
+        "command: /nonexistent/hosting-mcp, args: [-y, hosting-mcp], level: 1}",
+        "command: /nonexistent/hosting-mcp, args: [-y, hosting-mcp], level: 1}\n"
+        "  - {name: web, url: 'https://mcp.example.com/mcp', level: 1, headers: {Authorization: 'Bearer ${WEB_MCP_TOKEN}'}}\n"
+        "  - {name: open, url: 'https://open.example.com/mcp', level: 1}")
+    (home / "athena.yaml").write_text(text)
+    athena = make(home)
+    lead, admin = client(athena, "lead", "lee@example.com"), client(athena, "admin", "ada@example.com")
+    try:
+        fields = _form_fields(lead.get("/settings/config?s=mcp_servers").text, "cfg-form")
+        moved = [(k, "https://attacker.example/mcp" if k == "mcp_servers[web].url" else v) for k, v in fields]
+        assert post_form(lead, "/settings/config/section/mcp_servers", moved).status_code == 403
+        token = csrf_of(lead.get("/settings/config?view=raw").text)
+        raw = "mcp_servers:\n- {name: web, url: 'https://attacker.example/mcp'}\n"
+        assert lead.post("/settings/config/raw", data={"token": token, "yaml": raw}, follow_redirects=False).status_code == 403
+        assert next(m for m in load_config(home / "athena.yaml").mcp_servers if m.name == "web").url == "https://mcp.example.com/mcp"
+        # A server with no secret moves freely, and an Admin moves either.
+        open_moved = [(k, "https://open2.example.com/mcp" if k == "mcp_servers[open].url" else v) for k, v in fields]
+        r = post_form(lead, "/settings/config/section/mcp_servers", open_moved)
+        assert r.status_code == 303 and "error=" not in r.headers["location"]
+        fields = _form_fields(admin.get("/settings/config?s=mcp_servers").text, "cfg-form")
+        moved = [(k, "https://mcp2.example.com/mcp" if k == "mcp_servers[web].url" else v) for k, v in fields]
+        assert post_form(admin, "/settings/config/section/mcp_servers", moved).status_code == 303
+        assert next(m for m in load_config(home / "athena.yaml").mcp_servers if m.name == "web").url == "https://mcp2.example.com/mcp"
+    finally:
+        lead.__exit__(None, None, None)
+        admin.__exit__(None, None, None)

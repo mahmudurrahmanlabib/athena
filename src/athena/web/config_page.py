@@ -23,8 +23,22 @@ from starlette.background import BackgroundTask
 
 from .. import config_layer as cl
 from .. import restart
-from ..config import FEATURES, REMOVE_KEY, item_key
-from ..config_layer import ITEM_FIELD, LIVE, ConfigError, FieldSpec, Form, Item, path_str, raw_get
+from ..config import FEATURES, item_key
+from ..config_layer import (
+    ITEM_FIELD,
+    LIVE,
+    PROGRAMS_WORDS,
+    REFS_WORDS,
+    RUNS_PROGRAMS,
+    ConfigError,
+    FieldSpec,
+    Form,
+    Item,
+    path_str,
+    programs,
+    raw_get,
+    ref_leaves,
+)
 from ..identity import Principal
 from ..readiness import waiting_for
 from .ui import ICONS, SettingsLink, add_settings_link
@@ -37,32 +51,6 @@ if TYPE_CHECKING:
 ICONS.setdefault("sliders", '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>')
 add_settings_link(SettingsLink("config", "Configuration", "/settings/config", icon="sliders", order=75,
                                section="system", desc="Every athena.yaml setting, changed here."))
-
-# Settings that name a program Athena starts: an MCP server's (or a freescout_mcp connector's) command, args and env,
-# and the claude/codex binary of the CLI providers. Only an Admin adds or changes them: a Lead never makes Athena run
-# something an Admin didn't choose. A new setting that names a binary, script or path to execute belongs here.
-RUNS_PROGRAMS = ("mcp_servers.*.command", "mcp_servers.*.args", "mcp_servers.*.env", "connectors.*.command",
-                 "connectors.*.args", "connectors.*.env", "model.cli_path", "models.*.cli_path")
-PROGRAMS_WORDS = "Only Admins add or change what Athena runs (MCP server commands, the CLI path)"
-
-
-def programs(tree: Any) -> dict[str, Any]:
-    """What in these settings (athena.yaml's shape, or the override's) names a program Athena starts, by its path:
-    mcp_servers[hosting].command, model.cli_path, models[fast].cli_path. Empty values start nothing and are left out."""
-    out: dict[str, Any] = {}
-    if not isinstance(tree, dict):
-        return out
-    for pattern in RUNS_PROGRAMS:
-        top, *rest = pattern.split(".")
-        node = tree.get(top)
-        if rest[0] == "*":
-            for x in node if isinstance(node, list) else []:
-                if isinstance(x, dict) and not x.get(REMOVE_KEY) and x.get(rest[1]):
-                    out[f"{top}[{item_key(x, ITEM_FIELD[top])}].{rest[1]}"] = x[rest[1]]
-        elif isinstance(node, dict) and node.get(rest[0]):
-            out[pattern] = node[rest[0]]
-    return out
-
 
 SOURCE_TONE = {"dashboard": "info", "environment": "muted", "athena.yaml": "", "setup wizard": "", "default": "muted"}
 ITEM_TITLE = {"models": ("label", "id"), "reviewers": ("name", "id"), "mcp_servers": ("name",), "connectors": ("name", "type")}
@@ -111,7 +99,7 @@ def connector_specs(item: dict[str, Any]) -> list[FieldSpec]:
         if name in ("type", "name", "enabled"):
             continue
         spec = FieldSpec(path=f"connectors.*.{name}", name=name, kind="yaml")
-        if cl.is_secret_name(name) and (isinstance(value, str) or value is None):
+        if cl.is_secret_path(["connectors", Item(""), name], item.get("type")) and (isinstance(value, str) or value is None):
             spec.kind = "secret"
         elif isinstance(value, bool):
             spec.kind = "toggle"
@@ -192,6 +180,28 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         if any(v != now.get(k) for k, v in asked.items()):
             raise HTTPException(403, PROGRAMS_WORDS)
 
+    def refs_guard(p: Principal, wanted: Any, *before: Any) -> None:
+        """A ${VAR} is filled in from the server's environment, where every secret is: only an Admin adds one, or a Lead
+        could name ATHENA_SECRET_KEY in a plain setting and read it back. One already there, left as it is, is fine."""
+        if p.role == "admin":
+            return
+        if cl.new_refs(wanted, *before):
+            raise HTTPException(403, REFS_WORDS)
+
+    def programs_path_guard(p: Principal, path: str | None, section: str | None = None) -> None:
+        """A secret replaced, or a setting or section reset, inside what starts a program: an Admin's too. A reset
+        counts as a change: it puts back athena.yaml's command in place of the one an Admin chose."""
+        if p.role == "admin":
+            return
+        if path and cl.runs_program(path):
+            raise HTTPException(403, PROGRAMS_WORDS)
+        override = layer.read_override()
+        over = [*programs(override), *cl.removed_programs(override, layer.read_base())]
+        tops = {spec.path for spec in cl.section(section)["fields"]} if section else set()
+        for k in over:
+            if path and (k == path or k.startswith((path + ".", path + "["))) or k.split(".")[0].split("[")[0] in tops:
+                raise HTTPException(403, PROGRAMS_WORDS)
+
     async def posted(request: Request, p: Principal) -> Form:
         form = await request.form()
         items = [(k, v) for k, v in form.multi_items() if isinstance(v, str)]
@@ -234,6 +244,9 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
             src = self.source(segs)
             value = raw_get(self.running if src["source"] == "setup wizard" else self.eff, segs)
             value = None if value is cl.MISSING else value
+            raw = raw_get(self.raw, segs)
+            if spec.kind in ("text", "long", "lines") and ref_leaves(raw):  # ${VAR} as written: its value may be a secret
+                value = raw
             if spec.kind == "number" and isinstance(value, float) and value.is_integer():
                 value = int(value)  # 48, not 48.0
             f: dict[str, Any] = {"kind": spec.kind, "path": path, "id": slug(path), "label": spec.label, "help": spec.help,
@@ -245,7 +258,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 f["text"] = "\n".join(str(x) for x in value or [])
             elif spec.kind == "yaml":
                 raw = raw_get(self.raw, segs)
-                f["text"] = cl.snippet(value if raw is cl.MISSING else raw)
+                f["text"] = cl.snippet(value if raw is cl.MISSING else raw, str(segs[-1]) in cl.SECRET_PARENTS)
             elif spec.kind == "secret":
                 f["set"] = bool(value)
                 f["form"] = "sf-" + f["id"]
@@ -399,6 +412,10 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
             cl.section(key)
             values = collect(key, form)
             programs_guard(p, None, before, values=values, also=(layer.merged_raw(),))
+            raw_now = layer.merged_raw()
+            refs_guard(p, values, {path: raw_get(raw_now, cl.parse_path(path)) for path in values})
+            if p.role != "admin" and cl.moves_refs(values, raw_now):
+                raise HTTPException(403, cl.MOVES_REFS_WORDS)
             changed = layer.set_values(values, by=p.id)
         except ConfigError as e:
             return go(key, error=str(e), field=e.path)
@@ -412,6 +429,11 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         form = await posted(request, p)
         path, section = form.get("path") or "", form.get("s") or None
         reviewers_guard(p, path)
+        try:
+            if not (form.get("key") and cl.pattern_of(cl.parse_path(path)) in cl.KEY_REFS):  # a pasted key: Athena names it
+                programs_path_guard(p, path)
+        except ConfigError as e:
+            return go(section, error=str(e), field=path)
         before = layer.effective().model_dump(mode="json")
         try:
             if form.get("key"):
@@ -433,6 +455,10 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         form = await posted(request, p)
         section = form.get("s") or None
         reviewers_guard(p, form.get("section"), form.get("path"))
+        try:
+            programs_path_guard(p, form.get("path"), form.get("section"))
+        except ConfigError as e:
+            return go(section, error=str(e))
         before = layer.effective().model_dump(mode="json")
         try:
             if form.get("section"):
@@ -465,6 +491,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 if not isinstance(value, dict):
                     raise ConfigError("Describe the new item as YAML settings, like the example")
                 programs_guard(p, {top: [value]}, {})  # a new item: anything it would run is new
+                refs_guard(p, value)
                 layer.add_item(top, value, by=p.id)
                 audit(p, "config.item_added", top=top, key=item_key(value, ITEM_FIELD.get(top, "name")))
         except ConfigError as e:
@@ -475,6 +502,8 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     @app.post("/settings/config/switch", include_in_schema=False)
     async def switch(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
+        if p.role != "admin":  # off, every Admin override goes at once (a removed server back, a command undone)
+            raise HTTPException(403, "Only Admins turn the override on or off")
         on = form.get("enabled") == "on"
         before = layer.effective().model_dump(mode="json")
         try:
@@ -499,11 +528,17 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 if wanted.get("reviewers") != over.get("reviewers"):
                     reviewers_guard(p, "reviewers")
                 programs_guard(p, wanted, over)
+                if cl.removed_programs(over, base := layer.read_base()) - cl.removed_programs(wanted, base):
+                    raise HTTPException(403, PROGRAMS_WORDS)
+                refs_guard(p, wanted, over, layer.read_base())
+                now = layer.merged_raw()
+                if cl.moves_refs(cl.addresses(layer.merged_raw(over=wanted)), now):
+                    raise HTTPException(403, cl.MOVES_REFS_WORDS)
         before = layer.effective().model_dump(mode="json")
         try:
             moved = layer.save_raw(text, by=p.id)
         except ConfigError as e:
-            return raw_page(request, p, status=422, text=text, error=str(e))
+            return raw_page(request, p, status=403 if isinstance(e, cl.NotAllowed) else 422, text=text, error=str(e))
         layer.apply_live(athena, before)
         audit(p, "config.raw_saved", secrets_moved=moved)
         return RedirectResponse(f"/settings/config?view=raw&saved={'moved' if moved else 'raw'}", status_code=303)

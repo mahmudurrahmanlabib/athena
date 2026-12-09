@@ -86,7 +86,8 @@ def test_secrets_are_encrypted_at_rest_and_masked_in_the_api(athena):
 def test_a_masked_secret_sent_back_keeps_the_stored_one(athena):
     store = athena.connector_store
     store.create(type="fake", name="desk2", settings={"api_key": TOKEN, "url": "https://a.example.com"}, by="ada")
-    store.update("desk2", by="ada", settings={"api_key": "••••1706", "url": "https://b.example.com"})
+    store.update("desk2", by="ada", settings={"api_key": "••••1706", "url": "https://b.example.com"},
+                 admin=True)  # moving it with its key is an Admin's (what the API passes for one)
     assert store.get("desk2").secrets == {"api_key": TOKEN}
     store.update("desk2", by="ada", settings={"api_key": "fk_live_new_value_0000"})
     assert store.get("desk2").secrets == {"api_key": "fk_live_new_value_0000"}

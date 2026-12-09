@@ -70,7 +70,10 @@ def automation_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIR
         row = athena.n8n.get(tool)
         if row is None:
             raise HTTPException(404, "unknown workflow tool")
-        athena.n8n.delete(row, actor=r.id)
+        try:
+            athena.n8n.delete(row, actor=r.id)
+        except N8nError as e:
+            raise HTTPException(403, str(e)) from e
 
     # ----- per-product action levels --------------------------------------------------
 

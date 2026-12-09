@@ -484,3 +484,32 @@ def test_access_page_sets_temporary_password_hours_and_gravatar(athena, ada):
     assert s.temp_password_hours == 24 and s.gravatar_lookup is False and s.totp_allowed
     athena.accounts.create(email="new@example.com", role="viewer", by="ada")
     assert "(24 hours)" in ada.post("/settings/users", data={"token": token, "email": "two@example.com", "role": "viewer"}).text
+
+
+def test_nobody_lets_athena_send_their_own_replies_without_someone_else_saying_so(athena):
+    """A Lead passes the People area, but allowing Athena to send their own replies is someone else's call."""
+    update_profile(athena.db, "kim", by="ada", auto_send_permitted=False)  # an Admin stopped it
+    kim = _client(athena, "kim")
+    try:
+        r = kim.put("/api/users/kim/auto-send-permission", json={"permitted": True})
+        assert r.status_code == 403 and get_profile(athena.db, "kim").auto_send_permitted is False
+        r = kim.post("/settings/users/kim/auto-send", headers=FETCH, data={"token": _token(kim), "permitted": "on"})
+        assert r.status_code == 403 and get_profile(athena.db, "kim").auto_send_permitted is False
+        assert kim.put("/api/users/sam/auto-send-permission", json={"permitted": True}).status_code == 200  # others still
+        update_profile(athena.db, "kim", by="ada", auto_send_permitted=True)
+        assert kim.put("/api/users/kim/auto-send-permission", json={"permitted": False}).status_code == 200  # stepping back is fine
+        assert get_profile(athena.db, "kim").auto_send_permitted is False
+    finally:
+        kim.__exit__(None, None, None)
+
+
+def test_a_refused_level_leaves_the_persons_products_and_inboxes_as_they_were(athena, ada):
+    klasio, dokan = _pid(athena, "klasio"), _pid(athena, "dokan")
+    token = _token(ada)
+    r = ada.post("/settings/users/sam/projects", headers=FETCH, data={"token": token, "project": [klasio], "inbox": ["klasio-chat"]})
+    assert r.json()["ok"]
+    before = access_mod.user_projects(athena.db, "sam"), access_mod.user_inboxes(athena.db, "sam")
+    r = ada.post("/settings/users/sam/projects", headers=FETCH,
+                 data={"token": token, "project": [klasio, dokan], "inbox": ["dokan-mail"], f"level:{dokan}": "4"})
+    assert r.status_code == 422  # an Engineer approves up to L3: the whole save is refused, before any of it is written
+    assert (access_mod.user_projects(athena.db, "sam"), access_mod.user_inboxes(athena.db, "sam")) == before

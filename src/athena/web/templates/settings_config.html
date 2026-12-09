@@ -17,7 +17,7 @@
     <span class="cfg-switch-head" id="switch-label">Overrides athena.yaml</span>
     <span>{% if enabled %}On: what you change here wins over athena.yaml when Athena starts.{% else %}Off: Athena reads athena.yaml alone and ignores the override. Settings show read-only.{% endif %}</span>
   </div>
-  <label class="toggle"><input type="checkbox" role="switch" name="enabled" value="on" aria-labelledby="switch-label"{% if enabled %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span></label>
+  <label class="toggle"><input type="checkbox" role="switch" name="enabled" value="on" aria-labelledby="switch-label"{% if enabled %} checked{% endif %}{% if me.role != 'admin' %} disabled title="Only Admins turn the override on or off"{% endif %}><span class="toggle-track" aria-hidden="true"></span></label>
   <noscript><button class="sm">Save</button></noscript>
 </form>
 

@@ -21,7 +21,7 @@ from conftest import FakeClient, make_config, message_event
 
 REFUND = {"name": "refund", "description": "Refund the customer's last payment through the billing system.",
           "url": "https://n8n.example.com/webhook/refund", "level": 4, "changes_customer_data": True, "product": "klasio",
-          "auth_header": "X-N8N-Token", "secret_env": "N8N_REFUND_TOKEN",
+          "auth_header": "X-N8N-Token", "secret_env": "ATHENA_N8N_REFUND_TOKEN",
           "input_schema": {"type": "object", "properties": {"order_id": {"type": "string"}, "reason": {"type": "string"}},
                            "required": ["order_id"]}}
 LOOKUP = {"name": "licence_lookup", "description": "Look up a customer's licence status and plan by email.",
@@ -42,7 +42,7 @@ class FakeN8n:
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    monkeypatch.setenv("N8N_REFUND_TOKEN", "n8n-secret")
+    monkeypatch.setenv("ATHENA_N8N_REFUND_TOKEN", "n8n-secret")
     cfg = make_config(tmp_path, products=["Klasio", "Other"], features={"n8n_tools": True, "product_levels": True})
     athena = Athena(cfg, client=FakeClient([]))
     fake = FakeN8n()
@@ -59,24 +59,24 @@ async def case_on(athena: Athena, product: str, thread: str = "t1") -> str:
 def test_workflow_registration_is_validated(setup):
     athena, _ = setup
     with pytest.raises(N8nError, match="L4 at least"):
-        athena.n8n.save({**REFUND, "level": 3}, actor="lead")
+        athena.n8n.save({**REFUND, "level": 3}, actor="test")
     with pytest.raises(N8nError, match="NAME of an environment variable"):
-        athena.n8n.save({**REFUND, "secret_env": "n8n-secret-value"}, actor="lead")
+        athena.n8n.save({**REFUND, "secret_env": "n8n-secret-value"}, actor="test")
     with pytest.raises(N8nError, match="no credentials in the URL"):
-        athena.n8n.save({**LOOKUP, "url": "https://user:pw@n8n.example.com/webhook/x"}, actor="lead")
+        athena.n8n.save({**LOOKUP, "url": "https://user:pw@n8n.example.com/webhook/x"}, actor="test")
     with pytest.raises(N8nError, match="lowercase"):
-        athena.n8n.save({**LOOKUP, "name": "Licence Lookup"}, actor="lead")
+        athena.n8n.save({**LOOKUP, "name": "Licence Lookup"}, actor="test")
     with pytest.raises(N8nError, match="unknown field"):
-        athena.n8n.save({**LOOKUP, "token": "x"}, actor="lead")
-    tool = athena.n8n.save(LOOKUP, actor="lead")
+        athena.n8n.save({**LOOKUP, "token": "x"}, actor="test")
+    tool = athena.n8n.save(LOOKUP, actor="test")
     assert tool.input_schema["additionalProperties"] is False and "n8n_licence_lookup" in athena.toolbox.tools
     with pytest.raises(N8nError, match="already exists"):
-        athena.n8n.save(LOOKUP, actor="lead")
+        athena.n8n.save(LOOKUP, actor="test")
 
 
 async def test_a_refund_runs_only_after_an_l4_approval(setup):
     athena, fake = setup
-    athena.n8n.save(REFUND, actor="lead")
+    athena.n8n.save(REFUND, actor="test")
     case_id = await case_on(athena, "Klasio")
     out = await athena.toolbox.call("n8n_refund", {"order_id": "A-1001", "reason": "double charge"},
                                     ToolContext(origin="proactive", case_id=case_id))
@@ -101,7 +101,7 @@ async def test_a_refund_runs_only_after_an_l4_approval(setup):
 
 async def test_a_low_level_lookup_runs_directly_and_is_redacted(setup):
     athena, fake = setup
-    athena.n8n.save(LOOKUP, actor="lead")
+    athena.n8n.save(LOOKUP, actor="test")
     case_id = await case_on(athena, "Other")
     out = await athena.toolbox.call("n8n_licence_lookup", {"email": "priya@example.com"}, ToolContext(case_id=case_id))
     assert not out.is_error and out.queued_draft is None and "LTD tier 3" in out.content
@@ -112,7 +112,7 @@ async def test_a_low_level_lookup_runs_directly_and_is_redacted(setup):
 
 async def test_a_product_tool_refuses_other_products(setup):
     athena, fake = setup
-    athena.n8n.save({**LOOKUP, "product": "klasio"}, actor="lead")
+    athena.n8n.save({**LOOKUP, "product": "klasio"}, actor="test")
     other = await case_on(athena, "Other")
     out = await athena.toolbox.call("n8n_licence_lookup", {"email": "a@b.c"}, ToolContext(case_id=other))
     assert out.is_error and "only for its product" in out.content and fake.calls == []
@@ -120,7 +120,7 @@ async def test_a_product_tool_refuses_other_products(setup):
 
 async def test_off_without_the_flag(tmp_path):
     athena = Athena(make_config(tmp_path, products=["Klasio"]), client=FakeClient([]))
-    athena.n8n.save(LOOKUP, actor="lead")  # stored, but not a tool until the flag is on
+    athena.n8n.save(LOOKUP, actor="test")  # stored, but not a tool until the flag is on
     assert "n8n_licence_lookup" not in athena.toolbox.tools
     athena.config.features["n8n_tools"] = True
     athena.n8n.reload()
@@ -143,7 +143,7 @@ async def test_a_product_override_moves_a_tool_behind_approval(setup):
 
 async def test_customer_messages_and_privileged_actions_keep_their_floor(setup):
     athena, _ = setup
-    athena.n8n.save(REFUND, actor="lead")
+    athena.n8n.save(REFUND, actor="test")
     klasio = athena.products.resolve("klasio")
     with pytest.raises(LevelError, match="can't go below L3"):
         athena.levels.set(klasio.id, "draft:reply", 2, actor="lead")

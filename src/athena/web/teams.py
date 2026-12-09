@@ -51,12 +51,18 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         check_csrf(p, str(form.get("token", "")))
         return {k: [str(v) for v in form.getlist(k)] for k in form}
 
-    def save_levels(form: dict[str, list[str]], *, by: str, user_id: str | None = None, team_id: str | None = None) -> None:
+    def levels_of(form: dict[str, list[str]]) -> dict[str, int | None]:
+        """The per-product levels a form sets: product id -> level, or None to remove it."""
+        return {k[6:]: int(v[-1].strip()) if v[-1].strip() else None for k, v in form.items() if k.startswith("level:")}
+
+    def save_levels(form: dict[str, list[str]], *, by: str, user_id: str | None = None, team_id: str | None = None,
+                    dry_run: bool = False, checked: bool = False) -> None:
         for key, values in form.items():
             if not key.startswith("level:"):
                 continue
             raw = values[-1].strip()
-            access.set_level(key[6:], max_level=int(raw) if raw else None, by=by, user_id=user_id, team_id=team_id)
+            access.set_level(key[6:], max_level=int(raw) if raw else None, by=by, user_id=user_id, team_id=team_id,
+                             dry_run=dry_run, checked=checked)
 
     # ----- console --------------------------------------------------------------------
 
@@ -178,11 +184,18 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             if form.get("delete"):
                 access.delete_team(team_id, by=p.id)
                 return RedirectResponse("/settings/teams?done=deleted", status_code=303)
+            # Every part is checked before any is saved, so a refused part leaves the team as it was. Whether the
+            # person's own level rises is a question for the whole save (joining and lowering the level in one save
+            # doesn't), so the parts leave it to check_team_save.
+            access.set_members(team_id, form.get("members", []), by=p.id, dry_run=True, checked=True)
+            access.set_products(team_id, form.get("products", []), by=p.id, dry_run=True)
+            save_levels(form, by=p.id, team_id=team_id, dry_run=True, checked=True)
+            access.check_team_save(team_id, form.get("members", []), levels_of(form), by=p.id)
             if form.get("name"):
                 access.rename_team(team_id, form["name"][-1], by=p.id)
-            access.set_members(team_id, form.get("members", []), by=p.id)
+            access.set_members(team_id, form.get("members", []), by=p.id, checked=True)
             access.set_products(team_id, form.get("products", []), by=p.id)
-            save_levels(form, by=p.id, team_id=team_id)
+            save_levels(form, by=p.id, team_id=team_id, checked=True)
         except (AccountError, ValueError) as e:
             return RedirectResponse(f"/settings/teams/{team_id}?error={quote(str(e))}", status_code=303)
         return RedirectResponse(f"/settings/teams/{team_id}?done=saved", status_code=303)
@@ -193,8 +206,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         try:
             if accounts.get(user_id) is None:
                 raise AccountError("no such account")
-            access.set_user_teams(user_id, form.get("teams", []), by=p.id)
-            save_levels(form, by=p.id, user_id=user_id)
+            access.set_user_teams(user_id, form.get("teams", []), by=p.id, dry_run=True, checked=True)
+            save_levels(form, by=p.id, user_id=user_id, dry_run=True, checked=True)
+            access.check_user_save(user_id, form.get("teams", []), levels_of(form), by=p.id)  # the whole save
+            access.set_user_teams(user_id, form.get("teams", []), by=p.id, checked=True)
+            save_levels(form, by=p.id, user_id=user_id, checked=True)
         except (AccountError, ValueError) as e:
             if wants_json(request):
                 return JSONResponse({"ok": False, "error": str(e)}, status_code=422)
@@ -213,6 +229,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     @app.post("/api/teams", tags=["teams"], status_code=201)
     async def api_create_team(payload: dict[str, Any], p: Principal = Depends(admin)) -> dict[str, Any]:
         try:
+            _apply("", payload, p.id, dry_run=True)  # a new team: nothing in it yet
             team = access.create_team(str(payload.get("name", "")), by=p.id)
             _apply(team.id, payload, p.id)
         except AccountError as e:
@@ -225,6 +242,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if team is None:
             raise HTTPException(404, "no such team")
         try:
+            _apply(team.id, payload, p.id, dry_run=True)  # every part checked before any is written
             if payload.get("name"):
                 access.rename_team(team.id, str(payload["name"]), by=p.id)
             _apply(team.id, payload, p.id)
@@ -240,11 +258,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(404, str(e)) from None
         return {"deleted": team_id}
 
-    def _apply(team_id: str, payload: dict[str, Any], by: str) -> None:
+    def _apply(team_id: str, payload: dict[str, Any], by: str, *, dry_run: bool = False) -> None:
         if "members" in payload:
-            access.set_members(team_id, [str(x) for x in payload["members"] or []], by=by)
+            access.set_members(team_id, [str(x) for x in payload["members"] or []], by=by, dry_run=dry_run)
         if "products" in payload:
-            access.set_products(team_id, [str(x) for x in payload["products"] or []], by=by)
+            access.set_products(team_id, [str(x) for x in payload["products"] or []], by=by, dry_run=dry_run)
 
     @app.put("/api/users/{user_id}/teams", tags=["teams"])
     async def api_user_teams(user_id: str, payload: dict[str, Any], p: Principal = Depends(admin)) -> dict[str, Any]:

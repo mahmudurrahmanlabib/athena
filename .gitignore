@@ -13,5 +13,6 @@ data/
 .env
 athena.yaml
 athena.override.yaml
+athena.override.yaml.trusted.json
 .athena-backups/
 .DS_Store
