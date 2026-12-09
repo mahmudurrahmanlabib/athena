@@ -758,7 +758,14 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
             case = verified_case(s)
             if case is None:
                 return {"result": "I couldn't verify that case."}
-            s.add(Message(case_id=case.id, direction="inbound", author="voice caller", body=str(p.get("note", ""))[:4000]))
+            note = str(p.get("note", ""))[:4000]
+            if status_only:
+                # Knowing the case's email doesn't prove who is calling: the team reads it as a note, and the AI doesn't
+                # answer it as the customer's own message.
+                s.add(Message(case_id=case.id, direction="internal", author="voice caller",
+                              body=f"From a caller who gave the case's email (not verified): {note}"))
+                return {"result": "I've added that to your case for the team."}
+            s.add(Message(case_id=case.id, direction="inbound", author="voice caller", body=note))
             case.needs_attention, case.last_inbound_at = True, now()
             return {"result": "I've added that to your case."}
     if tool == "search_product_knowledge":
@@ -780,7 +787,8 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
         with athena.db.session() as s:
             known = verified_case(s)
             case_id = known.id if known is not None else None
-            taken = bool(claimed) and s.scalars(select(Case.id).join(Customer, Customer.id == Case.customer_id).where(
+            # The case's own customer email is theirs to give, whatever other cases they have.
+            taken = known is None and bool(claimed) and s.scalars(select(Case.id).join(Customer, Customer.id == Case.customer_id).where(
                 Customer.org_id == org, Customer.email == claimed.lower(), Case.source != "voice")).first() is not None
         email = None if taken else (claimed or None)
         if taken:
