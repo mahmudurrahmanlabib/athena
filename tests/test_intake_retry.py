@@ -233,3 +233,17 @@ def audits(athena: Athena) -> list[AuditEvent]:
         for r in rows:
             s.expunge(r)
         return rows
+
+
+def test_the_processing_migration_leaves_events_taken_in_after_it_started_to_be_handled(athena):
+    import importlib
+
+    with athena.db.session() as s:
+        s.add_all([Event(id="old", event_type="message.received", org_id="test", source="desk", idempotency_key="desk:old",
+                         created_at=now() - timedelta(days=1)),
+                   Event(id="new", event_type="message.received", org_id="test", source="desk", idempotency_key="desk:new",
+                         created_at=now() + timedelta(minutes=1))])  # recorded by a process that finished migrating first
+    importlib.import_module("athena.migrations.1201_event_processing").upgrade(athena.db.engine)
+    with athena.db.session() as s:
+        done = {e.id: e.processed_at is not None for e in s.scalars(select(Event).where(Event.id.in_(["old", "new"])))}
+    assert done == {"old": True, "new": False}

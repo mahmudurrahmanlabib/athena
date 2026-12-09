@@ -379,3 +379,18 @@ async def test_a_cleared_at_risk_flag_comes_back_only_on_new_reopens_or_scores(t
         s.get(CsatResponse, s.scalars(select(CsatResponse.id).where(CsatResponse.case_id == rated)).one()).answered_at = later
     await athena.riskflags.tick()
     assert "reopened 3 times" in flags(athena, reopened)["at_risk"].reason and "at_risk" in flags(athena, rated)
+
+
+async def test_the_wait_flag_migration_stamps_the_clear_in_utc(tmp_path):
+    import importlib
+
+    athena, _ = build(tmp_path)
+    case_id = (await athena.ingest(message_event(body="Any update?", product="Klasio"))).case_id
+    with athena.db.session() as s:
+        s.add(CaseFlag(org_id="test", case_id=case_id, type="at_risk", reason="The customer has waited 300h for our reply.",
+                       evidence=["x"], source="rule"))
+    before = now()
+    importlib.import_module("athena.migrations.1203_clear_stale_wait_flags").upgrade(athena.db.engine)
+    with athena.db.session() as s:
+        flag = s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id)).one()
+    assert before - timedelta(seconds=1) <= flag.cleared_at <= now() + timedelta(seconds=1)
