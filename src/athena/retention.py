@@ -268,7 +268,7 @@ class Retention:
                 want = email.strip().lower()
                 rows = s.execute(select(Event.id, Event.payload).where(
                     Event.org_id == self.org_id, cast(Event.payload, String).ilike(f"%{_like(email)}%", escape="\\"))).all()
-                ids = [eid for eid, payload in rows if _event_email(payload) == want]
+                ids = [eid for eid, payload in rows if want in _event_emails(payload)]
                 if ids:
                     events = s.execute(delete(Event).where(Event.id.in_(ids))).rowcount or 0
             if s.get(Customer, customer_id) is not None:
@@ -285,9 +285,16 @@ def _int(value: Any) -> int:
         raise AccountError("a keep period is a number of days") from None
 
 
-def _event_email(payload: Any) -> str:
-    customer = payload.get("customer") if isinstance(payload, dict) else None
-    return str((customer or {}).get("email") or "").strip().lower() if isinstance(customer, dict) else ""
+def _event_emails(payload: Any) -> set[str]:
+    """The emails intake maps to the customer: `customer`, and `caller` on voice calls (events.py)."""
+    if not isinstance(payload, dict):
+        return set()
+    out = set()
+    for key in ("customer", "caller"):
+        who = payload.get(key)
+        if isinstance(who, dict) and (email := str(who.get("email") or "").strip().lower()):
+            out.add(email)
+    return out
 
 
 def _like(text: str) -> str:

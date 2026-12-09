@@ -254,3 +254,14 @@ def test_a_case_reopened_after_the_run_picked_it_is_not_deleted(athena, monkeypa
     with athena.db.session() as s:
         assert s.get(Case, old) is not None
         assert s.scalars(select(Message).where(Message.body.contains("Back again"))).all()
+
+
+def test_deleting_a_customer_takes_a_voice_call_that_names_them_as_the_caller(athena):
+    r = Retention(athena)
+    case_for(athena, "a@b.com", "t1", "m1")
+    with athena.db.session() as s:
+        cid = s.scalars(select(Customer).where(Customer.email == "a@b.com")).one().id
+        s.add(Event(id="evt_voice", event_type="voice.call.completed", org_id="test", source="voice", idempotency_key="voice:c1",
+                    payload={"conversation_id": "c1", "transcript": "my card is 4242", "caller": {"name": "Priya", "email": "A@b.com"}}))
+    r.delete_customer(cid, by="cto", confirm="a@b.com")
+    assert count(athena, Event, Event.id == "evt_voice") == 0
