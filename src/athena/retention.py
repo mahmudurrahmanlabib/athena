@@ -15,8 +15,8 @@
   actor, action and time, and lose their details.
 - The audit log itself is kept: it is how anyone can tell who approved what.
 
-Deletion walks the database's own table list, so a table added later with a `case_id`, `customer_id` or `draft_id`
-column is covered without a change here.
+Deletion goes by the explicit lists below. A table added later with a `case_id`, `customer_id` or `draft_id` column
+is left alone until it is put on one of them (a test fails until it is).
 """
 
 from __future__ import annotations
@@ -44,8 +44,12 @@ SOURCES: dict[str, dict[str, str]] = {
     "agent_runs": {"label": "Athena's work log",
                    "what": "Each run's task, token counts and errors. Usage reports only reach back this far."},
 }
-# Rows that point at a case but aren't about the customer: they lose the link instead of being deleted.
-UNLINK_ONLY = ("releases", "vuln_items", "product_proposals")
+# Rows about the customer or their conversation: deleted with the case (or the customer).
+DELETE = ("messages", "events", "drafts", "approvals", "outbound", "scheduled_jobs", "dev_issues", "agent_runs", "auto_sends",
+          "csat_responses", "review_invites", "case_flags", "webhook_deliveries", "post_queue", "knowledge")
+# Rows that point at a case but aren't about the customer: they lose the link instead of being deleted. Draft edits are
+# scrubbed of personal data when stored and are the team's learning signal.
+UNLINK_ONLY = ("releases", "vuln_items", "product_proposals", "draft_edits")
 KEEP = ("audit_events", "cases", "customers")  # handled on their own
 BATCH = 500
 
@@ -171,13 +175,14 @@ class Retention:
             draft_ids = list(s.scalars(select(Draft.id).where(Draft.case_id.in_(ids))))
             messages = s.scalar(select(func.count()).select_from(tables["messages"]).where(tables["messages"].c.case_id.in_(ids))) or 0
             for table in reversed(Base.metadata.sorted_tables):  # children before parents
-                if table.name in KEEP:
+                if table.name not in DELETE and table.name not in UNLINK_ONLY:
                     continue
                 cols = table.c
                 unlink = table.name in UNLINK_ONLY
                 if "draft_id" in cols and draft_ids:
                     if unlink:
-                        s.execute(update(table).where(cols.draft_id.in_(draft_ids)).values(draft_id=None))
+                        if cols.draft_id.nullable:
+                            s.execute(update(table).where(cols.draft_id.in_(draft_ids)).values(draft_id=None))
                     elif table.name != "drafts":
                         s.execute(delete(table).where(cols.draft_id.in_(draft_ids)))
                 if "case_id" in cols:
@@ -202,7 +207,7 @@ class Retention:
 
     def _delete_customer_rows(self, s: Any, customer_ids: list[str], tables: dict[str, Any]) -> None:
         for table in reversed(Base.metadata.sorted_tables):
-            if table.name not in KEEP and "customer_id" in table.c:
+            if table.name in DELETE and "customer_id" in table.c:
                 s.execute(delete(table).where(table.c.customer_id.in_(customer_ids)))
         s.execute(delete(Customer).where(Customer.id.in_(customer_ids)))
 

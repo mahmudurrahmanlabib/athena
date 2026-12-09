@@ -147,6 +147,31 @@ def test_the_daily_retention_run_happens_off_the_event_loop(athena, monkeypatch)
     assert seen and seen[0] != threading.main_thread().name
 
 
+def test_every_table_that_points_at_a_case_customer_or_draft_is_classified(athena):
+    from athena.db import Base
+    from athena.retention import DELETE, KEEP, UNLINK_ONLY
+
+    linked = {t.name for t in Base.metadata.sorted_tables if {"case_id", "customer_id", "draft_id"} & set(t.c.keys())}
+    unclassified = linked - set(DELETE) - set(UNLINK_ONLY) - set(KEEP)
+    assert not unclassified, f"put these on retention.DELETE or UNLINK_ONLY: {sorted(unclassified)}"
+
+
+def test_retention_keeps_scrubbed_draft_edits_without_their_case_link(athena):
+    from athena.db_learning import DraftEdit
+
+    r = Retention(athena)
+    old = case_for(athena, "old@example.com", "t1", "m1")
+    draft = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=old)
+    with athena.db.session() as s:
+        s.add(DraftEdit(draft_id=draft.id, original_draft_id=draft.id, case_id=old, original="a", final="b"))
+    close(athena, old, 400)
+    r.set_periods({"closed_cases": 365}, by="cto")
+    r.apply(by="cto")
+    with athena.db.session() as s:
+        edit = s.scalars(select(DraftEdit)).one()
+        assert edit.case_id is None and edit.final == "b"
+
+
 def test_delete_one_customer(athena):
     r = Retention(athena)
     a = case_for(athena, "priya@example.com", "t1", "m1", "My card was charged twice")
