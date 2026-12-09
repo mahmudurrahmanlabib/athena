@@ -1,6 +1,6 @@
 {% extends "wizard.html" %}
 {#- 00 · Welcome (design: Main). /setup: before the first Admin, opened from the one-time setup link; afterwards, the
-    admin's way back into the six steps. -#}
+    admin's way back into the five steps. -#}
 {% import "_ui.html" as ui %}
 {% import "_setup.html" as su %}
 {% block title %}Welcome to Athena{% endblock %}
@@ -25,7 +25,7 @@
     <div class="cluster welcome-actions">
       {% if first_run %}
       <a class="btn primary lg" href="/setup/account{% if token %}?token={{ token|urlencode }}{% endif %}">Begin setup{{ ui.icon('arrow-right', 16, stroke=2.2) }}</a>
-      <a class="btn lg" href="#steps">See the six steps</a>
+      <a class="btn lg" href="#steps">See the five steps</a>
       {% elif complete %}
       <a class="btn primary lg" href="/">Go to your console{{ ui.icon('arrow-right', 16, stroke=2.2) }}</a>
       <a class="btn lg" href="/setup/done">Review what's set up</a>

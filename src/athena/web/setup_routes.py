@@ -889,7 +889,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     @app.get("/api/setup", tags=["setup"])
     async def api_setup(p: Principal = Depends(admin)) -> dict[str, Any]:
-        """The six steps (id = their page under /setup/), each with its state (null, done or skipped) and its parts."""
+        """The five steps (id = their page under /setup/), each with its state (null, done or skipped) and its parts."""
         steps = [{"id": w["id"], "label": w["title"], "state": w["state"], "href": w["href"], "parts": w["parts"]}
                  for w in setup.wizard()]
         nxt = setup.next_wizard_step()
