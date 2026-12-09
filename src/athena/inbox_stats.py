@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, false, func, or_, select
+from sqlalchemy import case as sa_case
 
 from .db import Case, Customer, Product, ScheduledJob, now
 from .events import OPEN_STATUSES
@@ -262,18 +263,23 @@ def inbox_stats(athena: Athena, principal: Principal, *, product_id: str | None 
     first: list[list[float]] = [[] for _ in range(n)]
     resolution: list[list[float]] = [[] for _ in range(n)]
     resolved = [0] * n
+    def day_of(col: Any) -> Any:  # which day of the chart a time falls on, worked out by the database
+        return sa_case(*[(col < st, i - 1) for i, st in enumerate(starts) if i], else_=n - 1)
+
     with athena.db.session() as s:
-        for created, kind, source, connector, responded in s.execute(scoped(
-                select(Case.created_at, Case.kind, Case.source, Case.connector, Case.first_response_at))
-                .where(Case.created_at >= since).limit(100_000)):
+        # Counts are grouped in SQL; only the times the medians need are read row by row, and all of them.
+        day = day_of(Case.created_at).label("day")
+        for i, kind, source, connector, many in s.execute(scoped(
+                select(day, Case.kind, Case.source, Case.connector, func.count()))
+                .where(Case.created_at >= since, Case.created_at <= at).group_by(day, Case.kind, Case.source, Case.connector)):
+            counts[classify(kind, source, connector, types)][i] += many
+        for created, responded in s.execute(scoped(select(Case.created_at, Case.first_response_at)).where(
+                Case.created_at >= since, Case.kind == "customer", Case.first_response_at.is_not(None))):
             i = slot(created)
-            if i is None:
-                continue
-            counts[classify(kind, source, connector, types)][i] += 1
-            if kind == "customer" and responded is not None and responded >= created:
+            if i is not None and responded >= created:
                 first[i].append((responded - created).total_seconds() / 60)
         for created, done in s.execute(scoped(select(Case.created_at, Case.resolved_at))
-                                       .where(Case.resolved_at.is_not(None), Case.resolved_at >= since).limit(100_000)):
+                                       .where(Case.resolved_at.is_not(None), Case.resolved_at >= since)):
             i = slot(done)
             if i is None:
                 continue
