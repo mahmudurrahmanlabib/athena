@@ -359,8 +359,7 @@ class ClaudeCodeProvider(CliProvider):
                             if isinstance(out, list):
                                 out = "\n".join(p.get("text", "") for p in out if isinstance(p, dict))
                             text = str(out or "")
-                            if "Queued as draft drf_" in text:
-                                result.queued_drafts.append(text.split("Queued as draft ")[1].split(";")[0].strip())
+                            result.note_queued_draft(text)
                             tid = block.get("tool_use_id", "")
                             await req.listener.tool_end(tid, names.get(tid, ""), text, bool(block.get("is_error")))
                 elif kind == "result":
@@ -479,8 +478,7 @@ class CodexProvider(CliProvider):
                     elif itype == "mcp_tool_call":
                         out = item.get("result") or item.get("error") or ""
                         text = out if isinstance(out, str) else json.dumps(out, default=str)
-                        if "Queued as draft drf_" in text:
-                            result.queued_drafts.append(text.split("Queued as draft ")[1].split(";")[0].strip())
+                        result.note_queued_draft(text)
                         await req.listener.tool_end(item.get("id", ""), item.get("tool", ""), text[:6000],
                                                     item.get("status") == "failed" or bool(item.get("error")))
                 elif kind == "turn.completed":
