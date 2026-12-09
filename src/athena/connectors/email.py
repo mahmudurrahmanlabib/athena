@@ -19,6 +19,7 @@ from ..followups import AUTOMATION_HEADERS
 from .base import Connector, Delivery, register
 
 log = logging.getLogger(__name__)
+MAX_TRIES = 3  # reads of one message before it is skipped until the next restart
 KEY_LIMIT = 200  # events keep "<source>:<key>" in 300 characters; a longer Message-ID is hashed
 
 
@@ -40,6 +41,7 @@ class Email(Connector):
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self._unseen: dict[str, bytes] = {}  # event key -> IMAP UID, marked Seen only once Athena has stored the event
+        self._failed: dict[bytes, int] = {}  # IMAP UID -> failed reads since the server started
 
     async def poll(self) -> list[InboundEvent]:
         return await asyncio.to_thread(self._fetch)
@@ -70,29 +72,37 @@ class Email(Connector):
         imap = self._connect()
         try:
             _, data = imap.uid("search", None, "UNSEEN")
-            for uid in (data[0] or b"").split()[:50]:
+            for uid in [u for u in (data[0] or b"").split() if self._failed.get(u, 0) < MAX_TRIES][:50]:
                 try:
                     _, parts = imap.uid("fetch", uid, "(BODY.PEEK[])")
-                    msg = email.message_from_bytes(parts[0][1], policy=email.policy.default)
+                    raw = parts[0][1]
+                    msg = email.message_from_bytes(raw, policy=email.policy.default)
                     name, addr = parseaddr(msg.get("From", ""))
                     if addr.lower() == str(self.setting("from_address", "")).lower():
                         imap.uid("store", uid, "+FLAGS", "(\\Seen)")  # our own mail: nothing to take in
                         continue
-                    message_id = (msg.get("Message-ID") or make_msgid()).strip()
+                    # Without a Message-ID the message's own bytes name it, so a second read finds the same event.
+                    message_id = (msg.get("Message-ID") or "").strip() or "sha256:" + hashlib.sha256(raw).hexdigest()
                     refs = (msg.get("References") or msg.get("In-Reply-To") or "").split()
                     body = msg.get_body(preferencelist=("plain", "html"))
                     key = message_key(message_id)
                     events.append(InboundEvent(
                         event_type="case.message.received", source=self.name, idempotency_key=key,
-                        payload={"thread_ref": refs[0] if refs else message_id, "subject": msg.get("Subject"),
-                                 "body": body.get_content() if body else "", "external_message_id": message_id,
+                        # Thread and message ids go through the same hash as the key: the case and message columns
+                        # hold 300 characters, and a reply's References hashes to the same thread.
+                        payload={"thread_ref": message_key(refs[0] if refs else message_id), "subject": msg.get("Subject"),
+                                 "body": _text(body) if body else "", "external_message_id": key,
                                  "reply_to": addr, "customer": {"name": name, "email": addr},
                                  # only the headers that say a machine sent it (followups.py): no follow-up for those
                                  "headers": {k: ", ".join(map(str, msg.get_all(k))) for k in AUTOMATION_HEADERS if msg.get_all(k)}},
                     ))
                     self._unseen[key] = uid
                 except Exception:
-                    log.exception("%s: could not read message %s; it stays unseen", self.name, uid)
+                    # It stays unseen (a fetch can fail for a moment), but after a few tries it is skipped: otherwise it
+                    # takes one of the 50 places every poll, and enough of them would stop intake.
+                    self._failed[uid] = self._failed.get(uid, 0) + 1
+                    log.exception("%s: could not read message %s (try %d of %d); it stays unseen", self.name, uid,
+                                  self._failed[uid], MAX_TRIES)
         finally:
             _logout(imap)
         return events
@@ -121,6 +131,15 @@ class Email(Connector):
             smtp.login(self.setting("username", required=True), self.setting("password", required=True))
             smtp.send_message(msg)
         return msg_id
+
+
+def _text(part: Any) -> str:
+    """The part's text; a charset Python doesn't know is read as UTF-8 with the unreadable bytes replaced."""
+    try:
+        return part.get_content()
+    except (LookupError, UnicodeError):
+        data = part.get_payload(decode=True) or b""
+        return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else str(data)
 
 
 def _logout(imap: Any) -> None:

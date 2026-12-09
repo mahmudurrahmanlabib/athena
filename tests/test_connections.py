@@ -14,9 +14,10 @@ import httpx
 import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from athena.config import ConnectorConfig
-from athena.db import Case, Product
+from athena.db import Case, Message, Product
 from athena.runtime import Athena
 from athena.web import brands, connections
 from athena.web.app import create_app
@@ -691,3 +692,73 @@ def test_a_form_token_from_one_worker_is_accepted_by_another(tmp_path, monkeypat
         assert token == csrf(second, "/settings/connections/voice")
         r = second.post("/settings/connections/voice/secret/tool_secret", data={"token": token})
         assert r.status_code == 200
+
+
+def fake_mailbox(monkeypatch: Any, box: dict[bytes, bytes], fail: set[bytes] = frozenset()) -> list[tuple[Any, ...]]:
+    import imaplib
+
+    calls: list[tuple[Any, ...]] = []
+
+    class FakeImap:
+        def __init__(self, *_: Any, **__: Any): ...
+        def login(self, *_: Any) -> None: ...
+        def select(self, *_: Any, **__: Any) -> tuple[str, list[Any]]: return "OK", []
+        def logout(self) -> None: ...
+
+        def uid(self, command: str, *args: Any) -> tuple[str, list[Any]]:
+            calls.append((command, *args))
+            if command == "search":
+                return "OK", [b" ".join(box)]
+            if command == "fetch":
+                if args[0] in fail:
+                    raise imaplib.IMAP4.error("unreadable")
+                return "OK", [(args[0], box[args[0]])]
+            return "OK", []
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeImap)
+    return calls
+
+
+def mail_athena(tmp_path: Any, monkeypatch: Any) -> Athena:
+    return build(tmp_path, monkeypatch, connectors=[ConnectorConfig(
+        type="email", name="mail", imap_host="imap.example.test", username="support", password="fake-password",
+        from_address="support@example.test")])
+
+
+async def test_a_long_message_id_fits_the_case_and_message_columns_and_its_reply_joins_the_case(tmp_path, monkeypatch):
+    long_id = "<" + "x" * 400 + "@example.com>"
+    first = (f"From: Priya <priya@example.com>\r\nSubject: Help\r\nMessage-ID: {long_id}\r\n\r\nMy site is down\r\n").encode()
+    reply = (f"From: Priya <priya@example.com>\r\nSubject: Re: Help\r\nMessage-ID: <r2@example.com>\r\n"
+             f"References: {long_id}\r\n\r\nStill down\r\n").encode()
+    box = {b"1": first}
+    fake_mailbox(monkeypatch, box)
+    athena = mail_athena(tmp_path, monkeypatch)
+    assert await athena.poll_connectors(force=True) == 1
+    box.clear()
+    box[b"2"] = reply
+    assert await athena.poll_connectors(force=True) == 1
+    with athena.db.session() as s:
+        [case] = list(s.scalars(select(Case)))
+        ext = [m.external_id for m in s.scalars(select(Message).where(Message.case_id == case.id))]
+    assert len(case.thread_ref) <= 300 and len(ext) == 2 and all(len(e or "") <= 300 for e in ext)
+
+
+async def test_a_mail_in_an_unknown_charset_is_read_and_one_that_keeps_failing_stops_taking_a_place(tmp_path, monkeypatch):
+    odd = (b"From: Priya <priya@example.com>\r\nSubject: Help\r\nMessage-ID: <odd@example.com>\r\n"
+           b"Content-Type: text/plain; charset=x-no-such-charset\r\n\r\nMy site is down\r\n")
+    calls = fake_mailbox(monkeypatch, {b"1": odd, b"2": b"x"}, fail={b"2"})
+    mail = mail_athena(tmp_path, monkeypatch).connectors.get("mail")
+    events = await mail.poll()
+    assert [e.payload["body"].strip() for e in events] == ["My site is down"]
+    for _ in range(3):
+        await mail.poll()
+    fetched = [c[1] for c in calls if c[0] == "fetch"]
+    assert fetched.count(b"2") == 3 and not [c for c in calls if c[0] == "store"]  # skipped after three tries, never marked read
+
+
+async def test_a_mail_without_a_message_id_gets_the_same_key_every_time(tmp_path, monkeypatch):
+    bare = b"From: Priya <priya@example.com>\r\nSubject: Help\r\n\r\nMy site is down\r\n"
+    fake_mailbox(monkeypatch, {b"1": bare})
+    mail = mail_athena(tmp_path, monkeypatch).connectors.get("mail")
+    first, again = await mail.poll(), await mail.poll()
+    assert first[0].idempotency_key == again[0].idempotency_key
