@@ -37,6 +37,8 @@ from sqlalchemy import delete, select
 from .db import now
 from .db_everyday import CalendarEvent, CalendarSource
 from .profile import Profile, get_profile, update_profile
+from .timefmt import aware as _aware
+from .timefmt import naive_utc as _naive
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -523,14 +525,6 @@ def _zone(name: str | None, fallback: ZoneInfo | None = None) -> ZoneInfo:
         except (ZoneInfoNotFoundError, ValueError):
             continue
     return fallback or ZoneInfo("UTC")
-
-
-def _aware(at: datetime) -> datetime:
-    return at if at.tzinfo else at.replace(tzinfo=UTC)
-
-
-def _naive(at: datetime) -> datetime:
-    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
 
 
 def _iso(at: datetime | None) -> str | None:

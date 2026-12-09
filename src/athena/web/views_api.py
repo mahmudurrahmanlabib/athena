@@ -50,6 +50,7 @@ from ..investigations import evidence_text, evidence_view
 from ..overview import KIND_WORDS, LEVEL_WORDS, whos_on_what
 from ..policy import Policy
 from ..scope import scope_for
+from ..timefmt import iso_z as _iso
 from .knowledge import KINDS as KNOWLEDGE_KINDS
 from .knowledge import LIVE, can_assign, is_admin, is_lead, knowledge_products, may_propose, may_read, source_label
 
@@ -67,12 +68,6 @@ RECENT = ("case.created", "case.reopened", "draft.created", "draft.approved", "d
 LONG_WAIT = timedelta(hours=4)  # a draft waiting longer is amber (the inbox's "over 4 h" bucket)
 RECENT_LIMIT = 8
 LIST_LIMIT = 5
-
-
-def _iso(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    return value.isoformat() + "Z" if value.tzinfo is None else value.isoformat()
 
 
 # A draft's kind as a noun, for sentences ("Athena drafted a follow-up") and the Approvals filter.

@@ -45,6 +45,7 @@ from .inbox_stats import KINDS, NOUN, SLUG, ago_words, classify, connector_types
 from .overview import KIND_WORDS
 from .policy import Policy
 from .scope import scope_for
+from .timefmt import naive_utc as _naive
 
 if TYPE_CHECKING:
     from .identity import Principal
@@ -64,10 +65,6 @@ ROLE_WINDOW = timedelta(days=14)
 
 def _aware(t: datetime) -> datetime:
     return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
-
-
-def _naive(t: datetime) -> datetime:
-    return _aware(t).replace(tzinfo=None)
 
 
 def _item(kind: str, rid: str, title: str, detail: str, href: str, at: datetime, tone: str = "info") -> dict[str, Any]:

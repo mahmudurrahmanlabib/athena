@@ -24,6 +24,7 @@ from .identity import Principal, read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
 from .scope import Scope, scope_for
+from .timefmt import iso_minutes as _iso
 from .tooling import Tool, ToolContext, schema
 
 if TYPE_CHECKING:
@@ -247,10 +248,6 @@ def _no_card(operator: Any, level: int, *, interactive: bool) -> str:
                 "tab, or ask an Admin.")
     return (f"Changes from chat need someone who may approve L{level}; you may approve up to L{operator.max_level}. "
             "Nothing changed. Make it in the Athena tab, or ask an Admin.")
-
-
-def _iso(dt: datetime | None) -> str | None:
-    return dt.isoformat(timespec="minutes") if dt else None
 
 
 # Athena's own work (the proactive loop, approved actions, voice calls) sees everything; a person's chat sees their scope.

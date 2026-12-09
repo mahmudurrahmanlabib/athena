@@ -45,6 +45,7 @@ from .permissions import triages_unassigned
 from .policy import Policy
 from .products import auto_send_mode
 from .profile import AUTO_SEND, DAYS, Hours, Profile, effective_auto_send
+from .timefmt import aware as _aware
 
 if TYPE_CHECKING:
     from .identity import Principal
@@ -94,10 +95,6 @@ def _iso(value: datetime | None) -> str | None:
     if value.tzinfo is not None:
         value = value.astimezone(UTC).replace(tzinfo=None)
     return value.isoformat(timespec="seconds") + "Z"
-
-
-def _aware(at: datetime) -> datetime:
-    return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def _naive(at: datetime) -> datetime:

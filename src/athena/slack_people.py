@@ -33,6 +33,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from . import permissions
 from .db import KV, Base, now
+from .timefmt import ago as _ago
 from .tooling import Tool, ToolContext, schema
 
 if TYPE_CHECKING:
@@ -387,12 +388,6 @@ def _problem(athena: Athena, user_id: str, words: str) -> None:
 
 
 # ----- the person's card -------------------------------------------------------------------------------------------------
-
-
-def _ago(at: datetime | None) -> str:
-    from .ai_connections import _ago as ago
-
-    return ago(at)
 
 
 def status_for(athena: Athena, user_id: str) -> dict[str, Any]:

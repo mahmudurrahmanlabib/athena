@@ -55,6 +55,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base, now
 from .providers.base import BrainUnavailable
+from .timefmt import ago as _ago
 
 if TYPE_CHECKING:
     from .config import Config
@@ -288,20 +289,6 @@ def summary(db: Database, user_id: str) -> list[dict[str, str]]:
                     "words": {"connected": "Connected", "problem": "Has a problem", "pending": "Signing in",
                               "off": "Turned off by an Admin"}.get(state, state)})
     return out
-
-
-def _ago(at: datetime | None) -> str:
-    if not at:
-        return ""
-    minutes = int((now() - at).total_seconds() // 60)
-    if minutes < 1:
-        return "just now"
-    if minutes < 60:
-        return f"{minutes} min ago"
-    if minutes < 24 * 60:
-        return f"{minutes // 60} h ago"
-    days = minutes // (24 * 60)
-    return "yesterday" if days == 1 else f"{days} days ago"
 
 
 def status_for(athena: Athena, user_id: str) -> list[dict[str, Any]]:

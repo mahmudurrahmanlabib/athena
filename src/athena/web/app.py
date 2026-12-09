@@ -33,6 +33,7 @@ from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
 from ..secretbox import SecretBoxError
+from ..timefmt import iso_z as _iso
 from ..tools import case_snapshot
 from . import agent as agent_web
 from . import companions, config_page, connections, embed, ui
@@ -815,13 +816,6 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
 
 
 # ----- dashboard rows ---------------------------------------------------------------
-
-
-def _iso(value: Any) -> str | None:
-    """ISO-8601 in UTC. The database keeps naive UTC, so say so with a Z for browsers."""
-    if not value:
-        return None
-    return value.isoformat() + "Z" if value.tzinfo is None else value.isoformat()
 
 
 def _case_rows(s: Any, cases: list[Case]) -> list[dict[str, Any]]:

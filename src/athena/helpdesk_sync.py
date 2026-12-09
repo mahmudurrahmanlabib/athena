@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -26,6 +25,7 @@ from .db import Case, Event, Message, now
 from .db_inbound import WEBHOOK_REF
 from .events import OPEN_STATUSES
 from .helpdesk import parse_time, status_after
+from .timefmt import iso_minutes as _iso
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -168,10 +168,6 @@ def _predict(athena: Athena, case: dict[str, Any], events: list[Any]) -> CaseCha
             if waiting != case["waiting_since"]:
                 change.waiting_since = (_iso(case["waiting_since"]), _iso(waiting))
     return change
-
-
-def _iso(value: datetime | None) -> str | None:
-    return value.isoformat(timespec="minutes") if value else None
 
 
 async def sync(athena: Athena, *, open_only: bool = True, dry_run: bool = False, limit: int | None = None,
