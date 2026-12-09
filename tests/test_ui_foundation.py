@@ -147,7 +147,7 @@ def test_shell_for_an_admin(athena, client):
     assert client.get("/project?to=prd_unknown&next=https://evil.example", follow_redirects=False).headers["location"] == "/"
     settings = client.get("/settings/users").text
     assert 'aria-label="Settings"' in settings and 'class="subnav-link" href="/settings/users" aria-current="page"' in settings
-    assert "Design kit" in settings and "For developers" in settings and "Back to console" in settings
+    assert "For developers" in settings and "Back to console" in settings
 
 
 def test_shell_for_someone_who_is_not_an_admin(athena, client):
@@ -157,7 +157,6 @@ def test_shell_for_someone_who_is_not_an_admin(athena, client):
     page = client.get("/").text
     assert 'href="/settings/users"' not in page and "Sam Rivera" in page and "Sign out" in page
     assert 'href="/approvals"' in page and 'href="/knowledge"' in page
-    assert client.get("/settings/design").status_code == 403
 
 
 def test_settings_links_show_only_when_their_route_exists(athena, client):
@@ -170,20 +169,6 @@ def test_settings_links_show_only_when_their_route_exists(athena, client):
         assert "Sign-in log" in client.get("/settings/access").text
     finally:
         ui.SETTINGS_LINKS.pop("ui-test", None)
-
-
-def test_design_kit_is_for_admins(athena, client):
-    _person(athena, "ada@example.com", "admin", "Ada Lovelace")
-    _person(athena, "lee@example.com", "engineer", "Lee", by="ada")  # Leads and Viewers see Settings (round 8)
-    assert client.get("/settings/design").status_code == 401
-    _login(client, "lee@example.com")
-    assert client.get("/settings/design").status_code == 403
-    client.cookies.clear()
-    _login(client, "ada@example.com")
-    r = client.get("/settings/design")
-    assert r.status_code == 200 and "Design kit" in r.text
-    assert all(f"/static/brands/{slug}.png" in r.text for slug in brands.BRANDS)
-    assert all(f"<span>{name}</span>" in r.text for name in ui.ICONS)
 
 
 # ----- signing in -------------------------------------------------------------------------

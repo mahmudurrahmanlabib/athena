@@ -2,7 +2,7 @@
    follows the chat app's theme, and html[data-theme="light"] (section 17) swaps every token for the light palette.
    Sections: 1 tokens · 2 base · 3 shell · 4 navigation · 5 page header · 6 buttons · 7 forms · 8 surfaces
    9 lists, tiles, avatars, pills · 10 steps and progress · 11 data · 12 wizard · 13 sign-in · 14 legacy · 15 utilities
-   16 phone. The living reference is /settings/design (templates/design_kit.html); macros are in templates/_ui.html. */
+   16 phone. Macros are in templates/_ui.html. */
 
 /* ===== 1. tokens ============================================================================================== */
 :root {

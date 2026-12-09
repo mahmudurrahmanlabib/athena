@@ -247,8 +247,6 @@ for _link in (
                  section="system", desc="Go through the Admin setup steps again."),
     SettingsLink("sign-ins", "Sign-ins", "/settings/sign-ins", icon="log-in", order=90, section="people",
                  desc="Every sign-in, sign-out and password change, newest first."),
-    SettingsLink("design", "Design kit", "/settings/design", icon="layers", order=900, group="developers",
-                 desc="Every piece of the console's design, live."),
     SettingsLink("api", "API reference", "/api/docs", icon="code", order=990, group="developers",
                  desc="Athena's HTTP API, with every endpoint."),
 ):

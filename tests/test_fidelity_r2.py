@@ -206,7 +206,7 @@ def test_case_page_shows_minutes_not_raw_iso_times(athena):
 
 
 @pytest.mark.parametrize("path", ["/", "/approvals", "/knowledge", "/settings/health", "/settings/connections", "/settings/teams",
-                                  "/settings/retention", "/settings/services", "/settings/sign-ins", "/settings/design"])
+                                  "/settings/retention", "/settings/services", "/settings/sign-ins"])
 def test_changed_pages_render(athena, path: str) -> None:
     c = signed_in(athena, "ada")
     r = c.get(path)

@@ -121,7 +121,7 @@ def test_the_settings_home_groups_every_section_with_a_line_each(client):
         assert title in text, title
     for href in ("/settings/users", "/settings/teams", "/settings/access", "/settings/sign-ins", "/settings/projects",
                  "/settings/routines", "/settings/connections", "/settings/services", "/settings/background",
-                 "/settings/config", "/settings/health", "/settings/retention", "/setup", "/settings/design"):
+                 "/settings/config", "/settings/health", "/settings/retention", "/setup"):
         assert f'href="{href}"' in text, href
     assert "Everything athena doctor checks, in one place." in text  # each section says what it is for
     assert '<details class="fold st-fold">' in text  # Developer tools stay folded
