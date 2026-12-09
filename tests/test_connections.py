@@ -582,6 +582,7 @@ async def test_the_email_connector_verifies_certificates(tmp_path, monkeypatch):
         def login(self, *_: Any) -> None: ...
         def select(self, *_: Any, **__: Any) -> tuple[str, list[Any]]: return "OK", []
         def search(self, *_: Any) -> tuple[str, list[bytes]]: return "OK", [b""]
+        def uid(self, *_: Any) -> tuple[str, list[bytes]]: return "OK", [b""]
         def logout(self) -> None: ...
 
     class FakeSmtp:
@@ -626,8 +627,8 @@ async def test_the_mail_connector_passes_on_only_the_headers_that_say_a_machine_
         def __init__(self, *_: Any, **__: Any): ...
         def login(self, *_: Any) -> None: ...
         def select(self, *_: Any, **__: Any) -> tuple[str, list[Any]]: return "OK", []
-        def search(self, *_: Any) -> tuple[str, list[bytes]]: return "OK", [b"1"]
-        def fetch(self, *_: Any) -> tuple[str, list[Any]]: return "OK", [(b"1", raw)]
+        def uid(self, command: str, *_: Any) -> tuple[str, list[Any]]:
+            return ("OK", [b"1"]) if command == "search" else ("OK", [(b"1", raw)])
         def logout(self) -> None: ...
 
     monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeImap)
@@ -639,3 +640,45 @@ async def test_the_mail_connector_passes_on_only_the_headers_that_say_a_machine_
     case_id = (await athena.ingest(ev)).case_id
     with athena.db.session() as s:
         assert s.get(Case, case_id).meta["automated_inbound"] == "Auto-Submitted: auto-replied"
+
+
+async def test_the_mail_connector_marks_mail_seen_only_after_athena_stored_it(tmp_path, monkeypatch):
+    import imaplib
+
+    def raw(n: int, mid: str) -> bytes:
+        return (f"From: Priya <priya@example.com>\r\nTo: support@example.test\r\nSubject: Help {n}\r\n"
+                f"Message-ID: {mid}\r\n\r\nMy site is down\r\n").encode()
+
+    long_id = "<" + "x" * 400 + "@example.com>"
+    box = {b"1": raw(1, "<m1@example.com>"), b"2": b"broken", b"3": raw(3, long_id)}
+    calls: list[tuple[Any, ...]] = []
+
+    class FakeImap:
+        def __init__(self, *_: Any, **__: Any): ...
+        def login(self, *_: Any) -> None: ...
+        def select(self, *_: Any, **__: Any) -> tuple[str, list[Any]]: return "OK", []
+        def logout(self) -> None: ...
+
+        def uid(self, command: str, *args: Any) -> tuple[str, list[Any]]:
+            calls.append((command, *args))
+            if command == "search":
+                return "OK", [b" ".join(box)]
+            if command == "fetch":
+                if args[0] == b"2":
+                    raise imaplib.IMAP4.error("unreadable")
+                return "OK", [(args[0], box[args[0]])]
+            return "OK", []
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeImap)
+    athena = build(tmp_path, monkeypatch, connectors=[ConnectorConfig(
+        type="email", name="mail", imap_host="imap.example.test", username="support", password="fake-password",
+        from_address="support@example.test")])
+    mail = athena.connectors.get("mail")
+    events = await mail.poll()
+    assert len(events) == 2  # the unreadable one is skipped, not the whole batch
+    assert all(c[2] == "(BODY.PEEK[])" for c in calls if c[0] == "fetch")
+    assert not [c for c in calls if c[0] == "store"]  # nothing is Seen before Athena stored it
+    assert all(len(f"mail:{e.idempotency_key}") <= 300 for e in events)
+    assert await athena.poll_connectors(force=True) == 2
+    [store] = [c for c in calls if c[0] == "store"]
+    assert set(store[1].split(b",")) == {b"1", b"3"} and store[3] == "(\\Seen)"

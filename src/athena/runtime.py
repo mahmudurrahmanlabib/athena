@@ -314,11 +314,17 @@ class Athena:
                 self.db.kv_set("connector_poll", conn.name, {"at": now().isoformat() + "Z", "ok": False, "error": forget_known(f"{type(e).__name__}: {e}")[:300]})
                 continue
             self.db.kv_set("connector_poll", conn.name, {"at": now().isoformat() + "Z", "ok": True, "events": len(events)})
+            stored: list[Any] = []
             for ev in events:
                 result = await self.ingest(ev)
+                stored.append(ev)
                 # a status report (round 10, helpdesk.py) is bookkeeping, not something new that came in; a failed one
                 # is counted when its retry lands
                 count += 0 if result.deduped or result.failed or ev.event_type == "case.status.changed" else 1
+            try:
+                await conn.ingested(stored)
+            except Exception:
+                log.exception("%s could not mark what it took in", conn.name)
         return count
 
     # ----- the proactive tick -----------------------------------------------------

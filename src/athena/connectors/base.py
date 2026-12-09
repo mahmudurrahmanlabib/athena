@@ -165,6 +165,10 @@ class Connector:
         let the connector route and thread the notice. Connectors whose notify() predates them still get called."""
         return None
 
+    async def ingested(self, events: list[InboundEvent]) -> None:
+        """After a poll: these events are stored, so the source may forget them (the mail connector marks them Seen)."""
+        return None
+
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent] | WebhookReply:
         raise NotImplementedError(f"connector '{self.name}' ({self.type}) has no webhook")
 
