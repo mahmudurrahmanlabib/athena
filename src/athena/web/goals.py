@@ -15,6 +15,7 @@ API: GET /api/goals/{slug}, GET /api/me/quests, POST /api/me/quests/{id}/snooze 
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -25,6 +26,8 @@ from sqlalchemy import select
 from .. import goals, permissions
 from ..db import TeamMember
 from ..identity import Principal, sees_all
+from . import forms
+from .auth import safe_next
 from .routines import (
     can_manage,
     choose_project,
@@ -34,6 +37,7 @@ from .routines import (
     in_flow,
     page_url,
     projects_for_page,
+    redirect_back,
     resolve_product,
     switcher_on,
     with_query,
@@ -55,13 +59,9 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
     def url(product: Product, flow_on: bool = False, **params: str) -> str:
         return with_query(page_url(product, "goals", flow_on), **{k: v for k, v in params.items() if v})
 
-    def back(target: str, *, error: str | None = None, done: str | None = None) -> RedirectResponse:
-        return RedirectResponse(with_query(target, error=error) if error else with_query(target, done=done), status_code=303)
+    back = redirect_back
 
-    async def form_of(request: Request, p: Principal) -> Any:
-        form = await request.form()
-        check_csrf(p, str(form.get("token", "")))
-        return form
+    form_of = partial(forms.checked, check_csrf=check_csrf)
 
     def where_quests_go(person: Principal, request: Request, mine: bool) -> tuple[str, str | None]:
         """Where else this person sees today's quests: their Slack DM (Hello Athena) or their morning page."""
@@ -192,14 +192,10 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
 
     # ----- quests (each person's own) -----------------------------------------------------------------------------
 
-    def safe_next(value: Any) -> str:
-        nxt = str(value or "/goals")
-        return nxt if nxt.startswith("/") and not nxt.startswith("//") else "/goals"
-
     @app.post("/quests/{quest_id}/{verb}", include_in_schema=False)
     async def quest_action(quest_id: str, verb: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
         form = await form_of(request, p)
-        nxt = safe_next(form.get("next"))
+        nxt = safe_next(str(form.get("next") or ""), default="/goals")
         try:
             if verb == "snooze":
                 goals.snooze(athena, quest_id, by=p.id, on=True)

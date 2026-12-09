@@ -257,7 +257,7 @@ class WebAuth:
         async def login_page(request: Request, next: str = "/") -> Response:
             who = self.identify(request)
             if who is not None and who.via == "cookie":
-                return RedirectResponse(_safe_next(next), status_code=303)
+                return RedirectResponse(safe_next(next), status_code=303)
             return self._login_page(request, next_url=next)
 
         @app.post("/login", include_in_schema=False)
@@ -269,7 +269,7 @@ class WebAuth:
                 status, message = LOGIN_ERRORS[result.reason]
                 return self._login_page(request, next_url=next, email=email, error=message, status=status,
                                         ask_otp=result.reason in ("otp_required", "bad_otp"))
-            target = "/account/password" if result.user.must_change_password else _safe_next(next)
+            target = "/account/password" if result.user.must_change_password else safe_next(next)
             response = RedirectResponse(target, status_code=303)
             self.set_cookie(response, request, result.token or "")
             return response
@@ -532,7 +532,7 @@ class WebAuth:
     def _login_page(self, request: Request, *, next_url: str = "/", email: str = "", error: str = "", status: int = 200,
                     ask_otp: bool = False) -> HTMLResponse:
         return self.templates.TemplateResponse(
-            request, "login.html", {"org": self.athena.config.organization_name, "next": _safe_next(next_url), "email": email,
+            request, "login.html", {"org": self.athena.config.organization_name, "next": safe_next(next_url), "email": email,
                                     "error": error, "ask_otp": ask_otp, "on": self.on, "host": self.host(request)},
             status_code=status)
 
@@ -583,11 +583,11 @@ def _status(e: Exception, default: int = 422) -> int:
     return 404 if str(e) == "no such account" else default
 
 
-def _safe_next(url: str | None) -> str:
+def safe_next(url: str | None, default: str = "/") -> str:
     """Only a path on this site: never another host, so the sign-in page can't be used to send people elsewhere."""
-    url = (url or "/").strip()
+    url = (url or default).strip()
     if not url.startswith("/") or url.startswith("//") or url.startswith("/\\") or "://" in url.split("?")[0]:
-        return "/"
+        return default
     return url
 
 

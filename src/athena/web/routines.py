@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -33,6 +34,7 @@ from ..scope import scope_for
 from ..techwatch.advisories import SEVERITY_TO_CASE
 from ..techwatch.stack import ECOSYSTEMS, PLATFORM, StackItem, normalize_name
 from ..techwatch.versions import minimum_version
+from . import forms
 from .ui import SettingsLink, add_settings_link, current_project_id
 
 if TYPE_CHECKING:
@@ -72,6 +74,11 @@ def with_query(url: str, **params: str | None) -> str:
     if query:
         base += ("&" if "?" in base else "?") + query
     return base + (f"#{anchor}" if anchor else "")
+
+
+def redirect_back(url: str, error: str | None = None, done: str | None = None) -> RedirectResponse:
+    """Back to a page with its error or done message."""
+    return RedirectResponse(with_query(url, error=error) if error else with_query(url, done=done), status_code=303)
 
 
 def page_url(product: Product, which: str, flow_on: bool = False) -> str:
@@ -224,13 +231,9 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         if not can_manage(p):
             raise HTTPException(403, f"only {permissions.holders_words('goals')} can change a product's routines")
 
-    def back(url: str, error: str | None = None, done: str | None = None) -> RedirectResponse:
-        return RedirectResponse(with_query(url, error=error) if error else with_query(url, done=done), status_code=303)
+    back = redirect_back
 
-    async def form_of(request: Request, p: Principal) -> Any:
-        form = await request.form()
-        check_csrf(p, str(form.get("token", "")))
-        return form
+    form_of = partial(forms.checked, check_csrf=check_csrf)
 
     # ----- routines -----------------------------------------------------------------------------------------------
 

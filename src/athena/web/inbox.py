@@ -134,11 +134,11 @@ def install(app: FastAPI, athena: Athena, *, templates: Jinja2Templates, page: C
     @app.post("/notifications/seen", include_in_schema=False)
     async def notifications_seen(token: str = Form(""), next: str = Form("/notifications"),
                                  r: Principal = Depends(require)) -> RedirectResponse:
-        from .auth import _safe_next
+        from .auth import safe_next
 
         check_csrf(r, token)
         notes.mark_seen(athena, r.id)
-        return RedirectResponse(_safe_next(next), status_code=303)
+        return RedirectResponse(safe_next(next), status_code=303)
 
     @app.post("/api/me/notifications/seen", tags=["notifications"])
     async def api_notifications_seen(payload: dict[str, Any] | None = Body(None), r: Principal = Depends(require)) -> dict[str, Any]:

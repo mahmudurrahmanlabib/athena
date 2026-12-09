@@ -416,9 +416,9 @@ def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require
     @app.get("/project", include_in_schema=False)
     async def switch_project(request: Request, to: str = "", next: str = "/", p: Principal = Depends(require)) -> RedirectResponse:
         """The project switcher: remember the picked project (empty: all projects) and go back to the page."""
-        from .auth import _safe_next
+        from .auth import safe_next
 
-        response = RedirectResponse(_safe_next(next), status_code=303)
+        response = RedirectResponse(safe_next(next), status_code=303)
         if to and to in {x["id"] for x in shell_projects(request, p)}:
             response.set_cookie(PROJECT_COOKIE, to, max_age=365 * 86400, httponly=True, samesite="lax", path="/")
         else:
