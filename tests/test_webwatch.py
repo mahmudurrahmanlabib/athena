@@ -122,8 +122,9 @@ def test_js_rendering_is_behind_a_flag(tmp_path):
     conn = athena.connectors.get("webwatch")
     rendered: list[str] = []
 
-    async def browser(url: str) -> str:
+    async def browser(url: str, guard=None) -> str:
         rendered.append(url)
+        assert guard is not None  # console pages hand the browser the guard for every request it makes
         return "<main>built by scripts</main>"
 
     conn.renderer = browser
@@ -209,3 +210,42 @@ def test_without_the_flag_nothing_new(tmp_path):
     assert athena.watches is None and conn is None
     with TestClient(create_app(athena, run_loop=False)) as c:
         assert c.get("/api/watched-pages", auth=("lead", "lead-token")).status_code == 404
+
+
+def test_the_browser_refuses_every_request_the_guard_refuses(tmp_path):
+    from athena.connectors.webwatch import FetchError, guarded_route
+
+    done: list[tuple[str, str]] = []
+
+    async def guard(url: str) -> None:
+        if "169.254" in url:
+            raise FetchError("non-public address")
+
+    class Route:
+        def __init__(self, url: str):
+            self.request = type("R", (), {"url": url})()
+
+        async def abort(self, reason: str) -> None:
+            done.append(("abort", self.request.url))
+
+        async def continue_(self) -> None:
+            done.append(("go", self.request.url))
+
+    handle = guarded_route(guard)
+    asyncio.run(handle(Route("https://app.example.com/")))
+    asyncio.run(handle(Route("http://169.254.169.254/latest/meta-data")))  # a redirect or sub-resource inward
+    assert done == [("go", "https://app.example.com/"), ("abort", "http://169.254.169.254/latest/meta-data")]
+
+
+def test_a_page_larger_than_the_cap_is_refused_while_streaming(tmp_path, monkeypatch):
+    import athena.connectors.webwatch as ww
+
+    athena, _, _ = make(tmp_path, features={"watched_pages": True})
+    conn = athena.connectors.get("webwatch")
+    site = Site()
+    conn._http = httpx.AsyncClient(transport=httpx.MockTransport(site.handler))
+    monkeypatch.setattr(ww, "MAX_BYTES", 100)
+    site.pages["https://big.example.com/"] = "<p>" + "x" * 500 + "</p>"
+    page = athena.watches.add(by="lead", url="https://big.example.com/", label="Big")
+    asyncio.run(conn.poll())
+    assert "larger than" in athena.watches.get(page.id).last_error
