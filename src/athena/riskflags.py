@@ -284,9 +284,12 @@ class RiskFlags:
         return len(cleared)
 
     def _at_risk(self, s: Any) -> dict[str, datetime | None]:
-        """This org's at_risk flags: case id → when a person cleared it (None while it is up)."""
-        return dict(s.execute(select(CaseFlag.case_id, CaseFlag.cleared_at).where(
-            CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk")).all())
+        """This org's at_risk flags: case id → when a person cleared it (None while it is up). One that Athena took
+        down itself (the wait rule, a migration) counts as no flag: only a person's clear waits for new evidence."""
+        rows = s.execute(select(CaseFlag.case_id, CaseFlag.cleared_at, CaseFlag.cleared_by).where(
+            CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk")).all()
+        return {case_id: cleared for case_id, cleared, by in rows
+                if cleared is None or not (by == "riskflags" or (by or "").startswith("migration:"))}
 
     @staticmethod
     def _fresh(flagged: dict[str, datetime | None], case_id: str, evidence_at: datetime | None) -> bool:

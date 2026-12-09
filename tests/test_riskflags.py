@@ -394,3 +394,17 @@ async def test_the_wait_flag_migration_stamps_the_clear_in_utc(tmp_path):
     with athena.db.session() as s:
         flag = s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id)).one()
     assert before - timedelta(seconds=1) <= flag.cleared_at <= now() + timedelta(seconds=1)
+
+
+async def test_reopens_raise_the_flag_after_athena_took_down_its_own_wait_flag(tmp_path):
+    athena, _ = build(tmp_path, reopen_threshold=2, long_wait_hours=8)
+    case_id = (await athena.ingest(message_event(body="Hi", thread="r", key="r0", product="Klasio"))).case_id
+    earlier = now() - timedelta(hours=1)
+    with athena.db.session() as s:
+        s.add(CaseFlag(org_id="test", case_id=case_id, type="at_risk", reason="The customer has waited 9h for our reply.",
+                       evidence=["x"], source="rule"))
+        s.add_all([AuditEvent(org_id="test", case_id=case_id, actor="desk", action="case.reopened", created_at=earlier)
+                   for _ in range(2)])
+        s.get(Case, case_id).waiting_since = None  # someone replied: the wait flag comes down on this tick
+    await athena.riskflags.tick()
+    assert "reopened 2 times" in flags(athena, case_id)["at_risk"].reason
