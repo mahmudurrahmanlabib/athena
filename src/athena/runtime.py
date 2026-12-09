@@ -314,11 +314,17 @@ class Athena:
                 self.db.kv_set("connector_poll", conn.name, {"at": now().isoformat() + "Z", "ok": False, "error": forget_known(f"{type(e).__name__}: {e}")[:300]})
                 continue
             self.db.kv_set("connector_poll", conn.name, {"at": now().isoformat() + "Z", "ok": True, "events": len(events)})
+            stored: list[Any] = []
             for ev in events:
                 result = await self.ingest(ev)
+                stored.append(ev)
                 # a status report (round 10, helpdesk.py) is bookkeeping, not something new that came in; a failed one
                 # is counted when its retry lands
                 count += 0 if result.deduped or result.failed or ev.event_type == "case.status.changed" else 1
+            try:
+                await conn.ingested(stored)
+            except Exception:
+                log.exception("%s could not mark what it took in", conn.name)
         return count
 
     # ----- the proactive tick -----------------------------------------------------
@@ -409,7 +415,8 @@ class Athena:
             log.exception("helpdesk sync failed")
         stats["started"] = await self._dispatch_work()
         try:  # Settings → Data & retention: keep periods, applied once a day
-            if (kept := Retention(self).tick()) is not None:
+            # The day's run goes off the event loop: the first one over a large backlog can take a while.
+            if (retention := Retention(self)).due() and (kept := await asyncio.to_thread(retention.tick)) is not None:
                 stats["retention"] = kept
         except Exception:
             log.exception("retention failed")

@@ -278,6 +278,8 @@ def test_crisp_ignores_operator_messages_and_other_events_and_other_websites(ath
         assert r.status_code == 200 and r.json()["accepted"] == 0 and r.json()["ignored"]
     body = json.dumps({**crisp_event(), "website_id": "someone-else"}).encode()
     assert post(client, ep, body, params={"key": secret}).status_code == 422
+    body = json.dumps({k: v for k, v in crisp_event().items() if k != "website_id"}).encode()
+    assert post(client, ep, body, params={"key": secret}).status_code == 422
     assert cases(athena) == []
 
 
@@ -490,6 +492,15 @@ def test_a_thread_ref_collision_cant_attach_to_another_products_case(athena, cli
     assert cid == ca
     with athena.db.session() as s:
         assert s.scalar(select(func.count()).select_from(Message).where(Message.case_id == cb, Message.direction == "inbound")) == 1
+
+
+def test_a_thread_from_an_endpoint_with_no_product_stays_one_case_after_the_case_gets_a_product(athena, client):
+    ep, secret = make(athena, "any", mapping={"body": "text", "thread_ref": "thread"})
+    first = post(client, ep, {"text": "hello", "thread": "same"}, headers=bearer(secret)).json()["cases"][0]
+    with athena.db.session() as s:
+        s.get(Case, first).product_id = athena.test_products["klasio"]
+    again = post(client, ep, {"text": "still there?", "thread": "same"}, headers=bearer(secret)).json()["cases"][0]
+    assert again == first and len(cases(athena)) == 1
 
 
 def test_a_webhook_creates_cases_and_notes_but_never_sends(athena, client):
@@ -1342,3 +1353,13 @@ def test_the_recheck_still_withdraws_a_webhook_cases_draft_by_athenas_own_record
         s.get(Case, cid).status = "closed"
     result = asyncio.run(athena.recheck.check([d.id], actor="ada", via="test", scope=None))
     assert result.reasons == {"case_closed": 1}, result.as_dict()
+
+
+def test_a_crisp_endpoint_with_a_product_keeps_one_case_after_the_case_moves_product(athena, client):
+    klasio, dokan = athena.test_products["klasio"], athena.test_products["dokan"]
+    ep, secret = crisp_site(athena, "klasio-chat", product_id=klasio)
+    first = post(client, ep, json.dumps(crisp_event(fp=1)).encode(), params={"key": secret}).json()["cases"][0]
+    with athena.db.session() as s:  # a reviewer moves the misrouted chat to Dokan
+        s.get(Case, first).product_id = dokan
+    again = post(client, ep, json.dumps(crisp_event(fp=2, text_="still blank")).encode(), params={"key": secret}).json()["cases"][0]
+    assert again == first and len(cases(athena)) == 1

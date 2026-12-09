@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -53,7 +54,13 @@ class SecretBox:
         if not keys:
             raise SecretBoxError("no encryption key")
         self._fernet = MultiFernet([Fernet(_fernet_key(k)) for k in keys])
+        self._first = _fernet_key(keys[0])
         self.source = source  # env | file | test
+
+    def derive(self, purpose: str) -> bytes:
+        """A key for one purpose (signing forms), from the current server key: the same in every worker and after a
+        restart, and never the encryption key itself."""
+        return hmac.new(self._first, f"athena:{purpose}".encode(), hashlib.sha256).digest()
 
     @classmethod
     def from_env(cls, data_dir: str | os.PathLike[str]) -> SecretBox:

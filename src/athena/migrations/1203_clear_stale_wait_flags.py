@@ -6,6 +6,8 @@ clock (cases.waiting_since) and raises again, on the next tick, the ones that ar
 second run finds nothing left to clear.
 """
 
+from datetime import UTC, datetime
+
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
@@ -13,5 +15,7 @@ from sqlalchemy.engine import Engine
 def upgrade(engine: Engine) -> None:
     with engine.begin() as conn:
         conn.execute(text(
-            "UPDATE case_flags SET cleared_at = CURRENT_TIMESTAMP, cleared_by = 'migration:1203' "
-            "WHERE type = 'at_risk' AND source = 'rule' AND cleared_at IS NULL AND reason LIKE 'The customer has waited%'"))
+            "UPDATE case_flags SET cleared_at = :at, cleared_by = 'migration:1203' "
+            "WHERE type = 'at_risk' AND source = 'rule' AND cleared_at IS NULL AND reason LIKE 'The customer has waited%'"),
+            {"at": datetime.now(UTC).replace(tzinfo=None)})  # naive UTC like every other time; CURRENT_TIMESTAMP follows the
+            # database session's time zone on PostgreSQL

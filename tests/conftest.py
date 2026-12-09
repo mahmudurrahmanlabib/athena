@@ -126,6 +126,13 @@ def response(*blocks: Any, stop_reason: str | None = None) -> Any:
 
 
 @pytest.fixture(autouse=True)
+def _server_key(monkeypatch: Any) -> None:
+    """A fake server key for every test, so nothing makes `<data_dir>/secret.key` in the checkout when a config keeps the
+    default ./data. Tests about the key file take it away with monkeypatch.delenv."""
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "fake-test-server-key-" + "k" * 32)
+
+
+@pytest.fixture(autouse=True)
 def _default_permissions() -> Any:
     """Each test starts from the default roles & permissions (permissions.use is process-wide, like scope.use)."""
     from athena import permissions
@@ -143,6 +150,18 @@ def athena(tmp_path: Any) -> Athena:
 @pytest.fixture
 def channel(athena: Athena) -> FakeChannel:
     return athena.connectors.get("desk")  # type: ignore[return-value]
+
+
+def hold_case(athena: Athena, connector: str, thread_ref: str, **fields: Any) -> str:
+    """A case Athena holds on a connector's conversation, so the connector's conversation tools may read it."""
+    from athena.db import Case
+
+    with athena.db.session() as s:
+        case = Case(org_id=athena.config.organization_id, kind="customer", title="Held", status="new", source=connector,
+                    connector=connector, thread_ref=thread_ref, **fields)
+        s.add(case)
+        s.flush()
+        return case.id
 
 
 def message_event(body: str = "My site is down", thread: str = "t1", key: str = "m1", **payload: Any) -> Any:
