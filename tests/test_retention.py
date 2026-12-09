@@ -138,6 +138,15 @@ def test_events_and_runs_have_their_own_periods_and_the_tick_runs_once_a_day(ath
     assert "retention" not in stats  # the supervisor's tick applies it at most once a day
 
 
+def test_the_daily_retention_run_happens_off_the_event_loop(athena, monkeypatch):
+    import threading
+
+    seen: list[str] = []
+    monkeypatch.setattr(Retention, "tick", lambda self, at=None: seen.append(threading.current_thread().name))
+    asyncio.run(athena.tick())
+    assert seen and seen[0] != threading.main_thread().name
+
+
 def test_delete_one_customer(athena):
     r = Retention(athena)
     a = case_for(athena, "priya@example.com", "t1", "m1", "My card was charged twice")

@@ -186,9 +186,13 @@ class Retention:
                     else:
                         s.execute(delete(table).where(cols.case_id.in_(ids)))
             s.execute(update(AuditEvent).where(AuditEvent.case_id.in_(ids)).values(detail={"removed": "retention"}))
-            for k in s.scalars(select(Knowledge).where(Knowledge.org_id == self.org_id)):
-                if k.case_ids and set(k.case_ids) & set(ids):
-                    k.case_ids = [c for c in k.case_ids if c not in ids]
+            # Only the id and links of entries that cite a case at all; the bodies stay in the database.
+            gone = set(ids)
+            linked = s.execute(select(Knowledge.id, Knowledge.case_ids).where(
+                Knowledge.org_id == self.org_id, Knowledge.case_ids.is_not(None), cast(Knowledge.case_ids, String) != "[]")).all()
+            for kid, cited in linked:
+                if cited and gone & set(cited):
+                    s.execute(update(Knowledge).where(Knowledge.id == kid).values(case_ids=[c for c in cited if c not in gone]))
             s.execute(delete(Case).where(Case.id.in_(ids)))
             orphans = [c for c in customer_ids
                        if not s.scalar(select(func.count()).select_from(Case).where(Case.customer_id == c))]

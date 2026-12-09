@@ -409,7 +409,8 @@ class Athena:
             log.exception("helpdesk sync failed")
         stats["started"] = await self._dispatch_work()
         try:  # Settings → Data & retention: keep periods, applied once a day
-            if (kept := Retention(self).tick()) is not None:
+            # Off the event loop: the first run over a large backlog can take a while.
+            if (kept := await asyncio.to_thread(Retention(self).tick)) is not None:
                 stats["retention"] = kept
         except Exception:
             log.exception("retention failed")
