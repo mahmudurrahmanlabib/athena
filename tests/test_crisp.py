@@ -70,8 +70,8 @@ def build(tmp_path, *, history: bool = True) -> tuple[Athena, Any, FakeCrisp]:
     return athena, athena.connectors.get("chat"), fake
 
 
-def webhook(msg: dict[str, Any]) -> tuple[bytes, dict[str, str]]:
-    body = json.dumps({"event": "message:send", "data": msg}).encode()
+def webhook(msg: dict[str, Any], website: str | None = "web_1") -> tuple[bytes, dict[str, str]]:
+    body = json.dumps({"event": "message:send", "website_id": website, "data": msg}).encode()
     ts = str(int(time.time()))
     sig = hmac.new(SECRET.encode(), f"[{ts};{body.decode()}]".encode(), hashlib.sha256).hexdigest()
     return body, {"x-crisp-request-timestamp": ts, "x-crisp-signature": sig, "content-type": "application/json"}
@@ -149,3 +149,13 @@ async def test_bad_signatures_are_refused(tmp_path):
     body, headers = webhook(visitor(9, "hi"))
     with pytest.raises(PermissionError):
         await crisp.handle_webhook(body, {**headers, "x-crisp-signature": "0" * 64})
+
+
+async def test_a_signed_payload_for_another_website_or_none_is_refused(tmp_path):
+    athena, crisp, fake = build(tmp_path)
+    for website in ("web_other", None):
+        body, headers = webhook(visitor(9, "hi"), website=website)
+        with pytest.raises(ValueError, match="Crisp website"):
+            await crisp.handle_webhook(body, headers)
+    body, headers = webhook(visitor(9, "hi"))
+    assert len(await crisp.handle_webhook(body, headers)) == 1

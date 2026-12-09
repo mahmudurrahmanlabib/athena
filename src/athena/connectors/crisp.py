@@ -139,6 +139,9 @@ class Crisp(Connector):
         data = json.loads(body or b"{}")
         if data.get("event") != "message:send":
             return []
+        # One secret can sign hooks for several websites: only this connector's website gets into its queue.
+        if str(data.get("website_id") or "") != str(self.setting("website_id", required=True)):
+            raise ValueError("this payload is not from this connector's Crisp website")
         ev = self.event(data.get("data") or {})
         return [ev] if ev else []
 

@@ -388,8 +388,8 @@ def map_preset(preset: str, data: Any, connector: Any) -> Mapped:
         if not isinstance(msg, dict):
             m.errors.append("data: expected the message object Crisp sends")
             return m
-        site = connector.settings.get("website_id")
-        if site and data.get("website_id") not in (None, site):
+        site = str(connector.settings.get("website_id") or "")
+        if not site or str(data.get("website_id") or "") != site:  # a missing website_id isn't proof it is ours
             m.errors.append("website_id: this payload is from a different Crisp website than the inbox's")
             return m
         parse = lambda: connector.event(msg, str(msg.get("session_id") or data.get("session_id") or "") or None)  # noqa: E731

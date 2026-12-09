@@ -278,6 +278,8 @@ def test_crisp_ignores_operator_messages_and_other_events_and_other_websites(ath
         assert r.status_code == 200 and r.json()["accepted"] == 0 and r.json()["ignored"]
     body = json.dumps({**crisp_event(), "website_id": "someone-else"}).encode()
     assert post(client, ep, body, params={"key": secret}).status_code == 422
+    body = json.dumps({k: v for k, v in crisp_event().items() if k != "website_id"}).encode()
+    assert post(client, ep, body, params={"key": secret}).status_code == 422
     assert cases(athena) == []
 
 
