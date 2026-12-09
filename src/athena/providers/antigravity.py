@@ -549,8 +549,7 @@ class AntigravityProvider(CliProvider):
                 status = update.get("status")
                 if cid in names and status in ("completed", "failed"):
                     text = _text_of(update.get("content")) or json.dumps(update.get("rawOutput") or "", default=str)
-                    if "Queued as draft drf_" in text:
-                        result.queued_drafts.append(text.split("Queued as draft ")[1].split(";")[0].strip())
+                    result.note_queued_draft(text)
                     await req.listener.tool_end(cid, names.pop(cid), text[:6000], status == "failed")
 
         async def on_request(method: str, params: dict[str, Any]) -> dict[str, Any]:

@@ -27,6 +27,7 @@ from .. import ai_connections as personal_ai
 from ..brain import BrainUnavailable, history_text
 from ..commands import run_command
 from ..config import Reviewer
+from ..dispatch import short_hash
 from ..tooling import Tool
 
 log = logging.getLogger("athena.web.chat")
@@ -295,8 +296,10 @@ class WebChat:
                                                origin="web", operator=reviewer.id, model_id=model_id)
                 session.history = self.athena.brain.seal(result.messages, model_id)
                 if result.queued_drafts:
+                    shown = [self.athena.dispatcher.get(i) for i in result.queued_drafts]
+                    commands = ", ".join(f"`/approve {d.id} {d.revision} {short_hash(d.content_hash)}`" for d in shown if d)
                     await listener.text(f"Waiting for approval: {', '.join(result.queued_drafts)}. Review it in Approvals "
-                                        f"or with `/approve <draft>`.")
+                                        f"or with {commands or '`/approve <draft> <revision> <hash>`'}.")
             except personal_ai.PersonalAIError as e:  # one friendly line, with where to connect
                 await listener.text(str(e).replace(personal_ai.CHAT_LINK, personal_ai.PAGE))
             except BrainUnavailable as e:

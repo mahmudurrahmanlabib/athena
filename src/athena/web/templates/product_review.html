@@ -166,7 +166,7 @@
         <div class="pj-approve-actions">
           {% if can_approve %}
           <form method="post" action="/products/{{ p.id }}/review/approve{{ q }}">
-            <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id }}"><input type="hidden" name="revision" value="{{ draft.revision }}">
+            <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id }}"><input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="content_hash" value="{{ draft.content_hash }}">
             <button class="primary">Approve and go live{{ ui.icon('arrow-right', 16) }}</button>
           </form>
           {% else %}<p class="pj-meta">A Lead or Admin approves this. It's waiting in their Approvals.</p>{% endif %}

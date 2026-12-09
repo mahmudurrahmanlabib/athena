@@ -224,8 +224,11 @@ class Intake:
             case = s.get(Case, ev.case_id) if ev.case_id else None
             if case is None and thread_ref:
                 lookup = select(Case).where(Case.org_id == self.org_id, Case.source == ev.source, Case.thread_ref == thread_ref)
-                if p.get("scope_bound"):  # a managed webhook endpoint (inbound.py): only cases of its own product (or of none)
-                    lookup = lookup.where(Case.product_id == p["product_id"] if p.get("product_id") else Case.product_id.is_(None))
+                # A managed webhook endpoint (inbound.py) bound to a product joins only that product's cases. One with no
+                # product, or a Crisp or Chatwoot one (their thread is the real conversation), matches the thread whatever
+                # product the case was given later, so the thread doesn't split.
+                if p.get("scope_bound") and p.get("product_id") and not p.get("native_thread"):
+                    lookup = lookup.where(Case.product_id == p["product_id"])
                 case = s.scalars(lookup.order_by(Case.created_at.desc())).first()
             if (seen := self._recorded(s, ev, message_key, case, thread_ref)) is not None:
                 return IngestResult(event_id=ev.event_id, case_id=seen, recorded_before=True)  # handled before, all but the bookkeeping

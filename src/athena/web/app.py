@@ -32,9 +32,11 @@ from ..knowledge import NO_PRODUCT
 from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
+from ..secretbox import SecretBoxError
+from ..timefmt import iso_z as _iso
 from ..tools import case_snapshot
 from . import agent as agent_web
-from . import companions, config_page, connections, design_kit, embed, ui
+from . import companions, config_page, connections, embed, ui
 from . import issues as issues_web
 from . import overview as overview_web
 from . import posting as posting_web
@@ -57,7 +59,12 @@ HERE = Path(__file__).parent
 
 
 def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
-    csrf_secret = secrets.token_bytes(32)
+    # From the server key, so a form rendered by one worker (or before a restart) is accepted by another.
+    try:
+        csrf_secret = athena.secret_box.derive("csrf")
+    except (SecretBoxError, OSError):  # no key, or its file can't be read or made
+        log.warning("the server key can't be read: form tokens change on every restart")
+        csrf_secret = secrets.token_bytes(32)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
@@ -163,7 +170,6 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     embed.install(app, athena)  # the chat app is the front door: framed pages lose the console shell (web/embed.py)
     ui.install(app, athena, templates, require=auth.require, page=page)  # the shell's icons, brands, avatars, projects; GET /project
     auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
-    design_kit.install(app, page=page, admin=auth.require_admin)  # Settings → Design kit (/settings/design)
     config_page.install(app, athena, auth=auth, page=page, check_csrf=check_csrf)  # Settings → Configuration, restart
     if athena.accounts is not None:  # Settings → Roles & permissions (round 9)
         from .roles_page import install as install_roles
@@ -360,7 +366,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     async def api_approve(draft_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         try:
             d = await athena.dispatcher.approve(draft_id, r.id, revision=int(payload["revision"]),
-                                                content_hash=payload.get("content_hash"), note=payload.get("note", ""), via="api")
+                                                content_hash=str(payload.get("content_hash") or ""), note=payload.get("note", ""), via="api")
         except (DispatchError, KeyError) as e:
             raise HTTPException(409, str(e)) from e
         return {"id": d.id, "status": d.status}
@@ -528,7 +534,12 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             raise HTTPException(401, "bad voice tool secret")
         if tool in (el.setting("tools_off") or []):  # turned off in Settings → Connections → Voice
             raise HTTPException(404, f"{tool} isn't offered to this voice agent")
-        p = await request.json()
+        try:
+            p = await request.json()
+        except ValueError:
+            p = None
+        if not isinstance(p, dict):
+            raise HTTPException(400, "the body must be a JSON object")
         return await _voice(athena, tool, p)
 
     # ----- console --------------------------------------------------------------------
@@ -633,14 +644,15 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.post("/ui/drafts/{draft_id}/{verb}")
     async def ui_decide(draft_id: str, verb: str, request: Request, revision: int = Form(0), body: str = Form(""),
-                        note: str = Form(""), token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
+                        note: str = Form(""), token: str = Form(""), content_hash: str = Form(""),
+                        r: Reviewer = Depends(reviewer)) -> RedirectResponse:
         check_csrf(r, token)
         acting(r)
         d = athena.dispatcher.get(draft_id)
         back = f"/cases/{d.case_id}" if d and d.case_id else "/approvals"
         try:
             if verb == "approve":
-                await athena.dispatcher.approve(draft_id, r.id, revision=revision, note=note, via="web")
+                await athena.dispatcher.approve(draft_id, r.id, revision=revision, content_hash=content_hash, note=note, via="web")
             elif verb == "reject":
                 await athena.dispatcher.reject(draft_id, r.id, note=note, via="web")
             elif verb == "edit":
@@ -712,11 +724,11 @@ def chat_app_url(config: Any) -> str:
 
 
 async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]:
-    """Short, speakable answers. Case details require the caller's email to match the case; with the voice connector's
-    `caller_check: status_only` a matching email gets the status only (an email address isn't a secret)."""
+    """Short, speakable answers. Case details require the caller's email to match the case, and then the caller hears the
+    status only (an email address isn't a secret) unless the voice connector says `caller_check: email`."""
     org = athena.config.organization_id
     voice = next((c for c in athena.connectors.all() if c.type == "elevenlabs"), None)
-    status_only = bool(voice and voice.setting("caller_check") == "status_only")
+    status_only = not (voice and voice.setting("caller_check") == "email")
 
     def verified_case(s: Any) -> Case | None:
         case = s.get(Case, str(p.get("case_id", "")).strip())
@@ -725,6 +737,12 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
         cust = s.get(Customer, case.customer_id) if case.customer_id else None
         email = str(p.get("email", "")).strip().lower()
         return case if cust and cust.email and email and cust.email == email else None
+
+    def unverified_note(s: Any, case: Case, text: str) -> None:
+        # Knowing the case's email doesn't prove who is calling: the team reads it as a note, nothing asks for a reply,
+        # and the AI reads it as untrusted text from outside (a note with a connector), not as the team's own words.
+        s.add(Message(case_id=case.id, direction="internal", author="voice caller", connector=voice.name if voice else "voice",
+                      body=f"From a caller who gave the case's email (not verified): {text}"))
 
     with athena.db.session() as s:
         if tool in ("find_customer_case", "get_case_status"):
@@ -746,7 +764,11 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
             case = verified_case(s)
             if case is None:
                 return {"result": "I couldn't verify that case."}
-            s.add(Message(case_id=case.id, direction="inbound", author="voice caller", body=str(p.get("note", ""))[:4000]))
+            note = str(p.get("note", ""))[:4000]
+            if status_only:
+                unverified_note(s, case, note)
+                return {"result": "I've added that to your case for the team."}
+            s.add(Message(case_id=case.id, direction="inbound", author="voice caller", body=note))
             case.needs_attention, case.last_inbound_at = True, now()
             return {"result": "I've added that to your case."}
     if tool == "search_product_knowledge":
@@ -762,14 +784,30 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
         body = f"{label}. {p.get('summary') or p.get('reason') or ''}\nPreferred time: {p.get('preferred_time', '-')}\nPhone: {p.get('phone', '-')}"
         # The caller names the case and the email replies go to: join that case only when the email is its customer's,
         # else this is a new case (never someone else's case, with its replies sent to the caller).
+        # An email a customer has written from (any channel but a call) can't be claimed on the phone: the case isn't
+        # filed under them and replies don't go there. The team sees the address the caller gave and links it by hand.
+        claimed = str(p.get("email") or "").strip()
         with athena.db.session() as s:
             known = verified_case(s)
             case_id = known.id if known is not None else None
+            noted = known is not None and status_only
+            if noted:
+                unverified_note(s, known, body)
+            # With `caller_check: email`, the case's own customer email is theirs to give, whatever other cases they have.
+            taken = known is None and bool(claimed) and s.scalars(select(Case.id).join(Customer, Customer.id == Case.customer_id).where(
+                Customer.org_id == org, Customer.email == claimed.lower(), Case.source != "voice")).first() is not None
+        if noted:
+            if tool != "create_support_case":
+                await athena.dispatcher.notify_team(f"{label} on {case_id}: {p.get('reason') or p.get('summary') or ''}")
+            return {"result": f"Done. Your reference is {case_id}.", "case_id": case_id}
+        email = None if taken else (claimed or None)
+        if taken:
+            body += f"\nEmail given by the caller (not verified): {claimed}"
         ev = InboundEvent(event_type="case.message.received", source="voice", idempotency_key=f"{tool}:{p.get('conversation_id') or secrets.token_hex(8)}",
                           case_id=case_id,
-                          payload={"thread_ref": f"voice:{p.get('conversation_id') or p.get('phone') or p.get('email')}", "subject": label,
-                                   "body": body, "customer": {"name": p.get("name"), "email": p.get("email"), "external_id": p.get("phone")},
-                                   "reply_connector": el.setting("reply_connector") if el else None, "reply_to": p.get("email")})
+                          payload={"thread_ref": f"voice:{p.get('conversation_id') or p.get('phone') or email or secrets.token_hex(8)}", "subject": label,
+                                   "body": body, "customer": {"name": p.get("name"), "email": email, "external_id": p.get("phone")},
+                                   "reply_connector": el.setting("reply_connector") if el else None, "reply_to": email})
         result = await athena.ingest(ev)
         if tool != "create_support_case":
             await athena.dispatcher.notify_team(f"{label} on {result.case_id}: {p.get('reason') or p.get('summary') or ''}")
@@ -778,13 +816,6 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
 
 
 # ----- dashboard rows ---------------------------------------------------------------
-
-
-def _iso(value: Any) -> str | None:
-    """ISO-8601 in UTC. The database keeps naive UTC, so say so with a Z for browsers."""
-    if not value:
-        return None
-    return value.isoformat() + "Z" if value.tzinfo is None else value.isoformat()
 
 
 def _case_rows(s: Any, cases: list[Case]) -> list[dict[str, Any]]:

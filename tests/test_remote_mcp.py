@@ -301,13 +301,22 @@ def test_approve_via_mcp_respects_level_and_scope(world):
     sam = athena.identity.get("sam")
     l4 = athena.dispatcher.create_draft(kind="action", body="Restart", case_id=cases["dokan"], required_level=4,
                                         action={"tool": "noop", "input": {}})
-    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": l4.id}))
+    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": l4.id, "revision": l4.revision,
+                                                                     "content_hash": l4.content_hash}))
     assert error and "may not approve L4" in text  # a Support engineer stops at L3
     other = athena.dispatcher.create_draft(kind="reply", body="Fixed", case_id=cases["klasio"])
-    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": other.id}))
+    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": other.id, "revision": other.revision,
+                                                                     "content_hash": other.content_hash}))
     assert error and "draft not found" in text  # another team's draft
     mine = athena.dispatcher.create_draft(kind="reply", body="Fixed", case_id=cases["dokan"])
-    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": mine.id, "content_hash": mine.content_hash}))
+    # An agent that never read the draft can't approve whatever is current: the revision and hash it saw are required.
+    for missing in ({"draft_id": mine.id}, {"draft_id": mine.id, "revision": mine.revision},
+                    {"draft_id": mine.id, "content_hash": mine.content_hash},
+                    {"draft_id": mine.id, "revision": mine.revision, "content_hash": "0" * 64}):
+        text, error = asyncio.run(call_tool(athena, sam, "approve_draft", missing))
+        assert error and athena.dispatcher.get(mine.id).status == "pending", missing
+    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": mine.id, "revision": mine.revision,
+                                                                       "content_hash": mine.content_hash}))
     assert not error and "sent" in text
     from athena.db import Approval
 

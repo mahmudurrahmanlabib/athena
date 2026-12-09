@@ -175,9 +175,10 @@ def forget_key(athena: Athena, *, by: str) -> None:
 # ----- ElevenLabs ----------------------------------------------------------------------------------------------------
 
 
-def _client() -> httpx.AsyncClient:
+def _client(cfg: Settings) -> httpx.AsyncClient:
+    """Every ElevenLabs call goes through here, with the key in its header."""
     return httpx.AsyncClient(base_url=API, timeout=TIMEOUT, transport=TRANSPORT, follow_redirects=False,
-                             headers={"User-Agent": "Athena-Support/0.2"})
+                             headers={"User-Agent": "Athena-Support/0.2", "xi-api-key": cfg.key})
 
 
 def _why(r: httpx.Response, body: bytes | None = None) -> str:
@@ -222,12 +223,12 @@ async def voices(athena: Athena, *, refresh: bool = False) -> dict[str, Any]:
     token: str | None = None
     error = None
     try:
-        async with _client() as http:
+        async with _client(cfg) as http:
             for _ in range(3):  # up to 300 voices
                 params: dict[str, Any] = {"page_size": 100, "include_total_count": "false"}
                 if token:
                     params["next_page_token"] = token
-                r = await http.get("/v2/voices", params=params, headers={"xi-api-key": cfg.key})
+                r = await http.get("/v2/voices", params=params)
                 if r.status_code != 200:
                     raise _refusal(r)
                 data = r.json()
@@ -267,8 +268,8 @@ async def test(athena: Athena, *, by: str) -> dict[str, Any]:
         if listed.get("error"):
             raise VoiceError(502, listed["error"])
         checks.append(("ok", f"ElevenLabs accepted the key · {len(listed['voices'])} voice{'s' if len(listed['voices']) != 1 else ''} on the account"))
-        async with _client() as http:
-            r = await http.get("/v1/user/subscription", headers={"xi-api-key": cfg.key})
+        async with _client(cfg) as http:
+            r = await http.get("/v1/user/subscription")
             if r.status_code == 200:
                 sub = r.json()
                 used, limit = sub.get("character_count"), sub.get("character_limit")
@@ -284,7 +285,7 @@ async def test(athena: Athena, *, by: str) -> dict[str, Any]:
                 ok = False
             else:
                 r = await http.post(f"/v1/text-to-speech/{cfg.voice_id}", params={"output_format": OUTPUT_FORMAT},
-                                    headers={"xi-api-key": cfg.key}, json={"text": "Hello from Athena.", "model_id": cfg.tts_model})
+                                    json={"text": "Hello from Athena.", "model_id": cfg.tts_model})
                 if r.status_code != 200 or not r.content:
                     raise _refusal(r)
                 checks.append(("ok", f"Read a sample with {cfg.voice_name or cfg.voice_id} on {dict((m, n) for m, n, _ in TTS_MODELS)[cfg.tts_model]}"))
@@ -449,7 +450,7 @@ async def speak(athena: Athena, person: str, text: str) -> Reading:
                               f"{f'; {left:,} left' if left else ''}). It starts again at midnight UTC; until then "
                               "replies are read by your browser's voice.", "daily_cap")
     parts = pieces(plain)
-    http = _client()
+    http = _client(cfg)
     open_: list[httpx.Response] = []
 
     async def close() -> None:
@@ -491,7 +492,7 @@ async def _open(http: httpx.AsyncClient, cfg: Settings, text: str, previous: str
     if previous:
         body["previous_text"] = previous[-500:]  # keeps the intonation flowing from one piece to the next
     request = http.build_request("POST", f"/v1/text-to-speech/{cfg.voice_id}/stream", params={"output_format": OUTPUT_FORMAT},
-                                 headers={"xi-api-key": cfg.key, "Accept": "audio/mpeg"}, json=body)
+                                 headers={"Accept": "audio/mpeg"}, json=body)
     try:
         r = await http.send(request, stream=True)
     except httpx.HTTPError as e:
@@ -529,7 +530,7 @@ async def transcribe(athena: Athena, person: str, audio: bytes, mime: str, *, se
         raise VoiceError(429, f"You've used today's dictation allowance ({cfg.daily_seconds // 60} minutes). It starts again at "
                               "midnight UTC; until then your browser's own dictation is used where it can.", "daily_cap")
     lang = (language or "").split("-")[0].strip().lower()
-    async with _client() as http:
+    async with _client(cfg) as http:
         try:
             data = await _stt(http, cfg, audio, base, lang if re.fullmatch(r"[a-z]{2,3}", lang) else None)
         except httpx.HTTPError as e:
@@ -544,7 +545,7 @@ async def _stt(http: httpx.AsyncClient, cfg: Settings, audio: bytes, mime: str, 
     fields = {"model_id": cfg.stt_model, "tag_audio_events": "false"}
     if language:
         fields["language_code"] = language
-    r = await http.post("/v1/speech-to-text", headers={"xi-api-key": cfg.key}, data=fields,
+    r = await http.post("/v1/speech-to-text", data=fields,
                         files={"file": (f"dictation.{AUDIO_TYPES.get(mime, 'webm')}", audio, mime)})
     if r.status_code != 200:
         raise _refusal(r)

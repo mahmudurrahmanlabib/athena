@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import sys
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -30,7 +29,7 @@ from ..config import McpServerConfig
 from ..config_layer import PROVIDER_KEY_ENV
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, parse
 from ..db import now
-from ..identity import ROLES, Principal
+from ..identity import ROLES, Principal, normalize_role
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
 from ..setup import KNOWN_MODELS, STEPS, WIZARD, WIZARD_IDS, announce_token
@@ -58,7 +57,6 @@ HATS = (("Triage", "filter"), ("Investigation", "search"), ("Customer care", "me
         ("Voice", "mic"), ("Coordination", "calendar"))
 STEP_INTRO = {
     "account": ("1 min", "The first Admin, a password, and optional two-factor sign-in."),
-    "brain": ("2 min", "A model provider, a local model, your Claude Code login, or none at all."),
     "workspace": ("3 min", "Your organization, the team's sign-off, and who may approve what."),
     "connections": ("3 min", "Your own team bot, the inboxes customers write to, your monitors."),
     "tools": ("2 min", "MCP servers become Athena's tools, each behind an autonomy level."),
@@ -427,20 +425,6 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     # ----- 2 · Connect AI ------------------------------------------------------------------------
 
-    def cli_status(pid: str) -> dict[str, Any]:
-        """Claude Code or Codex on this server: found, and signed in where that can be checked (not macOS)."""
-        from ..providers import PROVIDERS as PROVIDER_CLASSES
-
-        model = athena.config.model.model_copy(update={"provider": pid, "cli_path": athena.config.model.cli_path
-                                                       if athena.config.model.provider == pid else None})
-        provider = PROVIDER_CLASSES[pid](athena.config.model_copy(update={"model": model}), athena.toolbox, "")
-        found = bool(provider.executable())  # type: ignore[attr-defined]
-        reason = provider.unavailable_reason
-        verified = sys.platform != "darwin"
-        return {"found": found, "ok": found and reason is None, "reason": reason,
-                "text": (("Found on this server · signed in" if verified else "Found on this server · uses its own sign-in")
-                         if found and reason is None else reason or "Not found on this server")}
-
     def provider_default(pid: str) -> str:
         """The model a provider uses when none is named (what the empty Model field means)."""
         from ..providers import PROVIDERS as PROVIDER_CLASSES
@@ -509,7 +493,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                 before = layer.effective().model_dump(mode="json")
                 changed = layer.save_model(provider=provider, name=data.get(f"name__{provider}", data.get("name", "")),
                                            base_url=data.get("base_url", ""),
-                                           api_key=data.get(f"api_key__{provider}", data.get("api_key", "")), by=p.id)
+                                           api_key=data.get(f"api_key__{provider}", data.get("api_key", "")), by=p.id,
+                                           endpoint_fixed=normalize_role(p.role) != "admin")
                 if athena.db.kv_get("setup", "model"):
                     athena.db.kv_set("setup", "model", None)  # an older install's wizard model: the override has it now
                 if changed:
@@ -904,7 +889,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     @app.get("/api/setup", tags=["setup"])
     async def api_setup(p: Principal = Depends(admin)) -> dict[str, Any]:
-        """The six steps (id = their page under /setup/), each with its state (null, done or skipped) and its parts."""
+        """The five steps (id = their page under /setup/), each with its state (null, done or skipped) and its parts."""
         steps = [{"id": w["id"], "label": w["title"], "state": w["state"], "href": w["href"], "parts": w["parts"]}
                  for w in setup.wizard()]
         nxt = setup.next_wizard_step()

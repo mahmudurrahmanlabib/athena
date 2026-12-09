@@ -50,7 +50,7 @@ STEPS = (
     ("tools", "Tools & MCP"),
     ("product", "First product"),
 )
-# The six steps the admin sees: id (also its page, /setup/<id>), title, the line under it, icon, and its parts.
+# The five steps the admin sees: id (also its page, /setup/<id>), title, the line under it, icon, and its parts.
 WIZARD = (
     ("account", "Your account", "Admin and two-factor", "user", ("admin",)),
     ("workspace", "Workspace & people", "Organization, roles, levels", "users", ("organization", "users")),
@@ -179,34 +179,6 @@ class Setup:
         return self.yaml_sets("organization_name")
 
     # ----- model and organization (kept in the database, applied at startup) -------------
-
-    def save_model(self, *, provider: str, name: str = "", base_url: str = "", api_key: str = "", by: str) -> None:
-        if self.yaml_sets_model():
-            raise ValueError("the model is set in athena.yaml; change it there")
-        if provider not in PROVIDERS:
-            raise ValueError(f"provider must be one of: {', '.join(PROVIDERS)}")
-        if PROVIDERS[provider].get("base_url") and not base_url.startswith(("http://", "https://")):
-            raise ValueError("enter the endpoint's URL, such as http://localhost:11434/v1")
-        current = self.db.kv_get("setup", "model", {}) or {}
-        row = {"provider": provider, "name": name.strip(), "base_url": base_url.strip()}
-        if api_key.strip():
-            row["key"] = self.box.encrypt(api_key.strip())
-        elif current.get("provider") == provider and current.get("key"):
-            row["key"] = current["key"]  # left blank: keep the stored key
-        elif PROVIDERS[provider]["key"]:
-            raise ValueError(f"{PROVIDERS[provider]['label']} needs an API key")
-        self.db.kv_set("setup", "model", row)
-        self.db.kv_set("setup", "model_test", None)  # a new model hasn't been tested yet
-        self.db.audit(self.config.organization_id, by, "setup.model_saved", provider=provider, name=row["name"])
-
-    def forget_model(self, *, by: str) -> None:
-        """Supervisor only: drop the wizard's model (and its key), so Athena runs on what athena.yaml says, or none."""
-        if self.yaml_sets_model():
-            raise ValueError("the model is set in athena.yaml; change it there")
-        if self.db.kv_get("setup", "model"):
-            self.db.kv_set("setup", "model", None)
-            self.db.kv_set("setup", "model_test", None)
-            self.db.audit(self.config.organization_id, by, "setup.model_removed")
 
     def save_org(self, *, organization_name: str, team_name: str, by: str, timezone: str | None = None) -> None:
         if self.yaml_sets_org():

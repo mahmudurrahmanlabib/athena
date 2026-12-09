@@ -312,6 +312,11 @@ class Accounts:
                     role != u.role or ("max_level" in changes and changes["max_level"] is not None
                                        and int(changes["max_level"]) != from_level)):
                 raise AccountError(yaml_locked_words(u.id))
+            # An Admin may have lowered this person's level on purpose; only an Admin raises their own.
+            actor = s.get(User, by) if u.id == by else None
+            if (actor is not None and normalize_role(actor.role) != "admin" and changes.get("max_level") is not None
+                    and effective_level(role, int(changes["max_level"])) > from_level):
+                raise NotAllowed("only an Admin raises their own approval level: ask an Admin")
             if "email" in changes:
                 email = normalize_email(changes["email"])
                 if not _EMAIL.match(email):

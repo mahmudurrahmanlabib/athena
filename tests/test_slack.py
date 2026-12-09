@@ -147,7 +147,7 @@ async def test_each_case_gets_one_thread(tmp_path):
     assert card["thread_ts"] == "100.0001" and card["channel"] == "CSUP"
     buttons = card["blocks"][-1]["elements"]
     assert [b["text"]["text"] for b in buttons] == ["Approve", "Reject", "Edit in console"]
-    assert buttons[0]["value"] == f"{d.id}:{d.revision}" and buttons[2]["url"].endswith(f"/drafts/{d.id}")
+    assert buttons[0]["value"] == f"{d.id}:{d.revision}:{d.content_hash[:16]}" and buttons[2]["url"].endswith(f"/drafts/{d.id}")
     with athena.db.session() as s:
         assert s.get(Case, case_id).meta["slack"] == {"connector": "slack", "channel": "CSUP", "ts": "100.0001", "asked_for": "#support"}
 
@@ -171,7 +171,7 @@ async def test_each_case_gets_one_thread(tmp_path):
 async def test_approve_button_goes_through_the_dispatcher(tmp_path):
     athena, bot, fake = build(tmp_path)
     case_id, d = await draft_on_case(athena)
-    await click(bot, "ULEAD", "athena_approve", f"{d.id}:{d.revision}")
+    await click(bot, "ULEAD", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     assert athena.dispatcher.get(d.id).status == "sent"
     assert [x.body for x in athena.connectors.get("desk").sent][-1].startswith("Hi Priya")
     with athena.db.session() as s:
@@ -189,15 +189,18 @@ async def test_a_stale_revision_is_refused(tmp_path):
     assert athena.dispatcher.get(d.id).status == "pending"
     assert "stale approval" in fake.of("chat.postEphemeral")[-1]["text"]
     newer = athena.dispatcher.edit(d.id, body="Hi Priya, fixed.", editor="lead")
-    await click(bot, "ULEAD", "athena_approve", f"{d.id}:{d.revision}")  # the old card, after an edit
+    await click(bot, "ULEAD", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")  # the old card, after an edit
     assert "superseded" in fake.of("chat.postEphemeral")[-1]["text"]
+    assert athena.dispatcher.get(newer.id).status == "pending"
+    await click(bot, "ULEAD", "athena_approve", f"{newer.id}:{newer.revision}")  # a card from before buttons carried the hash
+    assert "stale approval" in fake.of("chat.postEphemeral")[-1]["text"]
     assert athena.dispatcher.get(newer.id).status == "pending"
 
 
 async def test_unmapped_users_cannot_approve_and_are_audited(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
-    await click(bot, "UX", "athena_approve", f"{d.id}:{d.revision}")
+    await click(bot, "UX", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     assert athena.dispatcher.get(d.id).status == "pending"
     note = fake.of("chat.postEphemeral")[-1]
     assert note["user"] == "UX" and "isn't mapped" in note["text"]
@@ -209,7 +212,7 @@ async def test_unmapped_users_cannot_approve_and_are_audited(tmp_path):
 async def test_email_maps_a_user_without_a_listed_id(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
-    await click(bot, "UAGT", "athena_approve", f"{d.id}:{d.revision}")
+    await click(bot, "UAGT", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     assert athena.dispatcher.get(d.id).status == "sent"
     with athena.db.session() as s:
         assert s.scalars(select(Approval).where(Approval.draft_id == d.id)).one().approver == "agent"
@@ -238,7 +241,7 @@ async def test_a_guest_with_an_admins_email_is_not_the_admin(tmp_path, monkeypat
 async def test_level_is_checked_server_side(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
-    await click(bot, "UJUN", "athena_approve", f"{d.id}:{d.revision}")
+    await click(bot, "UJUN", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     assert athena.dispatcher.get(d.id).status == "pending"
     assert "may not approve L3" in fake.of("chat.postEphemeral")[-1]["text"]
 
@@ -247,7 +250,7 @@ async def test_a_double_click_sends_once(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
     p = {"type": "block_actions", "user": {"id": "ULEAD"}, "container": {"channel_id": "CSUP", "message_ts": "100.0002"},
-         "actions": [{"action_id": "athena_approve", "value": f"{d.id}:{d.revision}"}]}
+         "actions": [{"action_id": "athena_approve", "value": f"{d.id}:{d.revision}:{d.content_hash[:16]}"}]}
     body = urlencode({"payload": json.dumps(p)}).encode()
     await bot.handle_webhook(body, signed(body, json_body=False))
     await bot.handle_webhook(body, signed(body, json_body=False))
@@ -260,7 +263,7 @@ async def test_a_double_click_sends_once(tmp_path):
 async def test_reject_asks_for_a_reason(tmp_path):
     athena, bot, fake = build(tmp_path)
     case_id, d = await draft_on_case(athena)
-    await click(bot, "ULEAD", "athena_reject", f"{d.id}:{d.revision}")
+    await click(bot, "ULEAD", "athena_reject", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     view = fake.of("views.open")[-1]
     assert view["trigger_id"] == "trig-1" and athena.dispatcher.get(d.id).status == "pending"
     submit = {"type": "view_submission", "user": {"id": "ULEAD"},

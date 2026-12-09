@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import SLASH_COMMANDS, Button, ChatBot, ChatMessage, Field, Posted, Row
+from .chat_bot import SLASH_COMMANDS, Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
 
 log = logging.getLogger("athena.slack")
 
@@ -120,7 +120,7 @@ class Slack(ChatBot):
         if outcome:
             blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": outcome[:2900]}]})
             return blocks
-        value = f"{draft['id']}:{draft['revision']}"
+        value = approval_key(draft)
         buttons: list[dict[str, Any]] = [
             {"type": "button", "action_id": APPROVE, "style": "primary", "value": value,
              "text": {"type": "plain_text", "text": "Approve"}},

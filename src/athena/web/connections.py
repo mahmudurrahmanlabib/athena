@@ -1048,7 +1048,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                       "Hi, you've reached support. ") + "I'm an AI assistant, and I can look up your case or get a person to call you back."
         return kind_page(request, p, "connections_voice.html", "elevenlabs", conn=current, cname=name, read_only=read_only,
                          settings=settings, secret_names=secret_names, tools=tools, replies=replies, reply=reply,
-                         caller_check=settings.get("caller_check") or ("status_only" if current is None else "email"),
+                         caller_check=settings.get("caller_check") or "status_only",
                          checks=checks, first_line=first_line, revealed=revealed, chat=chat_voice_web.page_context(athena, p))
 
     @app.post(f"{BASE}/voice", include_in_schema=False)

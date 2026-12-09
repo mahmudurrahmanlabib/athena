@@ -108,12 +108,12 @@ async def test_slash_suggestions_complete_commands_and_draft_ids(athena, channel
         await until(lambda: tui.buffer.complete_state is not None and tui.buffer.complete_state.completions)
         menu = tui._menu()
         assert "/approvals" in menu[0][1] and menu[0][0] == "class:menu.current"  # Enter takes the highlighted one
-        assert "/approve draft_id [revision]" in "".join(t for _, t, *_ in menu)
+        assert "/approve draft_id revision hash" in "".join(t for _, t, *_ in menu)
         await type_("ove\r")  # the command alone: Enter waits for its argument
         await until(lambda: tui.buffer.text == "/approve ")
         await until(lambda: tui.buffer.complete_state is not None and tui.buffer.complete_state.completions)
-        await type_("\r")  # takes the draft id
-        assert tui.buffer.text == f"/approve {d.id}"
+        await type_("\r")  # takes the draft id with the revision and hash it binds to
+        assert tui.buffer.text == f"/approve {d.id} {d.revision} {d.content_hash[:16]}"
         await type_("\r")
         await until(lambda: "Approved" in out.getvalue())
     assert channel.sent[-1].body == "Try clearing the cache"

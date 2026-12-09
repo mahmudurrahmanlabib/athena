@@ -52,6 +52,11 @@ class RunResult:
     tool_calls: int = 0
     queued_drafts: list[str] = field(default_factory=list)
 
+    def note_queued_draft(self, tool_output: str) -> None:
+        """A CLI model's tool answer that queued a draft ("Queued as draft drf_…; …"): keep its id, as the API runs do."""
+        if "Queued as draft drf_" in tool_output:
+            self.queued_drafts.append(tool_output.split("Queued as draft ")[1].split(";")[0].strip())
+
 
 class BrainUnavailable(RuntimeError):
     """No usable model access (missing or rejected credentials, CLI not installed). Athena runs supervisor-only."""

@@ -428,3 +428,17 @@ def test_the_bell_partial(tmp_path):
     notes.mark_seen(athena, sam.id)
     html = tpl.render(me=sam, accounts=True, request=Req, csrf="tok")
     assert "nt-badge" not in html and "All caught up" in html and "Mark all read" not in html
+
+
+def test_the_bell_is_worked_out_at_most_every_few_seconds_per_person(tmp_path, monkeypatch):
+    athena = seeded(tmp_path)
+    client = signed_in(athena, "sam@example.com")
+    bell = client.app.state.console_templates.env.globals["notifications"]
+    sam = who(athena, "sam@example.com")
+    calls = []
+    real = notes.summary
+    monkeypatch.setattr(notes, "summary", lambda *a, **k: calls.append(1) or real(*a, **k))
+    first = bell(None, sam)
+    assert bell(None, sam) == first and len(calls) == 1  # every page render reuses it
+    notes.mark_seen(athena, sam.id)
+    assert bell(None, sam)["unread"] == 0 and len(calls) == 2  # marking read works it out afresh

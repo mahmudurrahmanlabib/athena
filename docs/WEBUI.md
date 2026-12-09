@@ -23,7 +23,7 @@ The Pydantic AI chat page that used to live at `/chat` is gone; the chat API bel
 
 - **Streaming.** Answers, reasoning (with `model.show_thinking`), and every tool call with its input and result.
 - **Approval cards.** An L3+ tool call pauses the stream with *Approval Required* and shows **Approve** and **Deny**. Approve resumes the same run, so the tool runs and Athena carries on. Deny means it never runs. The decision is recorded in the audit trail under the reviewer who is signed in. A reviewer whose `max_level` is below the tool's level gets a queued draft instead of a card, just as the proactive loop does. An unanswered card expires after 15 minutes.
-- **Slash commands.** `/inbox`, `/approvals`, `/approve <draft>`, `/reject <draft> <note>`, `/case`, `/work`, `/tick`, and `/briefing`, handled in code as the signed-in reviewer.
+- **Slash commands.** `/inbox`, `/approvals`, `/approve <draft> <revision> <hash>`, `/reject <draft> <note>`, `/case`, `/work`, `/tick`, and `/briefing`, handled in code as the signed-in reviewer.
 - **Memory.** Athena keeps each conversation server-side, per reviewer and chat id, in the model provider's own format, so tool calls and thinking carry over between turns. A conversation Athena hasn't seen comes along as a transcript, for example one from another device or from before a restart.
 - **Stop.** The UI's stop button cancels the run. It stops at the next step, like Esc in the terminal.
 

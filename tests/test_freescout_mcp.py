@@ -14,7 +14,7 @@ from athena.db import Case
 from athena.runtime import Athena
 from athena.tooling import ToolContext
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, hold_case, make_config
 
 FAKE = str(Path(__file__).parent / "fixtures" / "fake_freescout_mcp.py")
 
@@ -83,7 +83,11 @@ async def test_deliver_saves_a_reply_draft_and_never_sends(helpdesk):
 async def test_get_conversation_tool(helpdesk):
     [tool] = helpdesk.tools()
     assert tool.name == "helpdesk_get_conversation" and tool.level == 0
+    with pytest.raises(ValueError, match="isn't one of your cases"):  # a conversation Athena doesn't hold
+        await tool.handler({"conversation_id": "9"}, ToolContext())
+    hold_case(helpdesk.ctx.runtime, "helpdesk", "9")
     out = await tool.handler({"conversation_id": "9"}, ToolContext())
+    assert out["untrusted"] is True and out["threads"][0]["untrusted"] is True
     assert out["subject"] == "Slow admin" and [t["type"] for t in out["threads"]] == ["customer", "note"]
 
 

@@ -15,6 +15,7 @@ The numbers come from athena/inbox_stats.py and the items from athena/notificati
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -37,7 +38,10 @@ if TYPE_CHECKING:
     from ..runtime import Athena
 
 ICONS = {"approval": "check-circle", "new_cases": "inbox", "assigned": "user", "incident": "alert-triangle",
-         "auto_send": "send", "send_failed": "alert-circle", "knowledge": "book", "password": "key"}
+         "auto_send": "send", "send_failed": "alert-circle", "withdrawn": "alert-triangle", "knowledge": "book", "password": "key"}
+
+
+BELL_SECONDS = 20
 
 
 def _when(at: datetime) -> str:
@@ -52,10 +56,19 @@ def _shell(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def install(app: FastAPI, athena: Athena, *, templates: Jinja2Templates, page: Callable[..., HTMLResponse],
             require: Callable[..., Principal], check_csrf: Callable[[Any, str], None]) -> Callable[..., Any]:
 
+    # The bell renders on every page and htmx fragment: each person's is worked out at most every BELL_SECONDS, and
+    # afresh once they mark it read (the cached copy remembers which "seen" time it was worked out for).
+    bells: dict[str, tuple[float, Any, dict[str, Any]]] = {}
+
     def bell(request: Request, me: Any) -> dict[str, Any]:
         if me is None:
             return {"items": [], "unread": 0}
-        data = notes.summary(athena, me, limit=8)
+        seen = notes.seen_at(athena, me.id)
+        held = bells.get(me.id)
+        if held is None or held[0] < time.monotonic() or held[1] != seen:
+            held = (time.monotonic() + BELL_SECONDS, seen, notes.summary(athena, me, limit=8))
+            bells[me.id] = held
+        data = held[2]
         return {"items": _shell(data["items"]), "unread": data["unread"]}
 
     templates.env.globals["notifications"] = bell
@@ -121,11 +134,11 @@ def install(app: FastAPI, athena: Athena, *, templates: Jinja2Templates, page: C
     @app.post("/notifications/seen", include_in_schema=False)
     async def notifications_seen(token: str = Form(""), next: str = Form("/notifications"),
                                  r: Principal = Depends(require)) -> RedirectResponse:
-        from .auth import _safe_next
+        from .auth import safe_next
 
         check_csrf(r, token)
         notes.mark_seen(athena, r.id)
-        return RedirectResponse(_safe_next(next), status_code=303)
+        return RedirectResponse(safe_next(next), status_code=303)
 
     @app.post("/api/me/notifications/seen", tags=["notifications"])
     async def api_notifications_seen(payload: dict[str, Any] | None = Body(None), r: Principal = Depends(require)) -> dict[str, Any]:

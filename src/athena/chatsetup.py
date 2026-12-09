@@ -40,7 +40,19 @@ from . import routines as routines_mod
 from .accounts import ROLE_LABELS, AccountError
 from .automation.levels import LevelError
 from .config import FEATURES
-from .config_layer import LIVE, ConfigError, Form, parse_path, parse_value, raw_get, spec_for
+from .config_layer import (
+    LIVE,
+    PROGRAMS_WORDS,
+    REFS_WORDS,
+    ConfigError,
+    Form,
+    new_refs,
+    parse_path,
+    parse_value,
+    raw_get,
+    runs_program,
+    spec_for,
+)
 from .db import Product, now
 from .identity import normalize_role, sees_all
 from .policy import Level
@@ -913,6 +925,11 @@ class ChatSetup:
             raise Refusal(str(e)) from None
         if value == current:
             raise Refusal(f"{spec.label} ({path}) is already {current}. Nothing to change.")
+        if normalize_role(p.role) != "admin":  # the Configuration page's rules (config_page.programs_guard, refs_guard)
+            if runs_program(path):
+                raise Refusal(PROGRAMS_WORDS + ". Ask an Admin.")
+            if new_refs({path: value}, {path: raw_get(layer.merged_raw(), segs)}):
+                raise Refusal(REFS_WORDS + ". Ask an Admin.")
         when = "it applies at once" if spec.live else "it takes effect after a restart"
         return (f"Set {spec.label} ({path}) to {value} (now {current}); {when}",
                 {"p": p, "layer": layer, "value": value, "live": spec.live})

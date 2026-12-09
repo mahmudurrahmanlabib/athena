@@ -83,10 +83,9 @@ def met(athena: Athena, need: str) -> bool:
         "triaged_cases": select(Case.id).where(Case.org_id == org, Case.kind == "customer", Case.category.is_not(None),
                                                Case.category != ""),
     }
-    if kind == "n8n_tool":
-        from .db_automation import N8nTool
-
-        queries[kind] = select(N8nTool.id).where(N8nTool.org_id == org, N8nTool.enabled.is_(True))
+    if kind == "n8n_tool" and not arg:
+        # Off with the flag; a tool under an old N8N_ key name is turned on but never offered.
+        return athena.n8n.enabled and bool(athena.n8n.offered())
     if kind not in queries or arg:
         raise ValueError(f"unknown need '{need}'")
     with athena.db.session() as s:

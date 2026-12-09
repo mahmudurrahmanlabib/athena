@@ -24,6 +24,7 @@ from .identity import Principal, read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
 from .scope import Scope, scope_for
+from .timefmt import iso_minutes as _iso
 from .tooling import Tool, ToolContext, schema
 
 if TYPE_CHECKING:
@@ -39,6 +40,28 @@ MAX_RESULT_CHARS = 20000
 # Runs that read untrusted documents (crawled pages, imported KBs) may only read: a page can't talk Athena into acting.
 # A Claude Code or Codex run's tool calls run here too (run_bridge.py, with the run's own origin): every provider.
 READ_ONLY_ORIGINS = ("onboarding",)
+# A draft run (a person's "Draft a reply", or a background draft for a ticket's owner) reads the customer's text, which
+# can ask for anything. It may only investigate and write its one draft: no note, no status change, no team alert, no
+# outbound check (run_diagnostic would carry case text to any host), whatever the levels say.
+DRAFT_ORIGINS = ("draft",)
+# What a draft run may call, by what the tool is. Never by its level: a product may lower a tool's level to stop prompts
+# in chat, and that must not hand notify_team or run_diagnostic to a run a customer's message steers.
+DRAFT_RUN_WRITES = frozenset({"draft_reply", "draft_resolution", "propose_no_reply"})  # each only makes a draft a person approves
+DRAFT_RUN_READS = frozenset({"get_case", "list_cases", "search_cases", "search_knowledge", "get_incident", "list_incidents",
+                             "list_pending_drafts", "get_product", "code_search", "read_file"})
+READ_KINDS = frozenset({"read", "search"})
+
+
+def draft_run_may(tool: Tool) -> bool:
+    """Whether a draft run may call `tool`: Athena's own reads, the tools of connected MCP servers and connectors that
+    declare they only read (an MCP tool without readOnlyHint is a write), and the tools that only make drafts."""
+    if tool.name in DRAFT_RUN_WRITES:
+        return tool.source == "athena"
+    if tool.confirm or tool.kind not in READ_KINDS:
+        return False
+    if tool.source.startswith(("mcp:", "connector:")):
+        return tool.level <= Level.DIAGNOSE  # as declared, not a product's override
+    return tool.name in DRAFT_RUN_READS and tool.level == Level.READ
 
 
 @dataclass
@@ -68,7 +91,8 @@ class Toolbox:
         """The tools a run from `origin` is offered: an MCP server limited to other runs (its `origins`) is left out."""
         # Sorted, so the tool block is byte-stable and the prompt prefix stays cached.
         tools = {**self.tools, **{t.name: t for t in extra or []}}
-        return [tools[n].to_api() for n in sorted(tools) if not tools[n].approved_only and tools[n].offered_to(origin)]
+        return [tools[n].to_api() for n in sorted(tools) if not tools[n].approved_only and tools[n].offered_to(origin)
+                and (origin not in DRAFT_ORIGINS or draft_run_may(tools[n]))]
 
     async def call(self, name: str, tool_input: dict[str, Any], ctx: ToolContext, *,
                    permission: PermissionFn | None = None, extra: list[Tool] | None = None) -> ToolOutcome:
@@ -84,7 +108,7 @@ class Toolbox:
         if ctx.origin in READ_ONLY_ORIGINS and tool.level > Level.READ:
             return ToolOutcome(f"{name} isn't available in a {ctx.origin} run, which only reads. Answer from what you have.", is_error=True)
         if (tool.level > Level.READ or tool.confirm) and ctx.origin not in UNSCOPED_ORIGINS:
-            refusal = _chat_refusal(self.athena, ctx, name, case=bool(tool_input.get("case_id")))
+            refusal = _chat_refusal(self.athena, ctx, name, case=tool_input.get("case_id") or None)
             if refusal:  # a read-only person's chat only reads (round 8): nothing changes, no draft, no approval card
                 return ToolOutcome(refusal, is_error=True)
         summary = None
@@ -98,6 +122,9 @@ class Toolbox:
         # The case the call is about: the one in its input, else the chat's. Its product's levels apply (PRD R18).
         case_id = tool_input["case_id"] if isinstance(tool_input.get("case_id"), str) and tool_input["case_id"] else ctx.case_id
         level = athena.levels.for_tool(tool, case_id)  # the product's override, never below the floor
+        if ctx.origin in DRAFT_ORIGINS and not draft_run_may(tool):
+            return ToolOutcome(f"{name} isn't available in a draft run, which only investigates and writes a draft with "
+                               "draft_reply. Say in your summary what a person should do.", is_error=True)
         if tool.confirm or athena.policy.needs_human(level):
             operator = driver(athena, ctx)
             case = _case_row(athena, case_id) if case_id and operator is not None else None
@@ -113,10 +140,10 @@ class Toolbox:
                 return ToolOutcome(_no_card(operator, level, interactive=permission is not None), is_error=True)
             else:
                 draft = athena.dispatcher.create_draft(
-                    kind="action", body=_describe_action(tool, tool_input, level, summary), case_id=ctx.case_id,
+                    kind="action", body=_describe_action(tool, tool_input, level, summary), case_id=case_id,
                     incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
                     internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
-                    thread_key=f"{ctx.case_id or ctx.incident_id or 'org'}:action:{name}",
+                    thread_key=f"{case_id or ctx.incident_id or 'org'}:action:{name}",
                     meta=investigations.carried(athena, ctx) or None,  # marked before anyone is told of it
                 )
                 await athena.dispatcher.submit(draft)
@@ -155,11 +182,12 @@ class Toolbox:
         return out.content[:300]
 
 
-def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: bool) -> str | None:
+def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: Any) -> str | None:
     """Why the person driving this chat (driver()) may not run a tool that changes something, or None: nobody known
     outside the operator's own editor or terminal (an unmapped Slack user, say), read-only people (Viewers by default),
     people whose role doesn't chat with tools that change things, and, for a tool on a case, people whose role doesn't
-    work cases (Settings → Roles & permissions)."""
+    work cases (Settings → Roles & permissions). /work runs the case's own tools on the right to work cases; anything
+    else it does (an incident, the team channel, the knowledge base) still needs chat tools."""
     p = driver(athena, ctx)
     if p is None:
         if ctx.origin in OPERATOR_ORIGINS:  # the operator's own tools with no `acp: true` reviewer: the gate decides
@@ -168,7 +196,8 @@ def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: bool) ->
     if read_only(p):
         return (f"{read_only_words(p)}, so {name} can't run for them. Answer from what you can read, and tell them "
                 f"{permissions.holders_words('change').replace(' and ', ' or ')} can make the change.")
-    if permissions.lacks(p, "chat_tools"):
+    own_case = bool(ctx.extra.get("work")) and case is not None and case == ctx.case_id
+    if permissions.lacks(p, "chat_tools") and not own_case:  # /work on its case is the right to work cases, below
         return (f"{p.role.capitalize()}s don't make changes from chat here, so {name} can't run for them. Answer from what "
                 "you can read, and tell them to make the change in the Athena tab or ask an Admin.")
     if case and permissions.lacks(p, "work_cases"):
@@ -219,10 +248,6 @@ def _no_card(operator: Any, level: int, *, interactive: bool) -> str:
                 "tab, or ask an Admin.")
     return (f"Changes from chat need someone who may approve L{level}; you may approve up to L{operator.max_level}. "
             "Nothing changed. Make it in the Athena tab, or ask an Admin.")
-
-
-def _iso(dt: datetime | None) -> str | None:
-    return dt.isoformat(timespec="minutes") if dt else None
 
 
 # Athena's own work (the proactive loop, approved actions, voice calls) sees everything; a person's chat sees their scope.
@@ -279,6 +304,16 @@ def knowledge_product(athena: Athena, ctx: ToolContext, asked: str | None = None
 def is_web_link(url: Any) -> bool:
     """Whether a link the model or a person supplied is an http(s) address, the only kind the console links to."""
     return isinstance(url, str) and url.lower().startswith(("http://", "https://"))
+
+
+def _known_repos(athena: Athena, connector: str) -> set[str]:
+    """The repos an escalation may go to: the GitHub connector's own and the products' github_repo sources."""
+    from .db_sources import ProductSource
+    from .issues import _repo_from_url
+    repos = {c.repo for c in athena.connectors.all() if c.type == "github" and c.name == connector}
+    with athena.db.session() as s:
+        urls = s.scalars(select(ProductSource.url).where(ProductSource.kind == "github_repo")).all()
+    return repos | {r for r in (_repo_from_url(u) for u in urls if u) if r}
 
 
 def _case_row(athena: Athena, case_id: str) -> Case | None:
@@ -352,13 +387,15 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
     return snapshot
 
 
-def incident_snapshot(athena: Athena, incident_id: str) -> dict[str, Any]:
+def incident_snapshot(athena: Athena, incident_id: str, scope: Scope | None = None) -> dict[str, Any]:
+    """An incident and its linked cases; with a scope, only the cases that person may see."""
     with athena.db.session() as s:
         inc = s.get(Incident, incident_id)
         if inc is None:
             raise ValueError(f"unknown incident {incident_id}")
         res = list(s.scalars(select(IncidentResource).where(IncidentResource.incident_id == incident_id)))
-        cases = list(s.scalars(select(Case).where(Case.incident_id == incident_id)))
+        linked = select(Case).where(Case.incident_id == incident_id)
+        cases = list(s.scalars(scope.filter_cases(linked) if scope is not None else linked))
     return {
         "id": inc.id, "title": inc.title, "status": inc.status, "severity": inc.severity, "signature": inc.signature,
         "summary": inc.summary, "first_seen": _iso(inc.first_seen), "last_seen": _iso(inc.last_seen),
@@ -498,7 +535,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "last_seen": _iso(x.last_seen)} for x in s.scalars(stmt.order_by(Incident.last_seen.desc()).limit(25))]
 
     async def get_incident(i: dict[str, Any], ctx: ToolContext) -> Any:
-        return incident_snapshot(athena, i["incident_id"])
+        return incident_snapshot(athena, i["incident_id"], tool_scope(athena, ctx))
 
     async def diagnostic(i: dict[str, Any], ctx: ToolContext) -> Any:
         return await run_diagnostic(i["check"], i["target"], athena.config.diagnostics_allow_private_targets)
@@ -614,9 +651,13 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         connector = i.get("connector") or next((c.name for c in athena.connectors.all() if c.type == "github"), None)
         if connector is None:
             raise ValueError("no issue-tracker connector is configured; use add_note and notify_team instead")
+        repo = i.get("repo") or None
+        if repo and repo not in _known_repos(athena, connector):  # a customer's message can't send an issue to any repo
+            raise ValueError(f"{repo} isn't one of the repos Athena files in; leave repo out to use the connector's")
+        # A person approves before anything is filed (L3): a background run reads customer text, which can ask for an issue.
         draft = athena.dispatcher.create_draft(
             kind="dev_issue", body=i["body"], subject=i["title"], case_id=i["case_id"], connector=connector,
-            destination=i.get("repo"), required_level=Level.TEMPLATED, created_by=ctx.actor,
+            destination=repo, required_level=Level.CUSTOMER, created_by=ctx.actor,
             internal_summary="Engineering escalation", meta={"labels": i.get("labels") or []},
         )
         draft = await athena.dispatcher.submit(draft)
@@ -717,7 +758,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "product": {"type": "string", "description": "The product's name or slug, when there's no case or chat product."},
                      "version": S, "source": S, "case_id": S}, ["title", "body"]),
              propose_knowledge, Level.DIAGNOSE, "edit"),
-        Tool("escalate_to_engineering", "Open a structured engineering issue for a case (search for duplicates first).",
+        Tool("escalate_to_engineering", "Draft a structured engineering issue for a case (search for duplicates first). "
+                                        "A person approves it before it is filed.",
              schema({"case_id": S, "title": S, "body": {"type": "string", "description": "Impact, reproduction, sanitized evidence, expected vs actual."},
                      "repo": {"type": "string", "description": "owner/repo; defaults to the connector's repo"},
                      "labels": {"type": "array", "items": S}, "connector": S}, ["case_id", "title", "body"]),

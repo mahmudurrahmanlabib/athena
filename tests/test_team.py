@@ -238,7 +238,9 @@ async def test_quest_buttons_count_only_real_work(tmp_path):
     await press(bot, "athena_quest_snooze", quests["knowledge"].id)
     await press(bot, "athena_quest_done", quests["approval"].id, user="UJUN")
     assert "isn't yours" in last_text(fake)
-    await press(bot, "athena_quest_approve", quests["approval"].id)
+    await press(bot, "athena_quest_approve", quests["approval"].id)  # a button without the revision it named approves nothing
+    assert athena.dispatcher.get(d.id).status == "pending" and "stale approval" in last_text(fake)
+    await press(bot, "athena_quest_approve", f"{quests['approval'].id}:{d.revision}:{d.content_hash[:16]}")
     assert athena.dispatcher.get(d.id).status == "sent" and "points" not in last_text(fake)  # approving earns nothing
     with athena.db.session() as s:
         rows = {q.kind: q for q in s.scalars(select(QuestLog).where(QuestLog.principal_id == "lead"))}

@@ -17,7 +17,7 @@ from athena.runtime import Athena
 from athena.tooling import ToolContext
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, hold_case, make_config
 
 SECRET = "cw-secret"
 
@@ -137,7 +137,11 @@ async def test_inbox_filter_email_subject_and_attachments(tmp_path):
 async def test_get_conversation_tool(setup):
     athena, _, requests = setup
     [tool] = athena.connectors.get("chat").tools()
+    with pytest.raises(ValueError, match="isn't one of your cases"):  # a conversation Athena doesn't hold
+        await tool.handler({"conversation_id": "41"}, ToolContext())
+    hold_case(athena, "chat", "41")
     out = await tool.handler({"conversation_id": "41"}, ToolContext())
+    assert out["untrusted"] is True and out["messages"][0]["untrusted"] is True
     assert out["subject"] == "Backups failing" and out["status"] == "open"
     assert [m["type"] for m in out["messages"]] == ["incoming", "note", "activity"]
 

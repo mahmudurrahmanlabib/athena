@@ -84,7 +84,7 @@ async def test_operator_approves_from_the_editor(athena, channel):
               if m.get("method") == "session/update" and m["params"]["update"]["sessionUpdate"] == "agent_message_chunk"]
     assert any(d.id in c for c in chunks)
 
-    rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": f"/approve {d.id} {d.revision}"}]})
+    rid = pipe.send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": f"/approve {d.id} {d.revision} {d.content_hash[:16]}"}]})
     await pipe.wait_for(lambda m: m.get("id") == rid)
     assert athena.dispatcher.get(d.id).status == "sent"
     assert channel.sent[-1].body == "Fixed on our side."

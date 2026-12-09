@@ -60,7 +60,7 @@ HOOKS: dict[str, tuple[dict[str, Any], str, dict[str, Any], Callable[[str, bytes
                   "private": False, "sender": {"id": 77, "name": "Priya Raman", "email": "priya@example.com"},
                   "conversation": {"id": 41, "inbox_id": 5}}, _chatwoot),
     "crisp": ({"website_id": "site-1", "identifier": "crisp-id", "key": "crisp-key"}, "webhook_secret",
-              {"event": "message:send", "data": {"from": "user", "type": "text", "session_id": "session_1",
+              {"event": "message:send", "website_id": "site-1", "data": {"from": "user", "type": "text", "session_id": "session_1",
                                                  "content": "My checkout page is blank", "fingerprint": 123,
                                                  "user": {"nickname": "Priya", "email": "priya@example.com"}}}, _crisp),
     "github": ({"repo": "acme/klasio", "token": "gh-token"}, "webhook_secret",

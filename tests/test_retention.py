@@ -92,6 +92,36 @@ def test_closed_cases_past_their_period_go_with_everything_attached(athena):
     assert r.last_run()["cases"] == 2
 
 
+def test_deleting_a_customer_leaves_events_that_only_contain_their_email(athena):
+    r = Retention(athena)
+    case_for(athena, "a@b.com", "t1", "m1")
+    with athena.db.session() as s:
+        cid = s.scalars(select(Customer).where(Customer.email == "a@b.com")).one().id
+        for key, org, email in (("mine", "test", "A@b.com"), ("anna", "test", "anna@b.com"), ("other_org", "elsewhere", "a@b.com")):
+            ev = message_event(body="hi", thread=f"x-{key}", key=key, customer={"email": email})
+            s.add(Event(id=f"evt_{key}", event_type="case.message.received", org_id=org, source="desk",
+                        idempotency_key=f"desk:{key}", payload=ev.payload))
+        s.add(Event(id="evt_mention", event_type="case.message.received", org_id="test", source="desk",
+                    idempotency_key="desk:mention", payload={"body": "cc data-a@b.com", "customer": {"email": "z@b.com"}}))
+    r.delete_customer(cid, by="cto", confirm="a@b.com")
+    assert count(athena, Event, Event.id == "evt_mine") == 0
+    assert count(athena, Event, Event.id.in_(["evt_anna", "evt_other_org", "evt_mention"])) == 3
+
+
+def test_a_live_case_with_an_old_closed_date_is_not_expired(athena):
+    r = Retention(athena)
+    reopened = case_for(athena, "a@example.com", "t1", "m1")
+    resolved = case_for(athena, "b@example.com", "t2", "m2")
+    with athena.db.session() as s:
+        s.get(Case, reopened).status, s.get(Case, reopened).closed_at = "awaiting_customer", now() - timedelta(days=400)
+        c = s.get(Case, resolved)
+        c.status, c.closed_at, c.resolved_at = "resolved", now() - timedelta(days=400), now() - timedelta(days=2)
+    r.set_periods({"closed_cases": 365}, by="cto")
+    assert r.preview()["closed_cases"] == 0
+    r.apply(by="cto")
+    assert count(athena, Case, Case.id.in_([reopened, resolved])) == 2
+
+
 def test_events_and_runs_have_their_own_periods_and_the_tick_runs_once_a_day(athena):
     r = Retention(athena)
     case_for(athena, "a@example.com", "t1", "m1")
@@ -106,6 +136,43 @@ def test_events_and_runs_have_their_own_periods_and_the_tick_runs_once_a_day(ath
     assert r.tick() is None  # already ran today
     stats = asyncio.run(athena.tick())
     assert "retention" not in stats  # the supervisor's tick applies it at most once a day
+
+
+def test_the_daily_retention_run_happens_off_the_event_loop(athena, monkeypatch):
+    import threading
+
+    seen: list[str] = []
+    monkeypatch.setattr(Retention, "tick", lambda self, at=None: seen.append(threading.current_thread().name))
+    asyncio.run(athena.tick())
+    assert seen == []  # no keep period set: the tick doesn't leave the event loop at all
+    monkeypatch.setattr(Retention, "due", lambda self, at=None: True)
+    asyncio.run(athena.tick())
+    assert seen and seen[0] != threading.main_thread().name
+
+
+def test_every_table_that_points_at_a_case_customer_or_draft_is_classified(athena):
+    from athena.db import Base
+    from athena.retention import DELETE, KEEP, UNLINK_ONLY
+
+    linked = {t.name for t in Base.metadata.sorted_tables if {"case_id", "customer_id", "draft_id"} & set(t.c.keys())}
+    unclassified = linked - set(DELETE) - set(UNLINK_ONLY) - set(KEEP)
+    assert not unclassified, f"put these on retention.DELETE or UNLINK_ONLY: {sorted(unclassified)}"
+
+
+def test_retention_keeps_scrubbed_draft_edits_without_their_case_link(athena):
+    from athena.db_learning import DraftEdit
+
+    r = Retention(athena)
+    old = case_for(athena, "old@example.com", "t1", "m1")
+    draft = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=old)
+    with athena.db.session() as s:
+        s.add(DraftEdit(draft_id=draft.id, original_draft_id=draft.id, case_id=old, original="a", final="b"))
+    close(athena, old, 400)
+    r.set_periods({"closed_cases": 365}, by="cto")
+    r.apply(by="cto")
+    with athena.db.session() as s:
+        edit = s.scalars(select(DraftEdit)).one()
+        assert edit.case_id is None and edit.final == "b"
 
 
 def test_delete_one_customer(athena):
@@ -164,3 +231,37 @@ def test_the_page_and_api_are_for_admins_and_leads(athena):
                     auth=ADMIN, follow_redirects=False)
         assert "done=deleted" in ok.headers["location"]
         assert c.post(f"/api/retention/customers/{cid}/delete", json={"confirm": "x"}, auth=ADMIN).status_code == 404
+
+
+def test_a_case_reopened_after_the_run_picked_it_is_not_deleted(athena, monkeypatch):
+    r = Retention(athena)
+    old = case_for(athena, "old@example.com", "t1", "m1")
+    with athena.db.session() as s:
+        c = s.get(Case, old)
+        c.status, c.resolved_at = "resolved", now() - timedelta(days=400)
+    r.set_periods({"closed_cases": 365}, by="cto")
+    real = Retention._old_cases
+
+    def racing(self, s, days, at, limit=None):
+        ids = real(self, s, days, at, limit)
+        if ids:  # the customer writes again on the old thread while the day's run is under way
+            asyncio.run(athena.ingest(message_event(body="Back again", thread="t1", key="m2",
+                                                    customer={"name": "Priya Raman", "email": "old@example.com"})))
+        return ids
+
+    monkeypatch.setattr(Retention, "_old_cases", racing)
+    r.apply(by="cto")
+    with athena.db.session() as s:
+        assert s.get(Case, old) is not None
+        assert s.scalars(select(Message).where(Message.body.contains("Back again"))).all()
+
+
+def test_deleting_a_customer_takes_a_voice_call_that_names_them_as_the_caller(athena):
+    r = Retention(athena)
+    case_for(athena, "a@b.com", "t1", "m1")
+    with athena.db.session() as s:
+        cid = s.scalars(select(Customer).where(Customer.email == "a@b.com")).one().id
+        s.add(Event(id="evt_voice", event_type="voice.call.completed", org_id="test", source="voice", idempotency_key="voice:c1",
+                    payload={"conversation_id": "c1", "transcript": "my card is 4242", "caller": {"name": "Priya", "email": "A@b.com"}}))
+    r.delete_customer(cid, by="cto", confirm="a@b.com")
+    assert count(athena, Event, Event.id == "evt_voice") == 0

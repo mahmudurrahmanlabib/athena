@@ -16,7 +16,10 @@ What qualifies (evaluate(), checked when the draft goes to reviewers and again w
    them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`; and so does
    any draft on a case whose product code a run read with code_search or read_file). Only drafts
    from background work (origin proactive, no operator) and the supervisor's follow-up templates qualify.
-   Its confidence is at least auto_send.min_confidence (0.8); a model draft without one waits. Nothing goes out while
+   Its confidence is at least auto_send.min_confidence (0.8); a model draft without one waits. A model's draft also needs
+   the claim check (features.draft_verification, verification.py) of its current revision to have finished with no
+   unsupported claim: no check, a failed one or an old one means it waits. The supervisor's follow-up templates
+   (created_by "supervisor" and meta.template one of TEMPLATE_IDS) are code's words and skip both. Nothing goes out while
    an Admin has paused auto-send (pause()/resume(), the kv marker auto_send/paused).
 3. The person could approve it themselves: a reviewer cleared for L3 on that product, with the case in their scope.
 4. Nothing risky: no active flag on the case or on any of the customer's cases, and the customer isn't VIP
@@ -85,8 +88,10 @@ LATE = timedelta(minutes=15)  # a send found this long after it was due (or 3 lo
 VIA = "auto_send"  # approvals.via on the approval Athena records for the person
 KINDS = ("reply", "info_request", "followup")
 ROUTINE_MAX_CHARS = 1200
-# Fixed wording from code (the supervisor's follow-up templates), not a model's: there is no confidence to read.
+# Fixed wording from code (the supervisor's follow-up templates), not a model's: there is no confidence to read and no
+# claim to check. Both must hold: written by the supervisor, and marked with one of its template ids (supervisor.py).
 TEMPLATE_AUTHORS = ("supervisor",)
+TEMPLATE_IDS = ("followup_1", "followup_2")
 CUSTOMER_SIGNALS = ("refund", "cancel", "legal")  # signals.py; churn and public talk raise an At risk flag instead
 
 REASONS = {
@@ -105,6 +110,7 @@ REASONS = {
     "requested_in_chat": "Someone asked for this draft, so it waits for a person.",
     "read_code": "Athena read the product's source code for this case, so a person checks what the reply says.",
     "low_confidence": "Athena isn't sure enough of this reply.",
+    "not_verified": "The claim check hasn't confirmed every claim in this reply against its evidence.",
     "paused": "An Admin paused auto-send.",
     "flagged": "The case or the customer is flagged.",
     "security": "It's about a security matter.",
@@ -254,9 +260,15 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
         return held("requested_in_chat", f"Asked for by {requested_by}.")
     if db.kv_get(CODE_READ, case.id) is not None:  # code_tools.READ_MARK: code is internal; a person reads the reply first
         return held("read_code")
-    least = config.auto_send.min_confidence
-    if draft.created_by not in TEMPLATE_AUTHORS and (draft.confidence is None or draft.confidence < least):
-        return held("low_confidence", f"{draft.confidence or 0:.0%} is under {least:.0%}.")
+    if not is_template(draft):
+        # The writer's own confidence and citations are what it says of itself, and a prompt-injected run can say
+        # anything; a second model's claim check of this exact revision (verification.py) has to agree as well.
+        least = config.auto_send.min_confidence
+        if draft.confidence is None or draft.confidence < least:
+            return held("low_confidence", f"{draft.confidence or 0:.0%} is under {least:.0%}.")
+        problem = _unverified(draft)
+        if problem:
+            return held("not_verified", problem)
     with db.session() as s:
         flagged = _flags(s, case, config)
         inbound = list(s.scalars(select(Message.body).where(Message.case_id == case.id, Message.direction == "inbound")
@@ -299,6 +311,25 @@ def plan_auto_send(db: Database, draft: Draft | None, case: Case | None, *, conf
                    at: datetime | None = None) -> AutoSendPlan | None:
     """The send Athena would schedule for this draft, or None when it waits for a person (evaluate() says why)."""
     return evaluate(db, draft, case, config=config, identity=identity, at=at).plan
+
+
+def is_template(draft: Draft) -> bool:
+    """A follow-up the supervisor wrote from a fixed template: code's words, not a model's."""
+    return draft.created_by in TEMPLATE_AUTHORS and (draft.meta or {}).get("template") in TEMPLATE_IDS and not draft.action
+
+
+def _unverified(draft: Draft) -> str:
+    """Why the claim check doesn't clear this revision ("" when it does): it must have run on this revision, finished,
+    and found no unsupported claim. No check (draft_verification off), a failed or timed-out one, or an old one: it waits."""
+    v = (draft.meta or {}).get("verification")
+    if not isinstance(v, dict) or v.get("revision") != draft.revision:
+        return "No claim check ran on this revision."
+    if v.get("status") != "verified":
+        return f"The claim check didn't finish ({v.get('reason') or v.get('status') or 'unknown'})."
+    unsupported = int((v.get("counts") or {}).get("unsupported") or 0)
+    if unsupported:
+        return f"{unsupported} claim{'s' * (unsupported != 1)} not supported by the evidence."
+    return ""
 
 
 def _no(reason: str, detail: str = "", *, mode: str = "off", user_id: str | None = None) -> Verdict:

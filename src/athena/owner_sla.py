@@ -44,7 +44,7 @@ import asyncio
 import logging
 import weakref
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -55,6 +55,8 @@ from .db import Case, Customer, Draft, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
 from .profile import Profile, get_profile
+from .timefmt import aware as _aware
+from .timefmt import naive_utc as _naive
 
 if TYPE_CHECKING:
     from .connectors.chat_bot import Row
@@ -82,14 +84,6 @@ TEAM_NS = "sla_team"  # "pending" -> [lines], "last" -> iso
 
 
 # ----- the clock -------------------------------------------------------------------------------------------------------
-
-
-def _aware(at: datetime) -> datetime:
-    return at if at.tzinfo else at.replace(tzinfo=UTC)
-
-
-def _naive(at: datetime) -> datetime:
-    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
 
 
 def counts_hours(profile: Profile | None) -> bool:
@@ -676,7 +670,8 @@ async def _team_digest(athena: Athena, plan: Plan, at: datetime, live: bool) -> 
 
 
 async def _acknowledge(athena: Athena, plan: Plan) -> None:
-    """The late acknowledgment and the "still working on it" reply (D11), sent as the case owner. A reply that came in
+    """The late acknowledgment and the "still working on it" reply (D11), drafted as the case owner. One in the owner's
+    name waits for a person's approval (L3) like any reply, and the owner is nudged to approve it. A reply that came in
     meanwhile (helpdesk.py), a teammate's reply the helpdesk shows right now, or a closed case stops them. In shadow
     mode (policy.sla_warnings_live off) customers get nothing either: each one is written to the audit log as
     `sla.would_ack`."""
@@ -702,7 +697,8 @@ async def _acknowledge(athena: Athena, plan: Plan) -> None:
             continue
         if draft is not None:
             plan.stats["acks"] += 1
-            athena.db.audit(org, "athena", "sla.ack_sent", case_id, stage=stage, act_as=act_as, draft_id=draft.id)
+            athena.db.audit(org, "athena", "sla.ack_sent" if draft.status == "sent" else "sla.ack_drafted", case_id, stage=stage,
+                            act_as=act_as, draft_id=draft.id, status=draft.status)
 
 
 async def _answered_in_helpdesk(athena: Athena, case: Case) -> bool:

@@ -48,7 +48,7 @@ from .events import InboundEvent, IngestResult, Intake
 from .feedback.service import Feedback
 from .github_links import GitHubLinks
 from .hybrid import HybridSearch
-from .identity import ConfigIdentityProvider, IdentityProvider
+from .identity import ConfigIdentityProvider, IdentityProvider, normalize_role
 from .inbound import InboundEndpoints
 from .issues import Issues
 from .knowledge import KnowledgeStore
@@ -115,6 +115,8 @@ class Athena:
             # A FreeScout case follows its mailbox (round 6): the person's own FreeScout list, else their projects' mailboxes.
             self.access.mailbox_rule = lambda p, product_ids: freescout_mailboxes.scope_part(self, p, product_ids)
         scope.use(self.access.scope if self.access else None)
+        # A Lead's (or anyone's but an Admin's) config changes are checked as a whole (config_layer.lead_refusal).
+        self.config_layer.restricted = lambda by: (who := self.identity.get(by)) is not None and normalize_role(who.role) != "admin"
         # Roles & permissions (round 9): what Leads, Engineers and Viewers may do, as an Admin set it (permissions.py).
         self.permissions = permissions.PermissionStore(self.db, config.organization_id)
         permissions.use(self.permissions if self.accounts is not None else None)
@@ -312,11 +314,17 @@ class Athena:
                 self.db.kv_set("connector_poll", conn.name, {"at": now().isoformat() + "Z", "ok": False, "error": forget_known(f"{type(e).__name__}: {e}")[:300]})
                 continue
             self.db.kv_set("connector_poll", conn.name, {"at": now().isoformat() + "Z", "ok": True, "events": len(events)})
+            stored: list[Any] = []
             for ev in events:
                 result = await self.ingest(ev)
+                stored.append(ev)
                 # a status report (round 10, helpdesk.py) is bookkeeping, not something new that came in; a failed one
                 # is counted when its retry lands
                 count += 0 if result.deduped or result.failed or ev.event_type == "case.status.changed" else 1
+            try:
+                await conn.ingested(stored)
+            except Exception:
+                log.exception("%s could not mark what it took in", conn.name)
         return count
 
     # ----- the proactive tick -----------------------------------------------------
@@ -407,7 +415,8 @@ class Athena:
             log.exception("helpdesk sync failed")
         stats["started"] = await self._dispatch_work()
         try:  # Settings → Data & retention: keep periods, applied once a day
-            if (kept := Retention(self).tick()) is not None:
+            # The day's run goes off the event loop: the first one over a large backlog can take a while.
+            if (retention := Retention(self)).due() and (kept := await asyncio.to_thread(retention.tick)) is not None:
                 stats["retention"] = kept
         except Exception:
             log.exception("retention failed")
@@ -660,7 +669,8 @@ class Athena:
 
     # ----- working a case or incident ---------------------------------------------
 
-    async def work_case(self, case_id: str, *, listener: Listener | None = None) -> RunResult | None:
+    async def work_case(self, case_id: str, *, listener: Listener | None = None, ctx: ToolContext | None = None) -> RunResult | None:
+        """Athena's own work on a case; with `ctx`, a person's (/work), whose tools see only what they may."""
         if not await self._model_ready(listener):
             return None  # the case stays flagged: it is worked once the model is back
         with self.db.session() as s:
@@ -678,7 +688,7 @@ class Athena:
             reason = "There is new activity on this case, or it has gone quiet. Do the next useful step."
         task = self._case_task(case_id, reason, snapshot=snapshot)
 
-        result = await self._guarded_run(f"case:{case_id}", task, ToolContext(origin="proactive", case_id=case_id),
+        result = await self._guarded_run(f"case:{case_id}", task, ctx or ToolContext(origin="proactive", case_id=case_id),
                                          listener=listener, case_id=case_id)
         if result is not None:
             with self.db.session() as s:

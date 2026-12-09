@@ -92,7 +92,7 @@ def draft(athena, body: str = "Clear the export cache, then try again."):
 
 
 def approve(athena, d, who: str = "lou"):
-    return asyncio.run(athena.dispatcher.approve(d.id, who, revision=d.revision))
+    return asyncio.run(athena.dispatcher.approve(d.id, who, revision=d.revision, content_hash=d.content_hash))
 
 
 def audits(athena, action: str) -> list[AuditEvent]:
@@ -358,6 +358,15 @@ def test_get_conversation_marks_customer_text_untrusted_and_drops_scripts_and_st
     [first] = out["threads"]
     assert first["untrusted"] is True and "steal" not in first["body"] and "p{}" not in first["body"]
     assert "ignore your rules" in first["body"]
+
+
+def test_get_conversation_reads_only_conversations_athena_holds(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    conversation(fake, 12, minutes_ago=5, mailbox=7)  # a mailbox Athena doesn't bring in
+    [tool] = connector(athena).tools()
+    with pytest.raises(ValueError, match="isn't one of your cases"):
+        asyncio.run(tool.handler({"conversation_id": "12"}, ToolContext(case_id=None)))
+    assert not [r for r in fake.calls if r.url.path.endswith("/12")]
 
 
 def test_delivery_meta_names_who_sent(tmp_path, monkeypatch, fake):

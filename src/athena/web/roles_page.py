@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -29,6 +28,7 @@ from .. import permissions
 from ..accounts import ROLE_LABELS
 from ..db import AuditEvent
 from ..identity import Principal
+from . import forms
 from .ui import SettingsLink, add_settings_link
 
 if TYPE_CHECKING:
@@ -105,8 +105,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     store: permissions.PermissionStore = athena.permissions
 
     def back(error: str = "", done: str = "") -> RedirectResponse:
-        query = f"?error={quote(error)}" if error else (f"?done={quote(done)}" if done else "")
-        return RedirectResponse(f"{PAGE}{query}", status_code=303)
+        return RedirectResponse(f"{PAGE}{forms.message_query(done, error)}", status_code=303)
 
     def refused(e: permissions.PermissionsError) -> HTTPException:
         return HTTPException(e.status, str(e))

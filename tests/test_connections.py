@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,9 +15,11 @@ import httpx
 import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from athena.config import ConnectorConfig
-from athena.db import Case, Product
+from athena.connectors import email as email_connector
+from athena.db import Case, Message, Product
 from athena.runtime import Athena
 from athena.web import brands, connections
 from athena.web.app import create_app
@@ -582,6 +585,7 @@ async def test_the_email_connector_verifies_certificates(tmp_path, monkeypatch):
         def login(self, *_: Any) -> None: ...
         def select(self, *_: Any, **__: Any) -> tuple[str, list[Any]]: return "OK", []
         def search(self, *_: Any) -> tuple[str, list[bytes]]: return "OK", [b""]
+        def uid(self, *_: Any) -> tuple[str, list[bytes]]: return "OK", [b""]
         def logout(self) -> None: ...
 
     class FakeSmtp:
@@ -626,8 +630,8 @@ async def test_the_mail_connector_passes_on_only_the_headers_that_say_a_machine_
         def __init__(self, *_: Any, **__: Any): ...
         def login(self, *_: Any) -> None: ...
         def select(self, *_: Any, **__: Any) -> tuple[str, list[Any]]: return "OK", []
-        def search(self, *_: Any) -> tuple[str, list[bytes]]: return "OK", [b"1"]
-        def fetch(self, *_: Any) -> tuple[str, list[Any]]: return "OK", [(b"1", raw)]
+        def uid(self, command: str, *_: Any) -> tuple[str, list[Any]]:
+            return ("OK", [b"1"]) if command == "search" else ("OK", [(b"1", raw)])
         def logout(self) -> None: ...
 
     monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeImap)
@@ -639,3 +643,168 @@ async def test_the_mail_connector_passes_on_only_the_headers_that_say_a_machine_
     case_id = (await athena.ingest(ev)).case_id
     with athena.db.session() as s:
         assert s.get(Case, case_id).meta["automated_inbound"] == "Auto-Submitted: auto-replied"
+
+
+async def test_the_mail_connector_marks_mail_seen_only_after_athena_stored_it(tmp_path, monkeypatch):
+    import imaplib
+
+    def raw(n: int, mid: str) -> bytes:
+        return (f"From: Priya <priya@example.com>\r\nTo: support@example.test\r\nSubject: Help {n}\r\n"
+                f"Message-ID: {mid}\r\n\r\nMy site is down\r\n").encode()
+
+    long_id = "<" + "x" * 400 + "@example.com>"
+    box = {b"1": raw(1, "<m1@example.com>"), b"2": b"broken", b"3": raw(3, long_id)}
+    calls: list[tuple[Any, ...]] = []
+
+    class FakeImap:
+        def __init__(self, *_: Any, **__: Any): ...
+        def login(self, *_: Any) -> None: ...
+        def select(self, *_: Any, **__: Any) -> tuple[str, list[Any]]: return "OK", []
+        def logout(self) -> None: ...
+
+        def uid(self, command: str, *args: Any) -> tuple[str, list[Any]]:
+            calls.append((command, *args))
+            if command == "search":
+                return "OK", [b" ".join(box)]
+            if command == "fetch":
+                if args[0] == b"2":
+                    raise imaplib.IMAP4.error("unreadable")
+                return "OK", [(args[0], box[args[0]])]
+            return "OK", []
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeImap)
+    athena = build(tmp_path, monkeypatch, connectors=[ConnectorConfig(
+        type="email", name="mail", imap_host="imap.example.test", username="support", password="fake-password",
+        from_address="support@example.test")])
+    mail = athena.connectors.get("mail")
+    events = await mail.poll()
+    assert len(events) == 2  # the unreadable one is skipped, not the whole batch
+    assert all(c[2] == "(BODY.PEEK[])" for c in calls if c[0] == "fetch")
+    assert not [c for c in calls if c[0] == "store"]  # nothing is Seen before Athena stored it
+    assert all(len(f"mail:{e.idempotency_key}") <= 300 for e in events)
+    assert await athena.poll_connectors(force=True) == 2
+    [store] = [c for c in calls if c[0] == "store"]
+    assert set(store[1].split(b",")) == {b"1", b"3"} and store[3] == "(\\Seen)"
+
+
+def test_a_form_token_from_one_worker_is_accepted_by_another(tmp_path, monkeypatch):
+    athena = build(tmp_path, monkeypatch)
+    with signed_in(athena) as first, signed_in(athena) as second:  # two apps: two workers, or before and after a restart
+        token = csrf(first, "/settings/connections/voice")
+        assert token == csrf(second, "/settings/connections/voice")
+        r = second.post("/settings/connections/voice/secret/tool_secret", data={"token": token})
+        assert r.status_code == 200
+
+
+def fake_mailbox(monkeypatch: Any, box: dict[bytes, bytes], fail: set[bytes] = frozenset(),
+                 server: dict[str, bool] | None = None) -> list[tuple[Any, ...]]:
+    """A mailbox where the UIDs in `fail` fetch as garbage, and every fetch drops the connection while server["down"]."""
+    import imaplib
+
+    calls: list[tuple[Any, ...]] = []
+
+    class FakeImap:
+        def __init__(self, *_: Any, **__: Any): ...
+        def login(self, *_: Any) -> None: ...
+        def select(self, *_: Any, **__: Any) -> tuple[str, list[Any]]: return "OK", []
+        def logout(self) -> None: ...
+
+        def uid(self, command: str, *args: Any) -> tuple[str, list[Any]]:
+            calls.append((command, *args))
+            if command == "search":
+                return "OK", [b" ".join(box)]
+            if command == "fetch":
+                if server and server.get("down"):
+                    raise imaplib.IMAP4.abort("socket error: EOF")
+                if args[0] in fail:
+                    return "OK", [None]  # fetched, but nothing readable came back
+                return "OK", [(args[0], box[args[0]])]
+            return "OK", []
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeImap)
+    return calls
+
+
+HASHED_ID = re.compile(r"<sha256\.[0-9a-f]{64}@athena\.invalid>")
+
+
+def mail_athena(tmp_path: Any, monkeypatch: Any) -> Athena:
+    return build(tmp_path, monkeypatch, connectors=[ConnectorConfig(
+        type="email", name="mail", imap_host="imap.example.test", username="support", password="fake-password",
+        from_address="support@example.test")])
+
+
+async def test_a_long_message_id_fits_the_case_and_message_columns_and_its_reply_joins_the_case(tmp_path, monkeypatch):
+    long_id = "<" + "x" * 400 + "@example.com>"
+    first = (f"From: Priya <priya@example.com>\r\nSubject: Help\r\nMessage-ID: {long_id}\r\n\r\nMy site is down\r\n").encode()
+    reply = (f"From: Priya <priya@example.com>\r\nSubject: Re: Help\r\nMessage-ID: <r2@example.com>\r\n"
+             f"References: {long_id}\r\n\r\nStill down\r\n").encode()
+    box = {b"1": first}
+    fake_mailbox(monkeypatch, box)
+    athena = mail_athena(tmp_path, monkeypatch)
+    assert await athena.poll_connectors(force=True) == 1
+    box.clear()
+    box[b"2"] = reply
+    assert await athena.poll_connectors(force=True) == 1
+    with athena.db.session() as s:
+        [case] = list(s.scalars(select(Case)))
+        ext = [m.external_id for m in s.scalars(select(Message).where(Message.case_id == case.id))]
+    assert len(case.thread_ref) <= 300 and len(ext) == 2 and all(len(e or "") <= 300 for e in ext)
+    assert HASHED_ID.fullmatch(case.thread_ref)  # still a valid Message-ID for a reply's In-Reply-To and References
+
+
+async def test_a_mail_in_an_unknown_charset_is_read_and_one_that_keeps_failing_stops_taking_a_place(tmp_path, monkeypatch):
+    odd = (b"From: Priya <priya@example.com>\r\nSubject: Help\r\nMessage-ID: <odd@example.com>\r\n"
+           b"Content-Type: text/plain; charset=x-no-such-charset\r\n\r\nMy site is down\r\n")
+    calls = fake_mailbox(monkeypatch, {b"1": odd, b"2": b"x"}, fail={b"2"})
+    mail = mail_athena(tmp_path, monkeypatch).connectors.get("mail")
+    events = await mail.poll()
+    assert [e.payload["body"].strip() for e in events] == ["My site is down"]
+    for _ in range(3):
+        await mail.poll()
+    fetched = [c[1] for c in calls if c[0] == "fetch"]
+    assert fetched.count(b"2") == 3 and not [c for c in calls if c[0] == "store"]  # skipped after three tries, never marked read
+    later = time.monotonic() + email_connector.RETRY_AFTER + 1
+    monkeypatch.setattr(email_connector.time, "monotonic", lambda: later)
+    await mail.poll()
+    assert [c[1] for c in calls if c[0] == "fetch"].count(b"2") == 4  # tried again an hour later
+
+
+async def test_a_dropped_connection_counts_against_no_message(tmp_path, monkeypatch):
+    real = b"From: Priya <priya@example.com>\r\nSubject: Help\r\nMessage-ID: <real@example.com>\r\n\r\nMy site is down\r\n"
+    server = {"down": True}
+    calls = fake_mailbox(monkeypatch, {b"7": real, b"8": real.replace(b"real@", b"next@")}, server=server)
+    mail = mail_athena(tmp_path, monkeypatch).connectors.get("mail")
+    for _ in range(3):  # three polls during a short outage
+        assert await mail.poll() == []
+    assert [c[1] for c in calls if c[0] == "fetch"] == [b"7"] * 3  # each poll stops at the first dropped fetch
+    server["down"] = False  # the server is back
+    assert len(await mail.poll()) == 2
+
+
+async def test_a_mail_without_a_message_id_gets_the_same_key_every_time(tmp_path, monkeypatch):
+    bare = b"From: Priya <priya@example.com>\r\nSubject: Help\r\n\r\nMy site is down\r\n"
+    fake_mailbox(monkeypatch, {b"1": bare})
+    mail = mail_athena(tmp_path, monkeypatch).connectors.get("mail")
+    first, again = await mail.poll(), await mail.poll()
+    assert first[0].idempotency_key == again[0].idempotency_key
+    assert HASHED_ID.fullmatch(first[0].payload["thread_ref"]) and first[0].payload["thread_ref"] == first[0].idempotency_key
+
+
+def test_the_app_starts_when_the_server_key_file_cant_be_made(tmp_path, monkeypatch):
+    monkeypatch.delenv("ATHENA_SECRET_KEY", raising=False)
+    cfg = make_config(tmp_path)
+    cfg.database_url = f"sqlite:///{tmp_path / 'athena.db'}"
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    cfg.data_dir = str(blocker / "data")  # a file is in the way
+    create_app(Athena(cfg, client=FakeClient([])), run_loop=False)  # form tokens fall back to a per-process secret
+
+
+def test_a_voice_connection_without_a_caller_check_shows_status_only_like_it_behaves(tmp_path, monkeypatch):
+    athena = build(tmp_path, monkeypatch, connectors=[
+        ConnectorConfig(type="fake", name="desk"),
+        ConnectorConfig(type="elevenlabs", name="voice", webhook_secret="el-secret", tool_secret="voice-secret")])
+    with signed_in(athena) as c:
+        page = c.get("/settings/connections/voice").text
+    assert 'value="status_only" checked' in page and 'value="email" checked' not in page

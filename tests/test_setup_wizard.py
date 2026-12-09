@@ -470,7 +470,7 @@ def test_mcp_server_refusals(admin, fake_mcp):
                           ({"url": "https://down.example/mcp"}, "couldn&#39;t list its tools")):
         r = admin.post("/setup/tools/check", data={**form, **change})
         assert r.status_code == 422 and words in r.text, words
-    athena.config.mcp_servers.append(McpServerConfig(name="hosting", command="hosting-mcp"))  # one from athena.yaml
+    athena.config.mcp_servers.append(McpServerConfig(name="hosting", command="/nonexistent/hosting-mcp"))  # one from athena.yaml
     r = admin.post("/setup/tools/check", data=form)
     assert r.status_code == 422 and "already an MCP server named hosting" in r.text
     r = admin.post("/setup/tools/hosting/remove", data={"token": admin.csrf}, follow_redirects=False)

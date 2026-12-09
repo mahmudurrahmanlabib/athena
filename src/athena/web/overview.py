@@ -12,6 +12,7 @@ Installed from web/app.py with the inbox page's handler:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -22,6 +23,7 @@ from ..db import now
 from ..health_report import run_all
 from ..identity import Principal
 from ..overview import OVERVIEW_ROLES, overview
+from . import forms
 from . import retention as retention_web
 from .ui import current_project_id, route_exists, shell_projects
 
@@ -68,10 +70,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(403, f"only {permissions.holders_words('see_all')} see Health")
         return p
 
-    async def form_of(request: Request, p: Principal) -> dict[str, str]:
-        form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
-        check_csrf(p, form.pop("token", ""))
-        return form
+    form_of = partial(forms.strings_without_token, check_csrf=check_csrf)
 
     @app.post("/settings/health/run", include_in_schema=False)
     async def health_run(request: Request, p: Principal = Depends(operator)) -> Response:

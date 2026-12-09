@@ -165,6 +165,18 @@ async def test_a_release_is_matched_to_cases_and_known_issues(tmp_path):
     assert any("v2.4.0" in line and "not ready" in line for line in athena.releases.briefing_lines())
 
 
+async def test_the_briefing_lists_open_release_items_only_for_products_the_person_sees(tmp_path):
+    from athena.reports import daily_briefing
+    from athena.scope import Scope
+
+    athena, _ = setup(tmp_path)
+    rel = await publish(athena)
+    theirs = Scope(None, everything=False, products=frozenset({rel.product_id}))
+    elsewhere = Scope(None, everything=False, products=frozenset({"prod_other"}))
+    assert "v2.4.0" in daily_briefing(athena, scope=theirs) and "v2.4.0" in daily_briefing(athena)
+    assert "v2.4.0" not in daily_briefing(athena, scope=elsewhere)
+
+
 async def test_follow_ups_wait_for_deploy_and_the_checklist_fills_itself(tmp_path):
     athena, _ = setup(tmp_path)
     a, b = await open_case(athena, 1, "12"), await open_case(athena, 2, "14")
@@ -184,7 +196,7 @@ async def test_follow_ups_wait_for_deploy_and_the_checklist_fills_itself(tmp_pat
 
     assert done() == dict.fromkeys(("known_issues_documented", "kb_updated", "saved_replies_updated", "team_briefed", "followups_sent"), False)
     for d in drafts:
-        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)
     athena.knowledge.set_status(known.id, "deprecated", "lead")
     athena.upkeep.close_finished_reviews()
     athena.releases.refresh(rel.id)

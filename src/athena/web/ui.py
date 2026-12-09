@@ -247,8 +247,6 @@ for _link in (
                  section="system", desc="Go through the Admin setup steps again."),
     SettingsLink("sign-ins", "Sign-ins", "/settings/sign-ins", icon="log-in", order=90, section="people",
                  desc="Every sign-in, sign-out and password change, newest first."),
-    SettingsLink("design", "Design kit", "/settings/design", icon="layers", order=900, group="developers",
-                 desc="Every piece of the console's design, live."),
     SettingsLink("api", "API reference", "/api/docs", icon="code", order=990, group="developers",
                  desc="Athena's HTTP API, with every endpoint."),
 ):
@@ -418,9 +416,9 @@ def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require
     @app.get("/project", include_in_schema=False)
     async def switch_project(request: Request, to: str = "", next: str = "/", p: Principal = Depends(require)) -> RedirectResponse:
         """The project switcher: remember the picked project (empty: all projects) and go back to the page."""
-        from .auth import _safe_next
+        from .auth import safe_next
 
-        response = RedirectResponse(_safe_next(next), status_code=303)
+        response = RedirectResponse(safe_next(next), status_code=303)
         if to and to in {x["id"] for x in shell_projects(request, p)}:
             response.set_cookie(PROJECT_COOKIE, to, max_age=365 * 86400, httponly=True, samesite="lax", path="/")
         else:

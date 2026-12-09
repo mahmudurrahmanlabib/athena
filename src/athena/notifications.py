@@ -10,6 +10,8 @@ Derived at the moment a person looks, only from records they may see; nothing is
 - auto_send    a reply queued to go out under their name in a few seconds (features.auto_send), or one of theirs that
                was cancelled, skipped or failed in the last day
 - send_failed  an approved send that failed in the last 3 days, on a case they may see (reviewers)
+- withdrawn    an action draft (a refund, a tool run) that someone else or a check withdrew in the last 3 days, on a case
+               assigned to them or one they proposed, so they know it won't run
 - knowledge    proposed knowledge waiting to be verified (Leads and Admins)
 - password     a temporary password that expires within a day, or already has (Admins, with accounts on)
 - freescout    someone lost FreeScout access they had, or their FreeScout sign-in stopped working (that person, and
@@ -43,6 +45,7 @@ from .inbox_stats import KINDS, NOUN, SLUG, ago_words, classify, connector_types
 from .overview import KIND_WORDS
 from .policy import Policy
 from .scope import scope_for
+from .timefmt import naive_utc as _naive
 
 if TYPE_CHECKING:
     from .identity import Principal
@@ -62,10 +65,6 @@ ROLE_WINDOW = timedelta(days=14)
 
 def _aware(t: datetime) -> datetime:
     return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
-
-
-def _naive(t: datetime) -> datetime:
-    return _aware(t).replace(tzinfo=None)
 
 
 def _item(kind: str, rid: str, title: str, detail: str, href: str, at: datetime, tone: str = "info") -> dict[str, Any]:
@@ -119,8 +118,8 @@ def _collect(athena: Athena, principal: Principal, *, at: datetime | None = None
     at = _naive(at or now())
     principal = athena.identity.get(principal.id) or principal
     items: list[dict[str, Any]] = []
-    for source in (_approvals, _new_cases, _assigned, _incidents, _auto_sends, _failed_sends, _knowledge, _passwords, _freescout,
-                   _roles, _own_ai, _system):
+    for source in (_approvals, _new_cases, _assigned, _incidents, _auto_sends, _failed_sends, _withdrawn_actions, _knowledge,
+                   _passwords, _freescout, _roles, _own_ai, _system):
         try:
             items += source(athena, principal, at)[:PER_KIND]
         except Exception:  # one source failing leaves the others
@@ -305,6 +304,30 @@ def _failed_sends(athena: Athena, p: Principal, at: datetime) -> list[dict[str, 
         out.append(_item("send_failed", o.id, f"{word} didn't go out", f"{(o.error or 'The connector refused it')[:120]} · via {o.connector or 'no connector'}",
                          f"/cases/{d.case_id}" if d.case_id else f"/drafts/{d.id}", o.created_at, "bad"))
     return out
+
+
+def _withdrawn_actions(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
+    """An action that won't run now is easy to miss: the case's owner and whoever proposed it hear about it."""
+    from .db import AuditEvent
+
+    with athena.db.session() as s:
+        rows = list(s.scalars(select(AuditEvent).where(AuditEvent.action == "draft.withdrawn", AuditEvent.actor != p.id,
+                                                       AuditEvent.created_at >= at - FAILED_WINDOW)
+                              .order_by(AuditEvent.id.desc()).limit(500)))
+        out = []
+        for r in rows:
+            detail = r.detail or {}
+            if detail.get("kind") != "action":
+                continue
+            d = s.get(Draft, str(detail.get("draft_id") or ""))
+            case = s.get(Case, d.case_id) if d is not None and d.case_id else None
+            if d is None or p.id not in (d.created_by, case.assignee if case is not None else None):
+                continue
+            tool = (d.action or {}).get("tool") or "action"
+            out.append(_item("withdrawn", str(r.id), f"The {tool} you were waiting on won't run",
+                             f"Withdrawn: {str(detail.get('reason') or '')[:160]}", f"/cases/{d.case_id}" if d.case_id
+                             else f"/drafts/{d.id}", r.created_at, "warn"))
+    return out[:PER_KIND]
 
 
 def _knowledge(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:

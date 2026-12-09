@@ -315,9 +315,9 @@ def tool_schema(athena: Athena, name: str) -> dict[str, Any]:
     if name in TOOLBOX:
         return athena.toolbox.tools[TOOLBOX[name]].input_schema
     if name == "approve_draft":
-        return {"type": "object", "additionalProperties": False, "required": ["draft_id"], "properties": {
-            "draft_id": {"type": "string"}, "revision": {"type": "integer", "description": "The revision you reviewed (default: current)."},
-            "content_hash": {"type": "string", "description": "The hash you reviewed, from my_queue (recommended)."},
+        return {"type": "object", "additionalProperties": False, "required": ["draft_id", "revision", "content_hash"], "properties": {
+            "draft_id": {"type": "string"}, "revision": {"type": "integer", "description": "The revision you reviewed, from my_queue."},
+            "content_hash": {"type": "string", "description": "The content_hash you reviewed, from my_queue."},
             "note": {"type": "string"}}}
     if name == RECHECK_TOOL:
         return {"type": "object", "additionalProperties": False, "properties": {
@@ -355,9 +355,9 @@ async def call_tool(athena: Athena, p: Principal, name: str, args: dict[str, Any
                 case_id, refused = d.case_id, "external_investigation"
                 raise DispatchError("an external agent handed this draft over, so a person approves it in Athena (Approvals), "
                                     "not through this connection")
-            revision = int(args.get("revision") or (d.revision if d else 0))
-            d = await athena.dispatcher.approve(str(args["draft_id"]), p.id, revision=revision, content_hash=args.get("content_hash"),
-                                                via="mcp", note=str(args.get("note") or ""))
+            # Both come from what the agent read: defaulting to the current ones would approve a draft it never saw.
+            d = await athena.dispatcher.approve(str(args["draft_id"]), p.id, revision=int(args["revision"]),
+                                                content_hash=str(args["content_hash"]), via="mcp", note=str(args.get("note") or ""))
             text, error = f"Approved {d.id} r{d.revision} as {p.id}: it is now {d.status}.", False
         else:
             ctx = ToolContext(origin="mcp", operator=p.id, actor=p.id)

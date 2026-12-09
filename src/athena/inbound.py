@@ -388,8 +388,8 @@ def map_preset(preset: str, data: Any, connector: Any) -> Mapped:
         if not isinstance(msg, dict):
             m.errors.append("data: expected the message object Crisp sends")
             return m
-        site = connector.settings.get("website_id")
-        if site and data.get("website_id") not in (None, site):
+        site = str(connector.settings.get("website_id") or "")
+        if not site or str(data.get("website_id") or "") != site:  # a missing website_id isn't proof it is ours
             m.errors.append("website_id: this payload is from a different Crisp website than the inbox's")
             return m
         parse = lambda: connector.event(msg, str(msg.get("session_id") or data.get("session_id") or "") or None)  # noqa: E731
@@ -712,6 +712,8 @@ class InboundEndpoints:
             "external_message_id": f["external_message_id"],
             "product": product.name if product else None, "product_id": product.id if product else None,
             "scope_bound": True,  # intake: this event may only join cases of this inbox (and product)
+            # Crisp and Chatwoot name their real conversation: it stays one case after a person moves it to another product.
+            "native_thread": native,
             "case_meta": {"inbound_endpoint": ep.id, **({} if native else {NO_REPLY_CHANNEL: True})},
         }
         return InboundEvent(event_type=EVENT_TYPE, source=ep.connector, idempotency_key=key, payload=payload)

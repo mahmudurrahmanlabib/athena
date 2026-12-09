@@ -20,7 +20,7 @@ from athena.runtime import Athena
 from athena.tooling import ToolContext
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, hold_case, make_config
 
 SECRET = "crisp-secret"
 NOW_MS = int(time.time() * 1000)
@@ -70,8 +70,8 @@ def build(tmp_path, *, history: bool = True) -> tuple[Athena, Any, FakeCrisp]:
     return athena, athena.connectors.get("chat"), fake
 
 
-def webhook(msg: dict[str, Any]) -> tuple[bytes, dict[str, str]]:
-    body = json.dumps({"event": "message:send", "data": msg}).encode()
+def webhook(msg: dict[str, Any], website: str | None = "web_1") -> tuple[bytes, dict[str, str]]:
+    body = json.dumps({"event": "message:send", "website_id": website, "data": msg}).encode()
     ts = str(int(time.time()))
     sig = hmac.new(SECRET.encode(), f"[{ts};{body.decode()}]".encode(), hashlib.sha256).hexdigest()
     return body, {"x-crisp-request-timestamp": ts, "x-crisp-signature": sig, "content-type": "application/json"}
@@ -115,6 +115,11 @@ async def test_history_and_note_tools(tmp_path):
     athena, crisp, fake = build(tmp_path)
     await athena.start()
     tools = athena.toolbox.tools
+    with pytest.raises(ValueError, match="isn't one of your cases"):  # a conversation Athena doesn't hold
+        await tools["chat_get_conversation"].handler({"session_id": "session_1"}, ToolContext())
+    with pytest.raises(ValueError, match="isn't one of your cases"):
+        await tools["chat_add_note"].handler({"session_id": "session_1", "note": "x"}, ToolContext())
+    hold_case(athena, "chat", "session_1")
     assert tools["chat_get_conversation"].level == 0 and tools["chat_add_note"].level == 1
     out = await athena.toolbox.call("chat_get_conversation", {"session_id": "session_1"}, ToolContext())
     data = json.loads(out.content)
@@ -144,3 +149,38 @@ async def test_bad_signatures_are_refused(tmp_path):
     body, headers = webhook(visitor(9, "hi"))
     with pytest.raises(PermissionError):
         await crisp.handle_webhook(body, {**headers, "x-crisp-signature": "0" * 64})
+
+
+async def test_a_signed_payload_for_another_website_or_none_is_refused(tmp_path):
+    athena, crisp, fake = build(tmp_path)
+    for website in ("web_other", None):
+        body, headers = webhook(visitor(9, "hi"), website=website)
+        with pytest.raises(ValueError, match="Crisp website"):
+            await crisp.handle_webhook(body, headers)
+    body, headers = webhook(visitor(9, "hi"))
+    assert len(await crisp.handle_webhook(body, headers)) == 1
+
+
+async def test_a_run_on_a_case_reads_and_notes_only_that_customers_conversations_about_its_product(tmp_path):
+    from athena.db import Customer
+
+    athena, crisp, fake = build(tmp_path)
+    await athena.start()
+    try:
+        with athena.db.session() as s:
+            priya, sam = Customer(org_id="test", email="priya@example.com"), Customer(org_id="test", email="sam@example.com")
+            s.add_all([priya, sam])
+            s.flush()
+            priya_id, sam_id = priya.id, sam.id
+        mine = hold_case(athena, "chat", "session_mine", customer_id=priya_id, product_id="prd_klasio")
+        hold_case(athena, "chat", "session_1", customer_id=sam_id, product_id="prd_dokan")  # another customer and product
+        tools = athena.toolbox.tools
+        ctx = ToolContext(origin="proactive", case_id=mine)  # the draft run a customer's message can steer
+        with pytest.raises(ValueError, match="isn't one of your cases"):
+            await tools["chat_get_conversation"].handler({"session_id": "session_1"}, ctx)
+        with pytest.raises(ValueError, match="isn't one of your cases"):
+            await tools["chat_add_note"].handler({"session_id": "session_1", "note": "x"}, ctx)
+        hold_case(athena, "chat", "session_1", customer_id=priya_id, product_id="prd_klasio")  # Priya's earlier chat
+        assert json.loads((await athena.toolbox.call("chat_get_conversation", {"session_id": "session_1"}, ctx)).content)["messages"]
+    finally:
+        await athena.stop()

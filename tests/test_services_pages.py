@@ -147,6 +147,63 @@ def test_n8n_connection_test_lists_webhook_workflows_and_offers_them_as_tools(at
         assert athena.n8n.get(tool.id) is None
 
 
+def test_a_workflow_tool_saved_under_the_old_n8n_names_says_so_and_can_be_fixed_or_turned_off(athena, monkeypatch):
+    from athena.automation.n8n import describe
+    from athena.db_automation import N8nTool
+
+    monkeypatch.setenv("N8N_REFUND_TOKEN", "fake-old-token")
+    tool = athena.n8n.save({"name": "licence_lookup", "description": "Look up a licence by the customer's email.",
+                            "url": "https://n8n.example.com/webhook/licence", "level": 1, "auth_header": "X-N8N-Token",
+                            "secret_env": "ATHENA_N8N_LICENCE_TOKEN"}, actor="cto")
+    with athena.db.session() as s:  # saved before only ATHENA_N8N_ names were allowed
+        s.get(N8nTool, tool.id).secret_env = "N8N_REFUND_TOKEN"
+    athena.n8n.reload()
+    row = athena.n8n.get(tool.id)
+    assert describe(row)["secret_set"] is False and "ATHENA_N8N_" in describe(row)["secret_note"]
+    assert "n8n_licence_lookup" not in athena.toolbox.tools  # every call would fail
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        page = c.get("/settings/services/n8n", auth=ADMIN).text
+        assert "Rename" in page and "ATHENA_N8N_" in page
+        token = token_of(page)
+        r = c.post(f"/settings/services/n8n/tools/{tool.id}", data={"token": token, "level": "2"}, auth=ADMIN,
+                   follow_redirects=False)  # unchecked: off
+        assert "error=" not in r.headers["location"] and not athena.n8n.get(tool.id).enabled
+        r = c.post(f"/settings/services/n8n/tools/{tool.id}", data={"token": token, "level": "1", "enabled": "on",
+                                                                   "secret_env": "ATHENA_N8N_REFUND_TOKEN"},
+                   auth=ADMIN, follow_redirects=False)
+        assert "error=" not in r.headers["location"] and athena.n8n.get(tool.id).secret_env == "ATHENA_N8N_REFUND_TOKEN"
+        assert "n8n_licence_lookup" in athena.toolbox.tools
+
+def test_a_workflow_tool_under_an_old_n8n_name_is_not_counted_as_offered_or_ready(athena, monkeypatch):
+    from athena import readiness
+    from athena.db_automation import N8nTool
+    from athena.health import collect
+
+    athena.services.save("n8n", by="cto", mode="existing", url="https://n8n.example.com", values={"api_key": N8N_KEY})
+    tool = athena.n8n.save({"name": "licence_lookup", "description": "Look up a licence by the customer's email.",
+                            "url": "https://n8n.example.com/webhook/licence", "level": 1, "auth_header": "X-N8N-Token",
+                            "secret_env": "ATHENA_N8N_LICENCE_TOKEN"}, actor="cto")
+    with athena.db.session() as s:  # saved before only ATHENA_N8N_ names were allowed
+        s.get(N8nTool, tool.id).secret_env = "N8N_REFUND_TOKEN"
+    athena.n8n.reload()
+    rows = [r for r in collect(athena)["groups"] if r["key"] == "companions"][0]["rows"]
+    assert any("0 workflows offered as tools" in r["meta"] for r in rows), rows
+    assert not readiness.met(athena, "n8n_tool")
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        page = c.get("/settings/services/n8n", auth=ADMIN).text
+        assert "0 of 1 offered" in page and "Not offered to Athena" in page
+
+
+def test_a_workflow_tool_is_not_ready_while_workflow_tools_are_off(athena):
+    from athena import readiness
+
+    athena.n8n.save({"name": "licence_lookup", "description": "Look up a licence by the customer's email.",
+                     "url": "https://n8n.example.com/webhook/licence", "level": 1}, actor="cto")
+    assert readiness.met(athena, "n8n_tool")
+    athena.config.features["n8n_tools"] = False
+    assert not readiness.met(athena, "n8n_tool")
+
+
 def test_without_n8n_tools_the_page_says_how_to_turn_them_on(athena):
     athena.config.features["n8n_tools"] = False
     with TestClient(create_app(athena, run_loop=False)) as c:

@@ -16,11 +16,11 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 
 from . import routines
 from .db import Knowledge, QuestLog, TeamMember, now
 from .db_sources import KnowledgeReview, ProductSource, SourcePage
+from .goals import log_quest
 from .onboarding import FEATURE
 from .sources import SyncReport
 
@@ -189,12 +189,7 @@ class Upkeep:
             day = datetime.now(ZoneInfo(tz)).date().isoformat()
         except Exception:  # noqa: BLE001  (an unknown zone name)
             day = now().date().isoformat()
-        try:
-            with self.db.session() as s:
-                s.add(QuestLog(principal_id=principal_id, day=day, quest_key=quest_key, kind=kind, title=title[:500], ref=ref,
-                               points=points))
-        except IntegrityError:
-            pass  # already on today's list
+        log_quest(self.db, principal_id, day, quest_key, kind, ref, title, points)
 
     def close_finished_reviews(self) -> int:
         """Open tasks whose entry a reviewer has decided on are done, and so are their quests."""

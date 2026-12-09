@@ -283,16 +283,49 @@ class RiskFlags:
             self.db.audit(self.org_id, "riskflags", "flag.cleared", case_id, flag=type, note="the customer is no longer waiting")
         return len(cleared)
 
+    def _at_risk(self, s: Any) -> dict[str, datetime | None]:
+        """This org's at_risk flags: case id → when a person last cleared it (None while it is up). Athena's own clears
+        (the wait rule, a migration) don't count: only a person's clear waits for new evidence, and it still holds after
+        the wait rule has raised and cleared the same flag in between."""
+        rows = s.execute(select(CaseFlag.case_id, CaseFlag.cleared_at, CaseFlag.cleared_by).where(
+            CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk")).all()
+        out: dict[str, datetime | None] = {}
+        for case_id, cleared, by in rows:
+            if cleared is None:
+                out[case_id] = None
+            elif not _system_clear(by):
+                out[case_id] = cleared
+        # The row only keeps its latest clear, so a person's earlier one is read back from the audit log.
+        clears = s.execute(select(AuditEvent.case_id, AuditEvent.actor, AuditEvent.detail, AuditEvent.created_at)
+                           .join(CaseFlag, CaseFlag.case_id == AuditEvent.case_id).where(
+            CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk", CaseFlag.cleared_at.is_not(None),
+            AuditEvent.org_id == self.org_id, AuditEvent.action == "flag.cleared")).all()
+        for case_id, actor, detail, at in clears:
+            if (detail or {}).get("flag") != "at_risk" or _system_clear(actor) or out.get(case_id, at) is None:
+                continue
+            if case_id not in out or at > out[case_id]:
+                out[case_id] = at
+        return out
+
+    @staticmethod
+    def _fresh(flagged: dict[str, datetime | None], case_id: str, evidence_at: datetime | None) -> bool:
+        """A rule raises the flag if there is none, or if a person cleared it and the rule saw something new since:
+        a cleared flag isn't raised again by the same old reopens or score."""
+        if case_id not in flagged:
+            return True
+        cleared = flagged[case_id]
+        return cleared is not None and evidence_at is not None and evidence_at > cleared
+
     async def _reopens(self) -> int:
         n = self.config.risk_flags.reopen_threshold
         with self.db.session() as s:
-            counts = s.execute(select(AuditEvent.case_id, func.count()).where(
+            counts = s.execute(select(AuditEvent.case_id, func.count(), func.max(AuditEvent.created_at)).where(
                 AuditEvent.org_id == self.org_id, AuditEvent.action == "case.reopened", AuditEvent.case_id.is_not(None))
                 .group_by(AuditEvent.case_id).having(func.count() >= n)).all()
-            flagged = set(s.scalars(select(CaseFlag.case_id).where(CaseFlag.type == "at_risk")))
+            flagged = self._at_risk(s)
         raised = 0
-        for case_id, count in counts:
-            if case_id in flagged:
+        for case_id, count, last in counts:
+            if not self._fresh(flagged, case_id, last):
                 continue
             _, created = await self.raise_flag(case_id, "at_risk", reason=f"The case has been reopened {count} times.",
                                                evidence=[f"{count} reopens"], source="rule", actor="riskflags")
@@ -304,12 +337,14 @@ class RiskFlags:
 
         low = self.config.feedback.csat.low_score
         with self.db.session() as s:
-            rows = s.execute(select(CsatResponse.case_id, CsatResponse.score).where(
-                CsatResponse.score.is_not(None), CsatResponse.score <= low, CsatResponse.answered_at >= at - timedelta(days=30))).all()
-            flagged = set(s.scalars(select(CaseFlag.case_id).where(CaseFlag.type == "at_risk")))
+            rows = s.execute(select(CsatResponse.case_id, CsatResponse.score, CsatResponse.answered_at)
+                             .join(Case, Case.id == CsatResponse.case_id).where(
+                Case.org_id == self.org_id, CsatResponse.score.is_not(None), CsatResponse.score <= low,
+                CsatResponse.answered_at >= at - timedelta(days=30))).all()
+            flagged = self._at_risk(s)
         raised = 0
-        for case_id, score in rows:
-            if case_id in flagged:
+        for case_id, score, answered in rows:
+            if not self._fresh(flagged, case_id, answered):
                 continue
             _, created = await self.raise_flag(case_id, "at_risk", reason=f"The customer rated their case {score}/5.",
                                                evidence=[f"satisfaction {score}/5"], source="rule", actor="riskflags")
@@ -351,3 +386,8 @@ def as_dict(f: CaseFlag) -> dict[str, Any]:
             "reason": f.reason, "evidence": f.evidence, "source": f.source, "created_by": f.created_by,
             "created_at": f.created_at.isoformat(timespec="minutes") if f.created_at else None, "routed_to": f.routed_to,
             "cleared_at": f.cleared_at.isoformat(timespec="minutes") if f.cleared_at else None, "cleared_by": f.cleared_by}
+
+
+def _system_clear(actor: str | None) -> bool:
+    """A clear Athena made itself rather than a person: the wait rule or a migration."""
+    return actor == "riskflags" or (actor or "").startswith("migration:")

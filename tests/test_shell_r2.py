@@ -72,8 +72,8 @@ def test_developer_tools_are_for_admins_and_folded(athena):
     viewer = client(athena, "viewer")  # a Viewer sees what an Admin sees, changes nothing (round 8)
     page = viewer.get("/settings/health").text
     assert "Developer tools" in page and "/api/docs" in page and "You’re a Viewer" in page
-    assert viewer.get("/settings/connectors").status_code == 200 and viewer.get("/settings/design").status_code == 200
+    assert viewer.get("/settings/connectors").status_code == 200
     eng = client(athena, "engineer")  # an Engineer: no Settings at all
     assert eng.get("/settings/health").status_code == 403
-    assert eng.get("/settings/connectors").status_code == 403 and eng.get("/settings/design").status_code == 403
+    assert eng.get("/settings/connectors").status_code == 403
     assert eng.get("/setup/install").status_code in (403, 404)

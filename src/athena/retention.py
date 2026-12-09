@@ -15,8 +15,8 @@
   actor, action and time, and lose their details.
 - The audit log itself is kept: it is how anyone can tell who approved what.
 
-Deletion walks the database's own table list, so a table added later with a `case_id`, `customer_id` or `draft_id`
-column is covered without a change here.
+Deletion goes by the explicit lists below. A table added later with a `case_id`, `customer_id` or `draft_id` column
+is left alone until it is put on one of them (a test fails until it is).
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import String, cast, delete, func, or_, select, update
 
 from .accounts import AccountError
-from .db import AgentRun, AuditEvent, Base, Case, Customer, Draft, Event, Knowledge, Message, now
+from .db import AgentRun, AuditEvent, Base, Case, Customer, Draft, Event, Knowledge, now
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -44,8 +44,12 @@ SOURCES: dict[str, dict[str, str]] = {
     "agent_runs": {"label": "Athena's work log",
                    "what": "Each run's task, token counts and errors. Usage reports only reach back this far."},
 }
-# Rows that point at a case but aren't about the customer: they lose the link instead of being deleted.
-UNLINK_ONLY = ("releases", "vuln_items", "product_proposals")
+# Rows about the customer or their conversation: deleted with the case (or the customer).
+DELETE = ("messages", "events", "drafts", "approvals", "outbound", "scheduled_jobs", "dev_issues", "agent_runs", "auto_sends",
+          "csat_responses", "review_invites", "case_flags", "webhook_deliveries", "post_queue", "knowledge")
+# Rows that point at a case but aren't about the customer: they lose the link instead of being deleted. Draft edits are
+# scrubbed of personal data when stored and are the team's learning signal.
+UNLINK_ONLY = ("releases", "vuln_items", "product_proposals", "draft_edits")
 KEEP = ("audit_events", "cases", "customers")  # handled on their own
 BATCH = 500
 
@@ -95,10 +99,16 @@ class Retention:
     # ----- what a period removes ----------------------------------------------------------------------------------
 
     def _old_cases(self, s: Any, days: int, at: datetime, limit: int | None = None) -> list[str]:
-        cutoff = at - timedelta(days=days)
-        stmt = select(Case.id).where(Case.org_id == self.org_id, or_(
-            Case.closed_at <= cutoff, (Case.closed_at.is_(None)) & (Case.status.in_(("resolved", "closed"))) & (Case.resolved_at <= cutoff)))
+        stmt = select(Case.id).where(Case.org_id == self.org_id, self._expired(at - timedelta(days=days)))
         return list(s.scalars(stmt.limit(limit) if limit else stmt))
+
+    @staticmethod
+    def _expired(cutoff: datetime) -> Any:
+        # The status decides, never a leftover date: a case resolved (or moved on) after an old close keeps that
+        # closed_at, and must not count as expired while it is live.
+        return or_((Case.status == "closed") & (Case.closed_at <= cutoff),
+                   (Case.status == "closed") & Case.closed_at.is_(None) & (Case.resolved_at <= cutoff),
+                   (Case.status == "resolved") & (Case.resolved_at <= cutoff))
 
     def preview(self, at: datetime | None = None) -> dict[str, int | None]:
         """How many records each period would remove right now (None: kept)."""
@@ -127,7 +137,7 @@ class Retention:
                     ids = self._old_cases(s, periods["closed_cases"], at, limit=BATCH)
                 if not ids:
                     break
-                got = self.delete_cases(ids)
+                got = self.delete_cases(ids, expired_before=at - timedelta(days=periods["closed_cases"]))
                 removed["cases"] += got["cases"]
                 removed["customers"] += got["customers"]
                 if len(ids) < BATCH:
@@ -147,33 +157,43 @@ class Retention:
     def tick(self, at: datetime | None = None) -> dict[str, int] | None:
         """Once a day, from the supervisor's tick (plain code). None when nothing is set or it already ran today."""
         at = at or now()
+        return self.apply(by="retention", at=at) if self.due(at) else None
+
+    def due(self, at: datetime | None = None) -> bool:
+        """A keep period is set and today's run hasn't happened yet."""
+        at = at or now()
         if not any(self.periods().values()):
-            return None
-        last = (self.last_run() or {}).get("at", "")
-        if last[:10] == at.date().isoformat():
-            return None
-        return self.apply(by="retention", at=at)
+            return False
+        return (self.last_run() or {}).get("at", "")[:10] != at.date().isoformat()
 
     # ----- deleting -----------------------------------------------------------------------------------------------
 
-    def delete_cases(self, case_ids: Iterable[str]) -> dict[str, int]:
-        """Delete these cases and everything attached to them. Customers left with no case are deleted too."""
+    def delete_cases(self, case_ids: Iterable[str], *, expired_before: datetime | None = None) -> dict[str, int]:
+        """Delete these cases and everything attached to them. Customers left with no case are deleted too.
+
+        With `expired_before`, only the ones still closed or resolved before then are deleted: the customer may have
+        written again, and reopened one, since the day's run picked it."""
         ids = sorted(set(case_ids))
         if not ids:
             return {"cases": 0, "customers": 0, "messages": 0}
         tables = {t.name: t for t in Base.metadata.sorted_tables}
         with self.db.session() as s:
+            if expired_before is not None:
+                ids = sorted(s.scalars(select(Case.id).where(Case.id.in_(ids), self._expired(expired_before)).with_for_update()))
+                if not ids:
+                    return {"cases": 0, "customers": 0, "messages": 0}
             customer_ids = {c for c in s.scalars(select(Case.customer_id).where(Case.id.in_(ids))) if c}
             draft_ids = list(s.scalars(select(Draft.id).where(Draft.case_id.in_(ids))))
             messages = s.scalar(select(func.count()).select_from(tables["messages"]).where(tables["messages"].c.case_id.in_(ids))) or 0
             for table in reversed(Base.metadata.sorted_tables):  # children before parents
-                if table.name in KEEP:
+                if table.name not in DELETE and table.name not in UNLINK_ONLY:
                     continue
                 cols = table.c
                 unlink = table.name in UNLINK_ONLY
                 if "draft_id" in cols and draft_ids:
                     if unlink:
-                        s.execute(update(table).where(cols.draft_id.in_(draft_ids)).values(draft_id=None))
+                        if cols.draft_id.nullable:
+                            s.execute(update(table).where(cols.draft_id.in_(draft_ids)).values(draft_id=None))
                     elif table.name != "drafts":
                         s.execute(delete(table).where(cols.draft_id.in_(draft_ids)))
                 if "case_id" in cols:
@@ -182,9 +202,13 @@ class Retention:
                     else:
                         s.execute(delete(table).where(cols.case_id.in_(ids)))
             s.execute(update(AuditEvent).where(AuditEvent.case_id.in_(ids)).values(detail={"removed": "retention"}))
-            for k in s.scalars(select(Knowledge).where(Knowledge.org_id == self.org_id)):
-                if k.case_ids and set(k.case_ids) & set(ids):
-                    k.case_ids = [c for c in k.case_ids if c not in ids]
+            # Only the id and links of entries that cite a case at all; the bodies stay in the database.
+            gone = set(ids)
+            linked = s.execute(select(Knowledge.id, Knowledge.case_ids).where(
+                Knowledge.org_id == self.org_id, Knowledge.case_ids.is_not(None), cast(Knowledge.case_ids, String) != "[]")).all()
+            for kid, cited in linked:
+                if cited and gone & set(cited):
+                    s.execute(update(Knowledge).where(Knowledge.id == kid).values(case_ids=[c for c in cited if c not in gone]))
             s.execute(delete(Case).where(Case.id.in_(ids)))
             orphans = [c for c in customer_ids
                        if not s.scalar(select(func.count()).select_from(Case).where(Case.customer_id == c))]
@@ -194,7 +218,7 @@ class Retention:
 
     def _delete_customer_rows(self, s: Any, customer_ids: list[str], tables: dict[str, Any]) -> None:
         for table in reversed(Base.metadata.sorted_tables):
-            if table.name not in KEEP and "customer_id" in table.c:
+            if table.name in DELETE and "customer_id" in table.c:
                 s.execute(delete(table).where(table.c.customer_id.in_(customer_ids)))
         s.execute(delete(Customer).where(Customer.id.in_(customer_ids)))
 
@@ -239,8 +263,14 @@ class Retention:
         events = 0
         tables = {t.name: t for t in Base.metadata.sorted_tables}
         with self.db.session() as s:
-            if email:  # events that never became a case still name them
-                events = s.execute(delete(Event).where(cast(Event.payload, String).ilike(f"%{_like(email)}%", escape="\\"))).rowcount or 0
+            if email:  # events that never became a case still name them as their customer
+                # The LIKE only narrows; the exact customer email decides, so a@b.com never takes anna@b.com's events.
+                want = email.strip().lower()
+                rows = s.execute(select(Event.id, Event.payload).where(
+                    Event.org_id == self.org_id, cast(Event.payload, String).ilike(f"%{_like(email)}%", escape="\\"))).all()
+                ids = [eid for eid, payload in rows if want in _event_emails(payload)]
+                if ids:
+                    events = s.execute(delete(Event).where(Event.id.in_(ids))).rowcount or 0
             if s.get(Customer, customer_id) is not None:
                 self._delete_customer_rows(s, [customer_id], tables)
         self.db.audit(self.org_id, by, "customer.deleted", customer_ref=email_ref(email or customer_id), cases=got["cases"],
@@ -255,46 +285,18 @@ def _int(value: Any) -> int:
         raise AccountError("a keep period is a number of days") from None
 
 
+def _event_emails(payload: Any) -> set[str]:
+    """The emails intake maps to the customer: `customer`, and `caller` on voice calls (events.py)."""
+    if not isinstance(payload, dict):
+        return set()
+    out = set()
+    for key in ("customer", "caller"):
+        who = payload.get(key)
+        if isinstance(who, dict) and (email := str(who.get("email") or "").strip().lower()):
+            out.add(email)
+    return out
+
+
 def _like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
-
-# ----- one-off: repeated case.unqueued rows (issue #83) -------------------------------------------------------------
-
-
-def repeated_unqueued(db: Any) -> tuple[int, list[int]]:
-    """Before the fix for issue #83 the loop wrote a `case.unqueued` row for the same idle case on every tick.
-    Returns (how many such rows there are, the ids of the repeats). The first row of each idle stretch is kept: a
-    stretch ends when the customer writes again. Reads only; `athena prune-unqueued` deletes them after a backup."""
-    with db.session() as s:
-        rows = s.execute(select(AuditEvent.id, AuditEvent.case_id, AuditEvent.created_at)
-                         .where(AuditEvent.action == "case.unqueued", AuditEvent.case_id.is_not(None))
-                         .order_by(AuditEvent.case_id, AuditEvent.created_at, AuditEvent.id)).all()
-        inbound: dict[str, list[datetime]] = {}
-        cases = {case_id for _, case_id, _ in rows}
-        for case_id, at in s.execute(select(Message.case_id, Message.created_at).where(Message.direction == "inbound",
-                                                                                     Message.case_id.in_(cases))):
-            inbound.setdefault(case_id, []).append(at)
-        # Ingest is also audited with our own clock and id order (events.py): a message written on the helpdesk just
-        # before an earlier row, but polled after it, still starts a new stretch.
-        ingested: dict[str, list[int]] = {}
-        for row_id, case_id in s.execute(select(AuditEvent.id, AuditEvent.case_id).where(
-                AuditEvent.action.in_(("case.message", "case.reopened", "case.created")), AuditEvent.case_id.in_(cases))):
-            ingested.setdefault(case_id, []).append(row_id)
-    repeats: list[int] = []
-    last: tuple[str, datetime, int] | None = None
-    for row_id, case_id, at in rows:
-        if last is not None and last[0] == case_id \
-                and not any(last[1] < t <= at for t in inbound.get(case_id, ())) \
-                and not any(last[2] < i < row_id for i in ingested.get(case_id, ())):
-            repeats.append(row_id)
-        last = (case_id, at, row_id)
-    return len(rows), repeats
-
-
-def delete_audit_rows(db: Any, ids: list[int], *, chunk: int = 500) -> int:
-    """Delete these audit rows, a chunk per transaction so a large cleanup doesn't hold the database for long."""
-    for i in range(0, len(ids), chunk):
-        with db.session() as s:
-            s.execute(delete(AuditEvent).where(AuditEvent.id.in_(ids[i:i + chunk])))
-    return len(ids)

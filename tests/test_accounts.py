@@ -18,7 +18,7 @@ from athena.dispatch import DispatchError
 from athena.runtime import Athena
 from athena.secretbox import SecretBox
 from athena.web.app import create_app
-from athena.web.auth import COOKIE, WebAuth, _safe_next
+from athena.web.auth import COOKIE, WebAuth, safe_next
 
 from conftest import FakeClient, make_config, message_event
 
@@ -86,7 +86,7 @@ def test_yaml_tokens_still_sign_in_and_approve(athena, client):
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=case_id)
     assert client.get("/api/inbox", headers=_basic("lead", "lead-token")).status_code == 200
     assert client.get("/api/inbox", headers=_basic("lead", "wrong")).status_code == 401
-    r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": 1}, headers=_basic("agent", "agent-token"))
+    r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash}, headers=_basic("agent", "agent-token"))
     assert r.status_code == 200 and r.json()["status"] == "sent"
 
 
@@ -96,7 +96,7 @@ def test_a_disabled_account_can_neither_sign_in_nor_approve(athena, client):
     athena.accounts.update("agent", by="cto", disabled=True)
     assert client.get("/api/inbox", headers=_basic("agent", "agent-token")).status_code == 401
     with pytest.raises(DispatchError):
-        asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=1, content_hash=d.content_hash))
     with pytest.raises(AccountError, match="your own account"):
         athena.accounts.update("cto", by="cto", disabled=True)
 
@@ -301,9 +301,9 @@ def test_cross_site_posts_are_refused(athena, client):
 
 
 def test_next_never_leaves_the_site():
-    assert _safe_next("/cases/case_1?x=1") == "/cases/case_1?x=1"
+    assert safe_next("/cases/case_1?x=1") == "/cases/case_1?x=1"
     for bad in ("https://evil.example", "//evil.example", "/\\evil.example", "evil", ""):
-        assert _safe_next(bad) == "/"
+        assert safe_next(bad) == "/"
 
 
 def test_trusted_proxy_reports_the_client_address(tmp_path, monkeypatch):

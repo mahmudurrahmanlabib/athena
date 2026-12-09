@@ -138,7 +138,7 @@ async def test_a_tool_that_needs_confirmation_asks_the_runs_permission_and_runs_
 async def test_without_a_permission_callback_a_tool_that_needs_confirmation_is_refused(athena):
     calls: list[Any] = []
     b = RunBridge()
-    host, port, token = await b.open(athena.toolbox, ToolContext(origin="draft", operator="lead"),
+    host, port, token = await b.open(athena.toolbox, ToolContext(origin="web", operator="lead"),
                                      [recording_tool("my_close", calls, confirm=True, level=3)], None)
     try:
         (out,) = await ask_bridge(host, port, {"token": token, "op": "call", "name": "my_close", "arguments": {}})

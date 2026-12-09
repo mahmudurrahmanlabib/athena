@@ -50,19 +50,19 @@ def test_an_engineer_on_the_product_approves_and_freescout_gets_the_reply_once(t
         assert d.id in listed["sam"] and d.id in listed["lou"] and d.id in listed["alex"] and d.id in listed["val"]
         assert d.id not in listed["kim"], "an Engineer on another product never sees it"
         # who may not approve
-        r = clients["val"].post(f"/api/drafts/{d.id}/approve", json={"revision": 1})
+        r = clients["val"].post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash})
         assert r.status_code == 403 and r.json()["detail"] == "Viewers can look but not change anything"
-        r = clients["kim"].post(f"/api/drafts/{d.id}/approve", json={"revision": 1})
+        r = clients["kim"].post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash})
         assert r.status_code in (403, 404, 409) and "not found" in r.json()["detail"], r.text  # never says it exists
         assert posted_replies(fake) == []
         # Sam works Klasio and approves up to L3: approved, and sent
-        r = clients["sam"].post(f"/api/drafts/{d.id}/approve", json={"revision": 1})
+        r = clients["sam"].post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash})
         assert r.status_code == 200, r.text
         sent = posted_replies(fake)
         assert sent == [{"conversation": "11", "type": "message", "text": "Hi Cus,<br>Fixed in 2.4.1.", "user": 4, "status": "active"}]
         assert athena.dispatcher.get(d.id).status == "sent"
         # nobody can send it twice
-        assert clients["lou"].post(f"/api/drafts/{d.id}/approve", json={"revision": 1}).status_code in (409, 422)
+        assert clients["lou"].post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash}).status_code in (409, 422)
         assert len(posted_replies(fake)) == 1
     finally:
         for c in clients.values():
@@ -76,12 +76,12 @@ def test_a_riskier_action_needs_a_lead_or_an_admin(tmp_path, monkeypatch, fake):
     try:
         mine = {x["id"]: x for x in sam.get("/api/approvals").json()["drafts"]}
         assert mine[d.id]["can_approve"] is False, "an Engineer approves up to L3"
-        r = sam.post(f"/api/drafts/{d.id}/approve", json={"revision": 1})
+        r = sam.post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash})
         assert r.status_code in (403, 409, 422) and athena.dispatcher.get(d.id).status == "pending"
         assert posted_replies(fake) == []
         theirs = {x["id"]: x for x in lou.get("/api/approvals").json()["drafts"]}
         assert theirs[d.id]["can_approve"] is True, "a Lead approves up to L4 on every product"
-        assert lou.post(f"/api/drafts/{d.id}/approve", json={"revision": 1}).status_code == 200
+        assert lou.post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash}).status_code == 200
         assert [x["text"] for x in posted_replies(fake)] == ["We refunded your last invoice."]
     finally:
         sam.__exit__(None, None, None)
@@ -96,7 +96,7 @@ def test_a_rejected_draft_is_never_sent(tmp_path, monkeypatch, fake):
         r = sam.post(f"/api/drafts/{d.id}/reject", json={"note": "Not right"})
         assert r.status_code == 200, r.text
         assert athena.dispatcher.get(d.id).status == "rejected"
-        assert sam.post(f"/api/drafts/{d.id}/approve", json={"revision": 1}).status_code in (409, 422)
+        assert sam.post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash}).status_code in (409, 422)
         assert posted_replies(fake) == []
     finally:
         sam.__exit__(None, None, None)

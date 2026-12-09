@@ -93,3 +93,50 @@ def test_redaction():
     for secret in ("hunter2", "ghp_aaaa", "AKIAABCDEFGHIJKLMNOP", "4242 4242 4242 4242", "s3cret"):
         assert secret not in out
     assert "1698576000000" in out  # not a card: fails the Luhn check
+
+
+def test_openai_keys_are_redacted():
+    assert "sk-proj-" not in redact("key sk-proj-abcdefghijklmnopqrstuvwxyz0123")
+    assert "abcdefghijklmnopqrstuvwx" not in redact("OPENAI sk-abcdefghijklmnopqrstuvwx123456")
+
+
+def test_log_lines_lose_secrets_athena_never_saw(athena, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="athena.test"):
+        logging.getLogger("athena.test").warning("provider said %s", "bad key sk-proj-abcdefghijklmnopqrstuvwxyz0123")
+    assert "abcdefghijklmnopqrstuvwxyz" not in caplog.text and "[REDACTED API KEY]" in caplog.text
+
+
+async def test_a_runs_stored_task_is_redacted(athena):
+    from sqlalchemy import select
+
+    from athena.db import AgentRun
+
+    from conftest import FakeClient, response, text_block
+
+    athena.brain.provider._client = FakeClient([response(text_block("ok"))])
+    await athena.ask("the customer pasted ghp_abcdefghijklmnopqrstuvwxyz0123 in the ticket")
+    with athena.db.session() as s:
+        task = s.scalars(select(AgentRun)).one().task
+    assert "ghp_" not in task and "[REDACTED GITHUB TOKEN]" in task
+
+
+def test_a_logged_traceback_loses_secrets_too(athena):
+    import io
+    import logging
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    logger = logging.getLogger("athena.test.traceback")
+    logger.addHandler(handler)
+    try:
+        try:
+            raise RuntimeError("401 for key sk-proj-abcdefghijklmnopqrstuvwxyz0123")
+        except RuntimeError:
+            logger.exception("provider call failed")
+    finally:
+        logger.removeHandler(handler)
+    out = stream.getvalue()
+    assert "Traceback" in out and "RuntimeError" in out
+    assert "abcdefghijklmnopqrstuvwxyz" not in out and "[REDACTED API KEY]" in out

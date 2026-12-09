@@ -56,6 +56,18 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"(?<![\w+])(?:\+\d[\d\s().-]{7,16}\d|\(?\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}|0\d{9,10})(?![\w])")
 
 
+def approval_key(draft: dict[str, Any]) -> str:
+    """What an Approve button carries: the draft, the revision and the start of the hash the card showed."""
+    return f"{draft['id']}:{draft['revision']}:{str(draft.get('content_hash') or '')[:16]}"
+
+
+def button_value(value: str) -> tuple[str, str, str]:
+    """(draft id, revision, hash) from approval_key. A card posted before buttons carried the hash can still reject, but
+    its Approve is refused as stale."""
+    parts = value.split(":")
+    return (parts[0], parts[1], parts[2] if len(parts) == 3 else "") if len(parts) in (2, 3) else ("", "", "")
+
+
 def private(text: str) -> str:
     """Team channels show case ids and names, not emails, phone numbers, keys or card numbers (PRD, Privacy)."""
     return _PHONE.sub("[phone]", _EMAIL.sub("[email]", redact(text)))
@@ -370,7 +382,8 @@ class ChatBot(Connector):
             quoted += f"\n_({', '.join(note)}: the console shows the full text)_"
         return self.markup(summary), self.markup(quoted)
 
-    async def decision(self, user: str, verb: str, draft_id: str, revision: int, note: str = "") -> tuple[bool, str]:
+    async def decision(self, user: str, verb: str, draft_id: str, revision: int, note: str = "",
+                       content_hash: str = "") -> tuple[bool, str]:
         """Approve or reject as the chat user's reviewer, through the dispatcher. Returns (done, what to tell them)."""
         from ..dispatch import DispatchError
 
@@ -383,7 +396,7 @@ class ChatBot(Connector):
             return False, self._unmapped()
         try:
             if verb == "approve":
-                d = await dispatcher.approve(draft_id, who.id, revision=revision, via=self.surface)
+                d = await dispatcher.approve(draft_id, who.id, revision=revision, content_hash=content_hash, via=self.surface)
                 return True, f"✅ Approved by {who.display_name} (r{revision}): {d.status}"
             await dispatcher.reject(draft_id, who.id, note=note or f"Rejected from {self.label}", via=self.surface)
             return True, f"✖️ Rejected by {who.display_name}: {note or 'no reason given'}. Athena will rework it."
@@ -394,11 +407,11 @@ class ChatBot(Connector):
                      thread: str | None = None, note: str = "") -> None:
         """A reviewer clicked Approve on a card, or confirmed Reject. The dispatcher decides whether it counts."""
         dispatcher = self.ctx.dispatcher
-        draft_id, _, rev = value.rpartition(":")
+        draft_id, rev, shown = button_value(value)
         if not draft_id or not rev.isdigit():
             await self.ephemeral(channel, user, "That button doesn't name a draft. Open the console instead.", thread=thread)
             return
-        done, outcome = await self.decision(user, verb, draft_id, int(rev), note)
+        done, outcome = await self.decision(user, verb, draft_id, int(rev), note, content_hash=shown)
         if not done:
             await self.ephemeral(channel, user, outcome, thread=thread)
             return

@@ -12,7 +12,7 @@ import { useLive, athenaRoute } from './athena-today.js';
 import { startAthenaChat, athenaAgent } from './athena-home.js';
 
 const ICONS = { approval: 'verified', new_cases: 'chat', assigned: 'person', incident: 'unverified', auto_send: 'send',
-  send_failed: 'error', knowledge: 'knowledge', password: 'key' };
+  send_failed: 'error', withdrawn: 'unverified', knowledge: 'knowledge', password: 'key' };
 
 // Where a notification opens. Incidents open on their own page; the rest follow Athena's own address.
 export function notificationRoute(item) {

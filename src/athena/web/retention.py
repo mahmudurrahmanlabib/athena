@@ -6,6 +6,7 @@ The service is athena/retention.py. Pages post forms with the CSRF token; the JS
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -16,6 +17,7 @@ from .. import permissions
 from ..accounts import AccountError
 from ..identity import Principal
 from ..retention import CHOICES, SOURCES, Retention, choice_label
+from . import forms
 from .ui import SettingsLink, add_settings_link
 
 if TYPE_CHECKING:
@@ -36,10 +38,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(403, f"only {permissions.holders_words('settings')} manage data and retention")
         return p
 
-    async def form_of(request: Request, p: Principal) -> dict[str, str]:
-        form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
-        check_csrf(p, form.pop("token", ""))
-        return form
+    form_of = partial(forms.strings_without_token, check_csrf=check_csrf)
 
     def back(error: str | None = None, done: str | None = None, q: str = "") -> RedirectResponse:
         params = [f"error={quote(error)}"] if error else []

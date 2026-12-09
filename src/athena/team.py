@@ -25,7 +25,7 @@ from . import permissions
 from .connectors.chat_bot import Button, ChatBot, ChatMessage, Field, Row, private
 from .db import Approval, Case, Draft, Knowledge, QuestLog, ScheduledJob, TeamMember, now
 from .events import OPEN_STATUSES
-from .goals import QUEST_POINTS
+from .goals import QUEST_POINTS, log_quest
 from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
@@ -68,7 +68,7 @@ class Quest:
     title: str
     ref: str
     url: str | None = None
-    draft_value: str | None = None  # draft_id:revision, for an Approve button
+    draft_value: str | None = None  # revision:hash16 of the draft the quest names, pinned on its Approve button
 
     @property
     def points(self) -> int:
@@ -494,7 +494,8 @@ class TeamDesk:
             for d in s.scalars(_drafts_in(scope, select(Draft).where(Draft.status == "pending", Draft.required_level <= who.max_level))
                                .order_by(Draft.created_at).limit(MAX_QUESTS)):
                 out.append(Quest(f"approval:{d.id}", "approval", f"Approve or reject {d.kind} {d.id} r{d.revision}"
-                                 + (f" on {d.case_id}" if d.case_id else ""), d.id, f"{base}/drafts/{d.id}", f"{d.id}:{d.revision}"))
+                                 + (f" on {d.case_id}" if d.case_id else ""), d.id, f"{base}/drafts/{d.id}",
+                                 f"{d.revision}:{d.content_hash[:16]}"))
             mine = self._mine(who)
             near = at - timedelta(minutes=policy.first_response_minutes / 2)
             for c in s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
@@ -512,7 +513,7 @@ class TeamDesk:
                 for c in s.scalars(scope.filter_cases(select(Case).where(Case.id.in_(waiting))).limit(MAX_QUESTS)):
                     out.append(Quest(f"work:{c.id}", "work", f"Work {_ref(c)} \"{c.title[:80]}\" in your Claude (Athena is waiting)", c.id,
                                      f"{base}/cases/{c.id}"))
-            if who.max_level >= 3:
+            if permissions.allows(who, "knowledge"):
                 for k in s.scalars(scope.filter_knowledge(select(Knowledge).where(Knowledge.org_id == org, Knowledge.status == "proposed"))
                                    .order_by(Knowledge.created_at).limit(3)):
                     out.append(Quest(f"knowledge:{k.id}", "knowledge", f"Verify or reject knowledge \"{k.title[:80]}\"", k.id, f"{base}/knowledge"))
@@ -527,12 +528,7 @@ class TeamDesk:
 
     def _log_quests(self, who: Principal, day: str, quests: list[Quest]) -> dict[str, QuestLog]:
         for q in quests:
-            try:
-                with self.db.session() as s:
-                    s.add(QuestLog(principal_id=who.id, day=day, quest_key=q.key, kind=q.kind, title=q.title[:500],
-                                   ref=q.ref, points=q.points))
-            except IntegrityError:
-                pass
+            log_quest(self.db, who.id, day, q.key, q.kind, q.ref, q.title, q.points)
         with self.db.session() as s:
             return {r.quest_key: r for r in s.scalars(select(QuestLog).where(QuestLog.principal_id == who.id, QuestLog.day == day))}
 
@@ -557,14 +553,15 @@ class TeamDesk:
         return False
 
     async def _quest_action(self, bot: ChatBot, member: TeamMember, user: str, verb: str, value: str, channel: str) -> None:
+        value, _, pinned = value.partition(":")  # Approve carries revision:hash16 after the quest's id
         with self.db.session() as s:
             q = s.get(QuestLog, value)
         if q is None or q.principal_id != member.principal_id:
             await self._say(bot, channel, "That quest isn't yours.")
             return
         if verb == "approve" and q.kind == "approval":
-            d = self.athena.dispatcher.get(q.ref)
-            done, outcome = await bot.decision(user, "approve", q.ref, d.revision if d else 0)
+            rev, _, shown = pinned.partition(":")
+            done, outcome = await bot.decision(user, "approve", q.ref, int(rev) if rev.isdigit() else 0, content_hash=shown)
             if done:
                 self._finish(q)
             await self._say(bot, channel, outcome + (f" (+{q.points} points)" if done and q.points else ""))
@@ -638,7 +635,8 @@ class TeamDesk:
             for q, row in open_quests:
                 buttons = [Button("Open", "athena_quest_open", row.id, url=q.url)] if q.url else []
                 if q.draft_value:
-                    buttons.append(Button("Approve", "athena_quest_approve", row.id, style="primary"))
+                    # Pinned to the revision the briefing names: a draft changed since then isn't approved unseen.
+                    buttons.append(Button("Approve", "athena_quest_approve", f"{row.id}:{q.draft_value}", style="primary"))
                 buttons += [Button("Snooze", "athena_quest_snooze", row.id), Button("Done", "athena_quest_done", row.id)]
                 pts = f" · **{q.points} pts**" if q.points else ""
                 rows.append(Row(bot.markup(f"• {bot.escape(private(q.title))}{pts}"), buttons))
@@ -658,16 +656,21 @@ class TeamDesk:
     def handoff(self, member: TeamMember, who: Principal, at: datetime) -> str:
         org, policy = self.config.organization_id, self.config.policy
         horizon = at + timedelta(hours=18)
+        scope = scope_for(who)  # the counts cover only what this person may see
         with self.db.session() as s:
-            waiting = s.scalar(select(func.count()).select_from(Case).where(Case.org_id == org, Case.status == "awaiting_customer")) or 0
-            at_risk = s.scalar(select(func.count()).select_from(Case).where(
+            waiting = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
+                Case.org_id == org, Case.status == "awaiting_customer"))) or 0
+            at_risk = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
                 Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES), Case.first_response_at.is_(None),
-                Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2))) or 0
-            pending = s.scalar(select(func.count()).select_from(Draft).where(Draft.status == "pending",
-                                                                              Draft.required_level <= who.max_level)) or 0
-            due = list(s.scalars(select(ScheduledJob.due_at).where(
+                Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2)))) or 0
+            pending = s.scalar(_drafts_in(scope, select(func.count()).select_from(Draft).where(
+                Draft.status == "pending", Draft.required_level <= who.max_level))) or 0
+            jobs = select(ScheduledJob.due_at).where(
                 ScheduledJob.status == "pending", ScheduledJob.kind.in_(("reminder", "followup_1", "followup_2")),
-                ScheduledJob.due_at <= horizon).order_by(ScheduledJob.due_at)))
+                ScheduledJob.due_at <= horizon)
+            if not scope.everything:
+                jobs = jobs.where(or_(ScheduledJob.case_id.is_(None), ScheduledJob.case_id.in_(scope.filter_cases(select(Case.id)))))
+            due = list(s.scalars(jobs.order_by(ScheduledJob.due_at)))
         promised = f"{len(due)} promised update{'s' if len(due) != 1 else ''} due"
         if due:
             promised += f" (first at {local(member, due[0]):%H:%M})"

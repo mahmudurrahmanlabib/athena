@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -37,6 +38,7 @@ from ..permissions import RolesWith
 from ..scope import scope_for
 from ..secretbox import SecretBoxError
 from ..watch import EDITABLE, page_row
+from . import forms
 from .ui import current_project_id, route_exists
 
 if TYPE_CHECKING:
@@ -90,10 +92,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if product_id and ids is not None and product_id not in ids:
             raise HTTPException(404, "no such product")
 
-    async def form_of(request: Request, p: Principal) -> dict[str, str]:
-        form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
-        check_csrf(p, form.pop("token", ""))
-        return form
+    form_of = partial(forms.strings_without_token, check_csrf=check_csrf)
 
     def go(url: str, *, error: str | None = None, done: str | None = None, anchor: str = "") -> RedirectResponse:
         query = f"error={quote(error)}" if error else f"done={quote(done)}" if done else ""
@@ -208,11 +207,16 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             if row is None:
                 raise HTTPException(404, "unknown workflow tool")
             if form.get("remove") == "1":
-                athena.n8n.delete(row, actor=p.id)
+                try:
+                    athena.n8n.delete(row, actor=p.id)
+                except N8nError as e:
+                    return go("/settings/services/n8n", error=str(e), anchor="#tools")
                 return go("/settings/services/n8n", done="removed", anchor="#tools")
             changes: dict[str, Any] = {"enabled": form.get("enabled") == "on"}
             if form.get("level", "") != "":
                 changes["level"] = form["level"]
+            if form.get("secret_env", "").strip():  # renaming a variable saved under the old N8N_ names
+                changes["secret_env"] = form["secret_env"].strip()
             try:
                 athena.n8n.save(changes, actor=p.id, existing=row)
             except (N8nError, ValueError) as e:

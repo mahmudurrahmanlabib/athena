@@ -19,6 +19,7 @@ import html
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -38,6 +39,12 @@ class FetchError(Exception):
     pass
 
 
+class _Redirect(Exception):
+    def __init__(self, location: str):
+        super().__init__(location)
+        self.location = location
+
+
 def page_text(raw: str, selector_regex: str | None = None, css: str | None = None) -> str:
     if css:
         parts = select(raw, css)
@@ -50,7 +57,22 @@ def page_text(raw: str, selector_regex: str | None = None, css: str | None = Non
     return "\n".join(ln for ln in lines if ln)
 
 
-async def render_with_browser(url: str, timeout_seconds: float = 30) -> str:
+def guarded_route(guard: Callable[[str], Awaitable[None]]) -> Callable[[Any], Awaitable[None]]:
+    """A Playwright route handler that runs the SSRF guard on every request the browser makes, redirects and
+    sub-resources included, and aborts the ones it refuses."""
+
+    async def handle(route: Any) -> None:
+        try:
+            await guard(route.request.url)
+        except Exception:  # refused, or the name doesn't resolve: either way the browser must not wait on it
+            await route.abort("blockedbyclient")
+            return
+        await route.continue_()
+
+    return handle
+
+
+async def render_with_browser(url: str, timeout_seconds: float = 30, *, guard: Callable[[str], Awaitable[None]] | None = None) -> str:
     """The page's HTML after its scripts ran. Imported lazily: Playwright is optional."""
     try:
         from playwright.async_api import async_playwright  # type: ignore[import-not-found]
@@ -60,6 +82,8 @@ async def render_with_browser(url: str, timeout_seconds: float = 30) -> str:
         browser = await p.chromium.launch()
         try:
             page = await browser.new_page()
+            if guard is not None:
+                await page.route("**/*", guarded_route(guard))
             await page.goto(url, wait_until="networkidle", timeout=timeout_seconds * 1000)
             return await page.content()
         finally:
@@ -125,23 +149,31 @@ class WebWatch(Connector):
                 raise FetchError("render_js is off until `features: {webwatch_js: true}`")
             if page.get("guard"):
                 await self._guard(url)
+                return await self.renderer(url, guard=self._guard)
             return await self.renderer(url)
         if not page.get("guard"):
-            r = await self.http.get(url, follow_redirects=True)
-            r.raise_for_status()
-            return r.text
+            return await self._read(url, follow_redirects=True)
         current = url
         for _ in range(5):  # follow redirects by hand so each hop passes the guard
             await self._guard(current)
-            r = await self.http.get(current, follow_redirects=False)
-            if r.is_redirect and r.headers.get("location"):
-                current = urljoin(current, r.headers["location"])
-                continue
-            r.raise_for_status()
-            if len(r.content) > MAX_BYTES:
-                raise FetchError(f"page is larger than {MAX_BYTES // 1_000_000} MB")
-            return r.text
+            try:
+                return await self._read(current, follow_redirects=False)
+            except _Redirect as hop:
+                current = urljoin(current, hop.location)
         raise FetchError("too many redirects")
+
+    async def _read(self, url: str, *, follow_redirects: bool) -> str:
+        """The page's text, streamed so a huge page is refused once it passes MAX_BYTES instead of read in full."""
+        async with self.http.stream("GET", url, follow_redirects=follow_redirects) as r:
+            if not follow_redirects and r.is_redirect and r.headers.get("location"):
+                raise _Redirect(r.headers["location"])
+            r.raise_for_status()
+            body = bytearray()
+            async for chunk in r.aiter_bytes():
+                body += chunk
+                if len(body) > MAX_BYTES:
+                    raise FetchError(f"page is larger than {MAX_BYTES // 1_000_000} MB")
+            return body.decode(r.encoding or "utf-8", errors="replace")
 
     async def _guard(self, url: str) -> None:
         from ..tools import _guard_host
