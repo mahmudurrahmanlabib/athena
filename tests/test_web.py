@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from athena.config import ConnectorConfig
-from athena.db import Case, Incident
+from athena.db import Case, Customer, Incident, Message
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -118,6 +118,24 @@ def test_a_caller_who_names_someone_elses_case_gets_a_new_case(setup):
     r = client.post("/voice/tools/request_callback", headers=h, json={"case_id": case_id, "email": "priya@example.com",
                                                                       "summary": "Call me back", "conversation_id": "c9"})
     assert r.json()["case_id"] == case_id
+
+
+def test_a_voice_caller_hears_the_status_only_by_default_and_cant_claim_a_customers_email(setup):
+    athena, client = setup
+    import asyncio
+
+    case_id = asyncio.run(athena.ingest(message_event(body="Exports fail"))).case_id  # Priya's case
+    h = {"x-athena-voice-secret": "voice-secret"}
+    said = client.post("/voice/tools/get_case_status", headers=h, json={"case_id": case_id, "email": "priya@example.com"}).json()
+    assert said["result"].startswith(f"Case {case_id} is") and "summary" not in said and "last_update" not in said
+    assert client.post("/voice/tools/get_case_status", headers=h, json=["not", "an", "object"]).status_code == 400
+    r = client.post("/voice/tools/create_support_case", headers=h, json={"email": "Priya@example.com", "phone": "+15550100",
+                                                                       "summary": "Send my invoices here", "conversation_id": "x1"})
+    with athena.db.session() as s:
+        new = s.get(Case, r.json()["case_id"])
+        priya = s.scalars(select(Customer).where(Customer.email == "priya@example.com")).one()
+        assert new.id != case_id and new.customer_id != priya.id and not (new.meta or {}).get("destination")
+        assert "Priya@example.com" in s.scalars(select(Message.body).where(Message.case_id == new.id)).first()
 
 
 def test_elevenlabs_post_call_webhook(setup):
