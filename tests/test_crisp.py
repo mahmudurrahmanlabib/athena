@@ -159,3 +159,28 @@ async def test_a_signed_payload_for_another_website_or_none_is_refused(tmp_path)
             await crisp.handle_webhook(body, headers)
     body, headers = webhook(visitor(9, "hi"))
     assert len(await crisp.handle_webhook(body, headers)) == 1
+
+
+async def test_a_run_on_a_case_reads_and_notes_only_that_customers_conversations_about_its_product(tmp_path):
+    from athena.db import Customer
+
+    athena, crisp, fake = build(tmp_path)
+    await athena.start()
+    try:
+        with athena.db.session() as s:
+            priya, sam = Customer(org_id="test", email="priya@example.com"), Customer(org_id="test", email="sam@example.com")
+            s.add_all([priya, sam])
+            s.flush()
+            priya_id, sam_id = priya.id, sam.id
+        mine = hold_case(athena, "chat", "session_mine", customer_id=priya_id, product_id="prd_klasio")
+        hold_case(athena, "chat", "session_1", customer_id=sam_id, product_id="prd_dokan")  # another customer and product
+        tools = athena.toolbox.tools
+        ctx = ToolContext(origin="proactive", case_id=mine)  # the draft run a customer's message can steer
+        with pytest.raises(ValueError, match="isn't one of your cases"):
+            await tools["chat_get_conversation"].handler({"session_id": "session_1"}, ctx)
+        with pytest.raises(ValueError, match="isn't one of your cases"):
+            await tools["chat_add_note"].handler({"session_id": "session_1", "note": "x"}, ctx)
+        hold_case(athena, "chat", "session_1", customer_id=priya_id, product_id="prd_klasio")  # Priya's earlier chat
+        assert json.loads((await athena.toolbox.call("chat_get_conversation", {"session_id": "session_1"}, ctx)).content)["messages"]
+    finally:
+        await athena.stop()

@@ -93,7 +93,9 @@ class Connector:
 
     def require_held(self, thread_ref: Any, ctx: Any) -> None:
         """A conversation tool reads only a conversation Athena holds as a case on this connector, and one the person
-        driving the run may see: a customer's message can't steer the model into another mailbox, product or team."""
+        driving the run may see: a customer's message can't steer the model into another mailbox, product or team.
+        A run on a case (a draft run included, whatever started it) reaches only that case's conversation and the same
+        customer's other conversations about the same product."""
         from sqlalchemy import or_, select
 
         from ..db import Case
@@ -104,6 +106,10 @@ class Connector:
         with self.ctx.db.session() as s:
             cases = list(s.scalars(select(Case).where(Case.org_id == self.ctx.config.organization_id, Case.thread_ref == ref,
                                                       or_(Case.source == self.name, Case.connector == self.name))))
+            own = s.get(Case, ctx.case_id) if getattr(ctx, "case_id", None) else None
+        if getattr(ctx, "case_id", None):
+            cases = [c for c in cases if own is not None and (c.id == own.id or (
+                own.customer_id is not None and c.customer_id == own.customer_id and c.product_id == own.product_id))]
         scope = tool_scope(self.ctx.runtime, ctx) if self.ctx.runtime is not None else Scope(None)
         if not ref or not any(scope.allows_case(c) for c in cases):
             raise ValueError(f"conversation {ref or '?'} isn't one of your cases on {self.name}")
