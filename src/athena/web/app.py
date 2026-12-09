@@ -32,6 +32,7 @@ from ..knowledge import NO_PRODUCT
 from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
+from ..secretbox import SecretBoxError
 from ..tools import case_snapshot
 from . import agent as agent_web
 from . import companions, config_page, connections, design_kit, embed, ui
@@ -57,7 +58,12 @@ HERE = Path(__file__).parent
 
 
 def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
-    csrf_secret = secrets.token_bytes(32)
+    # From the server key, so a form rendered by one worker (or before a restart) is accepted by another.
+    try:
+        csrf_secret = athena.secret_box.derive("csrf")
+    except SecretBoxError:
+        log.warning("the server key can't be read: form tokens change on every restart")
+        csrf_secret = secrets.token_bytes(32)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]

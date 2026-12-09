@@ -682,3 +682,12 @@ async def test_the_mail_connector_marks_mail_seen_only_after_athena_stored_it(tm
     assert await athena.poll_connectors(force=True) == 2
     [store] = [c for c in calls if c[0] == "store"]
     assert set(store[1].split(b",")) == {b"1", b"3"} and store[3] == "(\\Seen)"
+
+
+def test_a_form_token_from_one_worker_is_accepted_by_another(tmp_path, monkeypatch):
+    athena = build(tmp_path, monkeypatch)
+    with signed_in(athena) as first, signed_in(athena) as second:  # two apps: two workers, or before and after a restart
+        token = csrf(first, "/settings/connections/voice")
+        assert token == csrf(second, "/settings/connections/voice")
+        r = second.post("/settings/connections/voice/secret/tool_secret", data={"token": token})
+        assert r.status_code == 200
