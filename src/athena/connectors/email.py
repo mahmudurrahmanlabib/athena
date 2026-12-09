@@ -10,6 +10,7 @@ import imaplib
 import logging
 import smtplib
 import ssl
+import time
 from email.message import EmailMessage
 from email.utils import make_msgid, parseaddr
 from typing import Any
@@ -19,7 +20,8 @@ from ..followups import AUTOMATION_HEADERS
 from .base import Connector, Delivery, register
 
 log = logging.getLogger(__name__)
-MAX_TRIES = 3  # reads of one message before it is skipped until the next restart
+MAX_TRIES = 3  # failed reads of one message before it is set aside for a while
+RETRY_AFTER = 3600  # seconds a message that keeps failing is set aside before it is tried again
 KEY_LIMIT = 200  # events keep "<source>:<key>" in 300 characters; a longer Message-ID is hashed
 
 
@@ -41,7 +43,7 @@ class Email(Connector):
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self._unseen: dict[str, bytes] = {}  # event key -> IMAP UID, marked Seen only once Athena has stored the event
-        self._failed: dict[bytes, int] = {}  # IMAP UID -> failed reads since the server started
+        self._failed: dict[bytes, tuple[int, float]] = {}  # IMAP UID -> (failed reads, when it last failed)
 
     async def poll(self) -> list[InboundEvent]:
         return await asyncio.to_thread(self._fetch)
@@ -72,7 +74,7 @@ class Email(Connector):
         imap = self._connect()
         try:
             _, data = imap.uid("search", None, "UNSEEN")
-            for uid in [u for u in (data[0] or b"").split() if self._failed.get(u, 0) < MAX_TRIES][:50]:
+            for uid in [u for u in (data[0] or b"").split() if not self._set_aside(u)][:50]:
                 try:
                     _, parts = imap.uid("fetch", uid, "(BODY.PEEK[])")
                     raw = parts[0][1]
@@ -97,15 +99,24 @@ class Email(Connector):
                                  "headers": {k: ", ".join(map(str, msg.get_all(k))) for k in AUTOMATION_HEADERS if msg.get_all(k)}},
                     ))
                     self._unseen[key] = uid
+                except (imaplib.IMAP4.abort, OSError):
+                    # The connection dropped: that isn't this message's fault, so stop here and count nothing against
+                    # the rest. A refusal about one message (IMAP4.error) comes over a working connection and counts below.
+                    log.warning("%s: the mail server stopped answering; the rest waits for the next poll", self.name, exc_info=True)
+                    break
                 except Exception:
-                    # It stays unseen (a fetch can fail for a moment), but after a few tries it is skipped: otherwise it
-                    # takes one of the 50 places every poll, and enough of them would stop intake.
-                    self._failed[uid] = self._failed.get(uid, 0) + 1
-                    log.exception("%s: could not read message %s (try %d of %d); it stays unseen", self.name, uid,
-                                  self._failed[uid], MAX_TRIES)
+                    # A message we fetched but can't read stays unseen. After a few tries it is set aside for an hour:
+                    # otherwise it takes one of the 50 places every poll, and enough of them would stop intake.
+                    tries = self._failed.get(uid, (0, 0.0))[0] + 1
+                    self._failed[uid] = (tries, time.monotonic())
+                    log.exception("%s: could not read message %s (try %d of %d); it stays unseen", self.name, uid, tries, MAX_TRIES)
         finally:
             _logout(imap)
         return events
+
+    def _set_aside(self, uid: bytes) -> bool:
+        tries, last = self._failed.get(uid, (0, 0.0))
+        return tries >= MAX_TRIES and time.monotonic() - last < RETRY_AFTER
 
     async def deliver(self, d: Delivery) -> str:
         return await asyncio.to_thread(self._send, d)

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from athena.config import ConnectorConfig
+from athena.connectors import email as email_connector
 from athena.db import Case, Message, Product
 from athena.runtime import Athena
 from athena.web import brands, connections
@@ -694,7 +696,9 @@ def test_a_form_token_from_one_worker_is_accepted_by_another(tmp_path, monkeypat
         assert r.status_code == 200
 
 
-def fake_mailbox(monkeypatch: Any, box: dict[bytes, bytes], fail: set[bytes] = frozenset()) -> list[tuple[Any, ...]]:
+def fake_mailbox(monkeypatch: Any, box: dict[bytes, bytes], fail: set[bytes] = frozenset(),
+                 server: dict[str, bool] | None = None) -> list[tuple[Any, ...]]:
+    """A mailbox where the UIDs in `fail` fetch as garbage, and every fetch drops the connection while server["down"]."""
     import imaplib
 
     calls: list[tuple[Any, ...]] = []
@@ -710,8 +714,10 @@ def fake_mailbox(monkeypatch: Any, box: dict[bytes, bytes], fail: set[bytes] = f
             if command == "search":
                 return "OK", [b" ".join(box)]
             if command == "fetch":
+                if server and server.get("down"):
+                    raise imaplib.IMAP4.abort("socket error: EOF")
                 if args[0] in fail:
-                    raise imaplib.IMAP4.error("unreadable")
+                    return "OK", [None]  # fetched, but nothing readable came back
                 return "OK", [(args[0], box[args[0]])]
             return "OK", []
 
@@ -754,6 +760,22 @@ async def test_a_mail_in_an_unknown_charset_is_read_and_one_that_keeps_failing_s
         await mail.poll()
     fetched = [c[1] for c in calls if c[0] == "fetch"]
     assert fetched.count(b"2") == 3 and not [c for c in calls if c[0] == "store"]  # skipped after three tries, never marked read
+    later = time.monotonic() + email_connector.RETRY_AFTER + 1
+    monkeypatch.setattr(email_connector.time, "monotonic", lambda: later)
+    await mail.poll()
+    assert [c[1] for c in calls if c[0] == "fetch"].count(b"2") == 4  # tried again an hour later
+
+
+async def test_a_dropped_connection_counts_against_no_message(tmp_path, monkeypatch):
+    real = b"From: Priya <priya@example.com>\r\nSubject: Help\r\nMessage-ID: <real@example.com>\r\n\r\nMy site is down\r\n"
+    server = {"down": True}
+    calls = fake_mailbox(monkeypatch, {b"7": real, b"8": real.replace(b"real@", b"next@")}, server=server)
+    mail = mail_athena(tmp_path, monkeypatch).connectors.get("mail")
+    for _ in range(3):  # three polls during a short outage
+        assert await mail.poll() == []
+    assert [c[1] for c in calls if c[0] == "fetch"] == [b"7"] * 3  # each poll stops at the first dropped fetch
+    server["down"] = False  # the server is back
+    assert len(await mail.poll()) == 2
 
 
 async def test_a_mail_without_a_message_id_gets_the_same_key_every_time(tmp_path, monkeypatch):
