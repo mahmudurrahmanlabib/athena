@@ -96,8 +96,12 @@ class Retention:
 
     def _old_cases(self, s: Any, days: int, at: datetime, limit: int | None = None) -> list[str]:
         cutoff = at - timedelta(days=days)
+        # The status decides, never a leftover date: a case resolved (or moved on) after an old close keeps that
+        # closed_at, and must not count as expired while it is live.
         stmt = select(Case.id).where(Case.org_id == self.org_id, or_(
-            Case.closed_at <= cutoff, (Case.closed_at.is_(None)) & (Case.status.in_(("resolved", "closed"))) & (Case.resolved_at <= cutoff)))
+            (Case.status == "closed") & (Case.closed_at <= cutoff),
+            (Case.status == "closed") & Case.closed_at.is_(None) & (Case.resolved_at <= cutoff),
+            (Case.status == "resolved") & (Case.resolved_at <= cutoff)))
         return list(s.scalars(stmt.limit(limit) if limit else stmt))
 
     def preview(self, at: datetime | None = None) -> dict[str, int | None]:
@@ -239,8 +243,14 @@ class Retention:
         events = 0
         tables = {t.name: t for t in Base.metadata.sorted_tables}
         with self.db.session() as s:
-            if email:  # events that never became a case still name them
-                events = s.execute(delete(Event).where(cast(Event.payload, String).ilike(f"%{_like(email)}%", escape="\\"))).rowcount or 0
+            if email:  # events that never became a case still name them as their customer
+                # The LIKE only narrows; the exact customer email decides, so a@b.com never takes anna@b.com's events.
+                want = email.strip().lower()
+                rows = s.execute(select(Event.id, Event.payload).where(
+                    Event.org_id == self.org_id, cast(Event.payload, String).ilike(f"%{_like(email)}%", escape="\\"))).all()
+                ids = [eid for eid, payload in rows if _event_email(payload) == want]
+                if ids:
+                    events = s.execute(delete(Event).where(Event.id.in_(ids))).rowcount or 0
             if s.get(Customer, customer_id) is not None:
                 self._delete_customer_rows(s, [customer_id], tables)
         self.db.audit(self.org_id, by, "customer.deleted", customer_ref=email_ref(email or customer_id), cases=got["cases"],
@@ -253,6 +263,11 @@ def _int(value: Any) -> int:
         return int(value)
     except (TypeError, ValueError):
         raise AccountError("a keep period is a number of days") from None
+
+
+def _event_email(payload: Any) -> str:
+    customer = payload.get("customer") if isinstance(payload, dict) else None
+    return str((customer or {}).get("email") or "").strip().lower() if isinstance(customer, dict) else ""
 
 
 def _like(text: str) -> str:

@@ -92,6 +92,36 @@ def test_closed_cases_past_their_period_go_with_everything_attached(athena):
     assert r.last_run()["cases"] == 2
 
 
+def test_deleting_a_customer_leaves_events_that_only_contain_their_email(athena):
+    r = Retention(athena)
+    case_for(athena, "a@b.com", "t1", "m1")
+    with athena.db.session() as s:
+        cid = s.scalars(select(Customer).where(Customer.email == "a@b.com")).one().id
+        for key, org, email in (("mine", "test", "A@b.com"), ("anna", "test", "anna@b.com"), ("other_org", "elsewhere", "a@b.com")):
+            ev = message_event(body="hi", thread=f"x-{key}", key=key, customer={"email": email})
+            s.add(Event(id=f"evt_{key}", event_type="case.message.received", org_id=org, source="desk",
+                        idempotency_key=f"desk:{key}", payload=ev.payload))
+        s.add(Event(id="evt_mention", event_type="case.message.received", org_id="test", source="desk",
+                    idempotency_key="desk:mention", payload={"body": "cc data-a@b.com", "customer": {"email": "z@b.com"}}))
+    r.delete_customer(cid, by="cto", confirm="a@b.com")
+    assert count(athena, Event, Event.id == "evt_mine") == 0
+    assert count(athena, Event, Event.id.in_(["evt_anna", "evt_other_org", "evt_mention"])) == 3
+
+
+def test_a_live_case_with_an_old_closed_date_is_not_expired(athena):
+    r = Retention(athena)
+    reopened = case_for(athena, "a@example.com", "t1", "m1")
+    resolved = case_for(athena, "b@example.com", "t2", "m2")
+    with athena.db.session() as s:
+        s.get(Case, reopened).status, s.get(Case, reopened).closed_at = "awaiting_customer", now() - timedelta(days=400)
+        c = s.get(Case, resolved)
+        c.status, c.closed_at, c.resolved_at = "resolved", now() - timedelta(days=400), now() - timedelta(days=2)
+    r.set_periods({"closed_cases": 365}, by="cto")
+    assert r.preview()["closed_cases"] == 0
+    r.apply(by="cto")
+    assert count(athena, Case, Case.id.in_([reopened, resolved])) == 2
+
+
 def test_events_and_runs_have_their_own_periods_and_the_tick_runs_once_a_day(athena):
     r = Retention(athena)
     case_for(athena, "a@example.com", "t1", "m1")
