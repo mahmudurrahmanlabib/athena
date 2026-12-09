@@ -20,7 +20,7 @@ from athena.runtime import Athena
 from athena.tooling import ToolContext
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, hold_case, make_config
 
 SECRET = "crisp-secret"
 NOW_MS = int(time.time() * 1000)
@@ -115,6 +115,11 @@ async def test_history_and_note_tools(tmp_path):
     athena, crisp, fake = build(tmp_path)
     await athena.start()
     tools = athena.toolbox.tools
+    with pytest.raises(ValueError, match="isn't one of your cases"):  # a conversation Athena doesn't hold
+        await tools["chat_get_conversation"].handler({"session_id": "session_1"}, ToolContext())
+    with pytest.raises(ValueError, match="isn't one of your cases"):
+        await tools["chat_add_note"].handler({"session_id": "session_1", "note": "x"}, ToolContext())
+    hold_case(athena, "chat", "session_1")
     assert tools["chat_get_conversation"].level == 0 and tools["chat_add_note"].level == 1
     out = await athena.toolbox.call("chat_get_conversation", {"session_id": "session_1"}, ToolContext())
     data = json.loads(out.content)

@@ -145,6 +145,18 @@ def channel(athena: Athena) -> FakeChannel:
     return athena.connectors.get("desk")  # type: ignore[return-value]
 
 
+def hold_case(athena: Athena, connector: str, thread_ref: str, **fields: Any) -> str:
+    """A case Athena holds on a connector's conversation, so the connector's conversation tools may read it."""
+    from athena.db import Case
+
+    with athena.db.session() as s:
+        case = Case(org_id=athena.config.organization_id, kind="customer", title="Held", status="new", source=connector,
+                    connector=connector, thread_ref=thread_ref, **fields)
+        s.add(case)
+        s.flush()
+        return case.id
+
+
 def message_event(body: str = "My site is down", thread: str = "t1", key: str = "m1", **payload: Any) -> Any:
     from athena.events import InboundEvent
 

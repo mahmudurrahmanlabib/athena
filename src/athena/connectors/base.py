@@ -91,6 +91,23 @@ class Connector:
             raise ValueError(f"connector '{self.name}' ({self.type}) needs setting '{key}'")
         return value
 
+    def require_held(self, thread_ref: Any, ctx: Any) -> None:
+        """A conversation tool reads only a conversation Athena holds as a case on this connector, and one the person
+        driving the run may see: a customer's message can't steer the model into another mailbox, product or team."""
+        from sqlalchemy import or_, select
+
+        from ..db import Case
+        from ..scope import Scope
+        from ..tools import tool_scope
+
+        ref = str(thread_ref or "").strip()
+        with self.ctx.db.session() as s:
+            cases = list(s.scalars(select(Case).where(Case.org_id == self.ctx.config.organization_id, Case.thread_ref == ref,
+                                                      or_(Case.source == self.name, Case.connector == self.name))))
+        scope = tool_scope(self.ctx.runtime, ctx) if self.ctx.runtime is not None else Scope(None)
+        if not ref or not any(scope.allows_case(c) for c in cases):
+            raise ValueError(f"conversation {ref or '?'} isn't one of your cases on {self.name}")
+
     def webhook_secret(self, key: str = "webhook_secret") -> str:
         """The secret a webhook must prove it knows. No secret set means no webhook: the caller gets 401."""
         secret = self.setting(key)
