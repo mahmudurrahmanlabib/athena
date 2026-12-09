@@ -231,3 +231,26 @@ def test_the_page_and_api_are_for_admins_and_leads(athena):
                     auth=ADMIN, follow_redirects=False)
         assert "done=deleted" in ok.headers["location"]
         assert c.post(f"/api/retention/customers/{cid}/delete", json={"confirm": "x"}, auth=ADMIN).status_code == 404
+
+
+def test_a_case_reopened_after_the_run_picked_it_is_not_deleted(athena, monkeypatch):
+    r = Retention(athena)
+    old = case_for(athena, "old@example.com", "t1", "m1")
+    with athena.db.session() as s:
+        c = s.get(Case, old)
+        c.status, c.resolved_at = "resolved", now() - timedelta(days=400)
+    r.set_periods({"closed_cases": 365}, by="cto")
+    real = Retention._old_cases
+
+    def racing(self, s, days, at, limit=None):
+        ids = real(self, s, days, at, limit)
+        if ids:  # the customer writes again on the old thread while the day's run is under way
+            asyncio.run(athena.ingest(message_event(body="Back again", thread="t1", key="m2",
+                                                    customer={"name": "Priya Raman", "email": "old@example.com"})))
+        return ids
+
+    monkeypatch.setattr(Retention, "_old_cases", racing)
+    r.apply(by="cto")
+    with athena.db.session() as s:
+        assert s.get(Case, old) is not None
+        assert s.scalars(select(Message).where(Message.body.contains("Back again"))).all()

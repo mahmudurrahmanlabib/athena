@@ -99,14 +99,16 @@ class Retention:
     # ----- what a period removes ----------------------------------------------------------------------------------
 
     def _old_cases(self, s: Any, days: int, at: datetime, limit: int | None = None) -> list[str]:
-        cutoff = at - timedelta(days=days)
+        stmt = select(Case.id).where(Case.org_id == self.org_id, self._expired(at - timedelta(days=days)))
+        return list(s.scalars(stmt.limit(limit) if limit else stmt))
+
+    @staticmethod
+    def _expired(cutoff: datetime) -> Any:
         # The status decides, never a leftover date: a case resolved (or moved on) after an old close keeps that
         # closed_at, and must not count as expired while it is live.
-        stmt = select(Case.id).where(Case.org_id == self.org_id, or_(
-            (Case.status == "closed") & (Case.closed_at <= cutoff),
-            (Case.status == "closed") & Case.closed_at.is_(None) & (Case.resolved_at <= cutoff),
-            (Case.status == "resolved") & (Case.resolved_at <= cutoff)))
-        return list(s.scalars(stmt.limit(limit) if limit else stmt))
+        return or_((Case.status == "closed") & (Case.closed_at <= cutoff),
+                   (Case.status == "closed") & Case.closed_at.is_(None) & (Case.resolved_at <= cutoff),
+                   (Case.status == "resolved") & (Case.resolved_at <= cutoff))
 
     def preview(self, at: datetime | None = None) -> dict[str, int | None]:
         """How many records each period would remove right now (None: kept)."""
@@ -135,7 +137,7 @@ class Retention:
                     ids = self._old_cases(s, periods["closed_cases"], at, limit=BATCH)
                 if not ids:
                     break
-                got = self.delete_cases(ids)
+                got = self.delete_cases(ids, expired_before=at - timedelta(days=periods["closed_cases"]))
                 removed["cases"] += got["cases"]
                 removed["customers"] += got["customers"]
                 if len(ids) < BATCH:
@@ -166,13 +168,20 @@ class Retention:
 
     # ----- deleting -----------------------------------------------------------------------------------------------
 
-    def delete_cases(self, case_ids: Iterable[str]) -> dict[str, int]:
-        """Delete these cases and everything attached to them. Customers left with no case are deleted too."""
+    def delete_cases(self, case_ids: Iterable[str], *, expired_before: datetime | None = None) -> dict[str, int]:
+        """Delete these cases and everything attached to them. Customers left with no case are deleted too.
+
+        With `expired_before`, only the ones still closed or resolved before then are deleted: the customer may have
+        written again, and reopened one, since the day's run picked it."""
         ids = sorted(set(case_ids))
         if not ids:
             return {"cases": 0, "customers": 0, "messages": 0}
         tables = {t.name: t for t in Base.metadata.sorted_tables}
         with self.db.session() as s:
+            if expired_before is not None:
+                ids = sorted(s.scalars(select(Case.id).where(Case.id.in_(ids), self._expired(expired_before)).with_for_update()))
+                if not ids:
+                    return {"cases": 0, "customers": 0, "messages": 0}
             customer_ids = {c for c in s.scalars(select(Case.customer_id).where(Case.id.in_(ids))) if c}
             draft_ids = list(s.scalars(select(Draft.id).where(Draft.case_id.in_(ids))))
             messages = s.scalar(select(func.count()).select_from(tables["messages"]).where(tables["messages"].c.case_id.in_(ids))) or 0
