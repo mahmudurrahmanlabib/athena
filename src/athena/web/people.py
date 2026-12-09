@@ -33,6 +33,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode, urlparse
@@ -53,7 +54,7 @@ from ..freescout_people import available as fs_available
 from ..identity import ROLES, SEE_ALL_ROLES, Principal, normalize_role, read_only
 from ..products import auto_send_mode
 from ..profile import AUTO_SEND, ProfileError, get_profile, update_profile
-from . import people_roles
+from . import forms, people_roles
 from .hours import person_hours
 
 if TYPE_CHECKING:
@@ -848,10 +849,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         base = (athena.config.web.public_url or str(request.base_url)).rstrip("/")
         return base + "/login"
 
-    async def form_of(request: Request, p: Principal) -> Any:
-        form = await request.form()
-        check_csrf(p, str(form.get("token", "")))
-        return form
+    form_of = partial(forms.checked, check_csrf=check_csrf)
 
     def people_page(request: Request, p: Principal, *, user: User | None = None, status: int = 200, **ctx: Any) -> HTMLResponse:
         settings = accounts.settings()

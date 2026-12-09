@@ -270,6 +270,17 @@ async def test_engineers_see_numbers_and_work_their_own_quests(athena, client):
     assert client.get("/goals", auth=AGENT, follow_redirects=False).status_code == 200  # a console page, not a redirect
 
 
+async def test_a_quest_action_never_sends_people_to_another_site(athena, client):
+    klasio = _klasio(athena)
+    with athena.db.session() as s:
+        s.add(Knowledge(org_id="test", title="Resetting a stuck import", body="...", status="proposed", product_id=klasio))
+    token = _token(client, "/routines/klasio/goals", AGENT)
+    [q] = client.get("/api/me/quests", auth=AGENT).json()
+    for bad in ("/\\evil.example", "//evil.example", "https://evil.example", "/x://evil.example"):
+        r = client.post(f"/quests/{q['id']}/snooze", data={"token": token, "next": bad}, auth=AGENT, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].startswith("/goals"), (bad, r.headers["location"])
+
+
 def test_routines_flow_links_the_three_steps(athena, client):
     html = client.get("/routines/klasio/goals?flow=setup", auth=LEAD).text
     for href in ('href="/routines/klasio?flow=setup"', 'href="/routines/klasio/tech-watch?flow=setup"', 'href="/"'):

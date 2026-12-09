@@ -61,7 +61,7 @@ Revises the owner-first warnings below (not released yet), with the product owne
 
 ### The redesign: onboarding for everyone, in the purple glass look
 
-- **A new console look.** Dark purple glass, Apple-like type, the mini owl, checked brand tiles for every service, a left sidebar with a project switcher, and phone-width layouts. `/settings/design` shows every component.
+- **A new console look.** Dark purple glass, Apple-like type, the mini owl, checked brand tiles for every service, a left sidebar with a project switcher, and phone-width layouts.
 - **Sign-in.** The owl art on the left, "Forgot your password?" asks an Admin by name (there is still no self-service reset), and first sign-in goes straight to choosing a password. Unused temporary passwords expire after 72 hours (Settings → Access).
 - **Admin setup** is a six-step wizard: your account, Athena's brain, workspace and people, connections, tools and MCP (with "Athena in your Claude"), and the first product. `/setup/install` builds the install command.
 - **Connections hub** (`/settings/connections`): Slack (pick an existing channel, a channel per project, counts only in shared channels), FreeScout (mailboxes → projects), GitHub, community feeds, voice, n8n, Uptime Kuma, page watch, Health.

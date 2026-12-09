@@ -47,6 +47,7 @@ from . import permissions
 from .config import McpServerConfig
 from .connectors.mcp import McpConnection
 from .db import Base, now
+from .timefmt import ago as _ago
 from .tooling import Tool, ToolContext, schema
 
 if TYPE_CHECKING:
@@ -598,12 +599,6 @@ def summary(athena: Athena, user_id: str) -> dict[str, Any]:
     return {"state": state, "line": line, "tone": tone, "chip": chip, "checked": card["checked"],
             "as": (f"{who.get('name')}" + (f" · {who.get('role')}" if who.get("role") else "")) if who.get("name") else "",
             "mailboxes": card["mailboxes"], "access": card["access"], "method": card["method"]}
-
-
-def _ago(at: datetime | None) -> str:
-    from .ai_connections import _ago as ago
-
-    return ago(at)
 
 
 # ----- the daily re-check (supervisor tick) --------------------------------------------------------------------------------

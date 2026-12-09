@@ -14,14 +14,15 @@ Installed from web/app.py when accounts are on. Every POST carries the CSRF toke
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from html import escape
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from .. import slack_people as sp
+from . import forms
 
 if TYPE_CHECKING:
     from ..identity import Principal
@@ -55,14 +56,10 @@ def install(app: FastAPI, athena: Athena, *, require: Callable[..., Principal], 
     if athena.accounts is None:
         return
 
-    async def form_of(request: Request, p: Principal) -> dict[str, str]:
-        form = await request.form()
-        check_csrf(p, str(form.get("token") or ""))
-        return {k: str(v) for k, v in form.items() if isinstance(v, str)}
+    form_of = partial(forms.strings, check_csrf=check_csrf)
 
     def back_to(done: str = "", error: str = "") -> RedirectResponse:
-        query = f"?error={quote(error)}" if error else (f"?done={quote(done)}" if done else "")
-        return RedirectResponse(f"{BACK}{query}#slack", status_code=303)
+        return RedirectResponse(f"{BACK}{forms.message_query(done, error)}#slack", status_code=303)
 
     @app.post("/account/slack/connect", include_in_schema=False)
     async def slack_connect(request: Request, p: Principal = Depends(require)) -> Response:

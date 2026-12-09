@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -37,6 +38,7 @@ from ..permissions import RolesWith
 from ..scope import scope_for
 from ..secretbox import SecretBoxError
 from ..watch import EDITABLE, page_row
+from . import forms
 from .ui import current_project_id, route_exists
 
 if TYPE_CHECKING:
@@ -90,10 +92,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if product_id and ids is not None and product_id not in ids:
             raise HTTPException(404, "no such product")
 
-    async def form_of(request: Request, p: Principal) -> dict[str, str]:
-        form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
-        check_csrf(p, form.pop("token", ""))
-        return form
+    form_of = partial(forms.strings_without_token, check_csrf=check_csrf)
 
     def go(url: str, *, error: str | None = None, done: str | None = None, anchor: str = "") -> RedirectResponse:
         query = f"error={quote(error)}" if error else f"done={quote(done)}" if done else ""

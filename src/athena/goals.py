@@ -526,14 +526,18 @@ def _describe(s: Any, athena: Athena, row: QuestLog, tz: str) -> dict[str, Any]:
     return {"title": title, "meta": meta, "href": href, "due": due, "urgent": urgent}
 
 
+def log_quest(db: Any, user_id: str, day: str, key: str, kind: str, ref: str, title: str, points: int) -> None:
+    """Put one quest on a person's list for a day, once: the console, the Slack briefing and upkeep share the rows."""
+    try:
+        with db.session() as s:
+            s.add(QuestLog(principal_id=user_id, day=day, quest_key=key, kind=kind, title=title[:500], ref=ref, points=points))
+    except IntegrityError:
+        pass  # already on today's list
+
+
 def _log(athena: Athena, user_id: str, day: str, candidates: list[tuple[str, str, str, str]]) -> None:
     for key, kind, ref, title in candidates:
-        try:
-            with athena.db.session() as s:
-                s.add(QuestLog(principal_id=user_id, day=day, quest_key=key, kind=kind, title=title[:500], ref=ref,
-                               points=QUEST_POINTS.get(kind, 0)))
-        except IntegrityError:
-            pass  # already on today's list
+        log_quest(athena.db, user_id, day, key, kind, ref, title, QUEST_POINTS.get(kind, 0))
 
 
 def quests_for(athena: Athena, user_id: str, *, at: datetime | None = None) -> list[dict[str, Any]]:

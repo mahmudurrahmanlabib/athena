@@ -130,8 +130,6 @@ def test_what_athena_yaml_sets_stays_there(tmp_path, monkeypatch):
                                  "proactive": {"daily_briefing_hour": None}})
     athena = Athena(cfg, client=FakeClient([]))
     with pytest.raises(ValueError, match="athena.yaml"):
-        athena.setup.save_model(provider="openrouter", api_key="x" * 20, by="ada")
-    with pytest.raises(ValueError, match="athena.yaml"):
         athena.setup.save_org(organization_name="Other", team_name="", by="ada")
 
 

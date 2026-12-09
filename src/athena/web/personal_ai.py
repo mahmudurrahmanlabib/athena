@@ -36,14 +36,15 @@ JSON (the person's own only; POST bodies are application/json):
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from .. import ai_connections as personal
 from ..profile import ProfileError, get_profile, update_profile
+from . import forms
 
 if TYPE_CHECKING:
     from ..identity import Principal
@@ -120,15 +121,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(404, "no such AI")
         return provider
 
-    async def form_of(request: Request, p: Principal) -> dict[str, str]:
-        form = await request.form()
-        check_csrf(p, str(form.get("token") or ""))
-        return {k: str(v) for k, v in form.items() if isinstance(v, str)}
+    form_of = partial(forms.strings, check_csrf=check_csrf)
 
     def back_to(form: dict[str, str], done: str = "", error: str = "", anchor: str = "") -> RedirectResponse:
         base = form.get("back") if form.get("back") in BACKS else "/account/ai"
-        query = f"?error={quote(error)}" if error else (f"?done={quote(done)}" if done else "")
-        return RedirectResponse(f"{base}{query}{('#' + anchor) if anchor else ''}", status_code=303)
+        return RedirectResponse(f"{base}{forms.message_query(done, error)}{('#' + anchor) if anchor else ''}", status_code=303)
 
     async def json_of(request: Request) -> dict[str, Any]:
         media = request.headers.get("content-type", "").split(";")[0].strip().lower()

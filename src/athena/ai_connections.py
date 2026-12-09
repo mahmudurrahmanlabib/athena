@@ -55,6 +55,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base, now
 from .providers.base import BrainUnavailable
+from .timefmt import ago as _ago
 
 if TYPE_CHECKING:
     from .config import Config
@@ -288,20 +289,6 @@ def summary(db: Database, user_id: str) -> list[dict[str, str]]:
                     "words": {"connected": "Connected", "problem": "Has a problem", "pending": "Signing in",
                               "off": "Turned off by an Admin"}.get(state, state)})
     return out
-
-
-def _ago(at: datetime | None) -> str:
-    if not at:
-        return ""
-    minutes = int((now() - at).total_seconds() // 60)
-    if minutes < 1:
-        return "just now"
-    if minutes < 60:
-        return f"{minutes} min ago"
-    if minutes < 24 * 60:
-        return f"{minutes // 60} h ago"
-    days = minutes // (24 * 60)
-    return "yesterday" if days == 1 else f"{days} days ago"
 
 
 def status_for(athena: Athena, user_id: str) -> list[dict[str, Any]]:
@@ -805,6 +792,43 @@ async def _run(argv: list[str], *, env: dict[str, str], cwd: Path, timeout: floa
     return proc.returncode or 0, _ANSI.sub("", text)
 
 
+# ----- signing in from the browser: shared by Codex (device code) and Antigravity (Google) ------------------------------
+
+
+async def _stop_login(proc: asyncio.subprocess.Process) -> None:
+    """A sign-in that didn't show its link: stop the CLI and wait a moment for it to end."""
+    with contextlib.suppress(ProcessLookupError):
+        proc.kill()
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(proc.wait(), 5)
+
+
+def _mark_pending(athena: Athena, user_id: str, provider: str, label: str) -> None:
+    row = get(athena.db, user_id, provider)
+    if row is None or row.status != "connected":  # an existing sign-in keeps working until the new one replaces it
+        _save(athena.db, user_id, provider, secret=None, label=label, status="pending",
+              detail="Waiting for you to sign in", checked_at=None)
+
+
+def _cancel_login(athena: Athena, user_id: str, logins: dict[tuple[str, str], Any], provider: str) -> None:
+    """Stop a sign-in in progress; a connection that only waited for it goes away, a working one stays."""
+    login = logins.pop(_key(athena, user_id), None)
+    if login is None:
+        return
+    login.state = "cancelled"
+    if login.proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            login.proc.kill()
+    if login.task is not None and not login.task.done():
+        login.task.cancel()
+    row = get(athena.db, user_id, provider)
+    if row is not None and row.status == "pending":
+        with athena.db.session() as s:
+            r = s.get(AIConnection, (user_id, provider))
+            if r is not None:
+                s.delete(r)
+
+
 # ----- Codex: Sign in with ChatGPT (device code) -------------------------------------------------------------------------
 
 
@@ -880,16 +904,10 @@ async def start_codex_device_login(athena: Athena, user_id: str) -> dict[str, An
     except TimeoutError:
         pass
     if not (login.url and login.code):
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(proc.wait(), 5)
+        await _stop_login(proc)
         tail = " ".join(_ANSI.sub("", seen).split())[-200:]
         raise ConnectError("Codex didn't show a sign-in code" + (f": {tail}" if tail else ". Try again in a minute."))
-    row = get(athena.db, user_id, "codex")
-    if row is None or row.status != "connected":  # an existing sign-in keeps working until the new one replaces it
-        _save(athena.db, user_id, "codex", secret=None, label="Your ChatGPT plan", status="pending",
-              detail="Waiting for you to sign in", checked_at=None)
+    _mark_pending(athena, user_id, "codex", "Your ChatGPT plan")
     _DEVICE[_key(athena, user_id)] = login
     login.task = asyncio.create_task(_finish_device_login(athena, login))
     return _device_state(athena, user_id) or {}
@@ -965,21 +983,7 @@ async def codex_login_status(athena: Athena, user_id: str) -> dict[str, Any]:
 
 
 def cancel_device_login(athena: Athena, user_id: str) -> None:
-    login = _DEVICE.pop(_key(athena, user_id), None)
-    if login is None:
-        return
-    login.state = "cancelled"
-    if login.proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
-            login.proc.kill()
-    if login.task is not None and not login.task.done():
-        login.task.cancel()
-    row = get(athena.db, user_id, "codex")
-    if row is not None and row.status == "pending":
-        with athena.db.session() as s:
-            r = s.get(AIConnection, (user_id, "codex"))
-            if r is not None:
-                s.delete(r)
+    _cancel_login(athena, user_id, _DEVICE, "codex")
 
 
 # ----- Antigravity: Sign in with Google (`agy acp --login`) --------------------------------------------------------------
@@ -1058,16 +1062,10 @@ async def start_google_login(athena: Athena, user_id: str) -> dict[str, Any]:
     except TimeoutError:
         pass
     if not login.url:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(proc.wait(), 5)
+        await _stop_login(proc)
         tail = " ".join(" ".join(login.output).split())[-200:]
         raise ConnectError("Antigravity didn't show a Google sign-in link" + (f": {tail}" if tail else ". Try again in a minute."))
-    row = get(athena.db, user_id, "antigravity")
-    if row is None or row.status != "connected":  # an existing sign-in keeps working until the new one replaces it
-        _save(athena.db, user_id, "antigravity", secret=None, label="Your Google account", status="pending",
-              detail="Waiting for you to sign in", checked_at=None)
+    _mark_pending(athena, user_id, "antigravity", "Your Google account")
     _GOOGLE[_key(athena, user_id)] = login
     login.task = asyncio.create_task(_expire_google_login(athena, login))
     return _google_state(athena, user_id) or {}
@@ -1174,18 +1172,4 @@ def google_login_status(athena: Athena, user_id: str) -> dict[str, Any]:
 
 
 def cancel_google_login(athena: Athena, user_id: str) -> None:
-    login = _GOOGLE.pop(_key(athena, user_id), None)
-    if login is None:
-        return
-    login.state = "cancelled"
-    if login.proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
-            login.proc.kill()
-    if login.task is not None and not login.task.done():
-        login.task.cancel()
-    row = get(athena.db, user_id, "antigravity")
-    if row is not None and row.status == "pending":
-        with athena.db.session() as s:
-            r = s.get(AIConnection, (user_id, "antigravity"))
-            if r is not None:
-                s.delete(r)
+    _cancel_login(athena, user_id, _GOOGLE, "antigravity")

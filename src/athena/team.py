@@ -25,7 +25,7 @@ from . import permissions
 from .connectors.chat_bot import Button, ChatBot, ChatMessage, Field, Row, private
 from .db import Approval, Case, Draft, Knowledge, QuestLog, ScheduledJob, TeamMember, now
 from .events import OPEN_STATUSES
-from .goals import QUEST_POINTS
+from .goals import QUEST_POINTS, log_quest
 from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
@@ -528,12 +528,7 @@ class TeamDesk:
 
     def _log_quests(self, who: Principal, day: str, quests: list[Quest]) -> dict[str, QuestLog]:
         for q in quests:
-            try:
-                with self.db.session() as s:
-                    s.add(QuestLog(principal_id=who.id, day=day, quest_key=q.key, kind=q.kind, title=q.title[:500],
-                                   ref=q.ref, points=q.points))
-            except IntegrityError:
-                pass
+            log_quest(self.db, who.id, day, q.key, q.kind, q.ref, q.title, q.points)
         with self.db.session() as s:
             return {r.quest_key: r for r in s.scalars(select(QuestLog).where(QuestLog.principal_id == who.id, QuestLog.day == day))}
 

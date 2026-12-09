@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import binascii
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -27,6 +28,7 @@ from starlette.background import BackgroundTask
 
 from .. import chat_voice as cv
 from .. import permissions
+from . import forms
 from .ui import ICONS
 
 if TYPE_CHECKING:
@@ -144,10 +146,7 @@ def install(app: FastAPI, athena: Athena, *, require: Callable[..., Principal], 
 
     # ----- Settings → Connections → Voice: "Voice for chat" ----------------------------------------------------------
 
-    async def form_of(request: Request, p: Principal) -> dict[str, str]:
-        form = await request.form()
-        check_csrf(p, str(form.get("token") or ""))
-        return {k: str(v) for k, v in form.items() if isinstance(v, str)}
+    form_of = partial(forms.strings, check_csrf=check_csrf)
 
     def back(done: str = "", error: str = "") -> RedirectResponse:
         query = f"?error={quote(error)}" if error else (f"?done={done}" if done else "")

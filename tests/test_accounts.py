@@ -18,7 +18,7 @@ from athena.dispatch import DispatchError
 from athena.runtime import Athena
 from athena.secretbox import SecretBox
 from athena.web.app import create_app
-from athena.web.auth import COOKIE, WebAuth, _safe_next
+from athena.web.auth import COOKIE, WebAuth, safe_next
 
 from conftest import FakeClient, make_config, message_event
 
@@ -301,9 +301,9 @@ def test_cross_site_posts_are_refused(athena, client):
 
 
 def test_next_never_leaves_the_site():
-    assert _safe_next("/cases/case_1?x=1") == "/cases/case_1?x=1"
+    assert safe_next("/cases/case_1?x=1") == "/cases/case_1?x=1"
     for bad in ("https://evil.example", "//evil.example", "/\\evil.example", "evil", ""):
-        assert _safe_next(bad) == "/"
+        assert safe_next(bad) == "/"
 
 
 def test_trusted_proxy_reports_the_client_address(tmp_path, monkeypatch):

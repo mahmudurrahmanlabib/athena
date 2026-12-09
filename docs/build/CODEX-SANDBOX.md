@@ -83,7 +83,7 @@ sandbox for the platform) and read whether it runs, fails with a sandbox error, 
   treated as a violation anyway: the run stops, `agent_runs.error` says "Codex tried to run a command", and the person
   gets one line saying so.
 - `athena mcp-serve` gets a configuration without reviewer tokens, the intake token, or connector settings that only
-  check incoming webhooks (`Config.for_mcp_serve`). The few server variables it needs (`ATHENA_SECRET_KEY`, the team's
+  check incoming webhooks. The few server variables it needs (`ATHENA_SECRET_KEY`, the team's
   freescout-mcp address and token, `ATHENA_N8N_*` workflow secrets) go in a `.env` beside that file, in a private folder,
   instead of in the CLI's environment.
 - A person's run starts from a short list of the server's variables (`PATH`, `LANG`, `TZ`, proxies and CA files...)

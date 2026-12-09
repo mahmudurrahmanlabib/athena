@@ -44,7 +44,7 @@ import asyncio
 import logging
 import weakref
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -55,6 +55,8 @@ from .db import Case, Customer, Draft, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
 from .profile import Profile, get_profile
+from .timefmt import aware as _aware
+from .timefmt import naive_utc as _naive
 
 if TYPE_CHECKING:
     from .connectors.chat_bot import Row
@@ -82,14 +84,6 @@ TEAM_NS = "sla_team"  # "pending" -> [lines], "last" -> iso
 
 
 # ----- the clock -------------------------------------------------------------------------------------------------------
-
-
-def _aware(at: datetime) -> datetime:
-    return at if at.tzinfo else at.replace(tzinfo=UTC)
-
-
-def _naive(at: datetime) -> datetime:
-    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
 
 
 def counts_hours(profile: Profile | None) -> bool:

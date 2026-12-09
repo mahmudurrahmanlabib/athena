@@ -471,14 +471,6 @@ class CodeConfig(BaseModel):
     timeout_seconds: float = Field(15, gt=0, le=120)  # a search slower than this stops with what it found
 
 
-# What a connector does from a chat run (`athena mcp-serve`): its tools, a reply or note it delivers, the team notice or
-# approval card for a draft the chat queued. A connector with none of these keeps no secret in the helper's config.
-CHAT_CAPABILITIES = frozenset({"tools", "deliver", "notify", "approve"})
-# Settings that only check what arrives at /webhooks/<name> (or a slash command). The helper never receives one.
-INBOUND_ONLY_SETTINGS = frozenset({"webhook_secret", "signing_secret", "command_token"})
-INBOUND_ONLY_BY_TYPE = {"manual": frozenset({"token"})}  # a manual connector's token is its webhook's bearer token
-
-
 class Config(BaseModel):
     organization_id: str = "default"
     organization_name: str = ""  # the company Athena works for; empty = Athena names no company
@@ -556,34 +548,6 @@ class Config(BaseModel):
         data = Path(self.data_dir).expanduser().resolve()
         data.mkdir(parents=True, exist_ok=True)
         return f"sqlite:///{data / 'athena.db'}"
-
-    def for_mcp_serve(self) -> dict[str, Any]:
-        """This configuration for `athena mcp-serve` under a Claude Code or Codex run, as JSON-ready data: absolute
-        database and data paths (the helper starts in the CLI's empty folder), and none of the secrets it never uses.
-
-        Left out: reviewers' console passwords and the intake token (the web console's), settings that only check
-        incoming webhooks (the helper never receives one), and every secret of a connector that can't act from a chat.
-        Connectors that bring tools, reply or notify the team keep their credentials: the chat's tools and the drafts
-        it queues use them. MCP servers keep theirs for the same reason. Model keys are never in the configuration
-        (only the names of their variables), and the helper doesn't get those variables."""
-        from .connector_store import is_secret
-        from .connectors import REGISTRY
-
-        data = self.model_dump(mode="json")
-        data["database_url"] = self.db_url
-        data["data_dir"] = str(Path(self.data_dir).expanduser().resolve())
-        for reviewer in data["reviewers"]:
-            reviewer["token"] = ""
-        data["web"]["intake_token"] = ""
-        for conn in data["connectors"]:
-            kind = str(conn.get("type") or "")
-            cls = REGISTRY.get(kind)
-            acts = cls is not None and bool(set(cls.capabilities) & CHAT_CAPABILITIES)
-            inbound = INBOUND_ONLY_SETTINGS | INBOUND_ONLY_BY_TYPE.get(kind, frozenset())
-            for key, value in conn.items():
-                if key not in ("type", "name") and is_secret(key, kind) and (not acts or key in inbound):
-                    conn[key] = {} if isinstance(value, dict) else ""
-        return data
 
     def reviewer(self, reviewer_id: str) -> Reviewer | None:
         return next((r for r in self.reviewers if r.id == reviewer_id), None)
