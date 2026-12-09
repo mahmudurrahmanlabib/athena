@@ -712,6 +712,8 @@ class InboundEndpoints:
             "external_message_id": f["external_message_id"],
             "product": product.name if product else None, "product_id": product.id if product else None,
             "scope_bound": True,  # intake: this event may only join cases of this inbox (and product)
+            # Crisp and Chatwoot name their real conversation: it stays one case after a person moves it to another product.
+            "native_thread": native,
             "case_meta": {"inbound_endpoint": ep.id, **({} if native else {NO_REPLY_CHANNEL: True})},
         }
         return InboundEvent(event_type=EVENT_TYPE, source=ep.connector, idempotency_key=key, payload=payload)

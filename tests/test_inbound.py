@@ -1353,3 +1353,13 @@ def test_the_recheck_still_withdraws_a_webhook_cases_draft_by_athenas_own_record
         s.get(Case, cid).status = "closed"
     result = asyncio.run(athena.recheck.check([d.id], actor="ada", via="test", scope=None))
     assert result.reasons == {"case_closed": 1}, result.as_dict()
+
+
+def test_a_crisp_endpoint_with_a_product_keeps_one_case_after_the_case_moves_product(athena, client):
+    klasio, dokan = athena.test_products["klasio"], athena.test_products["dokan"]
+    ep, secret = crisp_site(athena, "klasio-chat", product_id=klasio)
+    first = post(client, ep, json.dumps(crisp_event(fp=1)).encode(), params={"key": secret}).json()["cases"][0]
+    with athena.db.session() as s:  # a reviewer moves the misrouted chat to Dokan
+        s.get(Case, first).product_id = dokan
+    again = post(client, ep, json.dumps(crisp_event(fp=2, text_="still blank")).encode(), params={"key": secret}).json()["cases"][0]
+    assert again == first and len(cases(athena)) == 1
