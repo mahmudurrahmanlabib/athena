@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from .. import permissions
 from ..automation.levels import LevelError
 from ..automation.n8n import N8nError, describe
 from ..config import Reviewer
@@ -15,15 +16,17 @@ from ..scope import scope_for
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-LEAD_ROLES = ("admin", "lead")
 
 
 def automation_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["automation"])
 
-    def require_lead(r: Reviewer) -> None:
+    def require_lead(r: Reviewer, perm: str = "connections") -> None:
+        """n8n tools are services ("Manages connections, services and Health"); a product's action levels are the
+        product's ("Adds and edits products"). Admins and Leads by default; without accounts, the L4 reviewers."""
         p = athena.identity.get(r.id)
-        if p is None or not (p.role in LEAD_ROLES or p.max_level >= 4):
+        if p is None or not (permissions.allows(p, perm) or (athena.accounts is None and p.max_level >= 4
+                                                              and p.role != "viewer")):
             raise HTTPException(403, "only a lead or admin can change this")
 
     def n8n_on() -> None:
@@ -67,7 +70,10 @@ def automation_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIR
         row = athena.n8n.get(tool)
         if row is None:
             raise HTTPException(404, "unknown workflow tool")
-        athena.n8n.delete(row, actor=r.id)
+        try:
+            athena.n8n.delete(row, actor=r.id)
+        except N8nError as e:
+            raise HTTPException(403, str(e)) from e
 
     # ----- per-product action levels --------------------------------------------------
 
@@ -84,7 +90,7 @@ def automation_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIR
     @router.put("/levels/products/{slug}", dependencies=[Depends(levels_on)])
     async def set_level(slug: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         """{action, level (null resets it to the default), note?}"""
-        require_lead(r)
+        require_lead(r, "products")
         product = product_for(slug, r)
         if "action" not in payload or "level" not in payload:
             raise HTTPException(400, "send {action, level}; level null resets it")

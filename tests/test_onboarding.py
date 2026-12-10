@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -82,18 +83,19 @@ async def test_sync_stores_pages_then_revises_in_place_then_marks_gone(tmp_path)
     with athena.db.session() as s:
         entries = {k.title: k for k in s.scalars(select(Knowledge).where(Knowledge.product_id == p.id))}
     assert set(entries) == {"Klasio docs", "Billing", "Limits"}
-    assert all(k.status == "verified" and k.visibility == "public" and k.product == "Klasio" for k in entries.values())
-    assert athena.knowledge.search("classrooms", product="Klasio")[0]["id"] == entries["Limits"].id
+    assert all(k.status == "verified" and k.visibility == "public" and k.product_id == p.id for k in entries.values())
+    assert athena.knowledge.search("classrooms", product_id=p.id)[0]["id"] == entries["Limits"].id
 
     web.routes[f"{DOCS}/docs/limits"] = html("Limits", "The Starter plan allows 5 classrooms and 80 students.")
     del web.routes[f"{DOCS}/docs/billing"]
     web.routes[f"{DOCS}/docs/"] = html("Klasio docs", "Klasio runs online classes for schools.", ("/docs/limits",))
     second = await athena.sources.sync(src.id)
-    assert (second.added, second.changed, second.unchanged, second.gone) == (0, 2, 0, 1)  # home lost its billing link
+    assert (second.added, second.changed, second.unchanged, second.gone) == (0, 2, 0, 0)  # home lost its billing link
     assert set(second.changed_entries) == {entries["Limits"].id, entries["Klasio docs"].id}
-    assert second.gone_entries == [entries["Billing"].id]
+    assert second.gone_entries == []  # a page is gone once two complete syncs in a row missed it
     third = await athena.sources.sync(src.id)
-    assert (third.changed, third.unchanged) == (0, 2)
+    assert (third.changed, third.unchanged, third.gone) == (0, 2, 1)
+    assert third.gone_entries == [entries["Billing"].id]
     with athena.db.session() as s:
         assert "5 classrooms" in s.get(Knowledge, entries["Limits"].id).body  # same id, so citations still resolve
         assert s.scalars(select(SourcePage).where(SourcePage.url == f"{DOCS}/docs/billing")).one().status == "gone"
@@ -157,13 +159,86 @@ async def test_internal_knowledge_is_for_the_team_only(tmp_path):
         await athena.sources.import_upload(p.id, "evil.exe", b"MZ", actor="lead")
 
 
+SSH_DOC = "https://docs.klasio.com/docs/server/ssh-keys"
+SSH_NOTE = (f"Customer could not deploy. I asked them to open the server page and add your SSH key under {SSH_DOC} "
+            "then retry the deploy, which worked for them.")
+
+
+async def test_a_draft_that_shares_only_a_public_link_and_five_words_with_a_ticket_note_passes(tmp_path):
+    # Issue #88: the link's seven words plus "add your ssh key under" used to make twelve in a row.
+    athena = klasio(tmp_path)
+    athena.knowledge.add("Ticket note", SSH_NOTE, status="verified", visibility="internal", product="Klasio")
+    body = f"Hi! Please add your SSH key under {SSH_DOC} and try once more. Let us know how it goes."
+    assert athena.knowledge.internal_quote(body) is None
+    assert athena.knowledge.internal_quote(f"Hi! Please add your SSH key under [our guide]({SSH_DOC}). Then try again.") is None
+
+    case = (await athena.ingest(message_event("How do I add my SSH key?", product="Klasio"))).case_id
+    out = await athena.toolbox.call("draft_reply", {"case_id": case, "body": body}, ToolContext(case_id=case))
+    assert not out.is_error, out.content
+
+
+async def test_a_twelve_word_prose_copy_of_a_ticket_note_is_still_blocked(tmp_path):
+    athena = klasio(tmp_path)
+    entry = athena.knowledge.add("Ticket note", SSH_NOTE, status="verified", visibility="internal", product="Klasio")
+    copied = "asked them to open the server page and add your SSH key"
+    assert len(copied.split()) == 12
+    assert athena.knowledge.internal_quote(f"Hi! {copied}.").id == entry.id  # type: ignore[union-attr]
+    # A link in the middle of the copied words doesn't hide the copy either.
+    assert athena.knowledge.internal_quote(f"Hi! {copied} under {SSH_DOC} then retry the deploy.").id == entry.id  # type: ignore[union-attr]
+
+    case = (await athena.ingest(message_event("How do I add my SSH key?", product="Klasio"))).case_id
+    out = await athena.toolbox.call("draft_reply", {"case_id": case, "body": f"Hi! {copied}."}, ToolContext(case_id=case))
+    assert out.is_error and "internal knowledge" in out.content
+
+
+async def test_a_resolution_that_shares_a_public_link_with_a_ticket_note_passes(tmp_path):
+    athena = klasio(tmp_path)
+    athena.knowledge.add("Ticket note", SSH_NOTE, status="verified", visibility="internal", product="Klasio")
+    case = (await athena.ingest(message_event("How do I add my SSH key?", product="Klasio"))).case_id
+    out = await athena.toolbox.call("draft_resolution", {
+        "case_id": case, "body": f"Hi! Please add your SSH key under {SSH_DOC}/ and try once more.", "root_cause": "no key",
+        "evidence": ["the deploy log"]}, ToolContext(case_id=case))
+    assert not out.is_error, out.content
+
+
+def test_internal_words_hidden_inside_a_link_are_still_caught(tmp_path):
+    athena = klasio(tmp_path)
+    entry = athena.knowledge.add("Ledger", "Refund disputes go to the private ledger and we never tell the customer about it at all.",
+                                 status="verified", visibility="internal", product="Klasio")
+    slug = "refund-disputes-go-to-the-private-ledger-and-we-never-tell-the-customer"
+    for body in (f"See https://example.com/{slug} for more.", f"See https://example.com/?q={slug.replace('-', '+')}",
+                 f"See www.example.com/{slug} for more.", f"See example.com/{slug} for more."):
+        assert athena.knowledge.internal_quote(body).id == entry.id, body  # type: ignore[union-attr]
+
+
+def test_short_phrases_around_different_links_in_a_note_do_not_join_into_a_quote(tmp_path):
+    athena = klasio(tmp_path)
+    athena.knowledge.add("Ticket note", "Open https://a.example.com/x first, check the panel settings page now. Then visit "
+                         "https://b.example.com/y and run the deploy command again.", status="verified", visibility="internal",
+                         product="Klasio")
+    # Fourteen words in a row here, but in the note no run of twelve goes without a link breaking it.
+    assert athena.knowledge.internal_quote("first, check the panel settings page now. Then visit and run the deploy command again.") is None
+    # A version number is a word, not a link: "v1.2/something" in a note stays prose.
+    athena.knowledge.add("Upgrade note", "Move every site to v1.2/something before the end of the month so nothing breaks on renewal.",
+                         status="verified", visibility="internal", product="Klasio")
+    assert athena.knowledge.internal_quote("Hi! Move every site to v1.2/something before the end of the month please.") is not None
+
+
+def test_the_quote_check_stays_fast_on_a_long_run_of_dots(tmp_path):
+    athena = klasio(tmp_path)
+    athena.knowledge.add("Ticket note", SSH_NOTE, status="verified", visibility="internal", product="Klasio")
+    started = time.perf_counter()
+    assert athena.knowledge.internal_quote("a." * 25000) is None
+    assert time.perf_counter() - started < 1.0
+
+
 def test_voice_never_reads_out_internal_knowledge(tmp_path):
     from athena.config import ConnectorConfig
 
     cfg = make_config(tmp_path, products=["Klasio"], features={"product_onboarding": True})
     cfg.connectors.append(ConnectorConfig(type="elevenlabs", name="voice", webhook_secret="s", tool_secret="voice-secret"))
     athena = Athena(cfg, client=FakeClient([]))
-    athena.knowledge.add("Ledger", "Refund disputes go to the private ledger.", status="verified", visibility="internal")
+    athena.knowledge.add("Ledger", "Refund disputes go to the private ledger.", status="verified", visibility="internal", product="Klasio")
     with TestClient(create_app(athena, run_loop=False)) as client:
         r = client.post("/voice/tools/search_product_knowledge", json={"query": "refund ledger"},
                         headers={"x-athena-voice-secret": "voice-secret"})
@@ -283,8 +358,8 @@ async def test_the_proposal_is_an_l4_draft_a_lead_approves(tmp_path):
     assert any("Approval needed (L4)" in text for text, _ in channel.notices)
 
     with pytest.raises(DispatchError, match="may not approve L4"):
-        await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision)
-    await athena.dispatcher.approve(draft.id, "lead", revision=draft.revision)
+        await athena.dispatcher.approve(draft.id, "agent", revision=draft.revision, content_hash=draft.content_hash)
+    await athena.dispatcher.approve(draft.id, "lead", revision=draft.revision, content_hash=draft.content_hash)
 
     with athena.db.session() as s:
         prod = s.get(Product, p.id)
@@ -335,7 +410,7 @@ async def test_an_applied_acknowledgment_template_is_used_for_that_product(tmp_p
     settings, _ = athena.onboarding.proposed_settings(p, {"acknowledgment_template": "Hi {customer_name}, {product_name} support has {case_id}."})
     prp = await athena.onboarding.propose(p.id, settings, actor="lead")
     d = athena.dispatcher.get(prp.draft_id)
-    await athena.dispatcher.approve(d.id, "lead", revision=d.revision)
+    await athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash)
     await athena.ingest(message_event("Help", product="Klasio"))
     ack = channel.sent[-1]
     assert ack.kind == "ack" and ack.body.startswith("Hi Priya, Klasio support has case_")
@@ -355,10 +430,10 @@ def test_settings_validation():
 
 
 def test_brief_validation_keeps_only_cited_lines():
-    brief, dropped = validate_brief("## A\n- yes [kb_aaaaaaaaaaaa, kb_bbbbbbbbbbbb]\n- no\n## B\n- fake [kb_cccccccccccc]",
-                                    {"kb_aaaaaaaaaaaa"})
-    assert brief == "## A\n- yes [kb_aaaaaaaaaaaa]"
-    assert "## B" not in brief and dropped == ["- no", "- fake [kb_cccccccccccc]"]
+    brief, dropped = validate_brief("## What it is\n- yes [kb_aaaaaaaaaaaa, kb_bbbbbbbbbbbb]\n- no\n## How it works\n"
+                                    "- fake [kb_cccccccccccc]", {"kb_aaaaaaaaaaaa"})
+    assert brief == "## What it is\n- yes [kb_aaaaaaaaaaaa]"
+    assert "## How it works" not in brief and dropped == ["- no", "- fake [kb_cccccccccccc]"]
 
 
 def test_the_apply_tool_is_never_offered_to_a_model(tmp_path):
@@ -453,3 +528,38 @@ async def test_onboarding_runs_can_only_read(tmp_path):
     assert out.is_error and "only reads" in out.content
     assert not athena.connectors.get("desk").notices
     assert not (await athena.toolbox.call("search_knowledge", {"query": "billing"}, ctx)).is_error
+
+
+def test_an_internal_entry_waiting_for_review_is_still_never_quoted(tmp_path):
+    athena = klasio(tmp_path)
+    entry = athena.knowledge.add("Ticket note", SSH_NOTE, status="needs_review", visibility="internal", product="Klasio")
+    copied = "asked them to open the server page and add your SSH key"
+    assert athena.knowledge.internal_quote(f"Hi! {copied}.").id == entry.id  # type: ignore[union-attr]
+
+
+async def test_the_brief_is_built_from_public_entries_only(tmp_path):
+    """The brief reaches every customer draft, so a line resting on an internal entry is dropped, even when it also
+    cites a public one."""
+    athena = klasio(tmp_path)
+    serve(athena, docs_site())
+    p = product(athena)
+    athena.sources.add(p.id, kind="docs", url=f"{DOCS}/docs/", actor="lead")
+    await athena.sources.sync_product(p.id)
+    with athena.db.session() as s:
+        ids = {k.title: k.id for k in s.scalars(select(Knowledge).where(Knowledge.product_id == p.id))}
+        s.get(Knowledge, ids["Billing"]).visibility = "internal"
+    athena.brain.provider.client.script.append(response(text_block(json.dumps({  # type: ignore[attr-defined]
+        "brief": f"## What it is\n- Online classes for schools [{ids['Klasio docs']}]\n"
+                 f"## Plans, pricing and limits\n- Billed monthly, 20% off yearly [{ids['Billing']}, {ids['Limits']}]\n"
+                 f"- Starter: 3 classrooms [{ids['Limits']}]\n"
+                 f"## Refunds within 90 days on request [{ids['Billing']}]\n- Starter: 3 classrooms [{ids['Limits']}]",
+        "knowledge": [], "suggestions": {}}))))
+    await athena.onboarding.run(p.id, actor="lead")
+    task = str(athena.brain.provider.client.requests[-1]["messages"][0]["content"])  # type: ignore[attr-defined]
+    assert "cite only public entries, never an internal one" in task
+    with athena.db.session() as s:
+        prod = s.get(Product, p.id)
+    assert "Billed monthly" not in prod.brief and ids["Billing"] not in prod.brief
+    assert "Starter: 3 classrooms" in prod.brief and "Online classes" in prod.brief
+    assert any("Billed monthly" in line for line in prod.brief_meta["dropped_uncited"])
+    assert "Refunds within 90 days" not in prod.brief  # a heading is only ever one of the brief's sections

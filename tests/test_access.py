@@ -24,15 +24,17 @@ PW = "correct horse battery staple"
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    """Klasio (team K: lead kim, viewer vic) and Dokan (team D: support sam). sam has a personal inbox, `mybox`."""
+    """Klasio (team K: engineer kim, viewer vic) and Dokan (team D: engineer sam). sam has a personal inbox, `mybox`. lou is
+    a Lead, eli an Engineer with no product yet, olga an old "operator" (round 8: a Viewer)."""
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     cfg = make_config(tmp_path, features={"accounts": True, "team_scope": True}, products=["Klasio", "Dokan"])
     cfg.connectors.append(ConnectorConfig(type="fake", name="mybox", owner="sam"))
     athena = Athena(cfg, client=FakeClient([]))
     athena.accounts.hasher = FAST
     people = {}
-    for email, role in (("ada@example.com", "admin"), ("kim@example.com", "lead"), ("vic@example.com", "viewer"),
-                        ("sam@example.com", "support_engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator")):
+    for email, role in (("ada@example.com", "admin"), ("kim@example.com", "engineer"), ("vic@example.com", "viewer"),
+                        ("sam@example.com", "engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator"),
+                        ("lou@example.com", "lead")):
         user, temp = athena.accounts.create(email=email, role=role, by="test")
         athena.accounts.change_password(user.id, temp, PW)
         people[user.id] = user
@@ -62,13 +64,15 @@ def client_for(athena: Athena, who: str) -> TestClient:
     return c
 
 
-VISIBLE = {  # who sees which of the four cases
-    "ada": {"klasio", "dokan", "untriaged", "personal"},
+ALL = {"klasio", "dokan", "untriaged", "personal"}
+VISIBLE = {  # who sees which of the four cases: Admins, Leads and Viewers everything, Engineers their products
+    "ada": ALL,
+    "lou": ALL,
+    "vic": ALL,
+    "olga": ALL,
     "kim": {"klasio", "untriaged"},
-    "vic": {"klasio", "untriaged"},
     "sam": {"dokan", "untriaged", "personal"},
-    "eli": set(),
-    "olga": set(),
+    "eli": {"untriaged"},
 }
 
 
@@ -77,8 +81,11 @@ def test_every_list_and_get_path_is_scoped(world, who):
     athena, cases, _, _ = world
     drafts = {name: athena.dispatcher.create_draft(kind="reply", body=f"About {name}", case_id=cid) for name, cid in cases.items()}
     kb = {"Klasio": athena.knowledge.add("Klasio quizzes", "Reset the quiz cache.", product="Klasio", status="verified"),
-          "Dokan": athena.knowledge.add("Dokan vendors", "Re-save permalinks.", product="Dokan", status="verified"),
-          None: athena.knowledge.add("General", "Clear the browser cache.", status="verified")}
+          "Dokan": athena.knowledge.add("Dokan vendors", "Re-save permalinks.", product="Dokan", status="verified")}
+    from athena.db import Knowledge
+
+    with athena.db.session() as s:  # an older entry with no product
+        s.add(Knowledge(org_id="test", title="General", body="Clear the browser cache.", status="verified"))
     want = VISIBLE[who]
     c = client_for(athena, who)
     try:
@@ -94,11 +101,13 @@ def test_every_list_and_get_path_is_scoped(world, who):
         approvals = c.get("/approvals").text
         assert all((drafts[n].id in approvals) == (n in want) for n in cases)
         titles = {row["title"] for row in c.get("/api/knowledge", params={"status": "all"}).json()}
-        sees_products = who in ("ada", "kim", "vic", "sam")
-        assert ("Klasio quizzes" in titles) == (who in ("ada", "kim", "vic"))
-        assert ("Dokan vendors" in titles) == (who in ("ada", "sam"))
-        assert ("General" in titles) == (sees_products or who in ("eli", "olga"))
-        assert kb[None]
+        everything = who in ("ada", "lou", "vic", "olga")  # Admins, Leads and Viewers: every product (round 8)
+        assert ("Klasio quizzes" in titles) == (everything or who == "kim")
+        assert ("Dokan vendors" in titles) == (everything or who == "sam")
+        assert "General" not in titles, "no product: only Knowledge → Unassigned shows it, to Admins"
+        for product, entry in kb.items():
+            readable = everything or (product == "Klasio" and who == "kim") or (product == "Dokan" and who == "sam")
+            assert (entry.id in {h["id"] for h in c.get("/api/knowledge", params={"q": "cache permalinks quiz"}).json()}) == readable
     finally:
         c.__exit__(None, None, None)
 
@@ -107,7 +116,7 @@ def test_the_gate_refuses_other_teams_drafts_and_applies_product_levels(world):
     athena, cases, products, teams = world
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=cases["dokan"])
     with pytest.raises(DispatchError, match="draft not found"):
-        asyncio.run(athena.dispatcher.approve(d.id, "kim", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "kim", revision=1, content_hash=d.content_hash))
     with pytest.raises(DispatchError, match="draft not found"):
         asyncio.run(athena.dispatcher.reject(d.id, "kim"))
     with pytest.raises(DispatchError, match="draft not found"):
@@ -115,9 +124,9 @@ def test_the_gate_refuses_other_teams_drafts_and_applies_product_levels(world):
     # L3 on Klasio but L1 on Dokan: sam (support, L3) is lowered to L1 on Dokan by his team's level.
     athena.access.set_level(products["dokan"], team_id=teams["dokan"], max_level=1, by="ada")
     with pytest.raises(DispatchError, match="may not approve L3"):
-        asyncio.run(athena.dispatcher.approve(d.id, "sam", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "sam", revision=1, content_hash=d.content_hash))
     athena.access.set_level(products["dokan"], user_id="sam", max_level=3, by="ada")  # a person's own level wins
-    assert asyncio.run(athena.dispatcher.approve(d.id, "sam", revision=1)).status == "sent"
+    assert asyncio.run(athena.dispatcher.approve(d.id, "sam", revision=1, content_hash=d.content_hash)).status == "sent"
     # A level never goes above the role's cap.
     athena.access.set_level(products["dokan"], user_id="sam", max_level=5, by="ada")
     assert scope_for(athena.identity.get("sam")).level_for(products["dokan"]) == 3
@@ -129,7 +138,7 @@ def test_an_approval_stops_counting_when_access_ends(world):
     channel.fail_next = True  # the first send fails, so the approval is still waiting to be used
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=cases["klasio"])
     with pytest.raises(DispatchError):
-        asyncio.run(athena.dispatcher.approve(d.id, "kim", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "kim", revision=1, content_hash=d.content_hash))
     athena.access.set_members(teams["klasio"], ["vic"], by="ada")  # kim leaves the Klasio team
     with pytest.raises(DispatchError, match="lacks a valid approval"):
         asyncio.run(athena.dispatcher.execute(d.id))
@@ -152,26 +161,25 @@ def test_personal_connector_is_private_until_shared(world):
     assert scope_for(athena.identity.get("kim")).allows_case(personal)
 
 
-def test_roles_engineer_operator_viewer(world):
-    athena, cases, _, _ = world
-    with athena.db.session() as s:
-        from athena.db import Case, DevIssue
-
-        s.get(Case, cases["dokan"]).assignee = "eli"
-        s.add(DevIssue(case_id=cases["klasio"], url="https://github.com/x/y/issues/1", owner="eli"))
-    eli = scope_for(athena.identity.get("eli"))
-    assert eli.linked == {cases["dokan"], cases["klasio"]} and not eli.allows(None)
-    assert scope_for(athena.identity.get("olga")).cases is False
+def test_roles_lead_engineer_viewer(world):
+    athena, cases, products, _ = world
+    assert athena.identity.get("olga").role == "viewer"  # an old "operator" is a Viewer now
+    for who in ("lou", "vic", "olga"):  # Leads and Viewers see every product, like Admins
+        assert scope_for(athena.identity.get(who)).everything, who
+    eli = scope_for(athena.identity.get("eli"))  # an Engineer with no product yet: only cases with none
+    assert not eli.everything and eli.allows(None) and not eli.allows(products["klasio"]) and eli.linked is None
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=cases["klasio"])
     vic = client_for(athena, "vic")
     try:
         assert vic.get(f"/api/cases/{cases['klasio']}").status_code == 200  # read-only, but sees it
-        assert vic.post(f"/api/drafts/{d.id}/edit", json={"body": "x"}).status_code == 403
-        assert vic.post(f"/api/drafts/{d.id}/approve", json={"revision": 1}).status_code == 409
-        assert vic.post(f"/api/cases/{cases['klasio']}/work").status_code == 403
-        assert vic.post("/api/knowledge", json={"title": "t", "body": "b"}).status_code == 403
+        for path, body in ((f"/api/drafts/{d.id}/edit", {"body": "x"}), (f"/api/drafts/{d.id}/approve", {"revision": 1}),
+                           (f"/api/cases/{cases['klasio']}/work", None), ("/api/knowledge", {"title": "t", "body": "b", "product": "Klasio"})):
+            r = vic.post(path, json=body)
+            assert r.status_code == 403 and r.json()["detail"] == "Viewers can look but not change anything", path
     finally:
         vic.__exit__(None, None, None)
+    with pytest.raises(DispatchError):  # the gate refuses a Viewer too, whatever the route
+        asyncio.run(athena.dispatcher.approve(d.id, "vic", revision=1, content_hash=d.content_hash))
 
 
 def test_unassigned_cases_can_be_admins_only(world):
@@ -183,7 +191,8 @@ def test_unassigned_cases_can_be_admins_only(world):
     assert scope_for(athena.identity.get("kim")).allows_case(untriaged)
     athena.accounts.update_settings({"unassigned_cases_visible": False}, by="ada")
     assert not scope_for(athena.identity.get("kim")).allows_case(untriaged)
-    assert scope_for(athena.identity.get("ada")).allows_case(untriaged)
+    for who in ("ada", "lou", "vic"):  # those who see every product still see it
+        assert scope_for(athena.identity.get(who)).allows_case(untriaged), who
 
 
 def test_tools_apply_the_operators_scope(world):
@@ -207,10 +216,10 @@ def test_teams_api_is_for_admins_and_me_scope_explains_access(world):
     athena, _, products, teams = world
     kim = client_for(athena, "kim")
     try:
-        assert kim.get("/api/teams").status_code == 403
+        assert kim.get("/api/teams").status_code == 403  # an Engineer
         me = kim.get("/api/me/scope").json()
-        assert me["role"] == "lead" and [t["slug"] for t in me["teams"]] == ["klasio-squad"]
-        assert [p["slug"] for p in me["products"]] == ["klasio"] and me["products"][0]["level"] == 4
+        assert me["role"] == "engineer" and [t["slug"] for t in me["teams"]] == ["klasio-squad"]
+        assert [p["slug"] for p in me["products"]] == ["klasio"] and me["products"][0]["level"] == 3
     finally:
         kim.__exit__(None, None, None)
     ada = client_for(athena, "ada")
@@ -288,3 +297,161 @@ def test_chat_commands_use_the_full_case_check(world):
     assert "unknown case" in said[-1]
     asyncio.run(run_command(athena, f"/case {cases['personal']}", Listener(), via="slack", operator=sam))
     assert cases["personal"] in said[-1] and "unknown case" not in said[-1]
+
+
+def test_work_and_briefing_commands_stay_in_the_persons_products(world):
+    from athena.commands import run_command
+    from athena.db import Case
+
+    athena, cases, _, _ = world
+    with athena.db.session() as s:
+        for key in ("klasio", "dokan"):
+            s.get(Case, cases[key]).needs_attention = True
+    said: list[str] = []
+
+    class Listener:
+        async def text(self, chunk: str) -> None:
+            said.append(chunk)
+
+    kim = athena.identity.get("kim")
+    asyncio.run(run_command(athena, f"/work {cases['dokan']}", Listener(), via="slack", operator=kim))
+    assert "unknown case" in said[-1]
+    asyncio.run(run_command(athena, "/briefing", Listener(), via="slack", operator=kim))
+    assert cases["klasio"] in said[-1] and cases["dokan"] not in said[-1]
+    asyncio.run(run_command(athena, "/briefing", Listener(), via="slack", operator=athena.identity.get("lou")))
+    assert cases["dokan"] in said[-1]
+
+
+def test_the_handoff_quests_and_incident_tool_stay_in_the_persons_products(world):
+    """An Engineer's handoff counts and incident case list come from their own products; knowledge quests follow
+    the knowledge permission, not the approval level."""
+    from datetime import timedelta
+
+    from athena.db import Case, Incident, Knowledge, ScheduledJob, TeamMember, now
+    from athena.tooling import ToolContext
+
+    athena, cases, products, _ = world
+    with athena.db.session() as s:
+        for key in ("klasio", "dokan"):
+            s.get(Case, cases[key]).status = "awaiting_customer"
+        inc = Incident(org_id=athena.config.organization_id, title="Mail is down", signature="mail", status="open")
+        s.add(inc)
+        s.flush()
+        s.get(Case, cases["dokan"]).incident_id = inc.id
+        s.add(Knowledge(org_id=athena.config.organization_id, title="Quiz retakes", body="Allowed twice.", status="proposed",
+                        product_id=products["klasio"]))
+        s.add(ScheduledJob(case_id=cases["dokan"], kind="followup_1", due_at=now() + timedelta(hours=2), dedupe_key="fu-dokan"))
+        incident_id = inc.id
+    athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=cases["dokan"], required_level=1)
+    kim, lou = athena.identity.get("kim"), athena.identity.get("lou")
+    member = TeamMember(timezone="UTC")
+    text = athena.team.handoff(member, kim, now())
+    assert "1 case waiting on customers" in text and "0 approvals pending" in text and "0 promised updates due" in text
+    text = athena.team.handoff(member, lou, now())
+    assert "2 cases waiting on customers" in text and "1 promised update due" in text
+    snap = asyncio.run(athena.toolbox.call("get_incident", {"incident_id": incident_id}, ToolContext(origin="slack", operator="kim")))
+    assert cases["dokan"] not in snap.content
+    snap = asyncio.run(athena.toolbox.call("get_incident", {"incident_id": incident_id}, ToolContext(origin="slack", operator="lou")))
+    assert cases["dokan"] in snap.content
+    later = now() + timedelta(minutes=1)
+    assert not [q for q in athena.team.quests(kim, later, member) if q.kind == "knowledge"]  # Engineers don't verify knowledge
+    assert [q for q in athena.team.quests(lou, later, member) if q.kind == "knowledge"]
+
+
+def test_work_runs_in_the_persons_scope_so_its_tools_never_reach_another_product(world):
+    """/work on your own case runs with your view: a tool call on another product's case comes back unknown."""
+    from athena.commands import run_command
+
+    from conftest import response, text_block, tool_block
+
+    athena, cases, _, _ = world
+    athena.brain.provider._client = FakeClient([response(tool_block("get_case", {"case_id": cases["dokan"]})),
+                                                response(text_block("done"))])
+    outs: list[tuple[str, bool, str]] = []
+
+    class Listener:
+        async def text(self, chunk: str) -> None: ...
+        async def thought(self, chunk: str) -> None: ...
+        async def tool_start(self, *a) -> None: ...
+
+        async def tool_end(self, call_id, name, output, is_error) -> None:
+            outs.append((name, is_error, output))
+
+    asyncio.run(run_command(athena, f"/work {cases['klasio']}", Listener(), via="web", operator=athena.identity.get("kim")))
+    assert [(name, is_error) for name, is_error, _ in outs] == [("get_case", True)] and "unknown case" in outs[0][2]
+
+
+def test_work_writes_follow_the_persons_role_not_their_products_and_every_persons_drafts_wait(world):
+    """Someone who sees some products (kim) and someone who sees all (lou), with the same permissions, get the same /work:
+    it follows the role's permissions (work cases), not "chats with tools that change things", and every draft a
+    person's /work makes names them, so it never sends itself."""
+    from sqlalchemy import select
+
+    from athena.commands import run_command
+    from athena.db import Draft
+
+    from conftest import response, text_block, tool_block
+
+    athena, cases, _, _ = world
+
+    def work(case: str, who: str) -> list[tuple[str, bool]]:
+        athena.brain.provider._client = FakeClient([
+            response(tool_block("add_note", {"case_id": case, "note": "checked logs"})),
+            response(tool_block("draft_reply", {"case_id": case, "body": "Hi, we're on it."})),
+            response(text_block("done"))])
+        outs: list[tuple[str, bool]] = []
+
+        class Listener:
+            async def text(self, chunk: str) -> None: ...
+            async def thought(self, chunk: str) -> None: ...
+            async def tool_start(self, *a) -> None: ...
+
+            async def tool_end(self, call_id, name, output, is_error) -> None:
+                outs.append((name, is_error))
+
+        asyncio.run(run_command(athena, f"/work {case}", Listener(), via="web", operator=athena.identity.get(who)))
+        return outs
+
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}, "lead": {"perms": {"chat_tools": False}}},
+                            actor=athena.identity.get("ada"))
+    assert work(cases["klasio"], "kim") == work(cases["dokan"], "lou") == [("add_note", False), ("draft_reply", False)]
+    with athena.db.session() as s:
+        asked = {(d.case_id, (d.meta or {}).get("requested_by")) for d in s.scalars(select(Draft)) if d.body == "Hi, we're on it."}
+    assert asked == {(cases["klasio"], "kim"), (cases["dokan"], "lou")}
+
+
+def test_work_runs_only_the_cases_own_tools_on_the_right_to_work_cases_and_the_rest_still_need_chat_tools(world):
+    """kim (an Engineer who sees Klasio) has no "chat tools that change things": her /work still notes the case, but an
+    incident in another product, the team channel and the knowledge base stay as her chat leaves them."""
+    from athena.commands import run_command
+    from athena.db import Incident
+
+    from conftest import response, text_block, tool_block
+
+    athena, cases, _, _ = world
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    with athena.db.session() as s:
+        incident = Incident(org_id=athena.config.organization_id, title="Dokan outage", signature="dokan-x")
+        s.add(incident)
+        s.flush()
+        incident_id = incident.id
+    athena.brain.provider._client = FakeClient([
+        response(tool_block("add_note", {"case_id": cases["klasio"], "note": "checked logs"})),
+        response(tool_block("update_incident", {"incident_id": incident_id, "title": "renamed", "status": "recovering"})),
+        response(tool_block("notify_team", {"message": "hello from /work"})),
+        response(tool_block("propose_knowledge", {"title": "t", "body": "b"})),
+        response(text_block("done"))])
+    outs: list[tuple[str, bool]] = []
+
+    class Listener:
+        async def text(self, chunk: str) -> None: ...
+        async def thought(self, chunk: str) -> None: ...
+        async def tool_start(self, *a) -> None: ...
+
+        async def tool_end(self, call_id, name, output, is_error) -> None:
+            outs.append((name, is_error))
+
+    asyncio.run(run_command(athena, f"/work {cases['klasio']}", Listener(), via="web", operator=athena.identity.get("kim")))
+    assert outs == [("add_note", False), ("update_incident", True), ("notify_team", True), ("propose_knowledge", True)]
+    with athena.db.session() as s:
+        assert s.get(Incident, incident_id).title == "Dokan outage"

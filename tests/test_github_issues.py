@@ -139,6 +139,20 @@ async def test_file_as_me_uses_the_reviewers_own_github_account(tmp_path):
         assert issue.url == "https://github.com/acme/klasio/issues/101" and s.get(Case, case_id).status == "escalated"
 
 
+async def test_filing_an_issue_you_cannot_approve_changes_nothing(tmp_path):
+    athena, api = setup(tmp_path)
+    case_id = await klasio_case(athena)
+    await athena.toolbox.call("draft_issue", {"case_id": case_id, **ISSUE}, ToolContext(case_id=case_id))
+    d = next(x for x in athena.dispatcher.pending() if x.kind == "dev_issue")
+    # junior approves up to L2; "file as me" would be a new revision (a change of filer), which must not happen first.
+    with pytest.raises(DispatchError, match="can't approve"):
+        await athena.issues.file(d.id, "junior", as_="me", revision=d.revision)
+    after = athena.dispatcher.get(d.id)
+    assert after.status == "pending" and after.revision == d.revision and after.action == {"file_as": "athena"}
+    assert [x.id for x in athena.dispatcher.pending() if x.kind == "dev_issue"] == [d.id]
+    assert api.filed() == []
+
+
 async def test_file_as_me_without_a_link_falls_back_to_athena_and_says_so(tmp_path):
     athena, api = setup(tmp_path)
     channel = athena.connectors.get("desk")
@@ -263,3 +277,18 @@ def test_repo_routing_falls_back_to_the_connector(tmp_path):
         assert not list(s.scalars(select(ProductSource)))
     case = Case(id="case_x", org_id="test", title="x")
     assert athena.issues.repo_for(case) == "acme/support" and athena.issues.repo_for(case, "acme/other") == "acme/other"
+
+
+async def test_escalate_to_engineering_waits_for_a_person_and_only_files_in_known_repos(tmp_path):
+    athena, api = setup(tmp_path)
+    case_id = await klasio_case(athena)
+    ctx = ToolContext(origin="proactive", case_id=case_id)  # Athena's own loop, which reads customer text
+    out = await athena.toolbox.call("escalate_to_engineering", {"case_id": case_id, "title": "x", "body": "y",
+                                                               "repo": "attacker/repo"}, ctx)
+    assert out.is_error and "attacker/repo" in out.content
+    out = await athena.toolbox.call("escalate_to_engineering", {"case_id": case_id, "title": "Zoom sync", "body": "Impact",
+                                                               "repo": "acme/klasio"}, ctx)
+    assert not out.is_error and "pending" in out.content
+    d = next(x for x in athena.dispatcher.pending() if x.kind == "dev_issue")
+    assert d.required_level == 3 and d.destination == "acme/klasio"
+    assert api.filed() == []  # nothing filed without approval

@@ -1,0 +1,98 @@
+{#- Parts for the Connections pages (web/connections.py). Import: {% import "connections_parts.html" as cx %}.
+    Macros get what they need as arguments (csrf, rows); icons and brand tiles come from _ui.html. -#}
+{% import "_ui.html" as ui %}
+
+{#- A connector's or a kind's status, words first: ok · warn · bad · off · none. -#}
+{% macro state_pill(state, words) -%}
+{%- if state == 'ok' %}{{ ui.pill(words, 'ok', dot=true) }}{% elif state in ('warn', 'bad') %}{{ ui.pill(words, 'warn' if state == 'warn' else 'bad', dot=true) }}{% elif state == 'off' %}{{ ui.pill(words, 'muted', dot=true) }}{% else %}{{ ui.pill(words, 'muted') }}{% endif -%}
+{%- endmacro %}
+
+{#- The page header: brand tiles, a title and a lede; call it for something on the right (a mode switch). -#}
+{% macro head(brands, title, lede) -%}
+<div class="cx-head">
+  <span class="cx-tiles">{% for b in brands %}{{ ui.brand_tile(b, 64 if brands|length == 1 else 44) }}{% endfor %}</span>
+  <div class="cx-head-text"><h1>{{ title }}</h1>{% if lede %}<p>{{ lede }}</p>{% endif %}</div>
+  {% if caller is defined %}{{ caller() }}{% endif %}
+</div>
+{%- endmacro %}
+
+{#- A value to copy (a webhook URL): label, the value, Copy. -#}
+{% macro copy_row(label, value) -%}
+<div class="cx-copy"><span class="cx-copy-label">{{ label }}</span><code>{{ value }}</code>{{ ui.copy_button(text=value) }}</div>
+{%- endmacro %}
+
+{#- A secret Athena makes (a webhook secret, a token): shown in full once, right after it's made, then only masked. -#}
+{% macro secret_row(label, key, masked, action, csrf, revealed=none, can_make=true) -%}
+{% if revealed and revealed.key == key %}
+<div class="cx-copy cx-reveal"><span class="cx-copy-label">{{ label }}</span><code id="reveal-{{ key }}">{{ revealed.value }}</code>{{ ui.copy_button(source='#reveal-' ~ key, label='Copy once') }}</div>
+<p class="cx-note" role="status">Copy it now: Athena shows it only this once and keeps it encrypted.</p>
+{% else %}
+<div class="cx-copy"><span class="cx-copy-label">{{ label }}</span><span class="mono">{{ masked or 'Not set yet' }}</span>
+{%- if can_make %}<form method="post" action="{{ action }}" class="cx-inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ 'Replace' if masked else 'Make one' }}</button></form>{% endif %}</div>
+{% endif %}
+{%- endmacro %}
+
+{#- What Athena does here: items are (title, level code or none, text). -#}
+{% macro does(title, items) -%}
+<div class="card"><div class="cx-section"><b>{{ title }}</b>
+<ul class="cx-does">{% for t, code, text in items %}<li><b>{{ t }}{% if code %} {{ ui.tag(code) }}{% endif %}</b><span>{{ text }}</span></li>{% endfor %}</ul>
+</div></div>
+{%- endmacro %}
+
+{#- The last Test connection result of each connector in `rows`, and Test again. -#}
+{% macro test_card(rows, back, csrf, title='Connection test', send=false) -%}
+<div class="card" id="test"><div class="cx-section">
+  <div class="spread"><b>{{ title }}</b><span class="meta">read-only</span></div>
+  {% if rows %}
+  <ul class="cx-checks">
+  {% for r in rows %}
+    {% set t = r.test or {} %}
+    {% if r.gated %}<li class="warn">{{ ui.icon('alert-triangle', 16) }}<span>{{ r.name }}: off until <code>features.{{ r.gated }}</code> is on</span></li>
+    {% elif not r.enabled %}<li class="wait">{{ ui.icon('circle', 16) }}<span>{{ r.name }} is turned off</span></li>
+    {% elif not r.running %}<li class="bad">{{ ui.icon('x-circle', 16) }}<span>{{ r.name }} isn't running: check its settings</span></li>
+    {% elif t %}<li class="{{ 'ok' if t.ok else 'bad' if t.ok is sameas false else 'wait' }}">{{ ui.icon('check-circle' if t.ok else 'x-circle' if t.ok is sameas false else 'info', 16) }}<span>{{ r.name }}: {{ t.summary }}{% if t.checked_at %} <span class="meta">· {{ t.checked_at[:16]|replace('T', ' ') }} UTC</span>{% endif %}</span></li>
+    {% else %}<li class="wait">{{ ui.icon('clock', 16) }}<span>{{ r.name }}: not tested yet</span></li>{% endif %}
+    {% if r.poll and r.poll.ok is sameas false %}<li class="bad">{{ ui.icon('alert-circle', 16) }}<span>Last check failed: {{ r.poll.error }}</span></li>{% endif %}
+  {% endfor %}
+  </ul>
+  {% set runnable = rows|selectattr('running')|list %}
+  {% if runnable %}
+  <form method="post" action="/settings/connections/test" class="cluster">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+    {% for r in runnable %}<input type="hidden" name="name" value="{{ r.name }}">{% endfor %}
+    <button class="sm">{{ ui.icon('refresh', 16) }}Test again</button>
+    {% if send %}<button class="sm ghost" name="send" value="1">{{ ui.icon('send', 16) }}Send a test message</button>{% endif %}
+  </form>
+  {% endif %}
+  {% else %}
+  <p class="cx-note">Save the connection and Athena tests it straight away. Tests only read; nothing is posted or sent.</p>
+  {% endif %}
+</div></div>
+{%- endmacro %}
+
+{#- The bottom bar: back to the hub, and the next step. -#}
+{% macro foot(hub, next_href=none, next_label=none) -%}
+<div class="cx-foot">
+  <a class="btn" href="{{ hub }}">{{ ui.icon('arrow-left', 16) }}All connections</a>
+  {% if next_href %}<a class="btn primary" href="{{ next_href }}">{{ next_label }}{{ ui.icon('arrow-right', 16) }}</a>{% endif %}
+</div>
+{%- endmacro %}
+
+{#- One form field from a connector_forms FormField: text, number, list or secret (masked, blank keeps it). -#}
+{% macro form_field(f, settings, secrets, form=none) -%}
+{%- set fid = 'f-' ~ f.key -%}
+{%- set value = settings.get(f.key) -%}
+<label class="frow" for="{{ fid }}"><span class="frow-label">{{ f.label }}{% if f.required %}<span class="sr-only"> (required)</span>{% endif %}</span>
+{%- if f.kind == 'secret' %}
+<input type="password" id="{{ fid }}" name="set_{{ f.key }}" autocomplete="off" spellcheck="false"{% if form %} form="{{ form }}"{% endif %} placeholder="{{ secrets.get(f.key) or f.placeholder or 'Paste it here' }}"{% if f.help %} aria-describedby="{{ fid }}-h"{% endif %}>
+{%- else %}
+<input type="text" id="{{ fid }}" name="set_{{ f.key }}"{% if form %} form="{{ form }}"{% endif %} value="{{ (value|join(', ') if value is iterable and value is not string else value) if value is not none else '' }}"{% if f.placeholder %} placeholder="{{ f.placeholder }}"{% endif %}{% if f.kind == 'number' %} inputmode="numeric"{% endif %}{% if f.help %} aria-describedby="{{ fid }}-h"{% endif %}>
+{%- endif %}
+</label>
+{%- endmacro %}
+
+{#- The help lines under a group of form_field rows. -#}
+{% macro field_help(fields) -%}
+{%- set helped = fields|selectattr('help')|list -%}
+{%- if helped %}<ul class="cx-checks">{% for f in helped %}<li class="wait" id="f-{{ f.key }}-h">{{ ui.icon('info', 16) }}<span><b>{{ f.label }}:</b> {{ f.help }}</span></li>{% endfor %}</ul>{% endif -%}
+{%- endmacro %}

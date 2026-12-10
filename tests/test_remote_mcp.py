@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import html
 import json
 import secrets
 from typing import Any
@@ -13,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
+from markupsafe import escape
 from sqlalchemy import select
 
 from athena.db import AuditEvent
@@ -37,8 +39,8 @@ def world(tmp_path, monkeypatch):
                       features={"accounts": True, "team_scope": True, "remote_mcp": True, "background_work": True})
     athena = Athena(cfg, client=FakeClient([]))
     athena.accounts.hasher = FAST
-    for email, role in (("ada@example.com", "admin"), ("kim@example.com", "lead"), ("vic@example.com", "viewer"),
-                        ("sam@example.com", "support_engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator")):
+    for email, role in (("ada@example.com", "admin"), ("kim@example.com", "engineer"), ("vic@example.com", "viewer"),
+                        ("sam@example.com", "engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator")):
         user, temp = athena.accounts.create(email=email, role=role, by="test")
         athena.accounts.change_password(user.id, temp, PW)
     products = {p.slug: p.id for p in athena.products.all()}
@@ -61,8 +63,8 @@ def pkce() -> tuple[str, str]:
     return verifier, challenge
 
 
-def register(c: TestClient, redirect: str = REDIRECT) -> dict[str, Any]:
-    r = c.post("/register", json={"redirect_uris": [redirect], "client_name": "Claude Code", "token_endpoint_auth_method": "none",
+def register(c: TestClient, redirect: str = REDIRECT, name: str = "Claude Code") -> dict[str, Any]:
+    r = c.post("/register", json={"redirect_uris": [redirect], "client_name": name, "token_endpoint_auth_method": "none",
                                   "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]})
     assert r.status_code == 201, r.text
     return r.json()
@@ -73,27 +75,27 @@ def sign_in(c: TestClient, who: str) -> None:
     assert c.post("/api/auth/login", json={"email": f"{who}@example.com", "password": PW}).status_code == 200
 
 
-def connect(c: TestClient, who: str) -> dict[str, Any]:
-    """The whole dance a Claude app does: register, /authorize, sign in, consent, /token. Returns the tokens."""
-    client = register(c)
+def connect(c: TestClient, who: str, redirect: str = REDIRECT, name: str = "Claude Code") -> dict[str, Any]:
+    """The whole dance an app does: register, /authorize, sign in, consent, /token. Returns the tokens."""
+    client = register(c, redirect, name)
     verifier, challenge = pkce()
-    r = c.get("/authorize", params={"response_type": "code", "client_id": client["client_id"], "redirect_uri": REDIRECT,
+    r = c.get("/authorize", params={"response_type": "code", "client_id": client["client_id"], "redirect_uri": redirect,
                                     "code_challenge": challenge, "code_challenge_method": "S256", "state": "st4te",
                                     "scope": "athena", "resource": RESOURCE}, follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"].startswith("/oauth/consent?request="), r.text
     consent = r.headers["location"]
     sign_in(c, who)
     page = c.get(consent)
-    assert page.status_code == 200 and "Claude Code" in page.text and "localhost:33418" in page.text
+    assert page.status_code == 200 and html.escape(name, quote=False) in page.text and urlparse(redirect).netloc in page.text
     token = page.text.split('name="token" value="')[1].split('"')[0]
     request_id = parse_qs(urlparse(consent).query)["request"][0]
     r = c.post("/oauth/consent", data={"token": token, "request": request_id, "decision": "allow"}, follow_redirects=False)
     assert r.status_code == 302
     back = urlparse(r.headers["location"])
-    assert f"{back.scheme}://{back.netloc}{back.path}" == REDIRECT
+    assert f"{back.scheme}://{back.netloc}{back.path}" == redirect
     q = parse_qs(back.query)
     assert q["state"] == ["st4te"]
-    r = c.post("/token", data={"grant_type": "authorization_code", "code": q["code"][0], "redirect_uri": REDIRECT,
+    r = c.post("/token", data={"grant_type": "authorization_code", "code": q["code"][0], "redirect_uri": redirect,
                                "client_id": client["client_id"], "code_verifier": verifier, "resource": RESOURCE})
     assert r.status_code == 200, r.text
     c.cookies.clear()
@@ -288,8 +290,8 @@ def test_tools_follow_the_role(world):
     names = {who: set(tools_for(athena.identity.get(who))) for who in ("ada", "kim", "sam", "vic", "eli", "olga")}
     assert "approve_draft" in names["kim"] and "approve_draft" in names["sam"] and "approve_draft" in names["ada"]
     assert names["vic"] == {"my_queue", "get_case", "search_knowledge", "search_cases", "my_goals"}
-    assert names["eli"] == names["vic"] | {"add_note", "draft_issue"}
-    assert names["olga"] == {"search_knowledge", "my_goals"}
+    assert names["eli"] == names["kim"]  # every Engineer notes, drafts and approves (round 8)
+    assert names["olga"] == names["vic"]  # an old "operator" is a Viewer: reads only
     text, error = asyncio.run(call_tool(athena, athena.identity.get("vic"), "draft_reply", {"case_id": "x", "body": "hi"}))
     assert error and "isn't available to your role" in text
 
@@ -299,13 +301,22 @@ def test_approve_via_mcp_respects_level_and_scope(world):
     sam = athena.identity.get("sam")
     l4 = athena.dispatcher.create_draft(kind="action", body="Restart", case_id=cases["dokan"], required_level=4,
                                         action={"tool": "noop", "input": {}})
-    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": l4.id}))
+    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": l4.id, "revision": l4.revision,
+                                                                     "content_hash": l4.content_hash}))
     assert error and "may not approve L4" in text  # a Support engineer stops at L3
     other = athena.dispatcher.create_draft(kind="reply", body="Fixed", case_id=cases["klasio"])
-    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": other.id}))
+    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": other.id, "revision": other.revision,
+                                                                     "content_hash": other.content_hash}))
     assert error and "draft not found" in text  # another team's draft
     mine = athena.dispatcher.create_draft(kind="reply", body="Fixed", case_id=cases["dokan"])
-    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": mine.id, "content_hash": mine.content_hash}))
+    # An agent that never read the draft can't approve whatever is current: the revision and hash it saw are required.
+    for missing in ({"draft_id": mine.id}, {"draft_id": mine.id, "revision": mine.revision},
+                    {"draft_id": mine.id, "content_hash": mine.content_hash},
+                    {"draft_id": mine.id, "revision": mine.revision, "content_hash": "0" * 64}):
+        text, error = asyncio.run(call_tool(athena, sam, "approve_draft", missing))
+        assert error and athena.dispatcher.get(mine.id).status == "pending", missing
+    text, error = asyncio.run(call_tool(athena, sam, "approve_draft", {"draft_id": mine.id, "revision": mine.revision,
+                                                                       "content_hash": mine.content_hash}))
     assert not error and "sent" in text
     from athena.db import Approval
 
@@ -338,3 +349,129 @@ def test_without_the_flag_there_is_no_mcp_endpoint(tmp_path, monkeypatch):
         assert c.post("/mcp", json={}).status_code in (401, 404, 405)
         assert c.get("/.well-known/oauth-authorization-server").status_code == 404
     assert athena.remote_mcp is None
+
+
+# ----- Google Antigravity: another client of the same endpoint (docs/BYO_ANTIGRAVITY.md) ------------------------------
+
+# What Antigravity registers with (dynamic client registration): its own client name and its hosted callback page,
+# which shows the person the code to paste back into Antigravity.
+ANTIGRAVITY = "https://antigravity.google/oauth-callback"
+
+
+def test_antigravity_connects_and_works_as_the_signed_in_person(world):
+    athena, c, cases = world
+    tokens = connect(c, "kim", ANTIGRAVITY, "Google Antigravity")
+    mcp = Mcp(c, tokens["access_token"])
+    assert {"my_queue", "get_case", "draft_reply", "approve_draft"} <= set(mcp.tools())
+    queue = json.loads(mcp.call("my_queue")[0])
+    assert {row["id"] for row in queue["cases"]} == {cases["klasio"]}  # kim's team only
+    text, error = mcp.call("get_case", case_id=cases["klasio"])
+    case = json.loads(text)
+    assert not error and case["messages_newest_first"] and all(m["untrusted"] for m in case["messages_newest_first"] if m["direction"] == "inbound")
+    text, error = mcp.call("get_case", case_id=cases["dokan"])
+    assert error and "unknown case" in text  # another team's case, same as from Claude
+    with athena.db.session() as s:
+        audit = [(a.actor, a.detail.get("tool"), a.detail.get("client_id"))
+                 for a in s.scalars(select(AuditEvent).where(AuditEvent.action == "mcp.tool"))]
+    assert ("kim", "get_case", tokens["client_id"]) in audit
+
+
+def test_a_reply_from_antigravity_stays_a_draft_until_a_reviewer_approves(world):
+    athena, c, cases = world
+    from athena.db import Outbound
+
+    mcp = Mcp(c, connect(c, "kim", ANTIGRAVITY, "Google Antigravity")["access_token"])
+    text, error = mcp.call("draft_reply", case_id=cases["klasio"], body="Clear the quiz cache, then reload.")
+    assert not error and "waiting for human approval" in text
+    draft = [d for d in athena.dispatcher.pending() if d.case_id == cases["klasio"] and d.kind == "reply"][-1]
+    assert draft.created_by == "kim" and draft.status == "pending"
+    with athena.db.session() as s:
+        assert s.scalars(select(Outbound).where(Outbound.draft_id == draft.id)).first() is None  # nothing sent
+    text, error = Mcp(c, connect(c, "vic", ANTIGRAVITY, "Google Antigravity")["access_token"]).call("approve_draft", draft_id=draft.id)
+    assert error and "isn't available to your role" in text  # a Viewer's Antigravity can't approve it either
+
+
+def test_antigravity_refresh_rotates_like_any_other_app(world):
+    _, c, _ = world
+    first = connect(c, "kim", ANTIGRAVITY, "Google Antigravity")
+    r = c.post("/token", data={"grant_type": "refresh_token", "refresh_token": first["refresh_token"], "client_id": first["client_id"]})
+    assert r.status_code == 200 and r.json()["refresh_token"] != first["refresh_token"]
+    Mcp(c, r.json()["access_token"])
+    again = c.post("/token", data={"grant_type": "refresh_token", "refresh_token": first["refresh_token"], "client_id": first["client_id"]})
+    assert again.json()["error"] == "invalid_grant"
+
+
+def test_connected_apps_lists_antigravity_and_disconnect_cuts_it_off_at_once(world):
+    athena, c, _ = world
+    tokens = connect(c, "kim", ANTIGRAVITY, "Google Antigravity")
+    connect(c, "sam", ANTIGRAVITY, "Google Antigravity")
+    mcp = Mcp(c, tokens["access_token"])
+    sign_in(c, "kim")
+    page = c.get("/account/connections").text
+    assert "Google Antigravity" in page and "Signs in through antigravity.google" in page and "unless you disconnect it" in page
+    mine = athena.remote_mcp.connections("kim")
+    assert len(mine) == 1 and mine[0]["redirect_host"] == "antigravity.google"
+    sams = athena.remote_mcp.connections("sam")[0]["grant_id"]
+    assert sams not in page  # a person sees only their own connections...
+    csrf = page.split('name="token" value="')[1].split('"')[0]
+    assert c.post(f"/account/connections/{sams}/disconnect", data={"token": csrf}).status_code == 404  # ...and can't end another's
+    assert athena.remote_mcp.connections("sam")
+    c.post(f"/account/connections/{mine[0]['grant_id']}/disconnect", data={"token": csrf})
+    c.cookies.clear()
+    r = mcp.rpc("tools/list")  # the very next call with the old token
+    assert r.status_code == 401
+    r = c.post("/token", data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": tokens["client_id"]})
+    assert r.status_code == 400
+
+
+def test_a_client_supplied_name_is_only_shown_and_is_escaped(world):
+    athena, c, _ = world
+    evil = '<script>alert(1)</script> Google Antigravity'
+    connect(c, "kim", ANTIGRAVITY, evil)
+    sign_in(c, "kim")
+    page = c.get("/account/connections").text
+    assert evil not in page and "&lt;script&gt;alert(1)&lt;/script&gt; Google Antigravity" in page
+    from athena.remote_mcp import tools_for as tools
+
+    assert set(tools(athena.identity.get("kim"))) == set(Mcp(c, connect(c, "kim", ANTIGRAVITY, evil)["access_token"]).tools())
+
+
+def test_account_settings_show_how_to_add_athena_to_antigravity(world):
+    _, c, _ = world
+    sign_in(c, "kim")
+    page = c.get("/account/connections").text
+    assert 'id="antigravity-h"' in page and "Athena in Antigravity" in page
+    assert "http://127.0.0.1:8088/mcp" in page and "agy mcp add athena http://127.0.0.1:8088/mcp" in page
+    assert str(escape('"serverUrl": "http://127.0.0.1:8088/mcp"')) in page
+    assert "Nothing connected yet" in page and "docs/BYO_ANTIGRAVITY.md" in page and 'href="#antigravity-h"' in page
+    assert "Athena in your Claude" not in page  # the page no longer speaks only of Claude
+
+
+def test_athena_keeps_nothing_it_could_use_an_antigravity_connection_with(world):
+    """Athena holds only hashes of the tokens it issued and no secret for the app, so nothing on the server (background
+    work included) can act through someone's Antigravity, and no Google credential ever reaches Athena."""
+    athena, c, _ = world
+    tokens = connect(c, "kim", ANTIGRAVITY, "Google Antigravity")
+    from athena.db_mcp import OAuthClient, OAuthToken
+
+    with athena.db.session() as s:
+        client = s.get(OAuthClient, tokens["client_id"])
+        stored = json.dumps([[t.token_hash, t.scopes, t.resource] for t in s.scalars(select(OAuthToken))])
+        assert client.secret is None and "client_secret" not in client.info
+    assert tokens["access_token"] not in stored and tokens["refresh_token"] not in stored
+    assert "google" not in json.dumps(client.info).replace("antigravity.google/oauth-callback", "").replace("Google Antigravity", "").lower()
+    asyncio.run(athena.tick())
+    with athena.db.session() as s:
+        assert not list(s.scalars(select(AuditEvent).where(AuditEvent.action == "mcp.tool")))  # the loop never calls it
+
+
+def test_without_the_flag_there_is_no_connected_apps_page(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    athena = Athena(make_config(tmp_path, features={"accounts": True}), client=FakeClient([]))
+    athena.accounts.hasher = FAST
+    user, temp = athena.accounts.create(email="kim@example.com", role="engineer", by="test")
+    athena.accounts.change_password(user.id, temp, PW)
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        sign_in(c, "kim")
+        assert c.get("/account/connections").status_code == 404
+        assert c.post("/register", json={"redirect_uris": [ANTIGRAVITY], "client_name": "Google Antigravity"}).status_code in (404, 405)

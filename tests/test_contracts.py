@@ -87,7 +87,7 @@ async def test_approvals_ask_the_identity_provider(athena):
     athena.dispatcher.identity = Accounts(athena.config)
     case_id = (await athena.ingest(message_event())).case_id
     d = athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=case_id)
-    assert (await athena.dispatcher.approve(d.id, "ext", revision=d.revision)).status == "sent"
+    assert (await athena.dispatcher.approve(d.id, "ext", revision=d.revision, content_hash=d.content_hash)).status == "sent"
 
 
 async def test_telegram_buttons_map_through_identity(athena):
@@ -152,7 +152,7 @@ async def test_notices_carry_case_and_kind_to_connectors_that_take_them(tmp_path
     approval = next(n for n in chat.notices if n["draft"])
     assert approval["kind"] == "approval" and approval["draft"]["id"] == d.id
     brief = approval["case"]
-    assert brief["id"] == case_id and brief["product"] == "klasio" and brief["product_id"] == a.products.resolve("klasio").id
+    assert brief["id"] == case_id and brief["product"] == "Klasio" and brief["product_id"] == a.products.resolve("klasio").id
     assert brief["console_url"].endswith(f"/cases/{case_id}")
     assert "priya" not in str(brief).lower()  # no customer details in team channels
     assert any(d.id in t for t in legacy.notices)  # the old signature still hears everything

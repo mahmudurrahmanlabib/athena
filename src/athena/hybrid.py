@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import math
 import os
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
@@ -25,7 +25,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 
 from .db import Knowledge, now
-from .knowledge import _as_citation
+from .knowledge import _as_citation, product_clause, product_names
 
 if TYPE_CHECKING:
     from .config import EmbeddingsConfig
@@ -218,14 +218,16 @@ class HybridSearch:
             done += len(batch)
         return done
 
-    async def search(self, query: str, *, product: str | None = None, customer_id: str | None = None,
-                     include_proposed: bool = False, limit: int = 6) -> list[dict[str, Any]]:
-        """Full-text and vector rankings, merged by RRF. Falls back to full-text alone if embedding fails."""
+    async def search(self, query: str, *, product_id: str | None = None, products: Collection[str] | None = None,
+                     customer_id: str | None = None, include_proposed: bool = False, limit: int = 6) -> list[dict[str, Any]]:
+        """Full-text and vector rankings, merged by RRF. Falls back to full-text alone if embedding fails. The same
+        products as KnowledgeStore.search: one product's entries, else those of `products` (None: every product)."""
         store = self.athena.knowledge
-        lexical = [h["id"] for h in store.search(query, product=product, customer_id=customer_id,
+        where = product_clause(product_id, products)
+        lexical = [h["id"] for h in store.search(query, product_id=product_id, products=products, customer_id=customer_id,
                                                  include_proposed=include_proposed, limit=limit * 4)]
         if isinstance(self.index, PgVectorIndex):  # PostgreSQL full-text instead of the ILIKE fallback
-            lexical = self._allowed(self.index.lexical(self.org_id, query, limit * 4), product, customer_id, include_proposed) or lexical
+            lexical = self._allowed(self.index.lexical(self.org_id, query, limit * 4), where, customer_id, include_proposed) or lexical
         try:
             assert self.index is not None and self.embedder is not None
             [vector] = await self.embedder.embed([query])
@@ -233,24 +235,24 @@ class HybridSearch:
         except Exception as e:  # the embeddings endpoint is down: still answer, from full-text
             log.warning("vector search failed, using full-text only: %s", e)
             nearest = []
-        semantic = self._allowed(nearest, product, customer_id, include_proposed)
+        semantic = self._allowed(nearest, where, customer_id, include_proposed)
         merged = rrf([lexical, semantic])[:limit]
         with self.athena.db.session() as s:
             rows = {k.id: k for k in s.scalars(select(Knowledge).where(Knowledge.id.in_(merged)))}
-        return [{**_as_citation(rows[i]), "matched_by": _how(i, lexical, semantic)} for i in merged if i in rows]
+            names = product_names(s, list(rows.values()))
+        return [{**_as_citation(rows[i], names), "matched_by": _how(i, lexical, semantic)} for i in merged if i in rows]
 
-    def _allowed(self, ids: list[str], product: str | None, customer_id: str | None, include_proposed: bool) -> list[str]:
-        """The same filters full-text search applies, in the same order as `ids`. Tenancy is enforced here."""
+    def _allowed(self, ids: list[str], where: Any, customer_id: str | None, include_proposed: bool) -> list[str]:
+        """The same filters full-text search applies (`where`: product_clause), in the same order as `ids`. Tenancy and
+        products are enforced here."""
         if not ids:
             return []
         statuses = ["verified", "proposed"] if include_proposed else ["verified"]
-        stmt = select(Knowledge.id).where(Knowledge.id.in_(ids), Knowledge.org_id == self.org_id, Knowledge.status.in_(statuses))
+        stmt = select(Knowledge.id).where(Knowledge.id.in_(ids), Knowledge.org_id == self.org_id, Knowledge.status.in_(statuses), where)
         if customer_id:
             stmt = stmt.where(or_(Knowledge.customer_id.is_(None), Knowledge.customer_id == customer_id))
         else:
             stmt = stmt.where(Knowledge.customer_id.is_(None))
-        if product:
-            stmt = stmt.where(or_(Knowledge.product.is_(None), Knowledge.product == product))
         with self.athena.db.session() as s:
             ok = set(s.scalars(stmt))
         return [i for i in ids if i in ok]

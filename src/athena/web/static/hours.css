@@ -1,0 +1,86 @@
+/* Working hours editor (round 6): templates/_hours_fields.html, on /account/hours and /welcome/hours. Tokens from
+   athena.css; the page layout (.ag-split, .ag-card, "Your week") from agent.css. */
+
+.hr-card { gap: 20px; }
+.hr-enable { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hr-enable .toggle-text > span { font-size: 16px; font-weight: 600; color: var(--tx); }
+.hr-enable .toggle-text small { display: block; margin-top: 2px; font-size: 14px; color: var(--tx-3); }
+
+/* off: the days stay saved but out of the way */
+.hr-off-note { display: none; align-items: flex-start; gap: 10px; margin: 0; padding: 14px 16px; border-radius: 14px; background: var(--glass-2); border: 1px solid var(--line); color: var(--tx-2); font-size: 14px; line-height: 1.5; }
+.hr-off-note .i { flex: none; margin-top: 1px; color: var(--lav); }
+.hr-card.is-off .hr-off-note { display: flex; }
+.hr-card.is-off .hr-body { display: none; }
+.hr-card:has(#hr-enabled:not(:checked)) .hr-off-note { display: flex; }
+.hr-card:has(#hr-enabled:not(:checked)) .hr-body { display: none; }
+.hr-card:has(#hr-enabled:checked) .hr-off-note { display: none; }
+.hr-card:has(#hr-enabled:checked) .hr-body { display: flex; }
+
+.hr-body { display: flex; flex-direction: column; gap: 20px; padding-top: 20px; border-top: 1px solid var(--line); }
+
+/* the seven days, round pills in one row */
+.hr-days { border: 0; margin: 0; padding: 0; min-width: 0; }
+.hr-days > legend { padding: 0; margin-bottom: 12px; font-size: 14px; color: var(--tx-3); }
+.hr-pills { display: flex; gap: 8px; }
+.hr-pill { position: relative; display: inline-flex; flex: 0 1 44px; min-width: 0; }
+.hr-pill > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
+.hr-pill > span { display: inline-flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 1; min-height: 36px; border-radius: var(--pill); background: rgba(var(--fg),.05); border: 1px solid var(--line-2); color: var(--tx-3); font-size: 15px; font-weight: 600; transition: background .15s, color .15s, box-shadow .15s; }
+.hr-pill:hover > span { border-color: var(--line-3); color: var(--tx); }
+.hr-pill > input:checked + span { background: var(--primary); border-color: rgba(255,255,255,.18); color: #fff; box-shadow: 0 6px 18px -8px rgba(124,92,255,.9); }
+.hr-pill > input:focus-visible + span { outline: 2px solid var(--lav-2); outline-offset: 2px; }
+
+/* one row per day picked: name · ranges · place · + ; "Copy to all days" under the first */
+.hr-rows { display: flex; flex-direction: column; }
+.hr-row { display: none; grid-template-columns: 104px minmax(0, 1fr) minmax(0, 176px) 44px; grid-template-areas: "name ranges where add" ". copy . ."; gap: 8px 12px; align-items: start; padding: 14px 0; }
+.hr-row.on { display: grid; }
+.hr-row.on ~ .hr-row.on { border-top: 1px solid var(--sep); }
+.hr-name { grid-area: name; display: flex; align-items: center; min-height: 44px; font-size: 15px; font-weight: 600; color: var(--tx); }
+.hr-ranges { grid-area: ranges; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.hr-range { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.hr-range input[type=time] { width: 128px; min-width: 0; height: 44px; min-height: 44px; padding: 0 10px; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color-scheme: dark; }
+.hr-to { flex: none; font-size: 14px; color: var(--tx-3); }
+.hr-where { grid-area: where; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.hr-where select, .hr-where input { width: 100%; height: 44px; min-height: 44px; font-size: 14px; }
+.hr-add { grid-area: add; }
+.hr-copy { grid-area: copy; justify-self: start; display: inline-flex; align-items: center; gap: 6px; }
+.hr-btn { flex: none; width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: var(--pill); border: 1px solid transparent; background: transparent; color: var(--tx-3); display: inline-flex; align-items: center; justify-content: center; }
+.hr-btn:hover { background: var(--glass-3); color: var(--tx); }
+.hr-btn:disabled { opacity: .35; }
+.hr-add { border-color: var(--line-2); color: var(--lav); }
+.hr-row.is-bad input[aria-invalid=true] { border-color: rgba(255,122,127,.7); box-shadow: 0 0 0 3px rgba(255,122,127,.14); }
+
+/* the summary line and problems, in words */
+.hr-summary { display: flex; align-items: center; gap: 10px; margin: 0; padding: 14px 16px; border-radius: 14px; background: rgba(124,92,255,.10); border: 1px solid rgba(167,139,250,.22); color: var(--lav-3); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hr-problem { display: flex; align-items: flex-start; gap: 10px; margin: 0; padding: 12px 16px; border-radius: 14px; background: var(--bad-soft); border: 1px solid rgba(255,122,127,.3); color: var(--bad-tx); font-size: 14px; line-height: 1.5; }
+.hr-problem[hidden] { display: none; }
+.hr-problem .i { flex: none; margin-top: 1px; }
+
+/* "Your week": one line per day */
+.hr-week:empty { display: none; }
+.hr-week dd { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; font-variant-numeric: tabular-nums; }
+.hr-week dd small { font-size: 13px; font-weight: 400; color: var(--tx-3); }
+
+/* without hours.js, a day ticked after the page loaded still shows its row */
+.hr-card:has(input[name=day][value=mon]:checked) .hr-row[data-day=mon],
+.hr-card:has(input[name=day][value=tue]:checked) .hr-row[data-day=tue],
+.hr-card:has(input[name=day][value=wed]:checked) .hr-row[data-day=wed],
+.hr-card:has(input[name=day][value=thu]:checked) .hr-row[data-day=thu],
+.hr-card:has(input[name=day][value=fri]:checked) .hr-row[data-day=fri],
+.hr-card:has(input[name=day][value=sat]:checked) .hr-row[data-day=sat],
+.hr-card:has(input[name=day][value=sun]:checked) .hr-row[data-day=sun] { display: grid; }
+.hr-card:has(input[name=day][value=mon]:not(:checked)) .hr-row[data-day=mon],
+.hr-card:has(input[name=day][value=tue]:not(:checked)) .hr-row[data-day=tue],
+.hr-card:has(input[name=day][value=wed]:not(:checked)) .hr-row[data-day=wed],
+.hr-card:has(input[name=day][value=thu]:not(:checked)) .hr-row[data-day=thu],
+.hr-card:has(input[name=day][value=fri]:not(:checked)) .hr-row[data-day=fri],
+.hr-card:has(input[name=day][value=sat]:not(:checked)) .hr-row[data-day=sat],
+.hr-card:has(input[name=day][value=sun]:not(:checked)) .hr-row[data-day=sun] { display: none; }
+
+@media (max-width: 640px) {
+  .hr-pills { gap: 6px; justify-content: space-between; }
+  .hr-pill { flex: 1 1 0; max-width: 48px; }
+  .hr-row { grid-template-columns: minmax(0, 1fr) 44px; grid-template-areas: "name add" "ranges ranges" "where where" "copy copy"; }
+  .hr-range input[type=time] { flex: 1 1 0; width: auto; padding: 0 8px; }
+  .hr-where { flex-direction: row; flex-wrap: wrap; }
+  .hr-where select, .hr-where input { flex: 1 1 140px; width: auto; }
+}

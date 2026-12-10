@@ -18,7 +18,7 @@ from athena.dispatch import DispatchError
 from athena.runtime import Athena
 from athena.secretbox import SecretBox
 from athena.web.app import create_app
-from athena.web.auth import COOKIE, WebAuth, _safe_next
+from athena.web.auth import COOKIE, WebAuth, safe_next
 
 from conftest import FakeClient, make_config, message_event
 
@@ -69,12 +69,16 @@ def test_reviewers_from_athena_yaml_become_accounts_once(athena):
     users = {u.id: u for u in athena.accounts.list()}
     assert set(users) == {"lead", "agent", "junior", "cto", "sec"}
     assert users["lead"].role == "lead" and users["lead"].max_level == 4 and users["lead"].telegram_id == "111"
-    assert users["cto"].role == "admin" and users["agent"].role == "support_engineer"
+    assert users["cto"].role == "admin" and users["agent"].role == "engineer"
     assert all(u.source == "athena.yaml" and u.password_hash is None for u in users.values())
-    # The database is the source of truth from then on: a second start doesn't overwrite an Admin's edit.
-    athena.accounts.update("agent", by="cto", max_level=2)
+    # While they stay listed in athena.yaml, their role and level are changed there (round 6): an Admin's edit is
+    # refused with where to change it, and the next start applies what athena.yaml says. The rest is the database's.
+    with pytest.raises(AccountError, match="come from athena.yaml"):
+        athena.accounts.update("agent", by="cto", max_level=2)
+    athena.accounts.update("agent", by="cto", name="Agent Smith", max_level=3)  # the same level is no change
+    athena.config.reviewer("agent").max_level = 2
     assert athena.accounts.seed_from_reviewers(athena.config.reviewers) == []
-    assert athena.identity.get("agent").max_level == 2
+    assert athena.identity.get("agent").max_level == 2 and athena.identity.get("agent").name == "Agent Smith"
 
 
 def test_yaml_tokens_still_sign_in_and_approve(athena, client):
@@ -82,7 +86,7 @@ def test_yaml_tokens_still_sign_in_and_approve(athena, client):
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=case_id)
     assert client.get("/api/inbox", headers=_basic("lead", "lead-token")).status_code == 200
     assert client.get("/api/inbox", headers=_basic("lead", "wrong")).status_code == 401
-    r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": 1}, headers=_basic("agent", "agent-token"))
+    r = client.post(f"/api/drafts/{d.id}/approve", json={"revision": 1, "content_hash": d.content_hash}, headers=_basic("agent", "agent-token"))
     assert r.status_code == 200 and r.json()["status"] == "sent"
 
 
@@ -92,7 +96,7 @@ def test_a_disabled_account_can_neither_sign_in_nor_approve(athena, client):
     athena.accounts.update("agent", by="cto", disabled=True)
     assert client.get("/api/inbox", headers=_basic("agent", "agent-token")).status_code == 401
     with pytest.raises(DispatchError):
-        asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=1))
+        asyncio.run(athena.dispatcher.approve(d.id, "agent", revision=1, content_hash=d.content_hash))
     with pytest.raises(AccountError, match="your own account"):
         athena.accounts.update("cto", by="cto", disabled=True)
 
@@ -100,14 +104,18 @@ def test_a_disabled_account_can_neither_sign_in_nor_approve(athena, client):
 def test_roles_that_are_not_reviewers_never_approve(athena):
     case_id = asyncio.run(athena.ingest(message_event())).case_id
     d = athena.dispatcher.create_draft(kind="reply", body="Fixed.", case_id=case_id, required_level=1)
-    for role in ("engineer", "viewer", "operator"):
+    for role in ("viewer", "operator"):  # an old "operator" is a Viewer (round 8)
         user, _ = athena.accounts.create(email=f"{role}@example.com", role=role, by="cto")
-        assert athena.identity.get(user.id).max_level == 0
+        assert athena.identity.get(user.id).max_level == 0 and athena.identity.get(user.id).role == "viewer"
         assert not athena.policy.can_approve(athena.identity.get(user.id), 1)
+    user, _ = athena.accounts.create(email="eng@example.com", role="engineer", by="cto")  # Engineers approve up to L3
+    assert athena.identity.get(user.id).max_level == 3 and athena.policy.can_approve(athena.identity.get(user.id), 1)
     with pytest.raises(AccountError, match="up to L4"):
         athena.accounts.create(email="lee@example.com", role="lead", max_level=5, by="cto")
+    with pytest.raises(AccountError, match="up to L3"):
+        athena.accounts.create(email="eng2@example.com", role="engineer", max_level=4, by="cto")
     with pytest.raises(AccountError, match="can't approve"):
-        athena.accounts.create(email="eng@example.com", role="engineer", max_level=2, by="cto")
+        athena.accounts.create(email="view@example.com", role="viewer", max_level=2, by="cto")
     assert d.required_level == 1
 
 
@@ -163,7 +171,7 @@ def test_lockout_per_address_and_per_account(athena, client):
 
 def test_first_login_forces_a_password_change(athena, client):
     _admin(athena)
-    user, temp = athena.accounts.create(email="sam@example.com", role="support_engineer", by="ada")
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", by="ada")
     body = _login(client, "sam@example.com", temp)
     assert body["must_change_password"] is True
     assert client.get("/api/inbox").status_code == 403
@@ -179,7 +187,7 @@ def test_first_login_forces_a_password_change(athena, client):
 
 def test_admin_reset_signs_out_and_forces_a_change_again(athena, client):
     _admin(athena)
-    user, temp = athena.accounts.create(email="sam@example.com", role="support_engineer", by="ada")
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", by="ada")
     athena.accounts.change_password(user.id, temp, GOOD)
     token = athena.accounts.login("sam@example.com", GOOD).token
     _login(client, "ada@example.com", GOOD)
@@ -192,9 +200,9 @@ def test_admin_reset_signs_out_and_forces_a_change_again(athena, client):
     assert result.ok and result.user.must_change_password
 
 
-def test_only_admins_manage_accounts(athena, client):
+def test_only_admins_and_leads_manage_accounts(athena, client):
     _admin(athena)
-    user, temp = athena.accounts.create(email="sam@example.com", role="lead", by="ada")
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", by="ada")
     athena.accounts.change_password(user.id, temp, GOOD)
     _login(client, "sam@example.com", GOOD)
     assert client.post("/api/users", json={"email": "x@example.com", "role": "viewer"}).status_code == 403
@@ -202,7 +210,13 @@ def test_only_admins_manage_accounts(athena, client):
     assert client.get("/settings/users").status_code == 403
     assert client.put("/api/access", json={"allowed_email_domains": []}).status_code == 403
     client.cookies.clear()
-    assert client.post("/api/users", json={"email": "x@example.com", "role": "viewer"}, headers=_basic("lead", "lead-token")).status_code == 403
+    assert client.post("/api/users", json={"email": "x@example.com", "role": "viewer"}, headers=_basic("junior", "junior-token")).status_code == 403
+    # a Lead (round 8): manages accounts, never an Admin's
+    lead = client.get("/api/users", headers=_basic("lead", "lead-token"))
+    assert lead.status_code == 200
+    r = client.post("/api/users", json={"email": "y@example.com", "role": "admin"}, headers=_basic("lead", "lead-token"))
+    assert r.status_code == 403 and "make anyone an Admin" in r.json()["detail"]
+    assert client.patch("/api/users/ada", json={"name": "Not Ada"}, headers=_basic("lead", "lead-token")).status_code == 403
     _login(client, "ada@example.com", GOOD)
     r = client.post("/api/users", json={"email": "x@example.com", "role": "viewer", "name": "X"})
     assert r.status_code == 201 and r.json()["temporary_password"] and r.json()["must_change_password"]
@@ -224,7 +238,7 @@ def test_allowed_email_domains(athena, client):
 def test_the_last_admin_stays(athena):
     _admin(athena)
     athena.accounts.update("cto", by="ada", disabled=True)  # the L5 reviewers from athena.yaml are Admins too
-    athena.accounts.update("sec", by="ada", role="lead")
+    athena.accounts.update("sec", by="ada", disabled=True)
     with pytest.raises(AccountError, match="last Admin"):
         athena.accounts.update("ada", by="sec", role="lead")
     with pytest.raises(AccountError, match="last Admin"):
@@ -287,9 +301,9 @@ def test_cross_site_posts_are_refused(athena, client):
 
 
 def test_next_never_leaves_the_site():
-    assert _safe_next("/cases/case_1?x=1") == "/cases/case_1?x=1"
+    assert safe_next("/cases/case_1?x=1") == "/cases/case_1?x=1"
     for bad in ("https://evil.example", "//evil.example", "/\\evil.example", "evil", ""):
-        assert _safe_next(bad) == "/"
+        assert safe_next(bad) == "/"
 
 
 def test_trusted_proxy_reports_the_client_address(tmp_path, monkeypatch):
@@ -404,8 +418,69 @@ def test_every_settings_and_account_page_renders(athena, client):
 
 def test_nav_is_hidden_until_the_temporary_password_is_changed(athena, client):
     _admin(athena)
-    _, temp = athena.accounts.create(email="sam@example.com", role="support_engineer", by="ada")
+    _, temp = athena.accounts.create(email="sam@example.com", role="engineer", by="ada")
     _login(client, "sam@example.com", temp)
     assert "<nav hidden>" in client.get("/account/password").text
     client.post("/api/auth/password", json={"current_password": temp, "new_password": GOOD})
     assert "<nav hidden>" not in client.get("/account").text
+
+
+def test_people_directory_names_active_people_for_anyone_signed_in(athena, client):
+    """Private chats (round 10): any signed-in person may see whom a chat can be shared with: id, name and email of
+    each active account, nothing more. Signed out, nothing."""
+    _admin(athena)
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", by="ada", name="Sam")
+    athena.accounts.change_password(user.id, temp, GOOD)
+    gone, _ = athena.accounts.create(email="gone@example.com", role="viewer", by="ada")
+    athena.accounts.update(gone.id, by="ada", disabled=True)
+    assert client.get("/api/people/directory").status_code == 401
+    _login(client, "sam@example.com", GOOD)
+    r = client.get("/api/people/directory")
+    assert r.status_code == 200 and r.json()["me"] == user.id
+    people = {p["id"]: p for p in r.json()["people"]}
+    assert set(people) >= {"ada", user.id} and gone.id not in people
+    assert people[user.id] == {"id": user.id, "name": "Sam", "email": "sam@example.com"}
+
+
+@pytest.mark.parametrize("how", ["reset", "disable", "sign_out_everywhere"])
+def test_ending_someones_sessions_also_ends_their_connected_claude_apps(athena, how):
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    from athena.db import AuditEvent
+    from athena.remote_mcp import AthenaOAuthProvider
+
+    _admin(athena)
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", by="ada")
+    athena.accounts.change_password(user.id, temp, GOOD)
+    provider = AthenaOAuthProvider(athena, "http://127.0.0.1:8088/mcp")
+    app = OAuthClientInformationFull(client_id="claude-app", redirect_uris=["http://localhost:33418/callback"])
+    tokens = provider._issue("claude-app", user.id, "grant-1", ["athena"], None)
+    assert asyncio.run(provider.load_access_token(tokens.access_token)) is not None
+    assert asyncio.run(provider.load_refresh_token(app, tokens.refresh_token)) is not None
+
+    if how == "reset":  # and then the person picks a new password: the old connection must not come back with it
+        temp = athena.accounts.reset_password(user.id, by="ada")
+        athena.accounts.change_password(user.id, temp, "another long passphrase here")
+    elif how == "disable":  # and enabled again later
+        athena.accounts.update(user.id, by="ada", disabled=True)
+        athena.accounts.update(user.id, by="ada", disabled=False)
+    else:
+        athena.accounts.sign_out_everywhere(user.id, by="ada")
+
+    assert asyncio.run(provider.load_access_token(tokens.access_token)) is None
+    assert asyncio.run(provider.load_refresh_token(app, tokens.refresh_token)) is None
+    with athena.db.session() as s:
+        audit = s.scalars(select(AuditEvent).where(AuditEvent.action == "user.mcp_grants_revoked")).one()
+        assert audit.actor == "ada" and audit.detail["grants"] == 1
+
+
+def test_signing_yourself_out_elsewhere_keeps_your_connected_claude_apps(athena):
+    from athena.remote_mcp import AthenaOAuthProvider
+
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", by="test")
+    athena.accounts.change_password(user.id, temp, GOOD)
+    token = athena.accounts.login("sam@example.com", GOOD).token
+    provider = AthenaOAuthProvider(athena, "http://127.0.0.1:8088/mcp")
+    tokens = provider._issue("claude-app", user.id, "grant-1", ["athena"], None)
+    athena.accounts.sign_out_everywhere(user.id, by=user.id, keep=token)
+    assert asyncio.run(provider.load_access_token(tokens.access_token)) is not None

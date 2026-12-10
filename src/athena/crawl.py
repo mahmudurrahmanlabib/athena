@@ -32,6 +32,7 @@ HTML_TYPES = ("text/html", "application/xhtml+xml")
 TEXT_TYPES = ("text/plain", "text/markdown")
 
 Guard = Callable[[str], Awaitable[None]]
+Progress = Callable[[str, dict[str, Any]], None]
 
 
 class CrawlError(Exception):
@@ -65,6 +66,9 @@ class CrawlResult:
     pages: list[Page] = field(default_factory=list)
     skipped: dict[str, str] = field(default_factory=dict)  # url -> why
     capped: bool = False  # stopped at page_cap, so pages not seen may still exist
+    # Pages skipped for a reason that may pass (a timeout, a dropped connection, HTTP 429 or 5xx). Pages not seen may
+    # still exist, so the crawl doesn't count as complete.
+    transient: int = 0
 
 
 @dataclass
@@ -130,8 +134,19 @@ class Crawler:
 
     # ----- the crawl ------------------------------------------------------------------
 
-    async def crawl(self, start_url: str, *, path_prefix: str | None = None) -> CrawlResult:
-        """Pages under start_url's site (and path_prefix, default: start_url's directory), sitemap URLs first."""
+    async def crawl(self, start_url: str, *, path_prefix: str | None = None, on_event: Progress | None = None) -> CrawlResult:
+        """Pages under start_url's site (and path_prefix, default: start_url's directory), sitemap URLs first.
+
+        `on_event(kind, data)` hears what happens as it happens (the learning page shows it): "sitemap" {found, cap},
+        "page" {url, title, read}, "skip" {url, why}. A failing listener never stops the crawl."""
+
+        def emit(kind: str, **data: Any) -> None:
+            if on_event is not None:
+                try:
+                    on_event(kind, data)
+                except Exception:  # noqa: BLE001  (progress is a nicety)
+                    log.debug("crawl progress listener failed", exc_info=True)
+
         start = normalize(start_url)
         if start is None:
             raise CrawlError(f"not an http(s) URL: {start_url}")
@@ -152,34 +167,52 @@ class Crawler:
                 return
             queue.append(url)
 
-        for url in await self._sitemap_urls(start, robots):
+        sitemap = await self._sitemap_urls(start, robots)
+        for url in sitemap:
             consider(url)
+        emit("sitemap", found=len(sitemap), queued=len(queue), cap=self.limits.page_cap)
 
         while queue and len(result.pages) < self.limits.page_cap:
             url = queue.pop(0)
             if robots is not None and not robots.can_fetch(self.user_agent, url):
                 result.skipped[url] = "robots.txt"
+                emit("skip", url=url, why="robots.txt")
                 continue
             try:
                 got = await self._get(url, origin=start)
             except CrawlError as e:
                 result.skipped[url] = str(e)
+                if isinstance(e.__cause__, (httpx.HTTPError, OSError)):  # not a refusal or an off-site redirect
+                    result.transient += 1
+                emit("skip", url=url, why=str(e))
                 continue
             if got.status != 200:
                 result.skipped[url] = f"HTTP {got.status}"
+                if got.status == 429 or got.status >= 500:
+                    result.transient += 1
+                emit("skip", url=url, why=f"HTTP {got.status}")
                 continue
             if got.url != url:
                 seen.add(got.url)
             page, links, follow, why = self._parse(got)
             if page is None:
                 result.skipped[url] = why
+                emit("skip", url=url, why=why)
             else:
                 result.pages.append(page)
+                emit("page", url=page.url, title=page.title, read=len(result.pages), queued=len(queue), markdown=page.markdown)
             if follow:
                 for link in links:
                     consider(link)
         result.capped = bool(queue) and len(result.pages) >= self.limits.page_cap
         return result
+
+    async def fetch(self, url: str) -> _Fetched:
+        """One GET of any URL (a logo, a brand page), with the SSRF guard on every hop and no redirect off its site."""
+        start = normalize(url)
+        if start is None:
+            raise CrawlError(f"not an http(s) URL: {url}")
+        return await self._get(start, origin=start)
 
     async def fetch_page(self, url: str) -> Page | None:
         """One page, re-fetched on its own (a web.changed event for a docs URL). Robots and the guard still apply."""

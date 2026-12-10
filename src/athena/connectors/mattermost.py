@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import Button, ChatBot, ChatMessage, Field, Posted, Row
+from .chat_bot import Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
 
 log = logging.getLogger("athena.mattermost")
 
@@ -93,7 +93,7 @@ class Mattermost(ChatBot):
         if outcome:
             attachment["text"] += f"\n\n{outcome}"
         else:
-            value = f"{draft['id']}:{draft['revision']}"
+            value = approval_key(draft)
             attachment["actions"] = [
                 {"id": "approve", "name": "Approve", "style": "primary", "integration": self._integration(APPROVE, value)},
                 {"id": "reject", "name": "Reject", "style": "danger", "integration": self._integration(REJECT, value)},
@@ -146,7 +146,12 @@ class Mattermost(ChatBot):
                  p.get("message", "")) for p in posts]
 
     async def lookup_email(self, user: str) -> str | None:
-        return (await self.api("GET", f"/users/{user}")).get("email") or None
+        """The email Mattermost reports, when the server verified it and the user isn't a guest. An unverified
+        address is only what someone typed, so it can't say who they are in Athena."""
+        u = await self.api("GET", f"/users/{user}")
+        if not u.get("email_verified") or "system_guest" in str(u.get("roles") or "").split():
+            return None
+        return u.get("email") or None
 
     async def open_reject_dialog(self, trigger: str, value: str, channel: str, message_id: str, thread: str | None) -> bool:
         return await self.open_dialog(trigger, REJECT_DIALOG, "Reject draft",

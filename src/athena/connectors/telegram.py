@@ -31,38 +31,77 @@ class Telegram(Connector):
         return [int(c) for c in self.setting("team_chat_ids", [])]
 
     async def _call(self, method: str, **payload: Any) -> Any:
+        payload = {k: v for k, v in payload.items() if v is not None}  # Telegram refuses a null reply_markup
         r = await self.http.post(f"{self.api}/{method}", json=payload)
-        r.raise_for_status()
-        data = r.json()
-        if not data.get("ok"):
-            raise RuntimeError(f"Telegram {method}: {data.get('description')}")
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        if r.is_error or not data.get("ok"):
+            # Telegram's own reason ("chat not found", "bot was blocked by the user", ...), never the URL: it holds the
+            # bot token, and httpx would put it in the error and so in the log.
+            reason = data.get("description") or f"HTTP {r.status_code}"
+            chat = payload.get("chat_id")
+            raise RuntimeError(f"Telegram {method}{f' to chat {chat}' if chat is not None else ''}: {reason}")
         return data.get("result")
 
     async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
                      kind: str | None = None) -> None:
+        """Every team chat (or the routed one) hears it. A chat that refuses it doesn't stop the others; only when every
+        chat refused it does this raise, so the dispatcher keeps the notice and tries again later."""
+        from .chat_bot import private
+
+        # Like Slack and Mattermost: the team chat sees the case, not the customer's email address or phone number.
+        text = private(text)
         markup = None
         if draft:
-            body = draft["body"] if len(draft["body"]) < 2500 else draft["body"][:2500] + "…"
-            text = (f"{text}\n\nCase: {draft.get('case_title') or draft.get('case_id') or '-'}\n"
-                    f"Reviewer note: {draft.get('internal_summary') or '-'}\n\n---\n{body}\n---\n{draft['console_url']}")
-            key = f"{draft['id']}:{draft['revision']}"
+            raw = private(draft["body"])
+            body = raw if len(raw) < 2500 else raw[:2500] + "…"
+            title = private(str(draft.get("case_title") or draft.get("case_id") or "-"))
+            note = private(str(draft.get("internal_summary") or "-"))
+            from .. import verification
+
+            checked = verification.card_line(draft.get("verification"))  # the claim check (features.draft_verification)
+            note += f"\n{private(checked)}" if checked else ""
+            text = f"{text}\n\nCase: {title}\nReviewer note: {note}\n\n---\n{body}\n---\n{draft['console_url']}"
+            if (link := draft.get("case_link")) and str(link.get("url") or "").startswith("http"):  # round 10
+                text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
+            from .chat_bot import approval_key
+
+            key = approval_key(draft)  # a:drf_…:rev:hash16 stays inside Telegram's 64 bytes
             markup = {"inline_keyboard": [[
                 {"text": "✅ Approve", "callback_data": f"a:{key}"},
                 {"text": "✖️ Reject", "callback_data": f"r:{key}"},
             ]]}
+        elif case and (link := case.get("link")) and str(link.get("url") or "").startswith("http"):  # round 10
+            text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
         picked = self.routes.pick(case, kind)
-        for chat in [int(picked)] if picked else self.team_chats:
-            await self._call("sendMessage", chat_id=chat, text=text[:4000], reply_markup=markup,
-                             link_preview_options={"is_disabled": True})
+        chats = [int(picked)] if picked else self.team_chats
+        failed: dict[int, str] = {}
+        for chat in chats:
+            try:
+                await self._call("sendMessage", chat_id=chat, text=text[:4000], reply_markup=markup,
+                                 link_preview_options={"is_disabled": True})
+            except Exception as e:  # noqa: BLE001  (one bad chat id must not keep the notice from the other chats)
+                failed[chat] = str(e)
+                log.warning("Telegram notice to chat %s failed: %s", chat, e)
+        if chats and len(failed) == len(chats):
+            reasons = "; ".join(dict.fromkeys(failed.values()))
+            raise RuntimeError(f"no team chat took it (chat {', '.join(str(c) for c in failed)}): {reasons}"[:600])
 
     async def poll(self) -> list[InboundEvent]:
         offset = int(self.cursor("offset", 0))
         updates = await self._call("getUpdates", offset=offset, timeout=0, allowed_updates=["message", "callback_query"])
         events: list[InboundEvent] = []
         for u in updates:
+            # Saved before the update is handled: one that fails is skipped next time instead of failing every poll.
             offset = max(offset, u["update_id"] + 1)
+            self.save_cursor("offset", offset)
             if "callback_query" in u:
-                await self._on_decision(u["callback_query"])
+                try:
+                    await self._on_decision(u["callback_query"])
+                except Exception:
+                    log.exception("Telegram button %s failed", u["update_id"])
             elif "message" in u and self.setting("customer_intake", False):
                 m = u["message"]
                 if m.get("chat", {}).get("id") in self.team_chats or not m.get("text"):
@@ -82,20 +121,39 @@ class Telegram(Connector):
         from ..dispatch import DispatchError
 
         tg_user = (cq.get("from") or {}).get("id")
+        # Answered first: Telegram lets a button be answered only for a short while, and an approval that delivers can
+        # take longer. A stale or already answered button makes this fail, which must not stop the decision.
+        try:
+            await self._call("answerCallbackQuery", callback_query_id=cq["id"], text="Working on it…")
+        except Exception as e:  # noqa: BLE001
+            log.warning("Telegram couldn't answer button %s: %s", cq.get("id"), e)
         reviewer = self.ctx.identity.find_by_chat("telegram", tg_user) if self.ctx.identity else None
         try:
-            verb, draft_id, rev = cq.get("data", "").split(":")
+            verb, draft_id, rev, *rest = cq.get("data", "").split(":")
+            shown = rest[0] if len(rest) == 1 else ""  # a button from before the hash was carried rejects, but can't approve
             if reviewer is None:
                 raise DispatchError("your Telegram account is not mapped to a reviewer")
             if verb == "a":
-                d = await self.ctx.dispatcher.approve(draft_id, reviewer.id, revision=int(rev), via="telegram")
+                d = await self.ctx.dispatcher.approve(draft_id, reviewer.id, revision=int(rev), content_hash=shown, via="telegram")
                 answer = f"Approved r{rev} — {d.status}"
             else:
                 await self.ctx.dispatcher.reject(draft_id, reviewer.id, note="Rejected from Telegram", via="telegram")
                 answer = "Rejected. Athena will rethink it."
         except (DispatchError, ValueError) as e:
             answer = f"Not done: {e}"
-        await self._call("answerCallbackQuery", callback_query_id=cq["id"], text=answer[:190], show_alert=True)
+        except Exception:
+            log.exception("Telegram decision on %s failed", cq.get("data"))
+            answer = "Not done: something went wrong. Open the draft in the console."
+        # The result goes back where the button was pressed, as a reply to the card.
+        message = cq.get("message") or {}
+        chat = (message.get("chat") or {}).get("id")
+        if chat is None:
+            return
+        try:
+            await self._call("sendMessage", chat_id=chat, text=answer[:4000], reply_to_message_id=message.get("message_id"),
+                             link_preview_options={"is_disabled": True})
+        except Exception as e:  # noqa: BLE001
+            log.warning("Telegram couldn't say how button %s went: %s", cq.get("id"), e)
 
     async def deliver(self, d: Delivery) -> str:
         if not d.thread_ref:

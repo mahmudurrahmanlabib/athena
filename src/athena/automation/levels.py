@@ -25,9 +25,9 @@ if TYPE_CHECKING:
 
 # Draft kinds and the level they're created at by default (dispatch, supervisor, tools).
 DRAFT_DEFAULTS = {
-    "ack": Level.TEMPLATED, "survey": Level.TEMPLATED, "dev_issue": Level.TEMPLATED, "notice": Level.TEMPLATED,
+    "ack": Level.TEMPLATED, "survey": Level.TEMPLATED, "dev_issue": Level.CUSTOMER, "notice": Level.TEMPLATED,
     "reply": Level.CUSTOMER, "info_request": Level.CUSTOMER, "resolution": Level.CUSTOMER, "followup": Level.CUSTOMER,
-    "community_reply": Level.CUSTOMER, "review_invite": Level.CUSTOMER,
+    "community_reply": Level.CUSTOMER, "review_invite": Level.CUSTOMER, "no_reply": Level.CUSTOMER,
 }
 
 
@@ -86,7 +86,8 @@ class ActionLevels:
 
     def catalog(self) -> dict[str, int]:
         """Every action a product can override, with its default level."""
-        actions = {name: int(t.level) for name, t in self.athena.toolbox.tools.items()}
+        # A person's own setup changes from chat (chatsetup.py) aren't about a product's cases, so a level can't apply.
+        actions = {name: int(t.level) for name, t in self.athena.toolbox.tools.items() if t.source != "setup"}
         actions.update({f"draft:{k}": int(v) for k, v in DRAFT_DEFAULTS.items()})
         return dict(sorted(actions.items()))
 

@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{#- Athena is on duty (design: OnDuty): the console home for Admins, Leads and Viewers. `o` is overview.overview(). -#}
+{% block title %}Overview{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
+{% block content %}
+{%- set st = o.stats %}
+<div class="ov">
+  {% if model_callout %}{{ ui.callout(model_callout.text, 'warn', title=model_callout.title) }}{% endif %}
+
+  <div class="ov-head">
+    <div>
+      <h1>{{ o.greeting }}{% if o.first_name %}, {{ o.first_name }}{% endif %}</h1>
+      <p>{{ o.scope_line }}</p>
+    </div>
+    <span class="ov-duty {{ {'on': '', 'waiting': 'warn', 'late': 'bad'}[o.duty.state] }}" role="status"><span class="dot" aria-hidden="true"></span>{{ o.duty.label }}</span>
+  </div>
+
+  <section class="ov-stats" aria-label="Today">
+    <div class="stat"><span class="tile accent">{{ ui.icon('inbox', 18) }}</span><span>Cases taken in</span><b>{{ st.cases_in }}</b><span class="stat-sub">today</span></div>
+    <div class="stat"><span class="tile accent">{{ ui.icon('edit', 18) }}</span><span>Drafts written</span><b>{{ st.drafts_written }}{% if st.waiting %} <small>{{ st.waiting }} waiting</small>{% endif %}</b><span class="stat-sub">today</span></div>
+    <div class="stat"><span class="tile accent">{{ ui.icon('clock', 18) }}</span><span>Inside SLA</span>
+      <b>{% if st.sla.percent is not none %}{{ st.sla.percent }}%{% else %}–{% endif %}</b>
+      {% if st.sla.percent is not none %}<span class="fx-kpi-line" aria-hidden="true"><i style="width:{{ st.sla.percent }}%"></i></span>{% endif %}
+      <span class="stat-sub">{% if st.sla.due %}{{ st.sla.inside }} of {{ st.sla.due }} first replies within {{ st.sla.minutes|round|int }} min{% else %}No first reply due yet today{% endif %}</span></div>
+    <div class="stat"><span class="tile accent">{{ ui.icon('book', 18) }}</span><span>Knowledge verified</span><b>{{ st.knowledge_verified }}{% if st.knowledge_to_review %} <small class="warn">{{ st.knowledge_to_review }} to review</small>{% endif %}</b><span class="stat-sub">entries</span></div>
+  </section>
+
+  <div class="ov-row">
+    <section class="card ov-wide" aria-labelledby="ov-conv">
+      <div class="card-head"><h2 id="ov-conv">Conversations today</h2><span class="pill muted">By hour</span></div>
+      {% if o.by_hour.total %}
+      {#- an area chart of the same hourly counts: one point per hour, the last one is now -#}
+      {%- set pts = o.by_hour.bars %}{% set n = pts|length %}{% set W = 600 %}{% set H = 160 %}
+      {%- set xs = [] %}{% set ys = [] %}
+      {%- for b in pts %}{% set _ = xs.append((loop.index0 * W / ([n - 1, 1]|max))|round(1)) %}{% set _ = ys.append((H - 6 - b.height / 100 * (H - 22))|round(1)) %}{% endfor %}
+      {%- set ns = namespace(d='M ' ~ xs[0] ~ ' ' ~ ys[0]) %}
+      {%- for i in range(1, n) %}{% set mx = ((xs[i - 1] + xs[i]) / 2)|round(1) %}{% set ns.d = ns.d ~ ' C ' ~ mx ~ ' ' ~ ys[i - 1] ~ ' ' ~ mx ~ ' ' ~ ys[i] ~ ' ' ~ xs[i] ~ ' ' ~ ys[i] %}{% endfor %}
+      <div class="fx-area" role="img" aria-label="{{ o.by_hour.total }} customer messages today; the busiest hour had {{ o.by_hour.max }}">
+        <svg viewBox="0 0 {{ W }} {{ H }}" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="ovArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8B6CFF" stop-opacity=".55"/><stop offset="1" stop-color="#8B6CFF" stop-opacity="0"/></linearGradient></defs>
+          {% for g in (0.25, 0.5, 0.75) %}<line x1="0" x2="{{ W }}" y1="{{ (H * g)|round(1) }}" y2="{{ (H * g)|round(1) }}" class="grid"/>{% endfor %}
+          <path d="{{ ns.d }} L {{ xs[-1] }} {{ H }} L 0 {{ H }} Z" fill="url(#ovArea)"/>
+          <path d="{{ ns.d }}" class="line"/>
+        </svg>
+        <span class="fx-area-now" style="left:{{ (xs[-1] / W * 100)|round(2) }}%;top:{{ (ys[-1] / H * 100)|round(2) }}%" title="{{ pts[-1].label }} · {{ pts[-1].count }}"></span>
+      </div>
+      {%- set step = ((n + 5) // 6) or 1 %}
+      <div class="fx-area-axis" aria-hidden="true">{% for b in pts %}{% if loop.index0 % step == 0 or loop.last %}<span style="left:{{ (loop.index0 / ([n - 1, 1]|max) * 100)|round(2) }}%"{% if loop.first %} class="first"{% elif loop.last %} class="last"{% endif %}>{{ b.label }}</span>{% endif %}{% endfor %}</div>
+      {% else %}
+      {{ ui.empty("No customer messages yet today", "Each message that arrives shows here by the hour it came in.", "message-square") }}
+      {% endif %}
+    </section>
+
+    <section class="card ov-narrow" aria-labelledby="ov-wait">
+      <div class="card-head"><h2 id="ov-wait">Waiting for you</h2><a href="/approvals">View all</a></div>
+      {% if o.waiting_for_you or o.incidents %}
+      <ul class="ov-wait">
+        {%- set inc = o.incidents[:2] %}
+        {% for i in inc %}
+        <li><a href="/inbox"><span class="tile">{{ ui.icon('alert-triangle', 16) }}</span><span class="row-main"><span class="row-title">{{ i.title }}</span><span class="row-meta">{{ 'Outage' if i.severity in ('sev1', 'sev2') else 'Incident' }} · {{ i.status }}</span></span><span class="row-end">{{ ui.tag(i.severity, 'muted') }}</span></a></li>
+        {% endfor %}
+        {% for d in o.waiting_for_you[:[3 - inc|length, 1]|max] %}
+        <li><a href="{{ d.href }}"><span class="tile">{{ ui.icon('send' if d.kind in ('reply', 'followup', 'community_reply') else 'git-branch' if d.kind == 'dev_issue' else 'zap', 16) }}</span><span class="row-main"><span class="row-title">{{ d.title }}</span><span class="row-meta">{{ d.level_words }}{% if d.meta %} · {{ d.meta }}{% endif %}</span></span><span class="row-end">{{ ui.tag('L' ~ d.level) }}</span></a></li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      {{ ui.empty("Nothing waits for you", "Drafts that need your approval and open incidents show here.", "check-circle") }}
+      {% endif %}
+    </section>
+  </div>
+
+  {% if o.team and (o.team.owners or o.team.replies) %}
+  <div class="ov-row">
+    <section class="card ov-wide" aria-labelledby="ov-team">
+      <div class="card-head"><h2 id="ov-team">Who's on what</h2><span class="pill muted">Customers waiting now · replies in {{ o.team.days }} days</span></div>
+      <div class="ov-team">
+        <ul class="list">
+          {% for r in o.team.owners %}<li><span class="row"><span class="row-main"><span class="row-title">{{ r.name }}</span><span class="row-meta">{{ r.waiting }} waiting · oldest {{ r.oldest_words }}</span></span>{% if not r.who %}<span class="row-end">{{ ui.pill('Nobody owns these', 'warn') }}</span>{% endif %}</span></li>
+          {% else %}<li><span class="row"><span class="row-main"><span class="row-title">Nobody is waiting on the team</span></span></span></li>{% endfor %}
+        </ul>
+        {% if o.team.replies %}
+        <table class="ov-replies"><thead><tr><th>Replied</th><th>Replies</th><th>Median wait</th><th>Inside target</th></tr></thead><tbody>
+          {% for r in o.team.replies %}<tr><td>{{ r.name }}</td><td>{{ r.replies }}</td><td>{{ r.median_words or '—' }}</td><td>{{ (r.within_pct ~ '%') if r.within_pct is not none else '—' }}</td></tr>{% endfor %}
+        </tbody></table>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+  {% endif %}
+  <div class="ov-row">
+    {%- set ck = o.checklist %}
+    <section class="card ov-third" aria-labelledby="ov-better">
+      <div class="ov-check">
+        {{ ui.ring(ck.done, ck.total, 'of ' ~ ck.total ~ ' done', tone='violet') }}
+        <div class="stack" style="flex:1 1 160px;min-width:0">
+          <h2 id="ov-better" class="mt-0" style="margin:0">Make Athena better</h2>
+          {%- set open_items = ck['items']|rejectattr('done')|list %}{% set done_items = ck['items']|selectattr('done')|list %}
+          <ul>
+            {% for i in open_items %}
+            <li><a href="{{ i.href }}"><span class="circle" aria-hidden="true"></span>{{ i.label }}</a></li>
+            {% endfor %}
+            {% for i in done_items[-1:] %}
+            <li><span class="done">{{ ui.icon('check-circle', 16) }}<s>{{ i.label }}</s></span></li>
+            {% endfor %}
+            {% if done_items|length > 1 %}<li><details class="fx-more-done"><summary>+{{ done_items|length - 1 }} more done</summary><ul>{% for i in done_items[:-1] %}<li><span class="done">{{ ui.icon('check-circle', 16) }}<s>{{ i.label }}</s></span></li>{% endfor %}</ul></details></li>{% endif %}
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="card ov-third" aria-labelledby="ov-hats">
+      <h2 id="ov-hats" style="margin:0">Hats worn today</h2>
+      {% if o.hats %}
+      <ul class="ov-hats">
+        {% for h in o.hats %}<li><span>{{ h.label }}</span><span class="bar" aria-hidden="true"><i style="width:{{ [h.width, 3]|max }}%"></i></span><span>{{ h.count }}</span></li>{% endfor %}
+      </ul>
+      {% else %}
+      <p class="note mb-0">Nothing yet today. Triage, replies, investigations, engineering issues, incidents and knowledge each count here as Athena does them.</p>
+      {% endif %}
+    </section>
+
+    {%- set sys = o.system %}
+    <section class="card ov-third" aria-labelledby="ov-sys">
+      <div class="card-head"><h2 id="ov-sys">System status</h2>{% if (can(me, 'see_all') or can(me, 'connections')) and route_exists(request, '/settings/health') %}<a href="/settings/health">Health</a>{% endif %}</div>
+      <span class="ov-headline{{ ' bad' if not sys.ok }}">{{ ui.icon('check-circle' if sys.ok else 'alert-triangle', 16) }}{{ sys.headline }}</span>
+      <ul class="ov-sys">
+        {% for r in sys.rows %}
+        <li class="{{ '' if r.ok else 'bad' }}">{% if r.brand %}{{ ui.brand_tile(r.brand, 24) }}{% else %}<span class="tile">{{ ui.icon(r.icon, 14) }}</span>{% endif %}<span class="name">{{ r.name }}</span><span class="when">{{ r.value }}</span></li>
+        {% endfor %}
+      </ul>
+    </section>
+  </div>
+
+</div>
+{% endblock %}

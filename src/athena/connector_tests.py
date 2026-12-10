@@ -10,12 +10,13 @@ from __future__ import annotations
 import asyncio
 import imaplib
 import smtplib
-import ssl
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .connector_forms import telegram_minus_hint
+from .connectors.email import tls_context
 from .db import now
 
 if TYPE_CHECKING:
@@ -96,7 +97,9 @@ async def _telegram(conn: Any, send: bool) -> TestResult:
         r = await conn.http.get(f"{conn.api}/getChat", params={"chat_id": chat_id}, timeout=TIMEOUT)
         (chats if r.status_code == 200 and r.json().get("ok") else missing).append(chat_id)
     if missing:
-        return TestResult(False, f"@{bot} can't see team chat {', '.join(map(str, missing))}: add the bot to it", {"bot": bot})
+        hint = telegram_minus_hint(missing)
+        return TestResult(False, f"@{bot} can't see team chat {', '.join(map(str, missing))}: " + (hint or "add the bot to it"),
+                          {"bot": bot})
     if send and chats:
         await conn.notify("Athena connection test: this chat will get approvals and alerts.")
     return TestResult(True, f"signed in as @{bot}" + (f", {len(chats)} team chat(s) reachable" if chats else ", no team_chat_ids yet"),
@@ -182,7 +185,9 @@ async def _github(conn: Any, send: bool) -> TestResult:
 async def _email(conn: Any, send: bool) -> TestResult:
     def check() -> dict[str, Any]:
         out: dict[str, Any] = {}
-        imap = imaplib.IMAP4_SSL(conn.setting("imap_host", required=True), int(conn.setting("imap_port", 993)), timeout=TIMEOUT)
+        context = tls_context(conn)
+        imap = imaplib.IMAP4_SSL(conn.setting("imap_host", required=True), int(conn.setting("imap_port", 993)), ssl_context=context,
+                                 timeout=TIMEOUT)
         try:
             imap.login(conn.setting("username", required=True), conn.setting("password", required=True))
             status, _ = imap.select(conn.setting("folder", "INBOX"), readonly=True)
@@ -192,11 +197,11 @@ async def _email(conn: Any, send: bool) -> TestResult:
                 imap.logout()
             except Exception:
                 pass
-        port = int(conn.setting("smtp_port", 587))
-        cls = smtplib.SMTP_SSL if port == 465 else smtplib.SMTP
-        with cls(conn.setting("smtp_host", required=True), port, timeout=TIMEOUT) as smtp:
+        port, host = int(conn.setting("smtp_port", 587)), conn.setting("smtp_host", required=True)
+        with (smtplib.SMTP_SSL(host, port, timeout=TIMEOUT, context=context) if port == 465
+              else smtplib.SMTP(host, port, timeout=TIMEOUT)) as smtp:
             if port != 465:
-                smtp.starttls(context=ssl.create_default_context())
+                smtp.starttls(context=context)
             smtp.login(conn.setting("username", required=True), conn.setting("password", required=True))
             out["smtp"] = "OK"
         return out
@@ -228,7 +233,7 @@ async def _urls(conn: Any, urls: list[str], what: str) -> TestResult:
 
 @tester("feeds")
 async def _feeds(conn: Any, send: bool) -> TestResult:
-    feeds = conn.setting("feeds", []) or []
+    feeds = [f for f in conn.setting("feeds", []) or [] if not (isinstance(f, dict) and f.get("enabled") is False)]
     return await _urls(conn, [f["url"] if isinstance(f, dict) else str(f) for f in feeds], "feeds")
 
 

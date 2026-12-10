@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import re
 
 import pytest
+import yaml
 
 from athena import banner, cli
 from athena.config import load_config
@@ -123,3 +125,22 @@ def test_doctor_finds_the_device_config_from_anywhere(tmp_path, clean_env, capsy
     cli.main(["doctor"])
     out = capsys.readouterr().out
     assert f"config {tmp_path / 'home' / 'athena.yaml'} (found)" in out and "web token set" in out
+
+
+def test_doctor_counts_accounts_that_approve_instead_of_athena_yaml_reviewers(tmp_path, clean_env, capsys):
+    """With accounts on, people approve with their own accounts (Settings → People): an empty `reviewers:` in
+    athena.yaml is fine, and the doctor says how many accounts approve instead of "no reviewers" (round 9)."""
+    clean_env.setenv("ATHENA_HOME", str(tmp_path / "home"))
+    clean_env.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    clean_env.chdir(tmp_path)
+    cli.main(["init"])
+    cfg = tmp_path / "home" / "athena.yaml"
+    data = yaml.safe_load(cfg.read_text())
+    data["reviewers"], data["features"] = [], {**(data.get("features") or {}), "accounts": True}
+    cfg.write_text(yaml.safe_dump(data, sort_keys=False))
+    cli.main(["users", "add", "ada@example.com", "--role", "admin"])
+    capsys.readouterr()
+    with contextlib.suppress(SystemExit):
+        cli.main(["doctor"])
+    out = capsys.readouterr().out
+    assert "no reviewers" not in out and "1 account approve customer messages (up to L5)" in out

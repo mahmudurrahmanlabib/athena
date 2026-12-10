@@ -9,6 +9,8 @@ the browser out here too. While Athena says the password must change, only the c
 The dashboard bridge (athena.py) sends the same token, so Athena answers as that person, with their access.
 With ATHENA_CONSOLE_COOKIE (Athena's console published on this same host), the token is also set as Athena's own
 session cookie, so one sign-in opens both; signing out here ends the session for both.
+There is no password reset here: the sign-in page's "Forgot your password?" asks the person to ask an Admin, and
+names the Admins when Athena lists them (`/api/account/admins`, open before sign-in, names only).
 Athena-specific, and kept in this file so upstream merges stay easy; server.py only calls in.
 """
 from __future__ import annotations
@@ -32,14 +34,22 @@ NO_STORE = {"Cache-Control": "no-store"}
 DEFAULT_MAX_AGE = 60 * 60 * 24 * 7
 # What a signed-in person who must change their password may still reach (besides server.OPEN_PATHS and /assets/).
 DURING_CHANGE = {"/api/logout", "/api/account/password"}
+OPEN = {"/api/account/admins"}  # before sign-in too: who to ask for a new password
+# Sign-in answers that aren't a wrong guess, so they don't count against this server's limit: a right password
+# waiting for its code, and a right temporary password that expired (only an Admin can issue a new one).
+NOT_A_WRONG_TRY = {"otp_required", "temp_expired"}
+ADMINS_SECONDS = 300  # how long Athena's list of Admins is kept
+MAX_ADMINS = 20
 SESSIONS = web.AppKey("athena_sessions", dict)  # sha256(token) -> (checked at, Athena's session answer)
+ADMINS = web.AppKey("athena_admins", dict)  # "at" -> when asked, "names" -> what Athena answered
 SETTINGS = web.AppKey("athena_auth_settings", Settings)
 
 
 def setup(app: web.Application, settings: Settings) -> None:
     app[SESSIONS] = {}
+    app[ADMINS] = {}
     app[SETTINGS] = settings
-    app.add_routes([web.post("/api/account/password", change_password)])
+    app.add_routes([web.post("/api/account/password", change_password), web.get("/api/account/admins", admins)])
 
 
 def enabled(settings: Settings) -> bool:
@@ -65,6 +75,7 @@ async def _call(request: web.Request, method: str, path: str, *, token: str | No
                 body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
     """Ask Athena. The browser's address goes along as X-Forwarded-For, so Athena's sign-in limit and login log see
     the person, not this server (Athena believes it when web.trusted_proxies lists this server)."""
+    from .athena import CONFIG_HEADER, note_config
     from .server import _client_ip
 
     settings = request.app[SETTINGS]
@@ -77,7 +88,9 @@ async def _call(request: web.Request, method: str, path: str, *, token: str | No
             data = await answer.json(content_type=None)
         except (ValueError, aiohttp.ContentTypeError):
             data = {}
-        return answer.status, data if isinstance(data, dict) else {}
+        version = answer.headers.get(CONFIG_HEADER)
+    await note_config(request.app, version)  # Athena's settings changed: its agents restart when idle
+    return answer.status, data if isinstance(data, dict) else {}
 
 
 def _error(status: int, message: str, code: str | None = None) -> web.Response:
@@ -117,15 +130,19 @@ def forget(app: web.Application, token: str | None) -> None:
 
 
 def token_of(request: web.Request) -> str:
+    """This server's session cookie; else, with ATHENA_CONSOLE_COOKIE, the console's own session (signed in there, so
+    the chat inside the console needs no second sign-in). Athena checks either token the same way."""
     from .server import COOKIE
 
-    return request.cookies.get(COOKIE, "")
+    token = request.cookies.get(COOKIE, "")
+    shared = request.app[SETTINGS].athena_console_cookie
+    return token or (request.cookies.get(shared, "") if shared else "")
 
 
 async def guard(request: web.Request, open_paths: set[str]) -> web.Response | None:
     """For server.guard in athena mode: None lets the request through; otherwise the refusal to send."""
     path = request.path
-    if path in open_paths or path.startswith("/assets/"):
+    if path in open_paths or path in OPEN or path.startswith("/assets/"):
         return None
     try:
         session = await session_of(request, token_of(request))
@@ -143,7 +160,8 @@ async def guard(request: web.Request, open_paths: set[str]) -> web.Response | No
 def _public(session: dict[str, Any] | None, settings: Settings) -> dict[str, Any]:
     return {"mode": "athena", "password_required": True, "email_required": True, "signed_in": session is not None,
             "must_change_password": bool(session and session.get("must_change_password")),
-            "user": (session or {}).get("user"), "console_url": settings.athena_console_url or None}
+            "user": (session or {}).get("user"), "console_url": settings.athena_console_url or None,
+            "one_sign_in": bool(settings.athena_console_cookie)}
 
 
 async def session_state(request: web.Request) -> web.Response:
@@ -194,13 +212,39 @@ async def login(request: web.Request) -> web.Response:
             response.set_cookie(settings.athena_console_cookie, token, max_age=max_age, path="/", **server._cookie_options(request))
         return response
     code = str(data.get("code") or "")
-    if status in (401, 429):
-        if code != "otp_required":  # a right password waiting for its code isn't a wrong try
+    if status in (401, 403, 429) and (status != 403 or code):
+        if code not in NOT_A_WRONG_TRY:
             tries[ip] = [*recent, now]
             await asyncio.sleep(1)
+        if code == "temp_expired":
+            return _error(status, "Your temporary password has expired. Ask an Admin for a new one.", code)
         return _error(status, str(data.get("error") or "Wrong email or password."), code or None)
     log.warning("Athena answered %s to a sign-in", status)
     return _error(502, f"Athena answered {status}")
+
+
+async def admins(request: web.Request) -> web.Response:
+    """The names of Athena's Admins, for "Forgot your password?": only an Admin can reset one. Names only, kept for a
+    few minutes. An Athena that doesn't list them (or doesn't answer) gives an empty list, and the page says
+    "an Admin" instead."""
+    if not enabled(request.app[SETTINGS]):
+        return _error(404, "only with AUTH_MODE=athena")
+    cache, now = request.app[ADMINS], time.monotonic()
+    if "names" not in cache or now >= cache["until"]:
+        names: list[str] = []
+        keep = ADMINS_SECONDS
+        try:
+            status, data = await _call(request, "GET", "/api/auth/admins")
+            listed = data.get("admins") if status == 200 else None
+            for item in listed if isinstance(listed, list) else []:
+                name = item.get("name") if isinstance(item, dict) else item
+                if isinstance(name, str) and name.strip() and len(names) < MAX_ADMINS:
+                    names.append(" ".join(name.split())[:80])
+        except (aiohttp.ClientError, TimeoutError, web.HTTPException) as exc:
+            log.warning("couldn't list Athena's Admins: %s", type(exc).__name__)
+            keep = 30  # Athena is away: ask again soon, but not for every visitor
+        cache.update(until=now + keep, names=names)
+    return web.json_response({"admins": cache["names"]}, headers=NO_STORE)
 
 
 async def logout(request: web.Request) -> web.Response:

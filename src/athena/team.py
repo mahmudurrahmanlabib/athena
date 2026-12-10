@@ -21,9 +21,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from . import permissions
 from .connectors.chat_bot import Button, ChatBot, ChatMessage, Field, Row, private
 from .db import Approval, Case, Draft, Knowledge, QuestLog, ScheduledJob, TeamMember, now
 from .events import OPEN_STATUSES
+from .goals import QUEST_POINTS, log_quest
 from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
@@ -32,8 +34,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("athena.team")
 
-# Points per quest kind: a fixed table for now. Goals and gamification (R16) tune it later.
-POINTS = {"approval": 10, "sla": 15, "followup": 5, "knowledge": 5, "work": 10}
+# Points per quest kind come from goals.py: only outcomes earn points, so approving, first responses and follow-ups
+# earn nothing on their own (decision 6). The console's quests (goals.quests_for) use the same rows and keys.
+POINTS = QUEST_POINTS
 MAX_QUESTS = 10
 NOTIFY_LEVELS = ("all", "important", "briefing")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -53,6 +56,11 @@ HELP = ("Here's what I understand in this DM:\n"
         "Anything else is a question for me.")
 
 
+def _ref(case: Case) -> str:
+    """How a person knows the case: the helpdesk's number (FreeScout #12345) when there is one (round 10)."""
+    return f"#{case.external_number}" if case.external_number else case.id
+
+
 @dataclass
 class Quest:
     key: str
@@ -60,7 +68,7 @@ class Quest:
     title: str
     ref: str
     url: str | None = None
-    draft_value: str | None = None  # draft_id:revision, for an Approve button
+    draft_value: str | None = None  # revision:hash16 of the draft the quest names, pinned on its Approve button
 
     @property
     def points(self) -> int:
@@ -116,9 +124,44 @@ def local(member: TeamMember, at: datetime) -> datetime:
     return at.replace(tzinfo=UTC).astimezone(ZoneInfo(member.timezone))
 
 
+def shift_minutes(member: TeamMember, weekday: int) -> tuple[int, int]:
+    """(start, end) in local minutes on a weekday. Weekends may have their own hours (`setup.weekend_hours`, copied from
+    the person's profile by agent_setup.sync_team_member)."""
+    weekend = (member.setup or {}).get("weekend_hours") if weekday >= 5 else None
+    if isinstance(weekend, dict) and weekend.get("start") and weekend.get("end"):
+        return _minutes(weekend["start"]), _minutes(weekend["end"])
+    return _minutes(member.work_start), _minutes(member.work_end)
+
+
+def day_ranges(member: TeamMember, weekday: int) -> list[tuple[int, int]]:
+    """The ranges that start on a weekday, in local minutes from that midnight (an overnight one ends past 1440), earliest
+    first. From the person's own schedule when their profile was copied here (`setup.schedule`, by
+    agent_setup.sync_team_member: any days, split and overnight shifts), else the DM's own days with one start and end."""
+    schedule = (member.setup or {}).get("schedule")
+    if isinstance(schedule, dict):
+        out = []
+        for pair in schedule.get(str(weekday)) or []:
+            try:
+                s, e = _minutes(pair[0]), _minutes(pair[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            out.append((s, e if e > s else e + 1440))
+        return sorted(out)
+    if weekday not in member.work_days:
+        return []
+    start, end = shift_minutes(member, weekday)
+    return [(start, end)] if end > start else []
+
+
+def overnight_tail(member: TeamMember, weekday: int) -> list[tuple[int, int]]:
+    """Yesterday's overnight ranges as they run into this weekday: (0, end)."""
+    return [(0, e - 1440) for _, e in day_ranges(member, (weekday - 1) % 7) if e > 1440]
+
+
 def on_shift(member: TeamMember, at: datetime) -> bool:
     t = local(member, at)
-    return t.weekday() in member.work_days and _minutes(member.work_start) <= t.hour * 60 + t.minute < _minutes(member.work_end)
+    minute = t.hour * 60 + t.minute
+    return any(s <= minute < e for s, e in overnight_tail(member, t.weekday()) + day_ranges(member, t.weekday()))
 
 
 def paused(member: TeamMember, at: datetime) -> bool:
@@ -150,6 +193,9 @@ class TeamDesk:
     def _save(self, member_id: str, **fields: Any) -> TeamMember:
         with self.db.session() as s:
             m = s.get(TeamMember, member_id)
+            if {"work_days", "work_start", "work_end"} & set(fields) and "setup" not in fields:
+                # hours typed in the DM take over from the copy of their profile's schedule
+                m.setup = {k: v for k, v in (m.setup or {}).items() if k != "schedule"}
             for k, v in fields.items():
                 setattr(m, k, v)
             return m
@@ -274,6 +320,12 @@ class TeamDesk:
                                   Button("Change…", "athena_setup_change", member.id)])])
 
     def _hours_text(self, m: TeamMember) -> str:
+        schedule = (m.setup or {}).get("schedule")
+        if isinstance(schedule, dict):  # their profile's week (any days, a range or more each)
+            from .profile import describe_schedule, normalize_schedule
+
+            week = describe_schedule(normalize_schedule({int(k): v for k, v in schedule.items() if str(k).isdigit()}))
+            return f"- Time zone: *{m.timezone}*\n- Hours: *{week}*\n- Briefing at: *{m.briefing_time}*"
         return (f"- Time zone: *{m.timezone}*\n- Working days: *{days_text(m.work_days)}*\n"
                 f"- Hours: *{m.work_start}–{m.work_end}*\n- Briefing at: *{m.briefing_time}*")
 
@@ -381,6 +433,23 @@ class TeamDesk:
             await self._ask_hours(bot, channel, member, self.athena.identity.get(member.principal_id))
         elif action.startswith("athena_quest_"):
             await self._quest_action(bot, member, user, action.removeprefix("athena_quest_"), value, channel)
+        elif action in ("athena_sla_take", "athena_sla_mine", "athena_sla_pass"):
+            await self._sla_action(bot, member, action.removeprefix("athena_sla_"), value, channel)
+
+    async def _sla_action(self, bot: ChatBot, member: TeamMember, verb: str, case_id: str, channel: str) -> None:
+        """Take it, I'm on it, Not me on an SLA nudge (owner_sla.py)."""
+        from . import owner_sla
+
+        try:
+            if verb == "take":
+                said = await owner_sla.take(self.athena, case_id, member.principal_id)
+            elif verb == "mine":
+                said = owner_sla.claim(self.athena, case_id, member.principal_id)
+            else:
+                said = await owner_sla.pass_on(self.athena, case_id, member.principal_id)
+        except owner_sla.SlaError as e:
+            said = str(e)
+        await self._say(bot, channel, said)
 
     def check_dialog(self, callback: str, values: dict[str, str]) -> dict[str, str]:
         if callback != SETUP_DIALOG:
@@ -425,25 +494,26 @@ class TeamDesk:
             for d in s.scalars(_drafts_in(scope, select(Draft).where(Draft.status == "pending", Draft.required_level <= who.max_level))
                                .order_by(Draft.created_at).limit(MAX_QUESTS)):
                 out.append(Quest(f"approval:{d.id}", "approval", f"Approve or reject {d.kind} {d.id} r{d.revision}"
-                                 + (f" on {d.case_id}" if d.case_id else ""), d.id, f"{base}/drafts/{d.id}", f"{d.id}:{d.revision}"))
+                                 + (f" on {d.case_id}" if d.case_id else ""), d.id, f"{base}/drafts/{d.id}",
+                                 f"{d.revision}:{d.content_hash[:16]}"))
             mine = self._mine(who)
             near = at - timedelta(minutes=policy.first_response_minutes / 2)
             for c in s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
                                                                      Case.first_response_at.is_(None), Case.created_at <= near, mine))
                                .order_by(Case.created_at).limit(MAX_QUESTS)):
-                out.append(Quest(f"sla:{c.id}", "sla", f"First response on {c.id} \"{c.title[:80]}\" is due", c.id, f"{base}/cases/{c.id}"))
+                out.append(Quest(f"sla:{c.id}", "sla", f"First response on {_ref(c)} \"{c.title[:80]}\" is due", c.id, f"{base}/cases/{c.id}"))
             for job, case in s.execute(scope.filter_cases(select(ScheduledJob, Case).join(Case, Case.id == ScheduledJob.case_id).where(
                     ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")),
                     ScheduledJob.due_at < day_end, mine)).order_by(ScheduledJob.due_at).limit(MAX_QUESTS)):
-                out.append(Quest(f"followup:{job.id}", "followup", f"Follow-up on {case.id} \"{case.title[:80]}\" goes out today",
+                out.append(Quest(f"followup:{job.id}", "followup", f"Follow-up on {_ref(case)} \"{case.title[:80]}\" goes out today",
                                  job.id, f"{base}/cases/{case.id}"))
             background = getattr(self.athena, "background", None)
-            waiting = background.waiting() if background is not None and who.role != "operator" else []
+            waiting = background.waiting() if background is not None and permissions.allows(who, "work_cases") else []
             if waiting:  # Settings → Background is waiting for engineers: the cases Athena didn't work itself (PRD R17)
                 for c in s.scalars(scope.filter_cases(select(Case).where(Case.id.in_(waiting))).limit(MAX_QUESTS)):
-                    out.append(Quest(f"work:{c.id}", "work", f"Work {c.id} \"{c.title[:80]}\" in your Claude (Athena is waiting)", c.id,
+                    out.append(Quest(f"work:{c.id}", "work", f"Work {_ref(c)} \"{c.title[:80]}\" in your Claude (Athena is waiting)", c.id,
                                      f"{base}/cases/{c.id}"))
-            if who.max_level >= 3:
+            if permissions.allows(who, "knowledge"):
                 for k in s.scalars(scope.filter_knowledge(select(Knowledge).where(Knowledge.org_id == org, Knowledge.status == "proposed"))
                                    .order_by(Knowledge.created_at).limit(3)):
                     out.append(Quest(f"knowledge:{k.id}", "knowledge", f"Verify or reject knowledge \"{k.title[:80]}\"", k.id, f"{base}/knowledge"))
@@ -452,18 +522,13 @@ class TeamDesk:
     @staticmethod
     def _mine(who: Principal) -> Any:
         """Cases that are someone's to answer: assigned to them, and for leads also the unassigned ones."""
-        if who.role in ("lead", "admin"):
+        if permissions.triages_unassigned(who):
             return or_(Case.assignee == who.id, Case.assignee.is_(None))
         return Case.assignee == who.id
 
     def _log_quests(self, who: Principal, day: str, quests: list[Quest]) -> dict[str, QuestLog]:
         for q in quests:
-            try:
-                with self.db.session() as s:
-                    s.add(QuestLog(principal_id=who.id, day=day, quest_key=q.key, kind=q.kind, title=q.title[:500],
-                                   ref=q.ref, points=q.points))
-            except IntegrityError:
-                pass
+            log_quest(self.db, who.id, day, q.key, q.kind, q.ref, q.title, q.points)
         with self.db.session() as s:
             return {r.quest_key: r for r in s.scalars(select(QuestLog).where(QuestLog.principal_id == who.id, QuestLog.day == day))}
 
@@ -488,17 +553,18 @@ class TeamDesk:
         return False
 
     async def _quest_action(self, bot: ChatBot, member: TeamMember, user: str, verb: str, value: str, channel: str) -> None:
+        value, _, pinned = value.partition(":")  # Approve carries revision:hash16 after the quest's id
         with self.db.session() as s:
             q = s.get(QuestLog, value)
         if q is None or q.principal_id != member.principal_id:
             await self._say(bot, channel, "That quest isn't yours.")
             return
         if verb == "approve" and q.kind == "approval":
-            d = self.athena.dispatcher.get(q.ref)
-            done, outcome = await bot.decision(user, "approve", q.ref, d.revision if d else 0)
+            rev, _, shown = pinned.partition(":")
+            done, outcome = await bot.decision(user, "approve", q.ref, int(rev) if rev.isdigit() else 0, content_hash=shown)
             if done:
                 self._finish(q)
-            await self._say(bot, channel, outcome + (f" (+{q.points} points)" if done else ""))
+            await self._say(bot, channel, outcome + (f" (+{q.points} points)" if done and q.points else ""))
         elif verb == "snooze":
             with self.db.session() as s:
                 s.get(QuestLog, q.id).status = "snoozed"
@@ -510,7 +576,7 @@ class TeamDesk:
                 await self._say(bot, channel, f"\"{q.title}\" still looks open. Use Open or Approve, then mark it done.")
             else:
                 self._finish(q)
-                await self._say(bot, channel, f"Nice. +{q.points} points.")
+                await self._say(bot, channel, "Nice." + (f" +{q.points} points." if q.points else ""))
 
     def _finish(self, q: QuestLog) -> None:
         with self.db.session() as s:
@@ -558,35 +624,53 @@ class TeamDesk:
         logged = self._log_quests(who, day, quests)
         y = self.yesterday(who, member, at)
         lines = [f"**Good {'morning' if local(member, at).hour < 12 else 'day'}, {who.display_name}.** Your briefing for {day}:",
-                 f"Yesterday: {y['quests']} quests done ({y['points']} points), {y['approved']} drafts approved, "
-                 f"{y['resolved']} of your cases resolved. Streak: {y['streak']} day{'s' if y['streak'] != 1 else ''}."]
+                 f"Yesterday: {y['quests']} quests done" + (f" ({y['points']} points)" if y["points"] else "")
+                 + f", {y['approved']} drafts approved, {y['resolved']} of your cases resolved. "
+                 f"Streak: {y['streak']} day{'s' if y['streak'] != 1 else ''}."]
         rows = []
         open_quests = [(q, logged[q.key]) for q in quests if q.key in logged and logged[q.key].status == "open"]
         if open_quests:
-            lines.append(f"Today's quests ({sum(q.points for q, _ in open_quests)} points on offer):")
+            offer = sum(q.points for q, _ in open_quests)
+            lines.append("Today's quests" + (f" ({offer} points on offer)" if offer else "") + ":")
             for q, row in open_quests:
                 buttons = [Button("Open", "athena_quest_open", row.id, url=q.url)] if q.url else []
                 if q.draft_value:
-                    buttons.append(Button("Approve", "athena_quest_approve", row.id, style="primary"))
+                    # Pinned to the revision the briefing names: a draft changed since then isn't approved unseen.
+                    buttons.append(Button("Approve", "athena_quest_approve", f"{row.id}:{q.draft_value}", style="primary"))
                 buttons += [Button("Snooze", "athena_quest_snooze", row.id), Button("Done", "athena_quest_done", row.id)]
-                rows.append(Row(bot.markup(f"• {bot.escape(private(q.title))} · **{q.points} pts**"), buttons))
+                pts = f" · **{q.points} pts**" if q.points else ""
+                rows.append(Row(bot.markup(f"• {bot.escape(private(q.title))}{pts}"), buttons))
         else:
             lines.append("No quests waiting for you right now. I'll nudge you if something comes up.")
+        if self.config.feature("owner_sla"):  # round 10: the queue on their inboxes, and what the limits held back
+            from . import owner_sla
+
+            block = owner_sla.shift_block(self.athena, who, at, take_held=True)
+            if words := owner_sla.shift_words(block):
+                lines.append(words)
+            for item in block["held"][:10]:
+                link = f" {item['url']}" if item.get("url") else ""
+                rows.append(Row(bot.markup(f"• {bot.escape(item['text'])}{link}"), []))
         return bot.markup("\n".join(lines)), rows
 
     def handoff(self, member: TeamMember, who: Principal, at: datetime) -> str:
         org, policy = self.config.organization_id, self.config.policy
         horizon = at + timedelta(hours=18)
+        scope = scope_for(who)  # the counts cover only what this person may see
         with self.db.session() as s:
-            waiting = s.scalar(select(func.count()).select_from(Case).where(Case.org_id == org, Case.status == "awaiting_customer")) or 0
-            at_risk = s.scalar(select(func.count()).select_from(Case).where(
+            waiting = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
+                Case.org_id == org, Case.status == "awaiting_customer"))) or 0
+            at_risk = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
                 Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES), Case.first_response_at.is_(None),
-                Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2))) or 0
-            pending = s.scalar(select(func.count()).select_from(Draft).where(Draft.status == "pending",
-                                                                              Draft.required_level <= who.max_level)) or 0
-            due = list(s.scalars(select(ScheduledJob.due_at).where(
+                Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2)))) or 0
+            pending = s.scalar(_drafts_in(scope, select(func.count()).select_from(Draft).where(
+                Draft.status == "pending", Draft.required_level <= who.max_level))) or 0
+            jobs = select(ScheduledJob.due_at).where(
                 ScheduledJob.status == "pending", ScheduledJob.kind.in_(("reminder", "followup_1", "followup_2")),
-                ScheduledJob.due_at <= horizon).order_by(ScheduledJob.due_at)))
+                ScheduledJob.due_at <= horizon)
+            if not scope.everything:
+                jobs = jobs.where(or_(ScheduledJob.case_id.is_(None), ScheduledJob.case_id.in_(scope.filter_cases(select(Case.id)))))
+            due = list(s.scalars(jobs.order_by(ScheduledJob.due_at)))
         promised = f"{len(due)} promised update{'s' if len(due) != 1 else ''} due"
         if due:
             promised += f" (first at {local(member, due[0]):%H:%M})"
@@ -610,6 +694,8 @@ class TeamDesk:
         for d in drafts:
             described = self.athena.dispatcher.describe(d)
             out.append((f"approval:{d.id}", ChatBot.headline(described), described))
+        if self.config.feature("owner_sla"):
+            return out  # round 10: SLA nudges come from owner_sla.py, one person at a time
         for c in risky:
             out.append((f"sla:{c.id}", f"SLA risk: {c.id} \"{c.title[:80]}\" still has no first response.", None))
         return out
@@ -641,24 +727,42 @@ class TeamDesk:
         t = local(member, at)
         day = t.date().isoformat()
         minute = t.hour * 60 + t.minute
-        workday = t.weekday() in member.work_days
-        start, end = _minutes(member.work_start), _minutes(member.work_end)
+        ranges = day_ranges(member, t.weekday())  # today's ranges (a split shift has several; one may run past midnight)
+        workday = bool(ranges)
+        start, end = (ranges[0][0], max(e for _, e in ranges)) if ranges else (0, 0)
         brief_at = max(_minutes(member.briefing_time), start)
         if workday and brief_at <= minute < end and self.db.kv_get("team_briefing", member.id) != day:
             self.db.kv_set("team_briefing", member.id, day)
             text, rows = self.briefing(bot, member, who, at)
             await bot.post(member.dm_channel, text, rows=rows)
             out["briefings"] += 1
-        if workday and start <= minute < end and member.notify_level != "briefing":
+        working = any(s <= minute < e for s, e in overnight_tail(member, t.weekday()) + ranges)
+        if working and member.notify_level != "briefing" and not self._in_meeting(member, at):
             out["nudges"] += await self._nudge(bot, member, who, at)
-        if workday and end <= minute < end + HANDOFF_GRACE.total_seconds() / 60 and self.db.kv_get("team_handoff", member.id) != day:
-            self.db.kv_set("team_handoff", member.id, day)
+        # the handoff note comes after the day's last range; a night shift's comes the next morning
+        tail = overnight_tail(member, t.weekday())
+        ends = [(end, day)] if workday and end <= 1440 else []
+        if tail:
+            ends.append((max(e for _, e in tail), (t.date() - timedelta(days=1)).isoformat()))
+        due = next((d for e, d in ends if e <= minute < e + HANDOFF_GRACE.total_seconds() / 60), None)
+        if due is not None and self.db.kv_get("team_handoff", member.id) != due:
+            self.db.kv_set("team_handoff", member.id, due)
             note = bot.markup(bot.escape(self.handoff(member, who, at)))
             await bot.post(member.dm_channel, note)
             if self.config.team.handoff_to_channel:
                 await bot.post(bot.route(None, "handoff"), note)
             out["handoffs"] += 1
         return out
+
+    def _in_meeting(self, member: TeamMember, at: datetime) -> bool:
+        """In a meeting on their calendar, with meetings treated as blocked (calendar.py): nudges wait until it ends."""
+        from .calendar import busy
+
+        try:
+            return busy(self.athena, member.principal_id, at)
+        except Exception:  # a calendar problem must never stop the briefing and nudges
+            log.exception("calendar check for %s failed", member.id)
+            return False
 
     async def _nudge(self, bot: ChatBot, member: TeamMember, who: Principal, at: datetime) -> int:
         cutoff = (at - timedelta(hours=1)).isoformat()

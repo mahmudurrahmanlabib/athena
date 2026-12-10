@@ -1,0 +1,44 @@
+{#- Overnight and background work (PRD R17), the same in Setup → Connect AI and Settings → Background (design:
+    Brain): the five modes as one segmented control, the chosen mode's line under it, and only that mode's fields
+    (static/config.css shows them with :has(); without it every line and field shows). Posts to /setup/model or
+    /settings/background, read by background.form_changes. `full` adds the prices and a dollar budget.
+    {% import "_background.html" as bgm %}{{ bgm.panel(modes, settings, local_models, usage, full=true) }} -#}
+{% import "_ui.html" as ui %}
+
+{% macro panel(modes, settings, local_models, usage=none, full=false) -%}
+{%- set budget = settings.monthly_token_budget or 2000000 -%}
+{#- Dollars from this month's real spend per token, when prices are set and the model has run. -#}
+{%- set rate = (usage.usd / usage.tokens) if usage and usage.usd is not none and usage.tokens else none -%}
+<div class="bgm{% if full %} full{% endif %}" data-bgm{% if rate %} data-rate="{{ rate }}"{% endif %}>
+  <div class="bgm-seg" role="radiogroup" aria-label="Overnight and background work">
+    {%- for id, label, desc in modes %}
+    <label><input type="radio" name="mode" value="{{ id }}"{% if settings.mode == id %} checked{% endif %}><span>{{ label }}</span></label>
+    {%- endfor %}
+  </div>
+  {%- for id, label, desc in modes %}
+  <p class="bgm-desc" data-mode="{{ id }}">{{ desc }}</p>
+  {%- endfor %}
+  <div class="bgm-fields" data-mode="org_api_key">
+    <div class="bgm-budget">
+      <div class="bgm-budget-head"><label for="f-budget">Monthly budget</label><output for="f-budget" data-budget-out>{{ "{:,}".format(budget) }} tokens{% if rate %} · about ${{ "{:,.2f}".format(budget * rate) }}{% endif %}</output></div>
+      <input type="range" class="bgm-range" min="100000" max="{{ [20000000, budget]|max }}" step="100000" value="{{ budget }}" data-budget-range aria-label="Monthly budget in tokens" style="--p:{{ ((budget - 100000) / ([20000000, budget]|max - 100000) * 100)|round(1) }}%">
+      <div class="bgm-number"><input type="text" id="f-budget" name="monthly_token_budget" inputmode="numeric" value="{{ '{:,}'.format(budget) }}" data-budget-input><span>tokens a month, input and output together</span></div>
+    </div>
+    {%- if full %}
+    <div class="bgm-grid">
+      <div class="field"><label class="field-label" for="f-usd">Dollar budget</label><input type="number" id="f-usd" name="monthly_usd_budget" min="0" step="0.01" value="{{ '%g'|format(settings.monthly_usd_budget) if settings.monthly_usd_budget is not none else '' }}" placeholder="None"><p class="field-hint">a month, besides tokens</p></div>
+      <div class="field"><label class="field-label" for="f-in">Input price</label><input type="number" id="f-in" name="usd_per_million_input" min="0" step="0.01" value="{{ '%g'|format(settings.usd_per_million_input) if settings.usd_per_million_input is not none else '' }}" placeholder="Not set"><p class="field-hint">$ per million tokens</p></div>
+      <div class="field"><label class="field-label" for="f-out">Output price</label><input type="number" id="f-out" name="usd_per_million_output" min="0" step="0.01" value="{{ '%g'|format(settings.usd_per_million_output) if settings.usd_per_million_output is not none else '' }}" placeholder="Not set"><p class="field-hint">$ per million tokens</p></div>
+    </div>
+    {%- endif %}
+    <div class="bgm-switch"><span id="bgm-pause">When it runs out, pause and wait for engineers</span><label class="toggle"><input type="checkbox" role="switch" name="pause_when_over" value="on" aria-labelledby="bgm-pause"{% if settings.pause_when_over %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span></label></div>
+  </div>
+  <div class="bgm-fields" data-mode="local_model">
+    {%- if local_models %}
+    <div class="bgm-row"><label for="f-model_id">Local model</label><select id="f-model_id" name="model_id">{% for id, label in local_models %}<option value="{{ id }}"{% if settings.model_id == id %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    {%- else %}
+    <p class="bgm-note">{{ ui.icon('info', 16) }}<span>No local model yet. Add an Ollama or vLLM endpoint under {% if route_exists(request, '/settings/config') %}<a href="/settings/config?s=models">Settings → Configuration → More models</a>{% else %}<code>models:</code> in athena.yaml{% endif %}, then pick it here.</span></p>
+    {%- endif %}
+  </div>
+</div>
+{%- endmacro %}

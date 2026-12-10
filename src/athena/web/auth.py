@@ -13,6 +13,7 @@ import base64
 import binascii
 import hmac
 import ipaddress
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse
@@ -21,8 +22,9 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from ..accounts import REVIEWER_ROLES, ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, principal_of, user_row
-from ..identity import ROLES, Principal
+from .. import permissions
+from ..accounts import REVIEWER_ROLES, ROLE_LABELS, AccountError, NotAllowed, normalize_email, principal_of, user_row
+from ..identity import Principal, read_only, read_only_words
 from ..secretbox import SecretBoxError
 
 if TYPE_CHECKING:
@@ -34,12 +36,24 @@ COOKIE = "athena_session"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 # What an account that must change its password may still reach.
 DURING_CHANGE = {"/api/auth/session", "/api/auth/password", "/api/auth/logout", "/account", "/account/password", "/logout"}
+# The only writes a Viewer may make (round 8: Viewers see everything and change nothing): their own sign-in essentials
+# (sign out, their password, two-factor, an MCP client's sign-in), chatting with Athena (whose tools refuse a Viewer
+# anything that changes something: tools.Toolbox.call), its read-aloud and dictation, and marking their own
+# notifications seen. Every other POST, PUT, PATCH and DELETE is refused in WebAuth.require.
+VIEWER_WRITES = frozenset({
+    "/api/auth/login", "/api/auth/logout", "/api/auth/password", "/login", "/logout", "/account/password",
+    *(f"{base}/{verb}" for base in ("/api/auth/totp", "/account/totp") for verb in ("setup", "enable", "disable")),
+    "/oauth/consent", "/api/chat", "/api/chats/messages", "/api/ag-ui", "/api/voice/speak", "/api/voice/transcribe",
+    "/notifications/seen", "/api/me/notifications/seen",
+})
 LOGIN_ERRORS = {
     "bad_credentials": (401, "Wrong email or password."),
     "otp_required": (401, "Enter the 6-digit code from your authenticator app."),
     "bad_otp": (401, "That code didn't match. Try the next one."),
     "rate_limited": (429, "Too many tries. Wait a few minutes, then try again."),
+    "temp_expired": (401, "Your temporary password has expired. Ask your admin for a new one."),
 }
+_EMAILISH = re.compile(r"^[^@\s<>\"']{1,64}@[^@\s<>\"']{1,190}$")
 
 
 class LoginRequired(Exception):
@@ -141,13 +155,42 @@ class WebAuth:
             if page:
                 raise GoTo("/account/password")
             raise HTTPException(403, "change your password first (POST /api/auth/password)")
+        if request.method not in SAFE_METHODS and path not in VIEWER_WRITES:
+            # The real guards: whatever a page shows, someone read-only (a Viewer by default) changes nothing, and a
+            # write in an area (People, Settings, connections, goals and routines: permissions.AREAS) needs that
+            # area's permission (Settings → Roles & permissions), whatever the route itself checks.
+            if read_only(who.principal):
+                raise HTTPException(403, read_only_words(who.principal))
+            area = permissions.area_of(path)
+            if area is not None and permissions.lacks(who.principal, area):
+                raise HTTPException(403, permissions.only_words(area))
         request.state.who = who
         return who.principal
 
     def require_admin(self, request: Request) -> Principal:
+        """The Admin pages (People, Settings, connections, Health…): open to those who see every product (Admins,
+        Leads and Viewers by default; Viewers read them, require refuses their writes) and to those who hold the
+        page's permission (permissions.opens). A Lead never changes an Admin's account: accounts.Accounts.check_actor."""
+        p = self.require(request)
+        if not permissions.opens(p, request.url.path):
+            raise HTTPException(403, "your role can't open this page: an Admin sets what each role may do in Settings → "
+                                     "Roles & permissions")
+        return p
+
+    def require_manager(self, request: Request) -> Principal:
+        """Those who manage People (Admins and Leads by default), reads included (someone read-only gets the same 403
+        as for any write)."""
+        p = self.require(request)
+        if not permissions.allows(p, "people"):
+            raise HTTPException(403, read_only_words(p) if read_only(p) else permissions.only_words("people"))
+        return p
+
+    def require_owner(self, request: Request) -> Principal:
+        """Admins only, whatever Settings → Roles & permissions says: what would let someone change an Admin's account
+        (athena.yaml reviewers, the first Admin) or what others may do (the permissions themselves)."""
         p = self.require(request)
         if p.role != "admin":
-            raise HTTPException(403, "only Admins can do that")
+            raise HTTPException(403, read_only_words(p) if read_only(p) else "only Admins can do that")
         return p
 
     def check_origin(self, request: Request) -> None:
@@ -214,7 +257,7 @@ class WebAuth:
         async def login_page(request: Request, next: str = "/") -> Response:
             who = self.identify(request)
             if who is not None and who.via == "cookie":
-                return RedirectResponse(_safe_next(next), status_code=303)
+                return RedirectResponse(safe_next(next), status_code=303)
             return self._login_page(request, next_url=next)
 
         @app.post("/login", include_in_schema=False)
@@ -226,10 +269,28 @@ class WebAuth:
                 status, message = LOGIN_ERRORS[result.reason]
                 return self._login_page(request, next_url=next, email=email, error=message, status=status,
                                         ask_otp=result.reason in ("otp_required", "bad_otp"))
-            target = "/account/password" if result.user.must_change_password else _safe_next(next)
+            target = "/account/password" if result.user.must_change_password else safe_next(next)
             response = RedirectResponse(target, status_code=303)
             self.set_cookie(response, request, result.token or "")
             return response
+
+        @app.get("/login/forgot", response_class=HTMLResponse, include_in_schema=False)
+        async def forgot_page(request: Request, email: str = "") -> HTMLResponse:
+            """No self-service reset: tell the person to ask an Admin, by name (never their emails), with a message to copy."""
+            email = normalize_email(email)
+            admins = sorted(({"name": (u.name or "").strip()} for u in accounts.admins()),
+                            key=lambda a: (not a["name"], a["name"].lower()))
+            return self.templates.TemplateResponse(
+                request, "login_forgot.html", {"org": self.athena.config.organization_name, "host": self.host(request),
+                                               "admins": admins, "email": email if _EMAILISH.match(email) else "",
+                                               "totp_allowed": accounts.settings().totp_allowed})
+
+        @app.get("/api/auth/admins", tags=["auth"])
+        async def admin_names() -> JSONResponse:
+            """Who can reset a password, for sign-in pages elsewhere (the chat app's "Forgot your password?"). Works
+            signed out, so it gives names only: never emails or ids. Admins without a name aren't listed."""
+            names = sorted({" ".join((u.name or "").split()) for u in accounts.admins()} - {""}, key=str.lower)
+            return JSONResponse({"admins": [{"name": n} for n in names]}, headers={"Cache-Control": "no-store"})
 
         @app.post("/logout", include_in_schema=False)
         async def logout_form(request: Request) -> Response:
@@ -262,7 +323,8 @@ class WebAuth:
             if who.via == "basic":
                 p = who.principal
                 return JSONResponse({"signed_in": True, "via": "basic", "must_change_password": False,
-                                     "user": {"id": p.id, "name": p.name, "email": p.email, "role": p.role, "max_level": p.max_level}})
+                                     "user": {"id": p.id, "name": p.name, "email": p.email, "role": p.role, "max_level": p.max_level,
+                                              "can": permissions.effective(p)}})
             live = accounts.session(who.token)
             assert live is not None
             return JSONResponse({**_session_body(*live), "via": who.via}, headers={"Cache-Control": "no-store"})
@@ -312,22 +374,36 @@ class WebAuth:
 
         @app.get("/account/password", response_class=HTMLResponse, include_in_schema=False)
         async def password_page(request: Request, p: Principal = Depends(require)) -> HTMLResponse:
-            return page(request, "account.html", p, user=accounts.get(p.id), via=request.state.who.via,
-                        settings=accounts.settings(), labels=ROLE_LABELS, focus="password")
+            user, settings = accounts.get(p.id), accounts.settings()
+            if user is not None and user.must_change_password and request.state.who.via != "basic":
+                return page(request, "account_password.html", p, user=user, settings=settings,
+                            role_label=ROLE_LABELS.get(p.role, p.role), **self._first_password(user, p, settings))
+            return page(request, "account.html", p, user=user, via=request.state.who.via,
+                        settings=settings, labels=ROLE_LABELS, focus="password")
 
         @app.post("/account/password", include_in_schema=False)
         async def password_form(request: Request, token: str = Form(""), current_password: str = Form(""),
-                                new_password: str = Form(""), confirm_password: str = Form(""),
+                                new_password: str = Form(""), confirm_password: str = Form(""), totp: str = Form(""),
                                 p: Principal = Depends(require)) -> Response:
             check_csrf(p, token)
             who = session_who(request)
+            first = who.must_change
             try:
                 if new_password != confirm_password:
                     raise AccountError("the two new passwords don't match")
                 accounts.change_password(p.id, current_password, new_password, keep_session=who.token)
             except AccountError as e:
                 return RedirectResponse(f"/account/password?error={quote(str(e))}", status_code=303)
-            return RedirectResponse("/account?done=password", status_code=303)
+            who.must_change = False
+            user = accounts.get(p.id)
+            if totp == "on" and accounts.settings().totp_allowed and user is not None and not user.totp_enabled:
+                try:  # "Turn on two-factor sign-in" on the first-password page: straight to the key and its code
+                    secret, uri = accounts.begin_totp(p.id)
+                except (AccountError, SecretBoxError) as e:
+                    return RedirectResponse(f"/account?done=password&error={quote(str(e))}", status_code=303)
+                return page(request, "account.html", p, user=user, via=who.via, settings=accounts.settings(),
+                            labels=ROLE_LABELS, totp_secret=secret, totp_uri=uri)
+            return RedirectResponse(self._after_first_password(request, p) if first else "/account?done=password", status_code=303)
 
         @app.post("/account/totp/{verb}", include_in_schema=False)
         async def totp_form(verb: str, request: Request, token: str = Form(""), code: str = Form(""), password: str = Form(""),
@@ -349,74 +425,11 @@ class WebAuth:
                 return RedirectResponse(f"/account?error={quote(str(e))}", status_code=303)
             return RedirectResponse(f"/account?done=totp-{verb}", status_code=303)
 
-        # --- Settings → Users (Admins) ---
+        # --- Settings → People (Admins): the list, a person's access, inviting (web/people.py) ---
 
-        def user_form(request: Request, p: Principal, **ctx: Any) -> HTMLResponse:
-            team_access = None
-            access = self.athena.access
-            if access is not None and ctx.get("user"):
-                uid = ctx["user"]["id"]
-                team_access = {"teams": access.teams(), "mine": {t.id for t in access.teams_of(uid)},
-                               "products": self.athena.products.all(),
-                               "levels": {r["product_id"]: r["max_level"] for r in access.product_levels() if r["subject"] == f"user:{uid}"}}
-            return page(request, "settings_user.html", p, roles=ROLES, labels=ROLE_LABELS, caps=ROLE_MAX_LEVEL,
-                        settings=accounts.settings(), team_access=team_access, **ctx)
+        from . import people
 
-        @app.get("/settings/users", response_class=HTMLResponse, include_in_schema=False)
-        async def users_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
-            return page(request, "settings_users.html", p, users=[user_row(u) for u in accounts.list()], settings=accounts.settings())
-
-        @app.get("/settings/users/new", response_class=HTMLResponse, include_in_schema=False)
-        async def new_user_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
-            return user_form(request, p, user=None)
-
-        @app.post("/settings/users", include_in_schema=False)
-        async def create_user_form(request: Request, p: Principal = Depends(admin)) -> Response:
-            form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
-            check_csrf(p, form.pop("token", ""))
-            try:
-                user, temp = accounts.create(by=p.id, source="console", **_user_fields(form))
-            except AccountError as e:
-                return user_form(request, p, user=None, error=str(e), values=form)
-            return page(request, "settings_secret.html", p, user=user_row(user), password=temp, created=True)
-
-        @app.get("/settings/users/{user_id}", response_class=HTMLResponse, include_in_schema=False)
-        async def edit_user_page(user_id: str, request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
-            user = accounts.get(user_id)
-            if user is None:
-                raise HTTPException(404, "no such account")
-            return user_form(request, p, user=user_row(user), events=accounts.login_events(user_id=user_id, limit=20))
-
-        @app.post("/settings/users/{user_id}", include_in_schema=False)
-        async def edit_user_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
-            form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
-            check_csrf(p, form.pop("token", ""))
-            try:
-                accounts.update(user_id, by=p.id, **_user_fields(form, editing=True))
-            except AccountError as e:
-                user = accounts.get(user_id)
-                if user is None:
-                    raise HTTPException(404, "no such account") from None
-                return user_form(request, p, user={**user_row(user), **form}, error=str(e))
-            return RedirectResponse(f"/settings/users/{user_id}?done=saved", status_code=303)
-
-        @app.post("/settings/users/{user_id}/{verb}", include_in_schema=False)
-        async def user_action_form(user_id: str, verb: str, request: Request, token: str = Form(""),
-                                   p: Principal = Depends(admin)) -> Response:
-            check_csrf(p, token)
-            try:
-                if verb == "reset-password":
-                    temp = accounts.reset_password(user_id, by=p.id)
-                    return page(request, "settings_secret.html", p, user=user_row(accounts.get(user_id)), password=temp, created=False)
-                if verb == "reset-2fa":
-                    accounts.disable_totp(user_id, by=p.id)
-                elif verb in ("disable", "enable"):
-                    accounts.update(user_id, by=p.id, disabled=verb == "disable")
-                else:
-                    raise HTTPException(404)
-            except AccountError as e:
-                return RedirectResponse(f"/settings/users/{user_id}?error={quote(str(e))}", status_code=303)
-            return RedirectResponse(f"/settings/users/{user_id}?done={verb}", status_code=303)
+        people.install(app, self.athena, self, page=page, check_csrf=check_csrf)
 
         @app.get("/settings/access", response_class=HTMLResponse, include_in_schema=False)
         async def access_page(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
@@ -435,6 +448,9 @@ class WebAuth:
             }
             for flag in ("password_require_mixed_case", "password_require_digit", "password_require_symbol", "totp_allowed"):
                 changes[flag] = form.get(flag) == "on"
+            if "temp_password_hours" in form:  # Settings → Access: people (temporary passwords and photos)
+                changes["temp_password_hours"] = form.get("temp_password_hours") or 72
+                changes["gravatar_lookup"] = form.get("gravatar_lookup") == "on"
             try:
                 accounts.update_settings(changes, by=p.id)
             except AccountError as e:
@@ -447,6 +463,14 @@ class WebAuth:
 
         # --- the same, as JSON (Admins) ---
 
+        @app.get("/api/people/directory", tags=["users"])
+        async def people_directory(p: Principal = Depends(require)) -> JSONResponse:
+            """Everyone with an active account, for any signed-in person: whom a chat can be shared with in the chat
+            app (round 10, private chats). Id, name and email only; no roles, products or sign-in details."""
+            people = [{"id": u.id, "name": " ".join((u.name or "").split()) or u.id, "email": u.email or ""}
+                      for u in accounts.list(include_disabled=False)]
+            return JSONResponse({"people": people, "me": p.id}, headers={"Cache-Control": "no-store"})
+
         @app.get("/api/users", tags=["users"])
         async def api_users(p: Principal = Depends(admin)) -> list[dict[str, Any]]:
             return [user_row(u) for u in accounts.list()]
@@ -457,7 +481,7 @@ class WebAuth:
             try:
                 user, temp = accounts.create(by=p.id, source="api", **_user_fields(payload, json=True))
             except (AccountError, TypeError) as e:
-                raise HTTPException(422, str(e)) from None
+                raise HTTPException(_status(e), str(e)) from None
             return {**user_row(user), "temporary_password": temp}
 
         @app.get("/api/users/{user_id}", tags=["users"])
@@ -472,21 +496,21 @@ class WebAuth:
             try:
                 return user_row(accounts.update(user_id, by=p.id, **_user_fields(payload, json=True, editing=True)))
             except (AccountError, TypeError) as e:
-                raise HTTPException(404 if str(e) == "no such account" else 422, str(e)) from None
+                raise HTTPException(_status(e), str(e)) from None
 
         @app.post("/api/users/{user_id}/reset-password", tags=["users"])
         async def api_reset_password(user_id: str, p: Principal = Depends(admin)) -> dict[str, Any]:
             try:
                 return {"id": user_id, "temporary_password": accounts.reset_password(user_id, by=p.id), "must_change_password": True}
             except AccountError as e:
-                raise HTTPException(404 if str(e) == "no such account" else 422, str(e)) from None
+                raise HTTPException(_status(e), str(e)) from None
 
         @app.post("/api/users/{user_id}/reset-2fa", tags=["users"])
         async def api_reset_totp(user_id: str, p: Principal = Depends(admin)) -> dict[str, Any]:
             try:
                 accounts.disable_totp(user_id, by=p.id)
             except AccountError as e:
-                raise HTTPException(404, str(e)) from None
+                raise HTTPException(_status(e, 404), str(e)) from None
             return {"id": user_id, "totp_enabled": False}
 
         @app.get("/api/access", tags=["users"])
@@ -508,15 +532,62 @@ class WebAuth:
     def _login_page(self, request: Request, *, next_url: str = "/", email: str = "", error: str = "", status: int = 200,
                     ask_otp: bool = False) -> HTMLResponse:
         return self.templates.TemplateResponse(
-            request, "login.html", {"org": self.athena.config.organization_name, "next": _safe_next(next_url), "email": email,
-                                    "error": error, "ask_otp": ask_otp, "on": self.on}, status_code=status)
+            request, "login.html", {"org": self.athena.config.organization_name, "next": safe_next(next_url), "email": email,
+                                    "error": error, "ask_otp": ask_otp, "on": self.on, "host": self.host(request)},
+            status_code=status)
+
+    def host(self, request: Request) -> str:
+        """Where this Athena lives, for the sign-in pages' "Self-hosted · <host>" line."""
+        return urlparse(self.athena.config.web.public_url or "").netloc or request.headers.get("host", "") or request.url.netloc
+
+    def _after_first_password(self, request: Request, p: Principal) -> str:
+        """Where the first password leads: a person's own setup (/welcome, web/agent.py) while it's unfinished. Admins
+        have their own setup; Viewers change nothing, so they have none."""
+        if p.role != "admin" and not read_only(p) and any(getattr(r, "path", None) == "/welcome" for r in request.app.router.routes):
+            from ..agent_setup import unfinished
+            from ..profile import get_profile
+
+            if [s for s in unfinished(get_profile(self.athena.db, p.id)) if s != "password"]:
+                return "/welcome"
+        return "/account?done=password"
+
+    def _first_password(self, user: Any, p: Principal, settings: Any) -> dict[str, Any]:
+        """For the first-password page: who set the account up, which projects and inboxes they gave, and how long the
+        temporary password still works. All of it optional: the page never fails over a missing detail."""
+        out: dict[str, Any] = {"creator": None, "project_names": "", "inbox_count": 0, "expires_in": ""}
+        creator = self.accounts.get(user.created_by) if self.accounts is not None and user.created_by else None
+        if creator is not None and (creator.name or "").strip():
+            out["creator"] = {"id": creator.id, "name": creator.name.strip()}
+        try:
+            from ..access import user_inboxes, user_projects
+
+            ids = set(user_projects(self.athena.db, user.id))
+            names = [x.name or x.slug for x in self.athena.products.all() if x.id in ids]
+            out["project_names"] = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1] if names else ""
+            out["inbox_count"] = len(user_inboxes(self.athena.db, user.id))
+        except Exception:  # the people contract (access.py) is optional here
+            pass
+        age = getattr(self.accounts, "temp_password_age", lambda _u: None)(user)
+        hours = getattr(settings, "temp_password_hours", None)
+        if age is not None and hours:
+            left = hours - age.total_seconds() / 3600
+            out["expires_in"] = (f"{round(left / 24)} days" if left >= 48 else f"{int(left)} hours" if left >= 2
+                                 else "under 2 hours" if left > 0 else "")
+        return out
 
 
-def _safe_next(url: str | None) -> str:
+def _status(e: Exception, default: int = 422) -> int:
+    """The HTTP status for an account refusal: 403 when the person may not, 404 for no such account."""
+    if isinstance(e, NotAllowed):
+        return 403
+    return 404 if str(e) == "no such account" else default
+
+
+def safe_next(url: str | None, default: str = "/") -> str:
     """Only a path on this site: never another host, so the sign-in page can't be used to send people elsewhere."""
-    url = (url or "/").strip()
+    url = (url or default).strip()
     if not url.startswith("/") or url.startswith("//") or url.startswith("/\\") or "://" in url.split("?")[0]:
-        return "/"
+        return default
     return url
 
 
@@ -525,7 +596,8 @@ def _session_body(user: Any, session: Any) -> dict[str, Any]:
     return {"signed_in": True, "must_change_password": user.must_change_password,
             "expires_at": session.expires_at.isoformat() + "Z" if session else None,
             "user": {"id": p.id, "email": p.email, "name": p.name, "role": p.role, "role_label": ROLE_LABELS.get(p.role, p.role),
-                     "max_level": p.max_level, "reviewer": p.role in REVIEWER_ROLES, "totp_enabled": user.totp_enabled}}
+                     "max_level": p.max_level, "reviewer": p.role in REVIEWER_ROLES, "totp_enabled": user.totp_enabled,
+                     "can": permissions.effective(p)}}
 
 
 def _user_fields(form: dict[str, Any], *, json: bool = False, editing: bool = False) -> dict[str, Any]:

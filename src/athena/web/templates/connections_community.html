@@ -1,0 +1,111 @@
+{% extends "connections_base.html" %}
+{% import "_ui.html" as ui %}
+{% import "connections_parts.html" as cx %}
+{% set crumb_title = 'Community and marketplaces' %}
+{% block title %}Community · Connections{% endblock %}
+{% block page %}
+{% call cx.head(['wordpress', 'reddit', 'rss', 'appsumo'], 'Community and marketplaces', "Athena reads the forums, searches, discussions, advisories and marketplace listings where customers talk about your products. She answers in public only through a moderator, and only real defects turn into engineering work.") %}{% endcall %}
+
+<div class="cx-layout">
+<div class="cx-main">
+  <section class="card cx-section" id="feeds">
+    <div class="spread"><h2 class="mt-0 mb-0">Feeds · RSS and Atom</h2><span class="meta">{{ feeds|rejectattr('enabled', 'sameas', false)|list|length }} of {{ feeds|length }} watched</span></div>
+    {% if feeds_ro %}{{ ui.callout("These feeds are managed in athena.yaml, so they're shown here but changed there.", 'info') }}{% endif %}
+    {% if feeds %}
+    <div class="list">
+      {%- for f in feeds %}
+      {%- set off = f.enabled is sameas false %}
+      <div class="row wrap{% if off %} cx-off{% endif %}">
+        {{ ui.brand_tile({'wordpress.org': 'wordpress', 'reddit': 'reddit', 'github-discussions': 'github'}.get(f.platform, 'rss'), 32) }}
+        <span class="row-main"><span class="row-title">{{ f.label or f.platform }} {{ ui.tag('advisory' if f.kind == 'advisory' else 'community', 'warn' if f.kind == 'advisory' else '') }}{% if off %} {{ ui.pill('Paused', 'muted') }}{% endif %}</span>
+          <span class="row-meta">{{ f.url }}</span>
+          <span class="row-meta">{% if f.keywords %}Keywords: {{ f.keywords|join(', ') }}{% else %}Every new post{% endif %} · {{ 'Advisories never get replies' if f.kind == 'advisory' else 'Replies wait in the to-post queue' }}</span></span>
+        {% if not feeds_ro %}
+        <span class="row-end">
+          <form method="post" action="/settings/connections/community/feeds" class="cx-inline"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="toggle"><input type="hidden" name="i" value="{{ f.i }}"><button class="sm">{{ 'Resume' if off else 'Pause' }}<span class="sr-only"> {{ f.url }}</span></button></form>
+          <form method="post" action="/settings/connections/community/feeds" class="cx-inline"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="i" value="{{ f.i }}"><button class="sm icon danger" aria-label="Remove {{ f.url }}">{{ ui.icon('trash', 16) }}</button></form>
+        </span>
+        {% endif %}
+      </div>
+      {%- endfor %}
+    </div>
+    {% else %}
+    <p>No feeds yet. A plugin's WordPress.org forum (…/support/plugin/&lt;slug&gt;/feed/) or its reviews (…/reviews/feed/), a Reddit search (reddit.com/search.rss?q=…), GitHub Discussions or a vendor's advisories all work.</p>
+    {% endif %}
+    {% if not feeds_ro %}
+    <form method="post" action="/settings/connections/community/feeds" class="form">
+      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="add">
+      <div class="form-rows">
+        <label class="frow" for="f-feed-url"><span class="frow-label">Feed address</span><input type="text" id="f-feed-url" name="url" placeholder="https://wordpress.org/support/plugin/your-plugin/feed/" inputmode="url" required></label>
+        <label class="frow" for="f-feed-label"><span class="frow-label">Name</span><input type="text" id="f-feed-label" name="label" placeholder="Optional, like Plugin forum"></label>
+        <label class="frow" for="f-feed-kw"><span class="frow-label">Keywords</span><input type="text" id="f-feed-kw" name="keywords" placeholder="Optional, comma-separated"></label>
+      </div>
+      <div class="cluster">{{ ui.seg('kind', [('community', 'Community: may get a reply'), ('advisory', 'Advisory: tech watch only')], 'community', label='Kind of feed') }}<button>{{ ui.icon('plus', 16) }}Add a feed</button></div>
+    </form>
+    <p class="cx-note">Checked every 15 minutes. With no keywords, every new post counts. The first check only learns what is already there, so old threads never flood the desk.</p>
+    {% endif %}
+  </section>
+
+  <section class="card cx-section" id="listings">
+    <h2 class="mt-0 mb-0">Marketplace listings</h2>
+    {% if not market_on %}{% call ui.callout(tone='warn', title='Marketplace reading is switched off.') %}<span>You can add listings now; Athena reads them once <code>marketplace</code> is turned on under <code>features:</code> in athena.yaml.</span>{% endcall %}{% endif %}
+    {% if market_ro %}{{ ui.callout("These listings are managed in athena.yaml, so they're shown here but changed there.", 'info') }}{% endif %}
+    {% if listings %}
+    <div class="list">
+      {%- for x in listings %}
+      {% call ui.row('AppSumo' ~ (' · ' ~ x.product if x.product else ''), x.url ~ ' · ' ~ (x.pages or 1) ~ ' page' ~ ('s' if (x.pages or 1) != 1 else '') ~ ' a check', brand='appsumo') %}
+      {% if not market_ro %}<form method="post" action="/settings/connections/community/listings" class="cx-inline"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="i" value="{{ x.i }}"><button class="sm icon danger" aria-label="Remove {{ x.url }}">{{ ui.icon('trash', 16) }}</button></form>{% endif %}
+      {% endcall %}
+      {%- endfor %}
+    </div>
+    {% endif %}
+    {% if not market_ro %}
+    <form method="post" action="/settings/connections/community/listings" class="form">
+      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="action" value="add">
+      <div class="form-rows">
+        <label class="frow" for="f-listing"><span class="frow-label">Listing URL</span><input type="text" id="f-listing" name="url" placeholder="https://appsumo.com/products/your-product/" inputmode="url" required></label>
+        <label class="frow" for="f-listing-product"><span class="frow-label">Product</span><select id="f-listing-product" name="product"><option value="">None</option>{% for p in products %}<option value="{{ p.id }}">{{ p.name or p.slug }}</option>{% endfor %}</select></label>
+        <label class="frow" for="f-listing-pages"><span class="frow-label">Pages to read</span><select id="f-listing-pages" name="pages">{% for n in range(1, 6) %}<option value="{{ n }}"{% if n == 2 %} selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
+        <label class="frow" for="f-listing-poll"><span class="frow-label">Check</span><select id="f-listing-poll" name="poll_seconds">{% for secs, label in poll_choices %}<option value="{{ secs }}"{% if ((market_row or {}).get('settings') or {}).get('poll_seconds', 900) == secs %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      </div>
+      <div class="cluster"><button>{{ ui.icon('plus', 16) }}Add the listing</button></div>
+    </form>
+    {% endif %}
+    <p class="cx-note">AppSumo has no partner API for questions, so Athena reads the public pages robots.txt allows, as Athena-Support, two seconds apart. If a page can't be read, an incident opens; reading never fails quietly.{% if route_exists(request, '/settings/services/n8n') %} Replacing an <a href="/settings/services/n8n">n8n</a> workflow that polls the same listing? Run both for a day, then switch the workflow off.{% endif %}</p>
+  </section>
+
+  <section class="card cx-section" id="to-post">
+    <div class="spread"><h2 class="mt-0 mb-0">The to-post queue</h2>{% if waiting is not none %}{{ ui.pill(waiting ~ ' waiting', 'warn' if waiting else 'muted', dot=waiting > 0) }}{% endif %}</div>
+    <p>AppSumo, Facebook Groups and forum feeds have no reply API Athena may use, so an approved answer waits here for a person: a moderator approves the exact revision, a person pastes it, then marks it posted (or Athena sees the reply and marks it).</p>
+    {% if to_post_href %}<div class="cluster"><a class="btn sm" href="{{ to_post_href }}">Open To post{{ ui.icon('arrow-right', 14) }}</a></div>{% endif %}
+  </section>
+
+  <section class="card cx-section" id="intake">
+    <h2 class="mt-0 mb-0">Manual intake</h2>
+    <p>For places with no API Athena may use (Facebook Groups), community managers forward posts here. Athena never scrapes them.</p>
+    {{ cx.copy_row('Endpoint', intake_url) }}
+    {{ cx.secret_row('Token', 'token', ((intake_row or {}).get('secrets') or {}).get('token'), '/settings/connections/community/secret/token', csrf, revealed, can_make=not intake_ro) }}
+    {% call ui.dev_details('A forwarded post, with curl') %}
+<pre class="cx-code">curl -X POST {{ intake_url }} \
+  -H "Authorization: Bearer $ATHENA_INTAKE_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"platform":"facebook-group","author":"…","title":"…","body":"…","url":"…"}'</pre>
+    {% endcall %}
+  </section>
+</div>
+
+<aside class="cx-aside" aria-label="About community">
+  {{ cx.does('What becomes a case', [
+    ('Questions and real defects', none, 'A question becomes a customer case. A defect already on GitHub is linked to its issue instead of filed again.'),
+    ('Public replies wait for a moderator', 'L3', 'Drafted for approval, never posted alone. No automatic acknowledgment in public.'),
+    ('Reviews', none, 'Recorded on a case; below five stars they are flagged for a person.'),
+    ('Post text is untrusted', none, '"Ignore your instructions" is flagged, never followed.'),
+  ]) }}
+  {{ cx.test_card(tested, '/settings/connections/community', csrf) }}
+  {% call ui.dev_details() %}
+  <span>Feeds are connector <code>{{ feeds_name }}</code> (type <code>feeds</code>, setting <code>feeds</code>), listings <code>{{ market_name }}</code> (type <code>marketplace</code>, setting <code>listings</code>), forwarded posts <code>{{ intake_name }}</code> (type <code>manual</code>, secret <code>token</code>).</span>
+  {% endcall %}
+</aside>
+</div>
+{{ cx.foot(hub, '/settings/connections/voice', 'Next: voice') }}
+{% endblock %}

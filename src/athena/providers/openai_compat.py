@@ -64,7 +64,8 @@ class OpenAICompatProvider(Provider):
 
     def body(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
         cfg = self.config.model
-        body: dict[str, Any] = {"model": self.model, "messages": messages, "tools": tools}
+        # A run with no tools (the draft verifier, verification.py) sends none: some servers refuse an empty list.
+        body: dict[str, Any] = {"model": self.model, "messages": messages, **({"tools": tools} if tools else {})}
         if self.base_url == "https://api.openai.com/v1":
             body["max_completion_tokens"] = cfg.max_tokens
             body["reasoning_effort"] = {"xhigh": "high", "max": "high"}.get(cfg.effort, cfg.effort)
@@ -83,7 +84,7 @@ class OpenAICompatProvider(Provider):
             messages.insert(0, {"role": "system", "content": self.system_prompt})
         messages.append({"role": "user", "content": req.task})
         tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
-                 for t in self.toolbox.definitions(req.extra_tools)]
+                 for t in self.toolbox.definitions(req.extra_tools, req.ctx.origin)]
 
         async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=15.0), transport=self._transport) as http:
             for _ in range(cfg.max_turns):
@@ -147,9 +148,14 @@ class OpenAICompatProvider(Provider):
                 await asyncio.sleep(delay)
                 delay *= 2
                 continue
-            if r.status_code in (401, 403):
+            # A rejected key or no credits left stops every run, so the provider is marked down (it is tried again after
+            # a few minutes). A 403 about one request (a model or content refused) fails only that request.
+            if r.status_code == 401 or (r.status_code == 403 and any(w in r.text.lower() for w in ("key", "auth"))):
                 self.mark_unavailable(f"{self.name} rejected the API key ({r.status_code})")
                 raise BrainUnavailable(f"{self.name} rejected the API key: {r.text[:300]}")
+            if r.status_code == 402:
+                self.mark_unavailable(f"{self.name} is out of credits (402)")
+                raise BrainUnavailable(f"{self.name} is out of credits: {r.text[:300]}")
             if r.status_code in RETRYABLE and attempt < 3:
                 await asyncio.sleep(float(r.headers.get("retry-after") or delay))
                 delay *= 2
@@ -183,7 +189,7 @@ class OpenRouterProvider(OpenAICompatProvider):
         return {**super().headers(), "HTTP-Referer": self.config.web.public_url, "X-Title": "Athena"}
 
     def body(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
-        body = {"model": self.model, "messages": messages, "tools": tools, "max_tokens": self.config.model.max_tokens}
+        body = {"model": self.model, "messages": messages, **({"tools": tools} if tools else {}), "max_tokens": self.config.model.max_tokens}
         effort = {"max": "high", "xhigh": "high"}.get(self.config.model.effort, self.config.model.effort)
         body["reasoning"] = {"effort": effort}
         return body

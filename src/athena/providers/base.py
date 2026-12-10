@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar
@@ -14,6 +15,10 @@ if TYPE_CHECKING:
     from ..tools import PermissionFn, Toolbox, ToolOutcome
 
 T = TypeVar("T")
+
+# A provider marked unavailable (a rejected key, no credits) is tried again after this long: a real failure marks it
+# again, and a fixed key or a top-up starts working without a restart.
+UNAVAILABLE_FOR = 300.0
 
 
 class Listener(Protocol):
@@ -47,6 +52,11 @@ class RunResult:
     tool_calls: int = 0
     queued_drafts: list[str] = field(default_factory=list)
 
+    def note_queued_draft(self, tool_output: str) -> None:
+        """A CLI model's tool answer that queued a draft ("Queued as draft drf_…; …"): keep its id, as the API runs do."""
+        if "Queued as draft drf_" in tool_output:
+            self.queued_drafts.append(tool_output.split("Queued as draft ")[1].split(";")[0].strip())
+
 
 class BrainUnavailable(RuntimeError):
     """No usable model access (missing or rejected credentials, CLI not installed). Athena runs supervisor-only."""
@@ -65,6 +75,8 @@ class RunRequest:
     permission: PermissionFn | None
     cancel: asyncio.Event | None
     extra_tools: list[Tool] | None
+    # A person's own AI (ai_connections.run_env): their sign-in for this one run; None removes a server variable.
+    env: dict[str, str | None] | None = None
 
 
 class Provider:
@@ -76,7 +88,8 @@ class Provider:
         self.config = config
         self.toolbox = toolbox
         self.system_prompt = system_prompt
-        self._unavailable: str | None = None
+        self._marked: str | None = None
+        self._unavailable_at = 0.0
 
     @property
     def model(self) -> str | None:
@@ -100,6 +113,18 @@ class Provider:
             return None
         except BrainUnavailable as e:
             return str(e)
+
+    @property
+    def _unavailable(self) -> str | None:
+        """Why this provider was marked down, until UNAVAILABLE_FOR seconds have passed (then the next run tries again)."""
+        if self._marked is not None and time.monotonic() - self._unavailable_at > UNAVAILABLE_FOR:
+            self._marked = None
+        return self._marked
+
+    @_unavailable.setter
+    def _unavailable(self, reason: str | None) -> None:
+        self._marked = reason
+        self._unavailable_at = time.monotonic()
 
     def mark_unavailable(self, reason: str) -> None:
         self._unavailable = reason
@@ -145,3 +170,22 @@ async def race(awaitable: Awaitable[T], cancel: asyncio.Event | None) -> T | Non
         return task.result()
     task.cancel()
     return None
+
+
+class NoModelProvider(Provider):
+    """`model.provider: none`: no model at all. The supervisor keeps SLAs, follow-ups and reminders going."""
+
+    name = "none"
+
+    @property
+    def model(self) -> str | None:
+        return None
+
+    def check(self) -> None:
+        raise BrainUnavailable("no model is set (supervisor only)")
+
+    def describe(self) -> str:
+        return "Supervisor only"
+
+    async def run(self, req: RunRequest, result: RunResult) -> None:
+        self.check()

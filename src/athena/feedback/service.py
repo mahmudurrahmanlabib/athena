@@ -11,11 +11,16 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from .. import routines
+from ..connectors.chat_bot import Button, Row
 from ..db import Case, Customer, Draft, Message, now
 from ..db_feedback import CsatResponse, ReviewInvite
 from ..events import InboundEvent, IngestResult
-from ..ownership import product_lead
+from ..no_reply import closed_quietly
+from ..owner_sla import send_private
+from ..ownership import owner_now, product_lead
 from ..policy import Level
+from ..readiness import ready
 from . import csat, reviews
 from .voc import voice_of_customer
 
@@ -39,6 +44,10 @@ class Feedback:
     def on(self, flag: str) -> bool:
         return self.config.feature(flag)
 
+    def runs(self, flag: str) -> bool:
+        """On, and with something to work on (readiness.py): no review invite is weighed without a review link."""
+        return self.on(flag) and ready(self.athena, flag)
+
     def _product_settings(self, product_id: str | None) -> dict[str, Any]:
         product = self.athena.products.get(product_id) if product_id else None
         return dict(((product.settings or {}) if product else {}).get("feedback") or {})
@@ -55,11 +64,11 @@ class Feedback:
     async def tick(self, at: datetime | None = None) -> dict[str, int] | None:
         at = at or now()
         stats: dict[str, int] = {}
-        if self.on("csat_survey"):
+        if self.runs("csat_survey"):
             stats["surveys"] = await self.send_surveys(at)
-        if self.on("review_prompts"):
+        if self.runs("review_prompts"):
             stats["review_prompts"] = await self.prompt_reviews(at)
-        if self.on("voice_of_customer"):
+        if self.runs("voice_of_customer"):
             stats["voc_reports"] = await self.maybe_post_voc(at)
         return stats or None
 
@@ -141,10 +150,12 @@ class Feedback:
                                 "history, then draft a reply for the lead to approve that acknowledges what went wrong "
                                 "and offers a concrete next step. Don't send anything without approval.")))
             title = case.title
-        # TODO(phase1): DM the lead (team_members) once Hello Athena DMs exist; the team channel hears it today.
-        await self.athena.dispatcher.notify_team(
-            f"Low satisfaction ({answer.score}/5) on {answer.case_id} \"{title}\". Recovery task for {who}; Athena is "
-            f"drafting a response for approval.", case=answer.case_id, kind="csat_low")
+        text = (f"Low satisfaction ({answer.score}/5) on {answer.case_id} \"{title}\". Recovery task for {who}; Athena is "
+                f"drafting a response for approval.")
+        person = lead or owner_now(self.athena, answer.product_id)[0]
+        if person is not None and await send_private(self.athena, person.id, text):
+            return  # the lead heard it in their own DM
+        await self.athena.dispatcher.notify_team(text, case=answer.case_id, kind="csat_low")
 
     # ----- review invites ---------------------------------------------------------------
 
@@ -165,6 +176,8 @@ class Feedback:
             why_not = reviews.eligibility(customer=customer, product_enabled=settings.get("reviews", True) is not False,
                                           invite_url=invite_url, can_deliver=self._can_deliver(case), last_invited_at=last,
                                           at=at, cooldown_days=cfg.cooldown_days)
+            if why_not is None and closed_quietly(case):
+                why_not = "closed without a reply"  # spam or an auto-reply closed by a person (no_reply.py): nobody to ask
             token = secrets.token_urlsafe(18) if why_not is None else None
             try:
                 with self.db.session() as s:
@@ -191,20 +204,22 @@ class Feedback:
                                  "their rating or mood (Trustpilot rules). Approve to send, or reject to skip this one.")
             with self.db.session() as s:
                 s.scalars(select(ReviewInvite).where(ReviewInvite.case_id == case.id)).one().draft_id = draft.id
-            engineer = self._engineer(case)
-            # TODO(phase1): put this in the engineer's DM (team_members) once Hello Athena DMs exist.
-            await self.athena.dispatcher.notify_team(
-                f"Review invite for {name} on {case.id} \"{case.title}\" is ready" + (f" for {engineer} to approve" if engineer else "")
-                + f" (L{draft.required_level}, draft {draft.id}).", draft=self.athena.dispatcher.describe(draft), case=case.id,
-                kind="review_prompt")
+            engineer_id, engineer = self._engineer(case)
+            text = (f"Review invite for {name} on {case.id} \"{case.title}\" is ready" + (f" for {engineer} to approve" if engineer else "")
+                    + f" (L{draft.required_level}, draft {draft.id}).")
+            card = self.athena.dispatcher.describe(draft)
+            person_id = engineer_id or getattr(owner_now(self.athena, case.product_id)[0], "id", None)
+            link = [Row("", [Button("Open the draft", "", url=card["console_url"])])]  # a DM has no approval card: link to it
+            if not (person_id and await send_private(self.athena, person_id, text, link)):  # their own DM, else the team channel
+                await self.athena.dispatcher.notify_team(text, draft=card, case=case.id, kind="review_prompt")
             drafted += 1
         return drafted
 
-    def _engineer(self, case: Case) -> str | None:
-        """Who handled the case: its assignee, else whoever approved its last customer message."""
+    def _engineer(self, case: Case) -> tuple[str | None, str | None]:
+        """Who handled the case (their id, their name): its assignee, else whoever approved its last customer message."""
         if case.assignee:
             person = self.athena.identity.get(case.assignee)
-            return person.display_name if person else case.assignee
+            return case.assignee, person.display_name if person else case.assignee
         from ..db import Approval
 
         with self.db.session() as s:
@@ -212,7 +227,7 @@ class Feedback:
                                 .where(Draft.case_id == case.id, Approval.decision == "approve")
                                 .order_by(Approval.created_at.desc()).limit(1))
         person = self.athena.identity.get(approver) if approver else None
-        return person.display_name if person else approver
+        return approver, person.display_name if person else approver
 
     def opt_out(self, token: str) -> bool:
         with self.db.session() as s:
@@ -288,6 +303,8 @@ class Feedback:
         self.db.kv_set("voc", "last", local.date().isoformat())
         posted = 0
         for product in self.athena.products.all():
+            if not routines.runs(self.db, "voc", product.id):
+                continue  # switched off for this project (Routines page)
             report = voice_of_customer(self.athena, product)
             self.db.kv_set("voc_report", product.id, report)
             if report["cases"] == 0 and not report["satisfaction"][-1]["responses"]:

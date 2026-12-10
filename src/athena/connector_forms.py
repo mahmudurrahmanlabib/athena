@@ -28,6 +28,8 @@ TEAM_TYPES = {
         FormField("bot_token", "Bot token", "secret", True, "xoxb-…, from your Slack app (deploy/slack-app-manifest.yaml)."),
         FormField("signing_secret", "Signing secret", "secret", True),
         FormField("channel", "Team channel id", "text", True, "", "C012AB3CD"),
+        FormField("client_id", "Client ID", "text", False, "For people to connect their own Slack."),
+        FormField("client_secret", "Client secret", "secret", False),
     ]),
     "mattermost": ("Mattermost bot", [
         FormField("url", "Mattermost URL", "text", True, "", "https://chat.example.com"),
@@ -47,20 +49,26 @@ CUSTOMER_TYPES = {
         FormField("api_key", "API key", "secret", True),
         FormField("mailbox_id", "Mailbox id", "number"),
         FormField("user_id", "Reply as user id", "number", True, "The FreeScout user approved replies are sent as."),
-        FormField("webhook_secret", "Webhook secret", "secret", False, "Set the same value in FreeScout's webhook."),
+        FormField("send_mailboxes", "Replies may go to mailboxes", "list", False,
+                  "Mailbox ids. Empty: any mailbox. A reply on a conversation in another mailbox is not sent."),
+        FormField("sending", "Send replies", "text", False, "off stops every reply; cases still come in.", "on"),
+        FormField("unmapped_sender", "Approver without a FreeScout user", "text", False,
+                  "fallback (send as the user above) or refuse. Used with features.helpdesk_send_guard.", "fallback"),
+        FormField("webhook_secret", "Webhook secret", "secret", False,
+                  "Needed only if FreeScout calls Athena's webhook. Without it the webhook answers 401 and Athena polls instead."),
     ]),
     "chatwoot": ("Chatwoot", [
         FormField("url", "Chatwoot URL", "text", True, "", "https://app.chatwoot.com"),
         FormField("account_id", "Account id", "number", True),
         FormField("api_token", "API access token", "secret", True),
         FormField("inbox_ids", "Inbox ids", "list", False, "Empty: every inbox."),
-        FormField("webhook_secret", "Webhook secret", "secret"),
+        FormField("webhook_secret", "Webhook secret", "secret", False, "Without it this connection's webhook answers 401."),
     ]),
     "crisp": ("Crisp", [
         FormField("website_id", "Website id", "text", True),
         FormField("identifier", "Plugin identifier", "secret", True),
         FormField("key", "Plugin key", "secret", True),
-        FormField("webhook_secret", "Webhook secret", "secret"),
+        FormField("webhook_secret", "Webhook secret", "secret", False, "Without it this connection's webhook answers 401."),
     ]),
     "email": ("Email (IMAP and SMTP)", [
         FormField("imap_host", "IMAP host", "text", True),
@@ -69,6 +77,7 @@ CUSTOMER_TYPES = {
         FormField("username", "Username", "text", True),
         FormField("password", "Password", "secret", True),
         FormField("from_address", "From address", "text", True, "", "support@example.com"),
+        FormField("ca_file", "CA bundle path", "text", False, "Only for a mail server with a private certificate."),
     ]),
 }
 
@@ -78,6 +87,17 @@ def form_for(connector_type: str) -> list[FormField]:
         if connector_type in group:
             return group[connector_type][1]
     raise KeyError(connector_type)
+
+
+def telegram_minus_hint(chat_ids: list[Any]) -> str | None:
+    """A Telegram supergroup's id is negative (-100…, 13 or more digits). The same digits without the minus are no chat
+    Athena can reach, and people often drop it when they copy the id: say so, or None when no id looks like that."""
+    ids = [str(c).strip() for c in chat_ids]
+    bare = [c for c in ids if c.isdigit() and len(c) >= 13 and c.startswith("100")]
+    if not bare:
+        return None
+    return (f"{', '.join(bare)} looks like a supergroup id missing its minus sign: use {', '.join('-' + c for c in bare)}. "
+            "Supergroup ids start with -100.")
 
 
 def parse(connector_type: str, form: dict[str, Any]) -> dict[str, Any]:
@@ -100,4 +120,6 @@ def parse(connector_type: str, form: dict[str, Any]) -> dict[str, Any]:
             out[f.key] = raw in ("on", "true", "1", "yes")
         else:
             out[f.key] = raw
+    if connector_type == "telegram" and (hint := telegram_minus_hint(out.get("team_chat_ids") or [])):
+        raise ValueError(f"Team chat ids: {hint}")
     return out

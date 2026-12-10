@@ -2,6 +2,11 @@
 
 JSON-RPC 2.0 over stdio, newline-delimited. Athena is the Agent; the editor or console is the Client.
 L3+ tool calls surface as `session/request_permission`, so the client becomes an approval surface.
+
+A session that names a person (`_meta: {"athena": {"person": "<account id>"}}` on session/new or session/prompt, as
+Athena's chat app does) is that person's chat: its model menu lists only their own Claude Code and Codex
+(ai_connections.py) and it never runs on the team's AI. Without a person (an editor on the operator's machine) the
+menu is the team's models.
 """
 
 from __future__ import annotations
@@ -10,11 +15,13 @@ import asyncio
 import json
 import logging
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from .. import __version__
+from .. import ai_connections as personal_ai
 from ..brain import BrainUnavailable, history_text
 from ..commands import COMMANDS, run_command
 from ..config import McpServerConfig
@@ -26,8 +33,16 @@ log = logging.getLogger("athena.acp")
 PROTOCOL_VERSION = 1
 # How the model menu groups models, by provider.
 PROVIDER_GROUPS = {"anthropic": "Anthropic API", "openrouter": "OpenRouter", "openai": "OpenAI-compatible",
-                   "claude-code": "Claude account", "codex": "ChatGPT account"}
+                   "claude-code": "Claude account", "codex": "ChatGPT account",
+                   "antigravity": "Google account"}
 MAX_CARRY = 24_000  # characters of an earlier conversation carried over when the model changes
+# The chat app opens a session just to read the model menu, and an editor may open one it never uses. A session never
+# prompted is dropped this long after it was last touched, and beyond MAX_SESSIONS the least recently touched of them
+# go first. A session that has had a prompt is a chat, and stays.
+IDLE_EMPTY_SECONDS = 30 * 60
+MAX_SESSIONS = 200
+# An approval card nobody answers ends as "not allowed" after this (the chat app's card says so: 10 min).
+PERMISSION_SECONDS = 10 * 60
 ReadLine = Callable[[], Awaitable[bytes]]
 Write = Callable[[bytes], Awaitable[None]]
 
@@ -48,6 +63,9 @@ class AcpSession:
     tools: list[Tool] = field(default_factory=list)
     busy: bool = False
     model_id: str | None = None  # None = the default model
+    person: str | None = None  # the chat app's signed-in person: their chat runs only on their own AI
+    prompted: bool = False  # it has had a prompt: a chat, never dropped as idle
+    last_used: float = field(default_factory=lambda: time.monotonic())
     # A conversation held by a model the operator switched away from: replayed as text to the next one.
     carry: list[tuple[str, str]] = field(default_factory=list)
 
@@ -191,9 +209,13 @@ class AcpServer:
         return {}
 
     async def session_new(self, params: dict[str, Any]) -> dict[str, Any]:
+        await self._tidy()
         self._counter += 1
         sid = f"athena-{self._counter}-{id(self) % 100000}"
         session = AcpSession(id=sid, cwd=params.get("cwd", ""))
+        person = _person(params)
+        if person is not None:  # a person's chat: it starts on their own AI (their connected Claude Code, else Codex)
+            session.person, session.model_id = person, personal_ai.own_model(self.athena, person)
         level = self.athena.config.acp_client_mcp_level
         for spec in params.get("mcpServers") or []:
             cfg = McpServerConfig(
@@ -212,9 +234,33 @@ class AcpServer:
         self.sessions[sid] = session
         return {"sessionId": sid, "configOptions": self._config_options(session)}
 
+    async def _tidy(self) -> None:
+        """Drop the sessions nobody prompted: those untouched for IDLE_EMPTY_SECONDS, and the least recently touched
+        beyond MAX_SESSIONS (one place is kept for the session being opened). Their MCP connections are closed."""
+        now = time.monotonic()
+        spare = sorted((s for s in self.sessions.values() if not s.prompted and not s.busy), key=lambda s: s.last_used)
+        idle = [s for s in spare if now - s.last_used >= IDLE_EMPTY_SECONDS]
+        over = len(self.sessions) - len(idle) - (MAX_SESSIONS - 1)
+        if over > 0:
+            idle += spare[len(idle):len(idle) + over]
+        for session in idle:
+            self.sessions.pop(session.id, None)
+            for conn in session.mcp:
+                try:
+                    await conn.close()
+                except Exception as e:  # a server that is already gone is closed enough
+                    log.warning("closing an MCP server of idle session %s: %s", session.id, e)
+
     def _config_options(self, session: AcpSession) -> list[dict[str, Any]]:
-        """The model menu (ACP `configOptions`), grouped by provider when there is more than one."""
+        """The model menu (ACP `configOptions`). A person's chat: only their own Claude Code and Codex. Otherwise the
+        team's models, grouped by provider when there is more than one."""
         brain = self.athena.brain
+        if session.person is not None:
+            return [{"id": "model", "name": "Model", "category": "model", "type": "select",
+                     "description": "Your own Claude Code or Codex, connected in Connect your AI. Only your own work "
+                                    "uses it: your chats, and drafts for the tickets you own.",
+                     "currentValue": session.model_id or personal_ai.own_model(self.athena, session.person),
+                     "options": self._own_choices()}]
         groups: dict[str, list[dict[str, str]]] = {}
         for m in brain.menu():
             notes = [m["name"] or m["provider"]]
@@ -222,14 +268,32 @@ class AcpServer:
                 notes.append(f"unavailable: {m['reason']}")
             elif not m["approvals_in_chat"]:
                 notes.append("L3+ actions are queued as drafts")
-            groups.setdefault(PROVIDER_GROUPS.get(m["provider"], m["provider"]), []).append(
-                {"value": m["id"], "name": m["label"], "description": " · ".join(notes)})
+            group = PROVIDER_GROUPS.get(m["provider"], m["provider"])
+            groups.setdefault(group, []).append({"value": m["id"], "name": m["label"], "description": " · ".join(notes)})
         options: list[dict[str, Any]] = (
             [{"group": g, "name": g, "options": opts} for g, opts in groups.items()] if len(groups) > 1
             else next(iter(groups.values())))
         return [{"id": "model", "name": "Model", "category": "model", "type": "select",
-                 "description": "The model Athena thinks with in this conversation. Background work uses the default.",
+                 "description": "The model Athena thinks with in this conversation. Background work always uses the "
+                                "team's AI, never anyone's own.",
                  "currentValue": session.model_id or brain.default_id, "options": options}]
+
+    def _own_choices(self) -> list[dict[str, str]]:
+        """Claude Code and Codex, as an Admin allows them (both, marked turned off, when an Admin allows neither, so
+        the menu still says why). The same for everyone: whether each is connected is the person's own business (the
+        chat app shows it from GET /api/me/ai, and a run that can't use it says how to connect it)."""
+        ok = personal_ai.allowed(self.athena.db)
+        out = []
+        for name in ok or personal_ai.PERSONAL:
+            mid = personal_ai.model_id_for(name)
+            provider = self.athena.brain.provider_for(mid)
+            notes = [personal_ai.PLANS[name]]
+            if name not in ok:
+                notes.append("turned off by an Admin")
+            elif not provider.available:
+                notes.append(f"unavailable: {provider.unavailable_reason}")
+            out.append({"value": mid, "name": personal_ai.label_for(name), "description": " · ".join(notes)})
+        return out
 
     def _session(self, params: dict[str, Any]) -> AcpSession:
         session = self.sessions.get(params.get("sessionId", ""))
@@ -238,11 +302,22 @@ class AcpServer:
         return session
 
     def _switch_model(self, session: AcpSession, model_id: str) -> None:
-        if model_id not in self.athena.brain.choices:
+        brain = self.athena.brain
+        if session.person is not None:  # a person's chat: their own Claude Code or Codex, nothing else
+            if not personal_ai.is_personal(model_id):
+                if model_id in brain.choices:
+                    raise RpcError(-32602, f"{brain.label(model_id)} is the team's AI, which runs only Athena's background "
+                                           "work. Your chats run on your own Claude Code or Codex (Connect your AI).")
+                raise RpcError(-32602, f"unknown model '{model_id}'")
+            if model_id not in {c["value"] for c in self._own_choices()}:
+                raise RpcError(-32602, f"An Admin turned off {brain.label(model_id)} for this team.")
+        elif personal_ai.is_personal(model_id):
+            raise RpcError(-32602, f"{brain.label(model_id)} runs only in a signed-in person's own chat.")
+        elif not brain.knows(model_id):
             raise RpcError(-32602, f"unknown model '{model_id}'")
         if session.busy:
             raise RpcError(-32000, "a prompt is running; switch models when it ends")
-        if model_id == (session.model_id or self.athena.brain.default_id):
+        if model_id == (session.model_id or brain.default_id):
             return
         # Each provider keeps history in its own format, so the next model gets the conversation as text.
         session.carry += history_text(session.history)
@@ -251,6 +326,7 @@ class AcpServer:
 
     async def session_set_config_option(self, params: dict[str, Any]) -> dict[str, Any]:
         session = self._session(params)
+        session.last_used = time.monotonic()
         if params.get("configId") != "model":
             raise RpcError(-32602, f"unknown option '{params.get('configId')}'")
         self._switch_model(session, str(params.get("value") or ""))
@@ -278,18 +354,37 @@ class AcpServer:
         if session.busy:
             raise RpcError(-32000, "a prompt is already running in this session")
         text = _prompt_text(params.get("prompt") or [])
+        person = _person(params)
         session.busy = True
+        session.prompted = True
+        session.last_used = time.monotonic()
         session.cancel = asyncio.Event()
         listener = _AcpListener(self, session.id)
         try:
+            principal = self.athena.identity.get(person) if person else None
+            if person and principal is None:  # named, but no such account (or disabled): act for nobody
+                await listener.text("I don't recognize the account this message came from, so I can't act on it. "
+                                    "Sign out and in again; if it keeps happening, ask an Admin.")
+                return {"stopReason": "end_turn"}
+            # A chat is its first named person's (session/new or their first prompt): a prompt for anyone else, or for
+            # nobody, never runs with that person's chat and history. An editor's session, named by nobody, stays open.
+            if session.person is not None and person != session.person:
+                await listener.text("This chat belongs to someone else.")
+                return {"stopReason": "end_turn"}
             if text.startswith("/"):
-                return {"stopReason": await self._command(session, text, listener)}
+                return {"stopReason": await self._command(session, text, listener, principal)}
+            await self._settle_model(session, person if principal is not None else None)
             try:
                 result = await self.athena.ask(
                     _with_carry(text, session.carry), history=session.history, listener=listener, cancel=session.cancel,
-                    permission=lambda tool, tool_input: self._permission(session, listener, tool, tool_input),
-                    extra_tools=session.tools, origin="acp", model_id=session.model_id,
+                    permission=lambda tool, tool_input, summary=None: self._permission(session, listener, tool, tool_input,
+                                                                                        summary),
+                    extra_tools=session.tools, origin="acp", model_id=session.model_id, operator=person,
+                    product_id=_product(params),
                 )
+            except personal_ai.PersonalAIError as e:  # one friendly line, with where to connect
+                await listener.text(str(e))
+                return {"stopReason": "end_turn"}
             except BrainUnavailable as e:
                 label = self.athena.brain.label(session.model_id)
                 await listener.text(f"Athena can't reach its model ({label}): {e}. Pick another model, or use "
@@ -302,25 +397,78 @@ class AcpServer:
         finally:
             session.busy = False
 
-    async def _permission(self, session: AcpSession, listener: _AcpListener, tool: Tool, tool_input: dict[str, Any]) -> str:
+    async def _settle_model(self, session: AcpSession, person: str | None) -> None:
+        """A prompt from a person makes this their chat: it runs only on their own AI. One that hasn't picked it yet
+        (nothing picked, or a team model picked before) moves to theirs (own_model). The client's menu says so."""
+        if person is None:
+            return
+        changed = session.person is None
+        if changed:
+            session.person = person
+        if not personal_ai.is_personal(session.model_id):
+            session.carry += history_text(session.history)
+            session.history = []
+            session.model_id = personal_ai.own_model(self.athena, person)
+            changed = True
+        if changed:
+            await self.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "config_option_update", "configOptions": self._config_options(session)}})
+
+    async def _permission(self, session: AcpSession, listener: _AcpListener, tool: Tool, tool_input: dict[str, Any],
+                          summary: str | None = None) -> str:
         if session.cancel.is_set():
             return "cancelled"
-        result = await self.request("session/request_permission", {
+        # The card asks "Allow Athena to <title>?": a change Athena can put in words says exactly what it will do.
+        title = summary or f"L{tool.level} · {listener.current_tool.get('title', tool.name)}"
+        extra = {"content": [{"type": "content", "content": {"type": "text", "text": summary}}]} if summary else {}
+        ask = asyncio.ensure_future(self.request("session/request_permission", {
             "sessionId": session.id,
-            "toolCall": {"toolCallId": listener.current_call or "call", **listener.current_tool,
-                         "title": f"L{tool.level} · {listener.current_tool.get('title', tool.name)}"},
+            "toolCall": {"toolCallId": listener.current_call or "call", **listener.current_tool, "title": title, **extra},
             "options": [
                 {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
                 {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
             ],
-        })
+        }))
+        # Whichever comes first: the answer, the person stopping the reply, or the card running out. Without this a
+        # card nobody answers kept the chat busy for good ("a prompt is already running"). A late answer is ignored.
+        stopped = asyncio.ensure_future(session.cancel.wait())
+        try:
+            await asyncio.wait({ask, stopped}, timeout=PERMISSION_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiting in (ask, stopped):
+                if not waiting.done():
+                    waiting.cancel()
+        if session.cancel.is_set():
+            return "cancelled"
+        if not ask.done() or ask.cancelled():
+            return "expired"
+        result = ask.result()
         outcome = (result or {}).get("outcome") or {}
         if outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow":
             return "allow"
         return "cancelled" if outcome.get("outcome") == "cancelled" else "reject"
 
-    async def _command(self, session: AcpSession, text: str, listener: _AcpListener) -> str:
-        return await run_command(self.athena, text, listener, via="acp")
+    async def _command(self, session: AcpSession, text: str, listener: _AcpListener, principal: Any = None) -> str:
+        return await run_command(self.athena, text, listener, via="acp", operator=principal)
+
+
+def _person(params: dict[str, Any]) -> str | None:
+    """Who sent this prompt, when the client says (`_meta: {"athena": {"person": "<account id>"}}`): Athena's chat app
+    names the signed-in person, so Athena acts with their access and asks them to confirm. Without it, the reviewer
+    marked `acp: true` is the operator, as for an editor on the operator's own machine."""
+    meta = params.get("_meta")
+    athena = meta.get("athena") if isinstance(meta, dict) else None
+    person = athena.get("person") if isinstance(athena, dict) else None
+    return str(person)[:200] if isinstance(person, str) and person.strip() else None
+
+
+def _product(params: dict[str, Any]) -> str | None:
+    """The product the chat is about (`_meta: {"athena": {"product": "<products.id>"}}`, the chat app's project), so
+    knowledge tools use that product's knowledge only. Athena.ask drops one the person may not see."""
+    meta = params.get("_meta")
+    athena = meta.get("athena") if isinstance(meta, dict) else None
+    product = athena.get("product") if isinstance(athena, dict) else None
+    return str(product)[:40] if isinstance(product, str) and product.strip() else None
 
 
 def _prompt_text(blocks: list[dict[str, Any]]) -> str:
@@ -349,7 +497,7 @@ async def serve_stdio(athena: Any, *, proactive: bool = False) -> None:
         writer.write(data)
         await writer.drain()
 
-    await athena.start()
+    await athena.start(listen=proactive)  # without the proactive loop it is a helper: the server keeps the listeners
     stop = asyncio.Event()
     background = asyncio.create_task(athena.run_forever(stop)) if proactive else None
     try:

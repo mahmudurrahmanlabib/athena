@@ -1,32 +1,153 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{#- The inbox by channel (web/inbox.py). `st` is inbox_stats.inbox_stats(), `figures` its charts (web/charts.py), `rows` the
+    open cases (inbox_stats.open_cases), `counts` open cases per kind, `kind` the chip picked (None: all). -#}
 {% block title %}Inbox{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/inbox.css?v={{ static_v() }}">{% endblock %}
+{%- macro delta(d) -%}
+<span class="ib-delta">{% if d.dir == 'up' %}{{ ui.icon('arrow-right', 14, cls='up') }}{% elif d.dir == 'down' %}{{ ui.icon('arrow-right', 14, cls='down') }}{% else %}{{ ui.icon('minus', 14) }}{% endif %}{{ d.words }}</span>
+{%- endmacro %}
 {% block content %}
-{% if not model_available %}<div class="banner">Athena has no model access right now. The supervisor keeps running (follow-ups, SLAs, alerts), but cases need humans.</div>{% endif %}
-<div class="grid">
-  <div class="stat"><b>{{ metrics.new_customer_cases }}</b><span>new cases · 7d</span></div>
-  <div class="stat"><b>{{ metrics.resolved }}</b><span>resolved · 7d</span></div>
-  <div class="stat"><b>{{ metrics.pending_approvals }}</b><span>waiting for you</span></div>
-  <div class="stat"><b>{{ metrics.median_minutes_to_first_response if metrics.median_minutes_to_first_response is not none else '–' }}</b><span>median min to first response</span></div>
-  <div class="stat"><b>{{ metrics.median_hours_to_resolution if metrics.median_hours_to_resolution is not none else '–' }}</b><span>median h to resolution</span></div>
-  <div class="stat"><b>{{ metrics.followups_due_24h }}</b><span>follow-ups due · 24h</span></div>
+{%- set fr = st.first_response %}{%- set tr = st.resolution %}{%- set w = st.waiting %}{%- set fu = st.followups %}{%- set res = st.resolved %}
+<div class="ib">
+  {% if model_callout %}{{ ui.callout(model_callout.text, 'warn', title=model_callout.title) }}{% endif %}
+
+  {{ ui.page_head("Inbox", ((project.name ~ ' only. ') if project else '') ~ "The last 7 days against the 7 days before, which the charts show muted.") }}
+
+  <section class="ib-grid ib-3" aria-label="New this week">
+    {% for k in st.kinds %}
+    <div class="card ib-card">
+      <div class="ib-card-head">
+        <span class="tile accent">{{ ui.icon(k.icon, 18) }}</span>
+        <h2 class="ib-label">{{ k.label }}</h2>
+        <a class="ib-more" href="/inbox?kind={{ k.slug }}#cases" aria-label="Open {{ k.plural|lower }}">{{ ui.icon('chevron-right', 18) }}</a>
+      </div>
+      <div class="ib-value"><b>{{ k.count }}</b>{{ delta(k.delta) }}</div>
+      {{ figures[k.key] }}
+    </div>
+    {% endfor %}
+  </section>
+
+  <section class="ib-grid ib-2" aria-label="Response times">
+    <div class="card ib-card">
+      <div class="ib-card-head">
+        <span class="tile accent">{{ ui.icon('clock', 18) }}</span>
+        <h2 class="ib-label">Median first response</h2>
+        {{ ui.pill('Target ' ~ fr.target_words, 'muted') }}
+      </div>
+      <div class="ib-value"><b>{{ fr.words }}</b>{{ delta(fr.delta) }}</div>
+      {{ figures.first_response }}
+      <p class="ib-foot">{% if fr.days_with_data %}{{ fr.count }} first response{{ 's' if fr.count != 1 }} this week. {% if fr.days_over %}The median was over the target on {{ fr.days_over }} of {{ fr.days_with_data }} day{{ 's' if fr.days_with_data != 1 }}.{% else %}Every day's median was inside the target.{% endif %}{% else %}No customer case got a first response this week.{% endif %}</p>
+    </div>
+    <div class="card ib-card">
+      <div class="ib-card-head">
+        <span class="tile accent">{{ ui.icon('check-circle', 18) }}</span>
+        <h2 class="ib-label">Median time to resolution</h2>
+      </div>
+      <div class="ib-value"><b>{{ tr.words }}</b>{{ delta(tr.delta) }}</div>
+      {{ figures.resolution }}
+      <p class="ib-foot">{% if tr.count %}From when a case came in to when it was resolved, for the {{ tr.count }} case{{ 's' if tr.count != 1 }} resolved this week.{% else %}Nothing was resolved this week.{% endif %}</p>
+    </div>
+  </section>
+
+  <section class="ib-grid ib-3 ib-compact" aria-label="Your queue">
+    <div class="card ib-card">
+      <div class="ib-card-head">
+        <span class="tile accent">{{ ui.icon('send', 18) }}</span>
+        <h2 class="ib-label">Waiting for you</h2>
+        <a class="ib-more" href="/approvals" aria-label="Open approvals">{{ ui.icon('chevron-right', 18) }}</a>
+      </div>
+      <div class="ib-value"><b>{{ w.count }}</b><span class="ib-delta">{% if w.count %}oldest waits {{ w.oldest_words }}{% elif not can(me, 'approve') %}{{ me.role|capitalize }}s read drafts but don't approve them{% else %}Nothing waits for your approval{% endif %}</span></div>
+      {{ figures.waiting }}
+      <ul class="ib-legend">{% for b in w.buckets %}<li><i class="k{{ loop.index }}" aria-hidden="true"></i>{{ b.count }} <span>{{ b.label|lower }}</span></li>{% endfor %}</ul>
+    </div>
+    <div class="card ib-card">
+      <div class="ib-card-head">
+        <span class="tile accent">{{ ui.icon('check', 18) }}</span>
+        <h2 class="ib-label">Resolved</h2>
+      </div>
+      <div class="ib-value"><b>{{ res.count }}</b>{{ delta(res.delta) }}</div>
+      {{ figures.resolved }}
+    </div>
+    <div class="card ib-card">
+      <div class="ib-card-head">
+        <span class="tile accent">{{ ui.icon('history', 18) }}</span>
+        <h2 class="ib-label">Follow-ups due</h2>
+      </div>
+      <div class="ib-value"><b>{{ fu.count }}</b><span class="ib-delta">{% if fu.count %}in the next 24 hours{% else %}Nothing due in the next 24 hours{% endif %}</span></div>
+      {{ figures.followups }}
+      <ul class="ib-legend"><li><i class="bad" aria-hidden="true"></i>{{ fu.overdue }} <span>overdue</span></li><li><i class="k2" aria-hidden="true"></i>{{ fu.upcoming }} <span>coming up</span></li></ul>
+    </div>
+  </section>
+
+  <details class="fold ib-numbers">
+    <summary>{{ ui.icon('list', 16) }}<span>Show the numbers</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <div class="fold-body">
+      <div class="ib-table-wrap">
+        <table>
+          <caption class="sr-only">Daily numbers for the last {{ st.chart_days }} days ({{ st.timezone|replace('_', ' ') }})</caption>
+          <thead><tr><th scope="col">Day</th>{% for k in st.kinds %}<th scope="col">{{ k.label }}</th>{% endfor %}<th scope="col">Resolved</th><th scope="col">Median first response</th><th scope="col">Median to resolution</th></tr></thead>
+          <tbody>
+          {% for d in res.series|reverse %}{%- set i = st.chart_days - loop.index %}
+          <tr{% if not d.current %} class="ib-earlier"{% endif %}><th scope="row">{{ 'Today' if d.today else d.label }}</th>{% for k in st.kinds %}<td>{{ k.series[i].value }}</td>{% endfor %}<td>{{ d.value }}</td><td>{{ fr.series[i].value|duration if fr.series[i].value is not none else '–' }}</td><td>{{ tr.series[i].value|duration if tr.series[i].value is not none else '–' }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="mb-0">Days run midnight to midnight in {{ st.timezone|replace('_', ' ') }}. New queries include community posts, internal cases, web changes and releases.</p>
+    </div>
+  </details>
+
+  {% if incidents %}
+  <section class="section" id="incidents" aria-labelledby="ib-inc">
+    {{ ui.section_head("Open incidents", id='ib-inc') }}
+    <ul class="list">
+      {% for i in incidents %}
+      <li class="row wrap">
+        <span class="tile {{ 'bad' if i.status == 'open' and i.severity in ('sev1', 'sev2') else 'warn' }}">{{ ui.icon('alert-triangle', 16) }}</span>
+        <span class="row-main"><span class="row-title">{{ i.title }}</span><span class="row-meta">{{ 'Recovering' if i.status == 'recovering' else ('Outage' if i.severity in ('sev1', 'sev2') else 'Incident') }} · last seen {{ i.last_seen.strftime('%d %b %H:%M') }} UTC</span></span>
+        <span class="row-end">{{ ui.tag(i.severity.upper().replace('SEV', 'Sev '), 'bad' if i.severity in ('sev1', 'sev2') else 'muted') }}<span class="tag muted mono">{{ i.id }}</span></span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <section class="section" id="cases" aria-labelledby="ib-cases">
+    <div class="section-head"><h2 id="ib-cases" class="eyebrow">Open cases</h2></div>
+    <nav class="tabs ib-chips" aria-label="Show cases">
+      <a href="/inbox#cases"{% if not kind %} aria-current="page"{% endif %}>All <span class="ib-count">{{ counts.all }}</span></a>
+      {% for k in kinds %}<a href="/inbox?kind={{ k.slug }}#cases"{% if kind == k.key %} aria-current="page"{% endif %}>{{ k.label }} <span class="ib-count">{{ counts[k.key] }}</span></a>{% endfor %}
+    </nav>
+    {% if rows %}
+    <ul class="list ib-cases">
+      {% for c in rows %}
+      <li class="ib-item">
+        <a class="row wrap ib-case" href="/cases/{{ c.id }}">
+          <span class="tile" title="{{ c.kind_label }}">{{ ui.icon(c.icon, 16) }}</span>
+          <span class="row-main">
+            <span class="row-title">{% if c.id in attention %}<span class="dot" aria-hidden="true"></span><span class="sr-only">Athena is working this. </span>{% endif %}{{ c.title }}{% if c.draft_waiting %} {{ ui.tag('Draft waiting') }}{% endif %}</span>
+            <span class="row-meta">{{ c.kind_label }} via {{ c.via }}{% if c.mailbox %} · {{ c.mailbox }}{% endif %}{% if c.customer %} · {{ c.customer }}{% endif %}{% if c.project %} · {{ c.project }}{% endif %}{% if c.assignee_name %} · {{ 'Assigned to ' ~ c.assignee_name }}{% endif %}{% if not c.link %} · <span class="mono">{{ c.id }}</span>{% endif %}</span>
+          </span>
+          <span class="row-end ib-case-end">
+            {{ ui.pill(c.severity_words, c.severity_tone) }}
+            {{ ui.pill(c.status_words, c.status_tone) }}
+            <span class="ib-wait {{ c.wait_tone }}">{{ ui.icon('clock', 14) }}{{ c.wait }}</span>
+          </span>
+        </a>
+        {% if c.link %}<a class="ib-ext" href="{{ c.link.url }}" target="_blank" rel="noopener" title="{{ c.link.title }} ({{ c.id }})">{{ c.link.label }} ↗</a>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {%- set shown_of = counts[kind] if kind else counts.all %}
+    {% if shown_of > rows|length %}<p class="section-foot">Showing the {{ rows|length }} with the newest activity, of {{ shown_of }} open.</p>{% endif %}
+    {% elif not can_see_cases %}
+    {{ ui.empty("Your role doesn't see cases", "Cases go to Engineers on their products, and to Admins, Leads and Viewers.", "shield") }}
+    {% elif kind %}
+    {{ ui.empty("No open " ~ (kinds|selectattr('key', 'equalto', kind)|map(attribute='label')|first|lower), "Pick All to see every open case.", "inbox", "/inbox#cases", "Show all") }}
+    {% else %}
+    {{ ui.empty("No open cases", "Athena keeps watching your inboxes. New tickets, live chats and queries show here as they come in.", "inbox") }}
+    {% endif %}
+  </section>
 </div>
-{% if incidents %}
-<h2>Incidents</h2>
-<table><tr><th>Incident</th><th>Status</th><th>Severity</th><th>Last seen</th></tr>
-{% for i in incidents %}<tr><td>{{ i.title }}<div class="note">{{ i.id }}</div></td><td>{{ i.status }}</td><td class="{{ i.severity }}">{{ i.severity }}</td><td>{{ i.last_seen.strftime('%m-%d %H:%M') }}</td></tr>{% endfor %}
-</table>
-{% endif %}
-<h2>Cases</h2>
-<table>
-<tr><th>Case</th><th>Status</th><th>Sev</th><th>Kind</th><th>Activity</th></tr>
-{% for c in cases %}
-<tr>
-  <td>{% if c.id in attention %}<span class="dot" title="Athena will work this"></span>{% endif %}<a href="/cases/{{ c.id }}">{{ c.title }}</a><div class="note">{{ c.id }}{% if c.assignee %} · {{ c.assignee }}{% endif %}</div></td>
-  <td>{{ c.status.replace('_', ' ') }}{% if c.meta and c.meta.get('awaiting_approval') %} <span class="chip">draft waiting</span>{% endif %}</td>
-  <td class="{{ c.severity }}">{{ c.severity }}</td>
-  <td>{{ c.kind }}</td>
-  <td>{{ c.last_activity_at.strftime('%m-%d %H:%M') }}</td>
-</tr>
-{% else %}<tr><td colspan="5" class="note">No open cases.</td></tr>{% endfor %}
-</table>
 {% endblock %}

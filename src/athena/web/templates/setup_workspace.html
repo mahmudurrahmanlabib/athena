@@ -1,0 +1,106 @@
+{% extends "wizard.html" %}
+{#- 03 · Workspace & people (design: Team): the organization, sign-off and time zone, approval defaults, and the first
+    invites (each temporary password shown once, with the sign-in link copied separately). -#}
+{% import "_ui.html" as ui %}
+{% import "_setup.html" as su %}
+{% set back_url = '/setup/account' %}
+{% set skip_action = '/setup/skip/workspace' %}
+{% set continue_label = 'Continue' %}
+{% set iv = values or {} %}
+{% block title %}Workspace & people · Setup{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
+{% block wizard_side_extra %}
+{% if brain.available %}{{ ui.callout('Athena can now triage and draft. Everything she drafts still waits for a person.', 'ok', title='Model connected.') }}{% else %}{{ su.supervisor_note() }}{% endif %}
+{% endblock %}
+{% block content %}
+<div class="wizard-head">
+  <h1>Your workspace and people</h1>
+  <p class="lede">Tell Athena who she works for and who she works with. You create every account here; nobody signs up on their own. Then decide how far she goes before a person steps in.</p>
+</div>
+<div class="setup-split">
+  <div class="setup-col">
+    <form id="wizard-form" method="post" action="/setup/organization" class="section" aria-labelledby="org-head">
+      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="approvals" value="1">
+      {{ ui.section_head('Organization', id='org-head') }}
+      {% if yaml_org %}<p class="section-foot">The organization and team name come from athena.yaml{% if link('/settings/config') %}: change them in <a href="/settings/config?s=organization">Settings → Configuration</a>{% endif %}.</p>{% endif %}
+      <div class="form-rows">
+        <div class="frow"><label class="frow-label" for="f-org">Organization</label><input type="text" id="f-org" name="organization_name" value="{{ config.organization_name }}" placeholder="The company Athena works for"{% if yaml_org %} disabled{% endif %}></div>
+        <div class="frow"><label class="frow-label" for="f-team">Team name</label><input type="text" id="f-team" name="team_name" value="{{ config.policy.team_name }}" placeholder="Support Team"{% if yaml_org %} disabled{% endif %}><span class="frow-hint">signs every reply</span></div>
+        <div class="frow"><label class="frow-label" for="f-tz">Time zone</label><select id="f-tz" name="timezone"{% if yaml_tz or yaml_org %} disabled{% endif %}>{% for z in timezones %}<option{% if z == timezone %} selected{% endif %}>{{ z }}</option>{% endfor %}</select></div>
+      </div>
+      <div class="signoff">
+        <span class="eyebrow">How a reply to a customer ends</span>
+        <p>… we'll follow up as soon as we have something useful to share.</p>
+        <p class="signoff-name">— {{ config.policy.team_name }}</p>
+      </div>
+      <p class="section-foot">The time zone sets when daily digests and reports run. Each person keeps their own hours in their profile.</p>
+    </form>
+
+    <section class="section" id="invite" aria-labelledby="people-head">
+      {% call ui.section_head('People · invite your team', id='people-head') %}{% if people_href %}<a href="{{ people_href }}">Manage people and access</a>{% endif %}{% endcall %}
+      {% if admins < 2 %}
+      {% call ui.callout(tone='warn', title='Add a second Admin') %}
+      <span>Only Admins reset passwords. With one Admin, anyone locked out waits until they're back, and if they lose their own two-factor device only someone with server access can help. <a href="/setup/workspace?role=admin#invite">Invite a second Admin</a>.</span>
+      {% endcall %}
+      {% endif %}
+      {% if created %}
+      <div class="card created" role="status">
+        <div class="created-head">{{ ui.icon('check-circle', 18, cls='ok-text') }}<b>{{ created|length }} account{{ 's' if created|length != 1 }} created.</b> <span class="muted">Each temporary password is shown once, here. Copy it and give it to the person yourself, separately from the sign-in link.</span></div>
+        <ul class="list plain created-list">
+          {% for c in created %}
+          <li class="row wrap">
+            <span class="row-main"><span class="row-title">{{ c.name or c.email }}</span><span class="row-meta">{{ c.email }} · {{ c.role_label }} · expires in {{ temp_hours }} hours if unused</span></span>
+            <code class="secret" id="pw-{{ loop.index }}">{{ c.password }}</code>
+            <span class="cluster">{{ ui.copy_button(source='#pw-' ~ loop.index, label='Copy password') }}{{ ui.copy_button(text=sign_in_url, label='Copy sign-in link') }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+      {% if failed %}{% call ui.callout(tone='bad', title='Some accounts weren\'t created', role='alert') %}<ul class="plain-list">{% for f in failed %}<li><b>{{ f.email }}</b>: {{ f.error }}</li>{% endfor %}</ul>{% endcall %}{% endif %}
+      {% if invite_error %}{{ ui.callout(invite_error, 'bad', role='alert') }}{% endif %}
+      <form method="post" action="/setup/users" class="card form invite-form">
+        <input type="hidden" name="token" value="{{ csrf }}">
+        <p class="muted mb-0">Enter one or more work emails. Athena creates each account and shows you its temporary password once. Share it with the person yourself: Athena never emails passwords.</p>
+        <div class="field"><label class="field-label" for="f-emails">Work emails</label><textarea id="f-emails" name="emails" rows="3" placeholder="one per line, or separated by commas" required>{{ iv.emails or iv.email or '' }}</textarea></div>
+        <div class="cluster invite-row">
+          <div class="field"><label class="field-label" for="f-role">Role</label><select id="f-role" name="role">{% for r in roles %}<option value="{{ r }}"{% if r == (iv.role or role) %} selected{% endif %}>{{ labels[r] }}</option>{% endfor %}</select></div>
+          <button class="primary">{{ ui.icon('plus', 16) }}Add people</button>
+        </div>
+      </form>
+      <ul class="list people-list" aria-label="Everyone with an account">
+        {% for x in people %}
+        <li class="row">
+          {{ ui.avatar(x.user, 36) }}
+          <span class="row-main"><span class="row-title">{{ x.user.name or x.user.email }}{% if x.user.id == me.id %} <span class="muted">(you)</span>{% endif %}</span>
+            <span class="row-meta">{{ x.user.email }}{% if x.user.disabled %} · turned off{% elif x.expired %} · temporary password expired, reset it in People{% elif x.waiting %} · waiting for first sign-in{% if x.age_hours is not none %} · password made {{ x.age_hours }} h ago{% endif %}{% elif x.user.last_login_at %} · signed in, chose their own password{% endif %}</span></span>
+          <span class="row-end">{{ ui.pill(x.role_label) }}{% if x.level %}{{ ui.tag('up to L' ~ x.level) }}{% else %}<span class="meta">no approvals</span>{% endif %}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      <div class="grid-2 small-notes">
+        <div class="callout">{{ ui.icon('key', 18) }}<div class="callout-body"><span class="callout-title">New password at first sign-in</span><span>The temporary password works once. Each person chooses their own before they can do anything else.</span></div></div>
+        <div class="callout">{{ ui.icon('lock', 18) }}<div class="callout-body"><span class="callout-title">Only Admins reset passwords</span><span>No reset links, no email. Settings → People → Reset password shows a new temporary one, once.</span></div></div>
+      </div>
+      <p class="section-foot">Products, inboxes and per-product levels for each person live under {% if people_href %}<a href="{{ people_href }}">Settings → People</a>{% else %}Settings → People{% endif %}{% if teams_href %}, and <a href="{{ teams_href }}">Teams</a> assign many people at once{% endif %}.</p>
+    </section>
+  </div>
+
+  <aside class="card setup-aside" aria-labelledby="alone-head">
+    <div class="spread"><h2 id="alone-head">How far Athena goes alone</h2><span class="meta">Checked in code at every action</span></div>
+    <ul class="level-list">
+      {% for l in levels %}
+      <li>
+        {{ ui.tag('L' ~ l.n, 'strong' if l.n >= 3 else '') }}
+        <span class="level-what">{{ l.what }}<small>{% if l.n == 2 %}{% if yaml_l2 %}Set in athena.yaml · {{ 'on her own' if l.alone else 'waits for a person' }}{% else %}By your policy{% endif %}{% elif l.n == 5 %}Two different reviewers{% elif l.n == 4 %}A reviewer cleared for L4{% elif l.n == 3 %}One reviewer approves the exact revision{% elif l.alone %}On her own{% else %}Waits for a person{% endif %}</small></span>
+        {% if l.n == 2 and not yaml_l2 %}<label class="toggle"><input type="checkbox" role="switch" name="templated_on_own" value="on" form="wizard-form"{% if l2_on_own %} checked{% endif %} aria-label="Athena does L2 work on her own"><span class="toggle-track" aria-hidden="true"></span></label>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% if not yaml_ack %}
+    <label class="toggle ack-toggle"><input type="checkbox" role="switch" name="auto_acknowledge" value="on" form="wizard-form"{% if auto_ack %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span><span class="toggle-text"><span>Acknowledge new cases</span><small>A templated “we've received your request” as soon as a case comes in (L2).</small></span></label>
+    {% endif %}
+    <p class="muted mb-0">Approving a draft binds to its exact revision. Edit it afterwards and it needs approving again. Every send happens once, even if someone double-clicks.</p>
+  </aside>
+</div>
+{% endblock %}

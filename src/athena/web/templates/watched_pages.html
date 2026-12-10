@@ -1,44 +1,242 @@
-{% extends "base.html" %}
-{% block title %}Watched pages{% endblock %}
-{% block content %}
-<h1>Watched pages</h1>
-{% if request.query_params.get('done') %}<div class="banner ok">{{ request.query_params.get('done')|replace('+', ' ') }}.</div>{% endif %}
-<p class="note">Athena checks these pages on their own schedule and opens a case when the part you care about changes: release notes, status, pricing, docs. Pages added here must be public.</p>
-<table>
-<tr><th>Page</th><th>Product</th><th>Every</th><th>Compares</th><th>Last change</th><th></th></tr>
-{% for p in pages %}
-<tr>
-  <td><a href="{{ p.url }}" rel="noreferrer noopener" target="_blank">{{ p.label or p.url }}</a>{% if not p.enabled %} <span class="chip">paused</span>{% endif %}{% if p.render_js %} <span class="chip">JS</span>{% endif %}{% if p.last_error %}<div class="note" style="color:var(--bad)">{{ p.last_error[:140] }}</div>{% endif %}</td>
-  <td>{{ names.get(p.product_id, '—') if p.product_id else '—' }}</td>
-  <td>{% if p.every_minutes >= 1440 %}{{ (p.every_minutes / 1440)|round(1) }} d{% elif p.every_minutes >= 60 %}{{ (p.every_minutes / 60)|round(1) }} h{% else %}{{ p.every_minutes }} min{% endif %}</td>
-  <td class="note">{% if p.css %}<code>{{ p.css }}</code>{% elif p.region_regex %}regex{% else %}whole page{% endif %}</td>
-  <td class="note">{{ (p.last_changed_at or '')[:16]|replace('T', ' ') or (('checked ' ~ p.last_checked_at[:16]|replace('T', ' ')) if p.last_checked_at else 'not checked yet') }}</td>
-  <td><div class="actions" style="margin:0">
-    <form method="post" action="/watched-pages/{{ p.id }}/{{ 'pause' if p.enabled else 'resume' }}"><input type="hidden" name="token" value="{{ csrf }}"><button>{{ 'Pause' if p.enabled else 'Resume' }}</button></form>
-    <form method="post" action="/watched-pages/{{ p.id }}/remove"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Remove</button></form>
-  </div></td>
-</tr>
-{% else %}<tr><td colspan="6" class="note">Nothing watched yet.</td></tr>{% endfor %}
-</table>
-<h2>Watch a page</h2>
-<form method="post" action="/watched-pages" class="panel stack">
-  <input type="hidden" name="token" value="{{ csrf }}">
-  <label>URL<input type="text" name="url" placeholder="https://example.com/changelog" required></label>
-  <label>Label<input type="text" name="label" placeholder="Changelog"></label>
-  <label>Product<select name="product_id"><option value="">none</option>{% for x in products %}<option value="{{ x.id }}">{{ x.name or x.slug }}</option>{% endfor %}</select></label>
-  <label>Check every (minutes)<input type="number" name="every_minutes" min="5" max="10080" value="60"></label>
-  <label>Only this part (CSS selector)<input type="text" name="css" placeholder="main .release-notes"></label>
-  <label>…or this regex (group 1 if it has one)<input type="text" name="region_regex"></label>
-  <label>Ignore (regex: dates, counters)<input type="text" name="ignore_regex" placeholder="Updated \d+ minutes ago"></label>
-  <label>Report when at least this many characters change<input type="number" name="min_changed_chars" min="0" value="40"></label>
-  {% if js_on %}<label class="check"><input type="checkbox" name="render_js"> The page builds itself with JavaScript (fetch with a headless browser)</label>{% endif %}
-  <div class="actions"><button class="primary">Watch</button></div>
-</form>
-{% if products %}
-<form method="post" action="/watched-pages" class="actions">
-  <input type="hidden" name="token" value="{{ csrf }}">
-  <select name="from_product">{% for x in products %}<option value="{{ x.id }}">{{ x.name or x.slug }}</option>{% endfor %}</select>
-  <button>Watch this product's changelog, status, pricing and docs</button>
-</form>
+{% extends layout %}
+{% import "_ui.html" as ui %}
+{#- Watched pages (design: ConnectWatch, 04h). Two contexts (web/companions.py): a console page (base.html) that follows
+    the top bar's project, and a step of the admin setup (?flow=setup: wizard.html with Back to connections / Skip /
+    Save and continue to tools). Context: pages (with project, state, checked_ago, changed_ago), all_count, focus (the
+    switcher's project or none), products, mode (builtin | own | off), stats, change (the latest web change case), js_on
+    (features.webwatch_js), can_mode (Admins), proposal, add_error / add_values, edit_errors, mode_error. -#}
+{% if in_flow %}
+{% set wizard_title = "Connections" %}
+{% set wizard_badge = "Admin setup" %}
+{% set wizard_layout = "solo" %}
+{% set back_url = hub %}{% set back_label = "All connections" %}
+{% set skip_url = tools_url or "/settings/services" %}
+{% set continue_label = "Save and continue to tools" %}{% set continue_form = "watch-form" %}
 {% endif %}
+{% block title %}Watched pages{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
+{% block main_class %}cb-modes{% if in_flow %} cb-wide{% endif %}{% endblock %}
+{% block wizard_top_end %}
+<span class="cb-status {{ 'ok' if mode == 'builtin' and not stats.failing else 'bad' if stats.failing and mode == 'builtin' else '' }}"><span class="dot" aria-hidden="true"></span>{% if mode == 'builtin' %}Watching {{ stats.enabled }} page{{ 's' if stats.enabled != 1 }}{% if stats.failing %} · {{ stats.failing|length }} can't be read{% endif %}{% elif mode == 'own' %}Your own detector{% else %}Off{% endif %}</span>
+<a class="cb-close" href="{{ hub }}" aria-label="Close">{{ ui.icon('x', 16) }}</a>
+{% endblock %}
+{% macro fl() -%}<input type="hidden" name="token" value="{{ csrf }}">{% if in_flow %}<input type="hidden" name="flow" value="setup">{% endif %}{%- endmacro %}
+{% macro every(m) -%}{% if m >= 1440 %}{{ (m / 1440)|round(1)|replace('.0', '') }} d{% elif m >= 60 %}{{ (m / 60)|round(1)|replace('.0', '') }} h{% else %}{{ m }} min{% endif %}{%- endmacro %}
+{% block content %}
+<div class="cp-page">
+{% call ui.page_head("Watched pages", "Pricing, changelog, docs and status pages change without telling support. Athena notices, opens a case with the difference, and says what kind of change it is.", kicker=("Watching for " ~ (focus.name or focus.slug)) if focus else none) %}
+  {% if not in_flow %}<span class="cb-status {{ 'ok' if mode == 'builtin' and not stats.failing else 'bad' if stats.failing and mode == 'builtin' else '' }}"><span class="dot" aria-hidden="true"></span>{% if mode == 'builtin' %}Watching {{ stats.enabled }} page{{ 's' if stats.enabled != 1 }}{% elif mode == 'own' %}Your own detector{% else %}Not fetching{% endif %}</span>{% endif %}
+  {% if mode == 'builtin' and stats.enabled %}<form method="post" action="/watched-pages/check">{{ fl() }}<button>{{ ui.icon('refresh', 16) }}Check all now</button></form>{% endif %}
+{% endcall %}
+{% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|replace('+', ' ')|capitalize ~ '.', 'ok', role='status') }}{% endif %}
+
+<section class="cp-stats" aria-label="Summary">
+  <div class="rt-stat"><span class="tile accent">{{ ui.icon('eye-watch', 18) }}</span><span><b>{{ stats.enabled }}{% if pages|length != stats.enabled %} <small>of {{ pages|length }}</small>{% endif %}</b><span>Watched</span></span></div>
+  <div class="rt-stat"><span class="tile ok">{{ ui.icon('check-circle', 18) }}</span><span><b>{{ stats.checked }}</b><span>Checked</span></span></div>
+  <div class="rt-stat"><span class="tile{{ ' bad' if stats.failing else ' muted' }}">{{ ui.icon('alert-circle', 18) }}</span><span><b>{{ stats.failing|length }}</b><span>Can't be read</span></span></div>
+  <div class="rt-stat"><span class="tile warn">{{ ui.icon('activity', 18) }}</span><span><b>{{ stats.changed }}</b><span>Changed this week</span></span></div>
+</section>
+
+<section class="cp-section" id="pages" aria-labelledby="w-pages">
+  <div class="cp-section-head">
+    <h2 id="w-pages">Pages{% if focus %} · {{ focus.name or focus.slug }}{% endif %}</h2>
+    {% if not in_flow and products|length > 1 %}
+    <nav class="seg cp-projects" aria-label="Filter by product">
+      <a href="/project?next=/watched-pages"{% if not focus %} aria-current="true"{% endif %}>{{ ui.icon('layers', 16) }}All products</a>
+      {% for x in products %}<a href="/project?to={{ x.id|urlencode }}&amp;next=/watched-pages"{% if focus and focus.id == x.id %} aria-current="true"{% endif %}>{{ ui.project_tile(x, 18) }}{{ x.name or x.slug }}</a>{% endfor %}
+    </nav>
+    {% endif %}
+  </div>
+  {% if pages %}
+  <div class="list cp-wp-list" role="list">
+    <div class="cp-wp-head" aria-hidden="true"><span>Page</span><span>Product</span><span>Status</span><span>Last checked</span><span>Last change</span><span></span></div>
+    {% for p in pages %}
+    {% set e = edit_errors.get(p.id) %}
+    {% set v = e['values'] if e else p %}
+    {% set fe = e.fields if e else {} %}
+    <details class="cp-wp{{ '' if p.enabled else ' off' }}" id="wp-{{ p.id }}" role="listitem"{% if e %} open{% endif %}>
+      <summary>
+        <span class="cp-wp-page"><span class="row-title">{{ p.label or p.url }}{% if p.render_js %} {{ ui.tag('JS', 'muted') }}{% endif %}</span><span class="row-meta cp-url">{{ p.url }}</span></span>
+        <span class="cp-wp-cell" data-label="Product">{{ p.project or 'No product' }}</span>
+        <span class="cp-wp-cell" data-label="Status">{% if mode != 'builtin' %}{{ ui.pill('Not fetched', 'muted') }}{% elif p.state == 'paused' %}{{ ui.pill('Paused', 'muted') }}{% elif p.state == 'bad' %}{{ ui.pill("Can't be read", 'bad', dot=true) }}{% elif p.state == 'ok' %}{{ ui.pill('Watching', 'ok', dot=true) }}{% else %}{{ ui.pill('Not checked yet', 'info') }}{% endif %}</span>
+        <span class="cp-wp-cell" data-label="Last checked">{{ p.checked_ago or 'Not yet' }}</span>
+        <span class="cp-wp-cell" data-label="Last change">{{ p.changed_ago or 'None seen' }}</span>
+        <span class="cp-wp-edit">{{ ui.icon('edit', 16) }}<span class="sr-only">Edit {{ p.label or p.url }}</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</span>
+      </summary>
+      <div class="cp-wp-body">
+        {% if p.last_error and p.enabled %}{{ ui.callout(p.last_error[:300], 'bad', title="The last check couldn't read it") }}{% endif %}
+        <p class="note mb-0"><a href="{{ p.url }}" rel="noreferrer noopener" target="_blank">{{ p.url }} {{ ui.icon('external-link', 14) }}</a> · {{ 'Region: ' ~ p.css if p.css else 'Region: a pattern' if p.region_regex else 'Whole page' }} · every {{ every(p.every_minutes) }}</p>
+        <form method="post" action="/watched-pages/{{ p.id }}/edit" class="cp-form">
+          {{ fl() }}
+          {% if e and e.message %}{{ ui.callout(e.message, 'bad', role='alert') }}{% endif %}
+          <div class="cp-grid-3">
+            {{ ui.field("Label", "label", v.label or '', id="wp-label-" ~ p.id) }}
+            {{ ui.field("Check every (minutes)", "every_minutes", v.every_minutes, type="number", id="wp-every-" ~ p.id, attrs='min="5" max="10080"', error=fe.get('every_minutes'), hint=none if fe.get('every_minutes') else '5 minutes to 7 days') }}
+            {{ ui.field("Report from changed characters", "min_changed_chars", v.min_changed_chars, type="number", id="wp-min-" ~ p.id, attrs='min="0" max="100000"', error=fe.get('min_changed_chars'), hint=none if fe.get('min_changed_chars') else 'Smaller changes are ignored') }}
+            {{ ui.field("Only this part (CSS)", "css", v.css or '', placeholder="main .release-notes", id="wp-css-" ~ p.id, error=fe.get('css')) }}
+            {{ ui.field("…or a pattern", "region_regex", v.region_regex or '', placeholder="Current status(.+?)Past incidents", id="wp-re-" ~ p.id, error=fe.get('region_regex')) }}
+            {{ ui.field("Ignore (pattern)", "ignore_regex", v.ignore_regex or '', placeholder="Updated \\d+ minutes ago", id="wp-ign-" ~ p.id, error=fe.get('ignore_regex')) }}
+          </div>
+          <div class="cp-form-foot">
+            <span class="cluster">
+              {{ ui.toggle('enabled', checked=(v.enabled in (true, 'on')), label='Watch this page') }}
+              {% if js_on or p.render_js %}<label class="check"><input type="checkbox" name="render_js"{% if v.render_js in (true, 'on') %} checked{% endif %}> Builds itself with JavaScript</label>{% endif %}
+            </span>
+            <span class="cluster"><button class="danger sm" formaction="/watched-pages/{{ p.id }}/remove" formnovalidate>{{ ui.icon('trash', 15) }}Stop watching</button><button class="primary sm">Save</button></span>
+          </div>
+        </form>
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+  {% elif all_count %}
+  {{ ui.empty("No pages watched for " ~ (focus.name or focus.slug), "Other products' pages are watched. Add one for this product below, or let Athena propose them from its addresses.", "eye-watch") }}
+  {% else %}
+  {{ ui.empty("No pages watched yet", "Add a pricing, changelog, docs or status page, or let Athena propose them from a product's addresses.", "eye-watch") }}
+  {% endif %}
+</section>
+
+<div class="cp-split">
+  <section class="card cp-card" id="add" aria-labelledby="w-add">
+    <h2 id="w-add">{{ ui.icon('plus', 16) }} Watch a page</h2>
+    {% set a = add_values or {} %}
+    {% set ae = add_error.fields if add_error else {} %}
+    <form method="post" action="/watched-pages#add" class="cp-form">
+      {{ fl() }}
+      {% if add_error and add_error.message %}{{ ui.callout(add_error.message, 'bad', role='alert') }}{% endif %}
+      {{ ui.field("URL", "url", a.get('url', ''), type="url", required=true, placeholder="https://example.com/changelog", id="wp-new-url", error=ae.get('url'), hint=none if ae.get('url') else 'A public http(s) address. Redirects are checked too.') }}
+      <div class="cp-grid-3">
+        {{ ui.field("Label", "label", a.get('label', ''), placeholder="Changelog", id="wp-new-label") }}
+        {% set chosen = a.get('product_id', focus.id if focus else '') %}
+        <div class="field"><label class="field-label" for="wp-new-product">Product</label><select id="wp-new-product" name="product_id"><option value="">No product</option>{% for x in products %}<option value="{{ x.id }}"{% if chosen == x.id %} selected{% endif %}>{{ x.name or x.slug }}</option>{% endfor %}</select></div>
+        {{ ui.field("Check every (minutes)", "every_minutes", a.get('every_minutes', 60), type="number", id="wp-new-every", attrs='min="5" max="10080"', error=ae.get('every_minutes')) }}
+      </div>
+      {% set adv = ae.get('css') or ae.get('region_regex') or ae.get('ignore_regex') or ae.get('min_changed_chars') %}
+      <details class="fold cp-fold"{% if adv %} open{% endif %}>
+        <summary>{{ ui.icon('settings', 16) }}<span>Region, ignore pattern and threshold</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+        <div class="fold-body cp-grid-3">
+          {{ ui.field("Only this part (CSS)", "css", a.get('css', ''), placeholder="main .release-notes", id="wp-new-css", error=ae.get('css')) }}
+          {{ ui.field("Ignore (pattern)", "ignore_regex", a.get('ignore_regex', ''), placeholder="Updated \\d+ minutes ago", id="wp-new-ign", error=ae.get('ignore_regex')) }}
+          {{ ui.field("Report from changed characters", "min_changed_chars", a.get('min_changed_chars', 40), type="number", id="wp-new-min", attrs='min="0" max="100000"', error=ae.get('min_changed_chars')) }}
+        </div>
+      </details>
+      <div class="cp-form-foot">
+        {% if js_on %}<label class="check"><input type="checkbox" name="render_js"{% if a.get('render_js') == 'on' %} checked{% endif %}> Builds itself with JavaScript (fetch with a headless browser)</label>{% else %}<span class="muted small">Checked from the next run, on its own schedule.</span>{% endif %}
+        <button class="primary">{{ ui.icon('eye-watch', 16) }}Watch page</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card cp-card" id="propose" aria-labelledby="w-propose">
+    <h2 id="w-propose">{{ ui.icon('sparkles', 16) }} Propose pages from a product</h2>
+    <p class="muted mb-0">Athena reads a product's changelog, status, pricing, docs and website addresses and proposes the ones not watched yet. You pick which to watch.</p>
+    {% if products %}
+    <form method="get" action="/watched-pages#propose" class="cp-inline-form">
+      {% if in_flow %}<input type="hidden" name="flow" value="setup">{% endif %}
+      <label class="sr-only" for="wp-from">Product</label>
+      <select id="wp-from" name="propose">{% for x in products %}<option value="{{ x.id }}"{% if (proposal and proposal.product.id == x.id) or (not proposal and focus and focus.id == x.id) %} selected{% endif %}>{{ x.name or x.slug }}</option>{% endfor %}</select>
+      <button>Propose pages</button>
+    </form>
+    {% if proposal %}
+    {% if proposal.pages %}
+    <form method="post" action="/watched-pages" class="cp-form">
+      {{ fl() }}<input type="hidden" name="from_product" value="{{ proposal.product.id }}"><input type="hidden" name="proposed" value="1">
+      {% if propose_error is defined and propose_error %}{{ ui.callout(propose_error, 'bad', role='alert') }}{% endif %}
+      <ul class="list cp-proposals">
+        {% for x in proposal.pages %}
+        <li><label class="check"><input type="checkbox" name="pick" value="{{ x.url }}" checked><span><b>{{ x.kind|capitalize }}</b> · every {{ every(x.every_minutes) }}<span class="row-meta cp-url">{{ x.url }}</span></span></label></li>
+        {% endfor %}
+      </ul>
+      <div class="cp-form-foot"><span class="muted small">Proposed for {{ proposal.product.name or proposal.product.slug }}</span><button class="primary">Watch the chosen pages</button></div>
+    </form>
+    {% else %}
+    {{ ui.callout("Nothing new to propose for " ~ (proposal.product.name or proposal.product.slug) ~ ": its changelog, status, pricing and docs addresses are watched already, or it has none on record yet. Add them on the product, or watch a page by URL.", 'info') }}
+    {% endif %}
+    {% endif %}
+    {% else %}
+    <p class="muted mb-0">No products yet. Watch pages by URL for now.</p>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card cp-card" id="how" aria-labelledby="w-how">
+  <div class="card-head">
+    <span class="cp-head-text"><h2 id="w-how">How pages are watched</h2><span class="muted">{{ {'builtin': 'Athena fetches and compares each page', 'own': 'Your own detector sends web.changed events', 'off': 'Nothing is fetched; posted changes still become cases'}[mode] }}</span></span>
+    {% if can_mode %}
+    <form method="post" action="/watched-pages/mode" id="watch-form" class="cp-inline-form">
+      {{ fl() }}<input type="hidden" name="next" value="{{ 'tools' if in_flow else 'watch' }}">
+      <div class="seg" role="radiogroup" aria-label="How pages are watched">
+        {% for val, lab in [('builtin', 'Built-in watcher'), ('own', 'Your own detector'), ('off', 'Off')] %}<label><input type="radio" name="mode" value="{{ val }}"{% if mode == val %} checked{% endif %}><span>{{ lab }}</span></label>{% endfor %}
+      </div>
+      {% if not in_flow %}<button class="primary sm">Save</button>{% endif %}
+    </form>
+    {% else %}
+    <input type="radio" name="mode" value="{{ mode }}" checked hidden aria-hidden="true" tabindex="-1">
+    {{ ui.pill('Set by an admin', 'muted') }}
+    {% endif %}
+  </div>
+  {% if mode_error %}{{ ui.callout(mode_error, 'bad', role='alert') }}{% endif %}
+  <div class="when builtin form-rows">
+    <div class="frow"><span class="frow-label">Default schedule</span><span class="frow-value">Every hour, unless a page sets its own</span><span class="frow-hint">5 min to 7 days</span></div>
+    <div class="frow"><span class="frow-label">What it compares</span><span class="frow-value">Plain text of the part you choose. Scripts, styles, navigation and footers are dropped first.</span></div>
+    <div class="frow"><span class="frow-label">Where it fetches</span><span class="frow-value">Public addresses only. Redirects are checked too.</span></div>
+    <div class="frow"><span class="frow-label">Pages built with JavaScript</span><span class="frow-value">{% if js_on %}Fetched with a headless browser when a page asks for it{% else %}Off: such pages compare an empty region{% endif %}</span>{{ ui.pill('On' if js_on else 'Off', 'ok' if js_on else 'muted') }}</div>
+  </div>
+  {% if not js_on and stats.js %}<div class="when builtin">{{ ui.callout(stats.js|length ~ " page" ~ ('s' if stats.js|length != 1 else '') ~ " build themselves with JavaScript. Turn on the headless browser on the server, or Athena compares an empty region.", 'warn') }}</div>{% endif %}
+  <div class="when own stack">
+    <p class="mb-0">changedetection.io, or a script of your own. Point its notification at Athena and send <code>web.changed</code> events. Athena treats them exactly like her own, and fetches none of the pages above.</p>
+    <div class="cb-endpoint"><span class="cb-method">POST</span><code>{{ public_url }}/api/events</code>{{ ui.copy_button(text=public_url ~ '/api/events') }}</div>
+    {% if intake_token %}<div class="cb-endpoint"><span class="note">Authorization: Bearer</span><code>{{ intake_token }}</code>{{ ui.tag('ATHENA_INTAKE_TOKEN', 'muted', mono=true) }}</div>
+    {% else %}{{ ui.callout("No intake token yet, so /api/events refuses every post. Set web.intake_token.", 'warn') }}{% endif %}
+<pre class="cb-code">{
+  "event_type": "web.changed",
+  "source": "changedetection",
+  "idempotency_key": "cd:[watch id]:[snapshot time]",
+  "payload": {
+    "url": "https://example.com/pricing",
+    "label": "Pricing",
+    "title": "Example pricing",
+    "diff": "- [old plan limit]\n+ [new plan limit]"
+  }
+}</pre>
+  </div>
+  <div class="when off">{{ ui.callout("web.changed events posted to /api/events are still turned into cases. Your page settings are kept for later.", 'info', title="Athena won't fetch any pages") }}</div>
+</section>
+
+{% if change %}
+<section class="card cp-card" aria-labelledby="w-latest">
+  <div class="card-head"><h2 id="w-latest">The latest change</h2><span class="note">{{ change.at.strftime('%d %b %H:%M') }} UTC · {{ change.status|replace('_', ' ') }}</span></div>
+  <p class="mb-0"><b>{{ change.title }}</b></p>
+  {% if change.lines %}<pre class="cb-diff">{% for ln in change.lines %}<span class="{{ 'add' if ln.startswith('+') else 'del' }}">{{ ln }}</span>
+{% endfor %}</pre>{% endif %}
+  {% if change.resolution %}<p class="note mb-0">Athena's note: {{ change.resolution }}</p>{% endif %}
+  <div class="cluster"><a class="btn sm" href="/cases/{{ change.id }}">Open the case</a></div>
+</section>
+{% endif %}
+
+<details class="fold cp-fold">
+  <summary>{{ ui.icon('tag', 16) }}<span>How Athena classifies a change</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+  <div class="fold-body">
+    <div class="list">
+      {% for name, ex, does in [
+        ('Cosmetic', 'Typos, spacing, a new photo', 'Resolved with the classification as the resolution. No action.'),
+        ('Docs correction', 'A step, a limit or a screenshot fixed', 'Proposes a knowledge update for review.'),
+        ('Breaking change', 'An API or behaviour change', 'Tells the team and finds the open cases it affects.'),
+        ('Pricing', 'Prices, plan limits, discounts', 'Tells the customer-facing team.'),
+        ('Security advisory', 'From you or a vendor you use', 'Assesses impact on your products and customers, and treats it as urgent.'),
+        ('Status', 'A status page component changes', 'Correlated with open incidents.')] %}
+      <div class="row"><span class="row-main"><span class="row-title">{{ name }} <span class="note">· {{ ex }}</span></span><span class="row-meta">{{ does }}</span></span></div>
+      {% endfor %}
+    </div>
+    <p class="mb-0">Each change becomes one case with the URL, the label and the difference (the same difference seen twice is deduped), with a short impact note: what changed, who it affects, what the team should do. A page that's also a product's knowledge source is re-crawled the moment it changes, and an unreadable page (a 403, a timeout, a missing region) shows here instead of failing quietly. Team notices go out by your policy.</p>
+  </div>
+</details>
+
+{% call ui.dev_details() %}
+<div class="stack">
+  <p class="note mb-0">The headless browser needs <code>features: {webwatch_js: true}</code> and Playwright on the server (<code>pip install playwright &amp;&amp; playwright install chromium</code>). Pages in athena.yaml (<code>settings.pages</code> on a webwatch connector) are the operator's and always run.</p>
+  <p class="note mb-0">API: <code>GET|POST /api/watched-pages</code>, <code>PATCH|DELETE /api/watched-pages/{id}</code>, <code>POST /api/watched-pages/from-product/{id}</code>, <code>GET /api/watched-pages/mode</code>.</p>
+</div>
+{% endcall %}
+</div>
 {% endblock %}

@@ -73,7 +73,10 @@ async def test_slash_commands_approve_without_the_model(athena, channel):
     session = Session(athena, out=out)
     await session.handle("/approvals")
     assert d.id in out.getvalue()
-    await session.handle(f"/approve {d.id}")
+    await session.handle(f"/approve {d.id}")  # without the revision and hash /approvals showed, nothing is approved
+    assert "usage: /approve" in out.getvalue() and athena.dispatcher.get(d.id).status == "pending"
+    assert f"/approve {d.id} {d.revision} {d.content_hash[:16]}" in out.getvalue()
+    await session.handle(f"/approve {d.id} {d.revision} {d.content_hash[:16]}")
     assert "Approved" in out.getvalue() and channel.sent[-1].body == "Try clearing the cache"
     assert await session.handle("/exit") is False
 

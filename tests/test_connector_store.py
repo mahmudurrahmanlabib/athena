@@ -33,7 +33,8 @@ def athena(tmp_path, monkeypatch) -> Athena:
     cfg.connectors.append(ConnectorConfig(type="monitoring", name="monitoring", token="mon-yaml-token-123"))
     a = Athena(cfg, client=FakeClient([]))
     a.accounts.hasher = FAST
-    for email, role in (("ada@example.com", "admin"), ("olga@example.com", "operator"), ("kim@example.com", "lead")):
+    for email, role in (("ada@example.com", "admin"), ("olga@example.com", "lead"), ("kim@example.com", "engineer"),
+                        ("vic@example.com", "viewer")):
         user, temp = a.accounts.create(email=email, role=role, by="test")
         a.accounts.change_password(user.id, temp, PW)
     return a
@@ -54,7 +55,7 @@ def test_which_settings_are_secret():
 
 
 def test_secrets_are_encrypted_at_rest_and_masked_in_the_api(athena):
-    c = signed_in(athena, "olga")  # Operators manage connectors
+    c = signed_in(athena, "olga")  # Leads manage connectors (round 8)
     try:
         r = c.post("/api/connectors", json={"type": "fake", "name": "desk2", "settings": {"url": "https://desk.example.com",
                                                                                             "api_key": TOKEN, "mailbox_id": 3}})
@@ -71,8 +72,13 @@ def test_secrets_are_encrypted_at_rest_and_masked_in_the_api(athena):
         assert rows["monitoring"]["read_only"] and rows["monitoring"]["secrets"] == {"token": "••••-123"}
         assert c.patch("/api/connectors/monitoring", json={"settings": {"token": "x"}}).status_code == 409
         assert c.post("/api/connectors", json={"type": "fake", "name": "monitoring", "settings": {}}).status_code == 422
-        page = c.get("/settings/connectors").text
-        assert "desk2" in page and TOKEN not in page and "••••1706" in page
+        assert c.get("/settings/connectors").status_code == 200  # the raw list, a developer tool: Admins and Leads
+        admin = signed_in(athena, "ada")
+        try:
+            page = admin.get("/settings/connectors").text
+            assert "desk2" in page and TOKEN not in page and "••••1706" in page
+        finally:
+            admin.__exit__(None, None, None)
     finally:
         c.__exit__(None, None, None)
 
@@ -80,7 +86,8 @@ def test_secrets_are_encrypted_at_rest_and_masked_in_the_api(athena):
 def test_a_masked_secret_sent_back_keeps_the_stored_one(athena):
     store = athena.connector_store
     store.create(type="fake", name="desk2", settings={"api_key": TOKEN, "url": "https://a.example.com"}, by="ada")
-    store.update("desk2", by="ada", settings={"api_key": "••••1706", "url": "https://b.example.com"})
+    store.update("desk2", by="ada", settings={"api_key": "••••1706", "url": "https://b.example.com"},
+                 admin=True)  # moving it with its key is an Admin's (what the API passes for one)
     assert store.get("desk2").secrets == {"api_key": TOKEN}
     store.update("desk2", by="ada", settings={"api_key": "fk_live_new_value_0000"})
     assert store.get("desk2").secrets == {"api_key": "fk_live_new_value_0000"}
@@ -124,12 +131,19 @@ def test_secrets_are_redacted_from_logs_and_model_input(athena, caplog):
     assert TOKEN not in out.content
 
 
-def test_only_admins_and_operators_manage_connectors(athena):
-    c = signed_in(athena, "kim")
+def test_only_admins_and_leads_manage_connectors(athena):
+    c = signed_in(athena, "kim")  # an Engineer
     try:
         assert c.get("/api/connectors").status_code == 403
         assert c.post("/api/connectors", json={"type": "fake", "name": "x", "settings": {}}).status_code == 403
         assert c.get("/settings/connectors").status_code == 403
+    finally:
+        c.__exit__(None, None, None)
+    c = signed_in(athena, "vic")  # a Viewer looks, never changes
+    try:
+        assert c.get("/api/connectors").status_code == 200 and c.get("/settings/connectors").status_code == 200
+        r = c.post("/api/connectors", json={"type": "fake", "name": "x", "settings": {}})
+        assert r.status_code == 403 and r.json()["detail"] == "Viewers can look but not change anything"
     finally:
         c.__exit__(None, None, None)
 

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{#- Settings pages: {% extends "settings_layout.html" %}{% set tab = 'users' %} at the top, then {% block content %}.
+    In the console's own shell the Settings nav (settings_nav.html) sits beside the content. Framed in the chat app
+    (web/embed.py) there is no second nav: the chat app's sidebar and Athena tab are the navigation, the breadcrumb is a
+    back link (athena.css: body.embed .crumbs), and the Settings home (settings_home.html) lists every section. Entries
+    come from web/ui.py: add one with add_settings_link(SettingsLink(..., section=..., desc=...)). -#}
+{% import "_ui.html" as ui %}
+{%- set in_tab = request.state is defined and request.state.embed is defined and request.state.embed %}
+{% set side_on = not in_tab and not (tab is defined and tab == 'home') %}
+{% block crumbs %}{{ ui.crumbs([('Settings', '/settings'), (settings_label(tab) or 'Settings', none)]) }}{% endblock %}
+{% block sidebar %}{% include "settings_nav.html" %}{% endblock %}

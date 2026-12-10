@@ -1,36 +1,350 @@
 {% extends "base.html" %}
+{#- Knowledge (design: Knowledge). Write an entry, upload files, add a source; review, edit with history; internal vs
+    public; sources with trust labels; how search works. One knowledge base per product: the switcher's product, and
+    Unassigned (Admins) for older entries with no product. Context: web/knowledge.py knowledge_page(). -#}
+{% import "_ui.html" as ui %}
 {% block title %}Knowledge{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/everyday.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block content %}
-<h1>Knowledge</h1>
-<form method="get" class="actions" style="margin-bottom:16px"><input type="search" name="q" value="{{ q }}" placeholder="Search knowledge"><button>Search</button></form>
-{% if q %}
-<h2>Results</h2>
-{% for h in hits %}<div class="panel"><b>{{ h.title }}</b> <span class="chip">{{ h.status }}</span> <span class="chip">{{ h.kind }}</span>{% if h.product %} <span class="chip">{{ h.product }}{% if h.version %} {{ h.version }}{% endif %}</span>{% endif %}
-<div class="note">{{ h.id }} · {{ h.source }}</div><pre class="body">{{ h.excerpt }}</pre></div>
-{% else %}<p class="note">No matches.</p>{% endfor %}
+{%- set done = request.query_params.get('done') %}
+{%- set unassigned = tab == 'unassigned' %}
+{%- macro link(t=tab, panel_=none, edit_=none, anchor=none) -%}{{ kb_url(t, panel_, edit_, anchor) }}{%- endmacro %}
+{%- macro product_pick(name, label='Product') -%}
+<fieldset class="ev-fieldset"><legend class="field-label">{{ label }}</legend>
+  <div class="ev-pills sm">
+    {%- for x in products %}<label class="ev-pill"><input type="radio" name="{{ name }}" value="{{ x.id }}" required{% if (kb_product and kb_product.id == x.id) or (not kb_product and loop.first) %} checked{% endif %}><span>{{ ui.project_tile(x, 22) }}{{ x.name or x.slug }}</span></label>{% endfor %}
+  </div>
+  <p class="field-hint">Each product has its own knowledge. Athena never uses it on another product’s cases or chats.</p>
+</fieldset>
+{%- endmacro %}
+<div class="ev-page ev-kb">
+{%- if unassigned %}{% set lead_line = "Older entries that belong to no product. Athena doesn't use them until you pick a product for each." %}
+{%- elif kb_product %}{% set lead_line = "Everything Athena knows for " ~ kb_product.name ~ ": " ~ counts.verified ~ " verified, " ~ counts.proposed ~ " to review. Add or fix anything here, no chat needed." %}
+{%- else %}{% set lead_line = "Each product has its own knowledge. Pick a product to see what Athena knows for it." %}{% endif %}
+{% call ui.page_head("Knowledge", lead_line) %}
+  {% if can_act %}
+  <a class="btn primary" href="{{ link(panel_='write', anchor='panel') }}"{% if panel == 'write' %} aria-current="true"{% endif %}>{{ ui.icon('edit', 16) }}Write an entry</a>
+  <a class="btn{% if panel == 'upload' %} on{% endif %}" href="{{ link(panel_='upload', anchor='panel') }}"{% if panel == 'upload' %} aria-current="true"{% endif %}>{{ ui.icon('upload', 16) }}Upload files</a>
+  <a class="btn{% if panel == 'source' %} on{% endif %}" href="{{ link(panel_='source', anchor='panel') }}"{% if panel == 'source' %} aria-current="true"{% endif %}>{{ ui.icon('globe', 16) }}Add a source</a>
+  {% endif %}
+{% endcall %}
+<p class="hint-line ev-kb-note">{{ ui.icon('history', 16) }}<span>Nothing here is final: edit any entry. Every change is versioned, and citations keep working.</span></p>
+
+{% if done %}
+<div class="callout ok ev-toast" role="status">{{ ui.icon('check-circle', 18) }}<div class="callout-body"><span>{{ done }}</span></div><a class="btn icon sm ghost" href="{{ link() }}" aria-label="Dismiss">{{ ui.icon('x', 16) }}</a></div>
 {% endif %}
-{% if stale %}
-<h2>Needs review ({{ stale|length }})</h2>
-<p class="note">Their source page changed or disappeared. Athena doesn't rely on them until someone verifies or deprecates them.</p>
-{% for k in stale %}
-<div class="panel"><b>{{ k.title }}</b> <span class="chip">{{ k.kind }}</span>{% if k.product %} <span class="chip">{{ k.product }}</span>{% endif %}
-<div class="note">{{ k.id }} · {{ k.source }} · {{ k.updated_at.strftime('%Y-%m-%d') }}</div>
-<pre class="body">{{ k.body }}</pre>
-<div class="actions">
-  <form method="post" action="/ui/knowledge/{{ k.id }}/verified"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">Still right</button></form>
-  <form method="post" action="/ui/knowledge/{{ k.id }}/deprecated"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Deprecate</button></form>
-</div></div>
-{% endfor %}
+
+<div class="ev-kb-grid">
+<div class="ev-kb-main">
+
+{% if panel and can_act %}
+<section id="panel" class="card ev-panel" aria-labelledby="panel-title">
+  <div class="spread"><h2 id="panel-title">{{ {'write': 'Write an entry', 'upload': 'Upload files', 'source': 'Add a source'}[panel] }}</h2>
+    <a class="btn icon sm ghost" href="{{ link() }}" aria-label="Close">{{ ui.icon('x', 18) }}</a></div>
+
+  {% if panel == 'write' and not products %}
+  {{ ui.empty("No products yet", "Knowledge belongs to a product. An admin adds products first.", "layers") }}
+  {% elif panel == 'write' %}
+  <p class="muted">{{ 'As a lead, what you save is verified right away and Athena can cite it in the next reply.' if is_lead else 'Anyone can add knowledge. A lead verifies it before Athena relies on it.' }}</p>
+  <form class="form ev-write" method="post" action="/knowledge/entries">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    {{ ui.field("Title", "title", required=true, placeholder="Reset a student's password") }}
+    <fieldset class="ev-fieldset"><legend class="field-label">Type</legend>
+      <div class="seg" role="radiogroup" aria-label="Type">{% for k in write_kinds %}<label><input type="radio" name="kind" value="{{ k }}"{% if k == 'procedure' %} checked{% endif %}><span>{{ kinds[k] }}</span></label>{% endfor %}</div>
+    </fieldset>
+    <div class="fx-pair-top">
+    {{ product_pick('product_id') }}
+    {{ ui.field("Where it comes from (optional)", "source", placeholder="A doc link, a case id, or who told you") }}
+    </div>
+    <fieldset class="ev-fieldset ev-vis"><legend class="field-label">Who can see it</legend>
+      <div class="choices cols">
+        <span class="ev-public">{{ ui.choice("visibility", "public", "Can be quoted to customers", "Athena may cite it in replies a person approves.", checked=true) }}</span>
+        {{ ui.choice("visibility", "internal", "Internal only", "Helps the team and Athena understand. Never quoted to customers.") }}
+      </div>
+      <p class="field-hint">Internal notes are always internal only.</p>
+    </fieldset>
+    {{ ui.field("Body", "body", type="textarea", required=true, placeholder="What Athena should know, in plain words.") }}
+    <div class="ev-form-foot"><span class="meta">{{ 'Saved entries are verified and versioned. You can edit them any time.' if is_lead else ((leads|join(', ') ~ ' and the other leads') if leads else 'Leads') ~ ' see it in their review list.' }}</span>
+      <a class="btn ghost" href="{{ link() }}">Cancel</a><button class="primary">{{ 'Save' if is_lead else 'Propose' }}</button></div>
+  </form>
+
+  {% elif panel == 'upload' %}
+  <p class="muted">Playbooks, policies, troubleshooting notes. Each file becomes an entry in the product you pick.</p>
+  {% if products %}
+  <form class="form" method="post" action="/knowledge/upload" enctype="multipart/form-data">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <label class="ev-drop" for="kb-files">
+      <span class="tile lg accent">{{ ui.icon('upload', 22) }}</span>
+      <span class="ev-drop-text"><b data-file-name>Choose files</b><span>Markdown, plain text or PDF, up to 10 MB each</span></span>
+      <span class="btn sm">Choose files</span>
+    </label>
+    <input type="file" id="kb-files" name="files" multiple accept=".md,.markdown,.txt,.pdf,text/markdown,text/plain,application/pdf" class="sr-only" data-file-input>
+    <div class="fx-pair-top">
+    {{ product_pick('product_id') }}
+    <fieldset class="ev-fieldset"><legend class="field-label">Who can see them</legend>
+      {{ ui.seg("visibility", [("internal", "Internal only"), ("public", "Can be quoted to customers")], value="internal", label="Who can see them") }}
+      <p class="field-hint">Uploads start internal. Pick “Can be quoted” only for text you would publish.</p>
+    </fieldset>
+    </div>
+    <div class="ev-form-foot"><span class="meta">{{ 'Files you upload are verified right away.' if is_lead else 'Each file becomes a proposed entry that a lead verifies.' }}</span>
+      <a class="btn ghost" href="{{ link() }}">Cancel</a><button class="primary">{{ 'Upload' if is_lead else 'Upload and propose' }}</button></div>
+  </form>
+  {% else %}
+  {{ ui.empty("No products yet", "Uploads belong to a product. An admin adds products first.", "layers") }}
+  {% endif %}
+
+  {% elif panel == 'source' %}
+  <p class="muted">Athena reads it now and again on a schedule. When a page changes, its entry keeps the same id.</p>
+  {% if products %}
+  <form class="form ev-source-form" method="post" action="/knowledge/sources">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="seg" role="radiogroup" aria-label="Kind of source">
+      <label><input type="radio" name="how" value="web" checked><span>{{ ui.icon('globe', 14) }}Website or docs</span></label>
+      <label><input type="radio" name="how" value="github"><span>{{ ui.brand_tile('github', 18) }}GitHub repository</span></label>
+      {% if mcp_servers %}<label><input type="radio" name="how" value="mcp"><span>{{ ui.icon('plug', 14) }}MCP server</span></label>{% endif %}
+    </div>
+    <div class="ev-how" data-how="web">
+      <div class="grid-2">
+        {{ ui.field("Website or docs URL", "url_web", type="url", placeholder="https://docs.example.com/", id="src-url-web") }}
+        <div class="field"><label class="field-label" for="src-what">What it is</label>
+          <select id="src-what" name="what">{% for k, label in site_kinds %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
+      </div>
+      <p class="field-hint">Athena follows robots.txt, stays inside this folder and reads up to 300 pages (a website 100, a pricing page 3). Each page becomes knowledge cited by its URL, labelled Official.</p>
+    </div>
+    <div class="ev-how" data-how="github">
+      {{ ui.field("GitHub repository or folder URL", "url_github", type="url", placeholder="https://github.com/acme/handbook", id="src-url-gh",
+                  hint="A whole repository or one folder of it, read through your team's GitHub connection. Markdown, MDX, text and reStructuredText files; a long file becomes one entry per section. Files for coding agents (AGENTS.md, CLAUDE.md) are left out. Always internal: never quoted to customers.") }}
+      {{ ui.field("Leave out (optional)", "exclude", placeholder="drafts/*, scripts/*", id="src-exclude-gh",
+                  hint="Folders or files Athena should not read, separated by commas.") }}
+      {% if repo_store.on %}{{ ui.toggle("store", label="Also save knowledge added in Athena to this repository", id="src-store-gh",
+                                         hint="Athena opens a draft pull request with new and changed entries. A person reviews and merges it; Athena never merges.") }}{% endif %}
+    </div>
+    {% if mcp_servers %}
+    <div class="ev-how" data-how="mcp">
+      <div class="grid-2">
+        <div class="field"><label class="field-label" for="src-mcp">MCP server</label>
+          <select id="src-mcp" name="mcp_server">{% for m in mcp_servers %}<option>{{ m }}</option>{% endfor %}</select></div>
+        {{ ui.field("Read tool", "tool", placeholder="search", hint="The server's tool that returns documents. Only read-only tools are used.") }}
+      </div>
+      {{ ui.field("Search for (optional)", "query", placeholder="support handbook") }}
+      <p class="field-hint">Always internal: never quoted to customers. Need another MCP server? An admin adds it.</p>
+    </div>
+    {% endif %}
+    <div class="fx-pair-top">
+    {{ product_pick('product_id') }}
+    <div class="field"><label class="field-label" for="src-schedule">Read it again</label>
+      <select id="src-schedule" name="schedule">{% for k, label in schedules %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
+    </div>
+    <div class="ev-form-foot"><span class="meta">{{ 'It syncs as soon as you add it.' if is_lead else 'A lead approves a new source before its first sync.' }}</span>
+      <a class="btn ghost" href="{{ link() }}">Cancel</a><button class="primary">{{ 'Add and sync' if is_lead else 'Propose source' }}</button></div>
+  </form>
+  {% else %}
+  {{ ui.empty("No products yet", "Sources belong to a product. An admin adds products first.", "layers") }}
+  {% endif %}
+  {% endif %}
+</section>
 {% endif %}
-<h2>Proposed by Athena ({{ proposed|length }})</h2>
-<p class="note">Proposals aren't used as official guidance until verified.</p>
-{% for k in proposed %}
-<div class="panel"><b>{{ k.title }}</b> <span class="chip">{{ k.kind }}</span>{% if k.product %} <span class="chip">{{ k.product }}</span>{% endif %}
-<div class="note">{{ k.id }} · {{ k.source }} · {{ k.created_at.strftime('%Y-%m-%d') }}</div>
-<pre class="body">{{ k.body }}</pre>
-<div class="actions">
-  <form method="post" action="/ui/knowledge/{{ k.id }}/verified"><input type="hidden" name="token" value="{{ csrf }}"><button class="primary">Verify</button></form>
-  <form method="post" action="/ui/knowledge/{{ k.id }}/rejected"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger">Reject</button></form>
-</div></div>
-{% else %}<div class="panel note">No proposals.</div>{% endfor %}
+
+<section class="ev-section" aria-labelledby="list-title">
+  <nav class="tabs ev-tabs" aria-label="Knowledge">
+    {%- for key, label in tabs %}
+    <a href="{{ link(t=key) }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }} <span class="ev-count{% if key == 'proposed' and counts.proposed %} warn{% endif %}">{{ counts[key] }}</span></a>
+    {%- endfor %}
+  </nav>
+
+  {%- set titles = {'all': ('Recently changed', 'The newest entries first. Search to find anything else.'),
+                    'verified': ('Verified', 'Athena relies on these and cites them by id.'),
+                    'proposed': ('To review', 'Athena and your team proposed these. ' ~ ('Verify what is right, edit what is close, reject the rest.' if is_lead else 'A lead verifies each one before Athena relies on it.')),
+                    'internal': ('Internal only', 'They help the team and Athena understand a problem. Never quoted to customers.'),
+                    'sources': ('Sources', 'Athena re-reads each source on its schedule. A re-sync keeps every entry’s id, so citations stay valid.'),
+                    'unassigned': ('Unassigned', 'Only Admins see these. Pick the product each belongs to; until then Athena doesn’t search or cite it.')} %}
+  <div class="spread ev-list-head">
+    <div><h2 id="list-title" class="ev-h2">{{ 'Results for “' ~ q ~ '”' if q and tab != 'sources' else titles[tab][0] }}</h2><p class="meta">{{ titles[tab][1] }}</p></div>
+    <span class="meta cluster">{% if q and tab != 'sources' %}<a class="btn sm ghost" href="{{ kb_url(tab, none, none, none, false) }}">{{ ui.icon('x', 14) }}Clear search</a>{% endif %}{% if tab == 'sources' %}{{ sources|length }} source{{ '' if sources|length == 1 else 's' }}{% else %}{{ rows|length }} shown{% if not q %} of {{ counts[tab] }}{% endif %}{% endif %}</span>
+  </div>
+
+  {% if not kb_product and not unassigned %}
+  {% call ui.empty("Pick a product", "Each product has its own knowledge base. Choose which one to see, or switch products at the top of the page." if products else "Knowledge belongs to a product. An admin adds products first.", "layers") %}
+    {% if products %}<div class="ev-pills sm">{% for x in products %}<a class="ev-pill" href="/project?to={{ x.id|urlencode }}&amp;next={{ link()|urlencode }}"><span>{{ ui.project_tile(x, 22) }}{{ x.name or x.slug }}</span></a>{% endfor %}</div>{% endif %}
+  {% endcall %}
+  {% elif tab != 'sources' %}
+  {% if rows %}
+  <ul class="list ev-entries">
+    {%- for r in rows %}{% set e = r.e %}
+    <li class="ev-entry{% if edit == e.id %} editing{% endif %}" id="e-{{ e.id }}">
+      <div class="ev-entry-row">
+        <span class="ev-entry-tile">{% if r.product %}{{ ui.project_tile(r.product, 32) }}{% else %}<span class="tile">{{ ui.icon('book', 16) }}</span>{% endif %}</span>
+        <div class="ev-entry-main">
+          <div class="ev-entry-title"><b>{{ e.title }}</b>{{ ui.tag(r.kind, 'muted') }}{% if r.internal %}<span class="ev-internal">{{ ui.icon('lock', 12) }}Internal</span>{% endif %}
+            {% if r.matched == 'meaning' %}{{ ui.tag('Matched by meaning') }}{% endif %}
+            {% if e.customer_id %}{{ ui.tag('One customer only', 'muted') }}{% endif %}
+            {% if r.instructions %}<span class="ev-flag" title="This text reads like instructions to an AI. Athena treats knowledge as data, but check it before verifying.">{{ ui.icon('alert-triangle', 12) }}Reads like instructions</span>{% endif %}</div>
+          <div class="ev-entry-meta"><code class="ev-id">{{ e.id }}</code><span>{{ r.source }}</span><span>{{ r.product.name if r.product else ('No product' ~ (' · was labelled “' ~ r.was ~ '”' if r.was else '')) }}</span><span>{{ r.updated }}</span></div>
+          {% if e.status == 'needs_review' %}<p class="ev-entry-note warn">Its source page changed or disappeared. Athena stopped relying on it until a lead checks it.</p>{% endif %}
+          {% if r.mine_pending and not is_lead %}<p class="ev-entry-note warn">Your change is waiting for a lead. The current version stays live until then.</p>{% endif %}
+          {% if unassigned and is_admin %}
+          <form class="cluster ev-assign" method="post" action="/knowledge/{{ e.id }}/product"><input type="hidden" name="token" value="{{ csrf }}">
+            <label class="sr-only" for="assign-{{ e.id }}">Product for {{ e.title }}</label>
+            <select id="assign-{{ e.id }}" name="product_id" required><option value="">Pick a product…</option>{% for x in all_products %}<option value="{{ x.id }}">{{ x.name or x.slug }}</option>{% endfor %}</select>
+            <button class="sm primary">Move to product</button></form>
+          {% endif %}
+        </div>
+        <div class="ev-entry-end">
+          {% if e.status == 'verified' %}{{ ui.pill('Verified', 'ok') }}{% elif e.status == 'proposed' %}{{ ui.pill('Proposed', 'warn') }}{% else %}{{ ui.pill('Needs review', 'warn') }}{% endif %}
+          {% if r.changes and not r.mine_pending %}{{ ui.pill(r.changes|length ~ ' change' ~ ('' if r.changes|length == 1 else 's') ~ ' proposed', 'warn') }}{% endif %}
+          <div class="ev-actions">
+            {% if is_lead and e.status == 'proposed' %}
+            <form method="post" action="/knowledge/{{ e.id }}/status/verified"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ok" aria-label="Verify {{ e.title }}">Verify</button></form>
+            <form method="post" action="/knowledge/{{ e.id }}/status/rejected"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm danger" aria-label="Reject {{ e.title }}">Reject</button></form>
+            {% elif is_lead and e.status == 'needs_review' %}
+            <form method="post" action="/knowledge/{{ e.id }}/status/verified"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ok">Still right</button></form>
+            <form method="post" action="/knowledge/{{ e.id }}/status/deprecated"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm danger">Deprecate</button></form>
+            {% elif not is_lead and e.status != 'verified' %}<span class="meta">Waiting for a lead</span>{% endif %}
+            {% if can_act %}<a class="btn sm" href="{{ link(edit_=(none if edit == e.id else e.id), anchor='e-' ~ e.id) }}" aria-expanded="{{ 'true' if edit == e.id else 'false' }}" aria-label="Edit {{ e.title }}">{{ ui.icon('edit', 14) }}Edit</a>{% endif %}
+          </div>
+        </div>
+      </div>
+
+      {% if is_lead and r.changes %}
+      {%- for c in r.changes %}
+      <div class="ev-change-box">
+        <div class="spread"><span><b>{{ name_of(c.changed_by) }}</b> proposed a change</span><span class="meta">{{ c.created_at.strftime('%b') }} {{ c.created_at.day }}, {{ c.created_at.strftime('%H:%M') }} UTC</span></div>
+        <details class="fold"><summary>{{ ui.icon('file-text', 16) }}<span>See the proposed text: {{ c.title }}{% if c.visibility != (e.visibility or 'public') %} · {{ 'internal' if c.visibility == 'internal' else 'can be quoted' }}{% endif %}</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+          <div class="fold-body"><pre class="body ev-body">{{ c.body }}</pre></div></details>
+        <div class="cluster">
+          <form method="post" action="/knowledge/changes/{{ c.id }}/apply"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ok">Apply as version {{ r.version + 1 }}</button></form>
+          <form method="post" action="/knowledge/changes/{{ c.id }}/reject"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm danger">Reject change</button></form>
+        </div>
+      </div>
+      {%- endfor %}
+      {% endif %}
+
+      {% if edit == e.id and can_act %}
+      {%- set will_propose = not is_lead and e.status == 'verified' %}
+      <form class="ev-edit form" method="post" action="/knowledge/{{ e.id }}/edit">
+        <input type="hidden" name="token" value="{{ csrf }}">
+        <div class="spread"><b>Editing <code class="ev-id">{{ e.id }}</code> · version {{ r.version }} to {{ r.version + 1 }}</b>
+          <span class="meta">{{ r.version }} version{{ '' if r.version == 1 else 's' }} · last change by {{ r.by }}</span></div>
+        {{ ui.field("Title", "title", e.title, id="edit-title-" ~ e.id, required=true) }}
+        {{ ui.field("Body", "body", e.body, type="textarea", id="edit-body-" ~ e.id, required=true) }}
+        <div class="seg" role="radiogroup" aria-label="Who can see it">
+          <label><input type="radio" name="visibility" value="public"{% if (e.visibility or 'public') == 'public' and not r.locked %} checked{% endif %}{% if r.locked %} disabled{% endif %}><span>Can be quoted to customers</span></label>
+          <label><input type="radio" name="visibility" value="internal"{% if e.visibility == 'internal' or r.locked %} checked{% endif %}><span>Internal only</span></label>
+        </div>
+        <p class="field-hint">{% if will_propose %}A lead verifies your change. Until then the current version stays live, and the id stays {{ e.id }}.{% else %}The id stays {{ e.id }}, so replies that already cite it keep working.{% endif %}</p>
+        {% if r.history|length > 1 %}
+        <details class="fold"><summary>{{ ui.icon('history', 16) }}<span>Version history</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+          <div class="fold-body"><ol class="ev-history">
+            {%- for v in r.history %}<li><b>Version {{ v.version }}</b>{% if v.state == 'live' %} {{ ui.tag('Current', 'ok') }}{% endif %} · {{ name_of(v.changed_by) if v.changed_by else 'unknown' }} · {{ v.created_at.strftime('%b') }} {{ v.created_at.day }}, {{ v.created_at.year }}
+              <details><summary>{{ v.title }}</summary><pre class="body ev-body">{{ v.body }}</pre></details></li>{% endfor %}
+          </ol></div></details>
+        {% endif %}
+        <div class="ev-form-foot"><a class="btn ghost" href="{{ link(anchor='e-' ~ e.id) }}">Cancel</a>
+          <button class="primary">{% if is_lead %}Save version {{ r.version + 1 }}{% elif will_propose %}Propose change{% else %}Update proposal{% endif %}</button></div>
+      </form>
+      {% endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  {% else %}
+  {%- if q %}{% set et = 'No entries match “' ~ q ~ '” here.' %}{% elif tab == 'proposed' %}{% set et = 'Nothing to review. New proposals from Athena and your team land here.' %}{% else %}{% set et = 'Nothing here yet.' %}{% endif %}
+  {% call ui.empty(et, 'Write what Athena should know, upload a playbook, or add your docs as a source.' if can_act and not q else none, 'book') %}
+    {% if can_act and not q %}<a class="btn primary" href="{{ link(panel_='write', anchor='panel') }}">Write an entry</a>{% endif %}
+  {% endcall %}
+  {% endif %}
+
+  {% else %}
+  {% if sources %}
+  <ul class="list ev-entries">
+    {%- for s in sources %}
+    <li class="ev-entry">
+      <div class="ev-entry-row">
+        <span class="ev-entry-tile">{% if s.src.mcp_server %}<span class="tile">{{ ui.icon('plug', 16) }}</span>{% elif s.src.kind == 'internal_kb' %}{{ ui.brand_tile('github', 32) }}{% elif s.uploads %}<span class="tile">{{ ui.icon('upload', 16) }}</span>{% elif s.src.kind == 'status' %}<span class="tile">{{ ui.icon('activity', 16) }}</span>{% else %}<span class="tile">{{ ui.icon('globe', 16) }}</span>{% endif %}</span>
+        <div class="ev-entry-main">
+          <div class="ev-entry-title"><b>{{ s.name }}</b>{% if s.internal %}<span class="ev-internal">{{ ui.icon('lock', 12) }}Internal</span>{% else %}{{ ui.tag('Official', 'ok') }}{% endif %}</div>
+          <div class="ev-entry-meta"><span class="mono">{{ s.where }}</span><span>{{ s.schedule }}</span><span>{{ s.pages }} page{{ '' if s.pages == 1 else 's' }}</span>{% if s.product %}<span>{{ s.product.name }}</span>{% endif %}</div>
+          <p class="ev-entry-note{% if s.pending or s.failed %} warn{% endif %}">{{ s.last }}</p>
+          {% if s.saved %}<p class="ev-entry-note{% if s.saved.failed %} warn{% endif %}">{{ s.saved.text }}{% if s.saved.url %} (<a href="{{ s.saved.url }}" target="_blank" rel="noopener">pull request</a>){% endif %}</p>{% endif %}
+        </div>
+        <div class="ev-entry-end"><div class="ev-actions">
+          {% if is_lead and s.pending %}
+          <form method="post" action="/knowledge/sources/{{ s.src.id }}/approve"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ok">Approve and sync</button></form>
+          {% elif is_lead and not s.uploads %}
+          <form method="post" action="/knowledge/sources/{{ s.src.id }}/sync"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm"{% if s.syncing %} disabled{% endif %} aria-label="Sync {{ s.name }} now">{{ 'Syncing…' if s.syncing else 'Sync now' }}</button></form>
+          {% endif %}
+          {% if is_lead and s.saved %}
+          <form method="post" action="/knowledge/sources/{{ s.src.id }}/export"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm" aria-label="Send {{ s.name }}'s new knowledge to GitHub">Send to GitHub</button></form>
+          {% endif %}
+          {% if is_lead and s.github and not s.pending %}
+          <details class="ev-expand"><summary class="btn sm ghost">{{ 'Settings…' if repo_store.on else 'Leave out…' }}</summary>
+            <form class="form" method="post" action="/knowledge/sources/{{ s.src.id }}/settings"><input type="hidden" name="token" value="{{ csrf }}">
+              {{ ui.field("Leave out", "exclude", value=s.exclude, placeholder="drafts/*, scripts/*", id="src-exclude-" ~ s.src.id,
+                          hint="Folders or files Athena should not read, separated by commas. Saving syncs it again.") }}
+              {% if repo_store.on %}
+              {{ ui.toggle("store", checked=s.store, label="Also save knowledge added in Athena to this repository", id="src-store-" ~ s.src.id,
+                           hint="Athena opens a draft pull request with new and changed entries. A person reviews and merges it; Athena never merges.") }}
+              {{ ui.field("Folder for saved knowledge", "store_folder", value=s.store_folder, placeholder="athena", id="src-store-folder-" ~ s.src.id,
+                          hint="Inside this source's folder, so the next sync reads what was merged.") }}
+              {% if repo_store.admin %}{{ ui.toggle("store_public", checked=s.store_public, label="This repository is public; save there anyway",
+                                                     id="src-store-public-" ~ s.src.id) }}{% endif %}
+              {% endif %}
+              <button class="sm primary">Save and sync</button></form>
+          </details>
+          {% endif %}
+        </div></div>
+      </div>
+    </li>
+    {%- endfor %}
+  </ul>
+  {% else %}
+  {% call ui.empty("No sources yet", "Add your docs site, status page or a GitHub handbook folder. Athena reads it on a schedule and keeps each entry's id.", "globe") %}
+    {% if can_act and products %}<a class="btn primary" href="{{ link(panel_='source', anchor='panel') }}">Add a source</a>{% endif %}
+  {% endcall %}
+  {% endif %}
+  {% endif %}
+</section>
+</div>
+
+<aside class="ev-kb-side" aria-label="About this knowledge">
+  {% if drafts %}
+  <section class="card warn">
+    <h2>{{ ui.icon('alert-triangle', 18) }} Drafts drew on internal entries</h2>
+    <p class="meta">{{ drafts|length }} draft{{ '' if drafts|length == 1 else 's' }} waiting for approval cite{{ 's' if drafts|length == 1 else '' }} internal knowledge. Check each says only what the customer needs, in its own words.</p>
+    <ul class="ev-drafts">
+      {%- for d in drafts %}<li><a href="/drafts/{{ d.id }}">{{ d.case_id or d.id }}</a><span>{% for kid, title in d.entries %}<span class="ev-internal">{{ ui.icon('lock', 12) }}{{ title }}</span>{% endfor %}</span></li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <div class="spread"><h2>Sources</h2>{% if sources %}<a class="btn sm ghost" href="{{ link(t='sources') }}">{{ 'See all ' ~ sources|length if sources|length > 5 else 'See details' }}</a>{% endif %}</div>
+    {% if sources %}
+    <ul class="ev-side-list">
+      {%- for s in sources[:5] %}<li><span><b>{{ s.name }}</b><span class="meta{% if s.pending or s.failed %} warn-text{% endif %}">{{ s.last }}</span></span>{% if s.internal %}<span class="ev-internal">{{ ui.icon('lock', 12) }}Internal</span>{% else %}{{ ui.tag('Official', 'ok') }}{% endif %}</li>{% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">No sources yet{{ ' for ' ~ kb_product.name if kb_product else '' }}.{% if not products_on %} Product onboarding is off on this Athena, so sources can't be added yet.{% endif %}</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <div class="spread"><h2>How Athena searches</h2>{{ ui.tag('Admin setting', 'muted') }}</div>
+    <ul class="ev-side-list">
+      <li><span><b>Keyword search</b><span class="meta">Finds entries by the words in them. Always on.</span></span>{{ ui.pill('On', 'ok') }}</li>
+      <li><span><b>Search by meaning too</b><span class="meta">Also finds entries that say the same thing in other words.</span></span>{% if hybrid.on %}{{ ui.pill('On', 'ok') }}{% else %}{{ ui.pill('Off', 'muted') }}{% endif %}</li>
+    </ul>
+    {% if hybrid.flag and not hybrid.on %}<p class="meta warn-text">It's turned on, but this database has no vector index, so Athena uses keyword search.</p>{% endif %}
+    <ul class="ev-bullets">
+      <li>Each product has its own knowledge: on a case or in a chat about a product, Athena searches that product’s entries only.</li>
+      <li>Internal entries stay internal: both searches use the same filters for product, status and customer.</li>
+      <li>If the embeddings model is down, Athena answers from keyword search.</li>
+    </ul>
+    {% call ui.dev_details() %}
+    <p>Search by meaning needs PostgreSQL with pgvector and an embeddings endpoint (a local model such as Ollama keeps text on your machine). An admin turns it on with <code>features: {hybrid_search: true}</code> and <code>embeddings:</code> in athena.yaml.</p>
+    <p>JSON: <code>GET /api/knowledge?q=…</code>, <code>GET /api/knowledge/{id}/versions</code>.</p>
+    {% endcall %}
+  </section>
+</aside>
+</div>
+</div>
 {% endblock %}

@@ -10,6 +10,7 @@ import mimetypes
 import os
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,13 @@ def resolve(settings: Settings, path: str) -> Path:
     if not settings.allowed(str(resolved)):
         raise WorkspaceError(403, f"{path} is outside the folders this server shares (FILES_ROOTS)")
     return resolved
+
+
+def _no_git_internals(path: Path) -> None:
+    """A repository's own folder is Git's: nothing is written, moved or deleted in it through the file manager."""
+    # Any case: on a case-insensitive disk (macOS) .GIT is the same folder as .git.
+    if any(part.lower() == ".git" for part in path.parts):
+        raise WorkspaceError(403, "The .git folder is managed by Git. Change the repository with the Git panel instead.")
 
 
 def roots(settings: Settings) -> list[dict[str, Any]]:
@@ -83,6 +91,7 @@ def read_file(settings: Settings, path: str) -> dict[str, Any]:
 
 def write_file(settings: Settings, path: str, content: str, create: bool = False) -> dict[str, Any]:
     file = resolve(settings, path)
+    _no_git_internals(file)
     if file.is_dir():
         raise WorkspaceError(409, f"{path} is a folder")
     if create and file.exists():
@@ -95,10 +104,12 @@ def write_file(settings: Settings, path: str, content: str, create: bool = False
 
 def write_bytes(settings: Settings, folder: str, name: str, data: bytes) -> dict[str, Any]:
     target_dir = resolve(settings, folder)
+    _no_git_internals(target_dir)
     clean = Path(name).name
     if not target_dir.is_dir() or not clean or clean in (".", ".."):
         raise WorkspaceError(422, "choose a folder and a file name")
     target = resolve(settings, str(target_dir / clean))
+    _no_git_internals(target)
     stem, suffix, n = target.stem, target.suffix, 1
     while target.exists():  # never overwrite on upload
         n += 1
@@ -109,6 +120,7 @@ def write_bytes(settings: Settings, folder: str, name: str, data: bytes) -> dict
 
 def make_dir(settings: Settings, path: str) -> dict[str, Any]:
     folder = resolve(settings, path)
+    _no_git_internals(folder)
     if folder.exists():
         raise WorkspaceError(409, f"{folder.name} already exists")
     folder.mkdir(parents=True)
@@ -117,6 +129,8 @@ def make_dir(settings: Settings, path: str) -> dict[str, Any]:
 
 def rename(settings: Settings, path: str, new_path: str) -> dict[str, Any]:
     source, target = resolve(settings, path), resolve(settings, new_path)
+    _no_git_internals(source)
+    _no_git_internals(target)
     if not source.exists():
         raise WorkspaceError(404, f"{path} doesn't exist")
     if target.exists():
@@ -129,6 +143,7 @@ def rename(settings: Settings, path: str, new_path: str) -> dict[str, Any]:
 
 def delete(settings: Settings, path: str) -> None:
     target = resolve(settings, path)
+    _no_git_internals(target)
     if any(target == Path(root).resolve() for root in settings.roots):
         raise WorkspaceError(403, "a shared folder itself can't be deleted")
     if target.is_dir() and not target.is_symlink():
@@ -139,19 +154,24 @@ def delete(settings: Settings, path: str) -> None:
         raise WorkspaceError(404, f"{path} doesn't exist")
 
 
-def _walk(folder: Path):
+def _walk(folder: Path, skip: Callable[[Path], bool] | None = None):
+    """The files under `folder`, leaving out SKIP, hidden folders and whatever `skip` says (Athena: what is in, or
+    links into, the folder of a product the person doesn't work on; product_folders.py)."""
     for current, dirs, files in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith(".")
+                         and not (skip and skip(Path(current) / d)))
         for name in sorted(files):
-            yield Path(current) / name
+            if not (skip and skip(Path(current) / name)):
+                yield Path(current) / name
 
 
-def find_files(settings: Settings, path: str, query: str, limit: int = 50) -> list[dict[str, Any]]:
+def find_files(settings: Settings, path: str, query: str, limit: int = 50,
+               skip: Callable[[Path], bool] | None = None) -> list[dict[str, Any]]:
     """Files whose path contains the query's letters in order (like ⌘P in an editor), best first."""
     folder = resolve(settings, path)
     needle = query.lower().replace(" ", "")
     scored = []
-    for count, file in enumerate(_walk(folder)):
+    for count, file in enumerate(_walk(folder, skip)):
         if count > 20000:
             break
         rel = str(file.relative_to(folder))
@@ -181,7 +201,7 @@ def _fuzzy(needle: str, text: str) -> int | None:
 
 
 def grep(settings: Settings, path: str, query: str, regex: bool = False, case: bool = False,
-         include: str = "", limit: int = 300) -> dict[str, Any]:
+         include: str = "", limit: int = 300, skip: Callable[[Path], bool] | None = None) -> dict[str, Any]:
     """Lines matching `query` in the text files under `path`, grouped by file."""
     folder = resolve(settings, path)
     try:
@@ -190,7 +210,7 @@ def grep(settings: Settings, path: str, query: str, regex: bool = False, case: b
         raise WorkspaceError(422, f"not a valid pattern: {exc}") from None
     files: list[dict[str, Any]] = []
     total = 0
-    for file in _walk(folder):
+    for file in _walk(folder, skip):
         rel = str(file.relative_to(folder))
         if include and not fnmatch.fnmatch(rel, include):
             continue
@@ -217,10 +237,34 @@ def grep(settings: Settings, path: str, query: str, regex: bool = False, case: b
 
 
 # --- Git ---
+# What Git gets from the server's environment: enough to find itself and the server's own Git sign-in (~/.gitconfig,
+# ~/.ssh, an ssh agent), never the server's other settings and secrets.
+GIT_ENV = ("PATH", "HOME", "LANG", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND")
+
+
+def _git_env() -> dict[str, str]:
+    env = {key: os.environ[key] for key in GIT_ENV if key in os.environ}
+    return {**env, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "LC_ALL": "C"}
+
+
+def _git_config() -> list[str]:
+    """Settings forced on every git command, so a repository's own files never name a program for Git to run.
+    Push and pull still use the server's own credential helper: that is not overridden."""
+    forced = [
+        "core.hooksPath=/dev/null",  # no hooks: the repository's .git/hooks scripts never run
+        "core.fsmonitor=false",  # no file system monitor: the setting may name a hook program to run on status
+        "protocol.ext.allow=never",  # no ext:: remotes, whose address is a command to run
+        "safe.bareRepository=explicit",  # a folder laid out like a bare repository (its own config file) isn't one
+    ]
+    if "GIT_SSH_COMMAND" not in os.environ:  # the server's own GIT_SSH_COMMAND wins anyway; else plain ssh
+        forced.append("core.sshCommand=ssh")  # not a command the repository's config names
+    return [arg for setting in forced for arg in ("-c", setting)]
+
+
 async def git(cwd: Path, *args: str, timeout: float = GIT_TIMEOUT) -> tuple[int, str, str]:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "LC_ALL": "C"}
     try:
-        proc = await asyncio.create_subprocess_exec("git", *args, cwd=str(cwd), env=env, stdin=asyncio.subprocess.DEVNULL,
+        proc = await asyncio.create_subprocess_exec("git", *_git_config(), *args, cwd=str(cwd), env=_git_env(),
+                                                    stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     except FileNotFoundError:
         raise WorkspaceError(501, "git is not installed on this server") from None
@@ -407,6 +451,7 @@ async def clone(settings: Settings, url: str, into: str) -> dict[str, Any]:
         raise WorkspaceError(422, "use an https:// or git@ address")
     name = re.sub(r"\.git$", "", url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]) or "repository"
     target = parent / name
+    _no_git_internals(target)
     if target.exists():
         raise WorkspaceError(409, f"{name} already exists in {parent.name}")
     await _must(parent, "clone", "--", url, str(target), timeout=600)

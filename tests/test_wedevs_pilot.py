@@ -71,7 +71,7 @@ def test_appsumo_questions_from_n8n(tmp_path, monkeypatch):
         assert client.post("/api/events", json=event, headers=auth).json()["deduped"]  # n8n re-ran
     with athena.db.session() as s:
         case = s.get(Case, r["case_id"])
-        assert (case.connector, case.thread_ref, case.product) == ("appsumo", "98765", "klasio")
+        assert (case.connector, case.thread_ref, case.product) == ("appsumo", "98765", "Klasio")  # the product's name, not the slug
         assert case.product_id == athena.products.resolve("klasio").id
         assert len(s.scalars(select(Case)).all()) == 1
 
@@ -80,7 +80,7 @@ def test_appsumo_questions_from_n8n(tmp_path, monkeypatch):
     async def answer() -> None:
         d = athena.dispatcher.create_draft(kind="reply", body="Yes, SCORM 1.2 and 2004.", case_id=case.id)
         athena.dispatcher.notify_team = _quiet  # no Slack or Telegram in this test
-        assert (await athena.dispatcher.approve(d.id, "lead", revision=d.revision)).status == "sent"
+        assert (await athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash)).status == "sent"
 
     asyncio.run(answer())
     queued = athena.connectors.get("appsumo").cursor("to_post")

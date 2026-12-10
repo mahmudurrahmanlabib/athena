@@ -8,8 +8,11 @@ export class ApiError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }
 }
 
-export async function api(path, { method = 'GET', body, raw = false } = {}) {
+// `etag`: the tag of what the caller already has (If-None-Match). The server's 304 then means "no change", and comes
+// back as null (or as the response itself with `raw`).
+export async function api(path, { method = 'GET', body, raw = false, etag = '' } = {}) {
   const init = { method, headers: {} };
+  if (etag) init.headers['If-None-Match'] = etag;
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -25,6 +28,7 @@ export async function api(path, { method = 'GET', body, raw = false } = {}) {
     store.set({ signedIn: false });
     throw new ApiError(401, data.error || 'Sign in first.', data.code);
   }
+  if (response.status === 304) return raw ? response : null;
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     // Athena accounts (AUTH_MODE=athena): a temporary password has to be replaced before anything else works.
@@ -35,46 +39,60 @@ export async function api(path, { method = 'GET', body, raw = false } = {}) {
   return response.status === 204 || response.status === 202 ? null : response.json();
 }
 
-// Read a server-sent event stream from a fetch response, calling onEvent for each `data:` frame.
-export async function readEvents(response, onEvent) {
+// Read a server-sent event stream from a fetch response, calling onEvent for each `data:` frame. Aborting `signal`
+// stops reading and closes the connection; the reply itself goes on running on the server.
+export async function readEvents(response, onEvent, signal) {
   if (!response || !response.body) return;
   const reader = response.body.getReader();
+  if (signal?.aborted) { reader.cancel().catch(() => {}); return; }
+  const stop = () => reader.cancel().catch(() => {});
+  signal?.addEventListener('abort', stop, { once: true });
   const decoder = new TextDecoder();
   let buffer = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let cut;
-    while ((cut = buffer.indexOf('\n\n')) >= 0) {
-      const frame = buffer.slice(0, cut);
-      buffer = buffer.slice(cut + 2);
-      if (frame.startsWith('data: ')) onEvent(JSON.parse(frame.slice(6)));
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done || signal?.aborted) break;
+      buffer += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buffer.indexOf('\n\n')) >= 0) {
+        const frame = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        if (frame.startsWith('data: ')) onEvent(JSON.parse(frame.slice(6)));
+      }
     }
+  } finally {
+    signal?.removeEventListener('abort', stop);
   }
 }
 
-// A tiny global store: set() merges, components re-render through useStore().
+// A tiny global store: set() merges, reset() replaces everything (keys added later go too), components re-render
+// through useStore().
 function createStore(initial) {
   let state = initial;
   const listeners = new Set();
+  const tell = () => listeners.forEach((fn) => fn(state));
   return {
     get: () => state,
     set(patch) {
       state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
-      listeners.forEach((fn) => fn(state));
+      tell();
     },
+    reset(next) { state = { ...next }; tell(); },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
 }
 
-export const store = createStore({
+// What the page starts with, and what signing out goes back to (actions.js resetSession).
+export const initialState = Object.freeze({
   signedIn: null, passwordRequired: false,
   authMode: 'password', athenaUser: null, consoleUrl: null, mustChange: false, changingPassword: false,
   config: null, chats: [], projects: [], route: { name: 'home' },
   chat: null, live: {}, sidebar: 'open', drawer: false,
   inspector: null, overlay: null, toasts: [], offline: false, voice: null,
 });
+
+export const store = createStore({ ...initialState });
 
 function shallowEqual(a, b) {
   if (Object.is(a, b)) return true;

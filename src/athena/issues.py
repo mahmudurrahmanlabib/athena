@@ -178,6 +178,8 @@ class Issues:
         return await self.athena.dispatcher.submit(draft)
 
     def _link(self, case_id: str, url: str, *, title: str = "") -> None:
+        if not url.lower().startswith(("http://", "https://")):  # the case page links to it: only a web address
+            raise ValueError("the issue link must be a web address")
         with self.db.session() as s:
             if s.scalars(select(DevIssue).where(DevIssue.case_id == case_id, DevIssue.url == url)).first() is None:
                 s.add(DevIssue(case_id=case_id, url=url, title=title, state="open", updated_at=now()))
@@ -196,6 +198,8 @@ class Issues:
             raise DispatchError("only a pending issue draft can be filed")
         if revision != d.revision:
             raise DispatchError("stale approval: the draft changed since you reviewed it")
+        # A change of filer supersedes the pending draft, so check first that this person could approve it at all.
+        self.athena.dispatcher.may_approve(d.id, approver)
         target = "athena" if as_ == "athena" else f"user:{approver}"
         if (d.action or {}).get("file_as") != target:
             d = self.athena.dispatcher.create_draft(
@@ -203,7 +207,8 @@ class Issues:
                 internal_summary=d.internal_summary, evidence=d.evidence, confidence=d.confidence, required_level=d.required_level,
                 action={**(d.action or {}), "file_as": target}, meta={**(d.meta or {}), "edited_from": d.id},
                 created_by=d.created_by, thread_key=d.thread_key)
-        return await self.athena.dispatcher.approve(d.id, approver, revision=d.revision, via=via, note=f"file as {as_}")
+        return await self.athena.dispatcher.approve(d.id, approver, revision=d.revision, content_hash=d.content_hash, via=via,
+                                                   note=f"file as {as_}")
 
     async def link_existing(self, draft_id: str, url: str, reviewer: str) -> Draft:
         """Don't file a duplicate: attach the case to the existing issue, and draft a "+N customers" comment on it."""
