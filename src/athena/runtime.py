@@ -249,6 +249,8 @@ class Athena:
                 self.toolbox.register(tool)
         for tool in await self.mcp.start(self.config.mcp_servers):
             self.toolbox.register(tool)
+        if self.n8n.enabled:
+            self.n8n.sync_config()  # workflows athena.yaml declares per product (automation.n8n.workflows)
         self.n8n.reload()
 
     async def stop(self) -> None:
