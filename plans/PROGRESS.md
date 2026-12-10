@@ -159,6 +159,7 @@ P, L, M, O) are tracked on the board.
 | F Jev sorts, code routes | #100 | #151 | stacked on #147 and #148; fixture answers, no live Jev run |
 | N Eval cases and replay | #109 | #152 | ready for review; `--change rule` waits for F |
 | Q weDevs config for three products | #112 | #153 (draft) | config and docs; server onboarding and readiness are the owner's |
-| T E2E ladder, `athena readiness --product` | #113 | this PR (draft) | grows as E, H, I, K, P land |
-| H, R, K | #102, #105, #106 | not started | depend on Imon's E (#98) and I (#103) |
+| R n8n workflows as L4 tools per product | #105 | #155 | ready for review; shift-start "Run refund" card is I's |
+| T E2E ladder, `athena readiness --product` | #113 | #154 (draft) | grows as E, H, I, K, P land |
+| H, K | #102, #106 | not started | built on E's alone mode and queue (#98) and I's shift cards (#103), which have no PR yet |
 
