@@ -265,6 +265,10 @@ class Replay:
     async def run(self, *, since: timedelta, change: str) -> Report:
         kind_arg = parse_change(change)
         baseline, candidate = self._provider(None), self._provider(kind_arg)
+        for side, provider in (("today's setup", baseline), ("the changed setup", candidate)):
+            if not provider.available:  # e.g. model.provider: none (supervisor only): every case would just fail
+                raise ValueError(f"replay needs a team model for {side}: {provider.unavailable_reason or 'none is set'} "
+                                 "(set model.provider, or pass --change model=<a team model>)")
         report = Report(id=new_id("evr"), change=change, since_days=round(since.total_seconds() / 86400, 2),
                         created_at=now().isoformat(timespec="seconds"))
         usd = {"baseline": [0, 0], "candidate": [0, 0]}

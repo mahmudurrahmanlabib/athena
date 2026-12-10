@@ -153,3 +153,13 @@ def test_change_and_since_are_parsed_strictly():
         evals.parse_change("rule=spam")
     with pytest.raises(ValueError):
         evals.parse_change("temperature=0")
+
+
+async def test_replay_without_a_team_model_says_so_up_front(tmp_path):
+    from athena.config import ModelConfig
+
+    athena = setup(tmp_path)
+    athena.config.model = ModelConfig(provider="none")
+    (tmp_path / "x.md").write_text("Be brief.")
+    with pytest.raises(ValueError, match="replay needs a team model"):
+        await evals.Replay(athena).run(since=timedelta(days=7), change="prompt=" + str(tmp_path / "x.md"))
