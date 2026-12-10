@@ -145,3 +145,19 @@ async def test_sending_an_answer_withdraws_the_other_waiting_answers(athena, cha
     with athena.db.session() as s:
         notes = s.scalars(select(Message.body).where(Message.case_id == case_id, Message.direction == "internal")).all()
     assert any(asked.id in n and "Nothing was sent" in n for n in notes)
+
+
+async def test_an_answer_written_while_another_is_on_its_way_stays(athena, channel, monkeypatch):
+    """The customer wrote again while the reply was being delivered: the draft for that newer message is not stale."""
+    case_id = await _case(athena)
+    reply = athena.dispatcher.create_draft(kind="reply", body="First answer.", case_id=case_id)
+    newer: list[str] = []
+    deliver = channel.deliver
+
+    async def slow(d):
+        newer.append(athena.dispatcher.create_draft(kind="info_request", body="About your new message...", case_id=case_id).id)
+        return await deliver(d)
+
+    monkeypatch.setattr(channel, "deliver", slow)
+    await athena.dispatcher.approve(reply.id, "agent", revision=reply.revision, content_hash=reply.content_hash)
+    assert athena.dispatcher.get(newer[0]).status == "pending"

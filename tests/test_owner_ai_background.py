@@ -470,12 +470,13 @@ async def test_a_ticket_nobody_owns_is_drafted_for_the_owner_of_its_inbox(tmp_pa
     assert athena.db.kv_get("background", "waiting_on")["no_owner"] == 0
 
 
-@pytest.mark.parametrize("mailbox", ["15", 15])  # the web form saves text keys, athena.yaml numbers
-async def test_a_mailbox_owner_wins_over_the_inbox_owner_and_an_email_names_them(tmp_path, clis, mailbox):
+# the web form saves text keys, athena.yaml numbers; merged, both are there and the later (the web's) wins
+@pytest.mark.parametrize("owners", [{"15": "sam@example.com"}, {15: "sam@example.com"}, {15: "kim", "15": "sam@example.com"}])
+async def test_a_mailbox_owner_wins_over_the_inbox_owner_and_an_email_names_them(tmp_path, clis, owners):
     athena = build(tmp_path)
     await ai.connect_claude(athena, "sam", SAM_TOKEN)
     await ai.connect_claude(athena, "kim", KIM_TOKEN)
-    inbox_owned_by(athena, inbox_owner="kim", mailbox_owners={mailbox: "sam@example.com"})
+    inbox_owned_by(athena, inbox_owner="kim", mailbox_owners=owners)
     case_id = await ticket(athena, 1)
     with athena.db.session() as s:
         s.get(Case, case_id).mailbox_id = "15"

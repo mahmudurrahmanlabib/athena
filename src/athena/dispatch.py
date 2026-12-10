@@ -586,6 +586,7 @@ class Dispatcher:
                                 thread_ref=case.thread_ref if case else None, destination=d.destination,
                                 subject=d.subject, action=d.action, meta={**(d.meta or {}), **self._send_context(s, d, out.id, retry_of)})
             out_id, kind, connector_name = out.id, d.kind, d.connector
+        started = now()  # drafts written while this one is on its way answer something newer: they stay
 
         try:
             if kind in ("action", "no_reply"):  # a no_reply draft closes the conversation (no_reply.py); nothing is delivered
@@ -638,7 +639,8 @@ class Dispatcher:
                 if kind in ANSWER_KINDS:  # round 10: the customer isn't waiting any more, and Athena answered last
                     # Another answer still waiting was written before this one went out: sending it too would answer twice
                     stale = list(s.scalars(select(Draft.id).where(Draft.case_id == case.id, Draft.id != draft_id,
-                                                                  Draft.status == "pending", Draft.kind.in_(ANSWER_KINDS))))
+                                                                  Draft.created_at < started, Draft.status == "pending",
+                                                                  Draft.kind.in_(ANSWER_KINDS))))
                     if case.waiting_since is not None:
                         waited = round((now() - case.waiting_since).total_seconds() / 60, 1)
                     case.waiting_since, case.last_reply_by = None, ATHENA
