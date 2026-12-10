@@ -145,6 +145,8 @@ async def test_sending_an_answer_withdraws_the_other_waiting_answers(athena, cha
     with athena.db.session() as s:
         notes = s.scalars(select(Message.body).where(Message.case_id == case_id, Message.direction == "internal")).all()
     assert any(asked.id in n and "Nothing was sent" in n for n in notes)
+    with athena.db.session() as s:
+        assert not (s.get(Case, case_id).meta or {}).get("awaiting_approval")  # nothing waits any more
 
 
 async def test_an_answer_written_while_another_is_on_its_way_stays(athena, channel, monkeypatch):

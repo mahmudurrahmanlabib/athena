@@ -635,13 +635,11 @@ class Dispatcher:
                     if kind != "ack" or not self.config.feature("owner_sla"):
                         # round 10 (D11): an acknowledgment holds the customer; only an answer is a first response
                         case.first_response_at = case.first_response_at or now()
-                    # "Draft waiting" stays while another draft still waits: one written during delivery, or any
-                    # answer when this was an acknowledgment (an answer sent withdraws the older ones, below)
+                    # "Draft waiting" stays while another draft still waits; withdrawing the older ones (below) takes
+                    # it off with the last of them (_still_awaiting), and leaves it if a withdrawal fails
                     waiting = select(Draft.id).where(Draft.case_id == case.id, Draft.id != draft_id, Draft.status == "pending",
-                                                     Draft.kind.in_(AWAITING_KINDS))
-                    if kind in ANSWER_KINDS:
-                        waiting = waiting.where(Draft.created_at >= started)
-                    if s.scalars(waiting.limit(1)).first() is None:
+                                                     Draft.kind.in_(AWAITING_KINDS)).limit(1)
+                    if s.scalars(waiting).first() is None:
                         case.meta = {k: v for k, v in (case.meta or {}).items() if k != "awaiting_approval"}
                 if kind in ANSWER_KINDS:  # round 10: the customer isn't waiting any more, and Athena answered last
                     # Another answer still waiting was written before this one went out: sending it too would answer twice
