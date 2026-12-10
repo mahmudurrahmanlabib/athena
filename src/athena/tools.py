@@ -553,6 +553,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             if "product" in changed:
                 product = athena.products.resolve(case.product)
                 case.product_id = product.id if product else None
+                case.product = product.name if product is not None and product.name else case.product
             if i.get("severity") is not None and not case.severity_set_by:
                 case.severity_set_by = changed["severity_set_by"] = (ctx.actor or "athena")[:100]  # rated (round 10, D9)
             elif "severity" in changed:

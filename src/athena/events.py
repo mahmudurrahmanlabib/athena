@@ -252,13 +252,15 @@ class Intake:
                 elif case.product:
                     product = ProductStore(self.db).resolve(case.product)
                     case.product_id = product.id if product else None
+                if case.product_id and (named := s.get(Product, case.product_id)) is not None and named.name:
+                    case.product = named.name[:100]  # a FreeScout mailbox maps to a slug: keep the product's own name, as Crisp does
                 if not case.product_id and not p.get("scope_bound"):  # an inbox attached to one product (Settings → Projects) tags its new cases
                     from .db_connectors import ConnectorRecord
 
                     attached = s.scalars(select(ConnectorRecord.product_id).where(
                         ConnectorRecord.name.in_({case.connector, ev.source}), ConnectorRecord.product_id.is_not(None))).first()
                     if attached and (owner := s.get(Product, attached)) is not None:
-                        case.product_id, case.product = owner.id, case.product or owner.name
+                        case.product_id, case.product = owner.id, owner.name or case.product
                 s.add(case)
                 s.flush()
             else:
@@ -278,7 +280,7 @@ class Intake:
                 if not case.product_id and p.get("product"):  # its mailbox was mapped to a project since
                     product = ProductStore(self.db).resolve(p["product"])
                     if product is not None:
-                        case.product_id, case.product = product.id, case.product or product.name
+                        case.product_id, case.product = product.id, product.name or case.product
             # Round 10: the helpdesk's own time for the message when it gives one, so replies sort around it truly.
             written = min(parse_time(p.get("at")) or now(), now())
             s.add(Message(case_id=case.id, direction="inbound", author=(customer.name or customer.email) if customer else "customer",
