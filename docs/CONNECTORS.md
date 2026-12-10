@@ -451,7 +451,8 @@ whole team gets a `page` notice. Every page and acknowledgment is in the audit l
 Pages start three ways: the `page_person(case_id, reason)` tool (for a risk of data loss, exposed credentials or a
 security problem), code that needs a person urgently, and every L5 action that starts waiting for approval
 (`page_l5: alone` while nobody is on shift, `always`, or `never`). The paged person approves the L5 action; it never
-runs without them (`policy.restricted_reviewers`, default 1; set 2 for a second reviewer).
+runs without them (`policy.restricted_reviewers`: unset, 1 with the pager on and 2 without it; set 2 to keep a second
+reviewer with the pager).
 
 ```yaml
 features: {pager: true}

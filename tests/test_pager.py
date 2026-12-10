@@ -58,7 +58,7 @@ class Recorder:
         return [b for k, m, b in self.calls if k == kind and (what is None or m == what)]
 
 
-def build(tmp_path, *, pager: dict[str, Any] | None = None, restricted_reviewers: int = 1, slack: bool = True,
+def build(tmp_path, *, pager: dict[str, Any] | None = None, restricted_reviewers: int | None = None, slack: bool = True,
           on: bool = True) -> tuple[Athena, Recorder]:
     connectors = [ConnectorConfig(type="fake", name="desk")]
     if slack:
@@ -198,7 +198,7 @@ async def test_an_l5_action_pages_a_person_who_approves_it_and_only_then_it_runs
     assert page.draft_id == d.id and dms(rec) == ["UON"] and not ran
     await athena.pager.ack(page.id, "oncall", via="slack")
     d = await athena.dispatcher.approve(d.id, "oncall", revision=d.revision, content_hash=d.content_hash)
-    assert d.status == "sent" and len(ran) == 1  # policy.restricted_reviewers: 1, the paged person
+    assert d.status == "sent" and len(ran) == 1  # policy.restricted_reviewers unset, pager on: 1, the paged person
 
 
 async def test_restricted_reviewers_2_still_enforces_two(tmp_path):
@@ -266,3 +266,12 @@ async def test_the_api_acknowledges_for_the_signed_in_person(tmp_path):
     assert r.status_code == 200
     with athena.db.session() as s:
         assert s.get(Page, page.id).acked_by == "lead"
+
+
+def test_without_the_pager_l5_keeps_two_reviewers(tmp_path):
+    off, _ = build(tmp_path / "off", on=False)
+    assert off.policy.approvals_required(5) == 2  # nothing set, no pager: as before the pager existed
+    on, _ = build(tmp_path / "on")
+    assert on.policy.approvals_required(5) == 1  # the paged person
+    explicit, _ = build(tmp_path / "explicit", on=False, restricted_reviewers=1)
+    assert explicit.policy.approvals_required(5) == 1 and explicit.policy.approvals_required(4) == 1

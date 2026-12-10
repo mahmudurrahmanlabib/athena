@@ -94,7 +94,8 @@ class PolicyConfig(BaseModel):
     human_approval_from: int = 3
     # L5 means "Athena calls a person" (owner decision 2026-12-08): the person reached by the page approves. Raise it to
     # 2 for a second, independent reviewer on every L5 action.
-    restricted_reviewers: int = Field(1, ge=1, le=3)
+    # People who approve an L5 action. Unset: 1 with the pager on (the person it reached), 2 without it (as before).
+    restricted_reviewers: int | None = Field(None, ge=1, le=3)
     # Highest level Athena may perform without anyone (L2 = templated acks, internal tasks).
     auto_allowed_up_to: int = 2
     approval_ttl_hours: float = 48

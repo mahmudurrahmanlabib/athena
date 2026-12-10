@@ -320,7 +320,7 @@ connectors:
 #   team_daily_cap: 100    # auto-sends for the whole team per day (config.timezone), scheduled ones included; keep it low at first
 
 # L5 call and pager (features.pager, docs/CONNECTORS.md#pager): reach a person urgently, up the ladder, until someone
-# acknowledges. The paged person approves L5 actions (policy.restricted_reviewers: 2 asks for two reviewers).
+# acknowledges. With the pager on, the paged person approves L5 actions (policy.restricted_reviewers: 2 keeps two).
 # pager:
 #   repeat_minutes: 10
 #   rounds: 2

@@ -207,7 +207,7 @@ Each task has a default level, and the lead can raise or lower it per product (n
 | Propose knowledge from a resolved case | L1 | Yes (stays proposed) |
 | Individual customer reply, follow-up or marketplace answer | L3 | No, one reviewer |
 | Trigger an n8n workflow that changes customer data (refund, licence) | L4 | No, a reviewer cleared for L4 |
-| Delete data, rotate credentials | L5 | No: Athena calls/pages a person, who approves (owner decision 2026-12-08; `policy.restricted_reviewers: 2` for two) |
+| Delete data, rotate credentials | L5 | No: Athena calls/pages a person, who approves (owner decision 2026-12-08, with `features.pager`; without the pager, two reviewers as before) |
 
 ### R11. Metrics and reporting
 
