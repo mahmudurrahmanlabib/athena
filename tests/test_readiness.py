@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from athena import health, readiness
+from athena.closing import close as close_case
 from athena.config import FEATURE_NEEDS, FEATURES, FILE_ENV, ConnectorConfig, load_config
 from athena.connectors.base import Connector, register
 from athena.connectors.chat_bot import ChatBot
@@ -262,7 +263,7 @@ async def test_review_invites_are_not_attempted_without_a_link(tmp_path, monkeyp
     case_id = await resolved(athena)
     with athena.db.session() as s:
         c = s.get(Case, case_id)
-        c.status, c.closed_at = "closed", now()
+        close_case(c, actor="helpdesk:test", identity=None)
     assert await athena.feedback.tick() is None
     with athena.db.session() as s:
         assert s.scalars(select(ReviewInvite)).first() is None
@@ -272,7 +273,7 @@ async def test_review_invites_are_not_attempted_without_a_link(tmp_path, monkeyp
     case_id = await resolved(fresh)
     with fresh.db.session() as s:
         c = s.get(Case, case_id)
-        c.status, c.closed_at = "closed", now()
+        close_case(c, actor="helpdesk:test", identity=None)
     assert await fresh.feedback.tick() == {"review_prompts": 1}
 
 
@@ -337,7 +338,8 @@ async def test_a_review_invite_goes_to_the_engineer_who_handled_the_case_with_a_
     case_id = await resolved(athena)
     with athena.db.session() as s:
         c = s.get(Case, case_id)
-        c.status, c.closed_at, c.assignee = "closed", now(), "agent"
+        close_case(c, actor="helpdesk:test", identity=None)
+        c.assignee = "agent"
     assert await athena.feedback.tick() == {"review_prompts": 1}
     [(channel, text)] = bot.posts
     assert channel == "D1" and "Review invite" in text and "for agent to approve" in text

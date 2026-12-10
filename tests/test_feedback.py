@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import select
 
+from athena.closing import close as close_case
 from athena.config import ConnectorConfig, ReviewsConfig
 from athena.connectors.base import Connector, Delivery, register
 from athena.db import Case, Customer, DevIssue, Draft, Message, now
@@ -70,7 +71,7 @@ async def resolved_case(athena: Athena, *, thread: str = "t1", key: str = "m1", 
 def close(athena: Athena, case_id: str) -> None:
     with athena.db.session() as s:
         c = s.get(Case, case_id)
-        c.status, c.closed_at = "closed", now()
+        close_case(c, actor="helpdesk:test", identity=None)
 
 
 # ----- the survey ---------------------------------------------------------------------
