@@ -2,7 +2,8 @@
 
 An Admin picks one mode (`features: {background_work: true}`; Settings → Background or /api/background):
 - owner_ai: each waiting ticket is drafted on the own AI (Claude Code or Codex) of the person who owns it: its
-  assignee, else the person Athena suggested for it (assign.py). A person's AI only ever runs with that person's own
+  assignee, else the person Athena suggested for it (assign.py), else the owner of its inbox (owner_sla.inbox_owner),
+  never someone whose access hides the ticket. A person's AI only ever runs with that person's own
   sign-in, only for tickets they own, only while they allow it, and never more than their daily cap (Connect your AI;
   runtime._dispatch_work, ai_connections.background_ok). Tickets nobody owns wait for a person;
 - default: today's behaviour, the configured model (`model:` in athena.yaml) runs proactive work;
