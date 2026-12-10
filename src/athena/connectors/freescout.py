@@ -69,10 +69,52 @@ def _text(html: str | None) -> str:
     return re.sub(r"\n{3,}", "\n\n", htmllib.unescape(text)).strip()
 
 
+_FENCE = "```"
+_LIST_ITEMS = (("ul", re.compile(r"^\s*[-*•]\s+(.*)$")), ("ol", re.compile(r"^\s*\d{1,3}[.)]\s+(.*)$")))
+_HEADING = re.compile(r"^#{1,6}\s+(.*)$")
+_CODE = re.compile(r"`([^`\n]+)`")
+_BOLD = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*")
+_LINK = re.compile(r"\[([^\]\n]+)\]\(((?:https?://|mailto:)[^\s()\"'<>]+)\)")
+
+
+def _inline(line: str) -> str:
+    """One escaped line's Markdown marks as HTML: `code` (taken as it is), [text](http/https/mailto link), **bold**."""
+    parts = _CODE.split(line)  # odd parts are code
+    for i, part in enumerate(parts):
+        parts[i] = f"<code>{part}</code>" if i % 2 else _BOLD.sub(
+            r"<strong>\1</strong>", _LINK.sub(lambda m: f'<a href="{m[2]}">{m[1]}</a>', part))
+    return "".join(parts)
+
+
 def as_html(body: str) -> str:
-    """A draft's plain text as FreeScout HTML: escaped first, so markup in a draft (from a model, or quoted from a
-    customer) arrives as text, then each line break a <br>."""
-    return htmllib.escape((body or "").replace("\r\n", "\n"), quote=False).replace("\n", "<br>")
+    """A draft as FreeScout HTML: escaped first, so markup in a draft (from a model, or quoted from a customer) arrives
+    as text; then the little Markdown a draft uses (bold, `code`, fenced code, lists, headings, links) as HTML, so the
+    customer never sees `**`; every other line break a <br>. Text without Markdown comes out as before."""
+    lines = htmllib.escape((body or "").replace("\r\n", "\n"), quote=False).split("\n")
+    out: list[tuple[bool, str]] = []  # (is a block, html): text lines are joined by <br>, blocks break lines themselves
+    i = 0
+    while i < len(lines):
+        if lines[i].lstrip().startswith(_FENCE):
+            end = next((j for j in range(i + 1, len(lines)) if lines[j].lstrip().startswith(_FENCE)), len(lines))
+            out.append((True, "<pre><code>" + "\n".join(lines[i + 1:end]) + "</code></pre>"))
+            i = end + 1
+            continue
+        for tag, item in _LIST_ITEMS:
+            items = []
+            while i < len(lines) and (m := item.match(lines[i])):
+                items.append(f"<li>{_inline(m[1])}</li>")
+                i += 1
+            if items:
+                out.append((True, f"<{tag}>{''.join(items)}</{tag}>"))
+                break
+        else:
+            heading = _HEADING.match(lines[i])
+            out.append((False, f"<strong>{_inline(heading[1])}</strong>" if heading else _inline(lines[i])))
+            i += 1
+    html = ""
+    for n, (block, part) in enumerate(out):
+        html += ("<br>" if n and not block and not out[n - 1][0] else "") + part
+    return html
 
 
 def same_words(html: str | None) -> str:

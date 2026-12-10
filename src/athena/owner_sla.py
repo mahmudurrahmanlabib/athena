@@ -348,7 +348,8 @@ def inbox_owner(athena: Athena, case: Case) -> str | None:
     conn = athena.connectors.get(case.connector or case.source) if getattr(athena, "connectors", None) is not None else None
     settings = dict(getattr(conn, "settings", None) or {})
     mailboxes = settings.get("mailbox_owners") if isinstance(settings.get("mailbox_owners"), dict) else {}
-    owner = mailboxes.get(str(case.mailbox_id)) if getattr(case, "mailbox_id", None) else None
+    mailbox = getattr(case, "mailbox_id", None)  # YAML settings key a mailbox by number, the web form by text
+    owner = next((who for key, who in mailboxes.items() if str(key) == str(mailbox)), None) if mailbox else None
     owner = owner or settings.get("inbox_owner") or settings.get("owner") or getattr(conn, "owner_user_id", None)
     return (str(owner).strip() or None) if owner else None
 
