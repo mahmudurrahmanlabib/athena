@@ -52,9 +52,12 @@ def test_the_pilot_config_loads(tmp_path, monkeypatch):
     assert cfg.timezone == "Asia/Dhaka" and cfg.web.public_url == "https://athena.flywp.dev"
     assert cfg.unknown_features() == [] and cfg.feature("slack_bot") and not cfg.feature("mattermost_bot")
     assert not cfg.policy.auto_acknowledge  # humans approve every customer-facing message
-    assert {c.name for c in athena.connectors.all()} == {"slack", "telegram", "helpdesk", "crisp", "appsumo", "monitoring"}
+    assert {c.name for c in athena.connectors.all()} == {"slack", "telegram", "helpdesk", "crisp", "appsumo", "appsumo-listing",
+                                                       "monitoring"}
     assert athena.connectors.get("slack").channel == "#wedevs-nightowl"
-    assert "klasio" in {p.slug for p in athena.products.all()}
+    assert {p.slug for p in athena.products.all()} >= {"flywp", "flycommerce", "klasio"}
+    routes = {r.get("product"): r["channel"] for r in athena.connectors.get("slack").setting("routes")}
+    assert {"flywp", "flycommerce", "klasio"} <= set(routes)  # each product has its channel
     assert all(athena.identity.get(r).slack_user_id for r in ("lead", "engineer1", "engineer2"))
 
 
