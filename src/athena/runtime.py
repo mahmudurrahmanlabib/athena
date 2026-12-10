@@ -52,6 +52,7 @@ from .identity import ConfigIdentityProvider, IdentityProvider, normalize_role
 from .inbound import InboundEndpoints
 from .issues import Issues
 from .jev import Jev
+from .jev_triage import JevTriage
 from .knowledge import KnowledgeStore
 from .knowledge_repo import KnowledgeRepo
 from .learning import Learning
@@ -135,6 +136,7 @@ class Athena:
         self.connectors = ConnectorSet(config.connectors + (self.connector_store.configs() if self.connector_store else []), self.ctx)
         self.knowledge = KnowledgeStore(self.db, config.organization_id)
         self.jev = Jev(config, self.db)  # typed judgments; asks nothing until `features: {jev: true}` (jev.py)
+        self.triage = JevTriage(self)  # Jev sorts before a Brain run: jev_triage off | shadow | on (jev_triage.py)
         self.dispatcher = Dispatcher(self.db, config, self.policy, self.connectors, identity=self.identity)
         self.ctx.dispatcher = self.dispatcher
         self.ctx.runtime = self
@@ -688,10 +690,18 @@ class Athena:
             reason = "A draft is already waiting for approval. Only act on information newer than that draft."
         else:
             reason = "There is new activity on this case, or it has gone quiet. Do the next useful step."
+        started = now()
+        route = None if learning or ctx is not None else await self.triage.before_run(case_id)
+        if route is not None:
+            if self.triage.follow(case_id, route):
+                return None  # marked spam or no reply needed: no Brain run, a person closes it
+            if route.kind == "kb" and route.knowledge_id:
+                reason += f" A verified knowledge entry ({route.knowledge_id}) answers this: draft from it."
         task = self._case_task(case_id, reason, snapshot=snapshot)
 
         result = await self._guarded_run(f"case:{case_id}", task, ctx or ToolContext(origin="proactive", case_id=case_id),
                                          listener=listener, case_id=case_id)
+        self.triage.after_run(case_id, started)
         if result is not None:
             with self.db.session() as s:
                 case = s.get(Case, case_id)

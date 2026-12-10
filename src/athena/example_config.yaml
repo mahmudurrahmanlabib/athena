@@ -328,6 +328,9 @@ connectors:
 #   api_key_env: OPENROUTER_API_KEY
 #   timeout_seconds: 10              # per attempt; one retry
 #   daily_budget_usd: 1.0            # Jev isn't asked again today once this is spent
+# Jev sorts each new customer message before any Brain run (docs/ARCHITECTURE.md, "Sort, then route"):
+# off; shadow = record what Jev would route next to what the Brain did, change nothing; on = follow the route
+# jev_triage: shadow
 
 # Embeddings for hybrid search (features.hybrid_search, PostgreSQL with pgvector). Any OpenAI-compatible /embeddings.
 # embeddings:
