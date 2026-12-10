@@ -67,9 +67,9 @@ def clis(tmp_path, monkeypatch):
     return SimpleNamespace(calls=calls, runs=runs)
 
 
-def build(tmp_path, *, team_ai: bool = False, mode: str | None = "owner_ai") -> Athena:
+def build(tmp_path, *, team_ai: bool = False, mode: str | None = "owner_ai", team_scope: bool = False) -> Athena:
     """Sam and Kim (Engineers), Vic (Viewer) and Alex (Admin), on an install with no team AI unless `team_ai`."""
-    cfg = make_config(tmp_path, features={"accounts": True, "background_work": True})
+    cfg = make_config(tmp_path, features={"accounts": True, "background_work": True, "team_scope": team_scope})
     if not team_ai:
         cfg.model.provider = "none"
     a = Athena(cfg, client=FakeClient([]) if team_ai else None)
@@ -177,8 +177,9 @@ async def test_a_ticket_with_no_owner_waits(tmp_path, clis):
     assert await athena._dispatch_work() == 0
     assert not athena._tasks and len(clis.calls()) == tested  # nobody's plan was picked for it
     assert flagged(athena, case_id)  # still queued, no notice
-    assert athena.db.kv_get("background", "waiting_on") == {"no_owner": 1, "owner_has_no_ai": {}, "owner_switched_off": {},
-                                                            "owner_paused": {}, "over_cap": {}}
+    assert athena.db.kv_get("background", "waiting_on") == {"no_owner": 1, "owner_cant_see": {}, "no_draft_this_wait": 0,
+                                                            "owner_has_no_ai": {}, "owner_switched_off": {}, "owner_paused": {},
+                                                            "over_cap": {}}
     with athena.db.session() as s:
         assert list(s.scalars(select(AgentRun))) == []
 
@@ -443,3 +444,116 @@ async def test_nobodys_plan_runs_someone_elses_ticket(tmp_path, clis):
     assert "Sam Rivera owns it" in runs[sams] and "Kim Lee owns it" in runs[kims]
     assert await athena._dispatch_work() == 0  # and again: Alex's ticket still waits for Alex
     assert len(clis.runs()) == 2
+
+
+# ----- tickets nobody owns, owners who can't see them, runs that end without a draft ------------------------------------
+
+
+def inbox_owned_by(athena: Athena, **settings: Any) -> None:
+    """Set who owns the "desk" inbox (connector settings `inbox_owner` / `mailbox_owners`)."""
+    athena.connectors.get("desk").settings.update(settings)
+
+
+async def test_a_ticket_nobody_owns_is_drafted_for_the_owner_of_its_inbox(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "kim", KIM_TOKEN)
+    inbox_owned_by(athena, inbox_owner="kim")
+    case_id = await ticket(athena, 1)
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert clis.runs() == [KIM_TOKEN]
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        assert case.assignee is None  # drafted for Kim, assigned to nobody
+        audit = s.scalars(select(AuditEvent).where(AuditEvent.action == "case.drafted")).one()
+    assert audit.detail["owner"] == "kim" and ai.background_runs_today(athena, "kim") == 1
+    assert athena.db.kv_get("background", "waiting_on")["no_owner"] == 0
+
+
+async def test_a_mailbox_owner_wins_over_the_inbox_owner_and_an_email_names_them(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    await ai.connect_claude(athena, "kim", KIM_TOKEN)
+    inbox_owned_by(athena, inbox_owner="kim", mailbox_owners={"15": "sam@example.com"})
+    case_id = await ticket(athena, 1)
+    with athena.db.session() as s:
+        s.get(Case, case_id).mailbox_id = "15"
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert clis.runs() == [SAM_TOKEN]
+
+
+async def test_the_inbox_owners_daily_cap_holds_and_is_counted(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "kim", KIM_TOKEN)
+    update_profile(athena.db, "kim", by="kim", background_daily_cap=0)
+    inbox_owned_by(athena, inbox_owner="kim")
+    case_id = await ticket(athena, 1)
+    assert await athena._dispatch_work() == 0
+    assert clis.runs() == [] and flagged(athena, case_id)
+    assert athena.db.kv_get("background", "waiting_on")["over_cap"] == {"kim": 1}
+
+
+def scoped(tmp_path) -> Athena:
+    """build(), with per-team access on: Sam works only another inbox, so he can't see tickets from "desk"."""
+    from athena.access import set_user_inboxes
+
+    athena = build(tmp_path, team_scope=True)
+    set_user_inboxes(athena.db, "sam", ["elsewhere"], by="test")
+    return athena
+
+
+async def test_an_owner_who_cant_see_the_ticket_is_passed_over(tmp_path, clis):
+    athena = scoped(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    await ai.connect_claude(athena, "kim", KIM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    assert await athena._dispatch_work() == 0  # Sam's scope hides it: no run that could only say "unknown case"
+    assert clis.runs() == [] and flagged(athena, case_id)
+    assert athena.db.kv_get("background", "waiting_on")["owner_cant_see"] == {"sam": 1}
+    inbox_owned_by(athena, inbox_owner="kim")
+    assert await athena._dispatch_work() == 1  # the inbox's owner drafts it instead; Sam stays its assignee
+    await finish(athena)
+    assert clis.runs() == [KIM_TOKEN]
+    with athena.db.session() as s:
+        assert s.get(Case, case_id).assignee == "sam"
+
+
+async def test_a_run_that_ends_without_a_draft_waits_for_the_customers_next_message(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    assert await athena._dispatch_work() == 1
+    await finish(athena)  # the fake CLI answers in words and drafts nothing
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = True  # the at-risk flag or the stall watchdog raises it again
+    assert await athena._dispatch_work() == 0
+    assert clis.runs() == [SAM_TOKEN] and not flagged(athena, case_id)
+    assert athena.db.kv_get("background", "waiting_on")["no_draft_this_wait"] == 1
+    await athena.ingest(message_event("Any news?", thread="t1", key="m1-again"))  # the customer writes again
+    assert flagged(athena, case_id)
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert clis.runs() == [SAM_TOKEN, SAM_TOKEN]
+
+
+async def test_a_run_whose_tools_cant_see_the_case_is_a_failed_run(tmp_path, clis, monkeypatch):
+    athena = scoped(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+
+    async def run(task: str, *, ctx: ToolContext, **_: Any) -> RunResult:
+        out = await athena.toolbox.call("get_case", {"case_id": case_id}, ctx)
+        assert out.is_error and "unknown case" in str(out.content)
+        return RunResult(text="I couldn't open the case.", stop_reason="end_turn")
+
+    monkeypatch.setattr(athena.brain, "run", run)
+    await athena.draft_for(case_id, "sam", background=True)
+    with athena.db.session() as s:
+        actions = [a.action for a in s.scalars(select(AuditEvent).where(AuditEvent.case_id == case_id))]
+    assert "case.background_draft_failed" in actions and "case.drafted" not in actions
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = True
+    inbox_owned_by(athena, inbox_owner="kim")
+    assert await athena._dispatch_work() == 0  # not run again in this wait, on anyone's plan
+    assert athena.db.kv_get("background", "waiting_on")["no_draft_this_wait"] == 1

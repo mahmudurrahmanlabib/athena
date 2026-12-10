@@ -341,6 +341,18 @@ def inbox_of(case: Case) -> str:
     return f"{base}:{case.mailbox_id}" if getattr(case, "mailbox_id", None) else base
 
 
+def inbox_owner(athena: Athena, case: Case) -> str | None:
+    """Who owns the inbox this ticket came in on, as set on its connector: `mailbox_owners` (helpdesk mailbox id →
+    person) for a FreeScout mailbox, else `inbox_owner`, else the owner of a personal connector. None when nobody does.
+    Background drafts on a ticket nobody owns go to this person (runtime._owner_for); it assigns nobody."""
+    conn = athena.connectors.get(case.connector or case.source) if getattr(athena, "connectors", None) is not None else None
+    settings = dict(getattr(conn, "settings", None) or {})
+    mailboxes = settings.get("mailbox_owners") if isinstance(settings.get("mailbox_owners"), dict) else {}
+    owner = mailboxes.get(str(case.mailbox_id)) if getattr(case, "mailbox_id", None) else None
+    owner = owner or settings.get("inbox_owner") or settings.get("owner") or getattr(conn, "owner_user_id", None)
+    return (str(owner).strip() or None) if owner else None
+
+
 def inbox_words(case: Case, products: dict[str, Product]) -> str:
     if getattr(case, "mailbox", None):
         return str(case.mailbox)
