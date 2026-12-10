@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import mcp.types as types
 from sqlalchemy import select
 
-from athena.connectors.mcp import _kind
+from athena.connectors.mcp import _kind, hint
 from athena.db import Case, Draft
+from athena.mcp_store import suggested_level
 from athena.runtime import Athena
 from athena.tooling import Tool, ToolContext, schema
 
@@ -66,3 +68,17 @@ async def test_a_draft_run_may_still_propose_a_resolution_or_no_reply(tmp_path):
     assert not out.is_error, out.content
     with athena.db.session() as s:
         assert s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "resolution")).first().status == "pending"
+
+
+def test_mcp_hints_are_read_in_either_spelling():
+    """The SDK's annotations object spells hints snake_case; a raw dict spells them camelCase. Both count."""
+    sdk_read = types.Tool(name="list_servers", inputSchema={"type": "object"},
+                          annotations=types.ToolAnnotations.model_validate({"readOnlyHint": True}))
+    sdk_delete = types.Tool(name="delete_server", inputSchema={"type": "object"},
+                            annotations=types.ToolAnnotations.model_validate({"destructiveHint": True}))
+    raw_read = SimpleNamespace(name="show_site", annotations={"readOnlyHint": True})
+    assert _kind(sdk_read) == "read" and _kind(raw_read) == "read"
+    assert _kind(sdk_delete) == "delete"
+    assert hint(SimpleNamespace(annotations=None), "readOnly") is False
+    assert suggested_level(sdk_read, 3) == ("read-only", 1)
+    assert suggested_level(sdk_delete, 3) == ("destructive", 5)

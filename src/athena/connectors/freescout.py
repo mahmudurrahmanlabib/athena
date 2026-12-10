@@ -69,10 +69,68 @@ def _text(html: str | None) -> str:
     return re.sub(r"\n{3,}", "\n\n", htmllib.unescape(text)).strip()
 
 
+_FENCE = re.compile(r"^\s*```\s*(?:[^`\s]+\s*)?$")  # a line that is only a fence, with an optional info word (nginx.conf, c#)
+_BULLET = re.compile(r"^\s*[-*•]\s+(.*)$")
+_NUMBERED = re.compile(r"^\s*(\d{1,3})[.)]\s+(.*)$")
+_HEADING = re.compile(r"^#{1,6}\s+(.*)$")
+# Spans are bounded so a long run of unmatched marks (quoted text) costs linear time, not quadratic.
+_CODE = re.compile(r"`([^`\n]{1,500})`")
+_BOLD = re.compile(r"\*\*(?=\S)([^\n]{1,300}?)(?<=\S)\*\*")
+_LINK = re.compile(r"\[([^\[\]\n]{1,300})\]\(((?:https?://|mailto:)[^\s()\"'<>\x00]{1,2000})\)")
+_HELD = re.compile("\x00(\\d+)\x00")
+
+
+def _inline(line: str) -> str:
+    """One escaped line's Markdown marks as HTML: `code` (held aside, taken as it is), **bold**, then [text](link) for
+    http, https and mailto only. Bold first: a `**` inside a link's address leaves the link as text, never a split href."""
+    held: list[str] = []
+
+    def hold(m: re.Match[str]) -> str:
+        held.append(m[1])
+        return f"\x00{len(held) - 1}\x00"
+
+    line = _BOLD.sub(r"<strong>\1</strong>", _CODE.sub(hold, line))
+    line = _LINK.sub(lambda m: f'<a href="{m[2]}">{m[1]}</a>', line)
+    return _HELD.sub(lambda m: f"<code>{held[int(m[1])]}</code>", line)
+
+
+def _run(lines: list[str], i: int, pattern: re.Pattern[str]) -> list[re.Match[str]]:
+    """The lines from `i` on that each match `pattern`, as matches."""
+    found = []
+    while i + len(found) < len(lines) and (m := pattern.match(lines[i + len(found)])):
+        found.append(m)
+    return found
+
+
 def as_html(body: str) -> str:
-    """A draft's plain text as FreeScout HTML: escaped first, so markup in a draft (from a model, or quoted from a
-    customer) arrives as text, then each line break a <br>."""
-    return htmllib.escape((body or "").replace("\r\n", "\n"), quote=False).replace("\n", "<br>")
+    """A draft as FreeScout HTML: escaped first, so markup in a draft (from a model, or quoted from a customer) arrives
+    as text; then the little Markdown a draft uses (bold, `code`, fenced code, lists, headings, links) as HTML, so the
+    customer never sees `**`; every other line break a <br>. Text without Markdown comes out as before. A numbered
+    list needs two numbered lines and keeps its first number, so "502. Bad Gateway" stays a sentence."""
+    lines = htmllib.escape((body or "").replace("\r\n", "\n").replace("\x00", ""), quote=False).split("\n")
+    out: list[tuple[bool, str]] = []  # (is a block, html): text lines are joined by <br>, blocks break lines themselves
+    i = 0
+    while i < len(lines):
+        end = next((j for j in range(i + 1, len(lines)) if _FENCE.match(lines[j])), None) if _FENCE.match(lines[i]) else None
+        if end is not None:  # an unclosed fence stays text
+            out.append((True, "<pre><code>" + "\n".join(lines[i + 1:end]) + "</code></pre>"))
+            i = end + 1
+        elif bullets := _run(lines, i, _BULLET):
+            out.append((True, "<ul>" + "".join(f"<li>{_inline(m[1])}</li>" for m in bullets) + "</ul>"))
+            i += len(bullets)
+        elif len(numbered := _run(lines, i, _NUMBERED)) > 1:
+            first = int(numbered[0][1])
+            out.append((True, (f'<ol start="{first}">' if first != 1 else "<ol>")
+                        + "".join(f"<li>{_inline(m[2])}</li>" for m in numbered) + "</ol>"))
+            i += len(numbered)
+        else:
+            heading = _HEADING.match(lines[i])
+            out.append((False, f"<strong>{_inline(heading[1])}</strong>" if heading else _inline(lines[i])))
+            i += 1
+    html = ""
+    for n, (block, part) in enumerate(out):
+        html += ("<br>" if n and not block and not out[n - 1][0] else "") + part
+    return html
 
 
 def same_words(html: str | None) -> str:
