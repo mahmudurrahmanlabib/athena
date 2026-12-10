@@ -69,7 +69,7 @@ def _text(html: str | None) -> str:
     return re.sub(r"\n{3,}", "\n\n", htmllib.unescape(text)).strip()
 
 
-_FENCE = re.compile(r"^\s*```\s*[^`\s]*\s*$")  # a line that is only a fence, with an optional info word (nginx.conf, c#)
+_FENCE = re.compile(r"^\s*```\s*(?:[^`\s]+\s*)?$")  # a line that is only a fence, with an optional info word (nginx.conf, c#)
 _BULLET = re.compile(r"^\s*[-*•]\s+(.*)$")
 _NUMBERED = re.compile(r"^\s*(\d{1,3})[.)]\s+(.*)$")
 _HEADING = re.compile(r"^#{1,6}\s+(.*)$")

@@ -161,3 +161,5 @@ async def test_an_answer_written_while_another_is_on_its_way_stays(athena, chann
     monkeypatch.setattr(channel, "deliver", slow)
     await athena.dispatcher.approve(reply.id, "agent", revision=reply.revision, content_hash=reply.content_hash)
     assert athena.dispatcher.get(newer[0]).status == "pending"
+    with athena.db.session() as s:
+        assert (s.get(Case, case_id).meta or {}).get("awaiting_approval")  # the newer draft still shows as waiting

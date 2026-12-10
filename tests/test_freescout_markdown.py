@@ -45,6 +45,6 @@ def test_long_runs_of_unmatched_marks_take_linear_time():
     import time
 
     started = time.monotonic()
-    for text in ("**a " * 20000, "[a" * 20000, "`a " * 20000):
+    for text in ("**a " * 20000, "[a" * 20000, "`a " * 20000, "```" + " " * 20000 + "a b"):
         as_html(text)
     assert time.monotonic() - started < 2
