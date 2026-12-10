@@ -59,7 +59,8 @@
   {{ ui.section_head('Waiting tickets no AI is drafting', id='bg-owners') }}
   {%- set parts = [] %}
   {%- if waiting_on.no_owner %}{% set _ = parts.append(waiting_on.no_owner ~ ' with no owner') %}{% endif %}
-  {%- for key, words in (('owner_has_no_ai', 'whose owner has no AI connected'), ('owner_switched_off', 'whose owner switched it off'), ('owner_paused', 'whose owner’s sign-in stopped working'), ('over_cap', 'whose owner reached their daily limit')) %}
+  {%- if waiting_on.no_draft_this_wait %}{% set _ = parts.append(waiting_on.no_draft_this_wait ~ ' already tried with no draft, until the customer writes again') %}{% endif %}
+  {%- for key, words in (('owner_cant_see', 'whose owner can’t see them'), ('owner_has_no_ai', 'whose owner has no AI connected'), ('owner_switched_off', 'whose owner switched it off'), ('owner_paused', 'whose owner’s sign-in stopped working'), ('over_cap', 'whose owner reached their daily limit')) %}
   {%- set n = (waiting_on[key] or {}).values()|sum %}{% if n %}{% set _ = parts.append(n ~ ' ' ~ words) %}{% endif %}
   {%- endfor %}
   <p class="meta">At the last check: {{ parts|join(', ') if parts else 'none. Every waiting ticket with an owner could be drafted.' }}</p>
