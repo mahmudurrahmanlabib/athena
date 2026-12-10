@@ -618,7 +618,7 @@ class Dispatcher:
             raise DispatchError(str(e)) from e
 
         waited: float | None = None  # round 10: how long the customer had waited for this answer (reply_stats.py)
-        withdrawn: list[dict[str, Any]] = []
+        stale: list[str] = []
         with self.db.session() as s:
             o = s.get(Outbound, out_id)
             o.status, o.provider_ref, o.sent_at, o.error = "sent", str(ref or "")[:300], now(), ""
@@ -637,11 +637,8 @@ class Dispatcher:
                     case.meta = {k: v for k, v in (case.meta or {}).items() if k != "awaiting_approval"}
                 if kind in ANSWER_KINDS:  # round 10: the customer isn't waiting any more, and Athena answered last
                     # Another answer still waiting was written before this one went out: sending it too would answer twice
-                    stale = s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.id != draft_id,
-                                                          Draft.status == "pending", Draft.kind.in_(ANSWER_KINDS))).all()
-                    withdrawn += [w for other in stale if (w := self.withdraw_in(
-                        s, other, actor=actor, code="answered", via="send",
-                        reason=f"draft {draft_id} answered the customer first")) is not None]
+                    stale = list(s.scalars(select(Draft.id).where(Draft.case_id == case.id, Draft.id != draft_id,
+                                                                  Draft.status == "pending", Draft.kind.in_(ANSWER_KINDS))))
                     if case.waiting_since is not None:
                         waited = round((now() - case.waiting_since).total_seconds() / 60, 1)
                     case.waiting_since, case.last_reply_by = None, ATHENA
@@ -652,8 +649,11 @@ class Dispatcher:
         sender = {k: delivery.meta[k] for k in ("sent_as", "sender_note") if delivery.meta.get(k)}  # who it went out as (plan 037)
         self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref,
                       **({"waited_min": waited} if waited is not None else {}), **sender)
-        for done in withdrawn:
-            self.audit_withdrawn(done)
+        for other in stale:  # after the send is recorded: a failure here must not undo it
+            try:
+                self.withdraw(other, actor=actor, code="answered", via="send", reason=f"draft {draft_id} answered the customer first")
+            except Exception:
+                log.exception("withdrawing %s after %s was sent failed", other, draft_id)
         for cb in self.on_sent:
             try:
                 await cb(d)

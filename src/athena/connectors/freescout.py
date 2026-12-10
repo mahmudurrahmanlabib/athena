@@ -69,7 +69,7 @@ def _text(html: str | None) -> str:
     return re.sub(r"\n{3,}", "\n\n", htmllib.unescape(text)).strip()
 
 
-_FENCE = "```"
+_FENCE = re.compile(r"^\s*```[\w+-]*\s*$")  # a line that is only a fence, with an optional language
 _LIST_ITEMS = (("ul", re.compile(r"^\s*[-*•]\s+(.*)$")), ("ol", re.compile(r"^\s*\d{1,3}[.)]\s+(.*)$")))
 _HEADING = re.compile(r"^#{1,6}\s+(.*)$")
 _CODE = re.compile(r"`([^`\n]+)`")
@@ -78,11 +78,12 @@ _LINK = re.compile(r"\[([^\]\n]+)\]\(((?:https?://|mailto:)[^\s()\"'<>]+)\)")
 
 
 def _inline(line: str) -> str:
-    """One escaped line's Markdown marks as HTML: `code` (taken as it is), [text](http/https/mailto link), **bold**."""
+    """One escaped line's Markdown marks as HTML: `code` (taken as it is), **bold**, [text](http/https/mailto link).
+    Bold first: a `**` inside a link's address then leaves the link as text instead of splitting its href."""
     parts = _CODE.split(line)  # odd parts are code
     for i, part in enumerate(parts):
-        parts[i] = f"<code>{part}</code>" if i % 2 else _BOLD.sub(
-            r"<strong>\1</strong>", _LINK.sub(lambda m: f'<a href="{m[2]}">{m[1]}</a>', part))
+        parts[i] = f"<code>{part}</code>" if i % 2 else _LINK.sub(
+            lambda m: f'<a href="{m[2]}">{m[1]}</a>', _BOLD.sub(r"<strong>\1</strong>", part))
     return "".join(parts)
 
 
@@ -94,8 +95,8 @@ def as_html(body: str) -> str:
     out: list[tuple[bool, str]] = []  # (is a block, html): text lines are joined by <br>, blocks break lines themselves
     i = 0
     while i < len(lines):
-        if lines[i].lstrip().startswith(_FENCE):
-            end = next((j for j in range(i + 1, len(lines)) if lines[j].lstrip().startswith(_FENCE)), len(lines))
+        end = next((j for j in range(i + 1, len(lines)) if _FENCE.match(lines[j])), None) if _FENCE.match(lines[i]) else None
+        if end is not None:  # an unclosed fence stays text
             out.append((True, "<pre><code>" + "\n".join(lines[i + 1:end]) + "</code></pre>"))
             i = end + 1
             continue
