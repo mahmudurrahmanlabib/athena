@@ -224,6 +224,19 @@ With `features: {crisp_history: true}`:
   - `<name>_get_conversation` (L0): a conversation's recent messages, including private notes. Visitor messages are marked untrusted.
   - `<name>_add_note` (L1): a private note only operators see.
 
+**Hugo first** (`hugo: escalations_only` on the connector, off by default; or `{"crisp": {"hugo": "escalations_only"}}`
+in the product's settings when the connector names its `product`). Crisp's AI agent Hugo answers first, and Athena
+doesn't race it for the same chat:
+
+- A chat Hugo is handling is skipped: no case, no draft. The connector's `hugo:skipped` cursor counts them.
+- A chat becomes a case, once, when it is escalated:
+  - Crisp routes it to a human operator. Add the `session:set_routing` web hook; the token needs `website:conversation:routing`.
+  - A person writes in it. Add the `message:received` web hook.
+  - A person asks Athena to take it, with the `<name>_take_from_hugo` tool (L1).
+  The poll (`crisp_history`) skips Hugo's chats the same way.
+- Hugo's side of the chat is kept on the case (`case.meta.hugo`): the handoff note, what Hugo said, and the last 20 messages. The drafter sees it through `get_case` and doesn't repeat what Hugo already said or asked.
+- Hugo is any operator message Crisp marks `automated`, or one from an operator id in `hugo_user_ids`. Set `hugo_user_ids` to the operator id Hugo writes as in your workspace, so a chat routed to Hugo itself doesn't count as escalated.
+
 Athena reaches Crisp through its REST API (`CrispRest` in `connectors/crisp.py`). To use an MCP server instead, replace that class with one offering the same three calls: unread conversations, messages, and send.
 
 **Athena's own notes through Crisp's official MCP server.** Crisp runs an MCP server at `https://api.crisp.chat/mcp/`. It signs in with one workspace token, which only the workspace owner can create (**Crisp → Settings → Workspace Settings → Advanced configuration**). Everything it writes is the workspace's, not a person's. To let Athena read conversations and add its own private notes with it:

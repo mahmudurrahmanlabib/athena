@@ -115,6 +115,9 @@ connectors:
     key: ${CRISP_KEY}
     webhook_secret: ${CRISP_WEBHOOK_SECRET}
     poll_seconds: 300
+    # Sprint task S: Hugo answers first. Turn on once the session:set_routing and message:received hooks are added.
+    # hugo: escalations_only
+    # hugo_user_ids: [${CRISP_HUGO_OPERATOR_ID}]
 
   # Klasio's AppSumo questions and reviews, posted by the existing n8n workflow to /api/events with
   # source: appsumo (deploy/wedevs.md). AppSumo has no reply API, so approved answers wait in a "to post" queue.
