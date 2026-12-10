@@ -431,6 +431,42 @@ curl -X POST https://athena.example.com/webhooks/community-intake \
 
 Approved replies go to a "to post" queue for a person to publish. For Facebook *Pages*, use an MCP server or a custom connector built on the Graph API.
 
+## n8n workflows per product (L4 actions)
+
+Connectors bring work in; MCP servers and n8n act. With `features: {n8n_tools: true}`, a webhook workflow is an Athena
+tool, `n8n_<name>`. A lead can add one in the console (`POST /api/n8n-tools`, docs/FEATURES.md), or the operator
+declares it per product in athena.yaml:
+
+```yaml
+automation:
+  n8n:
+    workflows:
+      - name: refund                 # the tool becomes n8n_refund_<product slug>
+        product: Klasio
+        url: https://n8n.example.com/webhook/athena/klasio/refund
+        description: Refund the customer's last Klasio payment through its billing.
+        input_schema: {type: object, properties: {order_id: {type: string}, reason: {type: string}}, required: [order_id]}
+        auth_header: X-N8N-Token
+        secret_env: ATHENA_N8N_REFUND_TOKEN   # the env var's NAME; it must start with ATHENA_N8N_
+      # - {name: licence_reset, product: Klasio, ...}
+      # - {name: plan_change, product: FlyWP, ...}
+```
+
+- **Level:** each one is L4 by default (`changes_customer_data: true`). A call never runs by itself. It becomes an
+  action draft with the exact input, and it runs only when a person cleared for L4 approves. While nobody is on shift
+  (alone mode, #98), the action waits in that queue for the next shift.
+- **Product:** a workflow runs only on its product's cases.
+- **Runs once:** the call carries `X-Athena-Idempotency-Key: <draft>:r<revision>`, and a second execute of the same
+  approval is refused. Pass the key on to the billing system so a retry can't refund twice.
+- **Result:** the call body includes `callback_url`. The workflow POSTs its result there as JSON, and Athena notes it on
+  the case (an internal message from `n8n`) and in the audit (`n8n_tool.result`). Each call's URL carries its own token
+  and answers once.
+- **Example:** [`deploy/n8n/refund.json`](../deploy/n8n/refund.json) is a refund workflow to import into n8n. It
+  refuses calls without an approval key, refunds through the product's billing with the same key, answers Athena, and
+  posts the result back.
+
+The declared workflows are saved at start. A change in athena.yaml updates the tool, and an unchanged one writes nothing.
+
 ## Managed inbound webhook endpoints
 
 Behind `features: {inbound_webhooks: true}`. Any tool that can send an HTTP request can open cases in one inbox, without a code change. Each endpoint has its own URL and revocable secret and is bound to **one inbox**: a connector instance, optionally narrowed to a product (and so a team). What it receives becomes a customer message on that connector, so the case lands in the same scope as that inbox's other cases. A case made by an endpoint bound to Klasio is invisible to someone whose teams don't include Klasio, and a case from a personal inbox is visible only to its owner and their team. The existing `POST /webhooks/<connector>` routes are unchanged.

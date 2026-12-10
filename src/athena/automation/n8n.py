@@ -9,9 +9,13 @@ exact input. Workflows that change customer data (refunds, licences) are L4 at l
 from __future__ import annotations
 
 import copy
+import hashlib
+import hmac
+import json
 import logging
 import os
 import re
+import secrets
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -19,10 +23,11 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from ..db import Case, now
+from ..db import Case, Message, now
 from ..db_automation import N8nTool
 from ..identity import normalize_role
 from ..policy import Level
+from ..redact import redact
 from ..tooling import Tool, ToolContext
 
 if TYPE_CHECKING:
@@ -169,6 +174,63 @@ class N8nTools:
 
     # ----- tools ------------------------------------------------------------------
 
+    def sync_config(self) -> list[str]:
+        """The workflows athena.yaml declares (automation.n8n.workflows), saved as n8n_<name>_<product slug>. The file
+        is the operator's: a workflow it declares is created or updated to match, never removed by the console's edits
+        winning over it. Returns the tool names."""
+        names = []
+        for wf in self.config.automation.n8n.workflows:
+            product = self.athena.products.resolve(wf.product)
+            if product is None:
+                log.warning("automation.n8n.workflows: unknown product %r for %s; skipped", wf.product, wf.name)
+                continue
+            data = {**wf.model_dump(exclude={"product"}), "name": f"{wf.name}_{product.slug}".replace("-", "_"),
+                    "product": product.slug}
+            existing = self.get(data["name"])
+            try:
+                if existing is not None and self._validate(data, keep_env=existing.secret_env) == _as_dict(existing):
+                    names.append(data["name"])
+                    continue  # unchanged: no audit row on every start
+                self.save(data, actor="athena.yaml", existing=existing)
+                names.append(data["name"])
+            except N8nError as e:
+                log.warning("automation.n8n.workflows %s: %s", data["name"], e)
+        return names
+
+    def callback_url(self, case_id: str | None, tool: str, approval: str | None) -> str | None:
+        """Where the workflow posts its result back (POST JSON): on the case, and into the trace. A token per call, so
+        only the call Athena made can answer for it."""
+        base = str(self.config.web.public_url or "").rstrip("/")
+        if not base or not case_id:
+            return None
+        call = secrets.token_urlsafe(12)
+        self.db.kv_set("n8n_callbacks", call, {"case_id": case_id, "tool": tool, "approval": approval, "at": now().isoformat()})
+        return f"{base}/webhooks/n8n/result/{call}?t={self._sign(call)}"
+
+    def _sign(self, call: str) -> str:
+        key = self.db.kv_get("n8n_callbacks", "_key")
+        if not key:
+            key = secrets.token_hex(32)
+            self.db.kv_set("n8n_callbacks", "_key", key)
+        return hmac.new(str(key).encode(), call.encode(), hashlib.sha256).hexdigest()[:32]
+
+    def result(self, call: str, token: str, body: Any) -> str:
+        """A workflow's result posted back: an internal note on the case and an audit row. Each call answers once."""
+        meta = self.db.kv_get("n8n_callbacks", call) if call != "_key" else None
+        if not meta or not hmac.compare_digest(self._sign(call), str(token or "")):
+            raise PermissionError("no such call")
+        if meta.get("answered"):
+            return "already recorded"
+        text = json.dumps(body, ensure_ascii=False)[:MAX_RESPONSE_CHARS] if not isinstance(body, str) else body[:MAX_RESPONSE_CHARS]
+        text = redact(text)
+        with self.db.session() as s:
+            if s.get(Case, meta["case_id"]) is not None:
+                s.add(Message(case_id=meta["case_id"], direction="internal", author="n8n",
+                              body=f"n8n {meta['tool']} result: {text}"))
+        self.db.audit(self.org_id, "n8n", "n8n_tool.result", meta["case_id"], tool=meta["tool"], approval=meta.get("approval"))
+        self.db.kv_set("n8n_callbacks", call, {**meta, "answered": now().isoformat()})
+        return "recorded"
+
     def reload(self) -> int:
         """(Re)register every enabled workflow with the toolbox. Off with the flag."""
         self.athena.toolbox.unregister_source(SOURCE)
@@ -216,7 +278,8 @@ class N8nTools:
             headers["X-Athena-Idempotency-Key"] = f"{approval}:r{ctx.extra.get('revision')}"
         body = {"tool": f"n8n_{row.name}", "input": tool_input, "case_id": ctx.case_id,
                 "product": case.product if case else None, "requested_by": ctx.actor, "origin": ctx.origin,
-                "approval": {"draft_id": approval, "revision": ctx.extra.get("revision")} if approval else None}
+                "approval": {"draft_id": approval, "revision": ctx.extra.get("revision")} if approval else None,
+                "callback_url": self.callback_url(ctx.case_id, f"n8n_{row.name}", approval)}
         async with httpx.AsyncClient(timeout=row.timeout_seconds, transport=self.transport, follow_redirects=False) as http:
             r = await http.post(row.url, json=body, headers=headers)
         self.db.audit(self.org_id, ctx.actor, "n8n_tool.called", ctx.case_id, tool=row.name, status=r.status_code,

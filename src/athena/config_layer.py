@@ -508,7 +508,7 @@ def spec_for(path: str, name: str, info: Any) -> FieldSpec:
             spec.kind = "lines"
         elif get_origin(inner) is Literal:
             spec.kind, spec.options = "checks", _choices(path, get_args(inner))
-        elif _is_model(inner):
+        elif _is_model(inner) and "." not in path:  # item-by-item editing is for top-level lists; deeper ones are YAML
             spec.kind = "items"
             spec.annotation = inner
             spec.children = [spec_for(f"{path}.*.{n}", n, f) for n, f in _ordered(inner.model_fields)]
