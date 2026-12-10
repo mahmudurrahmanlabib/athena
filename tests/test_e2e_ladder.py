@@ -21,7 +21,6 @@ from athena.tooling import Tool, ToolContext, schema
 
 from conftest import FakeClient, make_config, message_event, response, text_block, tool_block
 
-
 FAKE_KEY = "_".join(("sk", "live", "fake" + "x" * 20))  # built here so no key-shaped literal is in the source
 
 
