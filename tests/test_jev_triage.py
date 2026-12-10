@@ -98,9 +98,12 @@ async def test_on_spam_is_marked_and_the_brain_never_runs(tmp_path, monkeypatch)
         assert case.meta["route"]["kind"] == "mark"
     [row] = audits(athena, "jev.triage")
     assert row.detail["route"]["kind"] == "mark" and row.detail["answers"]["spam"].startswith("yes")
-    # The same message isn't asked about again.
-    await athena.work_case(case_id)
-    assert len(seen) == 1
+    # Flagged again later (the stall watchdog, a sweep): the same message isn't asked about again, and the Brain still
+    # doesn't run on a case Jev marked.
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = True
+    assert await athena.work_case(case_id) is None
+    assert len(seen) == 1 and athena.fake_brain.requests == []
 
 
 async def test_shadow_records_jev_next_to_the_brain_and_changes_nothing_visible(tmp_path, monkeypatch):

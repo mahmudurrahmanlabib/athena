@@ -176,8 +176,12 @@ class JevTriage:
             if case is None or case.kind != "customer" or case.waiting_since is None:
                 return None
         state, message_id, products = self.state(case_id)
-        if message_id is None or self.db.kv_get(NS, case_id) == message_id:
+        if message_id is None:
             return None
+        if self.db.kv_get(NS, case_id) == message_id:
+            # Already triaged. A case Jev marked stays without a Brain run when something flags it again (the stall
+            # watchdog, a sweep) until the customer writes again, which unmarks it (events.py), or a person does.
+            return self._standing_mark(case_id)
         self.db.kv_set(NS, case_id, message_id)
         answers = await self.athena.jev.ask(questions(products), state, purpose="triage", case_id=case_id)
         kb_hit = None
@@ -193,6 +197,15 @@ class JevTriage:
             self.db.kv_set(NS, f"shadow:{case_id}", {"route": asdict(decided), "at": now().isoformat()})
             return None
         return decided
+
+    def _standing_mark(self, case_id: str) -> Route | None:
+        if self.mode != "on":
+            return None
+        with self.db.session() as s:
+            case = s.get(Case, case_id)
+            marks = ((case.meta or {}).get("marks") or {}) if case else {}
+        kind = next((k for k, v in marks.items() if k in ("spam", "no_reply") and isinstance(v, dict) and v.get("by") == "jev"), None)
+        return Route("mark", mark=kind, why=["marked earlier, no new message"]) if kind else None
 
     def after_run(self, case_id: str, started: datetime) -> None:
         """Shadow mode: what the Brain did, next to what Jev would have routed (audit jev.shadow)."""
@@ -230,8 +243,9 @@ class JevTriage:
                 case.product = case.product or decided.product
             if decided.kind != "mark" or not decided.mark:
                 return False
-            closing.mark(case, decided.mark, reason=decided.words(), by="jev")
             case.needs_attention = False  # nothing for the Brain; a person closes from the mark (or unmarks)
+            if not closing.mark(case, decided.mark, reason=decided.words(), by="jev"):
+                return True  # already marked: skip the run, say nothing twice
             s.add(Message(case_id=case_id, direction="internal", author="athena",
                           body=f"Sorted as {closing.MARKS[decided.mark].lower()} ({decided.words()}). No draft; a person closes it."))
         self.db.audit(self.config.organization_id, "jev", "case.marked", case_id, kind=decided.mark, via="jev_triage")
