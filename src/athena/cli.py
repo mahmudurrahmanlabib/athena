@@ -230,6 +230,34 @@ def cmd_ask(args: argparse.Namespace) -> None:
     asyncio.run(go())
 
 
+def cmd_jev_ask(args: argparse.Namespace) -> None:
+    """One typed question to Jev (features.jev), for a smoke test: yes/no by default, --choice a,b,c or --score."""
+    import json
+
+    athena = _athena(args)
+    text = args.text if args.text is not None else sys.stdin.read()
+    why = athena.jev.unavailable_reason()
+    if why is not None:
+        print(f"Jev can't be asked: {why}", file=sys.stderr)
+        sys.exit(1)
+
+    async def go() -> Any:
+        state = {"text": text}
+        if args.choice:
+            return await athena.jev.ask_choice(args.question, {o.strip(): None for o in args.choice.split(",") if o.strip()},
+                                               state, purpose="cli")
+        if args.score:
+            return await athena.jev.ask_score(args.question, state, purpose="cli")
+        return await athena.jev.ask_yes_no(args.question, state, purpose="cli")
+
+    answer = asyncio.run(go())
+    if answer is None:
+        print(f"No answer: {athena.jev.status()['reason'] or 'Jev did not answer'}", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({"value": answer.value, "confidence": answer.confidence, "reason": answer.reason,
+                      "probabilities": answer.probabilities}, indent=1))
+
+
 def cmd_kb_add(args: argparse.Namespace) -> None:
     """Markdown files as verified knowledge of one product (--product: its slug, name or id)."""
     athena = _athena(args)
@@ -557,6 +585,15 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("ask", help="ask Athena something from the terminal")
     p.add_argument("prompt", nargs="*")
     p.set_defaults(fn=cmd_ask)
+
+    p = sub.add_parser("jev", help="ask Jev a typed question (features.jev), e.g. a smoke test of the key")
+    jev_sub = p.add_subparsers(dest="jev_command", required=True)
+    k = jev_sub.add_parser("ask", help="athena jev ask \"Is this spam?\" --text \"...\"")
+    k.add_argument("question")
+    k.add_argument("--text", help="the text the question is about (default: stdin)")
+    k.add_argument("--choice", help="comma-separated options: a Choice instead of yes/no")
+    k.add_argument("--score", action="store_true", help="a Score from 0 to 1 instead of yes/no")
+    k.set_defaults(fn=cmd_jev_ask)
 
     p = sub.add_parser("kb", help="knowledge base")
     kb = p.add_subparsers(dest="kb_command", required=True)

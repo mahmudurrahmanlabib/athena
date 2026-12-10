@@ -207,6 +207,7 @@ FEATURES: dict[str, str] = {
     "recheck_approvals": "Waiting approvals kept current: resolving or closing a case withdraws its drafts that no longer apply, an action draft older than recheck.action_max_age_hours is refused on approval, and the scheduled check (recheck.scheduled) withdraws closed, answered or gone drafts (recheck.py)",
     "inbound_webhooks": "Managed inbound webhook endpoints at /webhooks/in/<id>: a secret per sender, bound to one inbox, with Crisp and Chatwoot presets or a JSON field mapping",
     "code_search": "Read-only code_search and read_file tools (L0) over the product checkouts athena.yaml names under `code:`, for investigating a ticket in the product's source (code_tools.py)",
+    "jev": "Jev (TypeSafe's typed-judgment model) on OpenRouter: Choice, Score and yes/no questions with a daily budget (jev.py); judgments only, code decides",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -257,6 +258,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "recheck_approvals": (),
     "inbound_webhooks": (),
     "code_search": ("setting:code.checkouts",),
+    "jev": ("jev_key",),
 }
 
 
@@ -344,6 +346,20 @@ class AutoSendConfig(BaseModel):
 
     min_confidence: float = Field(0.8, ge=0, le=1)  # a draft Athena is less sure of than this waits for a person
     team_daily_cap: int = Field(100, ge=0)  # auto-sends for the whole team per day (config.timezone), scheduled ones included
+
+
+class JevConfig(BaseModel):
+    """Jev, TypeSafe's typed-judgment model (`features: {jev: true}`, jev.py): Choice, Score and yes/no questions about
+    text Athena already has. Jev judges; code decides. Any failure is "no answer", and the caller falls back to its rules."""
+
+    enabled: bool = True  # with features.jev on; false stops every call without touching the flag
+    # openrouter: OpenRouter's chat completions with `model`; typesafe: TypeSafe's own /v1/systemone (model jev-latest)
+    endpoint: Literal["openrouter", "typesafe"] = "openrouter"
+    base_url: str | None = None  # unset: https://openrouter.ai/api/v1, or https://api.typesafe.ai/v1
+    model: str = "~typesafe/jev-latest"
+    api_key_env: str = "OPENROUTER_API_KEY"  # the env var holding the key (TYPESAFE_API_KEY for the typesafe endpoint)
+    timeout_seconds: float = Field(10, gt=0, le=120)  # per attempt; one retry follows a failure
+    daily_budget_usd: float = Field(1.0, ge=0)  # once today's calls cost this much, Jev isn't asked until tomorrow
 
 
 class VerificationConfig(BaseModel):
@@ -499,6 +515,7 @@ class Config(BaseModel):
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
+    jev: JevConfig = Field(default_factory=JevConfig)  # features.jev: typed judgments (jev.py)
     recheck: RecheckConfig = Field(default_factory=RecheckConfig)  # checking waiting approvals again (recheck.py)
     code: CodeConfig = Field(default_factory=CodeConfig)  # product checkouts for the code tools (athena.yaml only)
 

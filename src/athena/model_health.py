@@ -106,6 +106,18 @@ def team_model(athena: Athena) -> dict[str, Any]:
     return {"model": model, "available": False, "reason": reason, "code": code, "words": WORDS[code], "since": since}
 
 
+def jev(athena: Athena, *, public: bool = False) -> dict[str, Any]:
+    """Jev (features.jev) for /healthz and Settings → Health: whether it can be asked and whether the last call reached
+    it. `public`: only fixed words, as /healthz may say to anyone."""
+    status = athena.jev.status()
+    if not public:
+        return status
+    words = None
+    if status["enabled"] and status["reachable"] is False:
+        words = "Jev can't be reached" if status["since"] else "Jev can't be asked (key or budget)"
+    return {"enabled": status["enabled"], "reachable": status["reachable"], "words": words, "since": status["since"]}
+
+
 def owners_in_use(athena: Athena) -> bool:
     """Whether anything runs on owners' own AI: Background mode "Each owner's own AI", or claim checks on it."""
     owners_mode = athena.background is not None and athena.background.settings().mode == "owner_ai"
