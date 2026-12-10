@@ -46,6 +46,15 @@ def collect(athena: Athena) -> dict[str, Any]:
     reason = brain.provider.unavailable_reason
     checks.append(Check("ok", "model", f"{brain.describe()} is configured") if reason is None else
                   Check("bad", "model", f"no model access: {reason}. Athena runs supervisor-only until it's fixed."))
+    if cfg.feature("jev"):
+        jev = athena.jev.status()
+        if jev["reachable"] is False:
+            checks.append(Check("warn", "model", f"Jev can't answer: {jev['reason'] or 'no reason given'}. Everything that asks it "
+                                                 "uses its own rules meanwhile."))
+        else:
+            checks.append(Check("ok", "model", f"Jev ({jev['model']} on {jev['endpoint']}) "
+                                               f"{'answers' if jev['reachable'] else 'is ready'}; "
+                                               f"${jev['spent_today']:.4f} of ${jev['budget']:.2f} spent today"))
     if athena.accounts is not None:
         admins = athena.accounts.admins()
         n = athena.accounts.count()

@@ -51,6 +51,7 @@ from .hybrid import HybridSearch
 from .identity import ConfigIdentityProvider, IdentityProvider, normalize_role
 from .inbound import InboundEndpoints
 from .issues import Issues
+from .jev import Jev
 from .knowledge import KnowledgeStore
 from .knowledge_repo import KnowledgeRepo
 from .learning import Learning
@@ -133,6 +134,7 @@ class Athena:
                                                   yaml_names={c.name or c.type for c in config.connectors})
         self.connectors = ConnectorSet(config.connectors + (self.connector_store.configs() if self.connector_store else []), self.ctx)
         self.knowledge = KnowledgeStore(self.db, config.organization_id)
+        self.jev = Jev(config, self.db)  # typed judgments; asks nothing until `features: {jev: true}` (jev.py)
         self.dispatcher = Dispatcher(self.db, config, self.policy, self.connectors, identity=self.identity)
         self.ctx.dispatcher = self.dispatcher
         self.ctx.runtime = self
