@@ -24,7 +24,7 @@ class Level(IntEnum):
     TEMPLATED = 2  # approved templates, internal tasks, team notifications
     CUSTOMER = 3  # individualized customer or community replies
     PRIVILEGED = 4  # restarts, production config changes, repair actions
-    RESTRICTED = 5  # data deletion, credential rotation, destructive restores
+    RESTRICTED = 5  # data deletion, credential rotation, destructive restores: Athena pages a person, who approves
 
 
 LEVEL_NAMES = {lvl: f"L{lvl.value}" for lvl in Level}
@@ -38,8 +38,9 @@ class Policy:
         return level >= self.config.policy.human_approval_from or level > self.config.policy.auto_allowed_up_to
 
     def approvals_required(self, level: int) -> int:
-        """Restricted actions need two independent reviewers."""
-        return 2 if level >= Level.RESTRICTED else 1
+        """Restricted (L5) actions need policy.restricted_reviewers people: 1 by default, the person the page reached
+        (connectors/pager.py); 2 for two independent reviewers. Everything else needs one."""
+        return max(1, int(self.config.policy.restricted_reviewers)) if level >= Level.RESTRICTED else 1
 
     def can_approve(self, reviewer: Approver | None, level: int, product_id: str | None = None) -> bool:
         """`product_id`: the product the action is about, whose per-product level (PRD R18) applies instead."""

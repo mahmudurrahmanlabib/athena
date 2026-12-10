@@ -29,6 +29,7 @@ WORDS: dict[str, str] = {
     "resolved_cases": "a case resolved with evidence",
     "triaged_cases": "a case sorted into a category (an AI does this while it works the case)",
     "n8n_tool": "an n8n workflow tool",
+    "pager_ladder": "a pager ladder (pager.ladder or pager.products.<slug>.ladder)",
     "resolved_cases|knowledge": "a case resolved with evidence, or knowledge for at least one product",
     "setting:feedback.reviews.invite_url|product_setting:feedback.invite_url": "a review link (feedback.reviews.invite_url)",
     "product_setting:auto_send": "a product that allows auto-send (its auto_send setting)",
@@ -83,6 +84,9 @@ def met(athena: Athena, need: str) -> bool:
         "triaged_cases": select(Case.id).where(Case.org_id == org, Case.kind == "customer", Case.category.is_not(None),
                                                Case.category != ""),
     }
+    if kind == "pager_ladder" and not arg:
+        pager = athena.config.pager
+        return bool(pager.ladder) or any(p.ladder for p in pager.products.values())
     if kind == "n8n_tool" and not arg:
         # Off with the flag; a tool under an old N8N_ key name is turned on but never offered.
         return athena.n8n.enabled and bool(athena.n8n.offered())

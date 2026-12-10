@@ -431,6 +431,45 @@ curl -X POST https://athena.example.com/webhooks/community-intake \
 
 Approved replies go to a "to post" queue for a person to publish. For Facebook *Pages*, use an MCP server or a custom connector built on the Graph API.
 
+## Pager
+
+L5 means **Athena calls** (`features: {pager: true}`, `src/athena/connectors/pager.py`). A page reaches one person at a
+time, up the product's ladder (on-call, backup, lead), until someone acknowledges:
+
+- **Slack or Mattermost:** an urgent DM with an **I've got it** button to the person (Slack by their `slack_user_id`;
+  Mattermost through their "Hello Athena" DM), and on the first page `@channel` in the product's alert channel.
+- **Phone:** `pager.phone: twilio` places a call that reads the page out; pressing any key acknowledges it (the call's
+  acknowledgment URL carries a token only that call had). `pager.phone: elevenlabs` calls through an ElevenLabs agent
+  (`elevenlabs_agent_id`, `elevenlabs_phone_number_id`); acknowledge it in chat or the console.
+- **PagerDuty** (optional): one Events v2 incident per page (`dedup_key athena-<page>`), acknowledged with the page.
+
+Nobody acknowledges within `repeat_minutes`: the next person is paged, through the ladder `rounds` times; then the
+whole team gets a `page` notice. Every page and acknowledgment is in the audit log (`page.started`, `page.sent`,
+`page.acked`, `page.exhausted`) and on the case as a note. Acknowledge from the button, the phone, or
+`POST /api/pages/{id}/ack`.
+
+Pages start three ways: the `page_person(case_id, reason)` tool (for a risk of data loss, exposed credentials or a
+security problem), code that needs a person urgently, and every L5 action that starts waiting for approval
+(`page_l5: alone` while nobody is on shift, `always`, or `never`). The paged person approves the L5 action; it never
+runs without them (`policy.restricted_reviewers`, default 1; set 2 for a second reviewer).
+
+```yaml
+features: {pager: true}
+pager:
+  repeat_minutes: 10
+  rounds: 2
+  page_l5: alone                       # alone | always | never
+  ladder: [oncall-id, backup-id, lead-id]
+  products:
+    flywp: {ladder: [flywp-oncall, flywp-lead], alert_channel: "#flywp-alerts"}
+  phone: twilio                         # none | twilio | elevenlabs
+  phones: {oncall-id: "${PHONE_ONCALL}"}
+  twilio_account_sid: ${TWILIO_ACCOUNT_SID}
+  twilio_auth_token: ${TWILIO_AUTH_TOKEN}
+  twilio_from: ${TWILIO_FROM}
+  pagerduty_routing_key: ${PAGERDUTY_ROUTING_KEY}
+```
+
 ## Managed inbound webhook endpoints
 
 Behind `features: {inbound_webhooks: true}`. Any tool that can send an HTTP request can open cases in one inbox, without a code change. Each endpoint has its own URL and revocable secret and is bound to **one inbox**: a connector instance, optionally narrowed to a product (and so a team). What it receives becomes a customer message on that connector, so the case lands in the same scope as that inbox's other cases. A case made by an endpoint bound to Klasio is invisible to someone whose teams don't include Klasio, and a case from a personal inbox is visible only to its owner and their team. The existing `POST /webhooks/<connector>` routes are unchanged.

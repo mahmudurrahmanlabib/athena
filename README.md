@@ -57,7 +57,7 @@ Enforced in `dispatch.py` and `tools.py` at the point of execution. Prompts are 
 | L2 | templated acknowledgments, engineering tickets, team notices | automatic by policy |
 | L3 | individual customer and community replies | one reviewer approves the exact revision |
 | L4 | restarts, production config changes (connector or MCP tools) | reviewer cleared for L4 |
-| L5 | deletion, credential rotation, destructive restores | two different reviewers |
+| L5 | deletion, credential rotation, destructive restores | Athena pages a person, who approves (`policy.restricted_reviewers`: 2 for two reviewers) |
 
 ## Quick start (local)
 

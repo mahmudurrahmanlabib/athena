@@ -91,6 +91,7 @@ async def test_failed_delivery_can_retry_but_not_after_approval_expires(athena, 
 
 
 async def test_restricted_actions_need_two_independent_reviewers(athena):
+    athena.config.policy.restricted_reviewers = 2  # L5 is one paged person by default (connectors/pager.py); two on request
     ran = []
 
     async def executor(action, draft):

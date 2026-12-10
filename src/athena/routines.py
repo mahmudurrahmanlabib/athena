@@ -43,7 +43,7 @@ GROUPS = (
     ("watch", "Watching", "eye-watch"),
 )
 
-GATE_WORDS = {0: "reads only", 1: "on its own", 2: "by policy", 3: "one reviewer", 4: "cleared for L4", 5: "two reviewers"}
+GATE_WORDS = {0: "reads only", 1: "on its own", 2: "by policy", 3: "one reviewer", 4: "cleared for L4", 5: "a paged person"}
 
 
 def _followup_level(c: Config) -> int:

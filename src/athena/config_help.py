@@ -27,12 +27,19 @@ SECTIONS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("embeddings", "Embeddings", "The embeddings endpoint behind hybrid knowledge search.", ("embeddings",)),
     ("verification", "Claim check", "Who checks a draft's claims against its evidence (features.draft_verification).",
      ("verification",)),
+    ("pager", "Pager", "L5: who Athena calls, in what order, and how (features.pager).", ("pager",)),
     ("recheck", "Waiting approvals", "Checking waiting drafts again, and what runs on its own (features.recheck_approvals).",
      ("recheck",)),
     ("advanced", "Advanced", "Settings most installs never change.", ("diagnostics_allow_private_targets",)),
 )
 
 LABELS: dict[str, str] = {
+    "pager.repeat_minutes": "Minutes before the next person is paged",
+    "pager.rounds": "Rounds through the ladder",
+    "pager.page_l5": "Page for L5 actions",
+    "pager.ladder": "Default ladder",
+    "pager.phone": "Phone calls",
+    "policy.restricted_reviewers": "People who approve an L5 action",
     "verification.checker": "Who checks",
     "verification.model": "Team checker",
     "verification.effort": "Effort",

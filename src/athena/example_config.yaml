@@ -319,6 +319,18 @@ connectors:
 #   min_confidence: 0.8    # a draft Athena is less sure of than this (0 to 1), or one with no confidence, waits for a person
 #   team_daily_cap: 100    # auto-sends for the whole team per day (config.timezone), scheduled ones included; keep it low at first
 
+# L5 call and pager (features.pager, docs/CONNECTORS.md#pager): reach a person urgently, up the ladder, until someone
+# acknowledges. The paged person approves L5 actions (policy.restricted_reviewers: 2 asks for two reviewers).
+# pager:
+#   repeat_minutes: 10
+#   rounds: 2
+#   page_l5: alone                 # alone | always | never
+#   ladder: [oncall, backup, lead]
+#   products: {flywp: {ladder: [flywp-oncall, lead], alert_channel: "#flywp-alerts"}}
+#   phone: none                    # twilio | elevenlabs
+#   phones: {oncall: "${PHONE_ONCALL}"}
+#   pagerduty_routing_key: ${PAGERDUTY_ROUTING_KEY}
+
 # Embeddings for hybrid search (features.hybrid_search, PostgreSQL with pgvector). Any OpenAI-compatible /embeddings.
 # embeddings:
 #   base_url: https://api.openai.com/v1      # Ollama: http://localhost:11434/v1

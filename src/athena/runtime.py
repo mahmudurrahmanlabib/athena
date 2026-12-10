@@ -41,6 +41,7 @@ from .config_layer import ConfigLayer
 from .connector_store import ConnectorStore, split
 from .connectors.base import ConnectorContext, ConnectorSet
 from .connectors.mcp import McpHub
+from .connectors.pager import Pager
 from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, now
 from .dispatch import Dispatcher
 from .docsgap import DocsGaps
@@ -191,6 +192,11 @@ class Athena:
         self.riskflags = RiskFlags(self)  # off until `features: {risk_flags: true}`
         self.n8n = N8nTools(self)  # off until `features: {n8n_tools: true}`
         self.hybrid = HybridSearch(self)  # off until `features: {hybrid_search: true}`, and PostgreSQL with pgvector
+        self.pager = Pager(self)  # L5: Athena calls a person (connectors/pager.py); off until `features: {pager: true}`
+        if self.pager.enabled:
+            for tool in self.pager.tools():
+                self.toolbox.register(tool)
+        self.dispatcher.on_review.append(self.pager.on_review)  # an L5 action waiting for a person pages one
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -346,7 +352,8 @@ class Athena:
             ok, team = await self._step("team", self.team.tick)
             if ok:
                 stats["team"] = team
-        for key, step in (("source_syncs", self.upkeep.tick),
+        for key, step in (("pager", self.pager.tick),  # the next person on a page nobody acknowledged (features.pager)
+                          ("source_syncs", self.upkeep.tick),
                           ("knowledge_repo", self.knowledge_repo.tick),  # draft pull requests, at most one per source a day
                           ("docs_gaps", lambda: len(self.docs_gaps.tick())),
                           ("release_quests", self.releases.tick), ("learning", self.learning.tick),
