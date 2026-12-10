@@ -201,6 +201,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             "tools": len(athena.toolbox.tools)}
         if model_health.owners_in_use(athena):
             out["owner_ai"] = model_health.owner_counts(model_health.owners(athena))
+        if athena.config.feature("jev"):  # reachable or not, in fixed words; spend and the provider's text stay on Health
+            out["jev"] = model_health.jev(athena, public=True)
         return out
 
     @app.post("/webhooks/{name}", response_model=None)
@@ -680,6 +682,36 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     from . import chat_voice as chat_voice_web  # round 6: ElevenLabs for the chat app's read aloud, voice mode, dictation
 
     chat_voice_web.install(app, athena, require=reviewer, admin=auth.require_admin, check_csrf=check_csrf)
+
+    async def _close(case_id: str, r: Reviewer, via: str) -> str:
+        from .. import closing
+
+        acting(r, "work_cases")
+        visible_case(r, case_id)
+        try:
+            return await closing.close_by_person(athena, case_id, r.id, via=via)
+        except LookupError as e:
+            raise HTTPException(404, "no such case") from e
+        except closing.CloseRefused as e:
+            raise HTTPException(403, str(e)) from e
+        except Exception as e:  # noqa: BLE001 - the helpdesk refused: nothing closed, say why
+            raise HTTPException(502, f"Not closed: {type(e).__name__}: {e}") from e
+
+    @app.post("/api/cases/{case_id}/close")
+    async def api_close_case(case_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """A person closes a case (AI only marks it ready, closing.py): in the helpdesk too when Athena can."""
+        return {"said": await _close(case_id, r, "api")}
+
+    @app.post("/ui/cases/{case_id}/close")
+    async def ui_close(case_id: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
+        check_csrf(r, token)
+        try:
+            said = await _close(case_id, r, "web")
+        except HTTPException as e:
+            if e.status_code == 404:
+                raise
+            return RedirectResponse(f"/cases/{case_id}?{urlencode({'error': e.detail})}", status_code=303)
+        return RedirectResponse(f"/cases/{case_id}?{urlencode({'msg': said})}", status_code=303)
 
     @app.post("/ui/cases/{case_id}/work")
     async def ui_work(case_id: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:

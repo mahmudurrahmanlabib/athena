@@ -12,7 +12,7 @@ SECTIONS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
      ("organization_name", "organization_id", "timezone", "products", "data_dir", "database_url")),
     ("model", "Model", "The model behind the proactive loop and chat's default.", ("model",)),
     ("models", "More models", "Other models people can switch to per conversation in chat.", ("models",)),
-    ("policy", "Approvals", "What waits for a person, and when Athena follows up or closes a case.", ("policy",)),
+    ("policy", "Approvals", "What waits for a person, and when Athena follows up or marks a case ready to close.", ("policy",)),
     ("proactive", "Proactive loop", "How often Athena looks for work, and the morning briefing.", ("proactive",)),
     ("web", "Web and API", "Where the console listens, its public address, and who may call it.", ("web",)),
     ("reviewers", "Reviewers", "People listed in athena.yaml who may approve, with their sign-in token.", ("reviewers",)),
@@ -27,12 +27,20 @@ SECTIONS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("embeddings", "Embeddings", "The embeddings endpoint behind hybrid knowledge search.", ("embeddings",)),
     ("verification", "Claim check", "Who checks a draft's claims against its evidence (features.draft_verification).",
      ("verification",)),
+    ("jev", "Jev", "Typed judgments (spam, product, urgency, risk) from Jev on OpenRouter (features.jev).", ("jev",)),
     ("recheck", "Waiting approvals", "Checking waiting drafts again, and what runs on its own (features.recheck_approvals).",
      ("recheck",)),
     ("advanced", "Advanced", "Settings most installs never change.", ("diagnostics_allow_private_targets",)),
 )
 
 LABELS: dict[str, str] = {
+    "jev.enabled": "Ask Jev",
+    "jev.endpoint": "Endpoint",
+    "jev.base_url": "Endpoint URL",
+    "jev.model": "Model",
+    "jev.api_key_env": "Key variable",
+    "jev.timeout_seconds": "Time limit per attempt (s)",
+    "jev.daily_budget_usd": "Daily budget (USD)",
     "verification.checker": "Who checks",
     "verification.model": "Team checker",
     "verification.effort": "Effort",
@@ -78,7 +86,7 @@ LABELS: dict[str, str] = {
     "policy.followups_require_approval": "Follow-ups need approval",
     "policy.first_followup_hours": "First follow-up after (h)",
     "policy.second_followup_hours": "Second follow-up after (h)",
-    "policy.close_after_followup_hours": "Close after the last follow-up (h)",
+    "policy.mark_ready_after_followup_hours": "Mark ready to close after the last follow-up (h)",
     "policy.reopen_window_days": "Reopen window (days)",
     "policy.stall_hours": "A case stalls after (h)",
     "policy.first_response_minutes": "First reply target, unrated tickets (min)",
@@ -131,6 +139,11 @@ LABELS: dict[str, str] = {
 }
 
 HELP: dict[str, str] = {
+    "jev.endpoint": "openrouter: OpenRouter's chat completions (owner decision 2026-12-08). typesafe: TypeSafe's own API.",
+    "jev.model": "~typesafe/jev-latest on OpenRouter; jev-latest on TypeSafe's own API.",
+    "jev.api_key_env": "The .env variable with the key: OPENROUTER_API_KEY, or TYPESAFE_API_KEY for the typesafe endpoint.",
+    "jev.daily_budget_usd": "Once today's Jev calls cost this much, nothing asks Jev until tomorrow and every caller uses its "
+                            "own rules.",
     "verification.checker": "A team model, or each case owner's own Claude Code, Codex or Antigravity (their sign-in, their daily limit). "
                             "When the owner's AI can't be used, the team checker runs if one is set, else the draft is "
                             "\"not verified\".",
@@ -173,7 +186,8 @@ HELP: dict[str, str] = {
     "policy.followups_require_approval": "Follow-ups to quiet customers wait for a person.",
     "policy.first_followup_hours": "Follow up when a customer hasn't answered for this long.",
     "policy.second_followup_hours": "The second follow-up.",
-    "policy.close_after_followup_hours": "Close the case this long after the last follow-up.",
+    "policy.mark_ready_after_followup_hours": "This long after the last follow-up with no reply, the case is marked Ready to "
+                                              "close. Athena never closes a case: a person does.",
     "policy.reopen_window_days": "A reply within this many days reopens the case instead of starting a new one.",
     "policy.stall_hours": "A case with no progress for this long is flagged as stalled.",
     "policy.first_response_minutes": "How fast a ticket nobody has rated yet should get its first reply. Rated tickets use the targets by severity; a product can set its own.",

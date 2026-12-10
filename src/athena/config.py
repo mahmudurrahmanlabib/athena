@@ -105,7 +105,9 @@ class PolicyConfig(BaseModel):
     followups_require_approval: bool = True
     first_followup_hours: float = 24
     second_followup_hours: float = 72
-    close_after_followup_hours: float = 48
+    # AI never closes a case (closing.py): this long after the last follow-up with no reply, the case is marked
+    # "Ready to close" and a person closes it. The old name close_after_followup_hours is still read, with a warning.
+    mark_ready_after_followup_hours: float = 48
     reopen_window_days: float = 14
     stall_hours: float = 24
     # The first-reply target (min). With features.owner_sla (round 10) it is the target for tickets nobody has rated
@@ -134,6 +136,20 @@ class PolicyConfig(BaseModel):
         "Hi {customer_name},\n\nA quick update: we're still working on your request (reference {case_id}) and haven't "
         "forgotten you. We'll reply as soon as we have a proper answer.\n\n— {sender_name}, {team_name}"
     )
+
+
+    @model_validator(mode="before")
+    @classmethod
+    def _renamed(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "close_after_followup_hours" in data:
+            import warnings
+
+            data = dict(data)
+            old = data.pop("close_after_followup_hours")
+            data.setdefault("mark_ready_after_followup_hours", old)
+            warnings.warn("policy.close_after_followup_hours is now policy.mark_ready_after_followup_hours: Athena only marks a "
+                          "case ready to close, and a person closes it", DeprecationWarning, stacklevel=2)
+        return data
 
 
 class ProactiveConfig(BaseModel):
@@ -207,6 +223,7 @@ FEATURES: dict[str, str] = {
     "recheck_approvals": "Waiting approvals kept current: resolving or closing a case withdraws its drafts that no longer apply, an action draft older than recheck.action_max_age_hours is refused on approval, and the scheduled check (recheck.scheduled) withdraws closed, answered or gone drafts (recheck.py)",
     "inbound_webhooks": "Managed inbound webhook endpoints at /webhooks/in/<id>: a secret per sender, bound to one inbox, with Crisp and Chatwoot presets or a JSON field mapping",
     "code_search": "Read-only code_search and read_file tools (L0) over the product checkouts athena.yaml names under `code:`, for investigating a ticket in the product's source (code_tools.py)",
+    "jev": "Jev (TypeSafe's typed-judgment model) on OpenRouter: Choice, Score and yes/no questions with a daily budget (jev.py); judgments only, code decides",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -257,6 +274,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "recheck_approvals": (),
     "inbound_webhooks": (),
     "code_search": ("setting:code.checkouts",),
+    "jev": ("jev_key",),
 }
 
 
@@ -344,6 +362,20 @@ class AutoSendConfig(BaseModel):
 
     min_confidence: float = Field(0.8, ge=0, le=1)  # a draft Athena is less sure of than this waits for a person
     team_daily_cap: int = Field(100, ge=0)  # auto-sends for the whole team per day (config.timezone), scheduled ones included
+
+
+class JevConfig(BaseModel):
+    """Jev, TypeSafe's typed-judgment model (`features: {jev: true}`, jev.py): Choice, Score and yes/no questions about
+    text Athena already has. Jev judges; code decides. Any failure is "no answer", and the caller falls back to its rules."""
+
+    enabled: bool = True  # with features.jev on; false stops every call without touching the flag
+    # openrouter: OpenRouter's chat completions with `model`; typesafe: TypeSafe's own /v1/systemone (model jev-latest)
+    endpoint: Literal["openrouter", "typesafe"] = "openrouter"
+    base_url: str | None = None  # unset: https://openrouter.ai/api/v1, or https://api.typesafe.ai/v1
+    model: str = "~typesafe/jev-latest"
+    api_key_env: str = "OPENROUTER_API_KEY"  # the env var holding the key (TYPESAFE_API_KEY for the typesafe endpoint)
+    timeout_seconds: float = Field(10, gt=0, le=120)  # per attempt; one retry follows a failure
+    daily_budget_usd: float = Field(1.0, ge=0)  # once today's calls cost this much, Jev isn't asked until tomorrow
 
 
 class VerificationConfig(BaseModel):
@@ -499,6 +531,9 @@ class Config(BaseModel):
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
+    jev: JevConfig = Field(default_factory=JevConfig)  # features.jev: typed judgments (jev.py)
+    # Jev sorts a customer's new message before any Brain run (jev_triage.py): off; shadow = record only; on = follow
+    jev_triage: Literal["off", "shadow", "on"] = "off"
     recheck: RecheckConfig = Field(default_factory=RecheckConfig)  # checking waiting approvals again (recheck.py)
     code: CodeConfig = Field(default_factory=CodeConfig)  # product checkouts for the code tools (athena.yaml only)
 

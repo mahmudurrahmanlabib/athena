@@ -43,7 +43,7 @@ policy:
   followups_require_approval: true
   first_followup_hours: 24
   second_followup_hours: 72
-  close_after_followup_hours: 48
+  mark_ready_after_followup_hours: 48   # then "Ready to close": Athena only marks, a person closes
   first_response_minutes: 30
   stall_hours: 24
   approval_ttl_hours: 48
@@ -283,6 +283,7 @@ connectors:
 #   companion_services: true  # Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors per product
 #   watched_pages: true    # Watched pages in the console, checked by the built-in webwatch on their own schedules
 #   webwatch_js: true      # webwatch pages with render_js (needs: pip install "athena-support[browser]")
+#   jev: true              # Jev typed judgments on OpenRouter (see jev: below); judgments only, code decides
 #   weekly_digest: true    # Mondays from 09:00 local time: a short "is Athena helping?" message to each Admin (see baseline: below)
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
@@ -318,6 +319,18 @@ connectors:
 # auto_send:
 #   min_confidence: 0.8    # a draft Athena is less sure of than this (0 to 1), or one with no confidence, waits for a person
 #   team_daily_cap: 100    # auto-sends for the whole team per day (config.timezone), scheduled ones included; keep it low at first
+
+# Jev (features.jev): TypeSafe's typed-judgment model, asked Choice, Score and yes/no questions about text Athena
+# already has. Any failure means "no answer", and the caller falls back to its own rules (docs/PROVIDERS.md).
+# jev:
+#   endpoint: openrouter             # or typesafe (TypeSafe's own API, model jev-latest, key TYPESAFE_API_KEY)
+#   model: ~typesafe/jev-latest
+#   api_key_env: OPENROUTER_API_KEY
+#   timeout_seconds: 10              # per attempt; one retry
+#   daily_budget_usd: 1.0            # Jev isn't asked again today once this is spent
+# Jev sorts each new customer message before any Brain run (docs/ARCHITECTURE.md, "Sort, then route"):
+# off; shadow = record what Jev would route next to what the Brain did, change nothing; on = follow the route
+# jev_triage: shadow
 
 # Embeddings for hybrid search (features.hybrid_search, PostgreSQL with pgvector). Any OpenAI-compatible /embeddings.
 # embeddings:

@@ -16,7 +16,7 @@ async def test_resolution_requires_evidence(athena):
         athena.supervisor.resolve(case_id, root_cause="x", resolution="y", evidence=[], actor="t")
 
 
-async def test_two_followups_then_auto_close(athena, channel):
+async def test_two_followups_then_ready_to_close_and_a_person_closes(athena, channel):
     case_id = (await athena.ingest(message_event())).case_id
     team_replied(athena, case_id)
     athena.supervisor.resolve(case_id, root_cause="disk full", resolution="cleaned", evidence=["backup #812 succeeded"], actor="t")
@@ -45,7 +45,18 @@ async def test_two_followups_then_auto_close(athena, channel):
     await athena.supervisor.tick(now() + timedelta(hours=73 + 49))
     with athena.db.session() as s:
         case = s.get(Case, case_id)
-        assert case.status == "closed" and case.meta.get("learning_pending") and case.needs_attention
+        assert case.status == "resolved" and case.meta["marks"]["ready_to_close"]["by"] == "supervisor"  # marked, not closed
+    assert sum("Ready to close" in t for t, _ in channel.notices) == 1
+    await athena.supervisor.tick(now() + timedelta(hours=73 + 60))  # marked once
+    assert sum("Ready to close" in t for t, _ in channel.notices) == 1
+
+    from athena.closing import close_by_person
+
+    said = await close_by_person(athena, case_id, "agent", via="test")
+    assert "Closed" in said
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        assert case.status == "closed" and case.meta.get("learning_pending") and case.needs_attention and not case.meta["marks"]
 
 
 async def test_no_followup_when_case_reopened(athena):

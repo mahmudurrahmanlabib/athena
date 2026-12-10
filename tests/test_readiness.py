@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from athena import health, readiness
+from athena.closing import close as close_case
 from athena.config import FEATURE_NEEDS, FEATURES, FILE_ENV, ConnectorConfig, load_config
 from athena.connectors.base import Connector, register
 from athena.connectors.chat_bot import ChatBot
@@ -90,6 +91,7 @@ def test_every_flag_says_what_it_needs():
 
 
 def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_waits_for(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     athena = build(tmp_path, monkeypatch)
     waiting = {name: r["waiting_for"] for name, r in readiness_of(athena).items() if not r["ready"]}
     assert waiting == {
@@ -112,6 +114,7 @@ def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_wai
         "helpdesk_send_guard": ["a FreeScout connection"],
         "draft_verification": ["the team's AI"],
         "code_search": ["a product checkout (code.checkouts in athena.yaml)"],
+        "jev": ["a Jev key (jev.api_key_env, OPENROUTER_API_KEY by default, in .env)"],
     }
     assert readiness_of(athena)["owner_sla"] == {"ready": True, "waiting_for": []}  # nothing to wait for
     off = build(tmp_path / "off", monkeypatch, features={"review_prompts": True})
@@ -262,7 +265,7 @@ async def test_review_invites_are_not_attempted_without_a_link(tmp_path, monkeyp
     case_id = await resolved(athena)
     with athena.db.session() as s:
         c = s.get(Case, case_id)
-        c.status, c.closed_at = "closed", now()
+        close_case(c, actor="helpdesk:test", identity=None)
     assert await athena.feedback.tick() is None
     with athena.db.session() as s:
         assert s.scalars(select(ReviewInvite)).first() is None
@@ -272,7 +275,7 @@ async def test_review_invites_are_not_attempted_without_a_link(tmp_path, monkeyp
     case_id = await resolved(fresh)
     with fresh.db.session() as s:
         c = s.get(Case, case_id)
-        c.status, c.closed_at = "closed", now()
+        close_case(c, actor="helpdesk:test", identity=None)
     assert await fresh.feedback.tick() == {"review_prompts": 1}
 
 
@@ -337,7 +340,8 @@ async def test_a_review_invite_goes_to_the_engineer_who_handled_the_case_with_a_
     case_id = await resolved(athena)
     with athena.db.session() as s:
         c = s.get(Case, case_id)
-        c.status, c.closed_at, c.assignee = "closed", now(), "agent"
+        close_case(c, actor="helpdesk:test", identity=None)
+        c.assignee = "agent"
     assert await athena.feedback.tick() == {"review_prompts": 1}
     [(channel, text)] = bot.posts
     assert channel == "D1" and "Review invite" in text and "for agent to approve" in text

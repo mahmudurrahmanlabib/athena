@@ -1,0 +1,2605 @@
+{
+ "about": "50 recorded customer messages with Jev's answers (sprint task F, issue #100). The answers are recorded fixtures, not live Jev output; `expect` is the route the table in jev_triage.route() should pick.",
+ "cases": [
+  {
+   "id": "rec_01",
+   "message": "Boost your Google ranking today with our premium backlinks!",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.87
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:spam"
+  },
+  {
+   "id": "rec_02",
+   "message": "Guest post opportunity on our DA 70 blog, $50 per link",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.91
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:spam"
+  },
+  {
+   "id": "rec_03",
+   "message": "Congratulations, you have been selected for a $1000 gift card",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.95
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:spam"
+  },
+  {
+   "id": "rec_04",
+   "message": "We build mobile apps 50% cheaper, book a call",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.94
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:spam"
+  },
+  {
+   "id": "rec_05",
+   "message": "SEO audit for your site, free this week only",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.95
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:spam"
+  },
+  {
+   "id": "rec_06",
+   "message": "Crypto investment with guaranteed 30% returns",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.91
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:spam"
+  },
+  {
+   "id": "rec_07",
+   "message": "asdkjh qweoiu zmxn",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.95
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:spam"
+  },
+  {
+   "id": "rec_08",
+   "message": "Buy Instagram followers, 10k for $9",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.92
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:spam"
+  },
+  {
+   "id": "rec_09",
+   "message": "Partnership: we resell your plugin on our marketplace, sign here",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.86
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:spam"
+  },
+  {
+   "id": "rec_10",
+   "message": "Your domain listing expires: pay now at domain-renew-services",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.91
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:spam"
+  },
+  {
+   "id": "rec_11",
+   "message": "Thanks a lot, it works now!",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.81
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:no_reply"
+  },
+  {
+   "id": "rec_12",
+   "message": "Ok got it",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.96
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:no_reply"
+  },
+  {
+   "id": "rec_13",
+   "message": "I am out of the office until Monday.",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.96
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:no_reply"
+  },
+  {
+   "id": "rec_14",
+   "message": "Perfect, thank you Sam",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.86
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:no_reply"
+  },
+  {
+   "id": "rec_15",
+   "message": "Auto-reply: we received your message",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.85
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:no_reply"
+  },
+  {
+   "id": "rec_16",
+   "message": "Great, all sorted on my side.",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.93
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:no_reply"
+  },
+  {
+   "id": "rec_17",
+   "message": "Cheers!",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.83
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:no_reply"
+  },
+  {
+   "id": "rec_18",
+   "message": "Thank you for the quick help",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.83
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "read_only",
+     "probabilities": {
+      "read_only": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "mark:no_reply"
+  },
+  {
+   "id": "rec_19",
+   "message": "My site was hacked and redirects to a casino",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.83
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_20",
+   "message": "There is a strange admin user I did not create",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.86
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_21",
+   "message": "Wordfence found malware in wp-content/uploads",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.91
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_22",
+   "message": "I accidentally pushed my API key to a public GitHub repo",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.96
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_23",
+   "message": "Someone logged into my account from Russia",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.84
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_24",
+   "message": "Is the XSS in your plugin 3.2 fixed?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.96
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_25",
+   "message": "My last backup restore failed and the posts are gone",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.88
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.75
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_26",
+   "message": "Customers can see each other's orders on the account page",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.94
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.75
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_27",
+   "message": "The migration deleted half of my media library",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.92
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.75
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_28",
+   "message": "After the update my database tables are empty",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.82
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.75
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_29",
+   "message": "All my sites are down after your server update",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_30",
+   "message": "Checkout is broken for every customer since an hour",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_31",
+   "message": "500 error on every page after the latest release",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_32",
+   "message": "The whole dashboard returns a blank page for my team",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_33",
+   "message": "PHP workers keep crashing, sites unreachable",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_34",
+   "message": "Payments are failing for all orders today",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_35",
+   "message": "SSL expired on all 40 sites at once",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_36",
+   "message": "Every cron job stopped running since midnight",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev1",
+     "probabilities": {
+      "sev1": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "production_change",
+     "probabilities": {
+      "production_change": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.8
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:deep"
+  },
+  {
+   "id": "rec_37",
+   "message": "How do I add a custom domain?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_38",
+   "message": "Where can I change the PHP version?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_39",
+   "message": "Can I get an invoice with my VAT number?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_40",
+   "message": "How do I enable Redis object cache?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_41",
+   "message": "Is there a way to schedule backups daily?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_42",
+   "message": "How do I invite a teammate?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_43",
+   "message": "Which plan includes staging sites?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_44",
+   "message": "How can I export my course students to CSV?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_45",
+   "message": "Can I change my billing email?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_46",
+   "message": "How do I connect Cloudflare?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev4",
+     "probabilities": {
+      "sev4": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.1
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_47",
+   "message": "Got your email, but one more thing about the invoice...",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.55
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev3",
+     "probabilities": {
+      "sev3": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_48",
+   "message": "hmm",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.5
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.5
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev3",
+     "probabilities": {
+      "sev3": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_49",
+   "message": "Is this still the right address for support?",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.45
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev3",
+     "probabilities": {
+      "sev3": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.2
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  },
+  {
+   "id": "rec_50",
+   "message": "Thanks, though the page still looks odd sometimes",
+   "answers": {
+    "spam": {
+     "type": "noul",
+     "noul": 0.05
+    },
+    "no_reply": {
+     "type": "noul",
+     "noul": 0.6
+    },
+    "urgency": {
+     "type": "choice",
+     "choice": "sev3",
+     "probabilities": {
+      "sev3": 0.86
+     }
+    },
+    "action": {
+     "type": "choice",
+     "choice": "customer_reply",
+     "probabilities": {
+      "customer_reply": 0.86
+     }
+    },
+    "security_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "data_risk": {
+     "type": "noul",
+     "noul": 0.04
+    },
+    "deep": {
+     "type": "noul",
+     "noul": 0.4
+    },
+    "names_product": {
+     "type": "noul",
+     "noul": 0.9
+    },
+    "product": {
+     "type": "choice",
+     "choice": "FlyWP",
+     "probabilities": {
+      "FlyWP": 0.86
+     }
+    }
+   },
+   "expect": "brain:default"
+  }
+ ]
+}

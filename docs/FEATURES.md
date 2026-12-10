@@ -42,7 +42,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Always-on loop.** `athena serve` polls connectors, runs the supervisor, and works whatever needs attention every `proactive.interval_seconds` (default 60 s).
 - **Attention queue.** New messages, rejected drafts, engineering updates, stalled cases, and closed cases awaiting a learning pass are all flagged. Athena works them in severity order, up to `max_concurrent_runs` at once.
 - **Incident investigation.** New and recovering incidents are investigated automatically. Turn this off with `investigate_incidents: false`.
-- **Deterministic supervisor.** Follow-ups, auto-close, first-response SLA alerts, stalled-case alerts, overdue engineering nudges, and stuck-delivery checks run as plain code, with no model involved.
+- **Deterministic supervisor.** Follow-ups, Ready-to-close marks, first-response SLA alerts, stalled-case alerts, overdue engineering nudges, and stuck-delivery checks run as plain code, with no model involved.
 - **Supervisor-only mode.** Without model access, Athena keeps tracking cases, running follow-ups and SLAs, collecting approvals, and paging humans about cases that need attention.
 - **Daily briefing.** At `daily_briefing_hour` local time, Athena posts new and resolved counts, pending approvals, follow-ups due, open incidents, urgent cases, overdue engineering updates, and agent errors.
 - **Cost guards.** Each case is capped at 6 runs per hour. After 3 consecutive failures, the case is handed to a human. `max_turns` caps every run.
@@ -59,7 +59,14 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Statuses.** new → triaged → investigating → awaiting_customer / escalated → resolved → closed.
 - **Resolution needs evidence.** A case can't be resolved without verification evidence such as a health check, backup run, deployed fix, or customer confirmation.
 - **Two follow-ups.** Follow-ups go out at 24 h and 72 h after resolution, through approval by default. They are skipped if the case was reopened. No follow-up is drafted for a case closed as needing no reply (until the customer writes again), a case marked spam, marketing, bounce or auto-reply, a case whose mail looks automated (`Auto-Submitted`, `Precedence: bulk/list/junk`, `List-Unsubscribe`, `List-Id` or `X-Autoreply`/`X-Autorespond` headers other than "no", or a `noreply@`/`no-reply@` sender), or a case the team never replied on (a teammate's reply in the helpdesk or an answer Athena sent; an acknowledgment doesn't count); each skip is audited as `followup.skipped` with the reason. A person writing from the customer's own address after an autoreply makes it a normal case again.
-- **Auto-close and learning pass.** 48 h after the second follow-up with no reply, the case closes and Athena does one last pass to capture reusable knowledge.
+- **Ready to close, then a person closes.** AI only marks a ticket; a person closes it (`closing.py`). 48 h
+  (`policy.mark_ready_after_followup_hours`) after the second follow-up with no reply, the case is marked **Ready to
+  close** and the team gets a notice; in Slack and Mattermost it has a **Close** button. A person closes it there, with
+  Close on the case page (`POST /api/cases/{id}/close`), or in the helpdesk. Closing from Athena also closes the
+  FreeScout conversation, as that person, and Athena then does one last pass to capture reusable knowledge. A new
+  message from the customer clears the mark. A spam or no-reply proposal shows as a mark on the case while a person
+  decides. No code path closes a customer's case without a person: `close()` refuses machine actors, and a database
+  guard refuses a status change to closed made any other way.
 
 ## Incidents and monitoring
 

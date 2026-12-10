@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from . import closing
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .followups import note_inbound
 from .helpdesk import display_name, parse_time, person_for, status_after
@@ -289,6 +290,8 @@ class Intake:
                                    "Change it on the case if this is really them."))
             case.last_inbound_at = case.last_activity_at = now()
             case.needs_attention = True
+            for kind in closing.MARKS:  # the customer wrote again: nothing marked before this still stands
+                closing.unmark(case, kind)
             # An autoresponder, a mailing list or a no-reply sender gets no follow-up once resolved (followups.py, #86).
             # A message from an address not yet confirmed as the customer's (held) can't vouch that a person writes.
             note_inbound(case, p.get("headers") if isinstance(p.get("headers"), dict) else None,
@@ -303,7 +306,7 @@ class Intake:
             if not created and held is None:
                 # The customer spoke; anything scheduled or drafted before now may no longer fit.
                 for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending")):
-                    if job.kind in ("followup_1", "followup_2", "auto_close"):
+                    if job.kind in ("followup_1", "followup_2", "auto_close", "mark_ready"):
                         job.status = "cancelled"
                 for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
                     d.status = "superseded"
@@ -613,8 +616,9 @@ class Intake:
                 case.external_number = changes["number"] = str(p["number"])[:40]
             target = status_after(case.status, status)
             if target == "closed":
-                case.status = changes["status"] = "closed"
-                case.closed_at = parse_time(p.get("closed_at")) or now()
+                # The helpdesk is the record, and a person closed it there (closing.py: a helpdesk close is a person's).
+                closing.close(case, actor=f"{closing.HELPDESK}{ev.source}", identity=None, at=parse_time(p.get("closed_at")) or now())
+                changes["status"] = "closed"
                 case.waiting_since, case.needs_attention = None, False
                 for d in s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.status == "pending",
                                                        Draft.kind.in_(CUSTOMER_FACING_KINDS))):
