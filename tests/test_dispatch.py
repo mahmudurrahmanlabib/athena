@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
+from athena.closing import close as close_case
 from athena.db import Approval, Case, Draft, Message, Outbound, now
 from athena.dispatch import DispatchError
 
@@ -124,6 +125,6 @@ async def test_no_messages_to_closed_cases(athena):
     case_id = await _case(athena)
     d = athena.dispatcher.create_draft(kind="reply", body="Late reply", case_id=case_id)
     with athena.db.session() as s:
-        s.get(Case, case_id).status = "closed"
+        close_case(s.get(Case, case_id), actor="helpdesk:test", identity=None)
     with pytest.raises(DispatchError, match="closed"):
         await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)

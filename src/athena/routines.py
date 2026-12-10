@@ -96,9 +96,10 @@ ROUTINES: tuple[Routine, ...] = (
                       + ("A reviewer approves the exact text." if c.policy.followups_require_approval else
                          "Sent from the template without review (policy.followups_require_approval is off)."),
             _followup_level, lambda c: f"{_hours(c.policy.first_followup_hours)} after the fix", notice="approval"),
-    Routine("followup_72h", "follow", "Last follow-up and close",
-            lambda c: f"A last check-in {c.policy.second_followup_hours:g} h after the fix; closes the case after "
-                      f"{c.policy.close_after_followup_hours:g} h of silence.",
+    Routine("followup_72h", "follow", "Last follow-up and ready to close",
+            lambda c: f"A last check-in {c.policy.second_followup_hours:g} h after the fix; after "
+                      f"{c.policy.mark_ready_after_followup_hours:g} h of silence the case is marked Ready to close, and a "
+                      "person closes it.",
             _followup_level, lambda c: f"{_hours(c.policy.second_followup_hours)} after the fix", notice="approval"),
     Routine("sla_nudges", "follow", "First-response SLA nudges",
             lambda c: f"Tells the team when a new case has no first response after {c.policy.first_response_minutes:g} minutes.",

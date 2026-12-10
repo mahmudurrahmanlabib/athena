@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from . import followups, routines
+from . import closing, followups, routines
 from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
 from .events import OPEN_STATUSES
@@ -160,25 +160,26 @@ class Supervisor:
                 thread_key=f"{case.id}:followup:{stage}",
             )
             await self.dispatcher.submit(draft)
-        elif job.kind == "auto_close":
+        elif job.kind in ("mark_ready", "auto_close"):  # auto_close: a job from before mark-only (migration 1403)
+            # AI only marks a ticket; a person closes it (closing.py). Silence after the last follow-up is a mark.
             if case.status == "resolved" and (case.last_inbound_at is None or case.last_inbound_at <= job.created_at):
+                hours = self.config.policy.mark_ready_after_followup_hours
+                reason = f"Both follow-ups went out and the customer hasn't written in {hours:g} h."
                 with self.db.session() as s:
-                    c = s.get(Case, case.id)
-                    c.status, c.closed_at = "closed", now()
-                    # One last pass for Athena: capture what this case taught us.
-                    c.needs_attention = True
-                    c.meta = {**(c.meta or {}), "learning_pending": True}
-                    withdrawn = self._withdraw(s, case.id, "close", "supervisor")
-                self.db.audit(self.org_id, "supervisor", "case.closed", case.id, reason="follow-ups complete, no reply")
-                self._audit_withdrawn(withdrawn)
+                    marked = closing.mark(s.get(Case, case.id), "ready_to_close", reason=reason, by="supervisor")
+                if marked:
+                    self.db.audit(self.org_id, "supervisor", "case.marked", case.id, mark="ready_to_close", reason=reason)
+                    await self.dispatcher.notify_team(
+                        f"Ready to close: {case.id} \"{case.title}\". {reason} A person closes it: Close here, in the "
+                        "console, or in the helpdesk.", case=case.id, kind="ready_to_close")
         elif job.kind == "reminder":
             await self.dispatcher.notify_team(f"Reminder for {case.id}: {job.payload.get('text', '')}", case=case.id, kind="reminder")
 
     async def _on_sent(self, draft: Draft) -> None:
         if draft.kind == "followup" and int((draft.meta or {}).get("stage", 0)) == 2 and draft.case_id:
-            self.schedule(kind="auto_close", case_id=draft.case_id,
-                          due_at=now() + timedelta(hours=self.config.policy.close_after_followup_hours),
-                          dedupe_key=f"{draft.case_id}:auto_close:{draft.id}")
+            self.schedule(kind="mark_ready", case_id=draft.case_id,
+                          due_at=now() + timedelta(hours=self.config.policy.mark_ready_after_followup_hours),
+                          dedupe_key=f"{draft.case_id}:mark_ready:{draft.id}")
         if draft.kind == "resolution" and draft.case_id:
             meta = draft.meta or {}
             self.resolve(draft.case_id, root_cause=meta.get("root_cause", ""), resolution=draft.body,

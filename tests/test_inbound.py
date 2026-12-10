@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 
 from athena import inbound as inb
+from athena.closing import close as close_case
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent, Case, Message
 from athena.db_inbound import WebhookEndpoint
@@ -1350,7 +1351,7 @@ def test_the_recheck_still_withdraws_a_webhook_cases_draft_by_athenas_own_record
     cid = post(client, ep, headers=bearer(secret)).json()["cases"][0]
     d = athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=cid)
     with athena.db.session() as s:
-        s.get(Case, cid).status = "closed"
+        close_case(s.get(Case, cid), actor="helpdesk:test", identity=None)
     result = asyncio.run(athena.recheck.check([d.id], actor="ada", via="test", scope=None))
     assert result.reasons == {"case_closed": 1}, result.as_dict()
 

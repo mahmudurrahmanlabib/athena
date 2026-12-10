@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from athena.closing import close as close_case
 from athena.db import Approval, AuditEvent, Case, Draft, Message, now
 from athena.dispatch import WITHDRAWN, DispatchError
 from athena.recheck import RecheckError
@@ -86,6 +87,9 @@ def later(athena: Athena, model: type, row_id: str, minutes: float = 5) -> None:
 def set_case(athena: Athena, case_id: str, **values: Any) -> None:
     with athena.db.session() as s:
         c = s.get(Case, case_id)
+        if values.get("status") == "closed":  # a person closed it in the helpdesk (only a person closes: closing.py)
+            close_case(c, actor="helpdesk:test", identity=None, at=values.pop("closed_at", None))
+            values.pop("status")
         for k, v in values.items():
             setattr(c, k, v)
 
@@ -656,13 +660,17 @@ def test_with_the_flag_on_resolving_withdraws_a_reply_but_keeps_the_followup_and
     assert [get(athena, x.id).status for x in (followup, invite, issue)] == ["pending"] * 3
     assert case_status(athena, case_id) == "resolved"
 
-    with athena.db.session() as s:  # the second follow-up went out; nobody answered: auto_close
+    with athena.db.session() as s:  # the second follow-up went out; nobody answered: marked ready, a person closes
         c = s.get(Case, case_id)
         c.last_inbound_at = now() - timedelta(days=9)
-    athena.supervisor.schedule(kind="auto_close", case_id=case_id, due_at=now() - timedelta(minutes=1), dedupe_key="ac")
+    athena.supervisor.schedule(kind="mark_ready", case_id=case_id, due_at=now() - timedelta(minutes=1), dedupe_key="ac")
     asyncio.run(athena.supervisor.tick())
+    assert case_status(athena, case_id) == "resolved"
+    from athena.closing import close_by_person
+
+    asyncio.run(close_by_person(athena, case_id, "lead", via="test"))
     assert case_status(athena, case_id) == "closed"
-    assert withdrawn(athena, followup.id)["code"] == "case_closed" and withdrawn(athena, followup.id)["by"] == "supervisor"
+    assert withdrawn(athena, followup.id)["code"] == "case_closed" and withdrawn(athena, followup.id)["by"] == "lead"
     assert get(athena, invite.id).status == "pending" and get(athena, issue.id).status == "pending"
     assert len(audits(athena, "draft.withdrawn")) == 2 and no_sends == []
 
