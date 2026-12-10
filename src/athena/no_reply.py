@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
+from . import closing
 from .db import Approval, Case, Draft, Message, ScheduledJob, now
 from .db_inbound import has_reply_channel
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
@@ -99,6 +100,8 @@ def tools(athena: Athena) -> list[Tool]:
             with athena.db.session() as s:
                 s.get(Draft, draft.id).status = "superseded"
             raise ValueError("this product's levels would let the close run without a person, so it wasn't proposed")
+        with athena.db.session() as s:  # a mark on the case while a person decides; closing is theirs (closing.py)
+            closing.mark(s.get(Case, case_id), "spam" if category == "spam" else "no_reply", reason=reason, by=ctx.actor or "athena")
         athena.db.audit(athena.config.organization_id, ctx.actor, "no_reply.proposed", case_id, draft_id=draft.id,
                         category=category, reason=reason[:500])
         await athena.dispatcher.submit(draft)
@@ -163,7 +166,7 @@ def tools(athena: Athena) -> list[Tool]:
 
         with athena.db.session() as s:
             case = s.get(Case, case_id)
-            case.status, case.closed_at = "closed", now()
+            closing.close(case, actor=approver, identity=athena.identity)  # the person who approved it closes it
             case.waiting_since, case.needs_attention = None, False
             case.last_activity_at = now()
             meta = {k: v for k, v in (case.meta or {}).items() if k not in ("awaiting_approval", "learning_pending")}

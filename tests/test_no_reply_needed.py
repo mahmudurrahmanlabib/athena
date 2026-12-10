@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from athena.closing import close as close_case
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent, Case, Draft, Message, ScheduledJob, now
 from athena.dispatch import DispatchError
@@ -158,7 +159,8 @@ async def test_only_an_open_customer_case_can_be_proposed(tmp_path):
     assert "only a customer's conversation" in (await propose(athena, case_id)).content
     with athena.db.session() as s:
         c = s.get(Case, case_id)
-        c.kind, c.status = "customer", "closed"
+        c.kind = "customer"
+        close_case(c, actor="helpdesk:test", identity=None)
     assert "nothing to close" in (await propose(athena, case_id)).content
     assert proposal(athena, case_id) is None
 

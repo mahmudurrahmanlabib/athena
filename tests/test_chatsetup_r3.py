@@ -158,7 +158,7 @@ async def test_a_lead_switches_a_routine_and_its_level(athena):
     assert asked == ["Turn Satisfaction survey off for Klasio"] and not out.is_error
     assert next(r for r in routines.state(athena, athena.products.get(klasio)) if r["id"] == "csat")["switch_on"] is False
     out, asked = await call(athena, "priya", "set_routine", {"project": "Klasio", "routine": "followup_24h", "level": 4})
-    assert asked[0].startswith("Run 24-hour follow-up for Klasio at L4") and "Last follow-up and close" in asked[0]
+    assert asked[0].startswith("Run 24-hour follow-up for Klasio at L4") and "Last follow-up and ready to close" in asked[0]
     row = next(r for r in athena.levels.table(klasio) if r["action"] == "draft:followup")
     assert (row["override"], row["updated_by"]) == (4, "priya")
     for args, words in (({"project": "Klasio", "routine": "followup_24h", "level": 2}, "can't go below L3"),

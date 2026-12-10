@@ -105,7 +105,9 @@ class PolicyConfig(BaseModel):
     followups_require_approval: bool = True
     first_followup_hours: float = 24
     second_followup_hours: float = 72
-    close_after_followup_hours: float = 48
+    # AI never closes a case (closing.py): this long after the last follow-up with no reply, the case is marked
+    # "Ready to close" and a person closes it. The old name close_after_followup_hours is still read, with a warning.
+    mark_ready_after_followup_hours: float = 48
     reopen_window_days: float = 14
     stall_hours: float = 24
     # The first-reply target (min). With features.owner_sla (round 10) it is the target for tickets nobody has rated
@@ -134,6 +136,20 @@ class PolicyConfig(BaseModel):
         "Hi {customer_name},\n\nA quick update: we're still working on your request (reference {case_id}) and haven't "
         "forgotten you. We'll reply as soon as we have a proper answer.\n\n— {sender_name}, {team_name}"
     )
+
+
+    @model_validator(mode="before")
+    @classmethod
+    def _renamed(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "close_after_followup_hours" in data:
+            import warnings
+
+            data = dict(data)
+            old = data.pop("close_after_followup_hours")
+            data.setdefault("mark_ready_after_followup_hours", old)
+            warnings.warn("policy.close_after_followup_hours is now policy.mark_ready_after_followup_hours: Athena only marks a "
+                          "case ready to close, and a person closes it", DeprecationWarning, stacklevel=2)
+        return data
 
 
 class ProactiveConfig(BaseModel):
