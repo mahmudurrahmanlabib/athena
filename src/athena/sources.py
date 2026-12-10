@@ -458,6 +458,8 @@ class Sources:
         """An uploaded markdown, text, or PDF file, as one knowledge entry. Re-uploading the same file name revises it."""
         name = PurePosixPath(filename.replace("\\", "/")).name
         ext = PurePosixPath(name).suffix.lower()
+        if hidden_upload(name):
+            raise SourceError(f"{name} is a hidden file (macOS adds ._ files next to real ones), not knowledge: skipped")
         if ext not in UPLOAD_TYPES:
             raise SourceError(f"upload markdown, text, or PDF ({', '.join(UPLOAD_TYPES)}), not '{ext or name}'")
         if len(data) > MAX_UPLOAD_BYTES:
@@ -487,6 +489,11 @@ class Sources:
                                 settings={"uploads": True}, created_by=actor)
             s.add(src)
             return src
+
+
+def hidden_upload(filename: str | None) -> bool:
+    """A dotfile, like the ._ files macOS writes next to every file it copies: never knowledge, as in the folder sync."""
+    return PurePosixPath((filename or "").replace("\\", "/")).name.startswith(".")
 
 
 def _github_ok(r: httpx.Response, owner: str, repo: str) -> None:

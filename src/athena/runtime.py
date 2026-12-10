@@ -85,6 +85,7 @@ MAX_CONSECUTIVE_FAILURES = 3
 # notice per run buried everything else the team was told.
 FAILED_NOTICE_EVERY = timedelta(hours=1)
 FAILED_NOTICE_NAMES = 5  # held-back runs the next notice names; the rest are counted
+NO_DRAFT_NS = "background_no_draft"  # case id -> the wait (_this_wait) whose background run ended without a draft
 
 
 class Athena:
@@ -489,19 +490,30 @@ class Athena:
 
     def _start_on_owners(self, cases: list[Case], room: int, recent: list[str]) -> int:
         """Background mode "Each owner's own AI": each waiting ticket is drafted on its owner's own AI, as them. A ticket
-        whose owner can't take it now (nobody owns it, no AI connected, their switch off, paused, over their daily cap)
-        stays queued without a notice; kv("background", "waiting_on") counts them for Health and the weekly message.
-        One run per person at a time, so a backlog can't spend someone's plan in a minute. Incidents and other work
-        have no owner here: they wait for a person."""
-        waiting_on: dict[str, Any] = {"no_owner": 0, "owner_has_no_ai": {}, "owner_switched_off": {}, "owner_paused": {},
-                                      "over_cap": {}}
+        whose owner can't take it now (nobody owns it, the owner can't see it, no AI connected, their switch off,
+        paused, over their daily cap) stays queued without a notice; kv("background", "waiting_on") counts them for
+        Health and the weekly message. A ticket whose background run already ended without a draft in this wait isn't
+        run again until the customer writes (no_draft_this_wait): the risk flag and the stall watchdog raise it again
+        and again, and the run would only repeat itself. One run per person at a time, so a backlog can't spend
+        someone's plan in a minute. Incidents and other work have no owner here: they wait for a person."""
+        waiting_on: dict[str, Any] = {"no_owner": 0, "owner_cant_see": {}, "no_draft_this_wait": 0, "owner_has_no_ai": {},
+                                      "owner_switched_off": {}, "owner_paused": {}, "over_cap": {}}
         started = 0
+        tried: list[str] = []
         for case in cases:
             if case.kind != "customer" or case.waiting_since is None:
                 continue  # only a waiting ticket gets a draft on someone's plan
-            person = self._owner_for(case)
+            if self.db.kv_get(NO_DRAFT_NS, case.id) == _this_wait(case):
+                waiting_on["no_draft_this_wait"] += 1
+                tried.append(case.id)
+                continue
+            unseen: list[str] = []
+            person = self._owner_for(case, passed_over=unseen)
             if person is None:
-                waiting_on["no_owner"] += 1
+                if unseen:
+                    waiting_on["owner_cant_see"][unseen[0]] = waiting_on["owner_cant_see"].get(unseen[0], 0) + 1
+                else:
+                    waiting_on["no_owner"] += 1
                 continue
             why = ai_connections.background_block(self, person)
             if why is not None:
@@ -522,20 +534,31 @@ class Athena:
             ai_connections.count_background_run(self, person)
             started += 1
             recent.append(now().isoformat())
+        if tried:  # off the queue until the customer writes again, as a run would have taken it
+            with self.db.session() as s:
+                for c in s.scalars(select(Case).where(Case.id.in_(tried))):
+                    c.needs_attention = False
         self.db.kv_set("background", "waiting_on", waiting_on)
         return started
 
-    def _owner_for(self, case: Case) -> str | None:
+    def _owner_for(self, case: Case, *, passed_over: list[str] | None = None) -> str | None:
         """Whose AI drafts this ticket: its assignee; else whoever took it on (I'm on it); else the person Athena
-        suggested for it (assign.py); else nobody, and it waits. Never an arbitrary person's AI. Someone Athena doesn't
-        know, or whose role doesn't work cases (a Viewer), drafts nothing: their run could only read."""
+        suggested for it (assign.py); else the owner of the inbox it came in on (owner_sla.inbox_owner), who drafts it
+        without being assigned; else nobody, and it waits. Never an arbitrary person's AI. Someone Athena doesn't know,
+        whose role doesn't work cases (a Viewer), or whose scope doesn't show them this ticket drafts nothing: their run
+        could only read, or not even that. Those passed over for scope are added to `passed_over`."""
         from .assign import suggested_owner
 
         claim = owner_sla.claim_of(self, case) or {}
-        for person in (case.assignee, claim.get("user"), suggested_owner(self, case)):
-            who = self.identity.get(str(person)) if person else None
-            if who is not None and not permissions.lacks(who, "work_cases"):
-                return who.id
+        for person in (case.assignee, claim.get("user"), suggested_owner(self, case), owner_sla.inbox_owner(self, case)):
+            who = (self.identity.get(str(person)) or self.identity.find_by_email(str(person))) if person else None
+            if who is None or permissions.lacks(who, "work_cases"):
+                continue
+            if not scope.scope_for(who).allows_case(case):
+                if passed_over is not None and who.id not in passed_over:
+                    passed_over.append(who.id)
+                continue
+            return who.id
         return None
 
     def _worth_working(self, cases: list[Case]) -> list[Case]:
@@ -749,15 +772,16 @@ class Athena:
             case = s.get(Case, case_id)
             if case is None:
                 return None
-            product_id = case.product_id
+            product_id, wait = case.product_id, _this_wait(case)
             before = set(s.scalars(select(Draft.id).where(Draft.case_id == case_id)))
             if background:
                 case.needs_attention = False  # claimed, as work_case claims it; new activity raises the flag again
         who = self.identity.get(person)
         name = (who.display_name if who is not None else "") or person
         # origin "draft" with the person as operator keeps their scope (tools.tool_scope); "proactive" would see every product
+        # "unknown_cases" collects the cases the run's tools refused as out of the person's scope (Toolbox.call)
         ctx = ToolContext(origin="draft", actor=f"athena (for {person})", operator=person, case_id=case_id, product_id=product_id,
-                          extra={"background": True} if background else {})
+                          extra={"background": True, "unknown_cases": []} if background else {})
         if background:
             reason = f"This ticket is waiting and {name} owns it. Write the draft they would send. " + self.draft_steps(ctx)
             work = f"Background draft for {name}"
@@ -787,7 +811,17 @@ class Athena:
                 case = s.get(Case, case_id)
                 if drafted and case is not None:
                     case.needs_attention = False  # a draft waits for a person now; new activity raises the flag again
-            if background:
+            # A background run that ended without a draft isn't repeated for this wait (_start_on_owners); a draft clears that.
+            if background and not drafted:
+                self.db.kv_set(NO_DRAFT_NS, case_id, wait)
+            elif drafted and self.db.kv_get(NO_DRAFT_NS, case_id) is not None:
+                self.db.kv_set(NO_DRAFT_NS, case_id, None)
+            if background and not drafted and case_id in ctx.extra["unknown_cases"]:
+                # The run's tools couldn't see the ticket (the person's scope hides it): a failed run, not a normal end.
+                log.warning("background draft on %s for %s failed: the case is outside their scope", case_id, person)
+                self.db.audit(self.config.organization_id, "athena", "case.background_draft_failed", case_id, owner=person,
+                              reason=f"{name} can't see this ticket, so the run couldn't read or draft it.")
+            elif background:
                 self.db.audit(self.config.organization_id, "athena", "case.drafted", case_id, model=model_id, drafted=drafted,
                               background=True, owner=person)
             else:
@@ -1019,6 +1053,11 @@ class Athena:
             return
         self.db.kv_set("briefing", "last", local.date().isoformat())
         await self.dispatcher.notify_team(daily_briefing(self), kind="briefing")
+
+
+def _this_wait(case: Case) -> str:
+    """The customer's current wait, named by their last message: a new message starts a new one."""
+    return (case.last_inbound_at or case.waiting_since or case.created_at).isoformat()
 
 
 def _parse_at(value: Any) -> datetime | None:

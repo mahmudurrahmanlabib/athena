@@ -152,7 +152,7 @@ async def test_notices_carry_case_and_kind_to_connectors_that_take_them(tmp_path
     approval = next(n for n in chat.notices if n["draft"])
     assert approval["kind"] == "approval" and approval["draft"]["id"] == d.id
     brief = approval["case"]
-    assert brief["id"] == case_id and brief["product"] == "klasio" and brief["product_id"] == a.products.resolve("klasio").id
+    assert brief["id"] == case_id and brief["product"] == "Klasio" and brief["product_id"] == a.products.resolve("klasio").id
     assert brief["console_url"].endswith(f"/cases/{case_id}")
     assert "priya" not in str(brief).lower()  # no customer details in team channels
     assert any(d.id in t for t in legacy.notices)  # the old signature still hears everything

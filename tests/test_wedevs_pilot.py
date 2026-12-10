@@ -71,7 +71,7 @@ def test_appsumo_questions_from_n8n(tmp_path, monkeypatch):
         assert client.post("/api/events", json=event, headers=auth).json()["deduped"]  # n8n re-ran
     with athena.db.session() as s:
         case = s.get(Case, r["case_id"])
-        assert (case.connector, case.thread_ref, case.product) == ("appsumo", "98765", "klasio")
+        assert (case.connector, case.thread_ref, case.product) == ("appsumo", "98765", "Klasio")  # the product's name, not the slug
         assert case.product_id == athena.products.resolve("klasio").id
         assert len(s.scalars(select(Case)).all()) == 1
 

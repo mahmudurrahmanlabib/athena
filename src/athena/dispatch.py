@@ -588,6 +588,7 @@ class Dispatcher:
                                 thread_ref=case.thread_ref if case else None, destination=d.destination,
                                 subject=d.subject, action=d.action, meta={**(d.meta or {}), **self._send_context(s, d, out.id, retry_of)})
             out_id, kind, connector_name = out.id, d.kind, d.connector
+        started = now()  # drafts written while this one is on its way answer something newer: they stay
 
         try:
             if kind in ("action", "no_reply"):  # a no_reply draft closes the conversation (no_reply.py); nothing is delivered
@@ -620,6 +621,7 @@ class Dispatcher:
             raise DispatchError(str(e)) from e
 
         waited: float | None = None  # round 10: how long the customer had waited for this answer (reply_stats.py)
+        stale: list[str] = []
         with self.db.session() as s:
             o = s.get(Outbound, out_id)
             o.status, o.provider_ref, o.sent_at, o.error = "sent", str(ref or "")[:300], now(), ""
@@ -635,8 +637,17 @@ class Dispatcher:
                     if kind != "ack" or not self.config.feature("owner_sla"):
                         # round 10 (D11): an acknowledgment holds the customer; only an answer is a first response
                         case.first_response_at = case.first_response_at or now()
-                    case.meta = {k: v for k, v in (case.meta or {}).items() if k != "awaiting_approval"}
+                    # "Draft waiting" stays while another draft still waits; withdrawing the older ones (below) takes
+                    # it off with the last of them (_still_awaiting), and leaves it if a withdrawal fails
+                    waiting = select(Draft.id).where(Draft.case_id == case.id, Draft.id != draft_id, Draft.status == "pending",
+                                                     Draft.kind.in_(AWAITING_KINDS)).limit(1)
+                    if s.scalars(waiting).first() is None:
+                        case.meta = {k: v for k, v in (case.meta or {}).items() if k != "awaiting_approval"}
                 if kind in ANSWER_KINDS:  # round 10: the customer isn't waiting any more, and Athena answered last
+                    # Another answer still waiting was written before this one went out: sending it too would answer twice
+                    stale = list(s.scalars(select(Draft.id).where(Draft.case_id == case.id, Draft.id != draft_id,
+                                                                  Draft.created_at < started, Draft.status == "pending",
+                                                                  Draft.kind.in_(ANSWER_KINDS))))
                     if case.waiting_since is not None:
                         waited = round((now() - case.waiting_since).total_seconds() / 60, 1)
                     case.waiting_since, case.last_reply_by = None, ATHENA
@@ -647,6 +658,11 @@ class Dispatcher:
         sender = {k: delivery.meta[k] for k in ("sent_as", "sender_note") if delivery.meta.get(k)}  # who it went out as (plan 037)
         self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref,
                       **({"waited_min": waited} if waited is not None else {}), **sender)
+        for other in stale:  # after the send is recorded: a failure here must not undo it
+            try:
+                self.withdraw(other, actor=actor, code="answered", via="send", reason=f"draft {draft_id} answered the customer first")
+            except Exception:
+                log.exception("withdrawing %s after %s was sent failed", other, draft_id)
         for cb in self.on_sent:
             try:
                 await cb(d)

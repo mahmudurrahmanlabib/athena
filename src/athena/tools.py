@@ -104,6 +104,8 @@ class Toolbox:
             return ToolOutcome(f"Invalid input for {name}: {problem}", is_error=True)
         # Someone's chat (web, ACP, MCP) only reaches the cases their scope allows (PRD R18): another team's case is unknown.
         if tool_input.get("case_id") and not tool_scope(self.athena, ctx).allows_case(_case_row(self.athena, str(tool_input["case_id"]))):
+            if isinstance(ctx.extra.get("unknown_cases"), list):  # a background draft run notes it (runtime.draft_for)
+                ctx.extra["unknown_cases"].append(str(tool_input["case_id"]))
             return ToolOutcome(f"unknown case {tool_input['case_id']}", is_error=True)
         if ctx.origin in READ_ONLY_ORIGINS and tool.level > Level.READ:
             return ToolOutcome(f"{name} isn't available in a {ctx.origin} run, which only reads. Answer from what you have.", is_error=True)
@@ -553,6 +555,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             if "product" in changed:
                 product = athena.products.resolve(case.product)
                 case.product_id = product.id if product else None
+                case.product = product.name if product is not None and product.name else case.product
             if i.get("severity") is not None and not case.severity_set_by:
                 case.severity_set_by = changed["severity_set_by"] = (ctx.actor or "athena")[:100]  # rated (round 10, D9)
             elif "severity" in changed:

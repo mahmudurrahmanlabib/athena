@@ -42,7 +42,7 @@ from ..knowledge_repo import FEATURE as REPO_FEATURE
 from ..knowledge_repo import KnowledgeRepo, clean_folder
 from ..policy import Level
 from ..scope import scope_for
-from ..sources import SourceError
+from ..sources import SourceError, hidden_upload
 from . import ui
 
 if TYPE_CHECKING:
@@ -407,7 +407,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         form = await request.form()
         check_csrf(p, str(form.get("token") or ""))
         acting(p)
-        files = [f for f in form.getlist("files") if not isinstance(f, str) and f.filename]
+        files = [f for f in form.getlist("files") if not isinstance(f, str) and f.filename and not hidden_upload(f.filename)]
         visibility = "public" if form.get("visibility") == "public" else "internal"
         try:
             if not files:
