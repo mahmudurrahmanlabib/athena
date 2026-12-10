@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import html
 import logging
 import os
 import secrets
@@ -228,6 +229,36 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         from .inbound_api import install as install_inbound
 
         install_inbound(app, athena, page=page, require=auth.require, client_ip=auth.client_ip, check_csrf=check_csrf)
+
+    @app.post("/webhooks/pager/{page_id}/ack", response_model=None)
+    async def pager_phone_ack(page_id: str, request: Request) -> Any:
+        """Twilio posts here when the paged person presses a key on the call (connectors/pager.py). The URL carries a
+        token only that call had, so nobody else can acknowledge for them."""
+        from ..connectors.pager import PageError
+
+        person, token = request.query_params.get("person", ""), request.query_params.get("t", "")
+        if not athena.pager.enabled or not athena.pager.ack_token_ok(page_id, person, token):
+            raise HTTPException(404, "no such page")
+        form = await request.form()
+        if str(form.get("Digits") or ""):
+            try:
+                said = await athena.pager.ack(page_id, person, via="phone")
+            except PageError as e:
+                said = str(e)
+        else:
+            said = "No key was pressed. Athena will page the next person."
+        twiml = f"<Response><Say>{html.escape(said)}</Say></Response>"
+        return Response(content=twiml, media_type="application/xml")
+
+    @app.post("/api/pages/{page_id}/ack")
+    async def api_ack_page(page_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """A person takes a page from the console or the API: nobody else is paged."""
+        from ..connectors.pager import PageError
+
+        try:
+            return {"said": await athena.pager.ack(page_id, r.id, via="api")}
+        except PageError as e:
+            raise HTTPException(404 if "no such" in str(e) else 409, str(e)) from e
 
     @app.post("/api/events", dependencies=[Depends(intake_auth)])
     async def post_event(ev: InboundEvent) -> dict[str, Any]:

@@ -422,10 +422,28 @@ class ChatBot(Connector):
 
     async def on_action(self, *, user: str, action_id: str, value: str, channel: str, message_id: str, thread: str | None,
                         trigger: str | None = None) -> None:
-        """Buttons other than Approve and Reject: quests and setup go to the team desk. Link buttons need nothing."""
+        """Buttons other than Approve and Reject: "I've got it" on a page (connectors/pager.py), then quests and setup
+        (the team desk). Link buttons need nothing."""
+        if action_id == "athena_page_ack":
+            await self.ack_page(user=user, page_id=value, channel=channel, thread=thread)
+            return
         if self.team is not None:
             await self.team.on_action(self, user=user, action=action_id, value=value, channel=channel,
                                       message_id=message_id, trigger=trigger)
+
+    async def ack_page(self, *, user: str, page_id: str, channel: str, thread: str | None) -> None:
+        """Someone pressed "I've got it" on a page: it stops for everyone."""
+        from .pager import PageError
+
+        who = await self.principal(user)
+        if who is None:
+            await self.ephemeral(channel, user, self._unmapped(), thread=thread)
+            return
+        try:
+            said = await self.ctx.runtime.pager.ack(page_id, who.id, via=self.surface)
+        except PageError as e:
+            said = str(e)
+        await self.post(channel, self.markup(self.escape(said)), thread=thread)
 
     async def on_dialog(self, *, user: str, callback: str, values: dict[str, str], meta: dict[str, Any]) -> dict[str, str]:
         """A submitted form. Returns field errors to show, or {} to close it."""

@@ -78,7 +78,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 | L2 | templated acknowledgments, engineering tickets, team notices | automatic by policy |
 | L3 | individual customer and community replies | one reviewer |
 | L4 | restarts and production config changes (connector or MCP tools) | reviewer cleared for L4 |
-| L5 | deletion, credential rotation, destructive restores | two different reviewers, neither of them the author |
+| L5 | deletion, credential rotation, destructive restores | With `features.pager`, Athena calls a person, who approves; without it, two different reviewers. Never the author. `policy.restricted_reviewers` overrides |
 
 - **Enforced in code.** Levels are checked when a tool is called and again at delivery. No prompt can bypass them.
 - **Drafts with revisions.** Each draft carries a revision number, a content hash, a summary for the reviewer, evidence, and confidence. Editing creates a new revision.
@@ -507,7 +507,7 @@ Approvals and the autonomy gate behave the same on every provider. Every run is 
 
 ## Security and safety
 
-- **Autonomy levels in code.** They are checked at tool call and again at delivery. Restricted actions need two reviewers.
+- **Autonomy levels in code.** They are checked at tool call and again at delivery. Restricted (L5) actions page a person, who approves them (with the pager; two reviewers without it).
 - **Prompt-injection defenses.** Customer, community, and transcript content is labelled untrusted in the model's context. Athena is instructed to treat it as data and to flag manipulation attempts.
 - **Redaction.** Before the model sees tool output, Athena strips private keys, API tokens (Anthropic, Stripe, GitHub, Slack, AWS), JWTs, `password=`-style pairs, WordPress salts, and Luhn-valid card numbers.
 - **Tenant isolation.** Knowledge is scoped per organization and per customer, and Athena never uses one customer's data in another's case.
