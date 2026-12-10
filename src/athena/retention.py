@@ -49,7 +49,7 @@ DELETE = ("messages", "events", "drafts", "approvals", "outbound", "scheduled_jo
           "csat_responses", "review_invites", "case_flags", "webhook_deliveries", "post_queue", "knowledge")
 # Rows that point at a case but aren't about the customer: they lose the link instead of being deleted. Draft edits are
 # scrubbed of personal data when stored and are the team's learning signal.
-UNLINK_ONLY = ("releases", "vuln_items", "product_proposals", "draft_edits")
+UNLINK_ONLY = ("releases", "vuln_items", "product_proposals", "draft_edits", "eval_cases")
 KEEP = ("audit_events", "cases", "customers")  # handled on their own
 BATCH = 500
 
