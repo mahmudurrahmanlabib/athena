@@ -518,6 +518,16 @@ def cmd_demo(args: argparse.Namespace) -> None:
     asyncio.run(go())
 
 
+def cmd_readiness(args: argparse.Namespace) -> None:
+    from .product_readiness import report
+
+    athena = _athena(args)
+    slugs = args.product or [p.slug for p in athena.products.all()]
+    text, ok = report(athena, slugs)
+    print(text)
+    raise SystemExit(0 if ok else 1)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="athena", description="Athena: one proactive AI agent for your whole support desk.")
     parser.add_argument("-c", "--config", help="athena.yaml to use (default: $ATHENA_CONFIG, ./athena.yaml, then ~/.athena)")
@@ -574,6 +584,9 @@ def main(argv: list[str] | None = None) -> None:
     t.set_defaults(fn=cmd_team)
     t = team.add_parser("list", help="people who said Hello Athena, their hours and settings")
     t.set_defaults(fn=cmd_team)
+    p = sub.add_parser("readiness", help="is each product ready: models, Jev, alone mode, pager test, n8n, knowledge, metrics")
+    p.add_argument("--product", action="append", help="a product slug (repeat for several); default: every product")
+    p.set_defaults(fn=cmd_readiness)
     p = sub.add_parser("product", help="products: sources, sync, onboarding (features: product_onboarding)")
     prod = p.add_subparsers(dest="product_command", required=True)
     k = prod.add_parser("list", help="products, their sources, and onboarding status")

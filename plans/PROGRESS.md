@@ -144,3 +144,21 @@ known macOS failure; JS 34; ruff (src, tests, webui) clean. Also merged: r11/cla
 - Docker images now contain pytest/pytest-asyncio/pytest-xdist (008's lockfile includes dev extras because CI installs with --no-deps).
 
 ## Deploy checklist
+
+# Sprint 8-11 Dec 2026 (athena-target.html, Project 9)
+
+Labib's tasks, each its own PR on `r11/integration` (retarget to `main` once #93 merges). Imon's tasks (B, D, E, G, I,
+P, L, M, O) are tracked on the board.
+
+| Task | Issue | PR | State |
+|---|---|---|---|
+| A Jev client on OpenRouter | #94 | #147 | ready for review |
+| C Mark-only close, a person closes | #96 | #148 | ready for review |
+| J L5 call and pager | #99 | #149 | ready for review; manual test page not run |
+| S Crisp: Hugo answers first | #111 | #150 | ready for review; Hugo's payload shape unverified on a live Crisp |
+| F Jev sorts, code routes | #100 | #151 | stacked on #147 and #148; fixture answers, no live Jev run |
+| N Eval cases and replay | #109 | #152 | ready for review; `--change rule` waits for F |
+| Q weDevs config for three products | #112 | #153 (draft) | config and docs; server onboarding and readiness are the owner's |
+| T E2E ladder, `athena readiness --product` | #113 | this PR (draft) | grows as E, H, I, K, P land |
+| H, R, K | #102, #105, #106 | not started | depend on Imon's E (#98) and I (#103) |
+
