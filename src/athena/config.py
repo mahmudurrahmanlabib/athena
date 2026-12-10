@@ -207,6 +207,7 @@ FEATURES: dict[str, str] = {
     "recheck_approvals": "Waiting approvals kept current: resolving or closing a case withdraws its drafts that no longer apply, an action draft older than recheck.action_max_age_hours is refused on approval, and the scheduled check (recheck.scheduled) withdraws closed, answered or gone drafts (recheck.py)",
     "inbound_webhooks": "Managed inbound webhook endpoints at /webhooks/in/<id>: a secret per sender, bound to one inbox, with Crisp and Chatwoot presets or a JSON field mapping",
     "code_search": "Read-only code_search and read_file tools (L0) over the product checkouts athena.yaml names under `code:`, for investigating a ticket in the product's source (code_tools.py)",
+    "eval_cases": "Every rejected draft and every substantive edit is kept as an eval case (scrubbed of personal data), so `athena eval replay` can test a prompt or model change on past cases before a person approves it (evals.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -257,6 +258,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "recheck_approvals": (),
     "inbound_webhooks": (),
     "code_search": ("setting:code.checkouts",),
+    "eval_cases": (),
 }
 
 

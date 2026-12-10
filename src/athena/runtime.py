@@ -44,6 +44,7 @@ from .connectors.mcp import McpHub
 from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, now
 from .dispatch import Dispatcher
 from .docsgap import DocsGaps
+from .evals import EvalCapture
 from .events import InboundEvent, IngestResult, Intake
 from .feedback.service import Feedback
 from .github_links import GitHubLinks
@@ -177,6 +178,9 @@ class Athena:
         # Learning from reviewers' edits (feature: edit_learning): captured when a draft is sent
         self.learning = Learning(self)
         self.dispatcher.on_sent.append(self.learning.on_sent)
+        self.evals = EvalCapture(self)  # rejects and substantive edits kept as eval cases (features.eval_cases)
+        self.dispatcher.on_sent.append(self.evals.on_sent)
+        self.dispatcher.on_reject.append(self.evals.on_reject)
         for tool in self.learning.tools():
             self.toolbox.register(tool)
         # Read-only code_search and read_file over athena.yaml's product checkouts (feature: code_search); off, no tools
