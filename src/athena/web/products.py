@@ -60,7 +60,7 @@ from ..projects import (
     save_logo,
 )
 from ..scope import scope_for
-from ..sources import _GH_TREE, MAX_UPLOAD_BYTES, UPLOAD_TYPES, SourceError
+from ..sources import _GH_TREE, MAX_UPLOAD_BYTES, UPLOAD_TYPES, SourceError, hidden_upload
 from . import ui
 from .ui import SettingsLink, add_settings_link
 
@@ -1007,6 +1007,8 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             except SourceError as e:
                 notices.append(str(e))
         for f in uploads:
+            if hidden_upload(f.filename):
+                continue  # macOS's ._ files ride along with a folder of documents
             data = await f.read(MAX_UPLOAD_BYTES + 1)
             try:
                 await athena.sources.import_upload(product_id, f.filename, data, visibility="internal", actor=r.id)
