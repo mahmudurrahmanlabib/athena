@@ -7,7 +7,9 @@
 
 organization_id: wedevs
 organization_name: weDevs
-products: [Klasio, FlyWP, Dokan, WP User Frontend, WP ERP]   # Klasio first; the rest are placeholders until onboarded
+# The three SaaS products (sprint task Q). Tone, signature, brief and knowledge sources are per product in the database:
+# deploy/wedevs.md "Products" lists the commands that set them up and the readiness check each must pass.
+products: [FlyWP, FlyCommerce, Klasio]
 timezone: Asia/Dhaka
 # The database comes from ATHENA_DATABASE_URL (deploy/agentwebui), or data_dir.
 
@@ -43,6 +45,12 @@ features:
   crisp_history: true
   hello_athena: true
   mattermost_bot: false
+  marketplace: true                    # Klasio's AppSumo listing, read natively (connector appsumo-listing below)
+  product_onboarding: true             # athena product add-source / onboard per product (deploy/wedevs.md)
+  # Turned on per the sprint's rollout order once their PRs are merged and deployed (deploy/wedevs.md "Rollout"):
+  # jev: true                          # #94; then jev_triage: shadow -> on (#100)
+  # pager: true                        # #99, with the pager: block below
+  # eval_cases: true                   # #109
 
 team:
   nudges_per_hour: 3
@@ -78,10 +86,11 @@ connectors:
     signing_secret: ${SLACK_SIGNING_SECRET}
     channel: "#wedevs-nightowl"          # the pilot; later #support
     alert_channel: "#wedevs-nightowl"
-    routes:                              # every product stays in the pilot channel for now; split them out after the gate
-      - {product: klasio, channel: "#wedevs-nightowl"}
-      # - {product: dokan, channel: "#dokan-support"}
-      # - {severity: sev1, channel: "#support-urgent"}
+    routes:                              # each product's channel; every one defaults to the pilot channel until it exists
+      - {severity: sev1, channel: "${WEDEVS_URGENT_CHANNEL:-#wedevs-nightowl}"}
+      - {product: flywp, channel: "${FLYWP_SUPPORT_CHANNEL:-#wedevs-nightowl}"}
+      - {product: flycommerce, channel: "${FLYCOMMERCE_SUPPORT_CHANNEL:-#wedevs-nightowl}"}
+      - {product: klasio, channel: "${KLASIO_SUPPORT_CHANNEL:-#wedevs-nightowl}"}
 
   # Team alerts (and approval buttons) in the team's Telegram group.
   - type: telegram
@@ -116,8 +125,22 @@ connectors:
     webhook_secret: ${CRISP_WEBHOOK_SECRET}
     poll_seconds: 300
 
-  # Klasio's AppSumo questions and reviews, posted by the existing n8n workflow to /api/events with
-  # source: appsumo (deploy/wedevs.md). AppSumo has no reply API, so approved answers wait in a "to post" queue.
+  # Klasio's AppSumo listing, read by Athena itself (features.marketplace): questions, replies and reviews. AppSumo
+  # has no reply API, so approved answers wait in the "to post" queue. Once this runs, drop the n8n AppSumo node
+  # (deploy/wedevs.md), or each question arrives twice.
+  - type: marketplace
+    name: appsumo-listing
+    listings:
+      - {site: appsumo, url: "https://appsumo.com/products/klasio/", product: Klasio}
+    poll_seconds: 900
+
+  # WordPress.org forums and other public feeds per product, where they exist (type: feeds, docs/CONNECTORS.md):
+  # - type: feeds
+  #   name: community
+  #   feeds:
+  #     - {url: "${FLYWP_COMMUNITY_FEED}", product: FlyWP}
+
+  # Events n8n posts to /api/events with source: appsumo (deploy/wedevs.md), and anything else n8n forwards.
   - type: manual
     name: appsumo
     token: ${ATHENA_INTAKE_TOKEN}
@@ -133,3 +156,24 @@ mcp_servers: []
 #    url: ${PRODUCT_KB_MCP_URL}
 #    headers: {Authorization: "Bearer ${PRODUCT_KB_MCP_TOKEN}"}
 #    level: 0
+
+# Per product, once the sprint's PRs are merged (each block is commented until its PR is deployed):
+#
+# L5 pager (#99): who Athena calls for each product, in order, and the product's alert channel.
+# pager:
+#   repeat_minutes: 10
+#   rounds: 2
+#   page_l5: alone
+#   ladder: [lead, engineer1, engineer2]
+#   products:
+#     flywp:       {ladder: [engineer1, lead], alert_channel: "${FLYWP_ALERT_CHANNEL:-#wedevs-nightowl}"}
+#     flycommerce: {ladder: [engineer2, lead], alert_channel: "${FLYCOMMERCE_ALERT_CHANNEL:-#wedevs-nightowl}"}
+#     klasio:      {ladder: [lead, engineer1], alert_channel: "${KLASIO_ALERT_CHANNEL:-#wedevs-nightowl}"}
+#   phone: none                        # twilio or elevenlabs once the numbers are in .env
+#   pagerduty_routing_key: ${PAGERDUTY_ROUTING_KEY}
+#
+# Hugo first on Crisp (#111): on the crisp connector above, `hugo: escalations_only` and
+# `hugo_user_ids: [${CRISP_HUGO_OPERATOR_ID}]`, after adding the session:set_routing and message:received hooks.
+#
+# Levels per product (who may approve what) stay as `policy:` above: L3+ needs a person for every product.
+# Budgets: Settings → Background (team AI) and jev.daily_budget_usd (Jev), not per product in this file.
