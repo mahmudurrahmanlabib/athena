@@ -229,6 +229,18 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
         install_inbound(app, athena, page=page, require=auth.require, client_ip=auth.client_ip, check_csrf=check_csrf)
 
+    @app.post("/webhooks/n8n/result/{call}")
+    async def n8n_result(call: str, request: Request) -> dict[str, Any]:
+        """An n8n workflow posts its result back (the callback_url Athena sent with the call): noted on the case."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = (await request.body()).decode("utf-8", "replace")
+        try:
+            return {"ok": True, "said": athena.n8n.result(call, request.query_params.get("t", ""), body)}
+        except PermissionError:
+            raise HTTPException(404, "no such call") from None
+
     @app.post("/api/events", dependencies=[Depends(intake_auth)])
     async def post_event(ev: InboundEvent) -> dict[str, Any]:
         r = await athena.ingest(ev)

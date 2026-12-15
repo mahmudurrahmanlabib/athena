@@ -457,6 +457,33 @@ DEFAULT_CODE_DENY = [".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pf
                      "*.db", "node_modules", "vendor"]
 
 
+class N8nWorkflowConfig(BaseModel):
+    """One n8n webhook workflow declared in athena.yaml for one product (sprint task R): registered as the tool
+    n8n_<name>_<product slug>, at L4 when it changes customer data (refund, licence, plan). Like a workflow added in
+    the console, a call above the auto level waits for a person cleared for its level, and runs once."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str  # refund | licence_reset | plan_change | ...
+    product: str  # the product's name or slug
+    url: str  # the workflow's webhook URL
+    description: str
+    input_schema: dict[str, Any] = Field(default_factory=dict)
+    level: int = Field(4, ge=0, le=5)
+    changes_customer_data: bool = True
+    auth_header: str | None = None  # e.g. X-N8N-Token
+    secret_env: str | None = None  # ATHENA_N8N_... holding that header's value
+    timeout_seconds: float = 30
+    enabled: bool = True
+
+
+class N8nAutomationConfig(BaseModel):
+    workflows: list[N8nWorkflowConfig] = Field(default_factory=list)
+
+
+class AutomationConfig(BaseModel):
+    n8n: N8nAutomationConfig = Field(default_factory=N8nAutomationConfig)
+
+
 class CodeConfig(BaseModel):
     """The product checkouts the read-only code tools search (features.code_search). Set in athena.yaml only: the
     console's override can't add, change or point one elsewhere (YAML_ONLY)."""
@@ -501,6 +528,7 @@ class Config(BaseModel):
     verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
     recheck: RecheckConfig = Field(default_factory=RecheckConfig)  # checking waiting approvals again (recheck.py)
     code: CodeConfig = Field(default_factory=CodeConfig)  # product checkouts for the code tools (athena.yaml only)
+    automation: AutomationConfig = Field(default_factory=AutomationConfig)  # n8n workflows per product (features.n8n_tools)
 
     _source_path: str | None = PrivateAttr(default=None)
     _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in

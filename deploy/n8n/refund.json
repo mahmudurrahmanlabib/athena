@@ -1,0 +1,79 @@
+{
+  "name": "Athena: refund (per product)",
+  "nodes": [
+    {
+      "parameters": {"httpMethod": "POST", "path": "athena/refund", "authentication": "headerAuth",
+                     "responseMode": "responseNode", "options": {}},
+      "name": "Athena calls (approved L4)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "credentials": {"httpHeaderAuth": {"name": "Athena X-N8N-Token (ATHENA_N8N_REFUND_TOKEN)"}},
+      "notes": "Athena sends: {tool, input: {order_id, reason}, case_id, product, requested_by, approval: {draft_id, revision}, callback_url} and the header X-Athena-Idempotency-Key."
+    },
+    {
+      "parameters": {
+        "conditions": {"string": [{"value1": "={{ $json.headers['x-athena-idempotency-key'] }}", "operation": "isNotEmpty"}]}
+      },
+      "name": "Approved by a person?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [220, 0],
+      "notes": "Athena only calls an L4 workflow after an approval; refuse anything without its idempotency key."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.BILLING_REFUND_URL }}",
+        "sendHeaders": true,
+        "headerParameters": {"parameters": [{"name": "Idempotency-Key", "value": "={{ $('Athena calls (approved L4)').item.json.headers['x-athena-idempotency-key'] }}"}]},
+        "sendBody": true,
+        "bodyParameters": {"parameters": [
+          {"name": "order_id", "value": "={{ $('Athena calls (approved L4)').item.json.body.input.order_id }}"},
+          {"name": "reason", "value": "={{ $('Athena calls (approved L4)').item.json.body.input.reason }}"}
+        ]}
+      },
+      "name": "Refund in the product's billing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [440, -80],
+      "notes": "One workflow per product: point BILLING_REFUND_URL (an n8n variable or credential) at that product's billing. The billing call dedupes on the same Idempotency-Key, so a retried approval refunds once."
+    },
+    {
+      "parameters": {"respondWith": "json", "responseBody": "={{ {accepted: true} }}"},
+      "name": "Answer Athena",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [660, -80]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Athena calls (approved L4)').item.json.body.callback_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({refunded: true, order_id: $('Athena calls (approved L4)').item.json.body.input.order_id, billing: $('Refund in the product\\'s billing').item.json}) }}"
+      },
+      "name": "Result back to the case",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [880, -80],
+      "notes": "Athena notes the result on the case and in the trace (POST /webhooks/n8n/result/<call>?t=<token>)."
+    },
+    {
+      "parameters": {"respondWith": "json", "responseBody": "={{ {accepted: false, why: 'no approval key'} }}", "options": {"responseCode": 400}},
+      "name": "Refuse",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [440, 120]
+    }
+  ],
+  "connections": {
+    "Athena calls (approved L4)": {"main": [[{"node": "Approved by a person?", "type": "main", "index": 0}]]},
+    "Approved by a person?": {"main": [[{"node": "Refund in the product's billing", "type": "main", "index": 0}],
+                                       [{"node": "Refuse", "type": "main", "index": 0}]]},
+    "Refund in the product's billing": {"main": [[{"node": "Answer Athena", "type": "main", "index": 0}]]},
+    "Answer Athena": {"main": [[{"node": "Result back to the case", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1"}
+}
