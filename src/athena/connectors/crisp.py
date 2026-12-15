@@ -7,6 +7,13 @@ With `features: {crisp_history: true}` the connector also:
 
 Crisp is reached through its REST API (`CrispRest`). Another backend, such as an MCP server, only has to offer the same
 three calls.
+
+Hugo first (sprint task S, issue #111): with `hugo: escalations_only` on the connector (or `crisp: {hugo:
+escalations_only}` in its product's settings), Crisp's own AI agent Hugo answers first and Athena doesn't race it.
+A visitor's chat becomes a case only once it is escalated: it is assigned to a human operator (Crisp routing), a human
+operator writes in it, or a person pulls it in (`take()`). Hugo's messages and handoff note are kept on the case
+(`case.meta.hugo`), so the draft doesn't repeat what Hugo already said. Hugo is any automated operator message, or the
+operator ids in `hugo_user_ids`.
 """
 
 from __future__ import annotations
@@ -80,6 +87,11 @@ class CrispRest:
         """Mark the chat resolved. Sends the visitor nothing; the token needs the scope website:conversation:states."""
         await self._data("PATCH", f"/conversation/{session_id}/state", json={"state": "resolved"})
 
+    async def assigned(self, session_id: str) -> str | None:
+        """The operator the chat is routed to, if any (needs the scope website:conversation:routing)."""
+        data = await self._data("GET", f"/conversation/{quote(session_id, safe='')}/routing") or {}
+        return str((data.get("assigned") or {}).get("user_id") or "") or None
+
     async def operators(self) -> list[dict[str, Any]]:
         """The website's operators (user_id, email, first_name, last_name, role), so a person can say which one they are
         (the agent onboarding's Crisp step)."""
@@ -128,6 +140,120 @@ class Crisp(Connector):
                      "customer": {"name": user.get("nickname"), "email": user.get("email"), "external_id": user.get("user_id")}},
         )
 
+    # ----- Hugo first ---------------------------------------------------------------------
+
+    @property
+    def hugo_mode(self) -> str:
+        """"escalations_only": Hugo answers first, Athena takes the chats Hugo hands to people. "off": every chat, as before."""
+        own = str(self.setting("hugo", "") or "").strip()
+        if own:
+            return own
+        product = self.setting("product")
+        if product:
+            from ..products import ProductStore
+
+            p = ProductStore(self.ctx.db).resolve(str(product))
+            crisp = ((p.settings or {}) if p is not None else {}).get("crisp") or {}
+            return str((crisp if isinstance(crisp, dict) else {}).get("hugo") or "off")
+        return "off"
+
+    def hugo_mode_set(self) -> bool:
+        """Only the connector's own setting: the tool list is built before products are read."""
+        return str(self.setting("hugo", "") or "").strip() == "escalations_only"
+
+    def _hugo_ids(self) -> set[str]:
+        return {str(x) for x in (self.setting("hugo_user_ids") or [])}
+
+    def is_hugo(self, msg: dict[str, Any]) -> bool:
+        """A message Hugo wrote: an automated operator message, or one from an operator id listed as Hugo."""
+        if msg.get("from") != "operator":
+            return False
+        return bool(msg.get("automated")) or str((msg.get("user") or {}).get("user_id") or "") in self._hugo_ids()
+
+    def is_person_reply(self, msg: dict[str, Any]) -> bool:
+        return msg.get("from") == "operator" and msg.get("type") != "note" and not self.is_hugo(msg)
+
+    def escalated_already(self, session: str) -> bool:
+        return bool(self.cursor(f"hugo:escalated:{session}"))
+
+    def _escalate(self, session: str, why: str) -> None:
+        if not self.escalated_already(session):
+            self.save_cursor(f"hugo:escalated:{session}", {"why": why, "at": datetime.now(UTC).isoformat(timespec="seconds")})
+
+    async def escalated(self, session: str) -> bool:
+        """Whether Hugo has handed this chat to people: it is routed to a human operator (or was before)."""
+        if self.escalated_already(session):
+            return True
+        try:
+            who = await self.api.assigned(session)
+        except Exception:  # noqa: BLE001 - can't tell: Hugo keeps it, and the next message or poll asks again
+            return False
+        if who and who not in self._hugo_ids():
+            self._escalate(session, f"assigned to operator {who}")
+            return True
+        return False
+
+    async def take(self, session: str, *, by: str) -> list[InboundEvent]:
+        """A person asks Athena to take a chat Hugo is handling: it becomes a case now."""
+        self._escalate(session, f"taken by {by}")
+        return await self.pickup(session)
+
+    async def pickup(self, session: str) -> list[InboundEvent]:
+        """The chat as a case: the visitor's latest message, with Hugo's side of the chat kept on the case. Its key is
+        the message's own, so the chat becomes a case once however many ways the escalation is noticed."""
+        msgs = await self.api.messages(session)
+        visitor = [m for m in msgs if m.get("from") == "user" and m.get("type") == "text"]
+        if not visitor:
+            return []
+        ev = self.event(visitor[-1], session)
+        if ev is None:
+            return []
+        kept = [m for m in msgs if m.get("from") in ("user", "operator") and m.get("type") in ("text", "note")][-20:]
+
+        def text(m: dict[str, Any]) -> str:
+            return (m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content")))[:1500]
+
+        transcript = [{"from": "hugo" if self.is_hugo(m) else ("visitor" if m.get("from") == "user" else "operator"),
+                       "type": m.get("type"), "at": _when(m.get("timestamp")), "text": text(m)} for m in kept]
+        notes = [text(m) for m in kept if self.is_hugo(m) and m.get("type") == "note"]
+        said = [text(m) for m in kept if self.is_hugo(m) and m.get("type") == "text"]
+        ev.payload["case_meta"] = {"hugo": {
+            "untrusted": True,  # the visitor's words are in it
+            "handoff_note": notes[-1] if notes else (said[-1] if said else ""),
+            "hugo_said": said[-5:], "transcript": transcript,
+            "why": (self.cursor(f"hugo:escalated:{session}") or {}).get("why", ""),
+            "instruction": "Hugo, Crisp's AI agent, answered this visitor first and handed the chat to the team. Don't "
+                           "repeat what Hugo already said or asked; pick up from the handoff."}}
+        return [ev]
+
+    async def _hugo_gate(self, msg: dict[str, Any], event: str) -> list[InboundEvent] | None:
+        """In escalations_only mode, what a webhook becomes: None when Hugo isn't involved (the usual handling)."""
+        if self.hugo_mode != "escalations_only":
+            return None
+        session = str(msg.get("session_id") or "")
+        if not session:
+            return []
+        if event == "message:send":
+            if await self.escalated(session):
+                return await self.pickup(session) if not self.escalated_already_had_case(session) else None
+            self._skipped(session)
+            return []
+        if event == "message:received" and self.is_person_reply(msg):
+            self._escalate(session, "a person replied in Crisp")
+            return await self.pickup(session)
+        return []
+
+    def escalated_already_had_case(self, session: str) -> bool:
+        """Once the chat is a case, later visitor messages go through as usual."""
+        from ..db import Case
+
+        with self.ctx.db.session() as s:
+            return s.query(Case.id).filter(Case.source == self.name, Case.thread_ref == session).first() is not None
+
+    def _skipped(self, session: str) -> None:
+        n = int(self.cursor("hugo:skipped") or 0) + 1
+        self.save_cursor("hugo:skipped", n)  # Hugo is handling it; the count shows on the connector's state
+
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
         secret = self.webhook_secret()
         ts, sig = headers.get("x-crisp-request-timestamp", ""), headers.get("x-crisp-signature", "")
@@ -137,12 +263,24 @@ class Crisp(Connector):
         if not hmac.compare_digest(expected, sig):
             raise PermissionError("bad Crisp signature")
         data = json.loads(body or b"{}")
-        if data.get("event") != "message:send":
+        event = data.get("event")
+        if event not in ("message:send", "message:received", "session:set_routing"):
             return []
         # One secret can sign hooks for several websites: only this connector's website gets into its queue.
         if str(data.get("website_id") or "") != str(self.setting("website_id", required=True)):
             raise ValueError("this payload is not from this connector's Crisp website")
-        ev = self.event(data.get("data") or {})
+        msg = data.get("data") or {}
+        if event == "session:set_routing":  # Hugo (or a rule) routed the chat: to a person means it was escalated
+            session = str(msg.get("session_id") or "")
+            if self.hugo_mode != "escalations_only" or not session or self.escalated_already(session):
+                return []
+            return await self.pickup(session) if await self.escalated(session) else []
+        gated = await self._hugo_gate(msg, event)
+        if gated is not None:
+            return gated
+        if event != "message:send":
+            return []
+        ev = self.event(msg)
         return [ev] if ev else []
 
     async def poll(self) -> list[InboundEvent]:
@@ -151,9 +289,15 @@ class Crisp(Connector):
             return []
         since_ms = (time.time() - float(self.setting("catchup_hours", 24)) * 3600) * 1000
         events = []
+        hugo = self.hugo_mode == "escalations_only"
         for conv in await self.api.unread_conversations():
             session = conv.get("session_id")
             if not session:
+                continue
+            if hugo and not await self.escalated(session):
+                continue  # Hugo is handling it
+            if hugo and not self.escalated_already_had_case(session):
+                events += await self.pickup(session)
                 continue
             for msg in await self.api.messages(session):
                 if float(msg.get("timestamp") or 0) < since_ms:
@@ -187,8 +331,23 @@ class Crisp(Connector):
         return None
 
     def tools(self) -> list[Tool]:
+        take = []
+        if self.hugo_mode_set():
+            async def take_chat(i: dict[str, Any], ctx: ToolContext) -> Any:
+                session = str(i.get("session_id") or "").strip()
+                if not session:
+                    return "Which Crisp chat? Give its session id."
+                events = await self.take(session, by=ctx.actor or "a person")
+                for ev in events:
+                    await self.ctx.runtime.ingest(ev)
+                return (f"Took the chat {session} from Hugo: it is a case now, with Hugo's side of it on the case."
+                        if events else f"No visitor message in {session} to take.")
+
+            take = [Tool(f"{self.name}_take_from_hugo", "When a person asks: take a Crisp chat that Hugo (Crisp's AI agent) "
+                         "is handling, so it becomes a case now. Nothing is sent to the visitor.",
+                         schema({"session_id": {"type": "string"}}, ["session_id"]), take_chat, Level.DIAGNOSE, "edit")]
         if not self.history:
-            return []
+            return take
 
         async def get_conversation(i: dict[str, Any], ctx: ToolContext) -> Any:
             self.require_held(i.get("session_id"), ctx)
@@ -214,4 +373,5 @@ class Crisp(Connector):
             Tool(f"{self.name}_add_note", "Add a private note to a Crisp conversation. Only operators see it; the visitor never does.",
                  schema({"session_id": {"type": "string"}, "note": {"type": "string"}}, ["session_id", "note"]),
                  add_note, Level.DIAGNOSE, "edit"),
+            *take,
         ]

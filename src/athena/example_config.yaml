@@ -128,6 +128,10 @@ connectors:
     identifier: ${CRISP_IDENTIFIER}
     key: ${CRISP_KEY}
     webhook_secret: ${CRISP_WEBHOOK_SECRET}
+    # Hugo answers first; Athena takes only the chats Hugo hands to people (docs/CONNECTORS.md#crisp). Add the
+    # session:set_routing and message:received web hooks too.
+    # hugo: escalations_only
+    # hugo_user_ids: [<Hugo's operator id>]
     # With features: {crisp_history: true}: history and note tools, and a catch-up poll for missed webhooks
     # poll_seconds: 300
     # catchup_hours: 24
