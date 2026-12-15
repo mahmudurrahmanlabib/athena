@@ -127,3 +127,41 @@ async def test_no_messages_to_closed_cases(athena):
         s.get(Case, case_id).status = "closed"
     with pytest.raises(DispatchError, match="closed"):
         await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)
+
+
+async def test_sending_an_answer_withdraws_the_other_waiting_answers(athena, channel):
+    """An AI info_request written before a reviewer's reply went out would answer the customer twice, and contradict it."""
+    case_id = await _case(athena)
+    asked = athena.dispatcher.create_draft(kind="info_request", body="Could you send ssh -vvv?", case_id=case_id)
+    action = athena.dispatcher.create_draft(kind="action", body="restart", case_id=case_id, action={"tool": "noop"})
+    reply = athena.dispatcher.create_draft(kind="reply", body="Add the key under Server > SSH Keys.", case_id=case_id)
+    sent = await athena.dispatcher.approve(reply.id, "agent", revision=reply.revision, content_hash=reply.content_hash)
+    assert sent.status == "sent"
+    assert athena.dispatcher.get(asked.id).status == "superseded"
+    assert athena.dispatcher.get(action.id).status == "pending"  # not an answer to the customer: left alone
+    with pytest.raises(DispatchError):
+        await athena.dispatcher.approve(asked.id, "agent", revision=asked.revision, content_hash=asked.content_hash)
+    assert [x.kind for x in channel.sent] == ["ack", "reply"]
+    with athena.db.session() as s:
+        notes = s.scalars(select(Message.body).where(Message.case_id == case_id, Message.direction == "internal")).all()
+    assert any(asked.id in n and "Nothing was sent" in n for n in notes)
+    with athena.db.session() as s:
+        assert not (s.get(Case, case_id).meta or {}).get("awaiting_approval")  # nothing waits any more
+
+
+async def test_an_answer_written_while_another_is_on_its_way_stays(athena, channel, monkeypatch):
+    """The customer wrote again while the reply was being delivered: the draft for that newer message is not stale."""
+    case_id = await _case(athena)
+    reply = athena.dispatcher.create_draft(kind="reply", body="First answer.", case_id=case_id)
+    newer: list[str] = []
+    deliver = channel.deliver
+
+    async def slow(d):
+        newer.append(athena.dispatcher.create_draft(kind="info_request", body="About your new message...", case_id=case_id).id)
+        return await deliver(d)
+
+    monkeypatch.setattr(channel, "deliver", slow)
+    await athena.dispatcher.approve(reply.id, "agent", revision=reply.revision, content_hash=reply.content_hash)
+    assert athena.dispatcher.get(newer[0]).status == "pending"
+    with athena.db.session() as s:
+        assert (s.get(Case, case_id).meta or {}).get("awaiting_approval")  # the newer draft still shows as waiting
