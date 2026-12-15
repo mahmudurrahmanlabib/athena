@@ -284,6 +284,7 @@ connectors:
 #   watched_pages: true    # Watched pages in the console, checked by the built-in webwatch on their own schedules
 #   webwatch_js: true      # webwatch pages with render_js (needs: pip install "athena-support[browser]")
 #   weekly_digest: true    # Mondays from 09:00 local time: a short "is Athena helping?" message to each Admin (see baseline: below)
+#   eval_cases: true       # keep each reject and substantive edit as an eval case; `athena eval replay` tests a change on them
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.

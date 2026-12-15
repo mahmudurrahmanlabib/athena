@@ -518,6 +518,35 @@ def cmd_demo(args: argparse.Namespace) -> None:
     asyncio.run(go())
 
 
+def cmd_eval_replay(args: argparse.Namespace) -> None:
+    from . import evals
+
+    athena = _athena(args)
+    report = asyncio.run(evals.Replay(athena).run(since=evals.parse_since(args.since), change=args.change))
+    print(report.text())
+    if args.post:
+        asyncio.run(evals.post(athena, report))
+        print("Posted to the team for a person to approve.")
+
+
+def cmd_eval_approve(args: argparse.Namespace) -> None:
+    from . import evals
+
+    report = evals.approve(_athena(args), args.report, args.person)
+    print(report.text())
+
+
+def cmd_eval_list(args: argparse.Namespace) -> None:
+    from sqlalchemy import select
+
+    from .db_evals import EvalCase
+
+    athena = _athena(args)
+    with athena.db.session() as s:
+        for ev in s.scalars(select(EvalCase).order_by(EvalCase.created_at.desc()).limit(args.limit)):
+            print(f"{ev.id}  {ev.created_at:%Y-%m-%d %H:%M}  {ev.kind:6}  {ev.case_id or '-'}  {(ev.note or ev.expected)[:60]!r}")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="athena", description="Athena: one proactive AI agent for your whole support desk.")
     parser.add_argument("-c", "--config", help="athena.yaml to use (default: $ATHENA_CONFIG, ./athena.yaml, then ~/.athena)")
@@ -574,6 +603,20 @@ def main(argv: list[str] | None = None) -> None:
     t.set_defaults(fn=cmd_team)
     t = team.add_parser("list", help="people who said Hello Athena, their hours and settings")
     t.set_defaults(fn=cmd_team)
+    p = sub.add_parser("eval", help="eval cases from rejects and edits; replay a change on them (features: eval_cases)")
+    ev = p.add_subparsers(dest="eval_command", required=True)
+    k = ev.add_parser("replay", help="draft past eval cases in shadow with today's setup and a changed one; report per case")
+    k.add_argument("--since", default="7d", help="how far back: 7d, 12h, 30m (default 7d)")
+    k.add_argument("--change", required=True, help="model=<model id> or prompt=<file of extra instructions>")
+    k.add_argument("--post", action="store_true", help="post the report to the team for a person to approve")
+    k.set_defaults(fn=cmd_eval_replay)
+    k = ev.add_parser("approve", help="a person approves a replay report (recorded; the operator ships the change)")
+    k.add_argument("report")
+    k.add_argument("--as", dest="person", required=True, help="your person id")
+    k.set_defaults(fn=cmd_eval_approve)
+    k = ev.add_parser("list", help="recent eval cases")
+    k.add_argument("--limit", type=int, default=30)
+    k.set_defaults(fn=cmd_eval_list)
     p = sub.add_parser("product", help="products: sources, sync, onboarding (features: product_onboarding)")
     prod = p.add_subparsers(dest="product_command", required=True)
     k = prod.add_parser("list", help="products, their sources, and onboarding status")

@@ -83,6 +83,31 @@ These interfaces exist so later phases can be built in parallel without reworkin
 | **Notices.** `Dispatcher.notify_team(text, *, draft=None, case=None, kind=None)` and `Connector.notify(text, *, draft=None, case=None, kind=None)`. `case` is `Dispatcher.case_brief()`: id, title, product, severity, kind, status and console link, with no customer details. `kind` is one of `dispatch.NOTICE_KINDS`. | `dispatch.py`, `connectors/base.py` | Supervisor and runtime notices name their case and kind. | Chat bots route and thread by them. Connectors whose `notify()` takes neither keep working. |
 | **Feature flags.** `features:` in athena.yaml and `config.feature("name")`. Names live in `config.FEATURES`. A connector class with `feature = "name"` stays off until the flag is on. | `config.py` | Every Phase 1 feature is off by default. `athena doctor` lists flags and connectors left off. | Remove a flag once its feature is always on. |
 
+## Learning loop
+
+Every miss becomes a tested fix: pattern, then fix, then replay on past cases, then a person approves, then ship
+(`evals.py`, sprint task N, `features: {eval_cases: true}`).
+
+```
+reviewer rejects a draft (Slack, console, API) ─┐
+reviewer edits a draft substantively ────────────┴─► eval_cases row: the customer's message and a short thread,
+  (similarity < 0.9, or it fixed a fact or a policy)    the bad draft, the expected fix or the reject reason (scrubbed)
+                                                            │
+athena eval replay --since 7d --change model=<id> | prompt=<file>
+  each case drafted twice in shadow: today's setup and the changed one; one model call each, no tools,
+  nothing written to a case, a draft or a helpdesk
+                                                            │
+report: per case better / same / worse (closer to the expected fix than today's draft by more than 0.05, in code,
+  not by a model), "needs a person" for rejects (no expected text), and the cost delta (tokens; dollars with prices)
+                                                            │
+--post: to the team (notice eval_report) ──► a person: athena eval approve <report> --as <them> (audit eval.approved)
+                                                            │
+the operator ships the change; nothing is applied by Athena
+```
+
+Eval cases live in the database, not in files: they hold customer text, so retention unlinks them from a purged case
+like draft edits. `--change rule=...` (routing) comes once task F stores Jev's raw answers to replay against.
+
 ## The agent loop
 
 `Brain` owns each run (system prompt, cancellation, `agent_runs` accounting) and delegates the model calls to a provider in `providers/`. The in-process providers (`anthropic`, `openrouter`, `openai`) run Athena's own tool loop, described below. The CLI providers (`claude-code`, `codex`) run the vendor's agent loop with Athena's tools exposed over MCP (`athena mcp-serve`), and the autonomy gate still runs inside Athena on every call. See [PROVIDERS.md](PROVIDERS.md).
