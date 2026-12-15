@@ -89,6 +89,17 @@ def form_for(connector_type: str) -> list[FormField]:
     raise KeyError(connector_type)
 
 
+def telegram_minus_hint(chat_ids: list[Any]) -> str | None:
+    """A Telegram supergroup's id is negative (-100…, 13 or more digits). The same digits without the minus are no chat
+    Athena can reach, and people often drop it when they copy the id: say so, or None when no id looks like that."""
+    ids = [str(c).strip() for c in chat_ids]
+    bare = [c for c in ids if c.isdigit() and len(c) >= 13 and c.startswith("100")]
+    if not bare:
+        return None
+    return (f"{', '.join(bare)} looks like a supergroup id missing its minus sign: use {', '.join('-' + c for c in bare)}. "
+            "Supergroup ids start with -100.")
+
+
 def parse(connector_type: str, form: dict[str, Any]) -> dict[str, Any]:
     """Settings from a submitted form. Raises ValueError naming the first problem."""
     out: dict[str, Any] = {}
@@ -109,4 +120,6 @@ def parse(connector_type: str, form: dict[str, Any]) -> dict[str, Any]:
             out[f.key] = raw in ("on", "true", "1", "yes")
         else:
             out[f.key] = raw
+    if connector_type == "telegram" and (hint := telegram_minus_hint(out.get("team_chat_ids") or [])):
+        raise ValueError(f"Team chat ids: {hint}")
     return out
