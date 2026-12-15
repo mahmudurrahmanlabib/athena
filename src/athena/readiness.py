@@ -36,6 +36,7 @@ WORDS: dict[str, str] = {
     "product_setting:auto_send": "a product that allows auto-send (its auto_send setting)",
     "connector:slack|connector:mattermost": "a Slack or Mattermost bot connection",
     "setting:code.checkouts": "a product checkout (code.checkouts in athena.yaml)",
+    "setting:routing": "named models for drafts and heavy work (routing: in athena.yaml, with both under models:)",
 }
 CONNECTOR_NAMES = {"crisp": "Crisp", "slack": "Slack bot", "mattermost": "Mattermost bot", "marketplace": "marketplace",
                    "github": "GitHub", "freescout": "FreeScout"}

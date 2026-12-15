@@ -303,6 +303,13 @@ def knowledge_product(athena: Athena, ctx: ToolContext, asked: str | None = None
     return None, allowed
 
 
+def written_by(ctx: ToolContext) -> dict[str, Any]:
+    """The draft's mark of the named model that wrote it ({"model": {"id", "label", "tier"}}), when the run was routed
+    (features.model_routing, runtime._route); empty otherwise, so drafts read as before."""
+    model = ctx.extra.get("model")
+    return {"model": dict(model)} if isinstance(model, dict) and model.get("label") else {}
+
+
 def is_web_link(url: Any) -> bool:
     """Whether a link the model or a person supplied is an http(s) address, the only kind the console links to."""
     return isinstance(url, str) and url.lower().startswith(("http://", "https://"))
@@ -589,7 +596,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             kind=kind, body=i["body"], case_id=i["case_id"], subject=i.get("subject"),
             internal_summary=i.get("internal_summary", ""), evidence=i.get("evidence") or [],
             confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
-            meta={**asked, **investigations.carried(athena, ctx)},  # an external agent's hand-over keeps its mark
+            meta={**asked, **investigations.carried(athena, ctx), **written_by(ctx)},  # an external agent's hand-over keeps its mark
         )
         await athena.dispatcher.submit(draft)
         return (f"Draft {draft.id} r{draft.revision} is waiting for human approval. It has NOT been sent. "
@@ -602,7 +609,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         draft = athena.dispatcher.create_draft(
             kind="resolution", body=i["body"], case_id=i["case_id"], internal_summary=i.get("internal_summary", ""),
             evidence=i["evidence"], confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
-            meta={"root_cause": i["root_cause"], "evidence": i["evidence"]},
+            meta={"root_cause": i["root_cause"], "evidence": i["evidence"], **written_by(ctx)},
         )
         await athena.dispatcher.submit(draft)
         return (f"Resolution draft {draft.id} is waiting for approval. When it is sent, the case is marked resolved "
@@ -661,7 +668,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         draft = athena.dispatcher.create_draft(
             kind="dev_issue", body=i["body"], subject=i["title"], case_id=i["case_id"], connector=connector,
             destination=repo, required_level=Level.CUSTOMER, created_by=ctx.actor,
-            internal_summary="Engineering escalation", meta={"labels": i.get("labels") or []},
+            internal_summary="Engineering escalation", meta={"labels": i.get("labels") or [], **written_by(ctx)},
         )
         draft = await athena.dispatcher.submit(draft)
         return f"Escalation draft {draft.id} is {draft.status}."

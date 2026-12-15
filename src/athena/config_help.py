@@ -12,6 +12,8 @@ SECTIONS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
      ("organization_name", "organization_id", "timezone", "products", "data_dir", "database_url")),
     ("model", "Model", "The model behind the proactive loop and chat's default.", ("model",)),
     ("models", "More models", "Other models people can switch to per conversation in chat.", ("models",)),
+    ("routing", "Model routing", "Which named model drafts and which takes heavy work and deep triage (features.model_routing).",
+     ("routing",)),
     ("policy", "Approvals", "What waits for a person, and when Athena follows up or marks a case ready to close.", ("policy",)),
     ("proactive", "Proactive loop", "How often Athena looks for work, and the morning briefing.", ("proactive",)),
     ("web", "Web and API", "Where the console listens, its public address, and who may call it.", ("web",)),
@@ -57,6 +59,12 @@ LABELS: dict[str, str] = {
     "off_hours.one_holding_per_case": "One holding reply per case",
     "off_hours.cover": "Who covers each product",
     "policy.restricted_reviewers": "People who approve an L5 action",
+    "routing.draft": "Model for drafts",
+    "routing.heavy": "Model for heavy work and deep triage",
+    "routing.long_thread_messages": "Long thread (messages)",
+    "routing.heavy_severities": "Severities that count as incidents",
+    "routing.incidents": "Cases linked to an incident are heavy work",
+    "routing.many_tool_turns": "Tool calls in the last run that make the next heavy",
     "verification.checker": "Who checks",
     "verification.model": "Team checker",
     "verification.effort": "Effort",
@@ -173,6 +181,10 @@ HELP: dict[str, str] = {
     "jev.api_key_env": "The .env variable with the key: OPENROUTER_API_KEY, or TYPESAFE_API_KEY for the typesafe endpoint.",
     "jev.daily_budget_usd": "Once today's Jev calls cost this much, nothing asks Jev until tomorrow and every caller uses its "
                             "own rules.",
+    "routing.draft": "The id of a model in Model or More models, e.g. sonnet (Claude Sonnet 5.5). Drafts, replies, holding "
+                     "replies and knowledge adaptations run on it.",
+    "routing.heavy": "The id of a model in Model or More models, e.g. opus (Claude Opus 5.5). Incidents, long or complex "
+                     "cases and deep triage run on it.",
     "verification.checker": "A team model, or each case owner's own Claude Code, Codex or Antigravity (their sign-in, their daily limit). "
                             "When the owner's AI can't be used, the team checker runs if one is set, else the draft is "
                             "\"not verified\".",

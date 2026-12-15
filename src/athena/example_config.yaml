@@ -35,6 +35,20 @@ model:
 #   - {id: gpt, label: GPT-6.1 Sol (OpenRouter), provider: openrouter, name: openai/gpt-6.1-sol}
 #   - {id: my-claude, label: Claude Opus 5.5 (my Claude account), provider: claude-code, name: claude-opus-5-5}
 
+# Named models per task (features: {model_routing: true}; docs/PROVIDERS.md#named-models-per-task): Sonnet drafts,
+# Opus takes heavy work and deep triage. Both ids must be under models: (or be the main model's id), e.g.
+#   models:
+#     - {id: sonnet, label: Claude Sonnet 5.5, name: claude-sonnet-5-5}     # openrouter: anthropic/claude-sonnet-5.5
+#     - {id: opus, label: Claude Opus 5.5, name: claude-opus-5-5}           # openrouter: anthropic/claude-opus-5.5
+# Without routing: every run is on `model`, as before.
+# routing:
+#   draft: sonnet                 # drafts, replies, holding replies, knowledge adaptations
+#   heavy: opus                   # incidents, long or complex cases, deep triage (Jev's or a person's)
+#   long_thread_messages: 12      # customer + team messages on a case that make its draft heavy work
+#   heavy_severities: [sev1]      # a case rated one of these is an incident
+#   incidents: true               # a case linked to an infrastructure incident is heavy work
+#   many_tool_turns: 20           # a case whose last run used this many tool calls goes to heavy next time
+
 policy:
   human_approval_from: 3          # L3+ (individual customer messages, production changes) waits for a human
   auto_allowed_up_to: 2           # L2 (templated acks, engineering tickets, team notices) runs by policy
@@ -291,6 +305,7 @@ connectors:
 #   weekly_digest: true    # Mondays from 09:00 local time: a short "is Athena helping?" message to each Admin (see baseline: below)
 #   eval_cases: true       # keep each reject and substantive edit as an eval case; `athena eval replay` tests a change on them
 #   off_hours: true        # alone mode: per product, know when nobody is on shift (see off_hours: below)
+#   model_routing: true    # Sonnet drafts, Opus for heavy work and deep triage (see routing: above); drafts name their model
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.

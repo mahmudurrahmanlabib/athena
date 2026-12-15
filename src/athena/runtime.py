@@ -20,6 +20,7 @@ from . import (
     freescout_mailboxes,
     freescout_people,
     helpdesk_sync,
+    model_router,
     owner_sla,
     permissions,
     person_tools,
@@ -632,6 +633,26 @@ class Athena:
         """The model proactive work runs on: Settings → Background's local model, else the default."""
         return self.background.model_id() if self.background is not None else None
 
+    def _route(self, ctx: ToolContext, task: str, case_id: str | None = None, *, deep_triage: bool = False,
+               current: str | None = None) -> str | None:
+        """The named model for one run (model_router.py), or None: the model the run would have used anyway. A routed
+        run's drafts carry the model's name (ctx.extra["model"]), so reviewers see which model wrote them. `current`
+        defaults to Background's local model, which routing never replaces."""
+        current = current if current is not None else self._proactive_model()
+        try:
+            choice = model_router.route(self, task=task, case=case_id, deep_triage=deep_triage, current=current)
+        except Exception:  # noqa: BLE001 - a routing fault must not stop the work: it runs on the usual model
+            log.exception("model routing for %s on %s failed; using the usual model", task, case_id)
+            return None
+        if not choice.routed:
+            if choice.why:
+                log.info("model routing for %s on %s: %s", task, case_id, "; ".join(choice.why))
+            return None
+        ctx.extra["model"] = {"id": choice.model_id, "label": choice.label, "tier": choice.tier}
+        self.db.audit(self.config.organization_id, "athena", "model.routed", case_id, task=task, model=choice.model_id,
+                      tier=choice.tier, why=list(choice.why))
+        return choice.model_id
+
     def attention_queue(self) -> tuple[list[Case], list[Incident]]:
         org = self.config.organization_id
         with self.db.session() as s:
@@ -741,9 +762,9 @@ class Athena:
             if route.kind == "kb" and route.knowledge_id:
                 reason += f" A verified knowledge entry ({route.knowledge_id}) answers this: draft from it."
         task = self._case_task(case_id, reason, snapshot=snapshot)
-
-        result = await self._guarded_run(f"case:{case_id}", task, ctx or ToolContext(origin="proactive", case_id=case_id),
-                                         listener=listener, case_id=case_id)
+        run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
+        routed = self._route(run_ctx, "draft", case_id, deep_triage=route is not None and route.model == "deep")
+        result = await self._guarded_run(f"case:{case_id}", task, run_ctx, listener=listener, case_id=case_id, model_id=routed)
         self.triage.after_run(case_id, started)
         if result is not None:
             with self.db.session() as s:
@@ -821,6 +842,8 @@ class Athena:
             reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
             work = f"Draft requested by {name}"
         task = self._case_task(case_id, reason, work=work)
+        if run_env is None:  # the team's AI: Sonnet drafts, Opus takes heavy cases (features.model_routing)
+            model_id = self._route(ctx, "draft", case_id, current=model_id) or model_id
         try:
             result = await self._guarded_run(f"case:{case_id}", task, ctx, listener=listener, case_id=case_id,
                                              model_id=model_id, run_env=run_env)
@@ -938,8 +961,9 @@ class Athena:
             "Put on the monitoring hat: confirm, scope, correlate, summarize, and decide what needs a human.\n</assignment>\n\n"
             f"<incident_record>\n{json.dumps(snapshot, indent=1, default=str)}\n</incident_record>"
         )
-        result = await self._guarded_run(f"incident:{incident_id}", task,
-                                         ToolContext(origin="proactive", incident_id=incident_id), listener=listener)
+        run_ctx = ToolContext(origin="proactive", incident_id=incident_id)
+        result = await self._guarded_run(f"incident:{incident_id}", task, run_ctx, listener=listener,
+                                         model_id=self._route(run_ctx, "heavy"))
         if result is not None and result.text:
             with self.db.session() as s:
                 inc = s.get(Incident, incident_id)

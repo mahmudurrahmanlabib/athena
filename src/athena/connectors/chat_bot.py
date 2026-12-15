@@ -346,6 +346,8 @@ class ChatBot(Connector):
 
         if checked := verification.card_line(draft.get("verification")):  # the claim check (features.draft_verification)
             summary += f"\n{self.escape(private(checked))}"
+        if draft.get("model"):  # which named model wrote it (features.model_routing)
+            summary += f"\nWritten by: {self.escape(str(draft['model']))}"
         summary += self._ext(draft.get("case_link"))
         body = draft.get("body") or ""
         shown = private(body[:MAX_BODY])

@@ -231,6 +231,7 @@ FEATURES: dict[str, str] = {
     "pager": "L5 call and pager (connectors/pager.py): Slack urgent DM + @channel, phone call (Twilio or ElevenLabs) and PagerDuty, up the product's ladder until someone acknowledges; page_person tool",
     "off_hours": "Alone mode (coverage.py): Athena knows, per product, when nobody who covers it is on shift (from each person's working hours), shows it on the overview, the console header and /status, and records coverage.changed when that flips; the off_hours: block sets what each level may do then",
     "eval_cases": "Every rejected draft and every substantive edit is kept as an eval case (scrubbed of personal data), so `athena eval replay` can test a prompt or model change on past cases before a person approves it (evals.py)",
+    "model_routing": "Named models per task (`routing:`, model_router.py): drafts on the draft model (Claude Sonnet 5.5), heavy work and deep triage on the heavy model (Claude Opus 5.5); drafts say which model wrote them",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -285,6 +286,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "pager": ("pager_ladder",),
     "eval_cases": (),
     "off_hours": (),
+    "model_routing": ("team_ai", "setting:routing"),
 }
 
 
@@ -439,6 +441,23 @@ class OffHoursConfig(BaseModel):
         if self.page_level <= self.auto_upto_level:
             raise ValueError("off_hours.page_level must be above auto_upto_level")
         return self
+
+
+class RoutingConfig(BaseModel):
+    """Which named model does which job (`features: {model_routing: true}`, model_router.py). The rules are in code;
+    these are the model ids and the thresholds. Without `routing:` every run is on `model`, as before."""
+
+    model_config = ConfigDict(extra="forbid")
+    # Ids from `models:` (or the main model's id). Drafts, replies, holding replies and knowledge adaptations run on
+    # `draft`; heavy work and deep triage on `heavy`.
+    draft: str = "sonnet"
+    heavy: str = "opus"
+    # A draft on a case is heavy work when the case has this many customer and team messages (internal notes not counted)
+    long_thread_messages: int = Field(12, ge=2, le=500)
+    heavy_severities: list[str] = Field(default_factory=lambda: ["sev1"])  # a case rated one of these is an incident
+    incidents: bool = True  # a case linked to an infrastructure incident is heavy work
+    # A case whose last run used this many tool calls (it needed a long investigation) goes to `heavy` next time
+    many_tool_turns: int = Field(20, ge=1, le=1000)
 
 
 class VerificationConfig(BaseModel):
@@ -621,6 +640,7 @@ class Config(BaseModel):
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
+    routing: RoutingConfig | None = None  # features.model_routing: named models per task (model_router.py); unset = `model`
     jev: JevConfig = Field(default_factory=JevConfig)  # features.jev: typed judgments (jev.py)
     # Jev sorts a customer's new message before any Brain run (jev_triage.py): off; shadow = record only; on = follow
     jev_triage: Literal["off", "shadow", "on"] = "off"
@@ -652,6 +672,12 @@ class Config(BaseModel):
         if self.verification.model is not None and self.verification.model not in {m.id for m in choices}:
             raise ValueError(f"verification.model '{self.verification.model}' is not one of the models: "
                              f"{', '.join(m.id for m in choices)}")
+        if self.routing is not None:
+            for key in ("draft", "heavy"):
+                mid = getattr(self.routing, key)
+                if mid not in {m.id for m in choices}:
+                    raise ValueError(f"routing.{key} '{mid}' is not one of the models: {', '.join(m.id for m in choices)}. "
+                                     "Add it under models: (docs/PROVIDERS.md#named-models-per-task)")
         return self
 
     def model_choices(self) -> list[ModelConfig]:

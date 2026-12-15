@@ -116,7 +116,7 @@ Keys stay in the environment. `api_key_env` names a variable; it never holds the
 
 ## Several models
 
-`model` is the default: the proactive loop always runs on it, and chats start on it. List more under `models`, and operators can switch between them per conversation from an ACP client's model menu. Agent WebUI shows the menu in its agent bar, grouped by provider.
+`model` is the default: the proactive loop runs on it (unless [named models per task](#named-models-per-task) are on), and chats start on it. List more under `models`, and operators can switch between them per conversation from an ACP client's model menu. Agent WebUI shows the menu in its agent bar, grouped by provider.
 
 ```yaml
 model:
@@ -135,6 +135,49 @@ models:
 - Each conversation keeps its history in its model's own format. When an operator switches models, the next model gets the conversation so far as text, without the earlier tool calls.
 - `agent_runs.model` records which provider and model did each run. `GET /api/usage` sums runs and tokens by model.
 - A model that can't run (no key, CLI not signed in) still shows in the menu, marked unavailable with the reason.
+
+### Named models per task (`routing:`)
+
+With `features: {model_routing: true}` and a `routing:` block, Athena picks the model per job instead of always using `model` (`src/athena/model_router.py`). Jev judges, Claude writes, and the cheaper model goes first: Claude Sonnet 5.5 drafts, Claude Opus 5.5 takes heavy work and deep triage.
+
+| Model | id under `models:` | `anthropic` name | `openrouter` name | Does |
+|---|---|---|---|---|
+| Claude Sonnet 5.5 | `sonnet` (`routing.draft`) | `claude-sonnet-5-5` | `anthropic/claude-sonnet-5.5` | drafts and replies, holding replies, knowledge answers adapted to a customer |
+| Claude Opus 5.5 | `opus` (`routing.heavy`) | `claude-opus-5-5` | `anthropic/claude-opus-5.5` | incidents, long or complex cases, deep triage asked by Jev or a person |
+| Jev | (`jev:`, not a `models:` entry) | | `~typesafe/jev-latest` | typed judgments only ([Jev on OpenRouter](#jev-on-openrouter)); never writes |
+
+```yaml
+model: {provider: anthropic, name: claude-opus-5-5}      # chat's default, and the fallback
+models:
+  - {id: sonnet, label: Claude Sonnet 5.5, name: claude-sonnet-5-5}
+  - {id: opus, label: Claude Opus 5.5, name: claude-opus-5-5}
+routing:
+  draft: sonnet                 # an id from models: (or the main model's id)
+  heavy: opus
+  long_thread_messages: 12      # customer + team messages (internal notes not counted)
+  heavy_severities: [sev1]
+  incidents: true               # a case linked to an infrastructure incident
+  many_tool_turns: 20           # tool calls in the case's last run
+features: {model_routing: true}
+```
+
+The rules, in code:
+
+| Task (callers pass it) | Model |
+|---|---|
+| `draft`, `reply`: the loop's run on a case, "Draft a reply" on the team's AI | `routing.draft`; `routing.heavy` when the case is heavy work |
+| `holding`, `adapt`: a holding reply, a verified answer adapted to the customer | always `routing.draft` |
+| `heavy`, `triage`: an incident run, the Brain's deep triage | always `routing.heavy` |
+
+A case is heavy work when any of these holds: `deep_triage=True` from the caller, Jev's triage route says `deep` (`case.meta.route.model`, jev_triage.py), a person set `case.meta.deep_triage`, the case is linked to an incident (`incidents`), its severity is in `heavy_severities`, it has `long_thread_messages` messages, or its last run used `many_tool_turns` tool calls.
+
+- `routing.draft` and `routing.heavy` must be model ids, or the config fails to load.
+- Without the flag or without `routing:`, every run is on `model` exactly as before.
+- Never routed: a person's own AI (`personal:…`), Background's local model, chats (each person picks their model), and the claim checker (`verification.model`).
+- A routed model that can't run (no key, marked down) falls back to the model the run would have used.
+- `agent_runs.model` records the routed provider and model (`anthropic · claude-sonnet-5-5`); each routed run is audited as `model.routed` with its task, tier and reasons.
+- Drafts from a routed run say which model wrote them: a chip on the console's draft ("Sonnet 5.5", "Opus 5.5") and a "Written by:" line on the Slack, Mattermost and Telegram approval cards.
+- From code: `model_router.route(athena, task=..., case=..., deep_triage=...)` returns a `Choice` whose `model_id` goes to `Brain.run(model_id=...)` (None: the usual model).
 
 ### The claim checker (`verification:`)
 
