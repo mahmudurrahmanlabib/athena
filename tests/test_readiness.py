@@ -115,6 +115,7 @@ def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_wai
         "draft_verification": ["the team's AI"],
         "code_search": ["a product checkout (code.checkouts in athena.yaml)"],
         "jev": ["a Jev key (jev.api_key_env, OPENROUTER_API_KEY by default, in .env)"],
+        "pager": ["a pager ladder (pager.ladder or pager.products.<slug>.ladder)"],
     }
     assert readiness_of(athena)["owner_sla"] == {"ready": True, "waiting_for": []}  # nothing to wait for
     off = build(tmp_path / "off", monkeypatch, features={"review_prompts": True})

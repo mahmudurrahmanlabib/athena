@@ -43,6 +43,7 @@ features:
   crisp_history: true
   hello_athena: true
   mattermost_bot: false
+  pager: false                         # L5 call and pager: on once the ladder and numbers below are filled (sprint task Q)
 
 team:
   nudges_per_hour: 3
@@ -133,3 +134,23 @@ mcp_servers: []
 #    url: ${PRODUCT_KB_MCP_URL}
 #    headers: {Authorization: "Bearer ${PRODUCT_KB_MCP_TOKEN}"}
 #    level: 0
+
+# L5 call and pager (docs/CONNECTORS.md#pager). Every number and key comes from .env.
+pager:
+  repeat_minutes: 10
+  rounds: 2
+  page_l5: alone
+  ladder:                              # person ids: on-call, backup, lead
+    - "${PAGER_ONCALL:-lead}"
+    - "${PAGER_BACKUP:-lead}"
+    - "${PAGER_LEAD:-lead}"
+  phone: none                          # twilio or elevenlabs once the numbers and keys below are in .env
+  phones:
+    lead: ${PHONE_LEAD}
+  twilio_account_sid: ${TWILIO_ACCOUNT_SID}
+  twilio_auth_token: ${TWILIO_AUTH_TOKEN}
+  twilio_from: ${TWILIO_FROM}
+  elevenlabs_api_key: ${ELEVENLABS_API_KEY}
+  elevenlabs_agent_id: ${ELEVENLABS_PAGER_AGENT_ID}
+  elevenlabs_phone_number_id: ${ELEVENLABS_PHONE_NUMBER_ID}
+  pagerduty_routing_key: ${PAGERDUTY_ROUTING_KEY}

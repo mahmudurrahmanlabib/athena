@@ -331,6 +331,17 @@ connectors:
 # Jev sorts each new customer message before any Brain run (docs/ARCHITECTURE.md, "Sort, then route"):
 # off; shadow = record what Jev would route next to what the Brain did, change nothing; on = follow the route
 # jev_triage: shadow
+# L5 call and pager (features.pager, docs/CONNECTORS.md#pager): reach a person urgently, up the ladder, until someone
+# acknowledges. With the pager on, the paged person approves L5 actions (policy.restricted_reviewers: 2 keeps two).
+# pager:
+#   repeat_minutes: 10
+#   rounds: 2
+#   page_l5: alone                 # alone | always | never
+#   ladder: [oncall, backup, lead]
+#   products: {flywp: {ladder: [flywp-oncall, lead], alert_channel: "#flywp-alerts"}}
+#   phone: none                    # twilio | elevenlabs
+#   phones: {oncall: "${PHONE_ONCALL}"}
+#   pagerduty_routing_key: ${PAGERDUTY_ROUTING_KEY}
 
 # Embeddings for hybrid search (features.hybrid_search, PostgreSQL with pgvector). Any OpenAI-compatible /embeddings.
 # embeddings:
