@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .connector_forms import telegram_minus_hint
 from .connectors.email import tls_context
 from .db import now
 
@@ -96,7 +97,9 @@ async def _telegram(conn: Any, send: bool) -> TestResult:
         r = await conn.http.get(f"{conn.api}/getChat", params={"chat_id": chat_id}, timeout=TIMEOUT)
         (chats if r.status_code == 200 and r.json().get("ok") else missing).append(chat_id)
     if missing:
-        return TestResult(False, f"@{bot} can't see team chat {', '.join(map(str, missing))}: add the bot to it", {"bot": bot})
+        hint = telegram_minus_hint(missing)
+        return TestResult(False, f"@{bot} can't see team chat {', '.join(map(str, missing))}: " + (hint or "add the bot to it"),
+                          {"bot": bot})
     if send and chats:
         await conn.notify("Athena connection test: this chat will get approvals and alerts.")
     return TestResult(True, f"signed in as @{bot}" + (f", {len(chats)} team chat(s) reachable" if chats else ", no team_chat_ids yet"),

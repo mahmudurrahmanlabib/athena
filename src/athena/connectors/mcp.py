@@ -109,13 +109,23 @@ class McpConnection:
         return out
 
 
+def hint(tool: Any, name: str) -> bool:
+    """One of a tool's MCP hints ("readOnly", "destructive"), set or not. The SDK's annotations object spells them
+    snake_case (`read_only_hint`); a raw dict or an older object spells them camelCase (`readOnlyHint`)."""
+    notes = getattr(tool, "annotations", None)
+    if notes is None:
+        return False
+    snake = re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower() + "_hint"
+    get = notes.get if isinstance(notes, dict) else (lambda k: getattr(notes, k, None))
+    return bool(get(snake) or get(f"{name}Hint"))
+
+
 def _kind(t: Any) -> str:
     """The tool's ACP kind from its own MCP hints: read-only "read", destructive "delete", otherwise "edit". A tool
     with no hints may send or change anything, so it counts as a write: draft runs never get it (tools.draft_run_may)."""
-    notes = getattr(t, "annotations", None)
-    if notes is not None and getattr(notes, "readOnlyHint", None):
+    if hint(t, "readOnly"):
         return "read"
-    if notes is not None and getattr(notes, "destructiveHint", None):
+    if hint(t, "destructive"):
         return "delete"
     return "edit"
 
