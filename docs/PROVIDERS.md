@@ -342,6 +342,41 @@ Claude Desktop (`claude_desktop_config.json`) and Cursor (`~/.cursor/mcp.json`):
 
 Desktop apps don't inherit your shell's `PATH`, so give the full path to the venv's `athena`. A relative `data_dir` such as `./data` resolves against the directory the client starts the server in, so use an absolute `data_dir` (or `database_url`) to keep everyone on the same database.
 
+## Jev on OpenRouter
+
+Jev is TypeSafe's typed-judgment model. Athena asks it short questions about text it already has: a **Choice** (which
+product is this about?), a **Score** (how upset is the customer?) or a **yes/no** (is this spam?). Jev gives each
+answer as typed data with probabilities, and Athena's own code decides what happens next: *judgments from Jev,
+decisions in code*. Jev never writes a reply. Claude does that.
+
+Turn it on with `features: {jev: true}` and a key in `.env`:
+
+```yaml
+features: {jev: true}
+jev:
+  endpoint: openrouter             # OpenRouter chat completions (the owner's choice, 2026-12-08)
+  model: ~typesafe/jev-latest
+  api_key_env: OPENROUTER_API_KEY
+  timeout_seconds: 10              # per attempt; one retry follows a failure
+  daily_budget_usd: 1.0            # once spent, nothing asks Jev again until tomorrow
+```
+
+`endpoint: typesafe` posts the same request straight to TypeSafe (`https://api.typesafe.ai/v1/systemone`), with
+`model: jev-latest` and `api_key_env: TYPESAFE_API_KEY`.
+
+- **No answer is never "no".** With the flag off, no key, the day's budget spent, a timeout, an HTTP error or an
+  answer that doesn't parse, Athena gets no answer and uses the rule it used before Jev. Every caller is written that way.
+- **Strict answers.** An option or level that wasn't asked, a probability outside 0 to 1, or the wrong type of answer
+  counts as no answer.
+- **Yes/no thresholds.** Above 0.7 reads as yes, below 0.3 as no; in between the question isn't settled, and the
+  caller treats it as its own case.
+- **Cost.** Each call's cost (OpenRouter's `usage.cost`, else TypeSafe's list price per input token) adds up to today's
+  total against `daily_budget_usd`, and goes to the model-call ledger with its purpose, question ids, case and latency.
+- **Health.** `/healthz` has `jev: {enabled, reachable, words, since}` while the flag is on; Settings → Health shows the
+  provider's own words and today's spend.
+- **Smoke test.** `athena jev ask "Is this spam?" --text "You won a prize, click here"` prints the typed answer.
+  `--choice billing,bug,how_to` asks a Choice, `--score` a Score.
+
 ## Feature matrix
 
 | Feature | `anthropic` | `openrouter` / `openai` | `claude-code` | `codex` |

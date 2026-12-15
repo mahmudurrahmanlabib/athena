@@ -27,12 +27,20 @@ SECTIONS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("embeddings", "Embeddings", "The embeddings endpoint behind hybrid knowledge search.", ("embeddings",)),
     ("verification", "Claim check", "Who checks a draft's claims against its evidence (features.draft_verification).",
      ("verification",)),
+    ("jev", "Jev", "Typed judgments (spam, product, urgency, risk) from Jev on OpenRouter (features.jev).", ("jev",)),
     ("recheck", "Waiting approvals", "Checking waiting drafts again, and what runs on its own (features.recheck_approvals).",
      ("recheck",)),
     ("advanced", "Advanced", "Settings most installs never change.", ("diagnostics_allow_private_targets",)),
 )
 
 LABELS: dict[str, str] = {
+    "jev.enabled": "Ask Jev",
+    "jev.endpoint": "Endpoint",
+    "jev.base_url": "Endpoint URL",
+    "jev.model": "Model",
+    "jev.api_key_env": "Key variable",
+    "jev.timeout_seconds": "Time limit per attempt (s)",
+    "jev.daily_budget_usd": "Daily budget (USD)",
     "verification.checker": "Who checks",
     "verification.model": "Team checker",
     "verification.effort": "Effort",
@@ -131,6 +139,11 @@ LABELS: dict[str, str] = {
 }
 
 HELP: dict[str, str] = {
+    "jev.endpoint": "openrouter: OpenRouter's chat completions (owner decision 2026-12-08). typesafe: TypeSafe's own API.",
+    "jev.model": "~typesafe/jev-latest on OpenRouter; jev-latest on TypeSafe's own API.",
+    "jev.api_key_env": "The .env variable with the key: OPENROUTER_API_KEY, or TYPESAFE_API_KEY for the typesafe endpoint.",
+    "jev.daily_budget_usd": "Once today's Jev calls cost this much, nothing asks Jev until tomorrow and every caller uses its "
+                            "own rules.",
     "verification.checker": "A team model, or each case owner's own Claude Code, Codex or Antigravity (their sign-in, their daily limit). "
                             "When the owner's AI can't be used, the team checker runs if one is set, else the draft is "
                             "\"not verified\".",
