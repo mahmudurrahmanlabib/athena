@@ -124,7 +124,7 @@ def record(db: Database, connector: str, found: dict[str, tuple[str, str]],
                 touched = True
             product = product_for((mailbox_products or {}).get(mailbox_id), refs)
             if product is not None and not case.product_id:
-                case.product_id, case.product = product.id, case.product or product.name
+                case.product_id, case.product = product.id, product.name or case.product
                 touched = True
             changed += touched
     return changed
