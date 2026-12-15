@@ -29,6 +29,7 @@ WORDS: dict[str, str] = {
     "resolved_cases": "a case resolved with evidence",
     "triaged_cases": "a case sorted into a category (an AI does this while it works the case)",
     "n8n_tool": "an n8n workflow tool",
+    "jev_key": "a Jev key (jev.api_key_env, OPENROUTER_API_KEY by default, in .env)",
     "resolved_cases|knowledge": "a case resolved with evidence, or knowledge for at least one product",
     "setting:feedback.reviews.invite_url|product_setting:feedback.invite_url": "a review link (feedback.reviews.invite_url)",
     "product_setting:auto_send": "a product that allows auto-send (its auto_send setting)",
@@ -83,6 +84,8 @@ def met(athena: Athena, need: str) -> bool:
         "triaged_cases": select(Case.id).where(Case.org_id == org, Case.kind == "customer", Case.category.is_not(None),
                                                Case.category != ""),
     }
+    if kind == "jev_key" and not arg:
+        return athena.jev.api_key() is not None
     if kind == "n8n_tool" and not arg:
         # Off with the flag; a tool under an old N8N_ key name is turned on but never offered.
         return athena.n8n.enabled and bool(athena.n8n.offered())

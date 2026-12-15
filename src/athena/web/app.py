@@ -201,6 +201,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             "tools": len(athena.toolbox.tools)}
         if model_health.owners_in_use(athena):
             out["owner_ai"] = model_health.owner_counts(model_health.owners(athena))
+        if athena.config.feature("jev"):  # reachable or not, in fixed words; spend and the provider's text stay on Health
+            out["jev"] = model_health.jev(athena, public=True)
         return out
 
     @app.post("/webhooks/{name}", response_model=None)
