@@ -532,6 +532,8 @@ class Config(BaseModel):
     baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
     jev: JevConfig = Field(default_factory=JevConfig)  # features.jev: typed judgments (jev.py)
+    # Jev sorts a customer's new message before any Brain run (jev_triage.py): off; shadow = record only; on = follow
+    jev_triage: Literal["off", "shadow", "on"] = "off"
     recheck: RecheckConfig = Field(default_factory=RecheckConfig)  # checking waiting approvals again (recheck.py)
     code: CodeConfig = Field(default_factory=CodeConfig)  # product checkouts for the code tools (athena.yaml only)
 
