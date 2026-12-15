@@ -1,0 +1,22 @@
+{% extends "wizard.html" %}
+{#- The "Athena's routines" flow (design 07, 07a, 07b): handed over → on her own → tech watch → goals → on duty.
+    Only inside the setup or hand-over flow (?flow=setup); in the console the same pages extend settings_layout.html or
+    base.html (web/routines.py `console()`).
+    Pages set: wizard_steps, wizard_current, flow_title, product, project_name, onboarded, choices (from web/routines.flow).
+    Blocks: content · flow_card (the card under the step list) · footer_note. -#}
+{% import "_ui.html" as ui %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
+{% block wizard_top_end %}
+  {% if onboarded %}<span class="pill ok"><span class="dot" aria-hidden="true"></span>{{ project_name }} handed over</span>{% endif %}
+  {% if choices is defined and choices|length > 1 %}
+  <details class="menu">
+    <summary class="btn sm">{{ ui.project_tile(product, 20) }}{{ project_name }}{{ ui.icon('chevron-down', 16) }}</summary>
+    <div class="menu-pop">
+      {% for p in choices %}<a href="{{ request.url.path|replace('/' ~ product.slug, '/' ~ p.slug, 1) }}?flow=setup"{% if p.id == product.id %} aria-current="true"{% endif %}>{{ ui.project_tile(p, 20) }}{{ p.name or p.slug }}</a>{% endfor %}
+    </div>
+  </details>
+  {% endif %}
+  {% if me %}<span class="rt-who">{{ ui.avatar(me, 28) }}<span>{{ me.name or me.id }} · {{ me.role|replace('_', ' ')|capitalize }}</span></span>{% endif %}
+{% endblock %}
+{% block wizard_side %}{% if wizard_steps %}{{ ui.steplist(wizard_steps, wizard_current, flow_title, label="Routine steps", show_count=false) }}{% endif %}{% endblock %}
+{% block wizard_side_extra %}{% block flow_card %}{% endblock %}{% endblock %}

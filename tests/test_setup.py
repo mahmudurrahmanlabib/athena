@@ -35,6 +35,19 @@ class BrokenFeed(Connector):
         raise RuntimeError("feed host said 503")
 
 
+@pytest.fixture(autouse=True)
+def _environment_restored():
+    """The console writes secrets into os.environ (as a restart would read them from .env): undo that per test."""
+    from athena.config import FILE_ENV
+
+    saved, loaded = dict(os.environ), set(FILE_ENV)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+    FILE_ENV.clear()
+    FILE_ENV.update(loaded)
+
+
 def fresh(tmp_path, monkeypatch, **features) -> Athena:
     """A new install: accounts and setup on, no reviewers in athena.yaml, so no Admin yet."""
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
@@ -53,7 +66,9 @@ def test_first_run_needs_the_setup_token_and_makes_an_admin(tmp_path, monkeypatc
     athena = fresh(tmp_path, monkeypatch)
     with TestClient(create_app(athena, run_loop=False)) as c:
         token = athena.setup.issue_token()  # what the log printed at startup
-        page = c.get(f"/setup?token={token}")
+        page = c.get(f"/setup?token={token}")  # the welcome page, with the link to step one
+        assert page.status_code == 200 and "Setup link verified" in page.text and f"/setup/account?token={token}" in page.text
+        page = c.get(f"/setup/account?token={token}")
         assert page.status_code == 200 and f'value="{token}"' in page.text and "Create Admin" in page.text
         r = c.post("/setup/admin", data={"setup_token": "guess", "email": "ada@example.com", "password": PW, "confirm": PW})
         assert r.status_code == 403 and athena.accounts.count() == 0
@@ -88,15 +103,17 @@ def test_model_and_organization_steps(tmp_path, monkeypatch):
         token = csrf_of(c.get("/setup?step=model").text)
         r = c.post("/setup/model", data={"token": token, "provider": "openrouter", "name": ""})
         assert "needs an API key" in r.text
-        c.post("/setup/model", data={"token": token, "provider": "openrouter", "name": "anthropic/claude-sonnet-5.5",
-                                     "api_key": "sk-or-v1-0123456789abcdef"})
-        stored = athena.db.kv_get("setup", "model")
-        assert stored["provider"] == "openrouter" and "0123456789abcdef" not in json.dumps(stored)
+        c.post("/setup/model", data={"token": token, "provider": "openrouter", "name__openrouter": "anthropic/claude-sonnet-5.5",
+                                     "api_key__openrouter": "sk-or-v1-0123456789abcdef"})
+        # The model is the console's override of athena.yaml; its key is in the .env beside it, never in YAML.
+        override, env = (tmp_path / "athena.override.yaml").read_text(), (tmp_path / ".env").read_text()
+        assert "provider: openrouter" in override and "0123456789abcdef" not in override
+        assert "ATHENA_CFG_MODEL_OPENROUTER_API_KEY=sk-or-v1-0123456789abcdef" in env
+        assert athena.db.kv_get("setup", "model") is None
         assert athena.config.model.provider == "openrouter" and "openrouter" in athena.brain.describe().lower()
-        assert os.environ["ATHENA_SETUP_MODEL_KEY"] == "sk-or-v1-0123456789abcdef"
         # Leaving the key empty keeps it.
-        c.post("/setup/model", data={"token": token, "provider": "openrouter", "name": "x/y"})
-        assert athena.db.kv_get("setup", "model")["key"] == stored["key"]
+        c.post("/setup/model", data={"token": token, "provider": "openrouter", "name__openrouter": "x/y"})
+        assert athena.config.model.name == "x/y" and athena.config.model.api_key_env == "ATHENA_CFG_MODEL_OPENROUTER_API_KEY"
         c.post("/setup/organization", data={"token": token, "organization_name": "weDevs", "team_name": "Night Owls"})
         assert athena.config.organization_name == "weDevs" and athena.config.policy.team_name == "Night Owls"
         # A restart applies them again.
@@ -113,8 +130,6 @@ def test_what_athena_yaml_sets_stays_there(tmp_path, monkeypatch):
                                  "proactive": {"daily_briefing_hour": None}})
     athena = Athena(cfg, client=FakeClient([]))
     with pytest.raises(ValueError, match="athena.yaml"):
-        athena.setup.save_model(provider="openrouter", api_key="x" * 20, by="ada")
-    with pytest.raises(ValueError, match="athena.yaml"):
         athena.setup.save_org(organization_name="Other", team_name="", by="ada")
 
 
@@ -123,7 +138,7 @@ def test_people_channels_and_product_steps(tmp_path, monkeypatch):
     c = admin_client(athena)
     try:
         token = csrf_of(c.get("/setup?step=users").text)
-        r = c.post("/setup/users", data={"token": token, "email": "sam@example.com", "name": "Sam", "role": "support_engineer"})
+        r = c.post("/setup/users", data={"token": token, "email": "sam@example.com", "name": "Sam", "role": "engineer"})
         assert r.status_code == 200 and "shown once" in r.text and athena.accounts.by_email("sam@example.com").must_change_password
         c.post("/setup/skip/users", data={"token": token})
         page = c.get("/setup?step=team_channel&type=chat_webhook").text
@@ -140,8 +155,8 @@ def test_people_channels_and_product_steps(tmp_path, monkeypatch):
         c.post("/setup/product", data={"token": token, "name": "Klasio", "website": "https://klasio.example", "docs": "https://docs.klasio.example"})
         product = athena.products.resolve("Klasio")
         assert product.settings["sources"] == {"website": "https://klasio.example", "docs": "https://docs.klasio.example"}
-        assert not athena.setup.complete() and athena.setup.next_step() == "model"
-        for step in ("model", "organization"):
+        assert not athena.setup.complete() and athena.setup.next_step() == "organization"
+        for step in ("organization", "tools"):
             c.post(f"/setup/skip/{step}", data={"token": token})
         assert athena.setup.complete()
         assert "is set up" in c.get("/setup").text and "Continue setup" not in c.get("/").text
@@ -154,9 +169,9 @@ def test_unfinished_setup_shows_a_banner_to_admins(tmp_path, monkeypatch):
     c = admin_client(athena)
     try:
         assert "Continue setup" in c.get("/").text
-        assert c.get("/api/setup").json()["next"] == "admin"
+        assert c.get("/api/setup").json()["next"] == "account"
         c.get("/setup")  # an Admin made outside the wizard counts as step one
-        assert c.get("/api/setup").json()["next"] == "model"
+        assert c.get("/api/setup").json()["next"] == "workspace"  # no AI step: people connect their own
     finally:
         c.__exit__(None, None, None)
 
@@ -185,10 +200,16 @@ def test_health_page_and_api(tmp_path, monkeypatch):
         assert c.post("/settings/health/test/desk", data={"token": token}).status_code == 200
     finally:
         c.__exit__(None, None, None)
-    athena.accounts.create(email="kim@example.com", role="lead", by="ada", password=PW, must_change=False)
-    with TestClient(create_app(athena, run_loop=False)) as lead:
-        lead.post("/api/auth/login", json={"email": "kim@example.com", "password": PW})
-        assert lead.get("/settings/health").status_code == 403 and lead.get("/api/health/details").status_code == 403
+    athena.accounts.create(email="kim@example.com", role="engineer", by="ada", password=PW, must_change=False)
+    with TestClient(create_app(athena, run_loop=False)) as eng:  # Engineers have no Health (round 8)
+        eng.post("/api/auth/login", json={"email": "kim@example.com", "password": PW})
+        assert eng.get("/settings/health").status_code == 403 and eng.get("/api/health/details").status_code == 403
+    athena.accounts.create(email="vee@example.com", role="viewer", by="ada", password=PW, must_change=False)
+    with TestClient(create_app(athena, run_loop=False)) as viewer:  # Viewers look, never act
+        viewer.post("/api/auth/login", json={"email": "vee@example.com", "password": PW})
+        assert viewer.get("/settings/health").status_code == 200
+        r = viewer.post("/settings/health/test/desk", data={"token": csrf_of(viewer.get("/settings/health").text)})
+        assert r.status_code == 403 and r.json()["detail"] == "Viewers can look but not change anything"
 
 
 def ctx(tmp_path) -> ConnectorContext:
@@ -205,11 +226,11 @@ def test_steps_athena_yaml_manages_count_as_done(tmp_path, monkeypatch):
     athena.config.model_fields_set.add("model")  # as when athena.yaml has a model: section
     c = admin_client(athena)
     try:
-        token = csrf_of(c.get("/setup?step=model").text)
-        for step in ("model", "organization", "users"):
+        token = csrf_of(c.get("/setup/account").text)
+        for step in ("organization", "users"):
             c.post(f"/setup/skip/{step}", data={"token": token})
         state = athena.setup.state()
-        assert {k: state[k] for k in ("model", "organization", "users")} == {"model": "done", "organization": "skipped", "users": "skipped"}
+        assert {k: state[k] for k in ("organization", "users")} == {"organization": "skipped", "users": "skipped"}
     finally:
         c.__exit__(None, None, None)
 

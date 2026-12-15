@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import secrets
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +47,22 @@ def _athena(args: argparse.Namespace) -> Any:
     from .runtime import Athena
 
     return Athena(load_config(args.config))
+
+
+def _clear_stale_run_folders(athena: Any) -> threading.Thread:
+    """On start, remove the run folders earlier processes left in the temp directory (providers/cli.py). On its own
+    thread: after a bad spell there can be tens of thousands, and Athena should answer while they go."""
+    from .providers.cli import clear_stale_run_folders
+
+    def clear() -> None:
+        try:
+            clear_stale_run_folders(athena.config)
+        except Exception:  # noqa: BLE001  housekeeping never stops a start
+            logging.getLogger("athena.cli").exception("clearing stale run folders failed")
+
+    thread = threading.Thread(target=clear, name="athena-stale-run-folders", daemon=True)
+    thread.start()
+    return thread
 
 
 def _init(target: Path) -> None:
@@ -102,27 +120,67 @@ def cmd_chat(args: argparse.Namespace) -> None:
 def cmd_serve(args: argparse.Namespace) -> None:
     import uvicorn
 
+    from . import restart
     from .web.app import create_app
 
     athena = _athena(args)
     cfg = athena.config.web
     _banner()
-    uvicorn.run(create_app(athena, run_loop=not args.no_loop), host=args.host or cfg.host, port=args.port or cfg.port,
-                log_level="info", proxy_headers=True)
+    _clear_stale_run_folders(athena)
+    server = uvicorn.Server(uvicorn.Config(create_app(athena, run_loop=not args.no_loop), host=args.host or cfg.host,
+                                           port=args.port or cfg.port, log_level="info", proxy_headers=True,
+                                           timeout_graceful_shutdown=restart.GRACE_SECONDS))
+    restart.register_server(server)  # Settings → Configuration → Restart Athena stops it, then:
+    server.run()
+    if restart.requested():
+        restart.exec_now()
 
 
 def cmd_acp(args: argparse.Namespace) -> None:
     from .acp.server import serve_stdio
 
-    asyncio.run(serve_stdio(_athena(args), proactive=args.proactive))
+    athena = _athena(args)
+    _clear_stale_run_folders(athena)
+    asyncio.run(serve_stdio(athena, proactive=args.proactive))
+
+
+def cmd_ai_exec(args: argparse.Namespace) -> None:
+    """Run a command as one person's own AI: their connected sign-in and their own folder, and none of the server's
+    secrets in its environment. The chat app starts its per-person Claude Code agent this way
+    (AGENT_CLAUDE_COMMAND=athena ai-exec --person {person} claude-code -- claude-agent-acp)."""
+    import shutil
+
+    from . import ai_connections as ai
+
+    command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+    if not command:
+        sys.exit("athena ai-exec: give the command to run after --")
+    if args.provider not in ai.PERSONAL:
+        sys.exit(f"athena ai-exec: {args.provider} is not a personal AI ({', '.join(ai.PERSONAL)})")
+    athena = _athena(args)
+    user = athena.accounts.get(args.person) if athena.accounts is not None else None
+    if athena.accounts is not None and (user is None or user.disabled):
+        sys.exit(f"athena ai-exec: no account {args.person!r}, or it is turned off")
+    try:
+        env = ai.agent_env(athena, args.person, args.provider)
+    except ai.PersonalAIError as exc:
+        sys.exit(str(exc))
+    exe = shutil.which(command[0], path=env.get("PATH"))
+    if exe is None:
+        sys.exit(f"athena ai-exec: {command[0]} was not found")
+    sys.stdout.flush()
+    os.execve(exe, command, env)
 
 
 def cmd_mcp_serve(args: argparse.Namespace) -> None:
     if getattr(args, "http", False):
         _mcp_http(args)
         return
-    from .mcp_server import serve
+    from .mcp_server import bridged_from_env, serve, serve_bridged
 
+    if (bridged := bridged_from_env()) is not None:  # under a Claude Code or Codex run: no configuration, no database
+        asyncio.run(serve_bridged(*bridged))
+        return
     asyncio.run(serve(_athena(args)))
 
 
@@ -173,16 +231,22 @@ def cmd_ask(args: argparse.Namespace) -> None:
 
 
 def cmd_kb_add(args: argparse.Namespace) -> None:
+    """Markdown files as verified knowledge of one product (--product: its slug, name or id)."""
     athena = _athena(args)
+    product = athena.products.find(args.product)
+    if product is None:
+        names = ", ".join(p.slug for p in athena.products.all())
+        sys.exit(f"athena kb add: no product “{args.product}”. Every knowledge entry belongs to a product: "
+                 + (f"use one of {names}." if names else "add one first (`products:` in athena.yaml, or in the console)."))
     n = 0
     for raw in args.paths:
         for path in sorted(Path(raw).rglob("*.md")) if Path(raw).is_dir() else [Path(raw)]:
             text = path.read_text(errors="replace")
             title = next((ln.lstrip("# ").strip() for ln in text.splitlines() if ln.startswith("#")), path.stem)
-            athena.knowledge.add(title, text, kind=args.kind, source=str(path), product=args.product, version=args.version,
+            athena.knowledge.add(title, text, kind=args.kind, source=str(path), product_id=product.id, version=args.version,
                                  status="verified", created_by="cli")
             n += 1
-    print(f"Added {n} verified knowledge entries.")
+    print(f"Added {n} verified knowledge entries to {product.name or product.slug}.")
 
 
 def cmd_team(args: argparse.Namespace) -> None:
@@ -274,6 +338,68 @@ def cmd_product_import(args: argparse.Namespace) -> None:
         print(f"{raw}: {entry.id} ({entry.visibility})")
 
 
+def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
+    """Round 10: record what Athena missed in the helpdesk (team replies, status, owner), reading only."""
+    from .helpdesk_sync import sync
+
+    async def go() -> None:
+        athena = _athena(args)
+        try:
+            result = await sync(athena, open_only=not args.all, dry_run=args.dry_run, limit=args.limit)
+        finally:
+            for conn in athena.connectors.all():
+                with contextlib.suppress(Exception):
+                    await conn.stop()
+        verb = "Would change" if args.dry_run else "Changed"
+        for change in result.cases:
+            print(change.line())
+        print(f"{verb} {result.changed} of {result.checked} cases"
+              + (f"; {result.gone} no longer in the helpdesk" if result.gone else "")
+              + (f"; {result.errors} couldn't be read" if result.errors else "") + ".")
+
+    asyncio.run(go())
+
+
+def cmd_backup(args: argparse.Namespace) -> None:
+    """A consistent copy of Athena's SQLite database (and the console's override file), safe while Athena runs.
+    Never copies .env: it holds the secrets, so it is backed up separately (docs/DEPLOYMENT.md, Backups)."""
+    import time
+
+    from sqlalchemy.engine import make_url
+
+    from .backup import BackupError, backup_sqlite, copy_private, prune, verify
+
+    cfg = load_config(args.config)
+    url = make_url(cfg.db_url)  # never printed whole: a Postgres URL can carry its password
+    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
+        sys.exit(f"athena backup copies SQLite databases only; this one is {url.get_backend_name()}, so back it up "
+                 "with pg_dump (docs/DEPLOYMENT.md, Backups).")
+    if args.keep < 1:
+        sys.exit("--keep must be 1 or more")
+    out = Path(args.out) if args.out else Path(args.config).resolve().parent / "backups"
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    target = out / f"athena-{stamp}.db"
+    try:
+        backup_sqlite(Path(url.database), target)
+        if args.verify:
+            try:
+                verify(target)
+            except BackupError:
+                target.unlink(missing_ok=True)  # a bad copy must not count as one of the newest when pruning
+                raise
+    except BackupError as e:
+        sys.exit(f"athena backup failed: {e}")
+    copied = [target]
+    if cfg.override_path and Path(cfg.override_path).is_file():
+        copied.append(copy_private(Path(cfg.override_path), out / f"athena.override-{stamp}.yaml"))
+    # Only names this command writes are rotated, so backups made by hand in the same folder are left alone.
+    prune(out, "athena-[0-9]*T[0-9]*Z.db", args.keep)
+    prune(out, "athena.override-[0-9]*T[0-9]*Z.yaml", args.keep)
+    for path in copied:
+        print(path)
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
 
     cfg = load_config(args.config)
@@ -293,7 +419,15 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     else:
         ok = False
         print(f"  ✗ {reason} (Athena runs supervisor-only until this is fixed)")
-    if not cfg.reviewers:
+    if athena.accounts is not None:  # people approve with their own accounts (Settings → People), not athena.yaml
+        approvers = [u for u in athena.accounts.list() if not u.disabled and u.max_level > 0]
+        if not approvers:
+            ok = False
+            print("  ✗ no account approves anything: nobody can approve customer messages")
+        else:
+            print(f"  ✓ {len(approvers)} account{'s' if len(approvers) != 1 else ''} approve customer messages "
+                  f"(up to L{max(u.max_level for u in approvers)})")
+    elif not cfg.reviewers:
         ok = False
         print("  ✗ no reviewers: nobody can approve customer messages")
     for r in cfg.reviewers:
@@ -360,6 +494,7 @@ def cmd_demo(args: argparse.Namespace) -> None:
 
     async def go() -> None:
         athena = _athena(args)
+        athena.products.sync(["Hosting"])  # the demo's knowledge belongs to a product, like all knowledge
         athena.knowledge.add(
             "Backups fail with 'disk quota exceeded'",
             "Symptom: scheduled backups fail with 'disk quota exceeded'.\nCause: local backup archives are kept on the "
@@ -404,6 +539,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--proactive", action="store_true", help="also run the proactive loop in this process")
     p.set_defaults(fn=cmd_acp)
 
+    p = sub.add_parser("ai-exec", help="run a command as a person's own Claude Code or Codex (the chat app's own agent)")
+    p.add_argument("--person", required=True, help="their account id")
+    p.add_argument("provider", help="claude-code or codex")
+    p.add_argument("argv", nargs=argparse.REMAINDER, help="-- then the command")
+    p.set_defaults(fn=cmd_ai_exec)
+
     p = sub.add_parser("mcp-serve", help="expose Athena's tools as a stdio MCP server (used by the claude-code and codex providers)")
     p.add_argument("--http", action="store_true", help="serve the remote MCP endpoint (/mcp, OAuth) for people's own Claude apps instead")
     p.add_argument("--host")
@@ -421,7 +562,7 @@ def main(argv: list[str] | None = None) -> None:
     kb = p.add_subparsers(dest="kb_command", required=True)
     k = kb.add_parser("add", help="add markdown files or folders as verified knowledge")
     k.add_argument("paths", nargs="+")
-    k.add_argument("--product")
+    k.add_argument("--product", required=True, help="the product they belong to: its slug, name or id")
     k.add_argument("--version")
     k.add_argument("--kind", default="doc", choices=["doc", "procedure", "known_issue", "policy"])
     k.set_defaults(fn=cmd_kb_add)
@@ -460,6 +601,21 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("--public", action="store_true", help="customer-quotable rather than internal")
     k.set_defaults(fn=cmd_product_import)
 
+    p = sub.add_parser("sync", help="bring Athena's record in line with another system")
+    sync_sub = p.add_subparsers(dest="sync_command", required=True)
+    k = sync_sub.add_parser("helpdesk", help="record replies, status and owners made in FreeScout (reads only)")
+    k.add_argument("--open", dest="all", action="store_false", default=False, help="open cases only (the default)")
+    k.add_argument("--all", dest="all", action="store_true", help="every case, closed ones too")
+    k.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
+    k.add_argument("--limit", type=int, default=None, help="at most this many conversations")
+    k.set_defaults(fn=cmd_sync_helpdesk)
+
+    p = sub.add_parser("backup", help="a consistent copy of the SQLite database, safe while Athena runs (not .env)")
+    p.add_argument("--out", help="folder for the copies (default: backups/ beside athena.yaml)")
+    p.add_argument("--keep", type=int, default=14, help="how many copies to keep in that folder (default 14)")
+    p.add_argument("--verify", action="store_true", help="check the copy opens and passes SQLite's integrity check")
+    p.set_defaults(fn=cmd_backup)
+
     p = sub.add_parser("doctor", help="check configuration, credentials, connectors")
     p.set_defaults(fn=cmd_doctor)
 
@@ -473,7 +629,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.config is None and args.command != "init":  # init picks its own target
         args.config = str(config_path())
-    quiet = args.command is None  # an interactive session: keep service logs out of the conversation
+    quiet = args.command in (None, "ai-exec")  # a session, or an agent's stdio: keep service logs out of it
     logging.basicConfig(stream=sys.stderr, level=logging.DEBUG if args.verbose else logging.WARNING if quiet else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     getattr(args, "fn", cmd_chat)(args)

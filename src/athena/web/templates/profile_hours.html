@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{#- Your account → Working hours (design: AgentHours, as revisited from AgentProfile): the same screen as the setup's
+    /welcome/hours (templates/_hours_fields.html), on the account chrome, saved with web/profile.py. -#}
+{% import "_ui.html" as ui %}
+{% set side_on = true %}
+{% block title %}Working hours{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/agent.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/hours.css?v={{ static_v() }}"><script src="/static/agent.js?v={{ static_v() }}" defer></script><script src="/static/hours.js?v={{ static_v() }}" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Working hours', none)]) }}{% endblock %}
+{% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
+{% block content %}
+<div class="ev-page">
+{{ ui.page_head("Working hours", "Any days of the week, each with its own hours and place, so Athena briefs you at the start, stays quiet outside your hours, and hands over at the end. Now: " ~ weekly ~ ".") }}
+{% if request.query_params.get('done') == 'hours' %}{{ ui.callout("Saved. Your shift, briefing and reminders follow the new hours.", "ok", role="status") }}{% endif %}
+<form method="post" action="/account/hours" class="fx-hours" data-hours-form>
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <div class="ag-split">
+  {% include "_hours_fields.html" %}
+  </div>
+  <div class="fx-form-foot">
+    <span class="pj-meta">{% if member %}Your {{ member.surface|capitalize }} DM follows these hours too: the briefing, nudges and the handoff note.{% else %}Say “Hello Athena” to the bot in team chat to get your briefing and nudges as a DM; they follow these hours.{% endif %}</span>
+    <div class="fx-form-foot-end"><a class="btn" href="/account/profile">Back to your profile</a><button class="primary">Save hours</button></div>
+  </div>
+</form>
+</div>
+{% endblock %}

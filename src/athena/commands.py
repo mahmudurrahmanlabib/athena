@@ -5,16 +5,19 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .dispatch import DispatchError
+from . import permissions
+from .dispatch import DispatchError, short_hash
+from .identity import read_only, read_only_words
 from .providers.base import Listener
 from .reports import daily_briefing
 from .scope import scope_for
+from .tooling import ToolContext
 from .tools import case_snapshot
 
 COMMANDS = [
     ("inbox", "Open cases that need attention", None),
     ("approvals", "Drafts waiting for approval", None),
-    ("approve", "Approve a draft as the operator", "draft_id [revision]"),
+    ("approve", "Approve a draft as the operator", "draft_id revision hash"),
     ("reject", "Reject a draft with a note", "draft_id note"),
     ("case", "Show a case record", "case_id"),
     ("work", "Have Athena work a case now", "case_id"),
@@ -23,6 +26,11 @@ COMMANDS = [
 ]
 SURFACES = {"acp": "ACP", "cli": "the terminal", "web": "the web chat", "slack": "Slack", "mattermost": "Mattermost"}
 TEAM_CHAT = ("slack", "mattermost")  # approvals there are buttons on the card, not /approve
+CHANGES = ("approve", "reject", "work", "tick")  # what a Viewer (anyone read-only) may not run
+# The permission each one needs besides "change" (Settings → Roles & permissions): approving takes the right to approve
+# (the dispatcher checks the level too); working a case and a proactive cycle, working cases.
+NEEDS = {"approve": "approve", "reject": "approve", "work": "work_cases", "tick": "work_cases"}
+NEEDS_WORDS = {"approve": "approve customer replies", "work_cases": "work cases"}
 
 
 async def run_command(athena: Any, text: str, listener: Listener, *, via: str, operator: Any | None = None) -> str:
@@ -35,21 +43,27 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
     if operator is None:
         operator = next((r for r in athena.config.reviewers if r.acp), None)
     say = listener.text
-    scope = scope_for(athena.identity.get(operator.id) if operator is not None else None)
+    who = athena.identity.get(operator.id) if operator is not None else None
+    scope = scope_for(who)
     try:
-        if name == "inbox":
+        if name in CHANGES and read_only(who):  # a Viewer's chat only reads (round 8)
+            await say(f"{read_only_words(who)}, so /{name} isn't for you. An Admin, Lead or Engineer can do it.")
+        elif name in CHANGES and permissions.lacks(who, NEEDS[name]):
+            await say(f"Your role doesn't {NEEDS_WORDS[NEEDS[name]]} here, so /{name} isn't for you. "
+                      f"{permissions.holders_words(NEEDS[name])} can do it.")
+        elif name == "inbox":
             cases, incidents = athena.attention_queue()
             cases = [c for c in cases if scope.allows_case(c)]
             lines = [f"- `{c.id}` [{c.severity}] {c.title} — {c.status}" for c in cases[:30]]
             lines += [f"- `{i.id}` incident: {i.title} — {i.status}" for i in incidents]
             await say("Needs attention:\n" + ("\n".join(lines) if lines else "nothing right now."))
         elif name == "approvals":
-            drafts = athena.dispatcher.pending()
+            drafts = athena.dispatcher.pending(scope=scope)
             if not drafts:
                 await say("No drafts waiting.")
             for d in drafts:
                 how = (f"[Review in the console]({athena.dispatcher.describe(d)['console_url']})" if via in TEAM_CHAT
-                       else f"`/approve {d.id} {d.revision}`")
+                       else f"`/approve {d.id} {d.revision} {short_hash(d.content_hash)}`")
                 await say(f"**{d.id}** r{d.revision} · {d.kind} · L{d.required_level} · case `{d.case_id}`\n"
                           f"> {d.internal_summary or '-'}\n\n{d.body}\n\n{how}\n\n---\n")
         elif name in ("approve", "reject"):
@@ -58,9 +72,10 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
             if not args:
                 raise DispatchError(f"usage: /{name} <draft_id> ...")
             if name == "approve":
-                d = athena.dispatcher.get(args[0])
-                rev = int(args[1]) if len(args) > 1 else (d.revision if d else 0)
-                d = await athena.dispatcher.approve(args[0], operator.id, revision=rev, via=via)
+                # The revision and hash come from the /approvals listing the person read, never from the draft as it is now.
+                if len(args) < 3 or not args[1].isdigit():
+                    raise DispatchError("usage: /approve <draft_id> <revision> <hash>, as /approvals shows them")
+                d = await athena.dispatcher.approve(args[0], operator.id, revision=int(args[1]), content_hash=args[2], via=via)
                 await say(f"Approved {d.id} r{d.revision} as {operator.id}: now **{d.status}**.")
             else:
                 await athena.dispatcher.reject(args[0], operator.id, note=" ".join(args[1:]), via=via)
@@ -71,13 +86,19 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
                 raise ValueError(f"unknown case {args[0]}")
             await say("```json\n" + json.dumps(snap, indent=1, default=str)[:15000] + "\n```")
         elif name == "work":
-            result = await athena.work_case(args[0], listener=listener)
+            if not scope.allows_case(case_snapshot(athena, args[0])["case"]):
+                raise ValueError(f"unknown case {args[0]}")
+            # A person works the case with their own view, not Athena's: its tool results stream back to them. What it
+            # may change follows their role's right to work cases (checked above), the same for everyone with it,
+            # whatever products they see; drafts it makes name them, so they wait for a person like any they ask for.
+            ctx = None if who is None else ToolContext(origin=via, operator=who.id, case_id=args[0], extra={"work": True})
+            result = await athena.work_case(args[0], listener=listener, ctx=ctx)
             return "end_turn" if result is None else result.stop_reason
         elif name == "tick":
             stats = await athena.tick(wait=True, force_poll=True)
             await say(f"Cycle complete: {stats}")
         elif name == "briefing":
-            await say(daily_briefing(athena))
+            await say(daily_briefing(athena, scope=scope))
         else:
             await say("Commands: " + ", ".join(f"/{n}" for n, _, _ in COMMANDS))
     except (DispatchError, ValueError, IndexError) as e:

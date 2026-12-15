@@ -45,7 +45,9 @@ class FakeMattermost:
             return httpx.Response(200, json={"id": "BOT"})
         if path.startswith("/users/"):
             uid = path.rsplit("/", 1)[-1]
-            return httpx.Response(200, json={"id": uid, "email": {"mmagent": "agent@example.com"}.get(uid, "")})
+            email = "agent@example.com" if uid in ("mmagent", "mmunverified", "mmguest") else ""
+            return httpx.Response(200, json={"id": uid, "email": email, "email_verified": uid != "mmunverified",
+                                             "roles": "system_guest" if uid == "mmguest" else "system_user"})
         if path.endswith("/thread") or path.endswith("/posts"):
             return httpx.Response(200, json=self.thread)
         return httpx.Response(200, json={})
@@ -95,7 +97,7 @@ async def test_case_threads_and_cards(tmp_path):
     actions = card["props"]["attachments"][0]["actions"]
     assert [a["name"] for a in actions] == ["Approve", "Reject"]
     assert actions[0]["integration"] == {"url": "http://127.0.0.1:8088/webhooks/mattermost",
-                                         "context": {"action": "athena_approve", "value": f"{d.id}:{d.revision}", "token": ACTION_TOKEN}}
+                                         "context": {"action": "athena_approve", "value": f"{d.id}:{d.revision}:{d.content_hash[:16]}", "token": ACTION_TOKEN}}
     assert f"/drafts/{d.id}" in card["props"]["attachments"][0]["text"]  # Edit in console
     with athena.db.session() as s:
         assert s.get(Case, case_id).meta["mattermost"]["ts"] == "post1"
@@ -107,13 +109,13 @@ async def test_buttons_go_through_the_dispatcher(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
     with pytest.raises(PermissionError):
-        await act(bot, "mmlead", "athena_approve", f"{d.id}:{d.revision}", token="forged")
-    await act(bot, "mmjunior", "athena_approve", f"{d.id}:{d.revision}")
+        await act(bot, "mmlead", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}", token="forged")
+    await act(bot, "mmjunior", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     assert "may not approve L3" in fake.of("POST", "/posts/ephemeral")[-1]["post"]["message"]
-    await act(bot, "mmstranger", "athena_approve", f"{d.id}:{d.revision}")
+    await act(bot, "mmstranger", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     assert "isn't mapped" in fake.of("POST", "/posts/ephemeral")[-1]["post"]["message"]
-    await act(bot, "mmlead", "athena_approve", f"{d.id}:{d.revision}")
-    await act(bot, "mmlead", "athena_approve", f"{d.id}:{d.revision}")  # a double click
+    await act(bot, "mmlead", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
+    await act(bot, "mmlead", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")  # a double click
     assert athena.dispatcher.get(d.id).status == "sent"
     assert len([x for x in athena.connectors.get("desk").sent if x.draft_id == d.id]) == 1
     patch = fake.of("PUT", "/posts/post2/patch")[-1]
@@ -123,10 +125,17 @@ async def test_buttons_go_through_the_dispatcher(tmp_path):
         assert s.scalars(select(AuditEvent).where(AuditEvent.action == "approval.unmapped_user")).one().actor == "mattermost:mmstranger"
 
 
+async def test_an_unverified_or_guest_email_is_not_the_account_with_that_email(tmp_path):
+    athena, bot, fake = build(tmp_path)
+    assert (await bot.principal("mmagent")).id == "agent"
+    assert await bot.principal("mmunverified") is None  # anyone can type an address Mattermost never checked
+    assert await bot.principal("mmguest") is None  # a guest from outside the team
+
+
 async def test_email_mapping_and_reject_with_a_reason(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
-    await act(bot, "mmagent", "athena_reject", f"{d.id}:{d.revision}")
+    await act(bot, "mmagent", "athena_reject", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     dialog = fake.of("POST", "/actions/dialogs/open")[-1]
     assert dialog["trigger_id"] == "trig" and dialog["dialog"]["callback_id"] == "athena_reject"
     submit = {"type": "dialog_submission", "callback_id": "athena_reject", "user_id": "mmagent", "state": dialog["dialog"]["state"],
@@ -137,7 +146,7 @@ async def test_email_mapping_and_reject_with_a_reason(tmp_path):
     with athena.db.session() as s:
         a = s.scalars(select(Approval).where(Approval.draft_id == d.id)).one()
         assert (a.approver, a.note, a.via) == ("agent", "Wrong product", "mattermost")
-    forged = {**submit, "state": json.dumps({"value": f"{d.id}:{d.revision}", "token": "nope"})}
+    forged = {**submit, "state": json.dumps({"value": f"{d.id}:{d.revision}:{d.content_hash[:16]}", "token": "nope"})}
     with pytest.raises(PermissionError):
         await bot.handle_webhook(json.dumps(forged).encode(), {"content-type": "application/json"})
 

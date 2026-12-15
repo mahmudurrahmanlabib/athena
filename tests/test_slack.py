@@ -26,6 +26,8 @@ from conftest import FakeClient, make_config, message_event, response, text_bloc
 SECRET = "slack-signing-secret"
 CHANNELS = {"#support": "CSUP", "#alerts": "CALR"}
 EMAILS = {"UAGT": "Agent@Example.com", "UX": "stranger@example.com"}
+# Slack's own facts about a user (users.info), beside the email: guests, people from other organizations.
+USER_FACTS: dict[str, dict[str, Any]] = {}
 
 
 class FakeSlack:
@@ -48,7 +50,8 @@ class FakeSlack:
             self.n += 1
             return httpx.Response(200, json={"ok": True, "channel": CHANNELS.get(body["channel"], body["channel"]), "ts": f"100.{self.n:04d}"})
         if method == "users.info":
-            return httpx.Response(200, json={"ok": True, "user": {"id": body["user"], "profile": {"email": EMAILS.get(body["user"])}}})
+            return httpx.Response(200, json={"ok": True, "user": {"id": body["user"], "profile": {"email": EMAILS.get(body["user"])},
+                                                                  **USER_FACTS.get(body["user"], {})}})
         if method == "conversations.replies":
             return httpx.Response(200, json={"ok": True, "messages": self.replies})
         if method == "conversations.history":
@@ -144,7 +147,7 @@ async def test_each_case_gets_one_thread(tmp_path):
     assert card["thread_ts"] == "100.0001" and card["channel"] == "CSUP"
     buttons = card["blocks"][-1]["elements"]
     assert [b["text"]["text"] for b in buttons] == ["Approve", "Reject", "Edit in console"]
-    assert buttons[0]["value"] == f"{d.id}:{d.revision}" and buttons[2]["url"].endswith(f"/drafts/{d.id}")
+    assert buttons[0]["value"] == f"{d.id}:{d.revision}:{d.content_hash[:16]}" and buttons[2]["url"].endswith(f"/drafts/{d.id}")
     with athena.db.session() as s:
         assert s.get(Case, case_id).meta["slack"] == {"connector": "slack", "channel": "CSUP", "ts": "100.0001", "asked_for": "#support"}
 
@@ -168,7 +171,7 @@ async def test_each_case_gets_one_thread(tmp_path):
 async def test_approve_button_goes_through_the_dispatcher(tmp_path):
     athena, bot, fake = build(tmp_path)
     case_id, d = await draft_on_case(athena)
-    await click(bot, "ULEAD", "athena_approve", f"{d.id}:{d.revision}")
+    await click(bot, "ULEAD", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     assert athena.dispatcher.get(d.id).status == "sent"
     assert [x.body for x in athena.connectors.get("desk").sent][-1].startswith("Hi Priya")
     with athena.db.session() as s:
@@ -186,15 +189,18 @@ async def test_a_stale_revision_is_refused(tmp_path):
     assert athena.dispatcher.get(d.id).status == "pending"
     assert "stale approval" in fake.of("chat.postEphemeral")[-1]["text"]
     newer = athena.dispatcher.edit(d.id, body="Hi Priya, fixed.", editor="lead")
-    await click(bot, "ULEAD", "athena_approve", f"{d.id}:{d.revision}")  # the old card, after an edit
+    await click(bot, "ULEAD", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")  # the old card, after an edit
     assert "superseded" in fake.of("chat.postEphemeral")[-1]["text"]
+    assert athena.dispatcher.get(newer.id).status == "pending"
+    await click(bot, "ULEAD", "athena_approve", f"{newer.id}:{newer.revision}")  # a card from before buttons carried the hash
+    assert "stale approval" in fake.of("chat.postEphemeral")[-1]["text"]
     assert athena.dispatcher.get(newer.id).status == "pending"
 
 
 async def test_unmapped_users_cannot_approve_and_are_audited(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
-    await click(bot, "UX", "athena_approve", f"{d.id}:{d.revision}")
+    await click(bot, "UX", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     assert athena.dispatcher.get(d.id).status == "pending"
     note = fake.of("chat.postEphemeral")[-1]
     assert note["user"] == "UX" and "isn't mapped" in note["text"]
@@ -206,16 +212,36 @@ async def test_unmapped_users_cannot_approve_and_are_audited(tmp_path):
 async def test_email_maps_a_user_without_a_listed_id(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
-    await click(bot, "UAGT", "athena_approve", f"{d.id}:{d.revision}")
+    await click(bot, "UAGT", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     assert athena.dispatcher.get(d.id).status == "sent"
     with athena.db.session() as s:
         assert s.scalars(select(Approval).where(Approval.draft_id == d.id)).one().approver == "agent"
 
 
+async def test_a_guest_with_an_admins_email_is_not_the_admin(tmp_path, monkeypatch):
+    athena, bot, fake = build(tmp_path)
+    athena.config.reviewers.append(Reviewer(id="ada", name="Ada Admin", role="admin", max_level=5, token="t",
+                                            email="ada@example.com", slack_user_id="UADA"))
+    others = {"UGUEST": {"is_restricted": True}, "USINGLE": {"is_ultra_restricted": True}, "USTRANGE": {"is_stranger": True},
+              "UCONNECT": {"team_id": "TOTHER"}, "UIMPOSTOR": {"team_id": "THOME"}, "UNEW": {"team_id": "THOME"}}
+    monkeypatch.setattr("test_slack.USER_FACTS", others)
+    monkeypatch.setattr("test_slack.EMAILS", {**EMAILS, **{u: "ada@example.com" for u in others}})
+    # The app learns its own workspace from the events Slack sends it.
+    await send(bot, {"type": "event_callback", "event_id": "EvTeam", "event": {"type": "reaction_added", "user": "UADA"},
+                     "authorizations": [{"user_id": "UBOT", "is_bot": True, "team_id": "THOME"}]})
+    for user in ("UGUEST", "USINGLE", "USTRANGE", "UCONNECT"):  # Slack says they're a guest or from elsewhere
+        assert await bot.principal(user) is None, user
+    # A full member with that email is still not Ada: her account is linked to her own Slack user.
+    assert await bot.principal("UIMPOSTOR") is None
+    assert (await bot.principal("UADA")).id == "ada"
+    athena.config.reviewers[-1] = athena.config.reviewers[-1].model_copy(update={"slack_user_id": None})
+    assert (await bot.principal("UNEW")).id == "ada"  # with no Slack user linked, a member's verified email still maps
+
+
 async def test_level_is_checked_server_side(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
-    await click(bot, "UJUN", "athena_approve", f"{d.id}:{d.revision}")
+    await click(bot, "UJUN", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     assert athena.dispatcher.get(d.id).status == "pending"
     assert "may not approve L3" in fake.of("chat.postEphemeral")[-1]["text"]
 
@@ -224,7 +250,7 @@ async def test_a_double_click_sends_once(tmp_path):
     athena, bot, fake = build(tmp_path)
     _, d = await draft_on_case(athena)
     p = {"type": "block_actions", "user": {"id": "ULEAD"}, "container": {"channel_id": "CSUP", "message_ts": "100.0002"},
-         "actions": [{"action_id": "athena_approve", "value": f"{d.id}:{d.revision}"}]}
+         "actions": [{"action_id": "athena_approve", "value": f"{d.id}:{d.revision}:{d.content_hash[:16]}"}]}
     body = urlencode({"payload": json.dumps(p)}).encode()
     await bot.handle_webhook(body, signed(body, json_body=False))
     await bot.handle_webhook(body, signed(body, json_body=False))
@@ -237,7 +263,7 @@ async def test_a_double_click_sends_once(tmp_path):
 async def test_reject_asks_for_a_reason(tmp_path):
     athena, bot, fake = build(tmp_path)
     case_id, d = await draft_on_case(athena)
-    await click(bot, "ULEAD", "athena_reject", f"{d.id}:{d.revision}")
+    await click(bot, "ULEAD", "athena_reject", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
     view = fake.of("views.open")[-1]
     assert view["trigger_id"] == "trig-1" and athena.dispatcher.get(d.id).status == "pending"
     submit = {"type": "view_submission", "user": {"id": "ULEAD"},
@@ -322,6 +348,20 @@ async def test_dms_are_answered_and_bots_are_ignored(tmp_path):
                          "authorizations": [{"user_id": "UBOT", "is_bot": True}], "event": event})
     await send(bot, dm)  # the same event again
     assert len(fake.calls) == before
+
+
+async def test_an_unmapped_users_dm_answer_hides_contact_details(tmp_path):
+    athena, bot, fake = build(tmp_path, script=[response(text_block("Priya is priya@example.com, +1 555 123 4567.")),
+                                                response(text_block("Priya is priya@example.com, +1 555 123 4567."))])
+
+    def dm(user: str, ts: str) -> dict[str, Any]:
+        return {"type": "event_callback", "event_id": f"EvDM{ts}", "authorizations": [{"user_id": "UBOT", "is_bot": True}],
+                "event": {"type": "message", "channel_type": "im", "user": user, "text": "who is priya?", "ts": ts, "channel": "D1"}}
+
+    await send(bot, dm("UX", "400.0001"))  # nobody known: answered like a channel, contact details hidden
+    assert fake.of("chat.update")[-1]["text"] == "Priya is [email], [phone]."
+    await send(bot, dm("ULEAD", "400.0002"))  # Lena's own DM shows what she may see
+    assert "priya@example.com" in fake.of("chat.update")[-1]["text"]
 
 
 async def test_asks_are_rate_limited(tmp_path):

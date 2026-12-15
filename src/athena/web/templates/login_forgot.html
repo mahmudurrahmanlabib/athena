@@ -1,0 +1,38 @@
+{% extends "signin_base.html" %}
+{% block title %}Forgot your password{% endblock %}
+{% block content %}
+{#- admins: every enabled Admin, by name only (never their emails). Admins without a name aren't listed one by one. -#}
+{%- set named = admins|selectattr('name')|list %}
+{%- set rows = named or [{'name': ''}] %}
+{%- set one = named[0].name if named|length == 1 and admins|length == 1 else none %}
+{%- set first = one.split()[0] if one else none %}
+<div class="signin-form wide">
+  <span class="tile xl accent">{{ ui.icon('key', 26) }}</span>
+  <div class="signin-head">
+    <h1>{% if admins|length > 1 %}Ask an admin to reset your password{% else %}Ask your admin to reset your password{% endif %}</h1>
+    {% if admins %}
+    <p>For your security, passwords can't be reset from this page or by email. {% if one %}Your admin, {{ one }}, can{% elif admins|length > 1 %}Any of your admins can{% else %}Your admin can{% endif %} give you a new temporary password; you'll choose your own the next time you sign in.</p>
+    {% else %}
+    <p>For your security, passwords can't be reset from this page or by email. Athena has no admin yet: whoever installed it creates the first one with the setup link from the server's log.</p>
+    {% endif %}
+  </div>
+  {% if admins %}
+  <section class="card tight stack" aria-label="Message to your admin">
+    {% for a in rows %}
+    <div class="who-line">{% if a.name %}{{ ui.avatar(a, 36, photo=false) }}{% else %}<span class="tile round">{{ ui.icon('user', 18) }}</span>{% endif %}<span class="row-main"><span class="row-title">To {{ a.name or 'your admin' }}</span><span class="row-meta">Admin{% if admins|length == 1 %} · the only person who can reset it{% endif %}</span></span></div>
+    {% endfor %}
+    {% if named and admins|length > named|length %}<p class="note mb-0">{{ admins|length - named|length }} more admin{{ 's' if admins|length - named|length != 1 }} can reset it too.</p>{% endif %}
+    <div class="well" id="admin-message">
+      <p>Hi{% if first %} {{ first }}{% endif %}, I can't sign in to Athena. Could you reset my password?{% if email %} My sign-in email is <b>{{ email }}</b>.{% endif %}</p>
+      <p class="mb-0">It's in Settings → People → Reset password. Athena shows you a new temporary password once; please share it with me directly. Thanks!</p>
+    </div>
+  </section>
+  <div class="stack">
+    <button type="button" class="primary lg block" data-copy-from="#admin-message" data-copied="Copied. Now paste it to {{ first or 'your admin' }}" data-copied-note="#copy-help" aria-live="polite">{{ ui.icon('copy', 18) }}<span data-label>Copy a message to your admin</span></button>
+    <p class="field-hint" id="copy-help" style="text-align:center" data-after="Send it in Slack, chat or wherever you usually reach {{ first or 'your admin' }}.">Copies the message above, ready to paste.</p>
+  </div>
+  {% if totp_allowed %}<div class="signin-note">{{ ui.icon('smartphone', 18) }}<span>Lost the phone you use for two-factor sign-in? {{ first or 'Your admin' }} can turn two-factor off for you too.</span></div>{% endif %}
+  {% endif %}
+  <a class="btn ghost" href="/login" style="align-self:center">{{ ui.icon('chevron-left', 16, stroke=2.2) }}Back to sign in</a>
+</div>
+{% endblock %}

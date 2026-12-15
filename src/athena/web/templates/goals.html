@@ -1,0 +1,205 @@
+{% extends layout %}
+{#- Design 07b, "Goals and daily quests" for one project. Everything is counted from records (goals.py).
+    Two contexts (web/goals.py): the console page /goals (base.html: page head, content, forms save and come back with a
+    callout) and the last step of the "Athena's routines" flow (?flow=setup: routines_layout.html, the step list and
+    the wizard footer). Leads and admins set goals and the leaderboard; everyone sees the project's numbers and works
+    their own quests. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Goals · {{ project_name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
+{% if in_flow and lead %}
+{% set back_url = '/routines/' ~ product.slug ~ '/tech-watch?flow=setup' %}
+{% if rows %}{% set continue_label = 'Go on duty' %}{% set continue_url = '/' %}
+{% else %}{% set continue_label = 'Save goals and go on duty' %}{% set continue_form = 'setup-form' %}{% set skip_url = '/' %}{% set skip_label = 'Set goals later' %}{% endif %}
+{% endif %}
+{% set self_url = ('/routines/' ~ product.slug|urlencode ~ '/goals?flow=setup') if in_flow else ('/goals?project=' ~ product.slug|urlencode) %}
+{% set back_here = self_url ~ ('&who=' ~ who|urlencode if who else '') ~ ('&period=' ~ period if period != 'week' else '') %}
+{% set kind_icons = {'approval': 'check-circle', 'sla': 'clock', 'followup': 'send', 'knowledge': 'shield-check', 'work': 'sparkles', 'release': 'git-branch'} %}
+{% macro switch(name, on, label) -%}
+<button class="gl-switch" type="submit" role="switch" aria-checked="{{ 'true' if on else 'false' }}" name="{{ name }}" value="{{ 'off' if on else 'on' }}" aria-label="{{ label }}"><span aria-hidden="true"></span></button>
+{%- endmacro %}
+{% macro keep() -%}
+<input type="hidden" name="token" value="{{ csrf }}">{% if in_flow %}<input type="hidden" name="flow" value="setup">{% endif %}<input type="hidden" name="who" value="{{ who }}"><input type="hidden" name="period" value="{{ period }}">
+{%- endmacro %}
+{% block flow_card %}
+<div class="card violet rt-note">
+  <span class="rt-note-title">{{ ui.icon('target', 16) }}Counted, not estimated</span>
+  <span>Every goal and point comes from records. The model writes none of the numbers, and scores never change a level.</span>
+</div>
+{% endblock %}
+{% block content %}
+<div class="cp-page">
+{% call ui.page_head("Goals and daily quests", "Set what good looks like. Athena measures it from records she already keeps and turns each day's real work into a short list of quests. Outcomes count, never volume.", kicker="Team · " ~ project_name) %}
+  {% if picker %}
+  <nav class="seg cp-projects" aria-label="Product">
+    {% for x in choices %}<a href="/goals?project={{ x.slug|urlencode }}"{% if x.id == product.id %} aria-current="true"{% endif %}>{{ ui.project_tile(x, 18) }}{{ x.name or x.slug }}</a>{% endfor %}
+  </nav>
+  {% endif %}
+{% endcall %}
+{% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done'), 'ok', role='status') }}{% endif %}
+
+<div class="cp-split">
+  <section class="card cp-card" id="goals" aria-labelledby="goals-h">
+    <div class="card-head">
+      <h2 id="goals-h">Goals</h2>
+      <div class="cluster">
+        {% if lead %}
+        <details class="menu gl-whom">
+          <summary class="btn sm">{% if person %}{{ ui.avatar(person, 20) }}{{ 'You' if person.id == me.id else person.display_name }}{% else %}{{ ui.project_tile(product, 20) }}{{ project_name }} team{% endif %}{{ ui.icon('chevron-down', 16) }}<span class="sr-only">: whose numbers</span></summary>
+          <div class="menu-pop">
+            <span class="menu-head"><b>Whose numbers</b>The team, or one person's own cases</span>
+            <a href="{{ self_url }}&amp;who=team&amp;period={{ period }}"{% if who == 'team' %} aria-current="true"{% endif %}>{{ ui.project_tile(product, 20) }}{{ project_name }} team</a>
+            {% for x in people %}<a href="{{ self_url }}&amp;who={{ x.id|urlencode }}&amp;period={{ period }}"{% if who == x.id %} aria-current="true"{% endif %}>{{ ui.avatar(x, 20) }}{{ 'You' if x.id == me.id else x.display_name }}</a>{% endfor %}
+          </div>
+        </details>
+        {% elif people %}
+        <nav class="seg" aria-label="Whose numbers">
+          <a href="{{ self_url }}&amp;who={{ me.id|urlencode }}&amp;period={{ period }}"{% if who == me.id %} aria-current="true"{% endif %}>You</a>
+          <a href="{{ self_url }}&amp;who=team&amp;period={{ period }}"{% if who == 'team' %} aria-current="true"{% endif %}>Team</a>
+        </nav>
+        {% endif %}
+        <nav class="seg" aria-label="Period">
+          {% for key in periods %}<a href="{{ self_url }}&amp;who={{ who|urlencode }}&amp;period={{ key }}"{% if period == key %} aria-current="true"{% endif %}>{{ key|capitalize }}</a>{% endfor %}
+        </nav>
+      </div>
+    </div>
+    <div class="gl-who">
+      {% if person %}{{ ui.avatar(person, 40) }}<span><b>{{ person.display_name }}</b><span class="muted">{{ person.role|replace('_', ' ')|capitalize }} · from their own cases</span></span>
+      {% else %}{{ ui.project_tile(product, 40) }}<span><b>{{ project_name }} team</b><span class="muted">{% if team_count %}{{ team_count }} {{ 'person works' if team_count == 1 else 'people work' }} this product{% else %}Nobody is assigned to this product yet{% endif %}</span></span>{% endif %}
+      <span class="gl-period">{{ ui.icon('calendar', 14) }}{{ period_label }}</span>
+    </div>
+    {% if rows %}
+    <ul class="list gl-list">
+      {% for r in rows %}
+      <li class="gl-row{% if not r.enabled %} off{% endif %}">
+        {% if lead %}<form method="post" action="{{ goals_base }}/{{ r.id }}" class="gl-toggle">{{ keep() }}<input type="hidden" name="enabled_form" value="1">{{ switch('enabled', r.enabled, r.name) }}</form>{% endif %}
+        <div class="gl-body">
+          <div class="gl-line">
+            <span class="gl-name"><b>{{ r.name }}</b><span class="muted">{{ r.src }}</span></span>
+            <span class="gl-nums">
+              {% if lead %}
+              <details class="gl-target"><summary class="btn sm">{{ r.target_text }}{{ ui.icon('chevron-down', 14) }}</summary>
+                <form method="post" action="{{ goals_base }}/{{ r.id }}" class="gl-target-form">
+                  {{ keep() }}
+                  <label class="sr-only" for="t-{{ r.id }}">Target for {{ r.name }}</label>
+                  <input type="text" id="t-{{ r.id }}" name="target" inputmode="decimal" value="{{ r.target|round(1)|replace('.0', '') }}" size="6">
+                  <span class="muted">{{ {'min': 'minutes', 'h': 'hours', '%': '%', 'score': 'of 5', 'count': 'a week'}[r.unit] }}</span>
+                  <button class="sm primary">Save</button><button class="sm ghost" name="remove" value="1">Remove</button>
+                </form>
+              </details>
+              {% else %}<span class="tag">{{ r.target_text }}</span>{% endif %}
+              <span class="muted">Was {{ r.base_text }}</span>
+            </span>
+          </div>
+          <div class="gl-bar"><span class="progress{% if r.good %} ok{% endif %}" role="progressbar" aria-label="{{ r.name }} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ r.pct }}"><span style="width:{{ r.pct }}%"></span></span><span class="gl-now{% if r.good and r.enabled %} ok{% endif %}">{{ r.now_text }}</span></div>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if lead and addable %}
+    <details class="fold cp-fold">
+      <summary>{{ ui.icon('plus', 16) }}<span>Add a goal from a metric</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+      <form class="fold-body cp-form-row" method="post" action="{{ goals_base }}/add">
+        {{ keep() }}
+        <div class="field"><label class="field-label" for="gl-metric">Metric</label><select id="gl-metric" name="metric">{% for m in addable %}<option value="{{ m.key }}">{{ m.name }}</option>{% endfor %}</select></div>
+        {{ ui.field('Target', 'target', id='gl-new-target', placeholder='The usual one', hint='Minutes, hours, a percentage, a 1-5 score, or a count a week.') }}
+        <div class="cp-form-end"><button class="primary">Add goal</button></div>
+      </form>
+    </details>
+    {% endif %}
+    <p class="card-foot">{{ rows|selectattr('enabled')|list|length }} goal{{ 's' if rows|selectattr('enabled')|list|length != 1 }} on · each person sees their own</p>
+    {% elif lead %}
+    <form id="setup-form" method="post" action="{{ goals_base }}/setup">
+      {{ keep() }}
+      <p class="muted cp-mt-0">No goals yet. These are the ones Athena can measure from records; keep the ones you want and set their targets.</p>
+      <ul class="list gl-list">
+        {% for m in suggested %}
+        <li class="gl-row">
+          {{ ui.toggle('metric', checked=m.key != 'issues_verified', value=m.key, aria_label=m.name, id='s-' ~ m.key) }}
+          <div class="gl-body"><div class="gl-line">
+            <span class="gl-name"><label for="s-{{ m.key }}"><b>{{ m.name }}</b></label><span class="muted">{{ m.src }}</span></span>
+            <span class="gl-nums gl-target-in"><label class="sr-only" for="st-{{ m.key }}">Target for {{ m.name }}</label><input type="text" id="st-{{ m.key }}" name="target_{{ m.key }}" value="{{ default_targets[m.key]|round(1)|replace('.0', '') }}" inputmode="decimal" size="5"><span class="muted">{{ {'min': 'minutes or less', 'h': 'hours or less', '%': ('% or less' if m.better == 'lower' else '% or more'), 'score': 'of 5 or more', 'count': 'a week'}[m.unit] }}</span></span>
+          </div></div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% if not in_flow %}<div class="card-foot"><span>You can change targets and add goals later.</span><button class="primary">Save goals</button></div>{% endif %}
+    </form>
+    {% else %}
+    {{ ui.empty('No goals yet', "An admin or lead sets this product's goals. Your quests below still come from today's work.", 'target') }}
+    {% endif %}
+  </section>
+
+  <aside class="card accent cp-card gl-points" aria-labelledby="pts-h">
+    <h2 id="pts-h">{{ ui.icon('star', 16) }} Quality over volume</h2>
+    <p class="muted">Points come from outcomes the records can prove. Rushing a yes earns nothing; editing a draft never costs points.</p>
+    <ul class="list">
+      {% for key, label, pts in points %}{% if key != 'confirmed' or csat_on %}<li class="row"><span class="row-main"><span class="row-title">{{ label }}</span></span><span class="row-end">{% if pts > 0 %}{{ ui.tag('+' ~ pts, 'ok') }}{% else %}{{ ui.tag('taken back', 'bad') }}{% endif %}</span></li>{% endif %}{% endfor %}
+      {% for label in no_points %}<li class="row"><span class="row-main"><span class="row-title gl-zero">{{ label }}</span></span><span class="row-end">{{ ui.tag('0', 'muted') }}</span></li>{% endfor %}
+    </ul>
+  </aside>
+</div>
+
+<div class="cp-split">
+  <section class="card cp-card" id="quests" aria-labelledby="quests-h">
+    <div class="card-head gl-qhead">
+      <span class="gl-qwho">{{ ui.avatar(quester, 40) }}<span><h2 id="quests-h">{{ 'Your' if mine else quester.display_name ~ "'s" }} quests for today</h2><span class="muted">{% if quests_where_href %}<a href="{{ quests_where_href }}">{{ quests_where }}</a>{% else %}{{ quests_where }}{% endif %}</span></span></span>
+      <span class="gl-qnums"><b>{{ earned }} pts</b> earned today<span class="muted">{{ offer }} pts on offer · {{ left }} quest{{ 's' if left != 1 }} left</span></span>
+    </div>
+    {% if quests %}
+    {{ ui.progress(quests|selectattr('done')|list|length, quests|length, label='Quests done') }}
+    <ul class="list gl-quests">
+      {% for q in quests %}
+      <li class="gl-quest{% if q.done %} done{% endif %}">
+        <span class="tile{% if q.done %} ok{% elif q.urgent %} warn{% endif %}">{{ ui.icon('check' if q.done else kind_icons.get(q.kind, 'circle'), 16) }}</span>
+        <span class="gl-qbody">
+          <span class="gl-qtitle">{{ q.title }}{% if q.done %} {{ ui.pill('Done', 'ok') }}{% elif q.status == 'snoozed' %} {{ ui.pill('Snoozed', 'warn') }}{% endif %}</span>
+          <span class="muted">{% if q.meta %}{{ q.meta }} · {% endif %}<span class="{{ 'gl-due' if q.urgent else '' }}">{{ q.due }}</span> · {% if q.points %}+{{ q.points }} {{ q.when or 'pts' }}{% else %}no points on its own{% endif %}</span>
+        </span>
+        <span class="gl-qact">
+          {% if q.href and not q.done %}<a class="btn sm" href="{{ q.href }}">Open</a>{% endif %}
+          {% if mine and not q.done %}
+          <form method="post" action="/quests/{{ q.id }}/{{ 'unsnooze' if q.status == 'snoozed' else 'snooze' }}"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="next" value="{{ back_here }}"><button class="sm ghost">{{ 'Unsnooze' if q.status == 'snoozed' else 'Snooze' }}</button></form>
+          <form method="post" action="/quests/{{ q.id }}/done"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="next" value="{{ back_here }}"><button class="sm ok">Done</button></form>
+          {% endif %}
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    {{ ui.empty('Nothing waiting for ' ~ ('you' if mine else quester.display_name) ~ ' right now', 'Quests come from real work: drafts to review, first responses due, follow-ups going out, knowledge to verify.', 'check-circle') }}
+    {% endif %}
+    <p class="card-foot">A quest is done when the record says so. Each draft opens with its text and sources before anyone approves it.</p>
+  </section>
+
+  <section class="card cp-card gl-streak" aria-labelledby="streak-h">
+    <div class="gl-streak-head"><span class="tile warn">{{ ui.icon('flame', 18) }}</span><span><h2 id="streak-h">{{ streak.days }}-day streak</h2><span class="muted">Working days in a row with a quest done</span></span></div>
+    <ol class="gl-week" style="--days:{{ streak.week|length }}">{% for d in streak.week %}<li class="{% if d.done %}done{% elif d.future %}future{% endif %}{% if d.label == 'Today' %} today{% endif %}"><span aria-hidden="true">{% if d.done %}{{ ui.icon('check', 12, stroke=3) }}{% endif %}</span>{{ d.label }}<span class="sr-only">{{ ': done' if d.done else ': not yet' }}</span></li>{% endfor %}</ol>
+    <p class="gl-week-pts"><b>{{ week_points.total }} pts</b> this week{% set lines = week_points['items']|selectattr('count')|list %}{% if lines %}<span class="muted"> · {% for i in lines %}{{ i.count }} × {{ i.label|lower }}{{ ', ' if not loop.last }}{% endfor %}</span>{% endif %}</p>
+    <h3 class="eyebrow">Badges</h3>
+    <ul class="gl-badges">{% for b in badges %}<li class="{{ 'earned' if b.earned }}"><span class="tile{{ ' ok' if b.earned else ' muted' }}">{{ ui.icon('trophy', 16) }}</span><span><b>{{ b.title }}</b><span class="muted">{{ b.text }}</span></span></li>{% endfor %}</ul>
+  </section>
+</div>
+
+<section class="card" id="leaderboard" aria-labelledby="lb-h">
+  <div class="card-head">
+    <span class="cp-head-text"><h2 id="lb-h">Team leaderboard</h2><span class="muted">Off by default. Weekly outcome points, inside {{ project_name }}'s team only.</span></span>
+    {% if lead %}<form method="post" action="{{ goals_base }}/leaderboard">{{ keep() }}{{ switch('on', board_on, 'Team leaderboard for ' ~ project_name) }}</form>
+    {% else %}{{ ui.pill('On' if board_on else 'Off', 'ok' if board_on else 'muted') }}{% endif %}
+  </div>
+  {% if board_on %}
+  {% if board %}
+  <ol class="list gl-board">{% for r in board %}<li class="row"><span class="gl-rank">{{ r.rank }}</span>{{ ui.avatar({'id': r.id, 'name': r.name}, 32) }}<span class="row-main"><span class="row-title">{{ r.name }}</span></span><span class="row-end"><b>{{ r.points }}</b> pts</span></li>{% endfor %}</ol>
+  {% elif lead or on_project %}
+  {{ ui.empty('No support engineers on this product yet', 'The board ranks support engineers who work ' ~ project_name ~ '.', 'users') }}
+  {% else %}
+  <p class="muted">Only {{ project_name }}'s team sees this board.</p>
+  {% endif %}
+  {% endif %}
+  <p class="card-foot">Only people on {{ project_name }} see it. Leads and admins aren't ranked against the people they lead, and there is no company-wide board.</p>
+</section>
+{% call ui.dev_details() %}
+<p>Goals live in the <code>goals</code> table, one per metric and product. <code>GET /api/goals/{{ product.slug }}?period=week</code> returns them measured; <code>GET /api/me/quests</code> returns today's quests (also on the morning page), and <code>POST /api/me/quests/{id}/snooze|unsnooze|done</code> acts on one. Quests share the <code>quest_log</code> rows of the Slack briefing.</p>
+{% endcall %}
+</div>
+{% endblock %}

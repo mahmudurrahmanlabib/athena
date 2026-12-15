@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+{#- A7 · Your morning (design: AgentMorning), web/agent.py. `m` is morning.morning() (contract C1): every number is
+    counted from records. Each draft opens on its own page with its text and sources before Approve (no bulk approve). -#}
+{% import "_ui.html" as ui %}
+{% block title %}Your morning{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/agent.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/agent.js?v={{ static_v() }}" defer></script>{% endblock %}
+{% block main_class %}ag-morning{% endblock %}
+{% block content %}
+{%- set pmap = {} %}{% for pr in m.projects %}{% set _ = pmap.update({pr.id: pr}) %}{% endfor %}
+{%- set n = m.needs_you_total %}
+{%- set where = ('on ' ~ pmap[m.project_id].name) if m.project_id and m.project_id in pmap else 'today' %}
+
+<section class="ag-today" aria-label="Today">
+  <div class="ag-today-main">
+    <span class="kicker-line">{{ date_label }}</span>
+    <h1>{{ m.greeting }}{% if m.first_name %}, {{ m.first_name }}{% endif %}</h1>
+    <p class="ag-headline">{% if n %}<b>{{ n }} thing{{ 's need' if n != 1 else ' needs' }} you {{ where }}</b> · about {{ est_label }}{% else %}<b>Nothing needs you {{ where }}</b> · Athena will tell you if that changes{% endif %}</p>
+  </div>
+  <div class="ag-today-side">
+    {% if m.shift.on_shift %}{{ ui.pill('On shift · ' ~ m.shift.local_time, 'ok', dot=true, cls='lg live') }}{% else %}{{ ui.pill('Off shift · ' ~ m.shift.local_time, 'muted', dot=true, cls='lg') }}{% endif %}
+    <span class="ag-side-line">{{ ui.icon('clock', 16) }}{% if m.shift.works_today %}Your shift: {{ m.shift.start }}–{{ m.shift.end }}{% else %}A day off for you{% endif %} · {{ m.shift.timezone|replace('_', ' ') }}</span>
+    {% if briefing %}<span class="ag-side-line meta">{{ ui.brand_tile('slack', 16) }}{% if briefing.sent %}Today's briefing reached your Slack DM at {{ briefing.at }}{% else %}Your briefing goes to your Slack DM at {{ briefing.at }}{% endif %}</span>{% endif %}
+  </div>
+</section>
+
+{% if done == 'auto-send' %}{{ ui.callout("Saved. Your choice applies to the next reply Athena drafts for you.", 'ok') }}
+{% elif done == 'cancelled' %}{{ ui.callout("Cancelled. That reply waits for your Approve like any other.", 'ok') }}
+{% elif done == 'welcome' %}{{ ui.callout("You're set up. This is your morning: it's here every time you sign in.", 'ok', title='Welcome to Athena') }}{% endif %}
+
+{% if setup_left %}
+{% call ui.callout(tone='info', title='Finish setting up') %}<span>{{ setup_left|length }} step{{ 's' if setup_left|length != 1 }} left: {% for s in setup_left %}{{ {'crisp': 'Crisp', 'freescout': 'FreeScout', 'claude': 'your Claude', 'hours': 'working hours', 'slack': 'Slack'}.get(s, s) }}{% if not loop.last %}, {% endif %}{% endfor %}. <a href="/welcome">Continue your setup</a></span>{% endcall %}
+{% endif %}
+
+{% if m.projects|length > 1 %}
+<nav class="seg ag-projects" aria-label="Product">
+  <a href="/project?next=/morning"{% if not m.project_id %} aria-current="page"{% endif %}>{{ ui.icon('layers', 16) }}All products <span class="ag-count{% if not m.project_id %} on{% endif %}">{{ m.needs_you_all }}</span></a>
+  {% for pr in m.projects %}<a href="/project?to={{ pr.id|urlencode }}&amp;next=/morning"{% if pr.id == m.project_id %} aria-current="page"{% endif %}>{{ ui.project_tile(pr, 20) }}{{ pr.name }} <span class="ag-count{% if pr.id == m.project_id %} on{% elif not pr.needs_you %} clear{% endif %}">{{ pr.needs_you }}</span></a>{% endfor %}
+</nav>
+{% endif %}
+
+{% if m.quests %}
+{%- set qdone = m.quests|selectattr('done')|list|length %}
+<div class="ag-progress" aria-label="Today's quests">
+  <span class="ag-progress-title">{{ ui.icon('target', 18) }}Today's quests</span>
+  {{ ui.progress(qdone, m.quests|length, label='Quests done') }}
+  <span>{{ qdone }} of {{ m.quests|length }} done</span>
+  <span>{{ ui.icon('star', 16) }}{{ m.quests|selectattr('done')|sum(attribute='points') }} pts · earned from verified outcomes</span>
+  {% if streak is not none %}<span>{{ ui.icon('flame', 16) }}{% if streak.days %}{{ streak.days }}-day streak{% else %}Streak starts today{% endif %}</span>{% endif %}
+</div>
+{% endif %}
+
+<div class="ag-split">
+  <div class="ag-col">
+    {% for mt in m.meetings[:2] %}
+    <section class="card ag-card tight ag-meeting" aria-label="Meeting">
+      <span class="ag-meeting-time"><b>{{ mt.start_local or '–' }}</b>{% if mt.end_local %}<small>until {{ mt.end_local }}</small>{% endif %}</span>
+      {% if mt.source %}{{ ui.brand_tile(mt.source, 32) }}{% endif %}
+      <span class="row-main"><span class="row-title">{{ mt.title }}</span>{% if mt.remind_local %}<span class="row-meta">{{ ui.icon('bell', 14) }} Athena reminds you at {{ mt.remind_local }}</span>{% endif %}</span>
+      {%- set mins = none %}
+      {%- if mt.start_local and mt.end_local and mt.start_local|length == 5 and mt.end_local|length == 5 %}{% set mins = (mt.end_local[:2]|int * 60 + mt.end_local[3:]|int) - (mt.start_local[:2]|int * 60 + mt.start_local[3:]|int) %}{% endif %}
+      {% if mins and mins > 0 %}<span class="pill muted">{{ mins }} min</span>{% endif %}
+      {% if mt.href %}<a class="btn sm" href="{{ mt.href }}">{{ 'Join' if ('meet.google' in mt.href or 'zoom.us' in mt.href or 'teams.microsoft' in mt.href) else 'Open' }}</a>{% endif %}
+    </section>
+    {% endfor %}
+    {% if not m.meetings and calendar_route %}
+    <section class="card tight fx-note-row" aria-label="Calendar">{{ ui.brand_tile('google-calendar', 32) }}<span class="row-main"><span class="row-title">No calendar yet</span><span class="row-meta">Connect it so your meetings show here and urgent approvals go to someone free.</span></span><a class="btn sm" href="/account/calendar">Connect</a></section>
+    {% endif %}
+
+    <div class="ag-needs-head"><h2>Needs you</h2><span class="meta">Most urgent first{% if m.replies and m.replies.replies %} · You answered {{ m.replies.replies }} in the last 24 h{% if m.replies.median_words %}, median wait {{ m.replies.median_words }}{% endif %}{% endif %}</span></div>
+    {% if not m.needs_you %}
+    <div class="ag-clear">
+      <span class="tile ok round lg">{{ ui.icon('check', 20, stroke=2.4) }}</span>
+      <span class="row-main"><span class="row-title">You're clear {{ 'for now' if not m.project_id else where }}</span><span class="row-meta">Athena keeps watching your inboxes and will tell you if something new needs you.</span></span>
+    </div>
+    {% else %}
+    <ol class="ag-needs">
+      {% for it in m.needs_you %}
+      {%- set pr = pmap.get(it.product_id) %}
+      <li class="ag-need{% if loop.first %} first{% endif %}">
+        <span class="ag-num{% if loop.first %} on{% endif %}" aria-hidden="true">{{ loop.index }}</span>
+        <div class="ag-need-main">
+          <div class="cluster">
+            {% if pr %}<span class="ag-chip">{{ ui.project_tile(pr, 18) }}{{ pr.name }}</span>{% endif %}
+            {% if it.timer %}<span class="ag-timer {{ it.tone }}">{{ ui.icon('alert-triangle' if it.kind == 'incident' else 'clock', 14) }}{{ it.timer }}</span>{% endif %}
+            {% if it.tag %}{{ ui.tag(it.tag, 'muted') }}{% endif %}
+            {% if loop.first %}<span class="ag-start">Start here</span>{% endif %}
+          </div>
+          <h3>{{ it.title }}</h3>
+          <p>{{ it.why }}</p>
+        </div>
+        <div class="ag-need-end">
+          <a class="btn{% if loop.first %} primary{% endif %}" href="{{ it.href }}" aria-label="{{ it.action }}: {{ it.title }}">{{ it.action }}</a>
+          {% if it.link %}<a class="chip chip-ext" href="{{ it.link.url }}" target="_blank" rel="noopener" title="{{ it.link.title }}">{{ it.link.label }} ↗</a>{% endif %}
+          <span class="meta">{{ ui.icon('clock', 14) }}about {{ it.est_minutes }} min</span>
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+    {% if m.needs_you_total > m.needs_you|length %}<p class="muted">And {{ m.needs_you_total - m.needs_you|length }} more. <a href="/approvals">See every approval</a></p>{% endif %}
+    {% endif %}
+  </div>
+
+  <aside class="ag-aside">
+    <section class="card ag-card" aria-labelledby="did-h">
+      <div class="ag-card-head"><div><h2 id="did-h">Athena already did</h2><span class="meta">{{ since_label }}</span></div></div>
+      {% if m.already_done %}
+      <ul class="list">
+        {% for d in m.already_done %}
+        <li class="row">
+          <span class="tile accent">{{ ui.icon({'draft': 'edit', 'case': 'inbox', 'incident': 'link', 'followup': 'clock', 'knowledge': 'book', 'sent': 'send'}.get(d.kind, 'check'), 16) }}</span>
+          <span class="row-main"><span class="row-title">{{ d.title }}</span><span class="row-meta">{{ d.sub }}</span></span>
+          {% if d.href %}<a class="row-end" href="{{ d.href }}" aria-label="View: {{ d.title }}">View</a>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="muted mb-0">Nothing new since then. Athena keeps working while you're away and lists it here.</p>
+      {% endif %}
+    </section>
+
+    {%- set a = m.auto_send %}
+    <section class="card ag-card" aria-labelledby="send-h">
+      <div class="ag-card-head">
+        <h2 id="send-h">Athena sends my replies</h2>
+        {% if not a.permitted %}{{ ui.pill("Not allowed by your admin", 'muted') }}
+        {% elif a.ceiling == 'off' %}{{ ui.pill("Not allowed on your products", 'muted') }}
+        {% else %}{{ ui.pill("Allowed by your admin", 'ok', dot=true) }}{% endif %}
+      </div>
+      <p class="muted">Let Athena send customer replies for you instead of waiting for your Approve.</p>
+      <form method="post" action="/morning/auto-send" class="ag-send" data-autosubmit>
+        <input type="hidden" name="token" value="{{ csrf }}">
+        <div class="choices" role="radiogroup" aria-labelledby="send-h">
+          {{ ui.choice('auto_send', 'off', 'Off · default', 'Every reply waits for you.', a.mine == 'off', disabled=not can_save) }}
+          {{ ui.choice('auto_send', 'routine', 'Routine replies only', 'Verified answers with cited knowledge. No refunds, no promises.', a.mine == 'routine', disabled=(not can_save or not a.permitted or a.ceiling == 'off')) }}
+          {{ ui.choice('auto_send', 'all', 'All my customer replies', 'Athena sends the replies she drafts for your customers, unless one is risky.', a.mine == 'all', disabled=(not can_save or not a.permitted or a.ceiling != 'all')) }}
+        </div>
+        {% if can_save %}<button class="sm" data-autosubmit-button>Save my choice</button>{% endif %}
+      </form>
+      <p class="ag-sendnote">{{ ui.icon('info', 16) }}<span>
+        {%- set drafts = m.needs_you|selectattr('kind', 'equalto', 'draft')|list|length %}
+        {%- if not a.feature_on %}{% if a.mine != 'off' %}Saved. It takes effect when your admin turns on auto-send for this server; until then every reply waits for you.{% else %}Auto-send isn't on for this server yet, so every reply waits for you.{% endif %}
+        {%- elif a.effective == 'off' %}{% if drafts %}{{ drafts }} draft{{ 's are' if drafts != 1 else ' is' }} waiting for your Approve.{% else %}Every reply waits for your Approve.{% endif %}
+        {%- elif a.effective == 'routine' %}Replies that cite only verified knowledge, with no refunds or promises, go out on their own 60 seconds after Athena writes them.{% if a.mine == 'all' %} Your products allow routine replies only.{% endif %}
+        {%- else %}The replies Athena drafts for your customers go out 60 seconds after she writes them, unless one is risky.{% endif %}
+      </span></p>
+      {% if pending_sends %}
+      <h3>About to go out</h3>
+      <ul class="list">
+        {% for s in pending_sends %}
+        <li class="row wrap">
+          <span class="row-main"><span class="row-title">{{ s.case_title or s.case_id }}</span><span class="row-meta">{{ (s.preview or '')[:140] }}</span><span class="row-meta">Sends in <span data-countdown="{{ s.seconds_left }}">{{ s.seconds_left }}</span> s · <a href="/drafts/{{ s.draft_id }}">Read it</a></span></span>
+          <form method="post" action="/morning/auto-sends/{{ s.draft_id|urlencode }}/cancel" class="row-end"><input type="hidden" name="token" value="{{ csrf }}"><button class="danger sm">Cancel</button></form>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <ul class="ag-facts small">
+        <li>{{ ui.icon('shield', 16) }}<span>Refunds, restarts and deletes (L4 and up) always wait for a person, and so do flagged customers and security matters.</span></li>
+        <li>{{ ui.icon('history', 16) }}<span>Replies send 60 seconds after Athena queues them, so you can cancel before then. Each is logged under your name. At most {{ a.daily_cap }} a day.</span></li>
+      </ul>
+    </section>
+  </aside>
+</div>
+{% endblock %}

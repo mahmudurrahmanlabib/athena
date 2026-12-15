@@ -1,0 +1,164 @@
+{% extends "settings_layout.html" %}{% set tab = 'roles' %}
+{#- Settings → Roles & permissions (web/roles_page.py, permissions.py): a row per permission, a column per role, a
+    switch per cell, each role's approval cap. Admins change it; whoever opens the Admin pages may look. Self-contained:
+    its styles and its small script live here. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Roles & permissions{% endblock %}
+{% block head %}
+<style>
+  .rp-wrap { display: flex; flex-direction: column; gap: 24px; }
+  .rp-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--line); border-radius: var(--r); background: var(--glass); }
+  .rp-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 14px; }
+  .rp-table th, .rp-table td { padding: 12px 14px; border-bottom: 1px solid var(--sep); text-align: center; vertical-align: middle; }
+  .rp-table tr:last-child td { border-bottom: 0; }
+  .rp-table thead th { position: sticky; top: 0; background: var(--deep); font-weight: 600; color: var(--tx); }
+  .rp-table thead th small { display: block; font-weight: 400; color: var(--tx-4); font-size: 12px; }
+  .rp-table th[scope="row"], .rp-table .rp-perm { text-align: left; font-weight: 400; width: 46%; }
+  .rp-label { display: block; font-weight: 600; color: var(--tx); }
+  .rp-line { display: block; color: var(--tx-3); font-size: 13px; line-height: 1.4; margin-top: 2px; }
+  .rp-group th { text-align: left; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--tx-4); background: var(--glass-3); padding: 8px 14px; }
+  .rp-admin { color: var(--tx-3); font-size: 13px; white-space: nowrap; }
+  .rp-admin svg { vertical-align: -3px; color: var(--ok-tx); }
+  .rp-cell { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
+  .rp-cell .toggle { gap: 0; }
+  .rp-diff { font-size: 11px; color: var(--warn-tx); }
+  .rp-cell.rp-held .toggle { opacity: .45; }
+  .rp-held-note { font-size: 11px; color: var(--tx-4); }
+  .rp-cell:not(.rp-held) .rp-held-note { display: none; }
+  .rp-cap select { min-height: 34px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--glass-2); color: var(--tx); font: inherit; }
+  .rp-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+  .rp-guard { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; color: var(--tx-2); }
+  .rp-summary { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
+  .rp-summary dt { font-weight: 600; }
+  .rp-summary dd { margin: 0; color: var(--tx-2); }
+  .rp-history { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+  .rp-history li { display: flex; flex-direction: column; gap: 2px; }
+  .rp-history .meta { color: var(--tx-4); font-size: 13px; }
+  .rp-ro { border: 0; margin: 0; padding: 0; min-width: 0; }
+  @media (max-width: 640px) {
+    .rp-summary { grid-template-columns: 1fr; }
+    .rp-table th[scope="row"], .rp-table .rp-perm { width: auto; min-width: 220px; }
+  }
+</style>
+{% endblock %}
+{% block content %}
+{{ ui.page_head("Roles & permissions", "What each role may do. An Admin always has everything; the other three are yours to set. A change applies from everyone’s next click, no restart.") }}
+{% if done %}{{ ui.callout(done ~ ".", 'ok', role='status') }}{% endif %}
+{% if error %}{{ ui.callout(error ~ ".", 'bad', role='alert') }}{% endif %}
+{% if not editable %}{{ ui.callout("Only Admins change these. You can see what each role may do.", 'info', icon='eye') }}{% endif %}
+
+<div class="rp-wrap">
+<form method="post" action="/settings/roles" id="rp-form">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <input type="hidden" name="roles" value="{{ m.roles|join(',') }}">
+  <fieldset class="rp-ro"{% if not editable %} disabled{% endif %}>
+  <legend class="sr-only">Permissions per role</legend>
+  <div class="rp-scroll">
+  <table class="rp-table">
+    <caption class="sr-only">Rows are permissions; columns are roles. The Admin column is fixed.</caption>
+    <thead>
+      <tr>
+        <th scope="col" class="rp-perm">Permission</th>
+        <th scope="col">{{ m.labels.admin }}<small>fixed</small></th>
+        {% for r in m.roles %}<th scope="col">{{ m.labels[r] }}{% if r in m.customized %}<small>changed</small>{% else %}<small>default</small>{% endif %}</th>{% endfor %}
+      </tr>
+    </thead>
+    {% for g in m.groups %}
+    <tbody>
+      <tr class="rp-group"><th scope="rowgroup" colspan="{{ 2 + m.roles|length }}">{{ g.name }}</th></tr>
+      {% for row in g.rows %}
+      <tr data-key="{{ row.key }}">
+        <th scope="row" class="rp-perm"><span class="rp-label" id="rp-l-{{ row.key }}">{{ row.label }}</span><span class="rp-line">{{ row.line }}</span></th>
+        <td><span class="rp-admin">{{ ui.icon('check', 16) }} Always</span></td>
+        {% for r in m.roles %}{% set c = row.cells[r] %}
+        <td>
+          <span class="rp-cell{% if row.changes and not m.change_on[r] %} rp-held{% endif %}" data-role="{{ r }}" data-changes="{{ 1 if row.changes else 0 }}">
+            {{ ui.toggle('perm:' ~ r ~ ':' ~ row.key, c.on, aria_label=m.labels[r] ~ ': ' ~ row.label, id='rp-' ~ r ~ '-' ~ row.key) }}
+            {% if c.on != c.default %}<span class="rp-diff">default {{ 'on' if c.default else 'off' }}</span>{% endif %}
+            <span class="rp-held-note">off while read-only</span>
+          </span>
+        </td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+    {% endfor %}
+    <tbody>
+      <tr class="rp-group"><th scope="rowgroup" colspan="{{ 2 + m.roles|length }}">Approvals</th></tr>
+      <tr>
+        <th scope="row" class="rp-perm"><span class="rp-label">Approval cap</span><span class="rp-line">The highest level the role approves (L3 is one customer reply, L5 deletes and credential rotation). People at a role’s cap move with it; a lower level set for one person stays. Nobody goes above L5.</span></th>
+        <td><span class="rp-admin">L5</span></td>
+        {% for r in m.roles %}{% set c = m.caps[r] %}
+        <td class="rp-cap">
+          <span class="rp-cell">
+            <label class="sr-only" for="rp-cap-{{ r }}">{{ m.labels[r] }}: approval cap</label>
+            <select name="cap:{{ r }}" id="rp-cap-{{ r }}">
+              {% for n in range(0, 6) %}<option value="{{ n }}"{% if n == c.cap %} selected{% endif %}>L{{ n }}{% if n == 0 %} · never{% endif %}</option>{% endfor %}
+            </select>
+            {% if c.cap != c.default %}<span class="rp-diff">default L{{ c.default }}</span>{% endif %}
+          </span>
+        </td>
+        {% endfor %}
+      </tr>
+    </tbody>
+  </table>
+  </div>
+  </fieldset>
+  {% if editable %}
+  <div class="rp-actions" style="margin-top:16px">
+    <button type="submit" class="primary">Save permissions</button>
+  </div>
+  {% endif %}
+</form>
+{% if editable %}
+<form method="post" action="/settings/roles/reset" id="rp-reset" class="rp-actions" data-confirm="Put every role back to its defaults? Leads, Engineers and Viewers get round 8’s permissions and caps again.">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  <span class="meta">Defaults: Leads do everything but change an Admin (up to L4), Engineers work their products (up to L3), Viewers see everything and change nothing.</span>
+  <button type="submit" class="danger sm"{% if not m.customized %} disabled{% endif %}>Reset to defaults</button>
+</form>
+{% endif %}
+
+<section class="fx-settings-group" aria-labelledby="rp-now">
+  {{ ui.section_head('What each role may do now', id='rp-now') }}
+  <div class="card"><dl class="rp-summary">
+    {% for r in ['admin'] + m.roles %}<dt>{{ m.labels[r] }}</dt><dd>{{ m.summaries[r] }}</dd>{% endfor %}
+  </dl></div>
+</section>
+
+<section class="fx-settings-group" aria-labelledby="rp-guard">
+  {{ ui.section_head('Always true, whatever is set here', id='rp-guard') }}
+  <div class="card"><ul class="rp-guard">{% for g in m.guardrails %}<li>{{ g }}</li>{% endfor %}</ul></div>
+</section>
+
+<section class="fx-settings-group" aria-labelledby="rp-hist">
+  {{ ui.section_head('Changes', id='rp-hist') }}
+  <div class="card">
+    {% if history %}
+    <ul class="rp-history">
+      {% for h in history %}<li><span><b>{{ h.who }}</b> {{ 'reset every role to the defaults' if h.reset else 'changed' }}{% if h.changes %}: {{ h.changes|join('; ') }}{% elif h.reset %} (nothing was different){% endif %}</span><span class="meta">{{ h.at.strftime('%-d %b %Y, %H:%M') }} UTC</span></li>{% endfor %}
+    </ul>
+    {% else %}<p class="meta" style="margin:0">No changes yet: every role has its default permissions.</p>{% endif %}
+  </div>
+</section>
+</div>
+<script>
+(function () {
+  var form = document.getElementById('rp-form');
+  if (form) {
+    // "Changes anything at all" off greys out that role's other changes (they're off while it is; what's ticked stays).
+    var hold = function (role) {
+      var master = document.getElementById('rp-' + role + '-change');
+      document.querySelectorAll('.rp-cell[data-role="' + role + '"][data-changes="1"]').forEach(function (cell) {
+        cell.classList.toggle('rp-held', !!master && !master.checked);
+      });
+    };
+    form.addEventListener('change', function (e) {
+      var m = /^perm:(\w+):change$/.exec(e.target.name || '');
+      if (m) hold(m[1]);
+    });
+  }
+  var reset = document.getElementById('rp-reset');
+  if (reset) reset.addEventListener('submit', function (e) { if (!window.confirm(reset.dataset.confirm)) e.preventDefault(); });
+})();
+</script>
+{% endblock %}

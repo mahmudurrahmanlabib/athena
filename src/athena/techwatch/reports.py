@@ -10,6 +10,8 @@ from sqlalchemy import func, select
 from ..db import Case, Incident, Product, now
 from ..db_techwatch import VulnItem
 from ..events import OPEN_STATUSES
+from ..owner_sla import send_private
+from ..ownership import owner_now
 
 if TYPE_CHECKING:
     from ..runtime import Athena
@@ -120,7 +122,9 @@ def weekly_report(athena: Athena, product: Product) -> str:
 async def post_weekly_report(athena: Athena, product: Product) -> str:
     text = weekly_report(athena, product)
     athena.db.kv_set("techwatch_weekly", product.id, {"at": now().isoformat(timespec="seconds"), "text": text})
-    # TODO(phase1): also DM the product lead (team_members) once Hello Athena DMs exist.
+    person, _ = owner_now(athena, product.id)
+    if person is not None and await send_private(athena, person.id, text):
+        return text  # the product's lead reads it in their own DM
     await athena.dispatcher.notify_team(text, kind="product_report")
     return text
 

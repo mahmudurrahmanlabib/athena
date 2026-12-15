@@ -1,0 +1,100 @@
+{% extends "wizard.html" %}
+{#- 04 · Connections (design: Connectors): which team and customer channels are set up, a hand-off to the Connections
+    hub (/settings/connections) when it's installed, and a quick form to add one channel here. -#}
+{% import "_ui.html" as ui %}
+{% import "_setup.html" as su %}
+{% set back_url = '/setup/workspace' %}
+{% set v = values or {} %}
+{% set team_rows = rows|selectattr('group', 'equalto', 'team')|list %}
+{% set customer_rows = rows|selectattr('group', 'equalto', 'customer')|list %}
+{% set other_rows = rows|selectattr('group', 'equalto', 'other')|list %}
+{% block title %}Connections · Setup{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
+{% block wizard_side_extra %}
+<div class="callout">{{ ui.icon('lock', 18) }}<div class="callout-body"><span>No YAML needed. Every token is encrypted with your server key and never shown again.</span></div></div>
+{% endblock %}
+{% macro channel_row(n, title, what, items, part) -%}
+<div class="row channel-row">
+  <span class="tile accent lg">{{ n }}</span>
+  <span class="row-main"><span class="row-title">{{ title }}</span><span class="row-meta">{{ what }}</span>
+  {%- if items %}<span class="cluster channel-names">{% for c in items %}{{ ui.brand_tile(c.slug, 24) }}<span>{{ c.label }}{% if c.name != c.slug %} <span class="meta">({{ c.name }})</span>{% endif %}</span>{% endfor %}</span>{% endif %}</span>
+  <span class="row-end">{% if items %}{% if items|selectattr('status', 'equalto', 'bad')|list %}{{ ui.pill('Needs attention', 'warn', dot=true) }}{% else %}{{ ui.pill('Connected', 'ok', dot=true) }}{% endif %}{% elif state.get(part) == 'skipped' %}{{ ui.pill('Skipped', 'muted') }}{% else %}{{ ui.pill('Not yet', 'muted') }}{% endif %}</span>
+</div>
+{%- endmacro %}
+{% macro quick_add(kind_which, types, label) -%}
+{% set open = which == kind_which %}
+<details class="fold"{% if open %} open{% endif %} id="add-{{ kind_which }}">
+  <summary>{{ ui.icon('plus', 16) }}<span>{{ label }}</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+  <div class="fold-body">
+    {% if not store_on %}
+    <p>Turn on <code>features: {connector_store: true}</code> in athena.yaml to add connectors here; until then they go in athena.yaml (docs/CONNECTORS.md).</p>
+    {% else %}
+    <form method="get" action="/setup/connections#add-{{ kind_which }}" class="cluster">
+      <input type="hidden" name="which" value="{{ kind_which }}">
+      <label class="sr-only" for="pick-{{ kind_which }}">Connector type</label>
+      <select id="pick-{{ kind_which }}" name="type">{% for k, t in types.items() %}<option value="{{ k }}"{% if open and kind == k %} selected{% endif %}>{{ t[0] }}</option>{% endfor %}</select>
+      <button class="sm">Choose</button>
+    </form>
+    {% if open and kind in types %}
+    <form method="post" action="/setup/channel/{{ kind_which }}" class="form quick-form">
+      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="type" value="{{ kind }}">
+      <div class="field"><label class="field-label" for="q-name">Name</label><input type="text" id="q-name" name="name" value="{{ v.name or kind }}" pattern="[a-z0-9][a-z0-9_-]*" aria-describedby="q-name-d"><p class="field-hint" id="q-name-d">Lowercase, used in webhook addresses.</p></div>
+      {% for f in types[kind][1] %}
+      <div class="field"><label class="field-label" for="q-{{ f.key }}">{{ f.label }}{% if f.required %} <span class="meta">required</span>{% endif %}</label><input type="{{ 'password' if f.kind == 'secret' else 'text' }}" name="{{ f.key }}" id="q-{{ f.key }}" {% if f.kind != 'secret' %}value="{{ v.get(f.key, '') }}"{% endif %} placeholder="{{ f.placeholder }}" autocomplete="off">{% if f.help %}<p class="field-hint">{{ f.help }}</p>{% endif %}</div>
+      {% endfor %}
+      <div class="actions"><button class="primary">Save and test</button></div>
+    </form>
+    {% endif %}
+    {% endif %}
+  </div>
+</details>
+{%- endmacro %}
+{% block content %}
+<div class="wizard-head">
+  <h1>Where Athena listens, and where she asks</h1>
+  <p class="lede">Bring your own bot and your own inboxes, so Athena works inside the tools your team already uses. You need one team channel and one customer channel to start.</p>
+</div>
+{% if tested %}
+{% if tested.ok is false %}{{ ui.callout(tested.name ~ ': ' ~ tested.summary ~ '. Fix it below, or test it again later on the Health page.', 'bad', role='alert') }}
+{% else %}{{ ui.callout(tested.name ~ ': ' ~ tested.summary, 'ok', role='status') }}{% endif %}
+{% endif %}
+<div class="list loose channels">
+  {{ channel_row(1, 'Team channel · where Athena asks your team', 'Approvals, alerts, briefings, @Athena', team_rows, 'team_channel') }}
+  {{ channel_row(2, 'Customer channel · where customers write in', 'Intake in, approved replies out', customer_rows, 'customer_channel') }}
+</div>
+
+{% if hub %}
+<a class="card violet hub-card" href="{{ hub }}">
+  <span class="tile accent lg">{{ ui.icon('plug', 22) }}</span>
+  <span class="row-main"><span class="row-title">Open Connections</span><span class="row-meta">Slack, inboxes, GitHub, monitors, community and voice, each with Test connection. Come back here when you're done.</span></span>
+  {{ ui.icon('arrow-right', 18) }}
+</a>
+{% endif %}
+
+<section class="section" aria-labelledby="quick-head">
+  {{ ui.section_head('Add one here' if hub else 'Connect a channel', id='quick-head') }}
+  {{ quick_add('team', team_types, 'Add a team channel') }}
+  {{ quick_add('customer', customer_types, 'Add a customer channel') }}
+</section>
+
+{% if other_rows %}
+<section class="section" aria-labelledby="other-head">
+  {{ ui.section_head('Also connected', id='other-head') }}
+  <div class="list">
+    {% for c in other_rows %}
+    {% call ui.row(c.label, c.name ~ (' · ' ~ c.summary if c.summary else ''), brand=c.slug) %}{% if c.status == 'bad' %}{{ ui.pill('Needs attention', 'warn', dot=true) }}{% else %}{{ ui.pill('Connected', 'ok', dot=true) }}{% endif %}{% endcall %}
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+<form id="next-form" method="post" action="/setup/skip/connections" hidden><input type="hidden" name="token" value="{{ csrf }}"></form>
+{% endblock %}
+{% block footer %}
+<div class="wizard-foot">
+  <a class="btn" href="{{ back_url }}">{{ ui.icon('chevron-left', 16) }}Back</a>
+  <div class="wizard-foot-end">
+    {% if team_rows or customer_rows %}<button class="primary" form="next-form">Continue{{ ui.icon('arrow-right', 16, stroke=2.2) }}</button>
+    {% else %}<button class="ghost" form="next-form">Skip for now</button>{% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,94 @@
+{% extends "settings_layout.html" %}{% set tab = 'users' %}
+{#- Settings → People → Invite people, step 2 (design: AdminInvite "Share passwords"). Each temporary password is in
+    this one response only (sent with Cache-Control: no-store) and never stored. The sign-in link and the password are
+    copied separately, never in one message. Context: made, failed, signin, hours, expires, names, roles, me_name. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Share passwords{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/people.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}"><script src="/static/people.js?v={{ static_v() }}" defer></script>{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Settings', '/settings'), ('People', '/settings/users'), ('Invite people', none)]) }}{% endblock %}
+{% block content %}
+{%- set me_first = (me_name or '').split(' ')[0] %}
+<section class="card pp-invite" aria-labelledby="inv-h" data-shares data-replace-url="/settings/users/invite">
+  <div class="pp-invite-top">
+    <div class="pp-invite-title">
+      <h1 id="inv-h">Invite people</h1>
+      <p class="lede">Athena creates each account and shows you a temporary password once. You share it; they choose their own the first time they sign in.</p>
+    </div>
+    <div class="pp-invite-steps">
+      {{ ui.stepper([{'key': 'people', 'title': 'People and access', 'done': true}, {'key': 'share', 'title': 'Share passwords'}], 'share', label='Inviting') }}
+    </div>
+  </div>
+
+  {%- if made %}
+  <div class="pp-created">
+    <span class="tile ok round">{{ ui.icon('check', 16) }}</span>
+    <span class="pp-created-text"><span class="pp-name">{{ made|length }} account{{ 's' if made|length != 1 }} created: {{ names }}</span><span class="meta">{{ roles }} · just now, by {{ me_name }}</span></span>
+    <a href="/settings/users">Change access later in People</a>
+  </div>
+  {%- endif %}
+  {%- for f in failed %}
+  {{ ui.callout(f.email ~ ': ' ~ f.why, 'bad', title='No account made') }}
+  {%- endfor %}
+
+  {%- if made %}
+  <div class="card warn pp-never" role="note">
+    <span class="tile warn lg">{{ ui.icon('lock', 20) }}</span>
+    <span class="pp-never-text">
+      <b>Athena never emails passwords. Share each one yourself; it’s shown only now.</b>
+      <span>Send it the way you would share any secret: in person, on a call, or in a direct message, and in a different message from the sign-in link. If one gets lost, reset that person’s password in People to make a new one.</span>
+    </span>
+  </div>
+
+  {%- for m in made %}
+  {%- set u = m.user %}
+  <article class="pp-share" data-share>
+    <div class="pp-share-head">
+      {{ ui.avatar(u, 44, photo=false) }}
+      <span class="pp-share-who">
+        <span class="cluster"><span class="pp-name">{{ u.name or u.email }}</span>{{ ui.pill('Invited', 'info', dot=true) }}</span>
+        <span class="meta">{{ m.role_label }} · {{ m.access }}</span>
+      </span>
+      <label class="pp-shared"><input type="checkbox" data-shared> I’ve shared it</label>
+    </div>
+    <div class="pp-share-body">
+      <div class="pp-share-col">
+        <span class="eyebrow">Temporary password</span>
+        <div class="pp-pwbox">
+          <span class="pp-secret" id="pw-{{ loop.index }}" data-masked><code class="secret">{{ m.password }}</code></span>
+          <button type="button" class="btn icon sm" data-reveal="#pw-{{ loop.index }}" aria-pressed="false" aria-label="Show {{ m.first }}’s temporary password">{{ ui.icon('eye', 16) }}</button>
+        </div>
+        <div class="actions mt-0">{{ ui.copy_button(source='#pw-' ~ loop.index ~ ' code', label='Copy password', copied='Password copied') }}</div>
+        <p class="meta mb-0">Works for one sign-in, until {{ expires }} ({{ hours|int }} hours) if it isn’t used. Shown only now. {{ m.first }} has to choose a new password before anything else.</p>
+      </div>
+      <div class="pp-share-col wide">
+        <span class="eyebrow">Sign-in link</span>
+        <div class="well pp-msg" id="msg-{{ loop.index }}">
+          <div>Hi {{ m.first }}, I’ve set up your Athena account.</div>
+          <div>Sign in at {{ signin }} with {{ u.email }}.</div>
+          <div>I’ll send your temporary password in a separate message. You’ll choose your own when you sign in.</div>
+          {% if me_first %}<div>{{ me_first }}</div>{% endif %}
+        </div>
+        <div class="actions mt-0">{{ ui.copy_button(source='#msg-' ~ loop.index, label='Copy sign-in link', copied='Link copied') }}</div>
+        <p class="meta mb-0">The password is never in this message. Send it on its own.</p>
+      </div>
+    </div>
+  </article>
+  {%- endfor %}
+  {%- endif %}
+
+  <div class="pp-foot">
+    {%- if made %}
+    <div class="pp-progress">
+      <span data-shared-count data-total="{{ made|length }}">0 of {{ made|length }} shared</span>
+      <span class="progress ok-bar" role="progressbar" aria-label="Passwords shared" aria-valuemin="0" aria-valuemax="{{ made|length }}" aria-valuenow="0"><span style="width:0%" data-shared-bar></span></span>
+    </div>
+    {%- else %}
+    <a class="btn" href="/settings/users/invite">Try again</a>
+    {%- endif %}
+    <div class="cluster">
+      {%- if made %}<span class="meta warn-text" data-done-hint data-all="All shared. Each person picks their own password at first sign-in.">You won’t see these passwords again after you leave.</span>{% endif %}
+      <a class="btn primary" href="/settings/users">Done, back to People{{ ui.icon('arrow-right', 16) }}</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

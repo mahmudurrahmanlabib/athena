@@ -9,16 +9,22 @@ import { ModelPicker } from './picker.js';
 import { Palette, Shortcuts } from './palette.js';
 import { Confirm, Toasts, Dialog, closeTopLayer } from './ui.js';
 import { Icon } from './icons.js';
-import { SignIn, ChangePassword, SystemState, OfflineBanner, Loading } from './states.js';
+import { SignIn, Forgot, ChangePassword, SystemState, OfflineBanner, Loading } from './states.js';
 import { FilesScreen, FilePicker } from './files.js';
 import { AthenaScreen } from './athena.js';
 import { ProjectDialog, MoveDialog } from './projects.js';
+import { ShareDialog } from './athena-share.js';
+import { loadAthena } from './athena-home.js';
+import { loadVoice } from './athena-voice.js';
+import { createLanding } from './athena-landing.js';
 import { VoiceMode } from './voice.js';
-import { loadConfig, loadChats, loadProjects, onRoute, newChat, openPalette, openPicker, toggleSidebar, stop, renameChat, chatTarget, switchModel } from './actions.js';
+import { followChecks, setChats, loadChats, onRoute, newChat, openPalette, openPicker, toggleSidebar, stop, renameChat, chatTarget, switchModel, resetSession } from './actions.js';
 
 const prefs = loadPrefs();
 store.set({ prefs, chatPrefs: loadChatPrefs(), sidebar: local.get('sidebar', 'open') });
 applyPrefs(prefs);
+// With Athena, signing in lands on the chat's home unless the page was opened with a deep link (athena-landing.js).
+const landing = createLanding(location.hash);
 
 function Overlay() {
   const overlay = useStore((s) => s.overlay);
@@ -34,16 +40,20 @@ function Overlay() {
     case 'save': return html`<${FilePicker} mode="save" start=${overlay.folder} name=${overlay.name} content=${overlay.content} onClose=${close} />`;
     case 'project': return html`<${ProjectDialog} project=${overlay.project} moveChat=${overlay.moveChat} onClose=${close} />`;
     case 'move': return html`<${MoveDialog} chat=${overlay.chat} onClose=${close} />`;
+    case 'share': return html`<${ShareDialog} chat=${overlay.chat} onClose=${close} />`;
     case 'image': return html`<${Lightbox} ...${overlay} onClose=${close} />`;
     default: return null;
   }
 }
 
-function Lightbox({ src, alt, onClose }) {
+// An image made in this page (blob:) keeps the page's origin when opened on its own, and an SVG opened as a page runs
+// its script, so those never get Open (a data: address can't be opened from a link anyway).
+function Lightbox({ src, alt, noOpen, onClose }) {
+  const canOpen = !noOpen && !/^(blob|data):/i.test(String(src || ''));
   return html`<${Dialog} onClose=${onClose} label=${alt || 'Image'} width=${1100} class="lightbox">
     <div class="lb-head"><span class="g">${alt || 'Image'}</span>
       <a class="btn btn-g btn-sm" href=${src} download=${alt || 'image'}><${Icon} name="download" size=${14} />Download</a>
-      <a class="btn btn-g btn-sm" href=${src} target="_blank" rel="noopener">Open</a>
+      ${canOpen && html`<a class="btn btn-g btn-sm" href=${src} target="_blank" rel="noopener">Open</a>`}
       <button class="ib" aria-label="Close" onClick=${onClose} data-autofocus><${Icon} name="close" /></button></div>
     <div class="lb-body"><img src=${src} alt=${alt || ''} /></div>
   <//>`;
@@ -88,8 +98,10 @@ function Shell() {
 }
 
 function App() {
-  const { signedIn, config, bootError, mustChange, changingPassword } = useStore((s) => ({
-    signedIn: s.signedIn, config: s.config, bootError: s.bootError, mustChange: s.mustChange, changingPassword: s.changingPassword }));
+  const { signedIn, config, bootError, mustChange, changingPassword, authView } = useStore((s) => ({
+    signedIn: s.signedIn, config: s.config, bootError: s.bootError, mustChange: s.mustChange, changingPassword: s.changingPassword,
+    authView: s.authMode === 'athena' ? s.authView : null }));
+  useEffect(() => { if (signedIn === false || (signedIn && mustChange)) landing.signingIn(); }, [signedIn, mustChange]);
   useEffect(() => {
     const onHash = () => onRoute();
     window.addEventListener('hashchange', onHash);
@@ -130,24 +142,40 @@ function App() {
     return () => { window.removeEventListener('keydown', onKey); clearInterval(poll); };
   }, []);
   if (bootError) return html`<${SystemState} kind="error" detail=${bootError} />`;
-  if (signedIn === false) return html`<${SignIn} /><${Toasts} />`;
+  if (signedIn === false) return html`${authView === 'forgot' ? html`<${Forgot} />` : html`<${SignIn} />`}<${Toasts} />`;
   if (signedIn && (mustChange || changingPassword)) return html`<${ChangePassword} forced=${mustChange} /><${Toasts} />`;
   if (!config) return html`<${Loading} />`;
   return html`<${Shell} /><${Overlay} /><${Voice} /><${Toasts} />`;
 }
 
+// One request (GET /api/bootstrap) before the home screen: the sign-in state and, once signed in, the config, the
+// chats and the projects. Each request is about a second on a distant link, so they are not asked one after another.
 async function boot() {
   try {
-    const session = await api('/api/session');
+    const { session, config, chats: listed, chats_etag: etag, projects } = await api('/api/bootstrap');
+    // Someone else signed in on this browser (the last person's session ran out rather than being signed out): start
+    // from a blank page, so nothing of theirs shows. The default instructions are each person's own (prefs.js).
+    const before = store.get().athenaUser?.id ?? null;
+    if (before !== null && before !== (session.user?.id ?? null)) resetSession();
     store.set({ passwordRequired: session.password_required, emailRequired: session.email_required, signedIn: session.signed_in,
       authMode: session.mode || 'password', athenaUser: session.user || null, consoleUrl: session.console_url || null,
-      mustChange: !!session.must_change_password });
+      oneSignIn: !!session.one_sign_in, mustChange: !!session.must_change_password });
+    if (session.signed_in) store.set({ authView: null, chatPrefs: loadChatPrefs() });
     if (!session.signed_in || session.must_change_password) return;
-    const config = await loadConfig();
+    setChats(listed, etag); // the list first, so the screens that the config opens never show an empty sidebar
+    store.set({ projects, config });
+    followChecks(config);
     brandDefaults(config.brand);
-    await Promise.all([loadChats(), loadProjects()]);
+    if (config.athena?.enabled) loadAthena().catch(() => {}); // the person's projects, profile and what needs them; not waited for
+    if (config.athena?.enabled) loadVoice(); // the team's ElevenLabs voice for read aloud and dictation, if set up
     const { chats, chatPrefs } = store.get();
-    if (!location.hash.replace(/^#\/?/, '') && chatPrefs.startPage === 'last' && chats.find((c) => !c.archived)) {
+    const landed = landing.arrive({ athena: !!config.athena?.enabled });
+    if (landed && location.hash !== landed) history.replaceState(null, '', landed);
+    const ask = (new URLSearchParams(location.hash.split('?')[1] || '').get('ask') || '').trim();
+    if (ask && !location.hash.replace(/^#\/?/, '').split('?')[0]) {
+      history.replaceState(null, '', '#/');
+      store.set({ pendingAsk: ask.slice(0, 4000), pendingAskSend: false }); // a link fills the box, never sends
+    } else if (!landed && !location.hash.replace(/^#\/?/, '') && chatPrefs.startPage === 'last' && chats.find((c) => !c.archived)) {
       history.replaceState(null, '', `#/c/${chats.find((c) => !c.archived).id}`);
     }
     await onRoute();

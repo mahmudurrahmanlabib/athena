@@ -2,7 +2,7 @@
 "echo" (repeat the prompt), "media" (answer with an image and a link to a file it wrote).
 FAKE_CONFIG: "options" (configOptions: a model, an effort that depends on the model, a toggle), "legacy" (the older
 `models` shape), unset (neither). Every method it receives is appended to $FAKE_LOG when set, and the kinds of
-blocks in each prompt as a `blocks:` line."""
+blocks in each prompt as a `blocks:` line, and its ACP `_meta` (when sent) as a `meta:` line."""
 from __future__ import annotations
 
 import json
@@ -61,6 +61,10 @@ def read() -> dict | None:
             log.write(message["method"] + "\n")
             if message["method"] == "session/prompt":
                 log.write("blocks:" + ",".join(b.get("type", "") for b in message["params"]["prompt"]) + "\n")
+                if "_meta" in message["params"]:
+                    log.write("meta:" + json.dumps(message["params"]["_meta"], separators=(",", ":")) + "\n")
+            if message["method"] == "session/new" and "_meta" in message["params"]:
+                log.write("newmeta:" + json.dumps(message["params"]["_meta"], separators=(",", ":")) + "\n")
     return message
 
 

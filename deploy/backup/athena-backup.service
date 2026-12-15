@@ -1,0 +1,15 @@
+# Athena's nightly backup (athena-backup.sh, installed as /usr/local/sbin/athena-backup); started by
+# athena-backup.timer. Settings such as ATHENA_BACKUP_REMOTE go in /etc/default/athena-backup.
+[Unit]
+Description=Athena nightly backup (Athena's and the chat app's databases)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/athena-backup
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true

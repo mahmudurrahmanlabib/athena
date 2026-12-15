@@ -6,11 +6,13 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import os
 import secrets
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,51 +20,51 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
-from starlette.convertors import Convertor, register_url_convertor
 
+from .. import model_health, permissions, verification
 from ..connectors.base import WebhookReply
-from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, now
+from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
 from ..events import InboundEvent
-from ..identity import Principal
+from ..identity import Principal, read_only, read_only_words
+from ..investigations import evidence_view
+from ..knowledge import NO_PRODUCT
 from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
+from ..secretbox import SecretBoxError
+from ..timefmt import iso_z as _iso
 from ..tools import case_snapshot
-from . import companions
+from . import agent as agent_web
+from . import companions, config_page, connections, embed, ui
 from . import issues as issues_web
+from . import overview as overview_web
 from . import posting as posting_web
 from . import products as products_web
 from . import releases as releases_web
 from .auth import WebAuth
 from .automation_api import automation_router
-from .chat import ChatPage, WebChat
+from .autosend_api import autosend_router
+from .chat import WebChat
 from .feedback_api import feedback_public_router, feedback_router
 from .flags_api import flags_router
+from .knowledge import can_assign, is_lead, may_propose, may_read
+from .recheck_api import recheck_router, withdrawn_on_case
 from .techwatch_api import techwatch_router
+from .views_api import views_router
 
 log = logging.getLogger("athena.web")
 Reviewer = Principal  # who the console's `reviewer` dependency returns (athena.identity), however they signed in
 HERE = Path(__file__).parent
 
 
-class _ChatId(Convertor):
-    """The chat UI keeps each conversation at /<21-character nanoid>; nothing else in the console looks like that."""
-
-    regex = "[A-Za-z0-9_-]{21}"
-
-    def convert(self, value: str) -> str:
-        return value
-
-    def to_string(self, value: str) -> str:
-        return value
-
-
-register_url_convertor("chatid", _ChatId())
-
-
 def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
-    csrf_secret = secrets.token_bytes(32)
+    # From the server key, so a form rendered by one worker (or before a restart) is accepted by another.
+    try:
+        csrf_secret = athena.secret_box.derive("csrf")
+    except (SecretBoxError, OSError):  # no key, or its file can't be read or made
+        log.warning("the server key can't be read: form tokens change on every restart")
+        csrf_secret = secrets.token_bytes(32)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
@@ -79,9 +81,23 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     if athena.config.web.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=athena.config.web.cors_origins, allow_credentials=True,
                            allow_methods=["GET", "POST"], allow_headers=["authorization", "content-type"])
-    chat, chat_page = WebChat(athena), ChatPage(athena.config)
+    chat = WebChat(athena)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters["evidence_view"] = evidence_view  # a draft's evidence is plain lines or {claim, source, link, checked}
+    templates.env.filters["verification_view"] = verification.view  # the claim check of a draft's revision, if one ran
+
+    @app.middleware("http")
+    async def _revalidate_static(request: Request, call_next: Any) -> Response:
+        response = await call_next(request)
+        if request.url.path.startswith("/static/") and response.status_code == 200:
+            # CSS and JS carry ?v=<version of the static folder>: a change is a new address, so keep them for good.
+            # Images and fonts change rarely: an hour, then ask again. On a distant link each check costs a round trip.
+            response.headers["Cache-Control"] = ("public, max-age=31536000, immutable" if request.query_params.get("v")
+                                                 else "public, max-age=3600")
+        elif request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     # ----- auth -------------------------------------------------------------------
 
@@ -91,10 +107,19 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         """The signed-in person: a session (accounts flag) or HTTP Basic with an athena.yaml reviewer's token."""
         return auth.require(request)
 
-    def acting(r: Reviewer) -> None:
-        """Changing cases, drafts and knowledge is for reviewer roles; Operators, Engineers and Viewers only look."""
-        if not athena.policy.is_reviewer(r):
-            raise HTTPException(403, "your role can view this but not change it")
+    def acting(r: Reviewer, perm: str = "approve") -> None:
+        """Changing cases, drafts and knowledge takes the matching permission (Settings → Roles & permissions):
+        working a case `work_cases`, deciding on a draft `approve`, adding knowledge `work_cases` or `knowledge`.
+        Viewers (anyone read-only) only look."""
+        if read_only(r):
+            raise HTTPException(403, read_only_words(r))
+        if perm == "knowledge":
+            if not may_propose(r):
+                raise HTTPException(403, "your role can read knowledge but not change it")
+        elif perm == "approve" and not athena.policy.is_reviewer(r):
+            raise HTTPException(403, "your role reads drafts but doesn't approve them")
+        elif perm != "approve" and permissions.lacks(r, perm):
+            raise HTTPException(403, permissions.only_words(perm))
 
     def visible_case(r: Reviewer, case_id: str) -> None:
         """Another team's case (PRD R18) is "not found", the same as a case that doesn't exist."""
@@ -102,11 +127,20 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             if not scope_for(r).allows_case(s.get(Case, case_id)):
                 raise HTTPException(404, f"unknown case {case_id}")
 
-    def visible_knowledge(r: Reviewer, entry_id: str) -> None:
+    def visible_knowledge(r: Reviewer, entry_id: str) -> Knowledge:
+        """One of their products' entries (an entry with no product: Admins only); anything else is "not found"."""
         with athena.db.session() as s:
             k = s.get(Knowledge, entry_id)
-            if k is None or not scope_for(r).allows_knowledge(k.product):
-                raise HTTPException(404, "no such knowledge entry")
+        if k is None or k.org_id != athena.config.organization_id or not may_read(athena.identity.get(r.id) or r, k):
+            raise HTTPException(404, "no such knowledge entry")
+        return k
+
+    def knowledge_product_of(r: Reviewer, value: str | None) -> Product:
+        """A product named in a request (its id, slug or name) that this person may read and add knowledge to."""
+        found = athena.products.find(value)
+        if found is None or not scope_for(athena.identity.get(r.id) or r).allows_knowledge(found.id):
+            raise HTTPException(404, "no such product")
+        return found
 
     def csrf(r: Reviewer) -> str:
         return hmac.new(csrf_secret, r.id.encode(), hashlib.sha256).hexdigest()
@@ -124,15 +158,23 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         return templates.TemplateResponse(request, name, {"me": r, "csrf": csrf(r), "org": athena.config.organization_name,
                                                           "pending_count": len(athena.dispatcher.pending(scope=scope_for(r))),
                                                           "features": athena.config.features,
-                                                          "chat": chat_page.enabled, "accounts": auth.on,
+                                                          "chat": True, "accounts": auth.on,
                                                           "teams_on": athena.access is not None,
                                                           "connectors_on": athena.connector_store is not None,
+                                                          "inbound_on": athena.inbound is not None,
                                                           "setup_on": athena.setup is not None,
                                                           "setup_pending": athena.setup is not None and r.role == "admin"
                                                           and not athena.setup.complete(),
                                                           "background_on": athena.background is not None, **ctx})
 
+    embed.install(app, athena)  # the chat app is the front door: framed pages lose the console shell (web/embed.py)
+    ui.install(app, athena, templates, require=auth.require, page=page)  # the shell's icons, brands, avatars, projects; GET /project
     auth.install(app, page=page, csrf=csrf, check_csrf=check_csrf)  # sign-in, your account, Settings → Users and Access
+    config_page.install(app, athena, auth=auth, page=page, check_csrf=check_csrf)  # Settings → Configuration, restart
+    if athena.accounts is not None:  # Settings → Roles & permissions (round 9)
+        from .roles_page import install as install_roles
+
+        install_roles(app, athena, auth=auth, page=page, check_csrf=check_csrf)
     if athena.accounts is not None and athena.config.feature("remote_mcp"):  # /mcp and its OAuth routes (PRD R17)
         from .remote_mcp import install as install_remote_mcp
 
@@ -142,14 +184,24 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
         install_background(app, athena, auth=auth, page=page, check_csrf=check_csrf)
     companions.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Phase 3 §4 (flags inside)
+    connections.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Settings → Connections
+    agent_web.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # /welcome, /morning, C1, C2
 
     # ----- machine endpoints --------------------------------------------------------
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "model": athena.brain.describe(), "model_available": athena.brain.available,
-                "connectors": [{"name": c.name, "type": c.type} for c in athena.connectors.all()],
-                "tools": len(athena.toolbox.tools)}
+        """Anyone may read this (deploy/release.sh, uptime checks), so it says what is down in a few fixed words, never a
+        provider's own error text, and counts owners' AI without naming anyone (Settings → Health names them)."""
+        team = model_health.team_model(athena)
+        out: dict[str, Any] = {
+            "ok": True, "model": team["model"], "model_available": team["available"],
+            "model_reason": team["words"], "model_down_since": team["since"],
+            "connectors": [{"name": c.name, "type": c.type} for c in athena.connectors.all()],
+            "tools": len(athena.toolbox.tools)}
+        if model_health.owners_in_use(athena):
+            out["owner_ai"] = model_health.owner_counts(model_health.owners(athena))
+        return out
 
     @app.post("/webhooks/{name}", response_model=None)
     async def webhook(name: str, request: Request) -> Any:
@@ -172,6 +224,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         return {"accepted": sum(not r.deduped for r in results), "duplicates": sum(r.deduped for r in results),
                 "cases": [r.case_id for r in results if r.case_id], "incidents": [r.incident_id for r in results if r.incident_id]}
 
+    if athena.inbound is not None:  # features.inbound_webhooks: POST /webhooks/in/<id>, /api/webhook-endpoints, Settings → Webhooks
+        from .inbound_api import install as install_inbound
+
+        install_inbound(app, athena, page=page, require=auth.require, client_ip=auth.client_ip, check_csrf=check_csrf)
+
     @app.post("/api/events", dependencies=[Depends(intake_auth)])
     async def post_event(ev: InboundEvent) -> dict[str, Any]:
         r = await athena.ingest(ev)
@@ -184,6 +241,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     app.include_router(feedback_public_router(athena))  # /feedback: customers' rating and opt-out pages (no sign-in)
     app.include_router(flags_router(athena, reviewer))  # /api/flags: features.risk_flags
     app.include_router(automation_router(athena, reviewer))  # /api/n8n-tools, /api/levels: n8n_tools, product_levels
+    app.include_router(autosend_router(athena, reviewer))  # /api/me/auto-sends: features.auto_send
+    app.include_router(recheck_router(athena, reviewer))  # /api/approvals/check and /dismiss (recheck.py)
+    app.include_router(views_router(athena, reviewer))  # the chat app's Athena views: /api/inbox/stats, /api/me/now, ...
 
     @app.get("/api/inbox")
     async def api_inbox(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
@@ -193,7 +253,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         cases = [c for c in cases if scope.allows_case(c)]
         with athena.db.session() as s:
             return {"cases": _case_rows(s, cases), "incidents": _incident_rows(s, incidents),
-                    "pending_approvals": len(athena.dispatcher.pending(scope=scope)), "model_available": athena.brain.available}
+                    "pending_approvals": len(athena.dispatcher.pending(scope=scope)),
+                "model_available": model_health.team_model(athena)["available"]}
 
     @app.get("/api/cases")
     async def api_cases(status: str | None = None, r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
@@ -214,17 +275,63 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             pending = s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending")
                                 .order_by(Draft.created_at.desc()).limit(20)).all()
         snap["drafts_pending"] = [athena.dispatcher.describe(d) for d in pending]
+        snap["drafts_withdrawn"] = withdrawn_on_case(athena, case_id)  # who withdrew or dismissed each, when, why
+        snap["suggested_owner"] = suggested_owner(r, case_id)
         return snap
+
+    def suggested_owner(r: Reviewer, case_id: str) -> dict[str, Any] | None:
+        """Who Athena suggests for this unowned ticket (assign.py), and whether this person may assign them."""
+        from ..assign import suggested_owner as suggested
+
+        with athena.db.session() as s:
+            uid = suggested(athena, s.get(Case, case_id))
+        person = athena.identity.get(uid) if uid else None
+        if person is None:
+            return None
+        may = not read_only(r) and not permissions.lacks(r, "work_cases")
+        return {"id": person.id, "name": person.name or person.id, "you": person.id == r.id, "may_assign": may}
+
+    @app.post("/api/cases/{case_id}/assign")
+    async def api_assign_case(case_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """Make someone on the ticket's inbox its owner, in Athena and (when Athena knows their FreeScout user) in
+        FreeScout, the way their own "Take it" does. Takes `work_cases` and the ticket in this person's products."""
+        from .. import owner_sla
+
+        acting(r, "work_cases")
+        visible_case(r, case_id)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        user_id = str((body if isinstance(body, dict) else {}).get("user") or "").strip()
+        person = athena.identity.get(user_id) if user_id else None
+        if person is None:
+            raise HTTPException(422, "say who: {\"user\": <their id>}")
+        try:
+            said = await owner_sla.take(athena, case_id, person.id)
+        except owner_sla.SlaError as e:
+            said = str(e) if person.id == r.id else str(e).replace("your inboxes", "their inboxes")
+            raise HTTPException(409, said) from e
+        with athena.db.session() as s:
+            assignee = s.get(Case, case_id).assignee
+        if assignee != person.id:  # someone else already took it: theirs stands
+            raise HTTPException(409, said)
+        athena.db.audit(athena.config.organization_id, r.id, "case.assigned", case_id, to=person.id)
+        if person.id != r.id:
+            said = f"{person.name or person.id} owns it now." + (" Assign it to them in FreeScout too." if "FreeScout" in said else "")
+        return {"said": said, "assignee": person.id}
 
     @app.post("/api/cases/{case_id}/work", status_code=202)
     async def api_work_case(case_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
-        acting(r)
+        acting(r, "work_cases")
         visible_case(r, case_id)
-        queued, reason = athena.queue_case(case_id)
-        if reason == "no such case":
-            raise HTTPException(404, reason)
-        athena.db.audit(athena.config.organization_id, r.id, "case.work_requested", case_id=case_id, via="api", queued=queued)
-        return {"queued": queued, "reason": reason}
+        # "Draft a reply": a run as this person, on the team's AI or else their own Claude Code or Codex (draft_for).
+        started = athena.queue_case(case_id, r.id)
+        if started.get("reason") == "no such case":
+            raise HTTPException(404, "no such case")
+        athena.db.audit(athena.config.organization_id, r.id, "case.work_requested", case_id=case_id, via="api",
+                        queued=started["queued"], **{"with": started.get("with")})
+        return started
 
     @app.get("/api/incidents")
     async def api_incidents(status: str | None = None, r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
@@ -259,7 +366,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     async def api_approve(draft_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         try:
             d = await athena.dispatcher.approve(draft_id, r.id, revision=int(payload["revision"]),
-                                                content_hash=payload.get("content_hash"), note=payload.get("note", ""), via="api")
+                                                content_hash=str(payload.get("content_hash") or ""), note=payload.get("note", ""), via="api")
         except (DispatchError, KeyError) as e:
             raise HTTPException(409, str(e)) from e
         return {"id": d.id, "status": d.status}
@@ -286,23 +393,37 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         return metrics(athena, days, scope=scope_for(r))
 
     @app.get("/api/knowledge")
-    async def api_knowledge(status: str = "proposed", q: str = "", r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
+    async def api_knowledge(request: Request, status: str = "proposed", q: str = "", product: str = "",
+                            r: Reviewer = Depends(reviewer)) -> list[dict[str, Any]]:
+        """Knowledge of one product: `product` (id, slug or name), else the console's picked product (the top bar's Ask
+        Athena), else every product this person may see. Never entries with no product (see /knowledge, Unassigned)."""
+        scope = scope_for(athena.identity.get(r.id) or r)
+        picked = ui.current_project_id(request)
+        chosen = knowledge_product_of(r, product) if product else (
+            athena.products.get(picked) if picked and scope.allows_knowledge(picked) else None)
+        product_id = chosen.id if chosen else None
         with athena.db.session() as s:
-            stmt = scope_for(r).filter_knowledge(select(Knowledge).where(Knowledge.org_id == athena.config.organization_id))
+            stmt = scope.filter_knowledge(select(Knowledge).where(Knowledge.org_id == athena.config.organization_id))
+            if product_id:
+                stmt = stmt.where(Knowledge.product_id == product_id)
+            names = {x.id: x.name or x.slug for x in athena.products.all()}
             if q:
-                ids = [h["id"] for h in athena.knowledge.search(q, include_proposed=True, limit=30)]
+                ids = [h["id"] for h in athena.knowledge.search(q, product_id=product_id, products=scope.knowledge_products(),
+                                                                include_proposed=True, limit=30)]
                 rows = {k.id: k for k in s.scalars(stmt.where(Knowledge.id.in_(ids)))} if ids else {}
-                return [_knowledge_row(rows[i]) for i in ids if i in rows]
+                return [_knowledge_row(rows[i], names) for i in ids if i in rows]
             if status != "all":
                 stmt = stmt.where(Knowledge.status == status)
-            return [_knowledge_row(k) for k in s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(200))]
+            return [_knowledge_row(k, names) for k in s.scalars(stmt.order_by(Knowledge.updated_at.desc()).limit(200))]
 
     @app.post("/api/knowledge/{entry_id}/status")
     async def api_knowledge_status(entry_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         status = payload.get("status")
         if status not in ("verified", "rejected", "deprecated"):
             raise HTTPException(422, "status must be verified, rejected or deprecated")
-        acting(r)
+        acting(r, "knowledge")
+        if not is_lead(athena.identity.get(r.id) or r):  # the console's rule (web/knowledge.py): a lead decides
+            raise HTTPException(403, "only a lead can verify, reject or deprecate knowledge; propose it instead")
         visible_knowledge(r, entry_id)
         entry = athena.knowledge.set_status(entry_id, status, r.id)
         if entry is None:
@@ -347,12 +468,42 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.post("/api/knowledge")
     async def api_add_knowledge(payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
-        acting(r)
-        if not scope_for(r).allows_knowledge(payload.get("product")):
+        """A new entry in one product: `product_id` or `product` (id, slug or name), else the product of `case_id`.
+        Without one it's refused (422): every knowledge entry belongs to a product."""
+        acting(r, "knowledge")
+        wanted = payload.get("product_id") or payload.get("product")
+        if not wanted and payload.get("case_id"):
+            visible_case(r, str(payload["case_id"]))
+            with athena.db.session() as s:
+                case = s.get(Case, str(payload["case_id"]))
+                wanted = case.product_id if case else None
+        if not wanted:
+            raise HTTPException(422, NO_PRODUCT)
+        found = athena.products.find(str(wanted))
+        if found is None:
+            raise HTTPException(422, f"there's no product “{str(wanted)[:100]}”. Pick one of your products.")
+        if not scope_for(athena.identity.get(r.id) or r).allows_knowledge(found.id):
             raise HTTPException(403, "that product belongs to another team")
+        lead = is_lead(athena.identity.get(r.id) or r)  # a lead's entry is verified; anyone else's waits for a lead
         k = athena.knowledge.add(payload["title"], payload["body"], kind=payload.get("kind", "doc"), source=payload.get("source", ""),
-                                 product=payload.get("product"), version=payload.get("version"), status="verified", created_by=r.id)
-        return {"id": k.id}
+                                 product_id=found.id, version=payload.get("version"),
+                                 case_ids=[str(payload["case_id"])] if payload.get("case_id") else None,
+                                 status="verified" if lead else "proposed", created_by=r.id)
+        return {"id": k.id, "status": k.status, "product_id": found.id, "product": found.name or found.slug}
+
+    @app.post("/api/knowledge/{entry_id}/product")
+    async def api_knowledge_product(entry_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """An Admin puts an entry in a product: an older entry with no product, or one filed under the wrong one."""
+        if not can_assign(athena.identity.get(r.id) or r):
+            raise HTTPException(403, "only an Admin or a Lead can move knowledge between products")
+        visible_knowledge(r, entry_id)
+        found = athena.products.find(str(payload.get("product_id") or payload.get("product") or ""))
+        if found is None:
+            raise HTTPException(422, "pick the product it belongs to")
+        entry = athena.knowledge.assign(entry_id, found.id, r.id)
+        if entry is None:
+            raise HTTPException(404, "no such knowledge entry")
+        return {"id": entry.id, "product_id": found.id, "product": found.name or found.slug}
 
     # ----- chat: Agent WebUI / Pydantic AI chat UI (Vercel AI SDK) and AG-UI ----------
 
@@ -381,20 +532,25 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         secret = el.setting("tool_secret") if el else None
         if not secret or not hmac.compare_digest(request.headers.get("x-athena-voice-secret", ""), secret):
             raise HTTPException(401, "bad voice tool secret")
-        p = await request.json()
+        if tool in (el.setting("tools_off") or []):  # turned off in Settings → Connections → Voice
+            raise HTTPException(404, f"{tool} isn't offered to this voice agent")
+        try:
+            p = await request.json()
+        except ValueError:
+            p = None
+        if not isinstance(p, dict):
+            raise HTTPException(400, "the body must be a JSON object")
         return await _voice(athena, tool, p)
 
     # ----- console --------------------------------------------------------------------
 
-    @app.get("/", response_class=HTMLResponse)
-    async def inbox(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        cases, incidents = athena.attention_queue()
-        with athena.db.session() as s:
-            open_cases = list(s.scalars(scope_for(r).filter_cases(select(Case).where(Case.org_id == athena.config.organization_id,
-                                                           Case.status.not_in(("closed",)))).order_by(Case.last_activity_at.desc()).limit(100)))
-            open_incidents = list(s.scalars(select(Incident).where(Incident.status != "resolved").limit(20)))
-        return page(request, "inbox.html", r, cases=open_cases, incidents=open_incidents, attention={c.id for c in cases},
-                    metrics=metrics(athena, 7, scope=scope_for(r)), model_available=athena.brain.available)
+    from . import inbox as inbox_web  # /inbox by channel with charts, /notifications and the bell (redesign r2)
+    inbox = inbox_web.install(app, athena, templates=templates, page=page, require=reviewer, check_csrf=check_csrf)
+
+    overview_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf, inbox=inbox)  # / by role, Health actions, retention
+    from . import technical_level as technical_level_web  # /api/customers/{id}/technical-level: customer_technical_level
+
+    technical_level_web.install(app, athena, require=reviewer, check_csrf=check_csrf)
 
     @app.get("/cases/{case_id}", response_class=HTMLResponse)
     async def case_page(case_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
@@ -406,11 +562,76 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             raise HTTPException(404, f"unknown case {case_id}")
         with athena.db.session() as s:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
-        return page(request, "case.html", r, snap=snap, drafts=drafts)
+        return page(request, "case.html", r, snap=snap, drafts=drafts, case_links={case_id: snap["case"].get("link")},
+                    sla=sla_row(r, case_id), tech=technical_level_web.case_view(athena, r, (snap["customer"] or {}).get("id")))
+
+    def sla_row(r: Reviewer, case_id: str) -> dict[str, Any] | None:
+        """Round 10: where this ticket stands on the SLA queue, for this person (owner_sla.queue), or None."""
+        from .. import owner_sla
+
+        person = athena.identity.get(r.id)
+        if person is None or not athena.config.feature(owner_sla.FEATURE):
+            return None
+        return next((row for row in owner_sla.queue(athena, person, limit=10_000) if row["id"] == case_id), None)
+
+    async def sla_press(r: Reviewer, case_id: str, verb: str) -> str:
+        """Take it, I'm on it, Not me (owner_sla.py), from the console or the chat app."""
+        from .. import owner_sla
+
+        acting(r, "work_cases")
+        visible_case(r, case_id)
+        try:
+            if verb == "take":
+                return await owner_sla.take(athena, case_id, r.id)
+            if verb == "claim":
+                return owner_sla.claim(athena, case_id, r.id)
+            if verb == "pass":
+                return await owner_sla.pass_on(athena, case_id, r.id)
+        except owner_sla.SlaError as e:
+            raise HTTPException(409, str(e)) from e
+        raise HTTPException(404, "unknown action")
+
+    @app.get("/api/sla/queue")
+    async def api_sla_queue(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """Round 10: "Waiting on us": the waiting tickets in this person's inboxes, least time left first, with the
+        start-of-shift numbers. Empty while features.owner_sla is off."""
+        from .. import owner_sla
+
+        person = athena.identity.get(r.id)
+        if person is None or not athena.config.feature(owner_sla.FEATURE):
+            return {"on": False, "rows": [], "counts": {}}
+        rows = owner_sla.queue(athena, person)
+        block = owner_sla.shift_block(athena, person)
+        counts = {k: block[k] for k in ("waiting", "due_soon", "past", "unowned", "mine")}
+        for row in rows:
+            row["waiting_since"] = row["waiting_since"].isoformat() if row.get("waiting_since") else None
+        return {"on": True, "rows": rows, "counts": counts, "words": owner_sla.shift_words(block)}
+
+    @app.post("/api/cases/{case_id}/sla/{verb}")
+    async def api_sla_press(case_id: str, verb: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        return {"said": await sla_press(r, case_id, verb)}
+
+    @app.post("/ui/cases/{case_id}/sla/{verb}")
+    async def ui_sla_press(case_id: str, verb: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
+        check_csrf(r, token)
+        try:
+            said = await sla_press(r, case_id, verb)
+        except HTTPException as e:
+            said = str(e.detail)
+        return RedirectResponse(f"/cases/{case_id}?{urlencode({'msg': said})}", status_code=303)
+
+    def draft_case_links(drafts: list[Draft]) -> dict[str, Any]:
+        """Round 10: each draft's case opened where it lives (FreeScout #12345, a Crisp chat), for _draft.html."""
+        ids = {d.case_id for d in drafts if d.case_id}
+        if not ids:
+            return {}
+        with athena.db.session() as s:
+            return {c.id: athena.connectors.case_link(c) for c in s.scalars(select(Case).where(Case.id.in_(ids)))}
 
     @app.get("/approvals", response_class=HTMLResponse)
     async def approvals(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        return page(request, "approvals.html", r, drafts=athena.dispatcher.pending(scope=scope_for(r)))
+        drafts = athena.dispatcher.pending(scope=scope_for(r))
+        return page(request, "approvals.html", r, drafts=drafts, case_links=draft_case_links(drafts))
 
     @app.get("/drafts/{draft_id}", response_class=HTMLResponse)
     async def draft_page(draft_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
@@ -419,18 +640,19 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             raise HTTPException(404, "no such draft")
         if d.case_id:
             visible_case(r, d.case_id)
-        return page(request, "approvals.html", r, drafts=[d])
+        return page(request, "approvals.html", r, drafts=[d], case_links=draft_case_links([d]))
 
     @app.post("/ui/drafts/{draft_id}/{verb}")
     async def ui_decide(draft_id: str, verb: str, request: Request, revision: int = Form(0), body: str = Form(""),
-                        note: str = Form(""), token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
+                        note: str = Form(""), token: str = Form(""), content_hash: str = Form(""),
+                        r: Reviewer = Depends(reviewer)) -> RedirectResponse:
         check_csrf(r, token)
         acting(r)
         d = athena.dispatcher.get(draft_id)
         back = f"/cases/{d.case_id}" if d and d.case_id else "/approvals"
         try:
             if verb == "approve":
-                await athena.dispatcher.approve(draft_id, r.id, revision=revision, note=note, via="web")
+                await athena.dispatcher.approve(draft_id, r.id, revision=revision, content_hash=content_hash, note=note, via="web")
             elif verb == "reject":
                 await athena.dispatcher.reject(draft_id, r.id, note=note, via="web")
             elif verb == "edit":
@@ -441,61 +663,72 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             return RedirectResponse(f"{back}?error={e}", status_code=303)
         return RedirectResponse(back, status_code=303)
 
-    @app.get("/knowledge", response_class=HTMLResponse)
-    async def knowledge_page(request: Request, q: str = "", r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        with athena.db.session() as s:
-            proposed = list(s.scalars(scope_for(r).filter_knowledge(select(Knowledge).where(Knowledge.status == "proposed"))
-                                      .order_by(Knowledge.created_at.desc()).limit(50)))
-            stale = list(s.scalars(scope_for(r).filter_knowledge(select(Knowledge).where(Knowledge.status == "needs_review"))
-                                   .order_by(Knowledge.updated_at.desc()).limit(50)))
-        hits = [h for h in athena.knowledge.search(q, include_proposed=True, limit=20) if scope_for(r).allows_knowledge(h.get("product"))] if q else []
-        return page(request, "knowledge.html", r, proposed=proposed, stale=stale, hits=hits, q=q)
+    from . import knowledge as knowledge_web  # everyday slice: /knowledge; /account/profile, hours, calendar
+    from . import profile as profile_web
 
-    @app.post("/ui/knowledge/{entry_id}/{verb}")
-    async def ui_knowledge(entry_id: str, verb: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
-        check_csrf(r, token)
-        if verb not in ("verified", "rejected", "deprecated"):
-            raise HTTPException(404)
-        acting(r)
-        visible_knowledge(r, entry_id)
-        athena.knowledge.set_status(entry_id, verb, r.id)
-        return RedirectResponse("/knowledge", status_code=303)
+    knowledge_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf)
+    profile_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf)  # with accounts on: C3 /api/me/profile
+    from . import personal_ai as personal_ai_web  # round 4: Connect your AI, /account/ai and /api/me/ai
+
+    personal_ai_web.install(app, athena, page=page, require=reviewer, check_csrf=check_csrf)
+    from . import freescout_people as freescout_people_web  # round 5: each person's own FreeScout, the team's freescout-mcp
+
+    freescout_people_web.install(app, athena, require=reviewer, check_csrf=check_csrf)
+    from . import slack_people as slack_people_web  # plan 031: each person's own Slack, through the team's Slack app
+
+    slack_people_web.install(app, athena, require=reviewer, check_csrf=check_csrf)
+    from . import chat_voice as chat_voice_web  # round 6: ElevenLabs for the chat app's read aloud, voice mode, dictation
+
+    chat_voice_web.install(app, athena, require=reviewer, admin=auth.require_admin, check_csrf=check_csrf)
 
     @app.post("/ui/cases/{case_id}/work")
     async def ui_work(case_id: str, token: str = Form(""), r: Reviewer = Depends(reviewer)) -> RedirectResponse:
         check_csrf(r, token)
-        acting(r)
+        acting(r, "work_cases")
         visible_case(r, case_id)
-        with athena.db.session() as s:
-            c = s.get(Case, case_id)
-            if c is not None:
-                c.needs_attention = True
-        return RedirectResponse(f"/cases/{case_id}", status_code=303)
+        started = athena.queue_case(case_id, r.id)
+        if started.get("reason") == "no such case":
+            raise HTTPException(404, "no such case")
+        athena.db.audit(athena.config.organization_id, r.id, "case.work_requested", case_id=case_id, via="web",
+                        queued=started["queued"], **{"with": started.get("with")})
+        if not started["queued"]:
+            return RedirectResponse(f"/cases/{case_id}?{urlencode({'error': started['reason']})}", status_code=303)
+        msg = f"Drafting on {started['with']}. The draft appears here and in Approvals in a minute or two."
+        return RedirectResponse(f"/cases/{case_id}?{urlencode({'msg': msg})}", status_code=303)
 
     # Products, sources, and onboarding (Phase 2; feature: product_onboarding).
     products_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)
     posting_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: marketplace
     issues_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: github_drafts
     releases_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: release_followups
+    from .routines import install as install_routines  # Routines, Tech watch, Goals and quests (redesign 07)
+    install_routines(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)
 
-    @app.get("/chat")
-    async def chat_new(r: Reviewer = Depends(reviewer)) -> RedirectResponse:
-        if not chat_page.enabled:
-            raise HTTPException(404, "the browser chat is off (web.chat_ui)")
-        return RedirectResponse(f"/{secrets.token_urlsafe(16)[:21]}", status_code=303)
-
-    @app.get("/{chat_id:chatid}", response_class=HTMLResponse, include_in_schema=False)
-    async def chat_ui(chat_id: str, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        if not chat_page.enabled:
-            raise HTTPException(404)
-        return HTMLResponse(await chat_page.html())
+    @app.get("/chat", response_class=HTMLResponse)
+    async def chat_page(request: Request, ask: str = "", r: Reviewer = Depends(reviewer)) -> HTMLResponse:
+        """Athena's chat app (webui/) inside the console. `?ask=` starts a new chat with that question."""
+        base = chat_app_url(athena.config)
+        frame = ""
+        if base:
+            frame = base if base.endswith("/") or "#" in base else base + "/"
+            if ask.strip():
+                frame = frame.split("#")[0] + "#/?ask=" + quote(ask.strip()[:2000], safe="")
+        return page(request, "chat.html", r, chat_base=base, chat_frame=frame, ask=ask.strip())
 
     return app
 
 
+def chat_app_url(config: Any) -> str:
+    """Where people's browsers reach the chat app: web.chat_url, else $ATHENA_CHAT_URL. "" when it isn't set."""
+    return (config.web.chat_url or os.environ.get("ATHENA_CHAT_URL", "")).strip()
+
+
 async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]:
-    """Short, speakable answers. Case details require the caller's email to match the case."""
+    """Short, speakable answers. Case details require the caller's email to match the case, and then the caller hears the
+    status only (an email address isn't a secret) unless the voice connector says `caller_check: email`."""
     org = athena.config.organization_id
+    voice = next((c for c in athena.connectors.all() if c.type == "elevenlabs"), None)
+    status_only = not (voice and voice.setting("caller_check") == "email")
 
     def verified_case(s: Any) -> Case | None:
         case = s.get(Case, str(p.get("case_id", "")).strip())
@@ -505,11 +738,19 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
         email = str(p.get("email", "")).strip().lower()
         return case if cust and cust.email and email and cust.email == email else None
 
+    def unverified_note(s: Any, case: Case, text: str) -> None:
+        # Knowing the case's email doesn't prove who is calling: the team reads it as a note, nothing asks for a reply,
+        # and the AI reads it as untrusted text from outside (a note with a connector), not as the team's own words.
+        s.add(Message(case_id=case.id, direction="internal", author="voice caller", connector=voice.name if voice else "voice",
+                      body=f"From a caller who gave the case's email (not verified): {text}"))
+
     with athena.db.session() as s:
         if tool in ("find_customer_case", "get_case_status"):
             case = verified_case(s)
             if case is None:
                 return {"result": "I couldn't verify that case with that email address."}
+            if status_only:
+                return {"result": f"Case {case.id} is {case.status.replace('_', ' ')}. A person can go through the details with you."}
             last = s.scalars(select(Message).where(Message.case_id == case.id, Message.direction == "outbound")
                              .order_by(Message.created_at.desc())).first()
             return {"result": f"Case {case.id}, \"{case.title}\", is {case.status.replace('_', ' ')}.",
@@ -523,11 +764,16 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
             case = verified_case(s)
             if case is None:
                 return {"result": "I couldn't verify that case."}
-            s.add(Message(case_id=case.id, direction="inbound", author="voice caller", body=str(p.get("note", ""))[:4000]))
+            note = str(p.get("note", ""))[:4000]
+            if status_only:
+                unverified_note(s, case, note)
+                return {"result": "I've added that to your case for the team."}
+            s.add(Message(case_id=case.id, direction="inbound", author="voice caller", body=note))
             case.needs_attention, case.last_inbound_at = True, now()
             return {"result": "I've added that to your case."}
     if tool == "search_product_knowledge":
-        hits = athena.knowledge.search(str(p.get("query", "")), product=p.get("product"), limit=3, audience="customer")
+        named = athena.products.find(str(p.get("product") or "")) if p.get("product") else None
+        hits = athena.knowledge.search(str(p.get("query", "")), product_id=named.id if named else None, limit=3, audience="customer")
         if not hits:
             return {"result": "I don't have verified guidance on that. I can create a case for the team."}
         return {"result": hits[0]["excerpt"][:900], "source": hits[0]["id"]}
@@ -536,11 +782,32 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
         label = {"create_support_case": "Voice request", "request_callback": "Callback requested",
                  "request_human_transfer": "Caller asked for a human"}[tool]
         body = f"{label}. {p.get('summary') or p.get('reason') or ''}\nPreferred time: {p.get('preferred_time', '-')}\nPhone: {p.get('phone', '-')}"
+        # The caller names the case and the email replies go to: join that case only when the email is its customer's,
+        # else this is a new case (never someone else's case, with its replies sent to the caller).
+        # An email a customer has written from (any channel but a call) can't be claimed on the phone: the case isn't
+        # filed under them and replies don't go there. The team sees the address the caller gave and links it by hand.
+        claimed = str(p.get("email") or "").strip()
+        with athena.db.session() as s:
+            known = verified_case(s)
+            case_id = known.id if known is not None else None
+            noted = known is not None and status_only
+            if noted:
+                unverified_note(s, known, body)
+            # With `caller_check: email`, the case's own customer email is theirs to give, whatever other cases they have.
+            taken = known is None and bool(claimed) and s.scalars(select(Case.id).join(Customer, Customer.id == Case.customer_id).where(
+                Customer.org_id == org, Customer.email == claimed.lower(), Case.source != "voice")).first() is not None
+        if noted:
+            if tool != "create_support_case":
+                await athena.dispatcher.notify_team(f"{label} on {case_id}: {p.get('reason') or p.get('summary') or ''}")
+            return {"result": f"Done. Your reference is {case_id}.", "case_id": case_id}
+        email = None if taken else (claimed or None)
+        if taken:
+            body += f"\nEmail given by the caller (not verified): {claimed}"
         ev = InboundEvent(event_type="case.message.received", source="voice", idempotency_key=f"{tool}:{p.get('conversation_id') or secrets.token_hex(8)}",
-                          case_id=p.get("case_id"),
-                          payload={"thread_ref": f"voice:{p.get('conversation_id') or p.get('phone') or p.get('email')}", "subject": label,
-                                   "body": body, "customer": {"name": p.get("name"), "email": p.get("email"), "external_id": p.get("phone")},
-                                   "reply_connector": el.setting("reply_connector") if el else None, "reply_to": p.get("email")})
+                          case_id=case_id,
+                          payload={"thread_ref": f"voice:{p.get('conversation_id') or p.get('phone') or email or secrets.token_hex(8)}", "subject": label,
+                                   "body": body, "customer": {"name": p.get("name"), "email": email, "external_id": p.get("phone")},
+                                   "reply_connector": el.setting("reply_connector") if el else None, "reply_to": email})
         result = await athena.ingest(ev)
         if tool != "create_support_case":
             await athena.dispatcher.notify_team(f"{label} on {result.case_id}: {p.get('reason') or p.get('summary') or ''}")
@@ -551,13 +818,6 @@ async def _voice(athena: Athena, tool: str, p: dict[str, Any]) -> dict[str, Any]
 # ----- dashboard rows ---------------------------------------------------------------
 
 
-def _iso(value: Any) -> str | None:
-    """ISO-8601 in UTC. The database keeps naive UTC, so say so with a Z for browsers."""
-    if not value:
-        return None
-    return value.isoformat() + "Z" if value.tzinfo is None else value.isoformat()
-
-
 def _case_rows(s: Any, cases: list[Case]) -> list[dict[str, Any]]:
     ids = {c.customer_id for c in cases if c.customer_id}
     customers = {c.id: c for c in s.scalars(select(Customer).where(Customer.id.in_(ids)))} if ids else {}
@@ -565,7 +825,7 @@ def _case_rows(s: Any, cases: list[Case]) -> list[dict[str, Any]]:
     for c in cases:
         cust = customers.get(c.customer_id or "")
         rows.append({"id": c.id, "title": c.title, "kind": c.kind, "status": c.status, "severity": c.severity,
-                     "assignee": c.assignee, "needs_attention": c.needs_attention, "product": c.product,
+                     "assignee": c.assignee, "needs_attention": c.needs_attention, "product": c.product, "mailbox": c.mailbox,
                      "customer_name": cust.name if cust else None, "customer_email": cust.email if cust else None,
                      "incident_id": c.incident_id, "created_at": _iso(c.created_at), "last_activity_at": _iso(c.last_activity_at),
                      "last_inbound_at": _iso(c.last_inbound_at), "first_response_at": _iso(c.first_response_at)})
@@ -591,7 +851,7 @@ def _incident_rows(s: Any, incidents: list[Incident]) -> list[dict[str, Any]]:
              "case_count": cases.get(i.id, 0)} for i in incidents]
 
 
-def _knowledge_row(k: Knowledge) -> dict[str, Any]:
+def _knowledge_row(k: Knowledge, names: dict[str, str] | None = None) -> dict[str, Any]:
     return {"id": k.id, "title": k.title, "body": k.body, "kind": k.kind, "status": k.status, "source": k.source,
-            "product": k.product, "version": k.version, "created_by": k.created_by, "created_at": _iso(k.created_at),
+            "product_id": k.product_id, "product": (names or {}).get(k.product_id or ""), "version": k.version, "created_by": k.created_by, "created_at": _iso(k.created_at),
             "updated_at": _iso(k.updated_at), "case_ids": k.case_ids or []}

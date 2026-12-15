@@ -1,0 +1,80 @@
+{% extends "settings_layout.html" %}{% set tab = 'connections' %}
+{% import "_ui.html" as ui %}
+{% import "connections_parts.html" as cx %}
+{% block title %}Connections{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/connections.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
+{% block content %}
+{{ ui.page_head("Where Athena listens, and where she asks", "Bring your own bot and your own inboxes, so Athena works inside the tools your team already uses, under your name and avatar. You need one team channel and one customer channel to start.") }}
+{% if not store_on %}{% call ui.callout(tone='warn', title='Connections are read-only here.') %}<span>Saving connections in the console needs the connector store. Until it's on, this page shows what athena.yaml configures.</span>{% endcall %}{% endif %}
+
+<div class="cx-start">
+  <a class="cx-start-card{% if not team_ready %} todo{% endif %}" href="/settings/connections/slack">
+    <span class="tile lg accent">{{ ui.icon('message-square', 22) }}</span>
+    <span class="cx-start-text"><span class="cx-num">1 · Team channel</span><b>Where Athena asks your team</b><small>{% if team_ready %}{{ team_ready|join(', ') }}{% else %}Approvals, alerts, briefings, @Athena{% endif %}</small></span>
+    {{ ui.pill('Ready', 'ok', dot=true) if team_ready else ui.pill('Not yet', 'warn') }}
+  </a>
+  <a class="cx-start-card{% if not customer_ready %} todo{% endif %}" href="/settings/connections/freescout">
+    <span class="tile lg accent">{{ ui.icon('inbox', 22) }}</span>
+    <span class="cx-start-text"><span class="cx-num">2 · Customer channel</span><b>Where customers write in</b><small>{% if customer_ready %}{{ customer_ready|join(', ') }}{% else %}Intake in, approved replies out{% endif %}</small></span>
+    {{ ui.pill('Ready', 'ok', dot=true) if customer_ready else ui.pill('Not yet', 'warn') }}
+  </a>
+</div>
+
+<section aria-labelledby="cx-all">
+  <h2 class="sr-only" id="cx-all">Every connection</h2>
+  <div class="cx-toolbar">
+    <nav class="tabs" aria-label="Filter connections">
+      <a href="/settings/connections{% if q %}?q={{ q|urlencode }}{% endif %}"{% if group == 'all' %} aria-current="page"{% endif %}>All</a>
+      {%- for key, label in groups %}
+      <a href="/settings/connections?group={{ key }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if group == key %} aria-current="page"{% endif %}>{{ label }}</a>
+      {%- endfor %}
+    </nav>
+    <form class="cx-search" role="search" method="get" action="/settings/connections">
+      {{ ui.icon('search', 16) }}<label class="sr-only" for="cx-q">Search connections</label>
+      <input type="search" id="cx-q" name="q" value="{{ q }}" placeholder="Search {{ total }} connections">
+      {% if group != 'all' %}<input type="hidden" name="group" value="{{ group }}">{% endif %}
+    </form>
+  </div>
+  <div class="cx-grid">
+    {%- for c in cards %}
+    <div class="cx-card" data-kind="{{ c.key }}">
+      <div class="cx-card-head">
+        {% if c.brand %}{{ ui.brand_tile(c.brand, 40) }}{% else %}<span class="tile lg">{{ ui.icon(c.icon or 'plug', 20) }}</span>{% endif %}
+        <span class="cx-card-name"><b>{{ c.name }}</b><small>{{ c.group_label }}{% if c.badge %} · {{ c.badge }}{% endif %}</small></span>
+        {{ cx.state_pill(c.state, c.words) }}
+      </div>
+      <p class="cx-card-desc">{{ c.desc }}</p>
+      {% if c.sub %}<p class="cx-card-sub">{{ c.sub }}</p>{% elif c.feature_off and c.state == 'none' %}<p class="cx-card-sub">Its switch is off; the page says how to turn it on.</p>{% endif %}
+      <div class="cx-card-foot">
+        <span>{{ c.io }}</span>
+        {% if c.href %}<a class="btn sm{% if c.state == 'none' %} primary{% endif %}" href="{{ c.href }}" aria-label="{{ 'Set up' if c.state == 'none' else 'Manage' }} {{ c.name }}">{{ 'Set up' if c.state == 'none' else 'Manage' }}</a>{% endif %}
+      </div>
+    </div>
+    {%- else %}
+    <div class="cx-wide">{{ ui.empty('No connection matches', 'Try another word, or show every group.', 'search', '/settings/connections', 'Show all') }}</div>
+    {%- endfor %}
+  </div>
+</section>
+
+{% if other %}
+<div class="section">
+  {{ ui.section_head('Other connectors') }}
+  <div class="list">
+    {%- for r in other %}
+    {% call ui.row(r.name, r.type ~ (' · managed in athena.yaml' if r.read_only else ''), icon='plug') %}{{ cx.state_pill(r.state, r.words) }}{% endcall %}
+    {%- endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if health_href %}
+<div class="section">
+  <div class="list">{{ ui.row('Health', 'The last check of every connection, and a test for each', icon='activity', href=health_href) }}</div>
+</div>
+{% endif %}
+
+{% call ui.dev_details() %}
+<span>Each connector listens at <code>{{ request.app.state.athena.config.web.public_url.rstrip('/') }}/webhooks/&lt;name&gt;</code>. Secrets are encrypted with {% if key_source == 'file' %}<code>data/secret.key</code> (set <code>ATHENA_SECRET_KEY</code> on a real deployment){% else %}<code>ATHENA_SECRET_KEY</code>{% endif %} and only ever shown as ••••last4.</span>
+<span>API: <code>GET/POST/PATCH /api/connectors</code>, <code>POST /api/connectors/&lt;name&gt;/test</code>.{% if raw_href %} Every setting, by connector: <a href="{{ raw_href }}">the raw list</a>.{% endif %}</span>
+{% endcall %}
+{% endblock %}

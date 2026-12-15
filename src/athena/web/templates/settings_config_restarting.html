@@ -1,0 +1,32 @@
+{% extends "settings_layout.html" %}{% set tab = 'config' %}
+{#- After "Restart Athena" without JavaScript's help (the page's script usually shows this as an overlay): wait for a
+    new process on /healthz (a new X-Athena-Boot), then go back. The script is inline: the old server may stop before
+    another file could load. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Restarting…{% endblock %}
+{% block head %}<noscript><meta http-equiv="refresh" content="12;url=/settings/config?restarted=1"></noscript>{% endblock %}
+{% block content %}
+<div class="card restart-card" role="status" aria-live="polite" data-boot="{{ boot }}">
+  <span class="tile lg accent">{{ ui.icon('refresh', 22) }}</span>
+  <h1>Restarting Athena…</h1>
+  <p class="lede" data-restart-note>Athena is finishing what she's doing, then starting again with the saved settings. This page comes back on its own.</p>
+  <p><a href="/settings/config?restarted=1">Back to Configuration</a></p>
+</div>
+<script>
+(function () {
+  var card = document.querySelector('[data-boot]'), boot = card.getAttribute('data-boot'), started = Date.now();
+  function poll() {
+    fetch('/healthz', {cache: 'no-store'}).then(function (r) {
+      var now = r.headers.get('X-Athena-Boot');
+      if (r.ok && now && now !== boot) { location.href = '/settings/config?restarted=1'; return; }
+      later();
+    }, later);
+  }
+  function later() {
+    if (Date.now() - started > 120000) { card.querySelector('[data-restart-note]').textContent = "Athena hasn't come back after two minutes. Check the server's log."; return; }
+    setTimeout(poll, 1000);
+  }
+  setTimeout(poll, 1500);
+})();
+</script>
+{% endblock %}

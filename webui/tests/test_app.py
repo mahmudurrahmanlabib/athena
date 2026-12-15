@@ -7,10 +7,10 @@ import sys
 
 import pytest
 
-from agentwebui import config
+from agentwebui import config, server
 from agentwebui.acp import AgentProcess, RpcError, Session
-from agentwebui.server import AGENTS, SETTINGS
 from agentwebui.config import Agent
+from agentwebui.server import AGENTS, SETTINGS
 
 from .conftest import events
 
@@ -278,6 +278,7 @@ async def test_config_describes_providers_agents_and_the_user(tmp_path, client_f
 
 async def test_a_provider_with_listed_models_is_still_checked(tmp_path, client_for, fake_openai):
     from agentwebui.config import Provider
+
     from .conftest import make_settings
     settings = make_settings(tmp_path)
     listed = Provider("listed", "Listed", str(fake_openai.make_url("/v1")).rstrip("/"), "", ("only-this",))
@@ -422,6 +423,23 @@ async def test_the_probe_caches_options_and_a_second_call_starts_nothing(setting
     assert log.read_text().split().count("session/new") == 1
     assert _option((await (await client.get("/api/config")).json())["agents"][0]["options"], "effort")
     assert (await client.get("/api/agents/nobody/options")).status == 404
+
+
+async def test_asking_for_options_twice_opens_one_session(settings_for, client_for, monkeypatch, tmp_path):
+    """A refresh within OPTIONS_REFRESH_SECONDS answers the menu already read; a later one opens a new session and the
+    old one is let go, so asking for the menu never piles up sessions."""
+    monkeypatch.setenv("FAKE_CONFIG", "options")
+    log = tmp_path / "methods.log"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    client = await client_for(settings_for())
+    first = await (await client.get("/api/agents/fake/options?refresh=1")).json()
+    second = await (await client.get("/api/agents/fake/options?refresh=1")).json()
+    assert first == second and _option(first["options"], "model")["currentValue"] == "opus"
+    assert log.read_text().split().count("session/new") == 1
+    monkeypatch.setattr(server, "OPTIONS_REFRESH_SECONDS", 0)
+    assert (await client.get("/api/agents/fake/options?refresh=1")).status == 200
+    assert log.read_text().split().count("session/new") == 2
+    assert len(client.app[AGENTS].get("fake").sessions) == 1
 
 
 async def test_changing_the_model_during_a_reply_is_refused(settings_for, client_for, monkeypatch):
@@ -780,8 +798,12 @@ async def test_the_page_loads_the_client_from_an_address_that_changes_with_it(se
     client = await client_for(settings_for())
     page = await (await client.get("/")).text()
     script = re.search(r'<script type="module" src="(/assets/[0-9a-f]{12}/js/main\.js)"', page)
-    assert script and (await client.get(script.group(1))).status == 200
+    versioned = await client.get(script.group(1))
+    assert script and versioned.status == 200
+    assert versioned.headers["Cache-Control"] == "public, max-age=31536000, immutable"  # a new version, a new address
     assert '"/assets/css/' not in page
+    preloads = re.findall(r'<link rel="modulepreload" href="(/assets/[0-9a-f]{12}/(?:js|vendor)/[\w-]+\.js)">', page)
+    assert script.group(1) in preloads and any("/vendor/" in x for x in preloads) and len(preloads) > 20
 
 
 async def test_every_logo_the_client_names_is_served(settings_for, client_for):
@@ -816,6 +838,7 @@ async def test_a_webhook_hears_when_a_reply_finishes(settings_for, client_for, f
 
 def test_an_older_database_gains_versions_and_settings(tmp_path):
     import sqlite3
+
     from agentwebui.store import Store
     path = tmp_path / "old.db"
     db = sqlite3.connect(path)

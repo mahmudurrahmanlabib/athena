@@ -1,0 +1,39 @@
+/* Connect your AI (redesign round 4): /account/ai and the onboarding step /welcome/claude (templates/_ai_cards.html).
+   Builds on everyday.css (ev-*) and the kit; only what those don't have. */
+.pa-cards .pa-card { gap: 14px; }
+.pa-line { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 14px; line-height: 1.5; color: var(--tx-2); }
+.pa-line > svg { flex: none; margin-top: 2px; color: var(--lav-3, #CBBEFF); }
+.pa-line.warn-text > svg { color: var(--warn, #FCD38A); }
+.pa-actions, .pa-connect-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pa-actions form, .pa-connect-row form, .pa-device form { margin: 0; }
+.pa-connect-row .meta { flex: 1 1 220px; }
+.pa-connect-row button .brand-tile { margin-right: 2px; }
+.pa-connect .fold-body { display: flex; flex-direction: column; gap: 14px; }
+.pa-connect .form { display: flex; flex-direction: column; gap: 12px; }
+.pa-step { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pa-cmd, .pa-code-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pa-cmd code { padding: 7px 12px; border-radius: 10px; background: rgba(var(--fg),.05); border: 1px solid var(--line); font-size: 14px; color: var(--tx); }
+.pa-device { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 16px; background: rgba(124,92,255,.08); border: 1px solid rgba(167,139,250,.25); }
+.pa-device a { word-break: break-all; }
+.pa-code { padding: 10px 16px; border-radius: 12px; background: rgba(var(--fg),.06); border: 1px solid var(--line-2, rgba(var(--fg),.10));
+  font-size: 22px; font-weight: 700; letter-spacing: .12em; color: var(--tx); font-variant-numeric: tabular-nums; }
+.pa-use { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pa-use .seg { flex: 0 1 auto; }
+.pa-use .meta { flex: 1 1 100%; }
+.pa-notes { display: flex; flex-direction: column; gap: 6px; }
+.pa-notes .hint-line { margin: 0; }
+.pa-secondary > summary { font-size: 15px; }
+@media (max-width: 520px) {
+  .pa-use .seg { width: 100%; }
+  .pa-use .seg label { flex: 1 1 0; }
+  .pa-code { font-size: 19px; }
+  .pa-actions .meta { flex: 1 1 100%; }
+}
+
+/* Round 5 · Connect your FreeScout (templates/_freescout_card.html): on Your accounts and /welcome/freescout. */
+.fs-card { gap: 14px; }
+.fs-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; align-items: start; }
+.fs-row .field { margin: 0; }
+.fs-form .field-hint { margin-top: -4px; }
+.fs-card .pa-line b { color: var(--tx); font-weight: 600; }
+@media (max-width: 640px) { .fs-row { grid-template-columns: 1fr; } }

@@ -33,7 +33,7 @@ def parse_feed(xml_text: str) -> list[dict[str, str]]:
 
 @register
 class Feeds(Connector):
-    """settings.feeds: [{url, platform, kind: community|advisory, keywords?: [..]}]"""
+    """settings.feeds: [{url, platform, kind: community|advisory, keywords?: [..], enabled?: false}]"""
 
     type = "feeds"
     capabilities = frozenset({"intake"})
@@ -45,6 +45,8 @@ class Feeds(Connector):
     async def poll(self) -> list[InboundEvent]:
         events = []
         for feed in self.setting("feeds", []):
+            if feed.get("enabled") is False:  # paused in Settings → Connections → Community; kept for later
+                continue
             r = await self.http.get(feed["url"], follow_redirects=True)
             r.raise_for_status()
             primed = self.cursor(f"primed:{feed['url']}", False)

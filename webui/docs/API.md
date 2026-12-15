@@ -143,11 +143,19 @@ Only these paths are forwarded; any other is `404`, and so is every path when `A
 
 | Method | Paths |
 |---|---|
-| `GET` | `inbox`, `status`, `usage`, `metrics`, `cases`, `cases/<id>`, `drafts`, `incidents`, `incidents/<id>`, `knowledge` |
-| `POST` | `cases/<id>/work`, `drafts/<id>/approve`, `drafts/<id>/reject`, `drafts/<id>/edit`, `knowledge`, `knowledge/<id>/status` |
+| `GET` | `inbox`, `status`, `usage`, `metrics`, `cases`, `cases/<id>`, `drafts`, `incidents`, `incidents/<id>`, `knowledge`, `me/morning`, `me/projects`, `me/profile`, `setup`, `health/details` |
+| `POST` | `cases/<id>/work`, `drafts/<id>/approve`, `drafts/<id>/reject`, `drafts/<id>/edit`, `knowledge`, `knowledge/<id>/status`, `connectors/<id>/test` |
+| `PUT` | `me/profile` |
 
 An `<id>` is letters, digits, `_` and `-`. `502` means Athena didn't answer within 30 seconds, refused the reviewer,
 or answered without JSON.
+
+The home and the sidebar read the signed-in person's own `me/projects` (their projects, shown as chat projects),
+`me/morning` (their day: what needs them, what Athena already did, their auto-send choice) and `me/profile` (photo
+and initials), and save `me/profile` with `PUT` (the auto-send choice). Admins also get `setup` (the setup checklist,
+on the home and as the **Setup** tab) and `health/details` with `connectors/<id>/test` (connectors on that tab).
+Athena decides who may read each one; an Athena that doesn't have a route answers `404`, and the page leaves that
+part out.
 
 ### Signing in with Athena accounts
 
@@ -156,12 +164,19 @@ sends each request as the signed-in person (`Authorization: Bearer` with their A
 `ATHENA_REVIEWER`. A `401` from Athena then means the person's session ended, and passes through as a `401`.
 
 - `GET /api/session` answers `{"mode": "athena", "password_required": true, "email_required": true, "signed_in": …,
-  "must_change_password": …, "user": {id, email, name, role, role_label, max_level, …} | null, "console_url": …}`.
+  "must_change_password": …, "user": {id, email, name, role, role_label, max_level, …} | null, "console_url": …,
+  "one_sign_in": …}`. `one_sign_in` is true with `ATHENA_CONSOLE_COOKIE`: signing in here also signs in to the console.
 - `POST /api/login` takes `{"email", "password"}`, plus `"otp"` (the 6-digit code) when the account has two-factor
   sign-in. It forwards to Athena's `POST /api/auth/login` with the browser's address in `X-Forwarded-For`, and on
   success sets `awl_session` to Athena's session token, for as long as Athena's session lasts. Errors are
   `{"error", "code"}`: `401` with `bad_credentials`, `otp_required` (ask for the code and send again) or `bad_otp`;
-  `429` `rate_limited` (from this server's own limit or Athena's); `502` `athena_unreachable`.
+  Athena's status with `temp_expired` (the right temporary password, unused for too long: only an Admin can issue a
+  new one); `429` `rate_limited` (from this server's own limit or Athena's); `502` `athena_unreachable`. A waiting
+  code and an expired temporary password don't count as wrong tries.
+- `GET /api/account/admins` answers `{"admins": ["<name>", …]}` before sign-in too, for **Forgot your password?**:
+  there is no reset link, so the page says which Admins to ask. It asks Athena's `GET /api/auth/admins` (expecting
+  `{"admins": [{"name"}]}`), passes on names only (at most 20), and keeps them for five minutes. When Athena doesn't
+  list them or doesn't answer, the list is empty and the page says "an Admin".
 - Every other route checks the cookie with Athena's `GET /api/auth/session`, and trusts the answer for 30 seconds.
   Disabling an account or resetting its password in Athena signs the browser out within that time.
 - While Athena says the password must change, every route except `/api/session`, `/api/login`, `/api/logout` and

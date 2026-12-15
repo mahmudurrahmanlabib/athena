@@ -56,11 +56,13 @@ class AnthropicProvider(Provider):
             "model": self.model,
             "max_tokens": cfg.max_tokens,
             "system": [{"type": "text", "text": self.system_prompt}],
-            "tools": self.toolbox.definitions(req.extra_tools),
+            "tools": self.toolbox.definitions(req.extra_tools, req.ctx.origin),
             "thinking": {"type": "adaptive", "display": "summarized" if cfg.show_thinking else "omitted"},
             "output_config": {"effort": cfg.effort},
             "cache_control": {"type": "ephemeral"},
         }
+        if not request["tools"]:  # a run with no tools (the draft verifier, verification.py) sends no tool block
+            del request["tools"]
         if cfg.fallbacks:
             request["betas"] = [FALLBACK_BETA]
             request["fallbacks"] = "default"

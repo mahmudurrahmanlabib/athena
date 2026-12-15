@@ -138,21 +138,29 @@ class WatchStore:
                 for k, v in fields.items():
                     setattr(page, k, v)
 
-    def add_product_defaults(self, product_id: str, *, by: str) -> list[WatchedPage]:
-        """Watch a product's changelog, status, pricing, docs and website pages, from its sources."""
+    def proposals(self, product_id: str) -> list[dict[str, Any]]:
+        """The pages worth watching for a product that aren't watched yet: its changelog, status, pricing, docs and
+        website addresses from its sources, each with a label and how often to check it."""
         with self.db.session() as s:
             product = s.get(Product, product_id)
         if product is None:
             raise AccountError("no such product")
         have = {p.url for p in self.all()}
-        added = []
+        out: list[dict[str, Any]] = []
         for kind, url in product_urls(self.db, product):
             if kind not in DEFAULT_WATCH or url in have:
                 continue
-            added.append(self.add(by=by, source="product", url=url, label=f"{product.name or product.slug} {kind}",
-                                  product_id=product.id, every_minutes=DEFAULT_WATCH[kind]))
+            out.append({"kind": kind, "url": url, "label": f"{product.name or product.slug} {kind}",
+                        "every_minutes": DEFAULT_WATCH[kind]})
             have.add(url)
-        return added
+        return out
+
+    def add_product_defaults(self, product_id: str, *, by: str, only: set[str] | None = None) -> list[WatchedPage]:
+        """Watch a product's changelog, status, pricing, docs and website pages, from its sources (`only`: just these
+        of the proposed URLs)."""
+        return [self.add(by=by, source="product", url=x["url"], label=x["label"], product_id=product_id,
+                         every_minutes=x["every_minutes"])
+                for x in self.proposals(product_id) if only is None or x["url"] in only]
 
 
 def product_urls(db: Database, product: Product) -> list[tuple[str, str]]:

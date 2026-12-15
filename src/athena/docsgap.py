@@ -21,10 +21,13 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
+from . import routines
 from .db import Case, Customer, Draft, Knowledge, Message, Product, now
 from .db_sources import ProductSource
+from .investigations import evidence_text
 from .issues import _repo_from_url
 from .policy import Level
+from .readiness import ready
 from .redact import redact_personal
 from .tooling import Tool, ToolContext, schema
 
@@ -55,14 +58,16 @@ class DocsGaps:
     # ----- detection -----------------------------------------------------------------------------
 
     def cites_knowledge(self, s: Any, case: Case) -> bool:
-        """Whether working the case relied on a knowledge entry: a kb id in its resolution, its drafts, or its notes."""
-        if _KB_ID.search(f"{case.resolution} {case.root_cause}"):
-            return True
-        for d in s.scalars(select(Draft).where(Draft.case_id == case.id)):
-            if _KB_ID.search(f"{d.body} {d.internal_summary} {' '.join(map(str, d.evidence or []))}"):
-                return True
-        return any(_KB_ID.search(m.body) for m in s.scalars(select(Message).where(Message.case_id == case.id,
-                                                                                   Message.direction == "internal")))
+        """Whether working the case relied on a knowledge entry: a kb id in its resolution, its drafts, or its notes.
+        Knowledge is per product: on a case with a product, only an entry of that product counts."""
+        texts = [f"{case.resolution} {case.root_cause}"]
+        texts += [f"{d.body} {d.internal_summary} {' '.join(map(evidence_text, d.evidence or []))}"
+                  for d in s.scalars(select(Draft).where(Draft.case_id == case.id))]
+        texts += [m.body for m in s.scalars(select(Message).where(Message.case_id == case.id, Message.direction == "internal"))]
+        cited = {kid for t in texts for kid in _KB_ID.findall(t)}
+        if not cited or not case.product_id:
+            return bool(cited)
+        return s.scalars(select(Knowledge.id).where(Knowledge.id.in_(sorted(cited)), Knowledge.product_id == case.product_id)).first() is not None
 
     def scan(self, at: datetime | None = None) -> list[str]:
         """Find gaps and open a case for each new one. Returns the case ids opened."""
@@ -82,7 +87,8 @@ class DocsGaps:
                 if _norm(case.root_cause):
                     groups[(scope, "cause", _norm(case.root_cause))].append(case)
             stale = list(s.scalars(select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.status == "needs_review",
-                                                           Knowledge.kind == "doc")))
+                                                           Knowledge.kind == "doc", Knowledge.product_id.is_not(None))))
+            names = {p.id: p.name for p in s.scalars(select(Product))}
         opened = []
         seen: set[frozenset[str]] = set()
         for (scope, how, key), cases in sorted(groups.items(), key=lambda kv: -len(kv[1])):
@@ -96,7 +102,7 @@ class DocsGaps:
                 opened.append(cid)
         for k in stale:
             cid = self._open(f"docs_gap:page:{k.id}", f"Docs page needs updating: {k.title[:200]}", self.stale_draft(k), None,
-                             {"how": "page", "knowledge_id": k.id, "source": k.source}, at, product=(k.product, k.product_id))
+                             {"how": "page", "knowledge_id": k.id, "source": k.source}, at, product=(names.get(k.product_id or ""), k.product_id))
             if cid:
                 opened.append(cid)
         return opened
@@ -108,6 +114,8 @@ class DocsGaps:
     def _open(self, key: str, title: str, draft: str, sample: Case | None, meta: dict[str, Any], at: datetime,
               product: tuple[str | None, str | None] | None = None) -> str | None:
         ref = "docs_gap:" + hashlib.sha256(key.encode()).hexdigest()[:24]
+        if not routines.runs(self.db, "docs_gaps", product[1] if product else (sample.product_id if sample else None)):
+            return None  # switched off for this project (Routines page)
         with self.db.session() as s:
             recent = s.scalars(select(Case).where(Case.org_id == self.org_id, Case.thread_ref == ref,
                                                   Case.created_at >= at - WINDOW)).first()
@@ -212,8 +220,8 @@ class DocsGaps:
                      handler, Level.TEMPLATED, "edit")]
 
     def tick(self) -> list[str]:
-        """Scan once a day."""
-        if not self.enabled:
+        """Scan once a day, once there is something to scan (readiness.py)."""
+        if not self.enabled or not ready(self.athena, FEATURE):
             return []
         today = now().date().isoformat()
         if self.db.kv_get("docs_gaps", "last_scan") == today:

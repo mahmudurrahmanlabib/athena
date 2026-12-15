@@ -17,9 +17,9 @@ class Monitoring(Connector):
     capabilities = frozenset({"webhook"})
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
-        token = self.setting("token")
-        if token and not (hmac.compare_digest(headers.get("authorization", ""), f"Bearer {token}")
-                          or hmac.compare_digest(headers.get("x-athena-token", ""), token)):
+        token = self.webhook_secret("token")
+        if not (hmac.compare_digest(headers.get("authorization", ""), f"Bearer {token}")
+                or hmac.compare_digest(headers.get("x-athena-token", ""), token)):
             raise PermissionError("bad monitoring token")
         data = json.loads(body or b"{}")
         if "alerts" in data:

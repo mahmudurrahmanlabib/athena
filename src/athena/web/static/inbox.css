@@ -1,0 +1,115 @@
+/* Inbox by channel and the notifications page (slice: inbox, round 2). Templates: inbox.html, notifications.html.
+   Charts come from web/charts.py (inline SVG); their classes start with ch-. The bell's styles live in athena.css
+   ("inbox slice" block) because it shows on every page. */
+
+.ib { display: flex; flex-direction: column; gap: 20px; }
+.ib > .page-head { margin: 0; }
+.ib > .section { margin: 4px 0 0; }
+
+/* rows of cards: every card in a row shares its height; 3-up, 2-up, then a compact 3-up */
+.ib-grid { display: grid; gap: 16px; align-items: stretch; }
+.ib-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ib-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ib-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 20px 22px; }
+.ib-card-head { display: flex; align-items: center; gap: 12px; min-height: 36px; }
+.ib-card-head .tile { width: 36px; height: 36px; }
+.ib-label { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 15px; font-weight: 500; letter-spacing: 0; color: var(--tx-2); }
+.ib-card h2.ib-label { font-size: 15px; }
+.ib-more { width: 36px; height: 36px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; color: var(--tx-3); }
+.ib-more:hover { background: var(--glass-3); color: var(--tx); }
+.ib-value { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.ib-value b { font-size: 32px; font-weight: 700; line-height: 1.1; letter-spacing: -.02em; }
+.ib-delta { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; line-height: 1.4; color: var(--tx-3); }
+.ib-delta svg { color: var(--tx-4); }
+.ib-delta svg.up { transform: rotate(-45deg); }
+.ib-delta svg.down { transform: rotate(45deg); }
+.ib-3:not(.ib-compact) .ib-card > .ch { margin-top: auto; }
+.ib-foot { margin: 0; font-size: 13px; line-height: 1.5; color: var(--tx-3); }
+.ib-compact .ib-card { gap: 10px; }
+.ib-compact .ib-value b { font-size: 28px; }
+
+/* a key list under a segmented bar */
+.ib-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--tx-2); font-variant-numeric: tabular-nums; }
+.ib-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.ib-legend span { color: var(--tx-3); }
+.ib-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.ib-legend i.k1 { background: rgba(167,139,250,.34); }
+.ib-legend i.k2 { background: #A78BFA; }
+.ib-legend i.k3 { background: #F0C27A; }
+.ib-legend i.bad { background: #FFA3A6; }
+
+/* charts (web/charts.py) */
+.ch { margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ch-plot { position: relative; height: var(--ch-h, 56px); min-width: 0; }
+.ch-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.ch-day:hover .ch-bar { fill: var(--lav-3); }
+.ch-day:hover .ch-dot { stroke: var(--lav-3); }
+.ch-x { position: relative; display: flex; justify-content: space-between; gap: 8px; min-height: 18px; font-size: 12px; line-height: 18px; color: var(--tx-4); font-variant-numeric: tabular-nums; }
+.ch-mid { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.ch-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 0 8px; text-align: center; font-size: 13px; color: var(--tx-3); pointer-events: none; }
+.ch-empty > span { padding: 2px 10px; border-radius: var(--pill); background: #15121D; }
+.ch-trend { display: grid; grid-template-columns: 52px minmax(0, 1fr); column-gap: 10px; row-gap: 6px; }
+.ch-y { position: relative; height: var(--ch-h, 150px); font-size: 12px; color: var(--tx-4); font-variant-numeric: tabular-nums; }
+.ch-y span { position: absolute; right: 0; transform: translateY(-50%); white-space: nowrap; }
+.ch-xrow { grid-column: 2; min-width: 0; }
+.ch-y .ch-y-target { color: var(--tx); font-weight: 600; }
+.ch-seg .ch-svg { height: 8px; }
+
+/* the daily numbers behind every chart */
+.ib-numbers .fold-body { gap: 12px; }
+.ib-table-wrap { overflow-x: auto; border-radius: var(--r); }
+.ib-numbers table { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.ib-numbers th, .ib-numbers td { display: table-cell; padding: 8px 12px; white-space: nowrap; }
+.ib-numbers td { color: var(--tx-2); }
+.ib-numbers tr.ib-earlier th, .ib-numbers tr.ib-earlier td { color: var(--tx-4); }
+
+/* the case list: words first, then severity, status and how long the customer has waited */
+.ib-chips { margin: 0; }
+.ib-count { margin-left: 6px; font-size: 12px; font-weight: 600; color: var(--tx-4); font-variant-numeric: tabular-nums; }
+.ib-chips a[aria-current] .ib-count { color: var(--lav); }
+.ib-cases .row { gap: 12px 14px; padding: 12px 16px; }
+.ib-case .row-title .dot { margin-right: 8px; vertical-align: 1px; }
+.ib-case .row-title .tag { margin-left: 6px; vertical-align: 1px; }
+.ib-case .row-meta .mono { color: var(--tx-4); font-size: 12px; }
+.ib-case-end { display: grid; grid-template-columns: 92px 168px 200px; align-items: center; gap: 8px; }
+.ib-case-end .pill { justify-self: start; }
+/* round 10: the ticket or chat, opened where it lives (FreeScout #12345, a Crisp chat), beside the row, never inside it */
+.ib-item { display: flex; align-items: center; }
+.ib-item > .ib-case { flex: 1 1 auto; min-width: 0; }
+.ib-ext { flex: none; margin-right: 12px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  font-variant-numeric: tabular-nums; color: var(--lav); background: rgba(124,92,255,.10); text-decoration: none; white-space: nowrap; }
+.ib-ext:hover, .ib-ext:focus-visible { background: rgba(124,92,255,.18); }
+.ib-wait { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--tx-2); white-space: nowrap; }
+.ib-wait.warn { color: var(--warn-tx); }
+.ib-wait.bad { color: var(--bad-tx); }
+.ib-wait.muted { color: var(--tx-4); }
+
+/* the notifications page */
+.nt-page .list .row { padding: 12px 16px; }
+.nt-row.unread { background: rgba(124,92,255,.07); }
+.nt-row.unread .row-title::after { content: ''; display: inline-block; width: 8px; height: 8px; margin-left: 8px; border-radius: 50%; background: var(--lav-2); vertical-align: 2px; }
+.nt-row .row-end { gap: 10px; }
+
+@media (max-width: 1180px) {
+  .ib-case-end { grid-template-columns: 92px 168px; }
+  .ib-case-end .ib-wait { grid-column: 1 / -1; }
+}
+@media (max-width: 900px) {
+  .ib-case-end { flex: 1 1 calc(100% - 46px); margin-left: 46px; display: flex; flex-wrap: wrap; justify-content: flex-start; }
+}
+@media (max-width: 760px) {
+  .ib-3, .ib-2 { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .ib { gap: 16px; }
+  .ib-card { padding: 18px 16px; }
+  .ib-value b { font-size: 28px; }
+  .ib-numbers th:nth-child(n+4), .ib-numbers td:nth-child(n+4) { display: table-cell; }
+  .ch-trend { grid-template-columns: 44px minmax(0, 1fr); column-gap: 8px; }
+  .ib-chips { display: flex; flex-wrap: nowrap; width: 100%; }
+  .ib-chips a { flex: 1 1 auto; justify-content: center; padding: 0 6px; }
+  .ib-count { margin-left: 4px; }
+  .nt-row .row-end { width: 100%; justify-content: flex-start; padding-left: 44px; }
+}
+/* light theme (athena.css section 17) */
+html[data-theme="light"] .ch-empty > span { background: #FFFFFF; }

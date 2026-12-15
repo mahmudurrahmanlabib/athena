@@ -1,0 +1,388 @@
+/* Round 2, design fidelity and symmetry (fidelity slice). Layout pieces shared by the console pages this slice owns:
+   a content + rail split, the matched identity pair (logo · name · one line), grouped source rows (icon · label · input),
+   people pills, a channel row and a form footer that never overlaps. Built on athena.css tokens; everything is fx-. */
+
+/* ----- content + rail: the rail sits beside the form when the content column has room, else below in one even row */
+.fx-container { container-type: inline-size; }
+.fx-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
+.fx-split-main { min-width: 0; display: flex; flex-direction: column; gap: 28px; }
+.fx-split-rail { min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; align-items: stretch; }
+.fx-split-rail > .card { display: flex; flex-direction: column; gap: 10px; padding: 20px; margin: 0; }
+.fx-split-rail > .card > .tile { margin-bottom: 4px; }
+@container (min-width: 760px) {
+  .fx-split { grid-template-columns: minmax(0, 1fr) 248px; }
+  .fx-split-rail { grid-template-columns: minmax(0, 1fr); align-items: start; position: sticky; top: 20px; }
+}
+.fx-rail-title { display: flex; align-items: center; gap: 8px; font-size: 17px; line-height: 1.3; }
+.fx-rail-title svg { color: var(--lav); }
+.fx-rail-list { margin-top: 6px; }
+.fx-rail-list .row { min-height: 48px; padding: 6px 12px; gap: 10px; }
+.fx-rail-list .row-title { font-size: 14px; }
+.fx-rail-list .pill { min-height: 24px; padding: 0 8px; font-size: 12px; }
+
+/* ----- the identity pair: the logo, then the name and the one line stacked at the same width and height */
+.fx-identity { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 20px; align-items: center; }
+.fx-identity-logo { display: flex; align-items: center; justify-content: center; }
+.fx-identity-logo .brand-tile { box-shadow: 0 14px 30px -14px rgba(0,0,0,.9), 0 0 0 1px rgba(var(--fg),.08); }
+.fx-logo-preview { width: 72px; height: 72px; border-radius: 23%; object-fit: contain; background: rgba(var(--fg),.06); box-shadow: 0 0 0 1px rgba(var(--fg),.08); }
+.fx-identity-fields { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+/* ----- logo picker: title and the two choices on one line, then a full-width drop zone */
+.fx-logo { margin: 0; padding: 20px 0 0; border: 0; border-top: 1px solid var(--sep); min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.fx-logo-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.fx-logo-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fx-logo-title b { font-size: 15px; font-weight: 600; }
+.fx-logo-title span { font-size: 13px; color: var(--tx-3); }
+.fx-drop { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 152px;
+  padding: 24px 16px; text-align: center; border-radius: var(--r); border: 1.5px dashed rgba(167,139,250,.35); background: rgba(124,92,255,.05); cursor: pointer;
+  transition: border-color .15s, background .15s; }
+.fx-drop:hover, .fx-drop.over { border-color: rgba(167,139,250,.75); background: rgba(124,92,255,.1); }
+.fx-drop:focus-within { outline: 2px solid var(--lav-2); outline-offset: 2px; }
+.fx-drop > .tile { margin-bottom: 6px; }
+.fx-drop > b { font-size: 15px; font-weight: 600; color: var(--tx); overflow-wrap: anywhere; }
+.fx-drop.has-file { border-style: solid; border-color: rgba(52,211,153,.35); background: rgba(52,211,153,.05); }
+.fx-file { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; opacity: 0; overflow: hidden; clip: rect(0 0 0 0); }
+.fx-input-btn { display: flex; gap: 8px; flex-wrap: wrap; }
+.fx-input-btn > input { flex: 1 1 240px; min-width: 0; height: 48px; }
+.fx-input-btn > .btn, .fx-input-btn > button { min-height: 48px; }
+
+/* ----- titled blocks: a heading above a grouped list (the design's Public sources, Inboxes, Who gets this project) */
+.fx-block { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.fx-block-head { display: flex; flex-direction: column; gap: 2px; padding: 0 4px; }
+.fx-block-head .pj-sub { margin: 0; }
+.fx-block-head-row { flex-direction: row; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.fx-block > .pj-trust, .fx-block > .fx-note-warn { padding: 0 4px; }
+.fx-note-warn { margin: 0; font-size: 13px; line-height: 1.5; color: var(--warn-tx); }
+
+/* grouped rows: icon · label · input, the label column one width on every row (a picker sits in it when the row has a kind) */
+.fx-rows { list-style: none; margin: 0; padding: 0; }
+.fx-rows > .frow { gap: 12px; }
+.fx-rows > .frow::before { left: 56px !important; }
+.fx-rows .frow-label { width: 140px; }
+.fx-rows select.frow-label { flex: none; width: 140px; min-height: 44px; padding: 0 22px 0 0; color: var(--tx); font-size: 15px; background-position: right 0 center; }
+.fx-rows > .fx-add-row { padding: 0; }
+button.fx-add, label.fx-add { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; min-height: 52px; padding: 4px 16px;
+  border: 0; border-radius: 0; background: transparent; color: var(--link); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; box-shadow: none; }
+button.fx-add:hover, label.fx-add:hover { background: rgba(var(--fg),.03); color: var(--link-hover); }
+label.fx-add:focus-within { outline: 2px solid var(--lav-2); outline-offset: -2px; }
+.fx-add .tile { color: var(--lav); }
+.fx-file-rows { flex-direction: column; align-items: stretch; gap: 0; padding: 4px 16px 4px 56px; }
+.fx-file-rows > span { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 14px; color: var(--tx-2); overflow-wrap: anywhere; }
+.fx-file-rows > span svg { color: var(--ok-tx); flex: none; }
+.fx-file-rows small { color: var(--tx-4); font-size: 13px; margin-left: auto; white-space: nowrap; }
+
+/* lists of checkable rows (inboxes, settings to copy) */
+.fx-checklist { list-style: none; }
+.fx-checklist label.row { cursor: pointer; }
+.fx-checklist label.row:hover { background: rgba(var(--fg),.03); }
+.fx-checklist label.row:has(input:checked) { background: rgba(124,92,255,.08); }
+.fx-checklist .row > input[type=checkbox] { flex: none; }
+
+/* a card head with a tile, text and one control at the end (Start from another project) */
+.fx-card-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: start; }
+.fx-card-head-text { min-width: 0; }
+.fx-card-head-end select { min-width: 200px; height: 44px; }
+
+/* people pills: avatar · name · level, ticked or not */
+.fx-people { display: flex; flex-wrap: wrap; gap: 8px; }
+.fx-person { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 12px 4px 4px; border-radius: var(--pill);
+  background: rgba(var(--fg),.04); border: 1px solid rgba(var(--fg),.12); color: var(--tx-2); font-size: 14px; cursor: pointer; max-width: 100%; }
+.fx-person > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.fx-person:hover { border-color: var(--line-3); }
+.fx-person:has(input:checked) { background: rgba(124,92,255,.18); border-color: rgba(167,139,250,.45); color: var(--tx); }
+.fx-person:has(input:focus-visible) { outline: 2px solid var(--lav-2); outline-offset: 2px; }
+.fx-person-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-person-mark { display: inline-flex; color: var(--tx-4); }
+.fx-person-mark .on, .fx-person:has(input:checked) .fx-person-mark .off { display: none; }
+.fx-person:has(input:checked) .fx-person-mark .on { display: inline-flex; color: var(--lav); }
+
+/* one setting on one row: tile · title and note · control (Team chat channel) */
+.fx-channel { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(180px, 220px); gap: 16px; align-items: center; }
+.fx-channel-text { min-width: 0; }
+.fx-channel-text .pj-h { font-size: 16px; }
+.fx-channel-text .pj-sub { margin-top: 2px; font-size: 13px; }
+.fx-channel-input input { width: 100%; height: 48px; }
+
+/* the form's footer: after the last card, never over it */
+.fx-form-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 20px; border-top: 1px solid var(--line); }
+.fx-form-foot-end { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+
+@container (max-width: 620px) {
+  .fx-channel { grid-template-columns: auto minmax(0, 1fr); }
+  .fx-channel-input { grid-column: 1 / -1; }
+  .fx-card-head { grid-template-columns: auto minmax(0, 1fr); }
+  .fx-card-head-end { grid-column: 1 / -1; }
+  .fx-card-head-end select { width: 100%; }
+}
+@media (max-width: 640px) {
+  .fx-identity { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .fx-rows > .frow { display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 12px; row-gap: 0; align-items: center; padding: 8px 16px 6px; }
+  .fx-rows > .frow > input, .fx-rows > .frow > select:not(.frow-label) { grid-column: 2; }
+  .fx-rows .frow-label, .fx-rows select.frow-label { width: auto; font-size: 13px; color: var(--tx-3); min-height: 28px; }
+  .fx-rows > .fx-add-row { display: block; padding: 0; }
+  .fx-file-rows { padding-left: 16px; }
+  .fx-form-foot, .fx-form-foot-end { flex-direction: column-reverse; align-items: stretch; margin-left: 0; width: 100%; }
+  .fx-form-foot .btn, .fx-form-foot button { width: 100%; }
+  .fx-form-foot-end .pj-meta { text-align: center; }
+}
+
+/* a status word with its dot, for rows too narrow for a pill */
+.fx-state { display: inline-flex; align-items: center; gap: 6px; }
+.fx-state .dot { width: 7px; height: 7px; margin: 0; box-shadow: none; background: var(--tx-4); }
+.fx-state.ok .dot { background: var(--ok); } .fx-state.warn .dot { background: var(--warn); } .fx-state.bad .dot { background: var(--bad); } .fx-state.info .dot { background: var(--lav-2); }
+
+/* ----- Overview (home_overview.html): the area chart, the SLA line, waiting rows, the checklist -------------------- */
+.fx-area { position: relative; height: 180px; margin-top: 8px; }
+.fx-area svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.fx-area .grid { stroke: rgba(var(--fg),.05); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.fx-area .line { fill: none; stroke: #B9A6FF; stroke-width: 2.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.fx-area-now { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #fff; border: 3px solid #8B6CFF; box-shadow: 0 0 14px rgba(139,108,255,.9); }
+.fx-area-axis { position: relative; height: 20px; font-size: 13px; color: var(--tx-3); }
+.fx-area-axis span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.fx-area-axis span.first { transform: none; }
+.fx-area-axis span.last { transform: translateX(-100%); }
+.stat > .fx-kpi-line { display: block; order: 1; height: 3px; margin-top: 6px; border-radius: var(--pill); background: rgba(var(--fg),.06); overflow: hidden; }
+.fx-kpi-line > i { display: block; height: 100%; border-radius: var(--pill); background: var(--ok); box-shadow: 0 0 10px rgba(52,211,153,.6); }
+.ov-stats .stat { justify-content: flex-start; }
+.ov-wait a, .ov-check a, .ov-check summary { text-decoration: none; }
+.ov-wait a:hover .row-title { text-decoration: underline; }
+.ov-wait .row-main { flex: 1 1 0; }
+.ov-wait .row-end { flex-direction: row; }
+.ov-check { align-items: flex-start; }
+.fx-more-done > summary { font-size: 13px; color: var(--tx-4); list-style: none; }
+.fx-more-done > summary::-webkit-details-marker { display: none; }
+.fx-more-done > ul { margin-top: 10px; }
+@media (max-width: 640px) {
+  .ov-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .ov-stats .stat > span:not(.tile):not(.stat-sub) { font-size: 13px; }
+}
+.ov-wide .fx-area { flex: 1 1 180px; min-height: 180px; }
+
+/* ----- Settings → Teams: two even columns, a lone last card spans the row, the explainer is a full-width band ----- */
+.with-side > .content-col { container-type: inline-size; }
+.pp-teams { grid-template-columns: minmax(0, 1fr); margin-bottom: 0; }
+@container (min-width: 620px) {
+  .pp-teams { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pp-teams > .pp-team:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+.pp-team-levels { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--sep); }
+.pp-team-how { display: grid; grid-template-columns: minmax(160px, 220px) minmax(0, 1fr); gap: 8px 24px; align-items: start; padding: 20px 24px; margin-bottom: 28px; }
+.pp-team-how b { grid-row: span 2; }
+@container (max-width: 619px) { .pp-team-how { grid-template-columns: minmax(0, 1fr); } .pp-team-how b { grid-row: auto; } }
+.pp-new-team { flex-wrap: nowrap; align-items: stretch; }
+.pp-new-team input { flex: 0 1 220px; height: 44px; }
+@media (max-width: 640px) { .pp-new-team { width: 100%; } .pp-new-team input { flex: 1 1 auto; } }
+
+/* ----- settings forms: eyebrow over each box, pairs side by side with inputs on one baseline -------------------- */
+.fx-settings { display: flex; flex-direction: column; gap: 24px; }
+.fx-settings-group { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.fx-settings-card { display: flex; flex-direction: column; gap: 14px; }
+.fx-settings-card > .field-hint { margin-top: -6px; }
+.fx-pair { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); align-items: end; }
+.fx-toggles { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; border-top: 1px solid var(--sep); }
+.fx-toggles:first-child { padding-top: 0; border-top: 0; }
+@media (max-width: 640px) { .fx-pair > .field[aria-hidden="true"] { display: none; } }
+
+/* ----- Data & retention: every row label · bordered select · hint, the audit row the same shape -------------------- */
+.fx-stack { display: flex; flex-direction: column; gap: 14px; }
+.rt-periods .frow select { flex: 0 1 220px; max-width: 220px; min-height: 44px; padding: 0 38px 0 14px; border: 1px solid var(--line-2); border-radius: var(--r-input);
+  background-color: var(--glass-2); background-position: right 12px center; }
+.rt-periods .frow .fx-kept { flex: 0 1 220px; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; white-space: nowrap; color: var(--tx-2);
+  border-radius: var(--r-input); background: rgba(var(--fg),.03); border: 1px dashed var(--line-2); }
+@media (max-width: 640px) { .rt-periods .frow select, .rt-periods .frow .fx-kept { flex: 1 1 100%; max-width: none; } .rt-periods .frow { gap: 6px; } }
+
+/* ----- Settings → Health: groups in two even columns; boxes in a row share a height; every row has a tile ---------- */
+.hl-groups.fx-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: stretch; }
+@container (min-width: 720px) {
+  .hl-groups.fx-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hl-groups.fx-groups > .fx-span, .hl-groups.fx-groups > .empty { grid-column: 1 / -1; }
+}
+.hl-groups.fx-groups > .hl-group { margin: 0; }
+.hl-groups.fx-groups > .hl-group > .list { flex: 1; }
+.hl-group .row-end { flex: 0 1 auto; }
+
+/* ----- balanced card grids: 1, 2 or 3 columns by the content width; the last row is filled edge to edge ----------
+   (a lone last card spans the row; two cards under a row of three share it half and half) */
+.cx-grid { grid-template-columns: minmax(0, 1fr); }
+@container (min-width: 540px) {
+  .cx-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cx-grid > .cx-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+@container (min-width: 860px) {
+  .cx-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .cx-grid > .cx-card { grid-column: span 2; }
+  .cx-grid > .cx-card:last-child:nth-child(odd) { grid-column: span 2; }
+  .cx-grid > .cx-card:last-child:nth-child(3n+1) { grid-column: 1 / -1; }
+  .cx-grid > .cx-card:last-child:nth-child(3n+2), .cx-grid > .cx-card:nth-last-child(2):nth-child(3n+1) { grid-column: span 3; }
+}
+.cx-grid > .cx-wide { grid-column: 1 / -1; }
+.cx-start-card { align-items: flex-start; }
+.cx-start-card > .pill { margin-top: 10px; }
+.cx-search { min-height: 44px; border-radius: var(--r-input); border: 1px solid var(--line-2); background: var(--glass-2); }
+.cx-search:focus-within { border-color: rgba(167,139,250,.7); box-shadow: 0 0 0 4px rgba(124,92,255,.18); }
+
+/* two controls side by side with their labels on one line (Knowledge: Project + where it comes from) */
+.fx-pair-top { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px 20px; align-items: start; }
+.fx-pair-top > * { min-width: 0; margin: 0; }
+.hl-groups.fx-groups .row { flex-wrap: nowrap; }
+.hl-groups.fx-groups .row-main { flex: 1 1 auto; }
+.hl-groups.fx-groups .row-end { flex: 0 1 auto; max-width: 48%; text-align: right; }
+@media (max-width: 640px) { .hl-groups.fx-groups .row { flex-wrap: wrap; } .hl-groups.fx-groups .row-end { max-width: none; } }
+.pp-members a { text-decoration: none; }
+.pp-members a:hover { text-decoration: underline; }
+.pp-who .row { align-items: center; }
+.cx-toolbar .tabs a { padding: 0 10px; }
+
+/* ----- projects: cards, the project page, learning, review -------------------------------------------------------- */
+.pj-stack > .page-head { margin-bottom: 0; }
+.pj-card .pj-head, .fx-product-head .pj-head { flex-wrap: nowrap; }
+.pj-card .pj-head-text, .fx-product-head .pj-head-text { flex: 1 1 0; }
+.fx-product-head > .pj-head { flex: 1 1 360px; min-width: 0; }
+/* project cards: 1, 2 or 3 even columns; a lone last card under full rows spans the row */
+.pj-grid { grid-template-columns: minmax(0, 1fr); }
+@container (min-width: 540px) {
+  .pj-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pj-grid > .pj-card:last-child:nth-child(odd):not(:only-child) { grid-column: 1 / -1; }
+}
+@container (min-width: 900px) {
+  .pj-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .pj-grid > .pj-card { grid-column: span 2; }
+  .pj-grid > .pj-card:last-child:nth-child(odd):not(:only-child) { grid-column: span 2; }
+  .pj-grid > .pj-card:last-child:nth-child(3n+1):not(:only-child) { grid-column: 1 / -1; }
+  .pj-grid > .pj-card:last-child:nth-child(3n+2), .pj-grid > .pj-card:nth-last-child(2):nth-child(3n+1) { grid-column: span 3; }
+}
+/* forms inside folds keep off the fold's border */
+details.fold > .pj-edit { padding: 4px 16px 16px; }
+/* the rail's forms: one control per line, full width, one height */
+.fx-rail-form { display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.fx-rail-form > button, .fx-rail-form > .btn { width: 100%; min-height: 44px; }
+.fx-drop-sm { min-height: 120px; padding: 16px 12px; }
+.fx-drop-sm > b { font-size: 14px; }
+.fx-about { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.fx-about .field-hint { margin: 0; }
+.fx-about .fx-input-btn > button { min-width: 96px; }
+/* learning: one wide "safe to leave" card with the other projects in it */
+.fx-safe { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 28px; align-items: start; }
+@container (min-width: 720px) { .fx-safe:has(.fx-safe-list) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.fx-safe-text, .fx-safe-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fx-safe-list .eyebrow { margin-left: 4px; }
+.fx-safe-list .row { min-height: 52px; }
+/* review: the main column full width, then the approve pair in two even cards */
+.fx-review { display: flex; flex-direction: column; gap: 24px; }
+.fx-even-2 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: stretch; }
+@container (min-width: 720px) { .fx-even-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.fx-even-2 > .card { margin: 0; }
+.fx-even-2 .pj-approve-actions { margin-top: auto; }
+.pj-targets td { vertical-align: middle; }
+.pj-targets input[type=text] { width: 90px; min-height: 44px; }
+.pj-targets input[type=checkbox] { width: 18px; height: 18px; min-height: 0; }
+@media (max-width: 640px) {
+  .pj-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .pj-stages li { flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+  .pj-stages li .m { flex-basis: 100%; padding-left: 34px; }
+}
+.pj-reach form select { flex: 1 1 220px; min-width: 0; }
+.pj-reach { align-items: stretch; }
+/* a project card: the state pill sits under the name, so every card's head has one shape at any width */
+.fx-card-state { margin-top: 6px; }
+/* Access on a project: the choices sit in one row of three when there's room, else one per line */
+.fx-access { container-type: inline-size; }
+.fx-access .choices.cols { grid-template-columns: minmax(0, 1fr); }
+@container (min-width: 600px) { .fx-access .choices.cols { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.fx-channel-flat { padding: 14px 16px; border-radius: var(--r); background: var(--glass-2); border: 1px solid var(--line); }
+.fx-channel-flat label.pj-h { display: block; font-size: 15px; }
+@container (max-width: 560px) { .fx-channel-flat { grid-template-columns: auto minmax(0, 1fr); } .fx-channel-flat .fx-channel-input { grid-column: 1 / -1; } }
+
+/* ----- People, invite, person ---------------------------------------------------------------------------------- */
+.pp-search { flex: 1 1 320px; max-width: 420px; min-height: 44px; height: auto; background: var(--glass-2); border-color: var(--line-2); }
+.pp-search:focus-within { border-color: rgba(167,139,250,.7); box-shadow: 0 0 0 4px rgba(124,92,255,.18); }
+.pp-tools .seg > a, .pp-tools .seg > label > span, .pp-tools .seg > button { min-height: 38px; }
+.pp-row-chips .chip { flex: none; }
+.pp-always { flex-wrap: nowrap; align-items: flex-start; }
+.pp-always > svg { margin-top: 3px; flex: none; }
+.pp-always > span { flex: 1 1 0; min-width: 0; }
+/* invite: close at the top right, the footer's action on the right, one project per row */
+.pp-invite-top { position: relative; padding-right: 56px; }
+.pp-invite-steps > a.btn.icon { position: absolute; top: 0; right: 0; }
+.pp-foot > .cluster { margin-left: auto; flex: 1 1 auto; justify-content: flex-end; flex-wrap: nowrap; }
+.pp-foot > .cluster > .meta { flex: 0 1 auto; text-align: right; }
+.pp-grid { grid-template-columns: minmax(0, 1fr); }
+.pp-note[data-role-note] { margin: 0; }
+.pp-pwbox { align-items: stretch; }
+.pp-pwbox code.secret { display: flex; align-items: center; min-height: 44px; padding-top: 0; padding-bottom: 0; }
+.pp-pwbox .btn.icon { width: 44px; min-height: 44px; }
+@media (max-width: 640px) {
+  .pp-search { max-width: none; }
+  .pp-foot > .cluster { flex-wrap: wrap; justify-content: stretch; }
+  .pp-foot > .cluster > .meta { text-align: left; flex-basis: 100%; }
+  .pp-foot > .cluster > .btn, .pp-foot > .cluster > button { flex: 1 1 auto; }
+  .pp-foot > .btn { order: 2; flex: 1 1 100%; }
+}
+
+/* ----- Your account ------------------------------------------------------------------------------------------- */
+.fx-fields > .fx-span { grid-column: 1 / -1; }
+.fx-locked { flex-wrap: nowrap; height: 48px; background: var(--glass-2); border-color: var(--line-2); color: var(--tx-2); }
+.fx-locked > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-locked .ev-locked-tag { flex: none; white-space: nowrap; }
+@media (max-width: 420px) { .fx-locked .ev-locked-tag > span { display: none; } }
+.ev-cal-main { flex-basis: 460px; }
+.ev-cal-side { flex-basis: 280px; max-width: 340px; }
+.fx-h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em; color: var(--tx); }
+.fx-card-foot { display: flex; justify-content: flex-end; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 4px; }
+.fx-row-form { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 0; }
+.fx-row-form > p { flex: 1 1 260px; }
+.ev-photo .ev-pills { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ev-photo .ev-pills > .ev-pill > span { width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) { .ev-photo .ev-pills { grid-template-columns: minmax(0, 1fr); } }
+
+/* the Claude-app picker: every app in one even row (icon over name) when it fits, else two even columns with a lone
+   last tile across the row */
+.fx-clients { container-type: inline-size; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fx-clients > .ag-client:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.fx-clients > .ag-client { height: 100%; }
+@media (min-width: 900px) {
+  .fx-clients { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  .fx-clients > .ag-client:last-child:nth-child(odd) { grid-column: auto; }
+  .fx-clients > .ag-client { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 10px; padding: 14px; }
+  .fx-clients .ag-client-text b { font-size: 14px; }
+  .fx-clients .ag-client-text small { font-size: 12px; }
+}
+.fx-claude-add { display: flex; flex-direction: column; gap: 16px; }
+.fx-claude-add > .section { margin: 0; }
+
+/* ----- Getting started (/welcome/*) and the morning ------------------------------------------------------------- */
+/* section titles over cards: sentence-case headings flush with the card, as the design draws them */
+.ag-split .section-head, .ag-stack .section-head { margin: 0 0 4px; }
+.ag-split .section-head .eyebrow, .ag-stack .section-head .eyebrow { font-size: 18px; font-weight: 600; text-transform: none; letter-spacing: -.01em; color: var(--tx); }
+.ag-split .section-foot, .ag-stack .section-foot { margin: 0; }
+.ag-col > .section, .ag-aside > .section { margin: 0; }
+/* a row's control sits under its words, lined up with the title, not floating right */
+.ag-rows .row.wrap > .row-end { flex: 1 1 100%; justify-content: flex-start; padding-left: 44px; }
+.fx-choices-3 { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.welcome-crisp-email input, form .field > input[name="operator_email"] { max-width: 480px; }
+/* the morning: the shift block lines up on the right; no doubled gap under the setup callout; wider aside */
+.ag-morning > .callout { margin: 0; }
+.ag-aside { flex-basis: 340px; }
+@media (min-width: 641px) { .ag-today-side { align-items: flex-end; text-align: right; } }
+@media (max-width: 640px) {
+  .ag-days { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  .ag-day > span { width: 100%; }
+  .ag-rows .row.wrap > .row-end { padding-left: 0; }
+  .ag-rows .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .ag-rows .seg > label > span { justify-content: center; text-align: center; white-space: normal; line-height: 1.2; padding: 4px 6px; }
+}
+.fx-note-row { display: flex; align-items: center; gap: 14px; margin: 0; }
+.fx-note-row > .row-main { flex: 1 1 auto; }
+/* Your account → Working hours: when "Your week" and "Why Athena asks" drop below the form, they sit side by side */
+.fx-hours .ag-aside { flex-direction: row; flex-wrap: wrap; align-items: stretch; }
+.fx-hours .ag-aside > section { flex: 1 1 300px; margin: 0; }
+.fx-hours > .fx-form-foot { margin-top: 24px; }
+.pp-role { white-space: nowrap; }
+.pp-person .seg.pp-readonly { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+.pp-person .seg.pp-readonly > span { display: inline-flex; align-items: center; justify-content: center; text-align: center; white-space: normal; line-height: 1.25; padding-top: 6px; padding-bottom: 6px; }
+.fx-key > span { flex: 1 1 220px; min-width: 0; display: flex; }
+.fx-key > span > code.secret { flex: 1; display: inline-flex; align-items: center; min-height: 44px; padding-top: 0; padding-bottom: 0; overflow-wrap: anywhere; }
+/* light theme (athena.css section 17) */
+html[data-theme="light"] .fx-identity-logo .brand-tile { box-shadow: 0 10px 24px -14px rgba(24,24,27,.35), 0 0 0 1px rgba(24,24,27,.06); }
+html[data-theme="light"] .fx-area .line { stroke: #6E56CF; }
+html[data-theme="light"] .fx-area-now { border-color: #6E56CF; box-shadow: 0 0 0 3px rgba(110,86,207,.18); }

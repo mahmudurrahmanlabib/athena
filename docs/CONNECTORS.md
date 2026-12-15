@@ -12,23 +12,41 @@ Every connector implements a small contract (`src/athena/connectors/base.py`):
 
 The intake dedupes every event by `source + idempotency_key`, so redelivered webhooks and overlapping polls are harmless.
 
+**A webhook without a secret is closed.** `POST /webhooks/<name>` is reachable from the internet, so every connector with
+a webhook checks the caller against its secret (`webhook_secret`; `token` for `monitoring` and `manual`) and answers 401
+when the connection has none set, as it does for a missing or wrong signature. Health warns about each such connection
+("no webhook secret, so its webhook is closed"). Polling doesn't need the secret: FreeScout and Crisp keep bringing
+messages in by poll without it. The FreeScout webhook takes only the conversation id from the post and reads the
+conversation from FreeScout itself, and Crisp's webhook, like Chatwoot's, refuses requests more than 5 minutes old.
+
+Admins and Operators set connectors up in the console at **Settings → Connections** (`/settings/connections`, with
+`features: {connector_store: true}`): one page per kind, a form that saves with secrets encrypted, Test connection, and
+the webhook URLs under "For developers". Connectors in athena.yaml show there read-only. `/settings/connectors` keeps the
+raw list.
+
 ## Built-in
 
 | type | In | Out | Settings |
 |---|---|---|---|
-| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`) |
-| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders` |
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout") |
+| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `adds_signature` (default `true`, as above) |
+
+Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
+
+**What Athena keeps from FreeScout (round 10).** Customer messages come in as before. The team's replies come in as `case.reply.sent` with who and when but never the text, and the conversation's status, assignee, `#number` and waiting time as `case.status.changed`. A poll after the first one pages through active, pending and closed conversations (`status=active,pending,closed`) but reads a non-active one only when Athena already has its case. The webhook accepts any FreeScout event (`convo.customer.reply.created`, `convo.agent.reply.created`, `convo.status`, `convo.assigned`, ...): it reads the conversation and reports everything new. Before sending a reply, Athena reads the conversation once more and doesn't send if a teammate already answered. `athena sync helpdesk` (and a daily pass over open cases) records anything a poll missed.
+
+**Internal notes and HTML entities (issue #87).** FreeScout's internal notes come in as `case.note.added` and are kept on the case as `internal` messages with their text, the FreeScout user's name as author and FreeScout's own time, so they sit in order with the customer's messages. A ticket filed from the FlyWP dashboard starts with such a note from the integration user (Topic, Team, Plan, Site, Technical Experience), and the model and reviewers now see which site it is about. A note is untrusted data in the case record (`untrusted: true`, like a customer message), never the customer speaking and never the team's reply: it doesn't open, reopen or wake a case and doesn't change `waiting_since`. A note or a teammate's reply waits for its case: while a conversation has no case and no customer message to open one, the poll holds them back and doesn't move its mark past them; when the customer's message failed and waits for a retry, they wait too. One that still finds no case leaves no record behind, so a later poll or sync can bring it in. Notes are matched by their FreeScout thread id, so a poll, the webhook and a sync record each once, and a sync skips the ones already on the case before intake sees them. Case pages mark them "from FreeScout". A poll brings in notes newer than the last thread it saw; cases from before this change get their older notes from `athena sync helpdesk` or the daily pass. Customer and note bodies are converted to text (scripts and styles dropped, a line per `<br>`, paragraph, `<div>`, list item, table row or heading) with HTML entities decoded once (`I&#039;m` becomes `I'm`). The team's replies are still kept without their text. The `freescout_mcp` connector doesn't bring notes in yet.
 | `crisp` | webhook `message:send`, plus a catch-up poll with `crisp_history` | operator messages | `website_id`, `identifier`, `key`, `webhook_secret`, `poll_seconds` (300), `catchup_hours` (24) |
 | `chatwoot` | webhook `message_created` (signed) | agent messages on the conversation's channel | `url`, `account_id`, `api_token`, `webhook_secret`, `inbox_ids` |
 | `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |
 | `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
 | `mattermost` | WebSocket (mentions, DMs), buttons and dialogs, `/athena` (tokens) | case threads, approval cards, answers | `url`, `bot_token`, `channel`, `alert_channel`, `action_token`, `command_token`; needs `features: {mattermost_bot: true}` |
-| `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`; needs `features: {slack_bot: true}` |
+| `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`, `shared_counts`; needs `features: {slack_bot: true}` |
 | `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues, issue comments | `token` or `app_id` + `installation_id` + `private_key`, `repo`, `release_repos`, `webhook_secret`, `labels`, `oauth_client_id` |
 | `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
 | `webwatch` | page fetch → normalized text → diff | — | `pages: [{url, label, region_regex, ignore_regex, min_changed_chars}]` |
-| `feeds` | RSS/Atom (WordPress.org, Reddit search, GitHub Discussions, advisories) | — | `feeds: [{url, platform, kind, keywords, reply_connector}]` |
-| `elevenlabs` | HMAC-verified post-call transcripts | — | `webhook_secret`, `tool_secret`, `reply_connector` |
+| `feeds` | RSS/Atom (WordPress.org, Reddit search, GitHub Discussions, advisories) | — | `feeds: [{url, platform, kind, keywords, reply_connector, enabled}]` (`enabled: false` pauses one) |
+| `elevenlabs` | HMAC-verified post-call transcripts | — | `webhook_secret`, `tool_secret`, `reply_connector`, `caller_check`, `tools_off` (the chat's voice is set apart: see [Voice for chat](#voice-for-chat-read-aloud-voice-mode-dictation)) |
 | `chat_webhook` | — | Slack/Mattermost/Discord/Google Chat notices | `url`, `style` |
 | `manual` | community-manager submissions | a "to post" queue for a human | `token` |
 | `marketplace` | listing pages (AppSumo): questions, replies, reviews | the "to post" queue, plus a team card | `listings: [{site, url, product, pages, reviews}]`, `poll_seconds` (900), `delay_seconds` (2), `user_agent` |
@@ -95,6 +113,33 @@ Until this connector shipped, the n8n workflow "Klasio AppSumo - Q&A alerts (Sla
 3. In n8n, open the workflow and toggle it **inactive**, or unpublish it. Keep it rather than deleting it, so you can switch back.
 4. If anything still posts AppSumo items to `POST /api/events` with `source: appsumo`, remove that too, or it will duplicate cases.
 
+### Sending through FreeScout
+
+The API key can post as any user in any mailbox, so the `freescout` connector has its own guardrails. A refused
+reply is not a failure: nothing is posted, the draft waits for review again (its approvals for that revision are
+withdrawn), the reason is written on the case and audited as `dispatch.refused`.
+
+- `send_mailboxes: [15]`: replies (and helpdesk drafts) go only to conversations in these mailboxes, read live from
+  FreeScout right before posting, so a conversation moved to another mailbox is refused too. Empty or unset: any
+  mailbox. Independent of `bring_in`: a mailbox can be brought in and still not be sendable.
+- `sending: off`: nothing is posted; intake, assignment and helpdesk drafts carry on.
+- `allow_http: true`: accept an `http://` address (refused otherwise, since the API key travels on every request). Only an Admin sets it.
+  Redirects are never followed.
+- Every reply's text is HTML-escaped before line breaks become `<br>`, so markup in a draft arrives as text.
+  `<name>_get_conversation` marks its output untrusted and drops scripts and styles.
+
+With `features: {helpdesk_send_guard: true}`:
+
+- The conversation is read right before posting, and nothing is posted when it is gone, a draft, deleted, spam,
+  closed, or in a mailbox the connection doesn't bring in. The refusal says which.
+- A send whose answer is lost (timeout, connection reset, 5xx) is checked against the conversation: a reply with the
+  same words written since the send started means `sent`; otherwise the Outbound is `unknown`, the team gets a
+  `delivery_unknown` notice, and Athena doesn't retry. Any later send on that case first looks for the same words
+  in a reply since the first attempt and refuses when it finds them.
+- A reply goes out as the approver's FreeScout user when Athena knows it (their own FreeScout connection, or the
+  same email) and that user can open the mailbox (`GET /api/mailboxes?userId=`). Otherwise `unmapped_sender`
+  decides: `fallback` (default) sends as `user_id`, `refuse` sends nothing. `dispatch.sent` records `sent_as`.
+
 ### FreeScout without the API module
 
 `freescout_mcp` reaches FreeScout through [freescout-mcp](https://github.com/ma-04/freescout-mcp), which works the inbox as a support agent, using a browser session cookie or that agent's username and password. Use it when the agent's account can't use the API & Webhooks module. See `example_config.yaml` for both the stdio and the HTTP setup.
@@ -103,12 +148,74 @@ Until this connector shipped, the n8n workflow "Klasio AppSumo - Q&A alerts (Sla
 - **Delivery** never reaches the customer directly. freescout-mcp has no send tool, so every approved reply, follow-up, and auto-acknowledgment is saved with `save_draft`, and that agent sends it from FreeScout. Athena counts a reply as sent once the draft is saved. Set `policy.auto_acknowledge: false` if ack drafts are noise.
 - **Tools** match the `freescout` connector: `<name>_get_conversation`. To give Athena freescout-mcp's other tools (search, notes, tags, close), also list the server under `mcp_servers` with a level per tool group.
 
+### Each person's own FreeScout (people's FreeScout access)
+
+The `freescout` connector above is the team's intake: the Admin's API key, mailboxes → projects (`mailbox_products`),
+approved replies. On top of it, each support agent, Lead and Admin can connect **their own** FreeScout account
+(`freescout_people.py`), through one shared [freescout-mcp](https://github.com/ma-04/freescout-mcp) in HTTP mode.
+
+- **Team side, once.** Settings → Connections → FreeScout → *People's own FreeScout access*: the freescout-mcp address
+  (its `/mcp` endpoint) and its `MCP_TOKEN`, encrypted with the server key (kv `freescout_people`/`server`). Without them
+  Athena reads `FREESCOUT_MCP_URL` and `FREESCOUT_MCP_TOKEN` from its environment. *Test* is `GET /healthz`, then an MCP
+  `initialize` with the token and nobody's FreeScout sign-in (freescout-mcp answers "Missing FreeScout identity" once
+  the token is right). docker-compose.yml's `freescout-mcp` profile runs it next to Athena (docs/DEPLOYMENT.md).
+- **Each person.** Your accounts (`/account/ai`, beside Connect your AI) and the first-day step `/welcome/freescout`
+  (after Crisp, shown once the team's server is set). Either their FreeScout email and password (recommended:
+  freescout-mcp signs in again by itself when FreeScout's session ends) or a browser cookie for single sign-on installs
+  (log in with *Remember me*, then copy `laravel_session` or `*_session` and `remember_web_…` as `name=value; …`).
+  Kept encrypted in `freescout_people` (migration 0901), never shown back. Test and Disconnect on the card.
+- **Checking access.** A check opens one MCP session with the person's identity headers (`X-FreeScout-User` +
+  `X-FreeScout-Password`, or `X-FreeScout-Cookie`, plus the bearer token) and calls `whoami` and
+  `list_mailboxes` (`include_folders: false`). Athena keeps their FreeScout user (id, name, role) and mailboxes with
+  `checked_at`, and compares: every mailbox mapped to a project they're on (Admins: every project) must be in their
+  list. Their card says "Signed in as Sam Rivera · Support, Billing"; People says "✓ All their projects' mailboxes",
+  "✗ No access to Billing (Dokan)" or "Not connected", and an Admin can *Check again* for one person or everyone
+  (`POST /settings/freescout-access/check[/{user_id}]`, `GET /api/users/{id}/freescout`). The supervisor tick checks
+  everyone once a day in the background (one session per person, two seconds apart; reads only). When a check finds
+  someone lost access they had, or their sign-in stopped working, the bell tells them and every Admin until a check
+  finds it back.
+- **Chat, as the person.** When someone chats with Athena (the chat app, a team-chat DM, their own Claude Code or Codex
+  through its run bridge), their run gets `my_freescout` plus the tools in the table below, which go through
+  freescout-mcp with **their** identity, so they see only what their FreeScout account sees. One MCP session per run,
+  opened on first use and closed when the run ends. Writes are audited (`freescout_people.note`, `.tag`, `.draft`,
+  `.close`); reads are not. Without a connection only `my_freescout` is offered, and it says where to connect.
+- **Never.** Background work (the proactive loop, intake, approved actions, voice) never gets a person's FreeScout.
+  Athena never offers freescout-mcp's tools that email someone or delete something: `send_reply`,
+  `forward_conversation`, `create_conversation`, `remove_tag`, `remove_note`, `discard_draft`. Keep
+  `FREESCOUT_REPLY_ENABLED` and `FREESCOUT_FORWARD_ALLOW` unset on freescout-mcp as well. Customer replies are still
+  approved in Athena and delivered by the API connector.
+
+| Tool (`my_freescout_…`) | What it does, as the person | Level |
+| --- | --- | --- |
+| `get_conversation`, `search_conversations` | read one conversation; search by text, mailbox, status, dates, customer, assignee, state, type, attachments, subject, body, tag, followed, number or id | L0 |
+| `list_conversations` | one folder of a mailbox (unassigned, mine, starred, assigned, closed, drafts, spam, deleted), 50 a page | L0 |
+| `customer_history`, `get_customer` | a customer's profile and recent conversations | L0 |
+| `waiting_conversations` | active conversations waiting on the team's reply, longest wait first | L0 |
+| `list_saved_replies`, `list_tags`, `list_assignees` | a mailbox's saved replies; the tags in use; the users the `assigned` filter takes | L0 |
+| `ticket_volume` | conversations created per day, week or month, optionally by status, assignee or mailbox | L0 |
+| `list_report_users`, `productivity_report`, `satisfaction_report`, `agent_stats`, `conversations_report`, `time_tracking_report` | FreeScout's Reports module: who can be reported on, and each report for a date range | L0 |
+| `add_note`, `add_tag`, `save_draft` | an internal note; add tags (never removes one); a reply draft they send from FreeScout | L2 |
+| `close_conversation` | close it (status only; nothing is emailed): an approval card in the chat, refused where there are no cards | L3 |
+
+The report tools need FreeScout's paid Reports module and a FreeScout account allowed to open it (`list_report_users`
+says so when either is missing). `SERVER_TOOLS` in `freescout_people.py` classifies every tool freescout-mcp has at the commit docker-compose.yml
+builds (offered, internal or never), and a test checks that list against what Athena offers; when the pinned commit
+changes, classify the new tools there.
+
+| Endpoint | Who | What |
+| --- | --- | --- |
+| `GET /api/me/freescout` | the person | state in words, FreeScout user, mailboxes, access; never the sign-in |
+| `POST /api/me/freescout` `{method, email, password}` or `{cookie}` | Admin, Lead, Support engineer | connect and check |
+| `POST /api/me/freescout/test`, `/disconnect` | the person | check again; forget it |
+| `POST /settings/connections/freescout/people[/test, /remove]` | Admins, Operators | the team's freescout-mcp |
+
 ### Crisp
 
 In Crisp, create a plugin token (**Marketplace → Plugins → your plugin → Tokens**) for `identifier` and `key`. Then add a web hook for `message:send` pointing at `https://athena.example.com/webhooks/<name>`, and put its secret in `webhook_secret`.
 
 - **Intake** takes visitors' text messages. Operator replies, notes and files are ignored.
 - **Delivery** posts an operator message to the conversation.
+- **Closing without a reply** (`features.no_reply_needed`, after a person approves): marks the conversation resolved and sends nothing. The token needs the scope `website:conversation:states`.
 
 With `features: {crisp_history: true}`:
 
@@ -119,9 +226,16 @@ With `features: {crisp_history: true}`:
 
 Athena reaches Crisp through its REST API (`CrispRest` in `connectors/crisp.py`). To use an MCP server instead, replace that class with one offering the same three calls: unread conversations, messages, and send.
 
+**Athena's own notes through Crisp's official MCP server.** Crisp runs an MCP server at `https://api.crisp.chat/mcp/`. It signs in with one workspace token, which only the workspace owner can create (**Crisp → Settings → Workspace Settings → Advanced configuration**). Everything it writes is the workspace's, not a person's. To let Athena read conversations and add its own private notes with it:
+
+1. With `setup_ui` on, an Admin adds it under **Setup → Tools & MCP**: URL `https://api.crisp.chat/mcp/`, Authorization `Bearer <the workspace token>` (stored encrypted).
+2. On the tool review, allow the read tools and `send_conversation_message_note` only. Leave the other `send_conversation_message_*` tools and anything that deletes, removes, blocks or bans unticked.
+
+A mistake on that page can't let Athena message a visitor unreviewed. On a server whose host is `api.crisp.chat`, every `send_conversation_message_*` tool except the note, and every tool whose name contains `delete`, `remove`, `block` or `ban`, runs at L3 or above (a person approves it), whatever level is picked. When every tool is allowed, the server's own level is at least L3 too. The note keeps the level the Admin chose. This guard covers servers added in the console. A server listed in athena.yaml runs at the levels written there, so set those the same way.
+
 ### Chatwoot
 
-In Chatwoot, go to **Settings → Integrations → Webhooks** and add `https://athena.example.com/webhooks/<name>` with the **Message created** event. Copy the webhook's secret into `webhook_secret`. Athena checks `X-Chatwoot-Signature` and refuses requests more than 5 minutes old. Chatwoot versions that don't sign webhooks need `webhook_secret` left empty, and the endpoint is then unauthenticated.
+In Chatwoot, go to **Settings → Integrations → Webhooks** and add `https://athena.example.com/webhooks/<name>` with the **Message created** event. Copy the webhook's secret into `webhook_secret`. Athena checks `X-Chatwoot-Signature` and refuses requests more than 5 minutes old. Without `webhook_secret` the webhook answers 401, so Chatwoot versions that don't sign webhooks can't send to it.
 
 - **Intake** takes incoming customer messages only. Agent replies, private notes, and Athena's own messages are ignored. Set `inbox_ids` to limit it to some inboxes.
 - **Delivery** posts an outgoing message to the conversation, so Chatwoot sends it on the conversation's own channel (web widget, email, WhatsApp, and so on). It is posted as the owner of `api_token`. Use an agent bot's token to have replies show as the bot.
@@ -153,7 +267,39 @@ The connector's name is the URL path: a connector named `slack` listens at `/web
 - **`/athena inbox | approvals | case <id> | briefing | help`** answers only the person who asked, acting as their mapped reviewer. Approving is done with the buttons.
 - **"Hello Athena" DMs** (with `features.hello_athena`). Opt-in shift briefings with quests, nudges and handoff notes. See [FEATURES.md](FEATURES.md#ways-to-work-with-athena). Proactive DMs only go to people who said "Hello Athena", and only during their hours.
 - **Privacy.** Channel posts hide emails, phone numbers, keys and card numbers, and the console shows the full draft. Customer text is escaped, so it can't mention `@channel` or inject links.
+- **Project channels.** A product's `settings.slack_channel` (a channel id or `#name`) takes that project's case threads and approval cards to its own channel. A matching `routes:` entry still wins.
+- **Shared channels get counts.** With `shared_counts: true`, a case notice that would land in the shared team channel (its project has no channel and no route matched) says only what is waiting and for which project, with a console link: no title, no customer text, no approval card. Approve those in the console or in the project's channel.
 - **Security.** Every request must carry a valid `X-Slack-Signature`, and requests more than 5 minutes old are refused. Slack's retries are ignored because the first delivery was answered at once, and repeated events are dropped. Slow work runs in the background, because Slack gives up after 3 seconds.
+
+#### Each person's own Slack (`features.slack_people`)
+
+Each person can connect their own Slack account to the team's Slack app. Their own chat in the chat app can then search
+their Slack, read the channels, threads and DMs they are in, and post as them. Nothing changes for anyone until an Admin
+sets it up and the flag is on.
+
+- **Setup.** Create (or update) the app from the newest [`deploy/slack-app-manifest.yaml`](../deploy/slack-app-manifest.yaml):
+  it asks for the user scopes `search:read`, `channels:history`, `groups:history`, `im:history`, `mpim:history`,
+  `channels:read`, `groups:read`, `im:read`, `mpim:read`, `users:read` and `chat:write`, and sets the redirect URL
+  `https://<your Athena>/oauth/slack/callback` (Settings → Connections → Slack shows the manifest with your address
+  filled in). Copy **Basic Information → Client ID** and **Client Secret** into the Slack connection, then turn on
+  `features: {slack_people: true}`.
+- **Keep the app internal to your workspace.** Never distribute it or submit it to the Slack Marketplace: Slack limits
+  a distributed app's `conversations.history` and `conversations.replies` to one request a minute.
+- **Connecting.** Your accounts → Your Slack → **Connect Slack** opens Slack in a new tab; the person clicks **Allow**.
+  Athena keeps the user token (`xoxp-…`) encrypted with the server key and never shows it. The Slack account must be
+  theirs: the member already linked to their Athena account, or, with none yet, a member of the same workspace whose
+  Slack email is their Athena email (then it is linked too). Otherwise Athena keeps nothing and revokes the token.
+  **Test** asks Slack who they are; **Disconnect** (and unlinking Slack on the first-day step, or deleting the account)
+  revokes the token at Slack and deletes it.
+- **What their chat can do.** Only in the person's own chat in the chat app, never in a team bot's thread or in
+  background work: `my_slack` (status), `my_slack_search`, `my_slack_read` and `my_slack_channels` (L0), and
+  `my_slack_post` (L3). **Every post waits for the person's own confirmation on a card**, including when their own
+  Claude Code or Codex runs the chat (the run bridge). Messages written by anyone else are marked untrusted. Audit
+  events: `slack_people.connected`, `.checked`, `.post` (channel and time stamp, never the text), `.disconnected`.
+- **What the person is told.** "Athena reads your Slack only when you ask in your own chat, and only to answer you.
+  What it reads goes to the AI that answers you. It never posts without your confirmation."
+- A token Slack no longer accepts (revoked, or the account deactivated) shows as a problem on the card, and the chat
+  offers only `my_slack` until they connect again.
 
 ### Mattermost bot
 
@@ -234,8 +380,44 @@ receivers:
   - `get_known_incidents`
   - `request_callback`
   - `request_human_transfer`
-- Case lookups require the caller's email to match the case.
+- Case lookups require the caller's email to match the case. An email address isn't a secret, so `caller_check: status_only` (the default, also for a connection that doesn't set it) speaks only the case's status; `caller_check: email` also reads out the title, summary and last update. Under `status_only`, a note, callback or transfer request on a named case is stored as a team note marked "not verified": the AI reads it as untrusted and doesn't answer it as the customer. Under `email`, it joins the case as the customer's message.
+- `tools_off: [get_known_incidents, …]` stops offering those tools: a call to one answers 404.
 - The agent's first message must disclose that it is an AI assistant.
+
+#### Voice for chat (read aloud, voice mode, dictation)
+
+The chat app reads replies aloud and hears dictation with the team's ElevenLabs account instead of the browser's own
+voices. An Admin sets it on **Settings → Connections → Voice → Voice for chat**:
+
+| Field | What to enter |
+| --- | --- |
+| API key | An ElevenLabs API key (ElevenLabs → Developers → API keys). If you limit the key's permissions, leave text to speech, speech to text and reading voices on (reading the user lets the Test show the plan's characters). Kept encrypted with the server key and never shown again. Without one saved, `ELEVENLABS_API_KEY` from the environment is used. |
+| Voice | One of the account's voices (`GET /v2/voices`), with ElevenLabs' sample to play. A new key starts on the first ready-made voice. |
+| Reading model | `eleven_flash_v2_5` (default: fastest, half the price per character) or `eleven_multilingual_v2` (most natural). |
+| Speech-to-text | `scribe_v2` (default) or `scribe_v3`. ElevenLabs' current docs no longer list `scribe_v1`. |
+| Read aloud a day / Dictation a day | Each person's allowance: characters read (default 20,000) and minutes dictated (default 15). When it's used, the chat says so and uses the browser's voice and recognition until midnight UTC. |
+| Read replies aloud with this voice / Listen with ElevenLabs | Turn either half off. |
+
+**Test** lists the voices, reads the plan, reads "Hello from Athena." with the chosen voice and model, and transcribes
+that sample back (a few characters and a second of speech-to-text). The card beside the form shows this month's
+characters read aloud, minutes dictated and how many people used it.
+
+How it works: the browser never sees the key. The chat app calls Athena through its bridge (`/api/athena/voice/*`), and
+Athena calls ElevenLabs with `xi-api-key`:
+
+- `GET /api/voice/config` → `{speak, dictate, voice, model, today: {chars, chars_cap, seconds, seconds_cap}}`
+- `POST /api/voice/speak` `{text}` → `audio/mpeg`, streamed as it arrives from `POST /v1/text-to-speech/{voice_id}/stream`
+  (`output_format=mp3_44100_64`). Markdown and code are taken out first, at most 5,000 characters are read per
+  request, and longer text goes to ElevenLabs in pieces of about 1,500 characters split between sentences (each with
+  the previous piece as `previous_text`). The chat app itself sends a reply a few sentences at a time, so the voice
+  starts quickly and the sentence being read is highlighted.
+- `POST /api/voice/transcribe` `{audio (base64), mime, seconds, language}` (or multipart with `file`) → `{text, language,
+  seconds}`, from `POST /v1/speech-to-text` (multipart: `model_id`, `file`, `language_code` from the person's language).
+  Recordings come from the browser's MediaRecorder (webm or ogg with Opus, mp4 on Safari), up to 2 minutes and 10 MB.
+
+Every signed-in person may use it; 409 means it isn't set up, 429 that their day's allowance is used, 502/503 that
+ElevenLabs refused or is busy (in words). Audio isn't stored by Athena or the chat app. Settings changes are audited
+(`chat_voice.settings`, `chat_voice.test`, `chat_voice.key_forgotten`), never with the key.
 
 ### Facebook
 
@@ -248,6 +430,104 @@ curl -X POST https://athena.example.com/webhooks/community-intake \
 ```
 
 Approved replies go to a "to post" queue for a person to publish. For Facebook *Pages*, use an MCP server or a custom connector built on the Graph API.
+
+## Managed inbound webhook endpoints
+
+Behind `features: {inbound_webhooks: true}`. Any tool that can send an HTTP request can open cases in one inbox, without a code change. Each endpoint has its own URL and revocable secret and is bound to **one inbox**: a connector instance, optionally narrowed to a product (and so a team). What it receives becomes a customer message on that connector, so the case lands in the same scope as that inbox's other cases. A case made by an endpoint bound to Klasio is invisible to someone whose teams don't include Klasio, and a case from a personal inbox is visible only to its owner and their team. The existing `POST /webhooks/<connector>` routes are unchanged.
+
+**The product.** An endpoint's cases take the endpoint's own product. With none, they take the product the inbox is attached to (Settings → Connectors), as every other case of that inbox does. An endpoint whose product is not the inbox's attached one is refused when it is made, and a delivery that finds the two disagree (the inbox was attached later) is a 422 `binding_conflict` that creates nothing: change one of them.
+
+**An endpoint never sends.** It creates cases and messages and nothing else. Athena sends no acknowledgment for its cases, with or without the SLA clock, because the sender chose the conversation. Replies stay behind approval as usual:
+
+- A **custom endpoint** (a field mapping, or the `message` preset) has no reply channel. Its sender names the conversation, so a case's `thread_ref` is namespaced (`in:<endpoint id>:<ref>`): it can never equal or join a real helpdesk or chat conversation, and nothing is ever looked up, closed, assigned or delivered with it. Such a case says "this case came from a webhook and has no reply channel", and approving a customer reply on it is refused before anything is sent. A person answers in the inbox's own tool.
+- The **`crisp` and `chatwoot` presets** keep the tool's own conversation id, because the case is that conversation and replies go to it, behind approval.
+
+Inbound text is marked untrusted to the model: the case title and the customer's name, address and messages, on every path that gives a case to a model (the team's AI, a check of a draft, a person's own AI, a remote MCP client). The whole record is redacted of secrets first.
+
+**Create one** (people with the `connections` permission: Admins and Leads, and Engineers once an Admin grants it; Settings → Webhooks, or the API):
+
+```
+POST /api/webhook-endpoints
+{"name": "klasio-chat", "connector": "crisp", "preset": "crisp", "product_id": "prd_klasio"}
+→ {"id": "whe_…", "url": "https://athena.example.com/webhooks/in/whe_…", "secret": "whk_…", "signature": "none", …}
+```
+
+The secret is returned **once**, here and from `POST /api/webhook-endpoints/{id}/rotate-secret`, and the Settings page shows it once too (as the full URL to give the sender). Afterwards it is masked (`••••ab12`), stored encrypted with `ATHENA_SECRET_KEY` (and re-encrypted by `athena secret-key --rotate`), and replaced in logs, tool output and model input. Deleting an endpoint asks for its name.
+
+| API | |
+|---|---|
+| `GET /api/webhook-endpoints`, `GET /{id}` | list and read (secret masked) |
+| `PATCH /{id}` | change settings; `{"enabled": false}` switches it off at once. The secret changes only by rotating |
+| `POST /{id}/rotate-secret` | a new secret; the old one gets 401 immediately. For a sender that signs, pass the new `signing_secret` |
+| `DELETE /{id}` | remove it and its delivery log |
+| `POST /{id}/test`, `POST /preview` | **test delivery**: `{"payload": {...}}` shows the event it would become and any mapping errors, and creates nothing |
+| `GET /{id}/deliveries` | the last 100 deliveries: status, outcome, whether it was a duplicate, case. Never a body or a secret |
+
+An endpoint on someone else's personal inbox is "not found" to everyone else, and a `team_id` (with `features.team_scope`) shares the endpoint with that team only.
+
+**Two ways to authenticate**, by who makes the secret:
+
+1. **The secret in the URL (the default, `signature: "none"`).** Athena makes the secret (`whk_…`). The sender posts to `<url>?key=<secret>` (or `?token=<secret>`), or sends it as `Authorization: Bearer <secret>` or `X-Athena-Secret: <secret>`. Use this for any sender that can't sign, such as Crisp's website hooks and Chatwoot before 4.13. The URL is then a credential: keep it out of chats and screenshots.
+2. **A signature with the sender's own secret (`signature: "crisp" | "chatwoot" | "github" | "hmac_sha256"`).** Some senders make a secret themselves and sign every request with it (HMAC-SHA256). Athena cannot choose it, so paste it in as `signing_secret` when creating the endpoint, and again when you rotate. It is never shown or returned afterwards. It must be 16 to 256 characters, and a secret you pasted has no `whk_` prefix. Schemes: `crisp` (`X-Crisp-Signature` over `[timestamp;body]`, with `X-Crisp-Request-Timestamp`), `chatwoot` (`X-Chatwoot-Signature: sha256=…` over `timestamp.body`, with `X-Chatwoot-Timestamp`), `github` (`X-Hub-Signature-256` over the body), `hmac_sha256` (`X-Athena-Signature` over `X-Athena-Timestamp.body`, or over the body alone with `tolerance_seconds: 0`). A signed endpoint refuses the bare secret.
+
+What protects a pasted signing secret: it is encrypted at rest with `ATHENA_SECRET_KEY`, left out of every API answer, delivery log and audit entry, and replaced in logs and model input (each worker learns it from the database when it first uses it and at startup, so it holds with several workers). A signature is stateless: any worker can check it with the stored secret, and a captured request can't be sent again later because its timestamp is refused after `tolerance_seconds` (default 300) and its message id is already recorded. A secret that can't be decrypted (the install's key changed) is a 401 in the delivery log, never a 500: rotate it.
+
+A plain-secret endpoint checks the secret before reading the body, and a signed one needs its signature header first. Secrets are compared in constant time. Rotating or disabling applies on the next request.
+
+| Status | Meaning |
+|---|---|
+| 200 | accepted, `duplicates: 1` for a redelivery, or `ignored` (an event the endpoint understood and chose not to turn into a case) |
+| 400 | the body isn't JSON |
+| 401 | bad or missing secret or signature, a stale timestamp, or a secret that can't be read |
+| 404 | unknown or disabled endpoint |
+| 413 | body over `max_body_bytes` (default 256 KiB, at most 1 MiB), whether declared or streamed |
+| 422 | the payload doesn't fit the mapping or preset (the message names the field that found nothing), or `binding_conflict` |
+| 429 | over `rate_limit_per_minute` (default 60) for the endpoint, or too many failed attempts from one client address (`Retry-After` is set) |
+
+**Limits with several workers or a proxy.** The rate limit and the failed-attempt throttle are counted in each worker process, so with N workers the real ceiling is up to N times the setting. The throttle is checked before the secret is, per client address: behind a reverse proxy that is not in `web.trusted_proxies`, every sender shares the proxy's address, so one sender's wrong secrets can lock out the rest. Set `web.trusted_proxies` to your proxy.
+
+**Joining a conversation.** A delivery with a `thread_ref` joins the open case with that ref in the same inbox **and the same product** (an endpoint with no product joins only cases with no product), so two endpoints can never reach each other's product-bound cases. A custom endpoint's refs are also namespaced by endpoint (above), so two custom endpoints never share a case, and neither reaches a real conversation.
+
+**Dedupe.** A delivery's key is the sender's own id (the mapped `idempotency_key`) or, without one, a hash of the body, namespaced by endpoint, so redelivering the same payload creates no second case or message. A key over 200 characters is hashed, not cut. A Crisp or Chatwoot payload with no message id falls back to the body hash. The `crisp` and `chatwoot` presets use the connector's own key, so a message the native webhook or the catch-up poll already took isn't taken again. That key is shared by every preset endpoint on the inbox, so use one `crisp` endpoint per Crisp inbox. An event that fails part way is retried by intake with its endpoint, product and scope intact.
+
+**Readings of the payload.**
+
+- Presets: `crisp` (a visitor's `message:send`, read by the Crisp connector's own parser; other events, operator messages and another website's payloads are ignored or refused), `chatwoot` (a customer's `message_created`) and `message` (the common chat shapes: `text`, `conversation_id`, `user.email`, and so on, tried in order). `crisp` and `chatwoot` need a connector of that type.
+- Field mapping, for anything else:
+
+```json
+{"body": "message.text", "thread_ref": ["conversation.id", "ticket_id"], "subject": "title",
+ "customer": {"name": "user.name", "email": "user.email", "external_id": "user.id"},
+ "idempotency_key": "message.id", "event_type": "kind", "accept_events": ["message.created"]}
+```
+
+Paths are dotted names with `[n]` indexes (`data.items[0].id`). A list is tried in order. Nothing is evaluated: no wildcards, filters or expressions. `body` is required. `thread_ref` joins a conversation (without one every delivery opens a case). `accept_events` filters on the sender's own event name. Fields not listed are never read: the payload can't choose the inbox, product, case, event type or approval level. Values are length-limited, `customer.email` must look like an address, and a `thread_ref` is limited to letters, digits and `_ . : @ + = -` because connectors put it in an API path (and they quote it there too).
+
+### Walkthrough: Crisp
+
+Have a `crisp` connector running (see [Crisp](#crisp)): it is the inbox the endpoint feeds. Crisp has two kinds of web hook, and they authenticate differently.
+
+**A. A website web hook (the default: no signature, the secret in the URL).**
+
+1. In Athena, **Settings → Webhooks → New webhook**: a name (for example `klasio-chat`), Inbox = your Crisp connector, "Reads the payload as" = crisp preset, "How the sender proves itself" = the secret in the URL, and a Product if its cases belong to one. Create it.
+2. Copy the URL Athena shows once. It ends in `?key=<secret>`. It cannot be shown again.
+3. In Crisp, open the website's settings, then **Advanced configuration → Web Hooks → Add a Web Hook**. Give it a name, paste Athena's URL (with `?key=…`) as the endpoint URL, choose the `message:send` event, and press **Add Hook Target**.
+4. In Athena, use **Test delivery** on the endpoint with a sample `message:send` payload to see the case it would make. Then send a message from the chat widget: the case appears in that inbox's scope, and Recent deliveries shows `accepted`.
+
+**B. A plugin web hook (signed with the secret Crisp issued).** Plugin hooks are signed, and the secret is Crisp's, not Athena's.
+
+1. In Crisp, open the Marketplace, then your plugin, then **Settings → Events → Create Web Hook**. Set the URL to the endpoint's plain URL (no `?key=`) and the event to `message:send`. Copy the signing secret Crisp shows.
+2. In Athena, create the endpoint as above, but choose "signed requests: crisp" and paste Crisp's secret into "Signing secret". Athena shows only the URL, with no secret to copy.
+3. Athena checks `X-Crisp-Signature` and `X-Crisp-Request-Timestamp` on every request and refuses any older than 5 minutes. If Crisp ever gives you a new secret, use **Rotate** and paste it again.
+
+Either way the endpoint keeps Crisp's own conversation id, so replies to that case still go to Crisp, behind approval. To retire it, switch the endpoint off, rotate it, or delete it: Crisp's next call gets 404 or 401.
+
+### Walkthrough: Chatwoot
+
+1. In Athena, create an endpoint with Inbox = your Chatwoot connector and "Reads the payload as" = chatwoot preset.
+2. In Chatwoot, **Settings → Integrations → Webhooks → Add new webhook**: set the URL and tick **Message created**.
+3. **Chatwoot 4.13 or later signs webhooks**, with a secret Chatwoot makes and shows on the webhook: choose "signed requests: chatwoot" in Athena, leave the URL plain and paste that secret as the signing secret. Athena checks `X-Chatwoot-Signature` (`sha256=` over `timestamp.body`) and `X-Chatwoot-Timestamp`.
+4. **Older Chatwoot sends no signature.** Keep the default (the secret in the URL) and paste the URL Athena showed once, ending in `?key=<secret>`.
 
 ## MCP servers
 
@@ -266,6 +546,25 @@ mcp_servers:
 ```
 
 Tools appear to Athena as `mcp__<server>__<tool>`. Use the `level` field to say what a server's tools are allowed to do. Split read-only and mutating tools into two entries with different levels.
+
+`levels: {tool_name: n}` sets one tool's level over the server's `level`. With `setup_ui` on, Admins can also add a remote server (a URL) in the console under Setup → Tools & MCP: Athena lists its tools first, each starting at a level from its own hints (read-only L1, destructive L5), and nothing is added until the Admin has chosen. Those servers live in the database with their headers encrypted by the server key. A server that runs as a command stays in athena.yaml; the page writes the lines to paste.
+
+`origins` limits which runs are offered a server's tools. Leave it out and every run gets them. The values are
+`proactive` (Athena's own background work), `draft` (a draft someone asked for, or a background draft on an owner's own
+AI), `web` (the chat app), `acp` (an editor), `cli` (the terminal), `slack` and `mattermost` (a chat with Athena's
+bot there), `mcp` (an MCP client connected to Athena) and `voice`. `chat` stands for `web`, `acp`, `cli`, `slack` and
+`mattermost` together. A run that isn't offered a server never sees its tools in
+its tool list, and a call to one is refused as an unknown tool. An action someone already approved still runs.
+
+```yaml
+mcp_servers:
+  - name: crm
+    url: https://mcp.acme.internal/crm
+    level: 1
+    origins: [chat, draft]       # people's chats and drafts; never Athena's own background work
+```
+
+For a server added in the console, **Offered to** on its Edit form sets the same thing. Every box ticked means every run.
 
 ## Writing a connector
 

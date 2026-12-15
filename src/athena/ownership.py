@@ -1,12 +1,15 @@
 """Who owns a product's work right now: its lead, and whoever covers outside hours.
 
-Phase 4 sections that route work to a person ask here, so later phases (Phase 1 hours in `team_members`, Phase 3 teams,
-Phase 4 on-call rotations) change one place.
+Phase 4 sections that route work to a person ask here, so later phases (Phase 3 teams, Phase 4 on-call rotations)
+change one place. Working hours are each person's own, from their profile.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
+
+from .db import now
 
 if TYPE_CHECKING:
     from .identity import Principal
@@ -36,13 +39,19 @@ def on_call(athena: Athena, product_id: str | None) -> Principal | None:
     return product_lead(athena, product_id)
 
 
-def in_working_hours(athena: Athena, principal: Principal | None) -> bool:
-    """Whether the person is on shift now.
+def in_working_hours(athena: Athena, principal: Principal | None, at: datetime | None = None) -> bool:
+    """Whether the person is on shift now, by the working hours on their profile (in their own time zone, or the
+    install's when they never chose one). Someone who turned working hours off keeps no shift, so they are never on
+    shift; someone with hours on but no working days can be reached any time, as the SLA nudges treat them."""
+    from .owner_sla import on_shift
+    from .profile import get_profile
 
-    TODO(phase1): use their hours from team_members (Hello Athena setup). Until those exist everyone counts as on
-    shift, so routing goes to the lead rather than to on-call.
-    """
-    return principal is not None
+    if principal is None:
+        return False
+    profile = get_profile(athena.db, principal.id, default_timezone=athena.config.timezone)
+    if not profile.hours_enabled:
+        return False
+    return on_shift(profile, at or now())
 
 
 def owner_now(athena: Athena, product_id: str | None) -> tuple[Principal | None, bool]:

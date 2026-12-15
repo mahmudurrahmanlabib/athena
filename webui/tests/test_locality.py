@@ -255,6 +255,7 @@ async def test_config_never_waits_on_a_check(tmp_path, client_for, monkeypatch):
 
 async def test_config_reports_the_endpoint_engine_and_why_of_each_model(tmp_path, client_for, aiohttp_server):
     from agentwebui.server import PROVIDERS
+
     from .conftest import make_settings
     ollama = await aiohttp_server(engine_app("ollama"))
     gateway = await aiohttp_server(engine_app("gateway"))

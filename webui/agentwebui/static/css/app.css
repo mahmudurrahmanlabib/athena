@@ -27,6 +27,8 @@
 .row-wrap .nav { padding-right: 30px; }
 .row-more { position: absolute; right: 4px; top: 4px; width: 24px; height: 24px; border-radius: 6px; border: 0; display: grid; place-items: center; background: var(--bg-active); color: var(--tx-2); cursor: pointer; opacity: 0; padding: 0; }
 .row-wrap:hover .row-more, .row-more:focus-visible, .row-wrap.menu-open .row-more { opacity: 1; }
+/* a touch screen has no hover: the actions button is always shown, or rename, delete and the rest can't be reached */
+@media (hover: none) { .row-more { opacity: 1; } }
 .row-wrap:hover .nav { background: var(--bg-hover); color: var(--tx); }
 .row-wrap:hover .nav.on { background: var(--bg-active); }
 .row-wrap .nav .dot { margin-right: 2px; }
@@ -336,12 +338,22 @@ a.crumb-root:hover { background: var(--bg-hover); color: var(--tx); }
 .out-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; border-top: 1px solid var(--line); font-size: 12.5px; }
 .out-row .g { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prose img[data-zoom] { cursor: zoom-in; }
+/* an image from another site waits for a click (markdown.js): its placeholder until then */
+.prose img[data-src]:not([src]) { display: none; }
+.prose .img-hold { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px; border: 1px dashed var(--line-2); border-radius: 8px;
+  background: var(--bg-raised); color: var(--tx-2); font: inherit; font-size: 12.5px; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
+.prose .img-hold:hover { background: var(--bg-hover); color: var(--tx); }
+.prose .img-hold:focus-visible { outline: 2px solid var(--ac-line); outline-offset: 1px; }
 .code-preview { display: block; width: 100%; height: 360px; border: 0; background: #fff; }
 .read-aloud { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 10px 6px 4px; border-radius: 10px; background: var(--bg-raised); border: 1px solid var(--line); }
 .read-aloud .stop-sq { width: 10px; height: 10px; border-radius: 2px; background: var(--tx-2); }
 .ra-track { flex: 1; height: 4px; border-radius: 2px; background: var(--bg-active); overflow: hidden; }
 .ra-track span { display: block; height: 100%; background: var(--ac); transition: width 200ms linear; }
 .banner.temp { background: var(--bg-raised); color: var(--tx-2); }
+/* a chat someone shared with you (Athena: private chats): read-only, with a copy to continue it */
+.banner.shared { background: var(--bg-raised); color: var(--tx-2); flex-wrap: wrap; }
+.banner.shared > span { flex: 0 1 auto; }
+.composer-readonly { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 14px 16px; border: 1px dashed var(--line-2); border-radius: 14px; color: var(--tx-3); font-size: 13px; flex-wrap: wrap; text-align: center; }
 .home.temporary .composer { border-style: dashed; }
 
 /* the question card (AgentAsk and AskTypes boards) */
@@ -544,6 +556,9 @@ a.crumb-root:hover { background: var(--bg-hover); color: var(--tx); }
   .brandside { display: none; }
   .signin-main { padding: 24px 16px; }
   .side.drawer .nav { height: 40px; }
+  /* rows with an actions button: a 40px row and a 40px button, big enough for a finger */
+  .row-more { top: 0; right: 0; width: 40px; height: 40px; border-radius: 10px; }
+  .row-wrap .nav, .row-wrap .fm-row { height: 40px; padding-right: 44px; }
 }
 @media (max-width: 900px) { .brandside { display: none; } }
 @media (prefers-reduced-motion: reduce) {

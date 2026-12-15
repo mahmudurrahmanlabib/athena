@@ -20,6 +20,13 @@ class ToolContext:
     operator: str | None = None  # the reviewer answering permission prompts; default: the one marked `acp: true`
     run_id: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    # The product (products.id) a chat is about, when the chat app says so: knowledge tools read and write that product's
+    # knowledge only. A case's own product wins over it.
+    product_id: str | None = None
+
+
+# ACP kinds that change something: the draft task never lists these as tools to investigate with.
+MUTATING_KINDS = frozenset({"edit", "delete", "move", "execute"})
 
 
 @dataclass
@@ -34,6 +41,18 @@ class Tool:
     source: str = "athena"
     # Never offered to a model: it only runs as an approved action draft (Toolbox.execute_approved via the Dispatcher).
     approved_only: bool = False
+    # A change a person asks for in chat (chatsetup.py): it always waits for that person's own confirmation in the chat
+    # (an approval card), whatever the policy says, and never turns into a draft for someone else to approve.
+    confirm: bool = False
+    # Runs before any approval card: raises ValueError with a message the person can act on (who may, what's allowed),
+    # or returns the change in plain words for the card ("Set Klasio's First response time goal to 30 min").
+    preview: Callable[[dict[str, Any], ToolContext], str] | None = None
+    # The runs (ToolContext.origin) that are offered this tool; None: every run. An MCP server's `origins` set it.
+    origins: frozenset[str] | None = None
+
+    def offered_to(self, origin: str | None) -> bool:
+        """Whether a run from `origin` sees this tool (None: no run in particular, so every tool)."""
+        return self.origins is None or origin is None or origin in self.origins
 
     def to_api(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "input_schema": self.input_schema}

@@ -30,11 +30,22 @@ from .secretbox import SecretBox, mask
 _SECRET_KEY = re.compile(r"(?:^|_)(?:token|secret|password|passwd|key|apikey|credentials?)$")
 ALWAYS_SECRET = frozenset({"env", "headers"})  # MCP server env vars and HTTP headers carry tokens
 RESERVED = frozenset({"type", "name", "enabled", "owner", "shared_with_team", "product"})
+# Settings that make a connector start a program (freescout_mcp runs `command args` with `env`): only an Admin sets them,
+# so a Lead with the connections permission never makes Athena run something. A new connector type that can start a
+# process belongs here. FreeScout's `allow_http` (plan 037) lets the API key travel unencrypted, so it is an Admin's too.
+FORBIDDEN_FROM_API: dict[str, frozenset[str]] = {"freescout_mcp": frozenset({"command", "args", "env"}),
+                                                 "freescout": frozenset({"allow_http"})}
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
 # Settings that are secret for one type only: an incoming webhook's URL is its credential.
 SECRET_BY_TYPE = {"chat_webhook": frozenset({"url"})}
+
+
+# Where a connector connects (config_layer.ADDRESS_FIELDS): its stored key is sent there.
+ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host")
+# Secrets that only check what comes in (webhooks, Slack's signature): never sent to the address, so they may stay.
+INBOUND_ONLY = ("webhook_secret", "signing_secret")
 
 
 def is_secret(key: str, connector_type: str | None = None) -> bool:
@@ -62,6 +73,13 @@ def masked(value: Any) -> Any:
 
 def _is_mask(value: Any) -> bool:
     return isinstance(value, str) and value.startswith("••••")
+
+
+def _refuse_programs(connector_type: str, settings: dict[str, Any], admin: bool) -> None:
+    """Before anything is written: a connector setting that starts a program is an Admin's to set."""
+    refused = FORBIDDEN_FROM_API.get(connector_type, frozenset()) & set(settings)
+    if not admin and refused:
+        raise AccountError(f"only an Admin sets a connector's {', '.join(sorted(refused))}")
 
 
 @dataclass
@@ -106,7 +124,8 @@ class ConnectorStore:
         return [c.config() for c in self.all() if c.record.name not in self.yaml_names]
 
     def create(self, *, type: str, name: str, settings: dict[str, Any], by: str, enabled: bool = True,
-               owner_user_id: str | None = None, shared_with_team_id: str | None = None, product_id: str | None = None) -> StoredConnector:
+               owner_user_id: str | None = None, shared_with_team_id: str | None = None, product_id: str | None = None,
+               admin: bool = False) -> StoredConnector:
         if type not in REGISTRY:
             raise AccountError(f"unknown connector type '{type}'. Known: {', '.join(sorted(REGISTRY))}")
         if not _NAME.match(name or ""):
@@ -116,6 +135,7 @@ class ConnectorStore:
         bad = RESERVED & set(settings)
         if bad:
             raise AccountError(f"set {', '.join(sorted(bad))} with their own fields, not in settings")
+        _refuse_programs(type, settings, admin)
         plain, secret = split(settings, type)
         try:
             with self.db.session() as s:
@@ -130,7 +150,7 @@ class ConnectorStore:
         return StoredConnector(r, secret)
 
     def update(self, name: str, *, by: str, settings: dict[str, Any] | None = None, enabled: bool | None = None,
-               remove: list[str] | None = None, **fields: Any) -> StoredConnector:
+               remove: list[str] | None = None, admin: bool = False, **fields: Any) -> StoredConnector:
         """Change settings. A secret sent back masked (`••••…`) or empty keeps its stored value; `remove` drops keys."""
         current = self.get(name)
         if current is None:
@@ -140,6 +160,7 @@ class ConnectorStore:
         bad = RESERVED & set(settings or {})
         if bad:
             raise AccountError(f"set {', '.join(sorted(bad))} with their own fields, not in settings")
+        _refuse_programs(r.type, settings or {}, admin)
         for k, v in (settings or {}).items():
             if is_secret(k, r.type):
                 if v in (None, "") or _is_mask(v) or (isinstance(v, dict) and any(_is_mask(x) for x in v.values())):
@@ -150,6 +171,10 @@ class ConnectorStore:
         for k in remove or []:
             plain.pop(k, None)
             secret.pop(k, None)
+        if not admin and any(plain.get(k) != (r.settings or {}).get(k) for k in ADDRESS_FIELDS) and any(
+                secret.get(k) == v for k, v in current.secrets.items() if k not in INBOUND_ONLY):
+            raise AccountError("Only Admins change where a connector connects while it keeps its stored key: the key "
+                               "goes with it. Enter a new key with the new address.")
         with self.db.session() as s:
             row = s.get(ConnectorRecord, r.id)
             row.settings, row.secrets = plain, (self.box.encrypt_json(secret) if secret else None)

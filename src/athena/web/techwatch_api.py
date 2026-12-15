@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 
+from .. import permissions
 from ..config import Reviewer
 from ..db import Product
 from ..db_techwatch import VulnItem
@@ -17,7 +18,6 @@ from ..techwatch.reports import product_health, tech_digest, vuln_row
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-LEAD_ROLES = ("admin", "lead")
 
 
 def techwatch_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIRouter:
@@ -34,8 +34,11 @@ def techwatch_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIRo
         return product
 
     def require_lead(r: Reviewer) -> None:
+        """The tech watch is a routine: "Sets goals, routines and watched pages" (Admins and Leads by default; without
+        accounts, the L4 reviewers)."""
         p = athena.identity.get(r.id)
-        if p is None or not (p.role in LEAD_ROLES or p.max_level >= 4):
+        if p is None or not (permissions.allows(p, "goals") or (athena.accounts is None and p.max_level >= 4
+                                                                 and p.role != "viewer")):
             raise HTTPException(403, "only a lead or admin can change the watch")
 
     def summary(product: Product) -> dict[str, Any]:

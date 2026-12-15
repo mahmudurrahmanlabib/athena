@@ -1,25 +1,23 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>Sign in · Athena{% if org %} · {{ org }}{% endif %}</title>
-<link rel="icon" href="/static/owl.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/athena.css">
-</head>
-<body class="signin">
-<main>
-  <form method="post" action="/login" class="panel signin-card" autocomplete="on">
-    <div class="brand"><img src="/static/owl.svg" alt="" width="40" height="40"><b>Athena</b></div>
+{% extends "signin_base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+<form method="post" action="/login" class="signin-form" autocomplete="on">
+  <div class="signin-head">
     <h1>Sign in</h1>
-    {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
-    <input type="hidden" name="next" value="{{ next }}">
-    <label>Email<input type="email" name="email" value="{{ email }}" autocomplete="username" required {% if not ask_otp %}autofocus{% endif %}></label>
-    <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
-    {% if ask_otp %}<label>Code from your authenticator app<input type="text" name="otp" inputmode="numeric" pattern="[0-9 ]{6,7}" autocomplete="one-time-code" autofocus required></label>{% endif %}
-    <div class="actions"><button class="primary">Sign in</button></div>
-    <p class="note">No account? Ask an Admin to create one for you. There is no sign-up.</p>
-  </form>
-</main>
-</body>
-</html>
+    <p>Use the email and password your admin gave you.</p>
+  </div>
+  <input type="hidden" name="next" value="{{ next }}">
+  <div class="signin-fields">
+    {% if error %}{{ ui.callout(error, 'bad', role='alert') }}{% endif %}
+    {{ ui.field('Email', 'email', email, type='email', required=true, autocomplete='username', attrs='' if ask_otp or email else 'autofocus') }}
+    <div class="field">
+      {{ ui.password_field('Password', 'password', autocomplete='current-password', attrs='autofocus' if email and not ask_otp else '') }}
+      <p class="hint-line">{{ ui.icon('key', 16) }}<span>First time here? Use the temporary password from your admin. You'll choose your own right after.</span></p>
+    </div>
+    {% if ask_otp %}{{ ui.field('Code from your authenticator app', 'otp', type='text', required=true, autocomplete='one-time-code', attrs='inputmode="numeric" pattern="[0-9 ]{6,7}" autofocus') }}{% endif %}
+    <button class="primary lg block">Sign in{{ ui.icon('arrow-right', 16, stroke=2.2) }}</button>
+  </div>
+  <hr class="divider">
+  <a class="signin-alt" href="/login/forgot{% if email %}?email={{ email|urlencode }}{% endif %}"><b>Forgot your password?</b> Only your admin can reset it.</a>
+</form>
+{% endblock %}

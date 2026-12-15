@@ -1,0 +1,20 @@
+/* Voice for chat with the team's ElevenLabs (athena-voice.js): the level meter while recording, the part being read,
+   and voice mode's orb answering the microphone. Colors and sizes from tokens.css. */
+.ath-meter { display: inline-flex; align-items: center; gap: 2px; height: 14px; margin-right: 8px; vertical-align: -2px; }
+.ath-meter i { display: block; width: 3px; height: 100%; border-radius: 2px; background: var(--ac); transform-origin: center;
+  transform: scaleY(.15); transition: transform 80ms linear; }
+.ath-meter.busy i { animation: ath-meter 900ms ease-in-out infinite; }
+.ath-meter.busy i:nth-child(2) { animation-delay: 120ms; } .ath-meter.busy i:nth-child(3) { animation-delay: 240ms; }
+.ath-meter.busy i:nth-child(4) { animation-delay: 360ms; } .ath-meter.busy i:nth-child(5) { animation-delay: 480ms; }
+@keyframes ath-meter { 0%, 100% { transform: scaleY(.2); } 50% { transform: scaleY(.8); } }
+.interim[role="status"] { font-style: normal; display: flex; align-items: center; }
+
+.read-aloud .ra-now { flex: 0 1 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.read-aloud .ra-now mark, .voice-captions .said mark { background: var(--ac-soft); color: var(--tx); border-radius: 4px; padding: 0 3px;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.voice-captions .said mark { font-size: 15px; line-height: 1.6; }
+
+.orb.hear { box-shadow: 0 0 0 calc(var(--lvl, 0) * 36px) color-mix(in srgb, var(--ac) 22%, transparent); transition: box-shadow 90ms linear; }
+
+@media (max-width: 640px) { .read-aloud .ra-now { display: none; } }
+@media (prefers-reduced-motion: reduce) { .ath-meter.busy i { animation: none; transform: scaleY(.5); } .orb.hear { transition: none; } }

@@ -1,9 +1,10 @@
 # Athena configuration. ${VAR} reads an environment variable; ${VAR:-default} supplies a fallback.
-# Secrets belong in the environment (.env), not in this file.
+# Secrets belong in the environment (.env), not in this file. Settings → Configuration in the console changes any
+# setting without editing this file: it saves them beside it in athena.override.yaml (docs/DEPLOYMENT.md).
 
-organization_id: acme
-organization_name: Acme Hosting
-products: [hosting, commerce]
+organization_id: default
+# organization_name: Your Company   # the setup wizard asks; customer messages sign off as "Support Team" until set
+# products: [your-product]         # or add them any time in the console (Products → Add a product)
 timezone: Asia/Dhaka
 data_dir: ./data
 # database_url: postgresql+psycopg://athena:${POSTGRES_PASSWORD}@db:5432/athena   # default: SQLite in data_dir
@@ -38,7 +39,7 @@ policy:
   human_approval_from: 3          # L3+ (individual customer messages, production changes) waits for a human
   auto_allowed_up_to: 2           # L2 (templated acks, engineering tickets, team notices) runs by policy
   auto_acknowledge: true
-  team_name: Acme Support
+  # team_name: Your Company Support
   followups_require_approval: true
   first_followup_hours: 24
   second_followup_hours: 72
@@ -46,19 +47,29 @@ policy:
   first_response_minutes: 30
   stall_hours: 24
   approval_ttl_hours: 48
+  # An owner for each waiting ticket nobody owns: someone on its inbox, on shift, with the fewest waiting tickets.
+  # suggest: shown on the case, nobody is assigned. assign: also assigned in Athena and the helpdesk. off: nothing.
+  # A product may choose its own with `auto_assign` in its settings.
+  auto_assign: suggest
+  auto_assign_max_open: 15      # nobody gets another ticket while they hold this many waiting ones
 
 proactive:
   interval_seconds: 60
   max_concurrent_runs: 3
   daily_briefing_hour: 9
+  # How many cases the loop starts working per check and per rolling hour. A backlog (say, the model back after an
+  # outage) is then worked a few cases at a time, the newest wait first, instead of all at once.
+  max_starts_per_tick: 5
+  max_starts_per_hour: 60
 
 web:
   host: 0.0.0.0
   port: 8088
   public_url: ${ATHENA_PUBLIC_URL:-http://localhost:8088}
   intake_token: ${ATHENA_INTAKE_TOKEN}
-  # Browser chat at /chat (Pydantic AI's chat UI, the protocol Agent WebUI speaks). A URL or a local HTML file; "" turns it off.
-  # chat_ui: https://cdn.jsdelivr.net/npm/@pydantic/ai-chat-ui@2.1.0/dist/index.html
+  # Athena's chat app (webui/) as people's browsers reach it. The console's Chat page shows it inside the console;
+  # set FRAME_ANCESTORS in the chat app's .env to the console's address. Default: $ATHENA_CHAT_URL.
+  chat_url: ${ATHENA_CHAT_URL:-}
   # Other origins that may call /api/chat with credentials, e.g. an Agent WebUI deployment on its own host.
   # cors_origins: [https://webui.example.com]
   # Proxies whose X-Forwarded-For is believed (Agent WebUI, nginx), so sign-in limits and the login log see the real address.
@@ -70,7 +81,7 @@ reviewers:
     max_level: 4                 # may approve production actions
     token: ${ATHENA_LEAD_TOKEN}   # web console / API password (user: lead)
     # email: lead@example.com     # matches chat users by email when their id isn't listed
-    # role: lead                  # admin | operator | lead | support_engineer | engineer | viewer (default from max_level)
+    # role: lead                  # admin | lead | engineer | viewer (default from max_level)
     telegram_id: ${ATHENA_LEAD_TELEGRAM_ID:-0}
     # slack_user_id: U012AB3CD    # approves from Slack buttons; or match by `email`
     # mattermost_user_id: 8xk3...  # approves from Mattermost buttons
@@ -262,6 +273,7 @@ connectors:
 #   voice_of_customer: true  # weekly voice-of-the-customer report per product
 #   review_prompts: true   # review invite drafts for every eligible customer when a case closes
 #   risk_flags: true       # VIP and risk flags on cases and customers, routed to the product lead or on-call
+#   auto_send: true        # Athena sends safe L3 replies as their owner after a 60 s cancel window (see auto_send: below)
 #   n8n_tools: true        # n8n webhook workflows as tools (POST /api/n8n-tools), gated by their level
 #   product_levels: true   # per-product action levels (PUT /api/levels/products/{slug}), floors enforced
 #   hybrid_search: true    # knowledge search by full-text + pgvector, merged by RRF (PostgreSQL with pgvector)
@@ -271,6 +283,7 @@ connectors:
 #   companion_services: true  # Settings → Services: n8n and Uptime Kuma, bundled or connected; Kuma monitors per product
 #   watched_pages: true    # Watched pages in the console, checked by the built-in webwatch on their own schedules
 #   webwatch_js: true      # webwatch pages with render_js (needs: pip install "athena-support[browser]")
+#   weekly_digest: true    # Mondays from 09:00 local time: a short "is Athena helping?" message to each Admin (see baseline: below)
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.
@@ -299,11 +312,26 @@ connectors:
 #   long_wait_hours: 8
 #   reopen_threshold: 2
 
+# Auto-send (features.auto_send): Athena sends a safe L3 reply as the case's owner after a 60-second cancel window, when
+# the product and the person allow it. These limits hold for the whole team, on top of each person's own daily cap.
+# A draft someone asked for in a chat always waits for a person, and so does an auto-send whose helpdesk check fails.
+# auto_send:
+#   min_confidence: 0.8    # a draft Athena is less sure of than this (0 to 1), or one with no confidence, waits for a person
+#   team_daily_cap: 100    # auto-sends for the whole team per day (config.timezone), scheduled ones included; keep it low at first
+
 # Embeddings for hybrid search (features.hybrid_search, PostgreSQL with pgvector). Any OpenAI-compatible /embeddings.
 # embeddings:
 #   base_url: https://api.openai.com/v1      # Ollama: http://localhost:11434/v1
 #   model: text-embedding-3-small            # Ollama: nomic-embed-text
 #   api_key_env: OPENAI_API_KEY              # null for a local endpoint
+
+# The team's numbers from before Athena, shown next to this week's in /api/metrics (adoption) and the weekly digest
+# (features.weekly_digest). All optional; copy them from your helpdesk's own reports.
+# baseline:
+#   first_response_median_minutes: 740   # median first reply before Athena
+#   under_30_min_share: 0.229            # 0 to 1: first replies within 30 minutes
+#   close_median_minutes: 804            # median time to close
+#   measured: "FreeScout, 30 days to 2026-11-18"
 
 # Any MCP server becomes a set of Athena tools. Each one gets an autonomy level:
 # L0-L1 run freely, L3+ waits for approval on every call.

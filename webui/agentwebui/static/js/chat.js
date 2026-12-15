@@ -8,6 +8,12 @@ import { chatTarget, describeTarget, toggleInspector, deleteChat, switchModel, n
   exportChat, updateChat } from './actions.js';
 import { SystemState } from './states.js';
 import { speak } from './voice.js';
+import { ChatSetupPanel } from './athena-setup.js';
+import { OwlMark, ATHENA_AGENT } from './athena-kit.js';
+import { ProductLogo } from './athena-product.js';
+import { productOfChat } from './athena-pick.js';
+import { AthenaBell } from './athena-bell.js';
+import { SharedBanner, canShare, leaveChat } from './athena-share.js';
 
 export function ChatScreen() {
   const { chat, live, inspector } = useStore((s) => ({ chat: s.chat, live: s.chat ? s.live[s.chat.id] : null, inspector: s.inspector }));
@@ -39,8 +45,10 @@ export function ChatScreen() {
   return html`<div class="chat-screen">
     <${ChatHeader} chat=${chat} live=${live} />
     ${chat.temporary && html`<div class="banner temp"><${Icon} name="temporary" /><span>Temporary chat. It isn’t saved and disappears when you leave it.</span></div>`}
+    ${chat.mine === false && html`<${SharedBanner} chat=${chat} onCopy=${() => cloneChat(chat.id)} />`}
     <div class="chat-body">
       <div class="chat-main">
+        <${ChatSetupPanel} chat=${chat} />
         <div class="messages" ref=${scroller} onScroll=${onScroll} aria-busy=${!!live?.running}>
           <div class="column">
             ${chat.loading && html`<div class="skeleton"><span></span><span></span><span style="width: 40%"></span></div>`}
@@ -53,8 +61,11 @@ export function ChatScreen() {
         </div>
         <div class="composer-wrap">
           <div class="column">
-            <${Composer} key=${chat.id} chat=${chat} target=${chatTarget(chat)} live=${live}
-              onTarget=${(t) => switchModel(chat.id, t)} temporary=${chat.temporary} />
+            ${chat.mine === false
+              ? html`<div class="composer-readonly"><${Icon} name="eye" size=${15} />Shared with you to read.
+                  <button class="btn btn-sm" onClick=${() => cloneChat(chat.id)}><${Icon} name="clone" size=${14} />Make a copy to continue</button></div>`
+              : html`<${Composer} key=${chat.id} chat=${chat} target=${chatTarget(chat)} live=${live}
+              onTarget=${(t) => switchModel(chat.id, t)} temporary=${chat.temporary} />`}
             <p class="disclaimer">${chat.kind === 'agent' ? 'Agents can make mistakes. Check changes before you keep them.' : 'Replies can be wrong. Check anything important.'}</p>
           </div>
         </div>
@@ -74,13 +85,24 @@ function ChatHeader({ chat, live }) {
   const isAgent = chat.kind === 'agent';
   const info = describeTarget(chatTarget(chat), config);
   const project = projects.find((p) => p.id === chat.project_id);
+  // The Athena product the chat is in (its chat project's athena_product): its logo and name lead the crumbs.
+  const products = useStore((s) => (s.config?.athena?.enabled ? s.athenaProjects : null));
+  const product = productOfChat(chat, projects, products);
   const remove = () => confirm({ title: 'Delete this chat?', danger: true, action: 'Delete chat',
     body: `“${chat.title || 'New chat'}” and its messages are removed for good.`, onConfirm: () => deleteChat(chat.id) });
   const rename = () => store.set({ overlay: { type: 'rename', id: chat.id, title: chat.title || '' } });
-  const titleItems = chat.temporary ? html`<${MenuItem} icon="delete" danger onClick=${() => deleteChat(chat.id)}>Delete now<//>` : html`
+  const share = () => store.set({ overlay: { type: 'share', chat } });
+  const sharedCount = chat.shared_with?.length || 0;
+  const titleItems = chat.temporary ? html`<${MenuItem} icon="delete" danger onClick=${() => deleteChat(chat.id)}>Delete now<//>`
+    : chat.mine === false ? html`
+    <${MenuItem} icon="clone" onClick=${() => cloneChat(chat.id)}>Make a copy<//>
+    <${MenuItem} icon="export" onClick=${() => exportChat(chat.id, 'md')}>Export as Markdown<//>
+    <${MenuSep} />
+    <${MenuItem} icon="close" onClick=${() => leaveChat(chat)}>Remove from my list<//>` : html`
     <${MenuItem} icon="edit" onClick=${rename}>Rename<//>
+    ${canShare(chat) && html`<${MenuItem} icon="users" onClick=${share}>${sharedCount ? `Shared with ${sharedCount}…` : 'Share…'}<//>`}
     <${MenuItem} icon="pin" onClick=${() => pinChat(chat.id, !chat.pinned)}>${chat.pinned ? 'Unpin' : 'Pin'}<//>
-    <${MenuItem} icon="layers" onClick=${() => store.set({ overlay: { type: 'move', chat } })}>Move to project…<//>
+    <${MenuItem} icon="layers" onClick=${() => store.set({ overlay: { type: 'move', chat } })}>Move to product…<//>
     <${MenuItem} icon="clone" onClick=${() => cloneChat(chat.id)}>Clone<//>
     <${MenuItem} icon="archive" onClick=${() => archiveChat(chat.id, !chat.archived)}>${chat.archived ? 'Unarchive' : 'Archive'}<//>
     <${MenuSep} />
@@ -88,19 +110,23 @@ function ChatHeader({ chat, live }) {
   return html`<header class="chat-header">
     <button class="ib phone-only" aria-label="Open menu" onClick=${() => store.set({ drawer: true })}><${Icon} name="menu" /></button>
     <div class="crumbs">
-      ${isAgent
+      ${product && isAgent && html`<span class="crumb-root crumb-product" title=${product.name}><${ProductLogo} project=${product} size=${16} />${product.name}</span><span class="crumb-sep">/</span>`}
+      ${isAgent && chat.target === ATHENA_AGENT && config?.athena?.enabled
+        ? html`<a class="crumb-root" href="#/athena" title=${chat.cwd}><${OwlMark} size=${16} />Athena</a>`
+        : isAgent
         ? html`<a class="crumb-root" href=${config?.roots?.length ? `#/files?path=${encodeURIComponent(chat.cwd)}` : '#/'} title=${chat.cwd}
             onClick=${(e) => { if (!config?.roots?.length) { e.preventDefault(); } }}><${Icon} name="folder" size=${13} />${basename(chat.cwd)}</a>`
-        : project ? html`<span class="crumb-root"><${Icon} name="layers" size=${13} />${project.name}</span>`
+        : project ? html`<span class="crumb-root">${product ? html`<${ProductLogo} project=${product} size=${16} />` : html`<${Icon} name="layers" size=${13} />`}${project.name}</span>`
         : html`<a class="crumb-root" href="#/" onClick=${(e) => { e.preventDefault(); newChat(); }}><span class="crumb-dot"></span>${config?.brand?.name || 'AgentWebUI'}</a>`}
       <span class="crumb-sep">/</span>
       <button class="crumb-title" ref=${titleMenu.ref} aria-haspopup="menu" aria-expanded=${titleMenu.open} onClick=${titleMenu.toggle}>
         <span>${chat.title || 'New chat'}</span><${Icon} name="chevron-down" size=${14} style="color: var(--tx-3)" />
       </button>
       ${chat.pinned && html`<${Icon} name="pin" size=${13} style="color: var(--tx-3)" />`}
+      ${chat.mine === false && html`<span class="pill"><${Icon} name="eye" />Shared with you</span>`}
       ${chat.temporary && html`<span class="pill"><${Icon} name="temporary" />Temporary</span>`}
       ${live?.waiting
-        ? html`<span class="pill warn"><${Icon} name="waiting" />Waiting for you</span>`
+        ? html`<span class="pill warn"><${Icon} name="waiting" />${chat.mine === false ? 'Waiting for its owner' : 'Waiting for you'}</span>`
         : live?.running && isAgent && html`<span class="pill ac"><span class="st run" style="width: 12px; height: 12px; border-width: 1.5px"></span>Working</span>`}
     </div>
     <div class="phone-title phone-only" onClick=${() => !isAgent && openPicker({ value: chatTarget(chat), chat, onPick: (t) => switchModel(chat.id, t) })}>
@@ -111,8 +137,11 @@ function ChatHeader({ chat, live }) {
       ${!isAgent && html`<button class=${cx('ib hide-sm', inspector === 'controls' && 'on')} aria-label="Chat controls" title="Chat controls" onClick=${() => toggleInspector('controls')}><${Icon} name="settings" /></button>`}
       <button class=${cx('ib hide-sm', inspector === 'context' && 'on')} aria-label=${isAgent ? 'Context panel' : 'Context'} title="Context for this chat" onClick=${() => toggleInspector('context')}><${Icon} name="gauge" /></button>
       <button class=${cx('ib hide-sm', inspector === 'files' && 'on')} aria-label="Files in this chat" title="Files in this chat" onClick=${() => toggleInspector('files')}><${Icon} name="attach" /></button>
-      <button class="ib hide-sm" ref=${bell.ref} aria-label="Notifications" title="Notifications" onClick=${bell.toggle}><${Icon} name="notification" /></button>
+      ${config?.athena?.enabled ? html`<${AthenaBell} />`
+        : html`<button class="ib hide-sm" ref=${bell.ref} aria-label="Notifications" title="Notifications" onClick=${bell.toggle}><${Icon} name="notification" /></button>`}
       <span class="hsep hide-sm"></span>
+      ${canShare(chat) && html`<button class="btn hide-sm" onClick=${share} title=${sharedCount ? 'Who can read this chat' : 'Only you can see this chat'}>
+        <${Icon} name=${sharedCount ? 'users' : 'locked'} size=${15} />${sharedCount ? `Shared · ${sharedCount}` : 'Share'}</button>`}
       <button class="btn hide-sm" ref=${exportMenu.ref} aria-haspopup="menu" onClick=${exportMenu.toggle}><${Icon} name="export" size=${15} />Export</button>
       <button class="ib" aria-label="More actions" ref=${more.ref} aria-haspopup="menu" onClick=${more.toggle}><${Icon} name="more" /></button>
       <button class="ib phone-only" aria-label="New chat" onClick=${() => newChat()}><${Icon} name="new-chat" /></button>
@@ -210,7 +239,7 @@ function ModelContext({ chat }) {
     <div style="display: flex; flex-direction: column; gap: 4px">
       <span style="font-size: 13px; font-weight: 500; margin-bottom: 6px">Sent with each reply</span>
       ${config?.system_prompt && html`<div class="ctx-item"><${Icon} name="library" style="color: var(--ac-tx)" /><span>Server instructions</span><span class="n">from .env</span></div>`}
-      ${project?.instructions && html`<div class="ctx-item"><${Icon} name="layers" style="color: var(--ac-tx)" /><span>${project.name} instructions</span><span class="n">project</span></div>`}
+      ${project?.instructions && html`<div class="ctx-item"><${Icon} name="layers" style="color: var(--ac-tx)" /><span>${project.name} instructions</span><span class="n">product</span></div>`}
       ${chat.config?.instructions && html`<div class="ctx-item"><${Icon} name="pencil" style="color: var(--ac-tx)" /><span>This chat’s instructions</span><span class="n">controls</span></div>`}
       ${files.length > 0 && html`<div class="ctx-item"><${Icon} name="attach" style="color: var(--warn)" /><span>${files.length} attached file${files.length === 1 ? '' : 's'}</span><span class="n">${size(files.reduce((n, f) => n + f.size, 0))}</span></div>`}
       <div class="ctx-item"><${Icon} name="chat" style="color: #3a8ee6" /><span>${messages.length} message${messages.length === 1 ? '' : 's'} in this chat</span><span class="n">≈ ${k(history)}</span></div>

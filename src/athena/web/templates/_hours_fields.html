@@ -1,0 +1,102 @@
+{#- Working hours (round 6, modelled on Google Calendar's working-hours editor, in Athena's design): an "Enable working
+    hours" switch, the seven days as round pills, then one row per day picked with its own time ranges (up to three; an
+    end before the start runs past midnight), where they work that day, "+" for another range and "×" to remove one, and
+    "Copy to all days" on the first row. "Your week" beside it. One partial for /welcome/hours and /account/hours.
+    Fields and context: web/hours.py (hours_changes, hours_fields). static/hours.js adds the buttons, the live summary and
+    the checks in words, and the time zone detection; without it every day's row still posts and saves. -#}
+{% import "_ui.html" as ui %}
+  <div class="ag-col">
+    <section class="section" aria-labelledby="wh-h">
+      {{ ui.section_head("Days and hours", id="wh-h") }}
+      <div class="card ag-card hr-card{% if not profile.hours_enabled %} is-off{% endif %}" data-hours-editor data-max="{{ max_ranges }}">
+        <input type="hidden" name="schedule_form" value="1">
+        <div class="hr-enable">
+          {{ ui.toggle("hours_enabled", profile.hours_enabled, "Enable working hours", "Athena briefs you at the start, stays quiet outside them, and hands over at the end.", id="hr-enabled") }}
+        </div>
+        <p class="hr-off-note">{{ ui.icon('moon', 18) }}<span>Working hours are off. Athena keeps no shift for you: she won’t brief, nudge or hand over on a schedule, and urgent approvals go to whoever is on shift. Your days stay saved for when you turn them back on.</span></p>
+        <div class="hr-body">
+          <fieldset class="hr-days">
+            <legend>Which days do you work?</legend>
+            <div class="hr-pills">
+              {%- for r in rows %}
+              <label class="hr-pill" title="{{ r.name }}"><input type="checkbox" name="day" value="{{ r.key }}"{% if r.on %} checked{% endif %} aria-label="{{ r.name }}" data-day-pill><span aria-hidden="true">{{ r.letter }}</span></label>
+              {%- endfor %}
+            </div>
+          </fieldset>
+
+          <div class="hr-rows" data-hours-rows>
+            {%- for r in rows %}
+            <div class="hr-row{% if r.on %} on{% endif %}" data-day="{{ r.key }}" data-name="{{ r.name }}" role="group" aria-labelledby="hr-{{ r.key }}-name">
+              <span class="hr-name" id="hr-{{ r.key }}-name">{{ r.name }}</span>
+              <div class="hr-ranges" data-ranges>
+                {%- for g in r.ranges %}
+                <div class="hr-range" data-range>
+                  <input type="time" name="{{ r.key }}.start" value="{{ g.start }}" aria-label="{{ r.name }}, starts">
+                  <span class="hr-to" aria-hidden="true">to</span>
+                  <input type="time" name="{{ r.key }}.end" value="{{ g.end }}" aria-label="{{ r.name }}, ends">
+                  <button type="button" class="hr-btn" data-remove-range aria-label="Remove this time range on {{ r.name }}" title="Remove" hidden>{{ ui.icon('x', 16) }}</button>
+                </div>
+                {%- endfor %}
+              </div>
+              <div class="hr-where">
+                <select name="{{ r.key }}.location" aria-label="Where you work on {{ r.name }}" data-location>
+                  {%- for v, label in locations %}<option value="{{ v }}"{% if v == r.location %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                <input type="text" class="hr-other" name="{{ r.key }}.location_other" value="{{ r.other }}" maxlength="60" placeholder="Where?" aria-label="Where you work on {{ r.name }}, in your words" data-location-other{% if r.location != 'other' %} hidden{% endif %}>
+              </div>
+              <button type="button" class="hr-btn hr-add" data-add-range aria-label="Add a time range on {{ r.name }}" title="Add a time range" hidden>{{ ui.icon('plus', 18) }}</button>
+              <button type="button" class="btn sm ghost hr-copy" data-copy-all hidden>{{ ui.icon('copy', 14) }}<span data-copy-label>Copy to all days</span></button>
+            </div>
+            {%- endfor %}
+          </div>
+
+          <p class="hr-summary" aria-live="polite">{{ ui.icon('clock', 18) }}<span data-hours-summary>{{ profile.summary() }}</span></p>
+          <p class="hr-problem" data-hours-problem role="alert" tabindex="-1"{% if not hours_error %} hidden{% endif %}>{{ ui.icon('alert-circle', 18) }}<span data-hours-problem-text>{{ hours_error }}</span></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="tz-h">
+      {{ ui.section_head("Briefing and time zone", id="tz-h") }}
+      <div class="list ag-rows">
+        <div class="row wrap">
+          <span class="tile">{{ ui.icon('globe', 16) }}</span>
+          <span class="row-main"><label class="row-title" for="f-timezone">Time zone</label><span class="row-meta" data-tz-note>{% if tz_detect %}We'll use your browser's time zone if you don't pick one.{% else %}Your hours are in this time zone.{% endif %}</span></span>
+          <span class="row-end"><select id="f-timezone" name="timezone" class="ag-select"{% if tz_detect %} data-tz-detect{% endif %}>
+            {% for z in zones %}<option value="{{ z }}"{% if z == profile.timezone %} selected{% endif %}>{{ z|replace('_', ' ') }}</option>{% endfor %}
+          </select></span>
+        </div>
+        <div class="row wrap">
+          <span class="tile">{{ ui.icon('sun', 16) }}</span>
+          <span class="row-main"><span class="row-title">Daily briefing</span><span class="row-meta">Arrives at <b data-week="briefing">{{ profile.briefing_at }}</b> on the days you work{% if hello_on %}, in your Slack DM once you say hello there{% endif %}: what needs you, in order, and what Athena did since your last shift.</span></span>
+          <span class="row-end">{{ ui.seg('briefing_lead', [('30', '30 min before'), ('15', '15 min before'), ('0', 'At shift start')], lead|string, label='When your briefing arrives') }}</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <aside class="ag-aside">
+    <section class="card ag-card ag-week" aria-labelledby="week-h">
+      <h2 id="week-h" class="mt-0">Your week</h2>
+      <p class="ag-total"><b data-week="total">{{ week.total if week else '–' }}</b> h a week</p>
+      <p class="muted mt-0" data-week="note">{{ week.note if week else '' }}</p>
+      <dl class="ag-dl hr-week" data-week-days>
+        {%- for w in (week.rows if week and profile.hours_enabled else []) %}
+        <div><dt>{{ w.label }}</dt><dd>{{ w.ranges }}{% if w.where %}<small>{{ w.where }}</small>{% endif %}</dd></div>
+        {%- endfor %}
+      </dl>
+      <dl class="ag-dl">
+        <div><dt>Briefing</dt><dd data-week="briefing">{{ profile.briefing_at }}</dd></div>
+        <div><dt>Time zone</dt><dd data-week="timezone">{{ profile.timezone }}</dd></div>
+      </dl>
+    </section>
+    <section class="card ag-card" aria-labelledby="why-h">
+      <h2 id="why-h" class="mt-0">Why Athena asks</h2>
+      <ul class="ag-facts">
+        <li>{{ ui.icon('moon', 18) }}<span><b>Quiet outside your hours</b>Athena only messages you first during these hours: no DMs at night or on days you don't work.</span></li>
+        <li>{{ ui.icon('target', 18) }}<span><b>A day planned around you</b>Your morning lists what needs you, in order, with time estimates that fit your shift.</span></li>
+        <li>{{ ui.icon('users', 18) }}<span><b>A clean handoff</b>At the end of your shift Athena writes a handoff note: cases waiting, SLA risks, approvals pending and promised updates.</span></li>
+      </ul>
+      <p class="ag-note mb-0">{{ ui.icon('info', 16) }}<span>SLA timers and follow-ups keep running while you're off. In Slack, type <code>pause</code> or <code>quiet</code> in your DM any time.</span></p>
+    </section>
+  </aside>

@@ -1,23 +1,80 @@
-{% extends "base.html" %}
+{% extends "settings_layout.html" %}{% set tab = 'background' %}
+{#- Settings → Background (PRD R17): the team's AI (optional; _team_ai.html), the five modes (_background.html), with prices and
+    a dollar budget, then this month's real usage: a budget meter and tokens per day. -#}
+{% import "_ui.html" as ui %}
+{% import "_background.html" as bgm with context %}
 {% block title %}Background work{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/config.css?v={{ static_v() }}"><script src="/static/config.js?v={{ static_v() }}" defer></script>{% endblock %}
 {% block content %}
-<h1>Settings</h1>
-{% set tab = 'background' %}{% include "settings_nav.html" %}
-{% if request.query_params.get('done') %}<div class="banner ok">Saved.</div>{% endif %}
-<p class="note">Who does Athena's proactive work (overnight triage, drafts for unassigned cases). Personal Claude plans can't; pick one of these.</p>
-<form method="post" action="/settings/background" class="panel stack">
+{{ ui.page_head('Background work', "Who does Athena's work when nobody is watching: overnight triage and drafts for waiting tickets. People's own Claude Code and Codex do it only in “Each owner's own AI”, for the tickets each person owns, while their own switch is on.") }}
+{% if request.query_params.get('done') %}{{ ui.callout('Saved. The proactive loop uses it from its next round.', 'ok', role='status') }}{% endif %}
+{% if request.query_params.get('error') %}{{ ui.callout(request.query_params.get('error'), 'bad', role='alert') }}{% endif %}
+
+{% if ta_cards is defined %}{% include "_team_ai.html" %}{% endif %}
+
+<form method="post" action="/settings/background" class="card bg-card">
   <input type="hidden" name="token" value="{{ csrf }}">
-  {% for key, text in modes.items() %}<label class="check"><input type="radio" name="mode" value="{{ key }}" {% if settings.mode == key %}checked{% endif %}> <b>{{ key|replace('_', ' ') }}</b> <span class="note">{{ text }}</span></label>{% endfor %}
-  <h2>Local model</h2>
-  <label>Model<select name="model_id"><option value="">—</option>{% for m in models %}<option value="{{ m }}" {% if settings.model_id == m %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></label>
-  <h2>Organization API key budget</h2>
-  <label>Tokens per month<input type="number" name="monthly_token_budget" min="1" value="{{ settings.monthly_token_budget or '' }}"></label>
-  <label>Dollars per month<input type="number" name="monthly_usd_budget" min="0" step="0.01" value="{{ settings.monthly_usd_budget or '' }}"></label>
-  <label>$ per million input tokens<input type="number" name="usd_per_million_input" min="0" step="0.01" value="{{ settings.usd_per_million_input if settings.usd_per_million_input is not none else '' }}"></label>
-  <label>$ per million output tokens<input type="number" name="usd_per_million_output" min="0" step="0.01" value="{{ settings.usd_per_million_output if settings.usd_per_million_output is not none else '' }}"></label>
-  <label class="check"><input type="checkbox" name="pause_when_over" {% if settings.pause_when_over %}checked{% endif %}> Over budget, wait for engineers instead of running</label>
-  <p class="note">This month ({{ usage.month }}): {{ "{:,}".format(usage.tokens) }} tokens in {{ usage.runs }} runs{% if usage.usd is not none %}, about ${{ "%.2f"|format(usage.usd) }}{% endif %}{% if budget_used is not none %}, {{ (budget_used * 100)|round|int }}% of the budget{% endif %}. The team hears about it at 80% and 100%.</p>
-  <div class="actions"><button class="primary">Save</button></div>
+  <div class="card-head"><h2>Overnight and background work</h2>{{ ui.pill('Now: ' ~ mode_label, 'info') }}</div>
+  {{ bgm.panel(choices, bg_settings, local_models, usage, full=true) }}
+  <div class="bg-actions"><button class="primary">Save</button></div>
 </form>
-{% if waiting %}<h2>Waiting for a person ({{ waiting|length }})</h2><p>{% for c in waiting %}<a href="/cases/{{ c }}" class="chip">{{ c }}</a> {% endfor %}</p>{% endif %}
+
+<div class="bg-month">
+  <section class="card usage-card" aria-labelledby="usage-head">
+    <div class="card-head"><h2 id="usage-head">This month</h2><span class="meta">{{ month_name }} · UTC</span></div>
+    {%- set budget = settings.monthly_token_budget %}
+    <div class="usage-meter">
+      <div class="usage-line"><b class="num">{{ "{:,}".format(usage.tokens) }}</b><span>{% if budget %}of {{ "{:,}".format(budget) }} tokens{% else %}tokens · no token budget{% endif %}</span></div>
+      {%- if budget_used is not none %}
+      {%- set pct = (budget_used * 100)|round(1) %}
+      <span class="progress usage-bar{% if budget_used >= 1 %} bad{% elif budget_used >= 0.8 %} warn{% endif %}" role="progressbar" aria-label="Budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ [pct, 100]|min }}"><span style="width:{{ [pct, 100]|min }}%"></span></span>
+      <p class="usage-note">{{ pct|round|int }}% of the budget{% if settings.monthly_usd_budget %} (the larger of tokens and ${{ "{:,.2f}".format(settings.monthly_usd_budget) }}){% endif %}. The team hears at 80% and at 100%.</p>
+      {%- else %}
+      <span class="progress usage-bar" aria-hidden="true"><span style="width:0"></span></span>
+      <p class="usage-note">Set a budget with “Org key + budget” to see how much is left.</p>
+      {%- endif %}
+    </div>
+    <dl class="usage-stats">
+      <div><dt>Runs</dt><dd class="num">{{ "{:,}".format(usage.runs) }}</dd></div>
+      <div><dt>Input</dt><dd class="num">{{ "{:,}".format(usage.input_tokens) }}</dd></div>
+      <div><dt>Output</dt><dd class="num">{{ "{:,}".format(usage.output_tokens) }}</dd></div>
+      <div><dt>Cost</dt><dd class="num">{% if usage.usd is not none %}${{ "{:,.2f}".format(usage.usd) }}{% else %}<span class="muted">No prices set</span>{% endif %}</dd></div>
+    </dl>
+  </section>
+  <section class="card chart-card" aria-labelledby="chart-head">
+    <div class="card-head"><h2 id="chart-head">Tokens per day</h2><span class="meta">all model runs</span></div>
+    {% if peak %}
+    <ol class="day-chart" aria-label="Tokens per day this month">
+      {% for d in days %}<li style="--h:{{ ((d.tokens / peak) * 100)|round(1) }}%" title="{{ month_name.split(' ')[0][:3] }} {{ d.day }}: {{ '{:,}'.format(d.tokens) }} tokens in {{ d.runs }} run{{ '' if d.runs == 1 else 's' }}"><span class="track"><span class="bar"></span></span><span class="sr-only">Day {{ d.day }}: {{ '{:,}'.format(d.tokens) }} tokens</span><span class="day" aria-hidden="true">{% if d.day == 1 or d.day % 7 == 1 or loop.last %}{{ d.day }}{% endif %}</span></li>{% endfor %}
+    </ol>
+    <p class="chart-peak meta">Busiest day: {{ "{:,}".format(peak) }} tokens</p>
+    {% else %}
+    {{ ui.empty('No model runs yet this month', 'Usage shows here once Athena has worked a case or answered in chat.', 'activity') }}
+    {% endif %}
+  </section>
+</div>
+
+{%- if waiting_on %}
+<section class="section" aria-labelledby="bg-owners">
+  {{ ui.section_head('Waiting tickets no AI is drafting', id='bg-owners') }}
+  {%- set parts = [] %}
+  {%- if waiting_on.no_owner %}{% set _ = parts.append(waiting_on.no_owner ~ ' with no owner') %}{% endif %}
+  {%- if waiting_on.no_draft_this_wait %}{% set _ = parts.append(waiting_on.no_draft_this_wait ~ ' already tried with no draft, until the customer writes again') %}{% endif %}
+  {%- for key, words in (('owner_cant_see', 'whose owner can’t see them'), ('owner_has_no_ai', 'whose owner has no AI connected'), ('owner_switched_off', 'whose owner switched it off'), ('owner_paused', 'whose owner’s sign-in stopped working'), ('over_cap', 'whose owner reached their daily limit')) %}
+  {%- set n = (waiting_on[key] or {}).values()|sum %}{% if n %}{% set _ = parts.append(n ~ ' ' ~ words) %}{% endif %}
+  {%- endfor %}
+  <p class="meta">At the last check: {{ parts|join(', ') if parts else 'none. Every waiting ticket with an owner could be drafted.' }}</p>
+</section>
+{%- endif %}
+
+{% if waiting %}
+<section class="section">
+  {% call ui.section_head('Waiting for a person') %}{{ ui.badge(waiting|length) }}{% endcall %}
+  <ul class="list">{% for c in waiting %}<li>{{ ui.row(c, 'Needs work · waits for the next engineer', href='/cases/' ~ c, icon='inbox') }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+{% call ui.dev_details() %}
+<p class="mb-0">The setting is in the database (kv <code>background/settings</code>), not athena.yaml. API: <code>GET /api/background</code> (mode, usage, waiting cases) and <code>PUT /api/background</code> with the same fields as this form. Usage counts every model run (<code>agent_runs</code>) since the first of the month, UTC.</p>
+{% endcall %}
 {% endblock %}

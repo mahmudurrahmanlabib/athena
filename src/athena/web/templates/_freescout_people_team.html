@@ -1,0 +1,51 @@
+{#- Round 5 · People's own FreeScout access (freescout_people.py), on Settings → Connections → FreeScout: the team's
+    freescout-mcp server (its /mcp address and MCP_TOKEN). Each support agent then signs in with their own FreeScout
+    account in Your accounts. Context: people_access (freescout_people.team_view), people_done, csrf. The token is never
+    shown, not even in part. -#}
+{%- set pa = people_access %}
+{%- set t = pa.test or {} %}
+<section class="card form fs-team" id="people-access" aria-labelledby="fs-team-h">
+  <div class="cx-section">
+    <div class="fs-team-head">
+      <h2 id="fs-team-h">People’s own FreeScout access</h2>
+      {%- if not pa.ready %}{{ ui.pill('Not set up', 'muted', dot=true) }}
+      {%- elif t and t.ok %}{{ ui.pill('Working', 'ok', dot=true) }}
+      {%- elif t %}{{ ui.pill('Test failed', 'bad', dot=true) }}
+      {%- else %}{{ ui.pill('Not tested', 'warn', dot=true) }}{% endif %}
+    </div>
+    <p>New tickets keep coming in through the connection above. This is separate: each support agent signs in with their own FreeScout account through your team’s freescout-mcp server, so Athena checks they can see their products’ mailboxes and works FreeScout as them in their chats.</p>
+    {%- if people_done == 'people-saved' %}{{ ui.callout("Saved, and freescout-mcp answered. People can connect their FreeScout in Your accounts now.", 'ok', role='status') }}
+    {%- elif people_done == 'people-tested' %}{{ ui.callout("freescout-mcp answered and accepted the access token.", 'ok', role='status') }}
+    {%- elif people_done == 'people-test-failed' %}{{ ui.callout(t.words or "The test didn’t work.", 'bad', role='status') }}
+    {%- elif people_done == 'people-removed' %}{{ ui.callout("Removed. People can’t connect their FreeScout until it’s set again.", 'ok', role='status') }}{% endif %}
+    {%- if not pa.accounts %}{{ ui.callout("This needs Athena accounts, so each person has their own sign-in.", 'info') }}{% endif %}
+  </div>
+  <form method="post" action="/settings/connections/freescout/people" class="cx-section">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="form-rows">
+      <label class="frow" for="f-fsp-url"><span class="frow-label">freescout-mcp address</span><input type="text" id="f-fsp-url" name="url" value="{{ pa.url }}" placeholder="http://freescout-mcp:8787/mcp" inputmode="url" spellcheck="false" required></label>
+      <label class="frow" for="f-fsp-token"><span class="frow-label">Access token</span><input type="password" id="f-fsp-token" name="mcp_token" autocomplete="off" spellcheck="false" placeholder="{{ 'Saved. Leave empty to keep it' if pa.token_set else 'Its MCP_TOKEN' }}"></label>
+    </div>
+    {%- if pa.url_from == 'env' or pa.token_from == 'env' %}
+    <p class="cx-note">{{ ui.icon('info', 14) }}From Athena’s environment: {% if pa.url_from == 'env' %}<code>{{ pa.env.url }}</code>{% endif %}{% if pa.url_from == 'env' and pa.token_from == 'env' %} and {% endif %}{% if pa.token_from == 'env' %}<code>{{ pa.env.token }}</code>{% endif %}. Saving here overrides it.</p>
+    {%- endif %}
+    <div class="cluster">
+      <button class="primary">{{ 'Save and test' if pa.ready else 'Turn on' }}</button>
+      {%- if pa.ready %}
+      <button class="sm" formaction="/settings/connections/freescout/people/test" formnovalidate>{{ ui.icon('refresh', 14) }}Test</button>
+      {%- endif %}
+    </div>
+  </form>
+  <div class="cx-section fs-team-foot">
+    {%- if t %}
+    <p class="pa-line{% if not t.ok %} warn-text{% endif %}">{{ ui.icon('check-circle' if t.ok else 'alert-triangle', 16) }}<span>{{ t.words }}{% if t.version %} Version {{ t.version }}.{% endif %}</span></p>
+    {%- endif %}
+    <p class="pa-line">{{ ui.icon('users', 16) }}<span>{% if pa.people %}{{ pa.people }} {{ 'person has' if pa.people == 1 else 'people have' }} connected their FreeScout{% if pa.working != pa.people %}, {{ pa.people - pa.working }} with a sign-in that doesn’t work{% endif %}. Each one’s access is on <a href="/settings/users">People</a>.{% else %}Nobody has connected their FreeScout yet. Each person does it in Your accounts.{% endif %}</span></p>
+    {%- if pa.ready and pa.url_from == 'settings' %}
+    <form method="post" action="/settings/connections/freescout/people/remove" data-confirm="Remove the freescout-mcp address and token? People’s FreeScout stops working in Athena until it’s set again."><input type="hidden" name="token" value="{{ csrf }}"><button class="sm danger">Remove</button></form>
+    {%- endif %}
+  </div>
+  {% call ui.dev_details() %}
+  <p class="mb-0">freescout-mcp (<a href="https://github.com/ma-04/freescout-mcp" target="_blank" rel="noopener noreferrer">ma-04/freescout-mcp</a>) in HTTP mode: <code>node dist/http.js</code> with <code>MCP_TOKEN</code> and your <code>FREESCOUT_URL</code>; leave <code>FREESCOUT_REPLY_ENABLED</code> unset. docker-compose.yml has it as the optional <code>freescout-mcp</code> service, reachable only inside the compose network. Athena reads <code>{{ pa.env.url }}</code> and <code>{{ pa.env.token }}</code> when nothing is saved here. Each request carries the person’s own <code>X-FreeScout-User</code>/<code>X-FreeScout-Password</code> or <code>X-FreeScout-Cookie</code>. Test: <code>GET /healthz</code>, then an MCP <code>initialize</code> with the token and no person’s sign-in. See docs/CONNECTORS.md.</p>
+  {% endcall %}
+</section>

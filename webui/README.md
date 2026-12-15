@@ -337,9 +337,10 @@ FILES_ROOTS=~/code,~/notes         # what Files shows and where agents may work
 - `LOGIN_EMAIL` (with `PASSWORD`) makes sign-in ask for that email too, for a dashboard that hands out logins.
 - `AUTH_MODE=athena` (with `ATHENA_URL`) signs people in with their own Athena accounts instead of `PASSWORD`: the
   email and password an Athena Admin gave them, a code when they turned on two-factor sign-in, and a new password
-  of their own before anything else when the one they got was temporary. The account menu gets **Change password**,
-  and **Open console** when `ATHENA_CONSOLE_URL` is set. The Athena dashboard then acts as that person, with their
-  access. On Athena's side, set `features: {accounts: true}` and list this server's address (for Docker, its
+  of their own before anything else when the one they got was temporary. There's no reset link: **Forgot your
+  password?** names the Admins to ask. The account menu gets **Change password**, and **Your profile** and **Open
+  console** when `ATHENA_CONSOLE_URL` is set. The Athena dashboard then acts as that person, with their access, and
+  the home and sidebar show their projects, their morning or (for Admins) what's left of setup. On Athena's side, set `features: {accounts: true}` and list this server's address (for Docker, its
   network, such as `172.16.0.0/12`) in `web.trusted_proxies`, so Athena's sign-in limit and login log see each
   browser's address. [docs/API.md](docs/API.md#signing-in-with-athena-accounts) has the details.
 - Models and agents come only from `.env`; the browser switches between them, hides models you don't use, and

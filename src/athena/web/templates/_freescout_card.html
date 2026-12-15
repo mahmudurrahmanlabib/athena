@@ -1,0 +1,69 @@
+{#- Connect your FreeScout (round 5): the person's own FreeScout account, through the team's freescout-mcp. Used by
+    /account/ai (account_ai.html, "Your accounts") and the onboarding step /welcome/freescout. Context: `fs` from
+    web/freescout_people.py card(), `back` (the page forms return to), csrf. The password and cookie are never shown back. -#}
+{%- set fs_pill = {'connected': ('Connected', 'ok'), 'missing': ('Missing mailboxes', 'warn'), 'problem': ('Problem', 'bad'),
+                   'checking': ('Checking', 'warn'), 'none': ('Not connected', 'muted')} %}
+{%- set pill = fs_pill.get(fs.state, ('', 'muted')) if fs.team_ready else ('Not set up', 'muted') %}
+<div class="card ev-src pa-card fs-card" id="freescout">
+  <div class="ev-src-head">
+    {{ ui.brand_tile('freescout', 44) }}
+    <span class="ev-src-title"><b>FreeScout</b><span>Signed in as you, through your team’s freescout-mcp.</span></span>
+    {{ ui.pill(pill[0], pill[1], dot=true) }}
+  </div>
+
+  {%- if not fs.roles_ok %}
+  <p class="pa-line">{{ ui.icon('info', 16) }}<span>Admins, Leads and Engineers connect their own FreeScout. Viewers change nothing, so they work without it.</span></p>
+  {%- elif not fs.team_ready %}
+  <p class="pa-line">{{ ui.icon('info', 16) }}<span>An Admin sets up FreeScout access for people first, in Settings → Connections → FreeScout. Then you sign in here with your own FreeScout account.</span></p>
+  {%- else %}
+
+  {%- if fs.state == 'problem' %}
+  {{ ui.callout(fs.detail or 'The last check didn’t work.', 'bad', title='Problem') }}
+  {%- elif fs.state in ('connected', 'missing', 'checking') %}
+  <p class="pa-line">{{ ui.icon('check-circle', 16) }}<span>{{ fs.words }}{% if fs.user and fs.user.role %} · {{ fs.user.role }}{% endif %}{% if fs.checked %} · checked {{ fs.checked }}{% endif %}</span></p>
+  {%- if fs.access_words %}
+  <p class="pa-line{% if fs.state == 'missing' %} warn-text{% endif %}">{{ ui.icon('alert-triangle' if fs.state == 'missing' else 'layers', 16) }}<span>{{ fs.access_words }}{% if fs.state == 'missing' %} Ask a FreeScout admin to add you to {{ 'it' if fs.access.missing|length == 1 else 'them' }}, then Test again.{% endif %}</span></p>
+  {%- endif %}
+  {%- endif %}
+
+  {%- if fs.state != 'none' %}
+  <div class="pa-actions">
+    <form method="post" action="/account/freescout/test"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="sm">{{ ui.icon('refresh', 14) }}Test</button></form>
+    <form method="post" action="/account/freescout/disconnect" data-confirm="Disconnect your FreeScout? Athena deletes your FreeScout sign-in, and your chats can't work FreeScout as you."><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="sm danger">Disconnect</button></form>
+    <span class="meta">Test signs in as you and lists your mailboxes. It never changes anything.</span>
+  </div>
+  {%- endif %}
+
+  <details class="fold pa-connect"{% if fs.state in ('none', 'problem') %} open{% endif %}>
+    <summary>{{ ui.icon('key' if fs.state == 'none' else 'refresh', 16) }}<span>{{ 'Sign in with your FreeScout email and password' if fs.state == 'none' else 'Sign in again' }}</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <div class="fold-body">
+      <p class="meta mb-0">Recommended. When FreeScout’s session ends, Athena’s FreeScout connection signs in again by itself.</p>
+      <form class="form fs-form" method="post" action="/account/freescout">
+        <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><input type="hidden" name="method" value="password">
+        <div class="fs-row">
+          {{ ui.field('Your FreeScout email', 'fs_email', type='email', autocomplete='off', id='fs-email', placeholder='you@example.com', attrs='spellcheck="false" required') }}
+          {{ ui.password_field('Your FreeScout password', 'fs_password', id='fs-password', autocomplete='off') }}
+        </div>
+        <p class="field-hint mb-0">Encrypted with the server key. Athena never shows it again, not even part of it.</p>
+        <div class="cluster"><button class="primary">{{ ui.icon('link', 16) }}{{ 'Connect' if fs.state == 'none' else 'Save and test' }}</button></div>
+      </form>
+    </div>
+  </details>
+
+  <details class="fold pa-connect">
+    <summary>{{ ui.icon('globe', 16) }}<span>Use a browser cookie instead (single sign-on)</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <div class="fold-body">
+      <ol class="ev-steps">
+        <li><span class="ev-step-n">1</span><span>Sign in to FreeScout in your browser and tick <b>Remember me</b>. Without it the cookie stops working after about two hours.</span></li>
+        <li><span class="ev-step-n">2</span><span>Open the developer tools: Application (Chrome, Edge) or Storage (Firefox) → Cookies → your FreeScout.</span></li>
+        <li><span class="ev-step-n">3</span><span>Copy <code>laravel_session</code> (some installs call it <code>freescout_session</code>) and <code>remember_web_…</code> as <code>name=value</code> pairs joined with <code>; </code>. Or copy the whole <code>Cookie</code> header of any FreeScout request in the Network tab.</span></li>
+      </ol>
+      <form class="form" method="post" action="/account/freescout">
+        <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><input type="hidden" name="method" value="cookie">
+        {{ ui.password_field('Your FreeScout cookie', 'fs_cookie', id='fs-cookie', autocomplete='off', hint='Encrypted with the server key. Athena never shows it again.', attrs='spellcheck="false" placeholder="laravel_session=…; remember_web_…=…"') }}
+        <div class="cluster"><button class="primary">{{ ui.icon('link', 16) }}Connect</button></div>
+      </form>
+    </div>
+  </details>
+  {%- endif %}
+</div>

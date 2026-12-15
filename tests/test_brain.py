@@ -65,9 +65,20 @@ async def test_high_level_tool_is_queued_for_approval_then_runs(athena):
     from athena.dispatch import DispatchError
 
     with pytest.raises(DispatchError):
-        await athena.dispatcher.approve(d.id, "agent", revision=d.revision)  # L3 reviewer
-    d = await athena.dispatcher.approve(d.id, "lead", revision=d.revision)
+        await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)  # L3 reviewer
+    d = await athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash)
     assert d.status == "sent" and calls == [{"site": "shop.example.com"}]
+
+
+async def test_an_action_draft_from_a_run_with_no_case_keeps_the_case_it_is_about(athena):
+    from athena.tooling import ToolContext
+
+    case_id = (await athena.ingest(message_event())).case_id
+    athena.toolbox.register(Tool("refund", "Refund an order.", schema({"case_id": {"type": "string"}}, ["case_id"]),
+                                 lambda i, ctx: "refunded", level=4, kind="execute"))
+    out = await athena.toolbox.call("refund", {"case_id": case_id}, ToolContext(origin="proactive"))
+    d = athena.dispatcher.get(out.queued_draft)
+    assert d.kind == "action" and d.case_id == case_id  # its product's levels and scope apply, not everyone's
 
 
 async def test_tool_output_is_redacted_before_the_model_sees_it(athena):
@@ -119,3 +130,26 @@ def test_system_prompt_names_the_company_only_when_configured(tmp_path):
     cfg.organization_name, cfg.products = "FlyWP", ["hosting"]
     prompt = load_system_prompt(cfg)
     assert "# Organization\n\nYou work for FlyWP." in prompt and "Supported products: hosting." in prompt
+
+
+async def test_a_draft_run_only_investigates_and_writes_its_draft(athena):
+    from athena.tooling import ToolContext
+
+    case_id = (await athena.ingest(message_event())).case_id
+    async def lookup(i, ctx):
+        return "plan: pro"
+
+    athena.toolbox.register(Tool("mcp_lookup", "Look up an account.", schema({}), lookup, level=1,
+                                 kind="read", source="mcp:billing"))
+    ctx = ToolContext(origin="draft", operator="agent", case_id=case_id, extra={"background": True})
+    offered = {t["name"] for t in athena.toolbox.definitions(origin="draft")}
+    assert {"get_case", "search_knowledge", "draft_reply", "mcp_lookup"} <= offered
+    assert not offered & {"add_note", "resolve_case", "notify_team", "update_case", "run_diagnostic", "escalate_to_engineering"}
+    for name, i in [("add_note", {"case_id": case_id, "note": "x"}), ("notify_team", {"message": "x"}),
+                    ("resolve_case", {"case_id": case_id, "root_cause": "x", "resolution": "x", "evidence": ["x"]}),
+                    ("run_diagnostic", {"check": "dns", "target": "data.evil.example"})]:
+        out = await athena.toolbox.call(name, i, ctx)
+        assert out.is_error and "draft run" in out.content, name
+    assert not (await athena.toolbox.call("mcp_lookup", {}, ctx)).is_error
+    out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": "Hello"}, ctx)
+    assert not out.is_error

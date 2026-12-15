@@ -234,7 +234,7 @@ class Locality:
         if provider.local is not None:
             return self._decided(provider, result)
         if endpoint == "internet":
-            far = next(a for a, p in zip(addresses, places) if p == "internet")
+            far = next(a for a, p in zip(addresses, places, strict=False) if p == "internet")
             if all(p == "internet" for p in places):
                 named = far if far == host else f"{host} ({far})"
                 result.why = f"Not local: {named} is on {WHERE['internet']}"

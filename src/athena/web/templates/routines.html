@@ -1,0 +1,142 @@
+{% extends layout %}
+{#- Design 07, "What Athena does on her own": every routine in code for one project, with its switch, level, schedule
+    and last run. Two contexts (web/routines.py): Settings → Routines (/settings/routines, settings_layout.html: a
+    project picker, links to the project's Tech watch and Goals, Save stays on the page) and the first step of the
+    "Athena's routines" flow (?flow=setup, routines_layout.html: the step list and the wizard footer).
+    Context: rows, groups, show, shows, summary, gate_from, posts, lead, techwatch_href, goals_href, save_url, choices,
+    plus the flow or console variables (product, project_name, in_flow). -#}
+{% import "_ui.html" as ui %}
+{% set tab = 'routines' %}
+{% block title %}Routines · {{ project_name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
+{% if in_flow %}
+{% set back_url = (wizard_steps[0].href or '') %}
+{% set back_label = 'Back' %}
+{% set continue_label = 'Save routines and continue' %}
+{% set continue_form = 'routines-form' %}
+{% endif %}
+{% macro level_tag(level) -%}
+{{ ui.tag('L' ~ level, {0: 'ok', 1: 'ok', 2: 'warn', 3: 'strong', 4: 'strong'}.get(level, 'bad')) }}
+{%- endmacro %}
+{% block flow_card %}
+<div class="card violet rt-note">
+  <span class="rt-note-title">{{ ui.icon('code', 16) }}Plain code underneath</span>
+  <span>Follow-ups, SLAs and alerts run in the supervisor with no model. If the model is down, cases, approvals and paging keep working.</span>
+</div>
+{% endblock %}
+{% block content %}
+<div class="cp-page">
+{% if in_flow %}
+{{ ui.page_head("What Athena does on her own", "She doesn't wait to be asked. These routines keep every " ~ project_name ~ " case moving and tell the right person early. Switch off anything you'd rather do by hand.", kicker="Proactive work · " ~ project_name) }}
+{% else %}
+{{ ui.page_head("Routines", "What Athena does on her own, per product. She doesn't wait to be asked: these keep every case moving and tell the right person early. Switch off anything you'd rather do by hand.") }}
+{% endif %}
+{% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done'), 'ok', role='status') }}{% endif %}
+
+{% if not in_flow %}
+<section class="card cp-project" aria-label="Product">
+  {% if choices|length > 1 %}
+  <nav class="seg cp-projects" aria-label="Product">
+    {% for x in choices %}<a href="/settings/routines?project={{ x.slug|urlencode }}"{% if x.id == product.id %} aria-current="true"{% endif %}>{{ ui.project_tile(x, 18) }}{{ x.name or x.slug }}</a>{% endfor %}
+  </nav>
+  {% endif %}
+  <div class="cp-project-row">
+    {{ ui.project_tile(product, 44) }}
+    <span class="cp-project-text"><b>{{ project_name }}</b><span class="muted">{{ summary.on }} of {{ summary.total }} routines on{% if onboarded %} · handed over{% endif %}</span></span>
+    <span class="cp-project-links">
+      <a class="btn" href="{{ techwatch_href }}">{{ ui.icon('shield-check', 16) }}Tech watch</a>
+      <a class="btn" href="{{ goals_href }}">{{ ui.icon('target', 16) }}Goals</a>
+    </span>
+  </div>
+</section>
+{% endif %}
+
+<section aria-label="Summary" class="cp-stats">
+  <div class="rt-stat"><span class="tile accent">{{ ui.icon('zap', 18) }}</span><span><b>{{ summary.on }} <small>of {{ summary.total }}</small></b><span>Switched on</span></span></div>
+  <div class="rt-stat"><span class="tile ok">{{ ui.icon('play', 18) }}</span><span><b>{{ summary.auto }}</b><span>Run by themselves</span></span></div>
+  <div class="rt-stat"><span class="tile">{{ ui.icon('user', 18) }}</span><span><b>{{ summary.person }}</b><span>Wait for a person</span></span></div>
+  <div class="rt-stat"><span class="tile muted">{{ ui.icon('code', 18) }}</span><span><b>{{ summary.code }}</b><span>Need no model</span></span></div>
+</section>
+
+<div class="rt-toolbar">
+  <nav class="seg" aria-label="Show routines">
+    {% for key, label in shows.items() %}<a href="{{ ('/routines/' ~ product.slug|urlencode ~ '?flow=setup&show=' ~ key) if in_flow else ('/settings/routines?project=' ~ product.slug|urlencode ~ '&show=' ~ key) }}"{% if show == key %} aria-current="true"{% endif %}>{{ label }}{% if key == 'all' %} {{ rows|length }}{% endif %}</a>{% endfor %}
+  </nav>
+  <div class="cluster">
+    <span class="muted">Applies to {{ project_name }}</span>
+    <form method="post" action="{{ save_url }}/all-on"><input type="hidden" name="token" value="{{ csrf }}">{% if in_flow %}<input type="hidden" name="flow" value="setup">{% endif %}<button class="sm">Turn all on</button></form>
+  </div>
+</div>
+
+<form id="routines-form" method="post" action="{{ save_url }}" class="rt-groups">
+  <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="show" value="{{ show }}">
+  {% if in_flow %}<input type="hidden" name="flow" value="setup">{% endif %}
+  {% for g in groups %}
+  <section class="rt-group" aria-labelledby="g-{{ g.id }}">
+    <div class="section-head"><h2 class="eyebrow" id="g-{{ g.id }}">{{ ui.icon(g.icon, 14) }} {{ g.name }}</h2><span class="muted">{{ g.count }}</span></div>
+    <ul class="list rt-list">
+      {% for r in g.rows %}
+      <li class="rt-row{% if not r.on %} off{% endif %}">
+        {% if r.switchable %}<input type="hidden" name="shown" value="{{ r.id }}">{% endif %}
+        {{ ui.toggle('on', checked=r.on if not r.switchable else r.switch_on, value=r.id, disabled=not r.switchable, aria_label=r.name, id='rt-' ~ r.id) }}
+        <span class="rt-body">
+          <span class="rt-line">
+            <span class="rt-name">
+              <label for="rt-{{ r.id }}">{{ r.name }}</label>
+              {% if r.why_not %}{{ ui.pill(r.why_not, 'muted') }}{% elif r.hint %}{{ ui.pill(r.hint, 'warn') }}{% elif r.fixed %}{{ ui.pill('Always on', 'muted') }}{% endif %}
+            </span>
+            <span title="{{ r.gate }}">{{ level_tag(r.level) }}</span>
+          </span>
+          <span class="rt-desc">{{ r.desc }}</span>
+          <span class="rt-facts">
+            <span>{{ ui.icon('clock', 14) }}{{ r.schedule }}</span>
+            {% if r.code %}<span>{{ ui.icon('code', 14) }}Needs no model</span>{% endif %}
+            {% if r.last_run is not none %}<span class="rt-last">{{ ui.icon('history', 14) }}{{ ('Last ran ' ~ r.last_run) if r.last_run else 'Not run yet' }}</span>{% endif %}
+          </span>
+          {% if r.fixed %}<span class="rt-why">{{ r.fixed }}</span>{% elif not r.feature_on %}<span class="rt-why">Turn it on for this Athena with <code>features: {{ '{' }}{{ r.feature }}: true{{ '}' }}</code> in athena.yaml.</span>{% elif not r.config_on %}<span class="rt-why">Off for every product: <code>{{ r.config_key }}</code> in athena.yaml.</span>{% endif %}
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endfor %}
+  {% if not in_flow %}
+  <div class="cp-save">
+    <span class="muted">Switches apply to {{ project_name }} only and take effect on the next tick. Turning a routine off stops new work; it never sends or discards what's already waiting for approval.</span>
+    <button class="primary">Save routines</button>
+  </div>
+  {% else %}
+  <p class="rt-foot">Switches apply to {{ project_name }} only and take effect on the next tick. Turning a routine off stops new work; it never sends or discards what's already waiting for approval.</p>
+  {% endif %}
+</form>
+
+<div class="cp-pair">
+  <section class="card accent cp-card">
+    <h2>Every routine runs under the same gate</h2>
+    <p class="muted-2"><b class="lav">L{{ gate_from }} and above waits for a person.</b> A routine can draft at any level but only sends what its level allows. The floor lives in code, and customer text can't move it.</p>
+    <ol class="list rt-gate">
+      {% for lvl, words, who in [(0, 'Read and look things up', ''), (1, 'Diagnose, note, draft', ''), (2, 'Templated acks and notices', ''), (3, 'Each customer message', '1 reviewer'), (4, 'Restarts, refunds', 'cleared for L4'), (5, 'Deletes, credentials', '2 people')] %}
+      {% if lvl == gate_from %}<li class="rt-line-gate">{{ ui.icon('lock', 14) }}<span>Approval line</span></li>{% endif %}
+      <li class="rt-gate-row">{{ level_tag(lvl) }}<span>{{ words }}</span>{% if who %}<span class="muted">{{ who }}</span>{% endif %}</li>
+      {% endfor %}
+    </ol>
+  </section>
+  <section class="card cp-card">
+    <h2>Where they post</h2>
+    {% if posts %}
+    <ul class="rt-posts">
+      {% for x in posts %}<li>{{ ui.brand_tile(x.brand, 28) }}<span><b>{{ x.channel }}</b><span>{{ x.what }}</span></span></li>{% endfor %}
+      {% if lead %}<li>{{ ui.avatar(lead, 28) }}<span><b>{{ lead.display_name }}, product lead</b><span>Review tasks, risk flags and low satisfaction scores</span></span></li>{% endif %}
+    </ul>
+    {% else %}
+    {% set connections = '/settings/connections' if route_exists(request, '/settings/connections') else '/settings/connectors' %}
+    {{ ui.empty('No team chat connected', 'Notices show in the console until a Slack, Mattermost or Telegram bot is connected.', 'hash', connections if can(me, 'connections') else none, 'Connect team chat') }}
+    {% endif %}
+  </section>
+</div>
+{% call ui.dev_details() %}
+<p><code>GET /api/routines/{{ product.slug }}</code> lists every routine with its state; <code>PUT</code> the same path with <code>{"stalled": false}</code> switches one (admins and leads). Switches live in the database (kv <code>routines/{{ product.id }}</code>); satisfaction surveys and review invites use the product's <code>feedback.csat</code> and <code>feedback.reviews</code> settings. "Last ran" comes from the records each routine leaves; routines that keep none show no time.</p>
+{% endcall %}
+</div>
+{% endblock %}
+{% block footer_note %}<span class="muted small">You can change these any time in Settings → Routines</span>{% endblock %}

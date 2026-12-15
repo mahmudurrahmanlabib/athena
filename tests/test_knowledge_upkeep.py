@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from typing import Any
 
 import httpx
+import pytest
 from sqlalchemy import select
 
 from athena.crawl import Crawler, CrawlLimits
-from athena.db import Knowledge, QuestLog, now
+from athena.db import AuditEvent, Knowledge, QuestLog, now
 from athena.db_sources import KnowledgeReview, ProductSource
 from athena.events import InboundEvent
 from athena.runtime import Athena
@@ -102,8 +104,12 @@ async def test_a_vanished_page_and_its_dependents_go_to_review(tmp_path):
     athena, web, ids, src = await setup(tmp_path)
     del web.routes[f"{DOCS}/docs/limits"]
     web.routes[f"{DOCS}/docs/"] = html("Klasio docs", "Online classes.", ("/docs/billing",))
+    first = await athena.sources.sync(src)
+    assert first.gone == 0 and await athena.upkeep.after_sync(first) == []  # one complete sync without it isn't enough
+    assert athena.sources.get(src).settings["missing"] == {f"{DOCS}/docs/limits": 1}
     reviews = await athena.upkeep.after_sync(await athena.sources.sync(src))
     assert {(r.knowledge_id, r.reason) for r in reviews} == {(ids["Limits"], "page_gone"), (ids["faq"], "page_gone")}
+    assert "missing" not in athena.sources.get(src).settings
     assert status(athena, ids["Limits"]) == "needs_review" and status(athena, ids["Billing"]) == "verified"
 
 
@@ -162,3 +168,102 @@ async def test_reviews_go_to_the_products_named_lead(tmp_path):
     with athena.db.session() as s:
         s.get(Product, pid).settings = {"lead": "nobody"}
     assert athena.upkeep.product_lead(pid) == "lead"
+
+
+async def test_a_rate_limited_crawl_marks_nothing_gone(tmp_path):
+    athena, web, ids, src = await setup(tmp_path)
+    for page in ("limits", "billing"):
+        web.routes[f"{DOCS}/docs/{page}"] = (429, "Too many requests", {"content-type": "text/plain"})
+    for _ in range(3):
+        report = await athena.sources.sync(src)
+        assert (report.error, report.gone, report.unchanged, report.skipped) == ("", 0, 1, 2)
+        assert await athena.upkeep.after_sync(report) == []
+    assert {k: status(athena, kid) for k, kid in ids.items() if k != "proposed"} == {k: "verified" for k in ids if k != "proposed"}
+    assert "missing" not in athena.sources.get(src).settings
+
+    # a missed page that turns up again starts its count over
+    del web.routes[f"{DOCS}/docs/limits"]
+    web.routes[f"{DOCS}/docs/billing"] = html("Billing", "Billed monthly.")
+    web.routes[f"{DOCS}/docs/"] = html("Klasio docs", "Online classes.", ("/docs/billing",))
+    assert (await athena.sources.sync(src)).gone == 0
+    web.routes[f"{DOCS}/docs/limits"] = html("Limits", "Starter allows 3 classrooms.")
+    web.routes[f"{DOCS}/docs/"] = html("Klasio docs", "Online classes.", ("/docs/limits", "/docs/billing"))
+    assert (await athena.sources.sync(src)).gone == 0
+    assert "missing" not in athena.sources.get(src).settings
+    web.routes[f"{DOCS}/docs/"] = html("Klasio docs", "Online classes.", ("/docs/billing",))
+    assert (await athena.sources.sync(src)).gone == 0
+    assert status(athena, ids["Limits"]) == "verified"
+
+
+async def test_a_page_that_returns_unchanged_is_verified_again(tmp_path):
+    athena, web, ids, src = await setup(tmp_path)
+    web.routes[f"{DOCS}/docs/"] = html("Klasio docs", "Online classes.", ("/docs/billing",))
+    await athena.sources.sync(src)
+    reviews = await athena.upkeep.after_sync(await athena.sources.sync(src))
+    gone = next(r for r in reviews if r.knowledge_id == ids["Limits"])
+    assert status(athena, ids["Limits"]) == "needs_review"
+    assert all(h["id"] != ids["Limits"] for h in athena.knowledge.search("classrooms Starter"))
+
+    web.routes[f"{DOCS}/docs/"] = html("Klasio docs", "Online classes.", ("/docs/limits", "/docs/billing"))
+    report = await athena.sources.sync(src)
+    assert report.gone == 0 and report.unchanged == 2 and ids["Limits"] not in report.changed_entries  # the home page's links changed
+    assert status(athena, ids["Limits"]) == "verified"
+    assert any(h["id"] == ids["Limits"] for h in athena.knowledge.search("classrooms Starter"))
+    with athena.db.session() as s:
+        review = s.get(KnowledgeReview, gone.id)
+        quest = s.scalars(select(QuestLog).where(QuestLog.ref == ids["Limits"])).one()
+        audit = s.scalars(select(AuditEvent).where(AuditEvent.action == "knowledge.verified")).one()
+    assert (review.status, review.outcome, quest.status) == ("done", "verified", "done")
+    assert audit.detail["knowledge_id"] == ids["Limits"] and audit.detail["note"] == "the page is back, unchanged"
+
+    # an entry a person sent to review for another reason stays there
+    athena.upkeep.flag(ids["Billing"], "page_changed", f"{DOCS}/docs/billing")
+    await athena.sources.sync(src)
+    assert status(athena, ids["Billing"]) == "needs_review"
+
+
+class _Stuck:
+    """A crawler that never finishes (a slow site), or fails in a way nobody planned for."""
+
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.started = asyncio.Event()
+        self.error = error
+
+    async def crawl(self, *_: Any, **__: Any) -> Any:
+        self.started.set()
+        if self.error is not None:
+            raise self.error
+        await asyncio.Event().wait()
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_a_cancelled_sync_is_not_left_syncing(tmp_path):
+    athena, web, ids, src = await setup(tmp_path)
+    earlier = now() - timedelta(days=3)
+    with athena.db.session() as s:
+        s.get(ProductSource, src).last_synced_at = earlier
+    stuck = _Stuck()
+    athena.sources.crawler_factory = lambda _src: stuck
+    task = asyncio.create_task(athena.sources.sync(src))
+    await stuck.started.wait()
+    assert athena.sources.get(src).status == "syncing"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    after = athena.sources.get(src)
+    assert after.status == "ok" and after.last_synced_at > earlier
+    assert src not in {s.id for s in athena.upkeep.due_sources()}  # not retried at once
+    athena.sources.crawler_factory = lambda _src: Crawler(client=web.client, guard=public, limits=CrawlLimits(delay_seconds=0))
+    assert (await athena.sources.sync(src)).error == ""  # and it can sync again
+
+
+async def test_an_unexpected_error_fails_the_source(tmp_path):
+    athena, web, ids, src = await setup(tmp_path)
+    athena.sources.crawler_factory = lambda _src: _Stuck(KeyError("page_cap"))
+    report = await athena.sources.sync(src)
+    assert report.error == "KeyError: 'page_cap'"
+    after = athena.sources.get(src)
+    assert (after.status, after.last_error) == ("failed", "KeyError: 'page_cap'")
+    assert src not in athena.sources._running

@@ -45,8 +45,8 @@ class Manual(Connector):
     capabilities = frozenset({"webhook", "deliver"})
 
     async def handle_webhook(self, body: bytes, headers: Mapping[str, str]) -> list[InboundEvent]:
-        token = self.setting("token")
-        if token and not hmac.compare_digest(headers.get("authorization", ""), f"Bearer {token}"):
+        token = self.webhook_secret("token")
+        if not hmac.compare_digest(headers.get("authorization", ""), f"Bearer {token}"):
             raise PermissionError("bad token")
         d = json.loads(body or b"{}")
         if d.get("kind", "community") == "community":

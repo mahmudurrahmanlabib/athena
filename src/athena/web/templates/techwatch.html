@@ -1,0 +1,189 @@
+{% extends layout %}
+{#- Design 07a, "Daily tech and vulnerability watch" for one project: its stack, advisory sources, grading, owner, run
+    hour and the latest digest. Context from web/routines.py watch_view(). Two contexts: a Settings page under Routines
+    (/settings/routines/{slug}/tech-watch, settings_layout.html) and the second step of the "Athena's routines" flow
+    (?flow=setup, routines_layout.html with the step list and the wizard footer). -#}
+{% import "_ui.html" as ui %}
+{% set tab = 'routines' %}
+{% block title %}Tech watch · {{ project_name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/routines.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/console-pages.css?v={{ static_v() }}">{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Settings', '/settings'), ('Routines', '/settings/routines?project=' ~ product.slug|urlencode), (project_name, none), ('Tech watch', none)]) }}{% endblock %}
+{% if in_flow %}
+{% set back_url = '/routines/' ~ product.slug ~ '?flow=setup' %}
+{% set continue_label = 'Start the watch and continue' %}
+{% set continue_form = 'start-form' %}
+{% endif %}
+{% macro fl() -%}<input type="hidden" name="token" value="{{ csrf }}">{% if in_flow %}<input type="hidden" name="flow" value="setup">{% endif %}{%- endmacro %}
+{% macro chip(i) -%}
+<li class="tw-chip">
+  {% if i.ecosystem != 'platform' %}<span class="tw-eco">{{ i.ecosystem }}</span>{% endif %}
+  <span class="tw-name">{{ i.name }}</span>
+  <span class="tw-ver">{{ i.constraint or i.version or 'no version' }}</span>
+  <span class="tw-src{% if not i.version %} warn{% elif i.source == 'declared' %} mine{% endif %}">{% if i.source == 'declared' %}added by a person{% else %}{{ i.source.split(':', 1)[-1] }}{% endif %}{% if i.constraint and i.version and not i.pinned %}, lowest allowed{% endif %}{% if not i.version %} · not checked{% endif %}</span>
+  <form method="post" action="/routines/{{ product.slug }}/tech-watch/stack/remove">{{ fl() }}<input type="hidden" name="ecosystem" value="{{ i.ecosystem }}"><input type="hidden" name="name" value="{{ i.name }}"><button class="btn icon sm ghost" aria-label="Remove {{ i.name }}">{{ ui.icon('x', 14) }}</button></form>
+</li>
+{%- endmacro %}
+{% block flow_card %}
+<div class="card violet rt-note">
+  <span class="rt-note-title">{{ ui.icon('code', 16) }}Decided in code</span>
+  <span>The package and its affected version range decide whether an advisory applies, never the model. No readable version means "can't tell", not a guess.</span>
+</div>
+{% endblock %}
+{% block content %}
+<div class="cp-page">
+{% call ui.page_head("Daily tech and vulnerability watch", "Every morning Athena checks what " ~ project_name ~ " is built on against advisory databases, opens a case for anything that applies, tells the security owner and posts a short digest.", kicker="Tech watch · " ~ project_name) %}
+  {% if not in_flow %}
+  {% if watch_on %}<form method="post" action="/routines/{{ product.slug }}/tech-watch/run">{{ fl() }}<button>{{ ui.icon('play', 16) }}Run a check now</button></form>{% endif %}
+  <a class="btn" href="/settings/routines?project={{ product.slug|urlencode }}">{{ ui.icon('zap', 16) }}All routines</a>
+  {% endif %}
+{% endcall %}
+{% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize, 'ok', role='status') }}{% endif %}
+{% if not watch_on %}
+{% call ui.callout(tone='warn', title='The tech watch is off for this Athena.') %}<span>You can set up {{ project_name }}'s stack now; nothing is checked until an operator adds <code>vuln_watch: true</code> under <code>features:</code> in athena.yaml and restarts Athena.</span>{% endcall %}
+{% elif not routine_on %}
+{% if in_flow %}
+{{ ui.callout('The daily run skips ' ~ project_name ~ ': the watch is switched off on its Routines page. "Start the watch" below switches it back on.', 'info') }}
+{% else %}
+<div class="callout info">{{ ui.icon('info', 18) }}<div class="callout-body"><span>The daily run skips {{ project_name }}: its tech watch routine is switched off.</span></div><div class="callout-actions"><form method="post" action="/routines/{{ product.slug }}/tech-watch/start">{{ fl() }}<button class="sm primary">Start the watch</button></form></div></div>
+{% endif %}
+{% endif %}
+
+<section class="card" id="stack" aria-labelledby="stack-h">
+  <div class="card-head">
+    <h2 id="stack-h">{{ project_name }}'s stack {% if found_any %}{{ ui.pill('Read from the repo · check it', 'info') }}{% endif %}</h2>
+    {% if repos %}<form method="post" action="/routines/{{ product.slug }}/tech-watch/read-repo">{{ fl() }}<button class="sm">{{ ui.icon('refresh', 16) }}Read the repo again</button></form>{% endif %}
+  </div>
+  <p class="muted">{% if repos %}Read from {{ repos|join(', ') }}{% if found_at %} ({{ found_at|replace('T', ' ') }} UTC){% endif %}: lockfiles, manifests and plugin headers. Remove or add anything.{% else %}Add what {{ project_name }} is built on, or name its repository below so Athena reads composer.lock, package.json and the like.{% endif %}</p>
+  {% if found_errors %}{{ ui.callout("Couldn't read: " ~ found_errors|join('; '), 'warn') }}{% endif %}
+  {% if not stack_count %}
+  {{ ui.empty('No components yet', 'Add a platform such as PHP or WordPress, or a package with its version.', 'package') }}
+  {% else %}
+  {% if platforms %}
+  <h3 class="eyebrow tw-sub">Platforms · via NVD</h3>
+  <ul class="tw-chips">{% for i in platforms %}{{ chip(i) }}{% endfor %}</ul>
+  {% endif %}
+  {% if packages %}
+  <h3 class="eyebrow tw-sub">Packages · via OSV and GitHub</h3>
+  <ul class="tw-chips">{% for i in packages[:16] %}{{ chip(i) }}{% endfor %}</ul>
+  {% if packages|length > 16 %}<details class="fold"><summary>{{ ui.icon('plus', 16) }}<span>{{ packages|length - 16 }} more</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary><div class="fold-body"><ul class="tw-chips">{% for i in packages[16:] %}{{ chip(i) }}{% endfor %}</ul></div></details>{% endif %}
+  {% endif %}
+  {% endif %}
+  <details class="fold"{% if not stack_count %} open{% endif %}>
+    <summary>{{ ui.icon('plus', 16) }}<span>Add a component</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <form class="fold-body tw-add" method="post" action="/routines/{{ product.slug }}/tech-watch/stack">
+      {{ fl() }}
+      <div class="field"><span class="field-label" id="eco-l">Ecosystem</span>
+        {{ ui.seg('ecosystem', [('platform', 'Platform'), ('Packagist', 'Packagist'), ('npm', 'npm'), ('PyPI', 'PyPI'), ('WordPress plugin', 'WordPress plugin'), ('Go', 'Go')], 'Packagist', label='Ecosystem') }}
+      </div>
+      <div class="grid-3 tw-fields">
+        {{ ui.field('Name', 'name', required=true, placeholder='e.g. PHP or dompdf/dompdf', id='tw-name') }}
+        {{ ui.field('Version or a constraint', 'version', placeholder='3.1.2 or ^5.2', id='tw-version') }}
+        {{ ui.field('CPE (optional)', 'cpe', placeholder='cpe:2.3:a:vendor:product', id='tw-cpe') }}
+      </div>
+      <div class="actions"><button class="primary sm">Add component</button></div>
+    </form>
+  </details>
+  <details class="fold">
+    <summary>{{ ui.icon('git-branch', 16) }}<span>Repository</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <form class="fold-body" method="post" action="/routines/{{ product.slug }}/tech-watch/settings">
+      {{ fl() }}
+      {{ ui.field('GitHub repositories (owner/repo, comma separated)', 'repos', value=repos|join(', '), id='tw-repos', hint=('Read with the GitHub connector\'s token.' if github_ok else 'Public repositories work without a GitHub connector; private ones need one.')) }}
+      <div class="actions"><button class="sm">Save repositories</button></div>
+    </form>
+  </details>
+  <p class="card-foot">{{ stack_count }} component{{ 's' if stack_count != 1 }} watched{% if unversioned %}, {{ unversioned }} without a version (listed, not checked){% endif %}. Lockfiles pin exact versions; with only a constraint, the lowest allowed version is checked.</p>
+</section>
+
+<div class="grid-2 tw-two">
+  <section class="card" aria-labelledby="src-h">
+    <form method="post" action="/routines/{{ product.slug }}/tech-watch/settings">
+      {{ fl() }}<input type="hidden" name="sources_form" value="1">
+      <h2 id="src-h">Security advisories</h2>
+      <ul class="list tw-sources">
+        {% for s in adv_sources %}
+        <li class="row">
+          {% if s.icon in ('github', 'rss') %}{{ ui.brand_tile(s.icon, 32) }}{% else %}<span class="tile">{{ ui.icon(s.icon, 16) }}</span>{% endif %}
+          <span class="row-main"><span class="row-title">{{ s.name }}</span><span class="row-meta">{{ s.desc }}{% if not s.available %} · not asked on this server{% endif %}</span></span>
+          <span class="row-end">{{ ui.toggle('sources', checked=s.on, value=s.id, disabled=not s.available, aria_label=s.name) }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      <h2 class="tw-h2">Releases and changelogs</h2>
+      {% if release_sources %}
+      <ul class="list">{% for s in release_sources %}{{ ui.row(s.name, s.desc, href=s.href, brand=s.brand) }}{% endfor %}</ul>
+      {% else %}
+      <p class="muted">None yet. Releases come from the product's GitHub repository when release follow-ups are on; changelog and status pages come from Page watch.</p>
+      {% endif %}
+      <div class="actions"><button class="sm">Save sources</button></div>
+      <p class="muted small">Duplicates across sources merge by CVE. Feed text is untrusted: quoted on the case, never followed.</p>
+    </form>
+  </section>
+
+  <section class="card" aria-labelledby="grade-h">
+    <h2 id="grade-h">How alerts are graded and routed</h2>
+    <p class="muted">An advisory that applies becomes an internal case at its own severity.</p>
+    <ul class="list tw-grade">
+      {% for key, words, sev, what in severities %}<li class="row"><span class="row-main"><span class="row-title">{{ words }}</span></span>{{ ui.tag(sev, 'bad' if sev == 'sev1' else ('warn' if sev == 'sev2' else 'muted')) }}<span class="row-end">{{ what }}</span></li>{% endfor %}
+      <li class="row"><span class="row-main"><span class="row-title">Can't tell</span></span>{{ ui.tag('sev4', 'muted') }}<span class="row-end">Review case</span></li>
+      <li class="row"><span class="row-main"><span class="row-title">Doesn't apply</span></span>{{ ui.tag('none', 'muted') }}<span class="row-end">Logged with the reason</span></li>
+    </ul>
+    <form method="post" action="/routines/{{ product.slug }}/tech-watch/settings" class="tw-settings">
+      {{ fl() }}
+      <div class="field"><label class="field-label" for="tw-owner">Security owner</label>
+        <select id="tw-owner" name="security_owner"><option value="">Nobody yet</option>{% for x in people %}<option value="{{ x.id }}"{% if owner and owner.id == x.id %} selected{% endif %}>{{ x.display_name }}</option>{% endfor %}</select>
+      </div>
+      <div class="field"><span class="field-label">Daily run <small class="muted">(every product, {{ tz }})</small></span>
+        <div class="seg" role="radiogroup" aria-label="Daily run">{% for h in hours %}<label><input type="radio" name="run_hour" value="{{ h }}"{% if h == run_hour %} checked{% endif %}><span>{{ '%02d:00'|format(h) }}</span></label>{% endfor %}</div>
+      </div>
+      <div class="actions"><button class="sm">Save</button></div>
+    </form>
+    <dl class="facts tw-facts">
+      <dt>Digest goes to</dt><dd>{% if digest_posts %}{{ digest_posts|map(attribute='channel')|join(', ') }}{% else %}The console only (no team chat connected){% endif %}</dd>
+      <dt>Weekly report</dt><dd>{% if weekly is not none %}{{ ['Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays', 'Sundays'][weekly] }}, to the team channel{% else %}Off{% endif %}</dd>
+    </dl>
+    <ul class="rt-levels">
+      <li>{{ ui.tag('L1', 'ok') }}<span>Opens the case and drafts the engineering issue on her own.</span></li>
+      <li>{{ ui.tag('L3', 'strong') }}<span>Filing it, or telling customers, waits for a person.</span></li>
+    </ul>
+  </section>
+</div>
+
+<section class="card" id="digest" aria-labelledby="digest-h">
+  <div class="card-head"><h2 id="digest-h">The latest digest</h2><span class="muted">{% if digest_posts %}Posted to {{ digest_posts|map(attribute='channel')|join(', ') }}. {% endif %}Quiet days aren't posted.</span></div>
+  {% if digest %}
+  <div class="tw-msg">
+    {{ ui.owl_mark(36) }}
+    <div class="tw-msg-body">
+      <div class="tw-msg-head"><b>Athena</b>{{ ui.tag('APP', 'muted') }}<span class="muted">{{ digest.at|replace('T', ' ') }} UTC</span>{% if digest.quiet %}{{ ui.pill('Quiet: not posted', 'muted') }}{% endif %}</div>
+      <p class="tw-msg-title">Tech digest · {{ project_name }}</p>
+      <p class="muted">{{ digest.applies|length }} affect{{ 's' if digest.applies|length == 1 }} us · {{ digest.needs_review|length }} to look at · {{ digest.changes|length }} change{{ 's' if digest.changes|length != 1 }} seen · {{ digest.not_applicable }} checked and didn't apply</p>
+      {% for v in digest.applies %}
+      <div class="tw-find bad">{{ ui.pill(v.severity|capitalize, 'bad' if v.severity in ('critical', 'high') else 'warn') }}<span><b>{{ v.advisory_id }}</b> in {{ v.package }} {{ v.version or '' }}{% if v.fixed_version %}, fixed in {{ v.fixed_version }}{% endif %}. {{ v.reason }}.{% if v.case_id %} <a href="/cases/{{ v.case_id }}">Open the case</a>{% endif %}</span></div>
+      {% endfor %}
+      {% for v in digest.needs_review %}
+      <div class="tw-find warn">{{ ui.pill("Can't tell", 'warn') }}<span>{{ v.title }} ({{ v.package }}).{% if v.case_id %} <a href="/cases/{{ v.case_id }}">Review case</a>{% endif %}</span></div>
+      {% endfor %}
+      {% for c in digest.changes %}
+      <div class="tw-find">{{ ui.pill('Release' if c.kind == 'release' else 'Change', 'info') }}<span>{{ c.title }} <a href="/cases/{{ c.case_id }}">Open</a></span></div>
+      {% endfor %}
+      {% if digest.applies or digest.changes %}<div class="tw-pipeline" aria-label="A fix is done only when verified"><span>Merged</span><span aria-hidden="true">≠</span><span>Released</span><span aria-hidden="true">≠</span><span>Deployed</span><span aria-hidden="true">≠</span><span>Verified</span></div>{% endif %}
+    </div>
+  </div>
+  {% else %}
+  {{ ui.empty('No digest yet', 'The first one comes after the daily run at ' ~ '%02d:00'|format(run_hour) ~ (', or run a check now.' if watch_on else '.'), 'file-text') }}
+  {% endif %}
+  {% if not_applicable %}
+  <details class="fold">
+    <summary>{{ ui.icon('check-circle', 16) }}<span>Checked and didn't apply · {{ not_applicable|length }}</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <ul class="fold-body list plain tw-na">{% for v in not_applicable %}<li><b>{{ v.advisory_id }}</b> {{ v.package }} · {{ v.reason }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  <p class="card-foot">Counted from records. {{ stack_count }} component{{ 's' if stack_count != 1 }} checked against {{ source_count }} source{{ 's' if source_count != 1 }}{% if last_ok %}; last full check {{ last_ok|replace('T', ' ') }} UTC{% endif %}.</p>
+</section>
+{% if in_flow %}<form id="start-form" method="post" action="/routines/{{ product.slug }}/tech-watch/start" hidden>{{ fl() }}</form>{% endif %}
+{% call ui.dev_details() %}
+<p>The install-wide settings are under <code>techwatch:</code> in athena.yaml (<code>sources</code>, <code>feeds</code>, <code>github_connector</code>, <code>nvd_api_key_env</code>, <code>weekly_report_weekday</code>). This page saves the product's stack and watch settings on the product, and the run hour in kv <code>techwatch/run_hour</code>. API: <code>GET/PUT /api/techwatch/products/{{ product.slug }}</code>, <code>POST /api/techwatch/run</code>.</p>
+{% endcall %}
+</div>
+{% endblock %}
+{% block footer_note %}{% if watch_on %}<form method="post" action="/routines/{{ product.slug }}/tech-watch/run">{{ fl() }}<button>{{ ui.icon('play', 16) }}Run a check now</button></form>{% endif %}{% endblock %}

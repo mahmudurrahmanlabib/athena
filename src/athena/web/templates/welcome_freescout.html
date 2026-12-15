@@ -1,0 +1,36 @@
+{% extends "welcome_layout.html" %}
+{#- Round 5 · Connect your FreeScout: the person's own FreeScout account, through the team's freescout-mcp
+    (freescout_people.py). The same card as Your accounts (/account/ai): templates/_freescout_card.html. Shown only once
+    an Admin set up the team's freescout-mcp. -#}
+{% import "_ui.html" as ui %}
+{% block title %}Connect your FreeScout{% endblock %}
+{% block head %}{{ super() }}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/personal-ai.css?v={{ static_v() }}">{% endblock %}
+{% block content %}
+{%- set done = request.query_params.get('done', '') %}
+<div class="wizard-head">
+  <h1>Connect your FreeScout</h1>
+  <p class="lede">Sign in with your own FreeScout account. Athena checks it sees the mailboxes of {% if projects %}{{ projects|join(', ') }}{% else %}your products{% endif %}, and in your chats it reads and works conversations as you.</p>
+</div>
+
+{%- if error %}{{ ui.callout(error, 'bad', role='alert') }}
+{%- elif done == 'fs-connected' %}{{ ui.callout("Connected. Your FreeScout account sees every mailbox of your products.", 'ok', role='status') }}
+{%- elif done == 'fs-missing' %}{{ ui.callout("Connected, but your account can’t see every mailbox of your products. The card says which.", 'warn', role='status') }}
+{%- elif done == 'fs-problem' %}{{ ui.callout("Saved, but FreeScout didn’t accept it. The card says what went wrong.", 'warn', role='status') }}
+{%- elif done == 'fs-removed' %}{{ ui.callout("Disconnected. Athena deleted your FreeScout sign-in.", 'ok', role='status') }}{% endif %}
+
+<div class="ag-split">
+  <div class="ag-col">{% include "_freescout_card.html" %}</div>
+  <aside class="ag-aside">
+    <section class="card ag-card" aria-labelledby="fs-does-h">
+      <h2 id="fs-does-h" class="mt-0">What Athena does as you</h2>
+      <ul class="ag-facts">
+        <li>{{ ui.icon('book', 18) }}<span><b>Reads, at once</b>Conversations, searches, a customer’s history and what’s waiting, in the mailboxes your account sees.</span></li>
+        <li>{{ ui.icon('edit', 18) }}<span><b>Notes, tags and reply drafts</b>Under your name. A draft is only a draft: you read it and send it from FreeScout.</span></li>
+        <li>{{ ui.icon('shield-check', 18) }}<span><b>Closing waits for you</b>Athena asks in the chat first. It never sends a customer reply from your account.</span></li>
+      </ul>
+    </section>
+    <p class="ag-note">{{ ui.icon('lock', 16) }}<span>Only your own chats use it. Overnight work and new tickets come through the team’s FreeScout connection, never through yours.</span></p>
+  </aside>
+</div>
+<form id="wizard-form" method="post" action="/welcome/freescout"><input type="hidden" name="token" value="{{ csrf }}"></form>
+{% endblock %}

@@ -11,7 +11,7 @@ git clone https://github.com/mahmudurrahmanlabib/athena.git && cd athena
 
 1. Checks Docker and the Compose plugin.
 2. Writes `.env` with random secrets (`ATHENA_SECRET_KEY`, the intake and monitoring tokens, the PostgreSQL password, n8n's encryption key) and `chmod 600`. Keep a copy of `ATHENA_SECRET_KEY`: without it, the secrets stored in the database can't be read.
-3. Writes a minimal `athena.yaml`: accounts on, Services and Watched pages on, `web.trusted_proxies` covering the compose network, and the Uptime Kuma webhook connector.
+3. Writes a minimal `athena.yaml`: accounts and the setup wizard on, Services and Watched pages on, `web.trusted_proxies` covering the compose network, and the Uptime Kuma webhook connector.
 4. Runs `docker compose up -d --build`.
 5. Waits for Athena, and creates the first Admin when you pass `--admin-email`. It prints the temporary password; sign in and choose your own.
 
@@ -37,8 +37,37 @@ Then put a model key in `.env` and run `docker compose up -d`.
 | `https` | Caddy on ports 80 and 443 with automatic HTTPS for `ATHENA_DOMAIN`. It routes `/` to the chat app and `/webhooks/`, `/voice/tools/`, `/api/events` and `/healthz` to Athena (`deploy/Caddyfile`). | your own proxy, as in `deploy/agentwebui/nginx.conf` |
 | `n8n` | n8n on `127.0.0.1:5678`. Set it to "Bundled" in Settings → Services. | Settings → Services → n8n → existing (URL and API key) |
 | `uptime-kuma` | Uptime Kuma on `127.0.0.1:3001`. Point its webhook notification at `http://athena:8088/webhooks/monitoring` with `Authorization: Bearer <ATHENA_MONITORING_TOKEN>`. | Settings → Services → Uptime Kuma → existing |
+| `freescout-mcp` | [freescout-mcp](https://github.com/ma-04/freescout-mcp) in HTTP mode, built from GitHub at commit `36f6c17`, for people's own FreeScout (below). Not published: only the compose network reaches `http://freescout-mcp:8787/mcp`. | your own freescout-mcp: its address and token in Settings → Connections → FreeScout |
 
 Athena's own console isn't published by any profile. Reach it on the server at `127.0.0.1:8088`.
+
+### People's own FreeScout (the `freescout-mcp` profile)
+
+New tickets come in through the Admin's `freescout` connector (the API & Webhooks module). Separately, each support
+agent can connect their own FreeScout account, so Athena checks it sees their projects' mailboxes and works FreeScout as
+them in their chats (docs/CONNECTORS.md). That goes through one shared freescout-mcp server:
+
+1. In `.env`:
+
+   ```sh
+   COMPOSE_PROFILES=core,freescout-mcp          # add it to the profiles you already use
+   FREESCOUT_URL=https://help.example.com       # your FreeScout (https; http only for localhost)
+   FREESCOUT_MCP_TOKEN=$(openssl rand -hex 32)  # paste the value; at least 32 characters
+   FREESCOUT_MCP_URL=http://freescout-mcp:8787/mcp
+   ```
+
+2. `docker compose up -d --build freescout-mcp`, then restart `athena` and `webui` so they read the two variables.
+   The image is built from `https://github.com/ma-04/freescout-mcp.git` at commit
+   `36f6c17fb16bd8808812cd0b75d055c316c3717f`; to move to a newer commit, change it in `docker-compose.yml` after
+   reading what changed.
+3. Settings → Connections → FreeScout → **People's own FreeScout access** shows the server (from the environment) and
+   **Test** checks `/healthz` and that it accepts the token. Saving an address and token there overrides the
+   environment, for a freescout-mcp you run elsewhere (on a Tailscale address, say).
+4. Map each mailbox to its project on the same page (the API connector's "Which project each mailbox is for"). People
+   then connect in Your accounts, or in their first-day setup.
+
+Leave `FREESCOUT_REPLY_ENABLED` unset: then freescout-mcp has no tool that emails a customer, and Athena never asks for
+one either way. Customer replies are approved in Athena and delivered by the API connector, as before.
 
 Images for amd64 and arm64 are built by `.github/workflows/images.yml` and pushed to GHCR on version tags (`v*`): `athena` from the `Dockerfile`, and `athena-webui` from `deploy/agentwebui/Dockerfile` with `webui/`.
 
@@ -63,7 +92,18 @@ athena.example.com {
 
 - Set `web.public_url` so Telegram and Slack approval links point at the console.
 - Webhook endpoints: `/webhooks/<connector-name>`. Generic events: `POST /api/events` with `Authorization: Bearer $ATHENA_INTAKE_TOKEN`.
-- Health check: `GET /healthz`.
+- Managed inbound webhooks (`features: {inbound_webhooks: true}`): each endpoint is `POST /webhooks/in/<id>`, with its own secret, so a sender can be revoked without touching the others. Set `web.public_url` so the URL shown for an endpoint is the one senders can reach, and keep this path public in the reverse proxy (it authenticates with the endpoint's secret or signature, not a session).
+  - **The reverse proxy's access log must not keep the query string for `/webhooks/in/`.** Senders that can't set headers (Crisp's website hooks) put the secret in the URL as `?key=` or `?token=`. Athena strips it from its own logs, but it can't reach your proxy's. In Caddy, use the log `filter` encoder with `request>uri query { delete key  delete token }` (one action per line); in nginx, log `$uri` instead of `$request` for that location.
+  - Per-endpoint rate limits and the failed-attempt throttle are counted in each worker process, so with several workers the real limit is up to that many times the setting.
+  - The failed-attempt throttle is per client address and runs before the secret is checked. Set `web.trusted_proxies` to your proxy, or every sender will share its address and one sender's wrong secrets can lock out the others.
+  - Setup, both ways to sign in, and Crisp and Chatwoot walkthroughs: [CONNECTORS.md](CONNECTORS.md#managed-inbound-webhook-endpoints). The migration (`1303_inbound_webhooks`) adds two tables and runs on its own at startup.
+- Health check: `GET /healthz`. It answers 200 while Athena runs. `model_available` is false while the team's model
+  can't run: it isn't set up, or its runs fail (a Claude Code or Codex sign-in that stopped working, no credits). Then
+  `model_reason` says why in a few fixed words, never the provider's own error text, and `model_down_since` says since
+  when. The next run that works clears both, and so does an hour with no
+  failed run. When background drafts or claim checks run on each owner's own AI,
+  `owner_ai` counts people by state (`ready`, `failing`, `not_connected`, `switched_off`, `over_cap`) without naming
+  anyone. Settings → Health names them.
 - A full example deployment, weDevs' pilot, is in [`deploy/wedevs.example.yaml`](../deploy/wedevs.example.yaml) with its guide [`deploy/wedevs.md`](../deploy/wedevs.md). The guide covers the Slack app, Telegram alerts, FreeScout, Crisp, and AppSumo questions arriving from n8n through `/api/events`.
 
 ### Model providers in Docker
@@ -109,10 +149,122 @@ Secrets go in `/opt/athena/athena.env`, which the unit file references.
 
 `athena serve` on a laptop works the same. Use a tunnel (Cloudflare Tunnel, Tailscale Funnel) if webhooks need to reach it. To work only from your editor, `athena acp --proactive` runs everything inside Zed.
 
+## Changing settings from the console
+
+Settings → Configuration (Admins) shows every athena.yaml setting with where its value comes from (default,
+athena.yaml, environment, the setup wizard, or the console) and changes any of them without touching athena.yaml:
+the console writes `athena.override.yaml` beside it, which `load_config` deep-merges over athena.yaml at every start.
+Mappings merge and lists replace; `connectors` and `mcp_servers` merge by name, and `{name: x, _remove: true}` drops
+one. Secrets never go into the override: each is a `${ATHENA_CFG_…}` variable in the `.env` beside it (mode 600).
+The previous override and `.env` are kept in `.athena-backups/` (the last 10). `_dashboard: {enabled: false}` in the
+file, or the switch at the top of the page, makes Athena use athena.yaml alone.
+Each Admin save also writes `athena.override.yaml.trusted.json` (hashes, no secrets): where each server and
+connector holding a secret connects as an Admin left it. A Lead's save may not put one of those secrets anywhere else.
+
+Where the files go: beside athena.yaml when its folder is writable, else in `data_dir` (Docker mounts athena.yaml
+read-only, so the override lands in the `athena-data` volume), or wherever `ATHENA_OVERRIDE` points.
+
+The model, extra models, organization name, time zone and approval policy apply at once. Everything else shows
+**Restart needed**: **Restart Athena** finishes the request, shuts down gracefully and re-executes the same command
+(`athena serve`, Docker's `CMD`, systemd's `ExecStart` keep their PID). The chat app's `athena acp` agents restart
+themselves before their next message when the config files change (Athena sends their version as `X-Athena-Config`).
+
 ## Sizing
 
 Athena itself is a single Python process that idles at under 150 MB of RAM. Model calls are the cost driver. Every run is logged in `agent_runs` with token counts, and `/api/metrics` sums them. To spend less, lower `model.effort` for routine work, raise `proactive.interval_seconds`, or switch `model.name` or `model.provider` ([PROVIDERS.md](PROVIDERS.md)).
 
 ## Backups
 
-Back up the database (the `athena-data` volume or your Postgres) and `athena.yaml`. Everything else can be rebuilt.
+Everything that can't be rebuilt from the repository:
+
+| What | Where it lives | How it is backed up |
+|---|---|---|
+| Athena's database: cases, accounts, audit, encrypted secrets | `athena.db` in the `athena-data` volume | `athena backup`, nightly |
+| The console's changes | `athena.override.yaml` in the `athena-data` volume | copied by `athena backup` beside the database |
+| The chat app's chats | `chats.db` in the chat app's data volume | `agentwebui backup`, nightly |
+| `athena.yaml`, `agentwebui.env` | the compose folder (`/opt/athena/app`) | keep a copy off the server; `deploy/release.sh` carries them between releases |
+| `.env` | the compose folder | **by hand, in a password manager** (below) |
+
+**`.env` is never in a backup.** It holds `ATHENA_SECRET_KEY`, and without that key the secrets Athena stores
+(connector tokens, people's own AI sign-ins) cannot be read, even from a perfect database backup. Keep `.env` in the
+team's password manager and update it there whenever it changes.
+
+### `athena backup`
+
+`athena backup [--out DIR] [--keep N] [--verify]` writes a consistent copy of the SQLite database while Athena runs,
+named `athena-<UTC time>.db` (mode 600), plus `athena.override-<UTC time>.yaml` when the console has saved changes.
+It prints the paths, keeps the newest `--keep` copies (default 14) and leaves other files in the folder alone.
+`--verify` opens the copy and runs SQLite's integrity check before it counts. The default folder is `backups/` beside
+`athena.yaml`. Run it as the user Athena runs as. With PostgreSQL it stops and points you to `pg_dump`
+(`docker compose exec -T db pg_dump -U athena athena | gzip > athena-$(date -u +%Y%m%dT%H%M%SZ).sql.gz`).
+
+### The nightly job (Docker Compose)
+
+`deploy/backup/athena-backup.sh` runs `athena backup --verify` in the `athena` container and `agentwebui backup` in the
+`agentwebui` container, copies both files (and the override) out of the volumes into `/opt/athena/backups` (mode
+700, files 600), keeps the newest 30 of each, and with `ATHENA_BACKUP_REMOTE` set runs `rclone copy` of that folder
+off the server. It prints one line, and exits non-zero on any failure. Install it with its systemd timer (every night
+at 20:30 UTC; a night missed while the server was off runs at the next boot):
+
+```bash
+sudo install -m 700 deploy/backup/athena-backup.sh /usr/local/sbin/athena-backup
+sudo install -m 644 deploy/backup/athena-backup.service deploy/backup/athena-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now athena-backup.timer
+```
+
+Then run `sudo athena-backup` once and check two new files in `/opt/athena/backups`. Settings go in
+`/etc/default/athena-backup` (mode 600): `ATHENA_BACKUP_REMOTE=<rclone remote:path>` (configure that remote with
+`sudo rclone config` first), and if your layout differs, `ATHENA_APP_DIR`, `ATHENA_BACKUP_DIR`, `ATHENA_BACKUP_KEEP`.
+Until `ATHENA_BACKUP_REMOTE` is set, a lost disk still loses everything. `journalctl -u athena-backup` shows each
+night's line; `systemctl list-timers athena-backup` shows the next run. Backups you make by hand in the same folder are
+never rotated away, as long as their names differ from the nightly ones (for example `athena-before-upgrade.db`).
+
+On bare metal (systemd, no Docker), run `athena backup --verify` from a timer or cron as the `athena` user instead.
+
+### Restore
+
+Restore onto a stopped stack, so nothing writes while the file is replaced. From the compose folder, with the backup
+you want (here `athena-20261124T203000Z.db`):
+
+```bash
+cd /opt/athena/app
+sudo docker compose stop athena agentwebui
+sudo docker compose run --rm --no-deps --user root -v /opt/athena/backups:/restore:ro athena sh -c \
+  'cp /restore/athena-20261124T203000Z.db /data/athena.db && rm -f /data/athena.db-wal /data/athena.db-shm && chown 10001 /data/athena.db'
+sudo docker compose up -d
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8088/healthz     # 200
+sudo docker compose exec athena athena doctor
+```
+
+The `-wal` and `-shm` files belong to the database that was replaced; left in place they would be replayed over the
+restored copy. To restore the chat app's chats, do the same with the `agentwebui` service, its `chats-….db` file and
+`/data/chats.db`. To restore the console's changes, copy `athena.override-….yaml` to `/data/athena.override.yaml` the
+same way. A release that went wrong is rolled back first (see Releases); restore the database only if the release
+changed it in a way the previous version can't read.
+
+**Restore drill.** Once a quarter, restore last night's file on your laptop and check it opens:
+copy it to `./restore.db`, then `ATHENA_DATABASE_URL=sqlite:///./restore.db athena doctor`. A backup that has never
+been restored is a hope, not a backup.
+
+## Releases
+
+`deploy/release.sh <ssh-target> <git-ref>` ships one commit of this repository to a Docker Compose install under
+`/opt/athena` and records exactly what was shipped:
+
+1. refuses to run from a work tree with uncommitted changes, and resolves the ref to its full commit SHA;
+2. runs the nightly backup on the server first;
+3. unpacks `git archive <sha>` into a fresh folder beside the running one, copies in the server-only files (`.env`,
+   `agentwebui.env`, `athena.yaml`) without printing them, and writes `DEPLOYED_REV` as
+   `<ref> @ <UTC time> (<full sha>)`;
+4. tags the running images `:pre-<short sha>`, then builds the new ones while the old version keeps serving;
+5. swaps the folders (the old one stays as `app.prev-<short sha>`) and runs `docker compose up -d --build`;
+6. waits for `/healthz` to answer 200, and if it doesn't, prints the commands that roll back to the previous folder
+   and images.
+
+`deploy/release.sh --dry-run <ssh-target> <git-ref>` prints every command instead of running it. The ssh user needs
+passwordless `sudo` (or log in as root with `ATHENA_SUDO=""`). Remove old `app.prev-*` folders and `:pre-*` images
+once a release has proved itself.
+
+Production should always run a commit that exists on the remote: push the branch before releasing, so the code
+survives the laptop it was released from and has been through CI. The script warns when the commit is on no remote
+branch. `cat /opt/athena/app/DEPLOYED_REV` says what is running.

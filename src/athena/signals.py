@@ -18,7 +18,10 @@ PATTERNS: dict[str, tuple[str, ...]] = {
         r"\bclose my account\b", r"\bdelete my account\b", r"\bnot (?:going to )?renew(?:ing)?\b",
     ),
     "churn": (
-        r"\bswitch(?:ing|ed)? (?:over )?to\b", r"\bmov(?:e|ing) (?:over )?to (?:a |an )?(?:different|another|competitor)\b",
+        # "switch to" alone is everyday support talk (the Pro plan, the staging site): it needs someone leaving for another.
+        r"\b(?:i(?:'m| am| will|'ll)?|we(?:'re| are| will|'ll)?) (?:thinking of |considering |going to )?switch(?:ing)? (?:over )?to "
+        r"(?:a |an )?(?:different|another|competitor|other)\b",
+        r"\bmov(?:e|ing) (?:over )?to (?:a |an )?(?:different|another|competitor)\b",
         r"\blooking (?:at|for) (?:an? )?alternatives?\b", r"\bgo(?:ing)? elsewhere\b", r"\bfind another (?:provider|tool|plugin|service)\b",
         r"\blast chance\b",
     ),
@@ -27,8 +30,10 @@ PATTERNS: dict[str, tuple[str, ...]] = {
         r"\bconsumer protection\b", r"\bfile a (?:formal )?complaint\b",
     ),
     "public": (
-        r"\btrustpilot\b", r"\b(?:bad|negative|1[- ]star|one[- ]star) review\b", r"\b(?:post|share) (?:this|it) (?:on|to|publicly)\b",
-        r"\btwitter\b", r"\btweet(?:ing)?\b", r"\breddit\b", r"\bsocial media\b", r"\bg2\b", r"\bcapterra\b", r"\bproduct ?hunt\b",
+        # Site names alone turn up in every email signature ("Follow us on Twitter | G2 leader"): they need intent.
+        r"\b(?:post|share|write|leave|review)\b[^.\n]{0,40}\b(?:twitter|x\.com|reddit|g2|capterra|product ?hunt|trustpilot)\b",
+        r"\b(?:bad|negative|1[- ]star|one[- ]star) review\b", r"\b(?:post|share) (?:this|it) (?:on|to|publicly)\b",
+        r"\btweet(?:ing)?\b", r"\bsocial media\b",
     ),
 }
 _COMPILED = {name: [re.compile(p, re.I) for p in pats] for name, pats in PATTERNS.items()}

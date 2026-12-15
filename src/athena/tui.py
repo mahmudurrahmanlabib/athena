@@ -47,6 +47,7 @@ from .brain import BrainUnavailable
 from .commands import COMMANDS, run_command
 from .config import athena_home
 from .db import Case
+from .dispatch import short_hash
 from .tooling import Tool
 
 ACCENT = "#9c86ff"
@@ -205,6 +206,7 @@ class _Ask:
 class _Status:
     attention: int = 0
     drafts: list[tuple[str, str]] = field(default_factory=list)
+    approvals: list[tuple[str, str]] = field(default_factory=list)  # "id revision hash": what /approve binds to
     cases: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -264,11 +266,15 @@ class Tui:
         self.status = _Status(
             attention=len(cases) + len(incidents),
             drafts=[(d.id, f"{d.kind} · L{d.required_level} · {_short(d.internal_summary or d.body, 50)}") for d in drafts],
+            approvals=[(f"{d.id} {d.revision} {short_hash(d.content_hash)}",
+                        f"{d.kind} · L{d.required_level} · {_short(d.internal_summary or d.body, 50)}") for d in drafts],
             cases=[(c.id, f"[{c.severity}] {_short(c.title, 50)}") for c in cases + [c for c in recent if c.id not in seen]],
         )
 
     def choices(self, command: str) -> list[tuple[str, str]]:
-        if command in ("approve", "reject"):
+        if command == "approve":
+            return self.status.approvals
+        if command == "reject":
             return self.status.drafts
         if command in ("case", "work"):
             return self.status.cases

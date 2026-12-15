@@ -152,6 +152,10 @@ class SocketIOKuma:
         self._sio = sio
         return sio
 
+    async def check(self) -> None:
+        """Sign in and nothing else (the Kuma page's connection test)."""
+        await self._connect()
+
     async def add_monitor(self, *, name: str, url: str, interval: int = 60) -> str:
         sio = await self._connect()
         monitor = {"type": "http", "name": name, "url": url, "method": "GET", "interval": interval, "retryInterval": interval,
@@ -268,3 +272,130 @@ def wire(athena: Athena) -> None:
 
             athena.connectors.add(WebWatch("webwatch", {}, athena.ctx))
 
+
+
+# ----- connection tests and n8n's webhook workflows (the n8n and Uptime Kuma pages) ------------------------------------
+
+TEST_NS = "service_test"
+N8N_WEBHOOK = "n8n-nodes-base.webhook"
+ALIASES = {"kuma": "uptime_kuma", "uptime-kuma": "uptime_kuma"}  # page slugs -> service names
+
+
+def service_name(slug: str) -> str:
+    return ALIASES.get(slug, slug)
+
+
+def webhook_workflows(base_url: str, data: Any) -> list[dict[str, Any]]:
+    """The workflows in an n8n `GET /api/v1/workflows` answer that start with a Webhook node, with the production URL
+    each one answers at (n8n serves production webhooks at <n8n>/webhook/<path>)."""
+    out = []
+    for wf in (data or {}).get("data") or []:
+        for node in wf.get("nodes") or []:
+            if node.get("type") != N8N_WEBHOOK or node.get("disabled"):
+                continue
+            params = node.get("parameters") or {}
+            path = str(params.get("path") or node.get("webhookId") or "").strip("/")
+            if not path:
+                continue
+            out.append({"id": str(wf.get("id", "")), "name": str(wf.get("name") or path), "active": bool(wf.get("active")),
+                        "method": str(params.get("httpMethod") or "GET").upper(), "path": path,
+                        "url": f"{base_url.rstrip('/')}/webhook/{path}"})
+            break
+    return out
+
+
+async def check_service(athena: Athena, services: Services, slug: str, *, transport: Any = None) -> dict[str, Any]:
+    """Read-only checks for one companion service, remembered in kv so the page shows them later.
+    n8n: it answers, and its API key lists workflows (those that start with a webhook are kept for the page).
+    Uptime Kuma: it answers, and Athena can sign in (when python-socketio is installed)."""
+    import httpx
+
+    from .db import now
+
+    name = service_name(slug)
+    _spec(name)
+    cfg = services.get(name)
+    steps: list[dict[str, Any]] = []
+    found: list[dict[str, Any]] | None = None
+    total = None
+    if cfg["mode"] == "off" or not cfg["url"]:
+        steps.append({"ok": None, "text": f"{SPECS[name].label} is off", "sub": "Choose Bundled or Your own first"})
+    else:
+        url = cfg["url"]
+        async with httpx.AsyncClient(timeout=8.0, transport=transport, follow_redirects=False) as http:
+            try:
+                r = await http.get(f"{url}/healthz" if name == "n8n" else url)
+                up = r.status_code < 500
+                steps.append({"ok": up, "text": f"Answers at {url}" if up else f"{url} answered HTTP {r.status_code}",
+                              "sub": "Same compose network as Athena" if cfg["mode"] == "bundled" else f"HTTP {r.status_code}"})
+            except httpx.HTTPError as e:
+                steps.append({"ok": False, "text": f"Can't reach {url}", "sub": type(e).__name__})
+            if name == "n8n" and steps[-1]["ok"]:
+                if not cfg.get("api_key"):
+                    steps.append({"ok": None, "text": "No API key yet", "sub": "Add one to list your webhook workflows"})
+                else:
+                    try:
+                        r = await http.get(f"{url}/api/v1/workflows", params={"limit": 250},
+                                           headers={"X-N8N-API-KEY": cfg["api_key"], "accept": "application/json"})
+                        if r.status_code == 200:
+                            data = r.json()
+                            total = len(data.get("data") or [])
+                            found = webhook_workflows(url, data)
+                            steps.append({"ok": True, "text": "API key accepted",
+                                          "sub": f"{total} workflow{'s' if total != 1 else ''} · {len(found)} start with a webhook"})
+                        else:
+                            steps.append({"ok": False, "text": "The API key was refused" if r.status_code in (401, 403)
+                                          else f"n8n's API answered HTTP {r.status_code}", "sub": "Create a key under Settings → n8n API"})
+                    except (httpx.HTTPError, ValueError) as e:
+                        steps.append({"ok": False, "text": "Couldn't list workflows", "sub": type(e).__name__})
+        if name == "uptime_kuma" and steps[-1]["ok"]:
+            kuma = getattr(athena, "kuma", None)
+            if not cfg.get("username") or not cfg.get("password"):
+                steps.append({"ok": None, "text": "No sign-in yet", "sub": "Add Kuma's username and password to create monitors"})
+            elif kuma is not None:
+                client = kuma.client_factory(cfg)
+                check = getattr(client, "check", None)
+                try:
+                    if check is None:
+                        steps.append({"ok": None, "text": "Sign-in is checked on the first monitor", "sub": ""})
+                    else:
+                        await check()
+                        steps.append({"ok": True, "text": f"Signed in as {cfg.get('username')}", "sub": "Read-only check"})
+                except Exception as e:  # noqa: BLE001 - shown on the page, never raised
+                    from .redact import forget_known
+
+                    steps.append({"ok": False, "text": "Sign-in failed", "sub": forget_known(str(e))[:200]})
+                finally:
+                    try:
+                        await client.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+    row = {"at": now().isoformat() + "Z", "steps": steps, "ok": all(s["ok"] is not False for s in steps),
+           "workflows": found, "total": total}
+    athena.db.kv_set(TEST_NS, name, row)
+    athena.db.audit(athena.config.organization_id, "health", "service.tested", service=name, ok=row["ok"])
+    return row
+
+
+def last_test(athena: Athena, slug: str) -> dict[str, Any] | None:
+    return athena.db.kv_get(TEST_NS, service_name(slug))
+
+
+# ----- page watch mode -------------------------------------------------------------------------------------------------
+
+WATCH_MODES = ("builtin", "own", "off")
+
+
+def watch_mode(db: Database) -> str:
+    """builtin: the webwatch checks the console's pages · own: your detector posts web.changed events, Athena fetches
+    nothing it was given here · off: nothing is fetched. Pages in athena.yaml are the operator's and always run."""
+    mode = (db.kv_get("watch", "settings") or {}).get("mode", "builtin")
+    return mode if mode in WATCH_MODES else "builtin"
+
+
+def set_watch_mode(db: Database, org_id: str, mode: str, *, by: str) -> str:
+    if mode not in WATCH_MODES:
+        raise AccountError(f"mode is one of {', '.join(WATCH_MODES)}")
+    db.kv_set("watch", "settings", {**(db.kv_get("watch", "settings") or {}), "mode": mode})
+    db.audit(org_id, by, "watch.mode_set", mode=mode)
+    return mode

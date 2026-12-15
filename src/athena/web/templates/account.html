@@ -1,53 +1,75 @@
 {% extends "base.html" %}
-{% block title %}Your account{% endblock %}
+{#- Your account → Security (/account): who you are, your password and two-factor sign-in. Same chrome as the other
+    Your account pages (profile_nav.html beside it); fields from the kit, one style. Rendered by web/auth.py. -#}
+{% import "_ui.html" as ui %}
+{% set side_on = true %}
+{% set account_tab = 'security' %}
+{% block title %}Security{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/everyday.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Your account', '/account/profile'), ('Security', none)]) }}{% endblock %}
+{% block sidebar %}{% include "profile_nav.html" %}{% endblock %}
 {% block content %}
-<h1>Your account</h1>
-{% if user and user.must_change_password and via != 'basic' %}<div class="banner">Choose your own password before you continue. The one you signed in with was temporary.</div>{% endif %}
-{% if request.query_params.get('done') == 'password' %}<div class="banner ok">Password changed. Your other sessions were signed out.</div>{% endif %}
-{% if request.query_params.get('done') == 'totp-enable' %}<div class="banner ok">Two-factor sign-in is on.</div>{% endif %}
-{% if request.query_params.get('done') == 'totp-disable' %}<div class="banner ok">Two-factor sign-in is off.</div>{% endif %}
-<div class="panel">
-  <dl class="facts">
-    <dt>Name</dt><dd>{{ me.name or '—' }}</dd>
-    <dt>Email</dt><dd>{{ me.email or '—' }}</dd>
-    <dt>Role</dt><dd>{{ labels.get(me.role, me.role) }}</dd>
-    <dt>Approves up to</dt><dd>{% if me.max_level %}L{{ me.max_level }}{% else %}nothing (not a reviewer){% endif %}</dd>
-    {% if user %}<dt>Chat</dt><dd>{% for k, label in [('slack_user_id','Slack'),('mattermost_user_id','Mattermost'),('telegram_id','Telegram'),('github_login','GitHub')] %}{% if user[k] %}<span class="chip">{{ label }}: {{ user[k] }}</span> {% endif %}{% endfor %}<span class="note">An Admin links these.</span></dd>{% endif %}
-  </dl>
-</div>
+{%- set done = request.query_params.get('done') %}
+<div class="ev-page">
+{{ ui.page_head("Security", "Your password and two-factor sign-in. Your name, photo and hours are on your profile.") }}
+{% if user and user.must_change_password and via != 'basic' %}{{ ui.callout("Choose your own password before you continue. The one you signed in with was temporary.", 'warn', role='alert') }}{% endif %}
+{% if done == 'password' %}{{ ui.callout("Password changed. Your other sessions were signed out.", 'ok', role='status') }}{% endif %}
+{% if done == 'totp-enable' %}{{ ui.callout("Two-factor sign-in is on.", 'ok', role='status') }}{% endif %}
+{% if done == 'totp-disable' %}{{ ui.callout("Two-factor sign-in is off.", 'ok', role='status') }}{% endif %}
+
+<section class="ev-section" aria-labelledby="sec-who">
+  <h2 id="sec-who" class="ev-h2">Signed in as</h2>
+  <div class="list">
+    <div class="row">{{ ui.avatar(me, 36) }}<span class="row-main"><span class="row-title">{{ me.name or me.email or me.id }}</span><span class="row-meta">{{ me.email or 'No email' }}</span></span><span class="row-end"><a class="btn sm" href="/account/profile">Profile</a></span></div>
+    <div class="row">{{ ui.tile('shield') }}<span class="row-main"><span class="row-title">{{ labels.get(me.role, me.role) }}</span><span class="row-meta">{% if me.max_level %}Approves up to L{{ me.max_level }}{% else %}Not a reviewer: approves nothing{% endif %}</span></span><span class="row-end">{{ ui.tag('L' ~ me.max_level if me.max_level else 'No approvals', '' if me.max_level else 'muted') }}</span></div>
+    {% if user %}
+    <div class="row">{{ ui.tile('link') }}<span class="row-main"><span class="row-title">Chat accounts</span><span class="row-meta">An Admin links these.</span></span><span class="row-end cluster">{% for k, label in [('slack_user_id','Slack'),('mattermost_user_id','Mattermost'),('telegram_id','Telegram'),('github_login','GitHub')] if user[k] %}<span class="chip">{{ label }}: {{ user[k] }}</span>{% else %}<span class="meta">None yet</span>{% endfor %}</span></div>
+    {% endif %}
+  </div>
+</section>
+
 {% if via == 'basic' %}
-<div class="panel note">You signed in with a reviewer token from athena.yaml. Ask an Admin for an email sign-in to change a password or turn on 2FA.</div>
+{{ ui.callout("You signed in with a reviewer token from athena.yaml. Ask an Admin for an email sign-in to change a password or turn on two-factor sign-in.", 'info') }}
 {% else %}
-<h2 id="password">Change password</h2>
-<form method="post" action="/account/password" class="panel stack">
-  <input type="hidden" name="token" value="{{ csrf }}">
-  <input type="email" name="email" value="{{ me.email }}" autocomplete="username" hidden>
-  <label>Current password<input type="password" name="current_password" autocomplete="current-password" required {% if focus == 'password' %}autofocus{% endif %}></label>
-  <label>New password<input type="password" name="new_password" autocomplete="new-password" minlength="{{ settings.password_min_length }}" required></label>
-  <label>New password, again<input type="password" name="confirm_password" autocomplete="new-password" minlength="{{ settings.password_min_length }}" required></label>
-  <p class="note">At least {{ settings.password_min_length }} characters{% if settings.password_require_mixed_case %}, upper- and lowercase{% endif %}{% if settings.password_require_digit %}, a digit{% endif %}{% if settings.password_require_symbol %}, a symbol{% endif %}. Changing it signs out your other sessions.</p>
-  <div class="actions"><button class="primary">Change password</button></div>
-</form>
+<section class="ev-section" aria-labelledby="password">
+  <h2 id="password" class="ev-h2">Change password</h2>
+  <form method="post" action="/account/password" class="card fx-settings-card">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <input type="email" name="email" value="{{ me.email }}" autocomplete="username" hidden>
+    {{ ui.password_field('Current password', 'current_password', autocomplete='current-password', attrs=('autofocus' if focus == 'password' else '')) }}
+    <div class="field-row fx-pair">
+      {{ ui.password_field('New password', 'new_password', autocomplete='new-password', attrs='minlength="' ~ settings.password_min_length ~ '"') }}
+      {{ ui.password_field('New password, again', 'confirm_password', autocomplete='new-password', attrs='minlength="' ~ settings.password_min_length ~ '"') }}
+    </div>
+    <p class="field-hint">At least {{ settings.password_min_length }} characters{% if settings.password_require_mixed_case %}, upper- and lowercase{% endif %}{% if settings.password_require_digit %}, a digit{% endif %}{% if settings.password_require_symbol %}, a symbol{% endif %}. Changing it signs out your other sessions.</p>
+    <div class="fx-card-foot"><button class="primary">Change password</button></div>
+  </form>
+</section>
+
 {% if user and not user.must_change_password and (settings.totp_allowed or user.totp_enabled) %}
-<h2>Two-factor sign-in</h2>
-<div class="panel stack">
-{% if user.totp_enabled %}
-  <p>On. Signing in asks for a code from your authenticator app.</p>
-  <form method="post" action="/account/totp/disable" class="stack"><input type="hidden" name="token" value="{{ csrf }}">
-    <label>Your password, to turn it off<input type="password" name="password" autocomplete="current-password" required></label>
-    <div class="actions"><button class="danger">Turn off</button></div></form>
-{% elif totp_secret %}
-  <p>Add this key to your authenticator app (1Password, Google Authenticator, Authy…), then enter the code it shows.</p>
-  <p><code class="secret">{{ totp_secret }}</code></p>
-  <p class="note"><a href="{{ totp_uri }}">Open in an authenticator app on this device</a></p>
-  <form method="post" action="/account/totp/enable" class="stack"><input type="hidden" name="token" value="{{ csrf }}">
-    <label>Code<input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" required autofocus></label>
-    <div class="actions"><button class="primary">Turn on</button></div></form>
-{% else %}
-  <p>Off. Turn it on to ask for a code from an authenticator app every time you sign in.</p>
-  <form method="post" action="/account/totp/setup"><input type="hidden" name="token" value="{{ csrf }}"><button>Set up</button></form>
+<section class="ev-section" aria-labelledby="sec-totp">
+  <h2 id="sec-totp" class="ev-h2">Two-factor sign-in</h2>
+  <div class="card fx-settings-card">
+  {% if user.totp_enabled %}
+    <p class="hint-line mb-0">{{ ui.icon('check-circle', 16) }}<span><b>On.</b> Signing in asks for a code from your authenticator app.</span></p>
+    <form method="post" action="/account/totp/disable" class="fx-settings-card"><input type="hidden" name="token" value="{{ csrf }}">
+      {{ ui.password_field('Your password, to turn it off', 'password', id='f-totp-off', autocomplete='current-password') }}
+      <div class="fx-card-foot"><button class="danger">Turn off</button></div></form>
+  {% elif totp_secret %}
+    <p class="mb-0">Add this key to your authenticator app (1Password, Google Authenticator, Authy…), then enter the code it shows.</p>
+    <div class="copy-row fx-key"><span id="totp-key"><code class="secret">{{ totp_secret }}</code></span>{{ ui.copy_button(source='#totp-key code', label='Copy key', copied='Key copied') }}</div>
+    <p class="field-hint"><a href="{{ totp_uri }}">Open in an authenticator app on this device</a></p>
+    <form method="post" action="/account/totp/enable" class="fx-settings-card"><input type="hidden" name="token" value="{{ csrf }}">
+      {{ ui.field('Code', 'code', autocomplete='one-time-code', required=true, attrs='inputmode="numeric" pattern="[0-9 ]{6,7}" autofocus') }}
+      <div class="fx-card-foot"><button class="primary">Turn on</button></div></form>
+  {% else %}
+    <form method="post" action="/account/totp/setup" class="fx-row-form"><input type="hidden" name="token" value="{{ csrf }}">
+      <p class="hint-line mb-0">{{ ui.icon('shield', 16) }}<span><b>Off.</b> Turn it on to ask for a code from an authenticator app every time you sign in.</span></p>
+      <button>Set up</button></form>
+  {% endif %}
+  </div>
+</section>
+{% endif %}
 {% endif %}
 </div>
-{% endif %}
-{% endif %}
 {% endblock %}

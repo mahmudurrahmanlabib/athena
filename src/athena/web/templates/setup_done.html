@@ -1,0 +1,35 @@
+{% extends "wizard.html" %}
+{#- The end of the admin setup: what's done, what was skipped (each one link away), and on to the console. -#}
+{% import "_ui.html" as ui %}
+{% import "_setup.html" as su %}
+{% block title %}{% if complete %}Athena is set up{% else %}Almost there{% endif %} · Setup{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/setup.css?v={{ static_v() }}">{% endblock %}
+{% block content %}
+<div class="wizard-head done-head">
+  <span class="tile accent xl">{{ ui.icon('check' if complete else 'clock', 28, stroke=2.4) }}</span>
+  <h1>{% if complete %}Athena is set up.{% else %}Almost there.{% endif %}</h1>
+  <p class="lede">{% if complete %}She's on duty. Anything you skipped is one click away below, and every setting lives on under Settings.{% else %}Some steps haven't been visited yet. You can finish them now or any time from Settings → Setup.{% endif %}</p>
+</div>
+<ol class="list done-list">
+  {% for s in wizard_steps %}
+  <li class="row">
+    <span class="tile{% if s.state == 'done' %} ok{% endif %}">{{ ui.icon('check' if s.state == 'done' else s.icon, 16) }}</span>
+    <span class="row-main"><span class="row-title">{{ loop.index }} · {{ s.title }}</span><span class="row-meta">{{ s.sub }}</span></span>
+    <span class="row-end">{{ su.state_pill(s.state) }}<a class="btn sm" href="{{ s.href }}">{{ 'Open' if s.state == 'done' else 'Set up' }}</a></span>
+  </li>
+  {% endfor %}
+</ol>
+<div class="grid-2">
+  <div class="callout">{{ ui.icon('users', 18) }}<div class="callout-body"><span class="callout-title">Next: your team's first day</span><span>Each person signs in with the temporary password you gave them, chooses their own, and connects their own accounts. Their first morning shows what needs them.{% if request.state.chat_origin %} Point them to <a href="/guide">How Athena works</a>.{% endif %}</span></div></div>
+  <div class="callout">{{ ui.icon('activity', 18) }}<div class="callout-body"><span class="callout-title">Check everything any time</span><span>{% if health_href %}<a href="{{ health_href }}">Settings → Health</a>{% else %}Settings → Health{% endif %} tests every connection, and <code>athena doctor</code> on the server runs the same checks.</span></div></div>
+</div>
+{% endblock %}
+{% block footer %}
+<div class="wizard-foot">
+  <a class="btn" href="/setup/product">{{ ui.icon('chevron-left', 16) }}Back</a>
+  <div class="wizard-foot-end">
+    {% if next_href %}<a class="btn ghost" href="{{ next_href }}">Finish the remaining steps</a>{% endif %}
+    <a class="btn primary" href="/">Go to your console{{ ui.icon('arrow-right', 16, stroke=2.2) }}</a>
+  </div>
+</div>
+{% endblock %}

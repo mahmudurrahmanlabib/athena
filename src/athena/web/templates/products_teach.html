@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{#- Teach Athena your products (/products/teach): every product's website and docs on one page, busiest untaught
+    product first, and what Athena has read of each. One Save adds the new addresses as nightly sources. -#}
+{% import "_ui.html" as ui %}
+{% set tab = 'projects' %}
+{% block title %}Teach Athena your products{% endblock %}
+{% block head %}{% if reading and not has_errors %}<meta http-equiv="refresh" content="20">{% endif %}<link rel="stylesheet" href="/static/projects.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
+{% block content %}
+<div class="pj-stack fx-container">
+  {% call ui.page_head("Teach Athena your products", "Give each product its website and its docs or help center. Athena reads them, and her drafts can cite what she read.") %}
+    <a class="btn" href="/products">{{ ui.icon('layers', 16) }}All products</a>
+  {% endcall %}
+
+  {% if notice %}{{ ui.callout(notice, 'warn' if has_errors else 'ok', role='status') }}{% endif %}
+
+  {% if rows %}
+  <form method="post" action="/ui/products/teach" class="card pj-stack" aria-label="Product addresses">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="pj-table-wrap">
+      <table class="pj-targets">
+        <thead><tr><th scope="col">Product</th><th scope="col">Cases, last 30 days</th><th scope="col">State</th>{% for _k, label in kinds %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in rows %}
+          <tr>
+            <td><a href="/products/{{ row.id }}">{{ row.name }}</a><br><span class="pj-meta"{% if row.state == 'failed' or row.sources_failed %} style="color:var(--bad-tx)"{% endif %}>{{ row.progress }}</span></td>
+            <td>{{ row.cases_30d }}</td>
+            <td>{{ ui.pill(row.pill[0], row.pill[1], dot=true) }}</td>
+            {% for f in row.fields %}
+            <td>
+              <label class="sr-only" for="t-{{ f.name }}">{{ row.name }} {{ f.label }}</label>
+              <input type="text" id="t-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" inputmode="url" autocomplete="off"
+                     placeholder="https://…" style="width:100%;min-width:200px"{% if f.error %} aria-invalid="true" aria-describedby="e-{{ f.name }}"{% endif %}>
+              {% if f.error %}<span class="pj-meta" id="e-{{ f.name }}" style="color:var(--bad-tx)">{{ f.error }}</span>{% endif %}
+            </td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="actions"><button class="primary">Save</button></div>
+    <p class="pj-meta mb-0">Athena reads each site tonight and again every night. Pages are used in drafts as soon as they are read. Nothing is sent to customers from here.</p>
+  </form>
+  {% elif all_count %}{{ ui.empty("No products of yours yet", "An Admin gives each person their products in People. The ones you're given show here.", "layers") }}
+  {% else %}{{ ui.empty("No products yet", "Add your first product, then come back here to give it a website and docs.", "layers", action_href="/projects/new", action_label="Add a product") }}
+  {% endif %}
+</div>
+{% endblock %}

@@ -66,6 +66,10 @@ class Case(Base):
     source: Mapped[str] = mapped_column(String(64), default="manual")
     connector: Mapped[str | None] = mapped_column(String(64))
     thread_ref: Mapped[str | None] = mapped_column(String(300), index=True)
+    # The helpdesk mailbox a conversation is in (FreeScout's mailbox id and name), which decides who sees the case
+    # (freescout_mailboxes.py). Added to older databases by migrations/1001_case_mailbox.py.
+    mailbox_id: Mapped[str | None] = mapped_column(String(40), index=True)
+    mailbox: Mapped[str | None] = mapped_column(String(200))
     incident_id: Mapped[str | None] = mapped_column(String(40), index=True)
     summary: Mapped[str] = mapped_column(Text, default="")
     root_cause: Mapped[str] = mapped_column(Text, default="")
@@ -79,6 +83,15 @@ class Case(Base):
     last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_outbound_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_activity_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    # Round 10 (migrations/1101_helpdesk_state.py): what the helpdesk knows, without its text (helpdesk.py).
+    # waiting_since: when the customer started waiting on the team; empty while nobody is waiting.
+    waiting_since: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+    # last_reply_by: who replied last: an account id, else the teammate's helpdesk name, or "athena".
+    last_reply_by: Mapped[str | None] = mapped_column(String(200))
+    # external_number: the number the helpdesk shows people (FreeScout's #12345); thread_ref is its id.
+    external_number: Mapped[str | None] = mapped_column(String(40))
+    # severity_set_by: who rated `severity` (an account id, "athena", "flag", "helpdesk"); empty: unrated (round 10, D9).
+    severity_set_by: Mapped[str | None] = mapped_column(String(100))
     meta: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 
@@ -105,6 +118,10 @@ class Event(Base):
     case_id: Mapped[str | None] = mapped_column(String(40))
     payload: Mapped[dict[str, Any]] = mapped_column(default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    # Round 11 (migration 1201): done only once its handler finished; until then intake retries it (events.py).
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(String(500))
 
 
 class AuditEvent(Base):
@@ -166,7 +183,7 @@ class Outbound(Base):
     idempotency_key: Mapped[str] = mapped_column(String(200), unique=True)
     connector: Mapped[str | None] = mapped_column(String(64))
     destination: Mapped[str | None] = mapped_column(String(300))
-    status: Mapped[str] = mapped_column(String(16), default="reserved")  # reserved | sent | failed
+    status: Mapped[str] = mapped_column(String(16), default="reserved")  # reserved | sending | sent | failed | unknown | refused
     provider_ref: Mapped[str | None] = mapped_column(String(300))
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(Text, default="")
@@ -235,6 +252,7 @@ class Knowledge(Base):
     body: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(String(32), default="doc")  # doc | procedure | known_issue | release | resolution | policy
     source: Mapped[str] = mapped_column(String(500), default="")
+    # Older entries named their product here as text; migrations/1002 moved that to product_id. Nothing reads it any more.
     product: Mapped[str | None] = mapped_column(String(100))
     version: Mapped[str | None] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(16), default="proposed", index=True)  # verified | proposed | rejected | deprecated
@@ -244,7 +262,8 @@ class Knowledge(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
     review_at: Mapped[datetime | None] = mapped_column(DateTime)
-    # Added by migrations/0201 (PRD R5, R6). products.id, like cases.product_id. `product` stays for older entries.
+    # Added by migrations/0201 (PRD R5, R6). products.id, like cases.product_id: the product the entry belongs to. Every new
+    # entry has one (KnowledgeStore.add); None only on older entries nobody has placed yet (Knowledge → Unassigned, Admins).
     product_id: Mapped[str | None] = mapped_column(String(40), index=True)
     # public | internal. Internal entries (internal KB, trust: internal sources) are never quoted to customers.
     visibility: Mapped[str | None] = mapped_column(String(16), default="public")
@@ -410,4 +429,4 @@ def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
 
 # Tables kept in their own modules (one per area, so phases built in parallel don't collide).
 # Tables kept in their own modules (one per area, so phases built in parallel don't collide).
-from . import db_access, db_accounts, db_automation, db_connectors, db_feedback, db_flags, db_github, db_learning, db_mcp, db_posting, db_releases, db_sources, db_techwatch, db_watch  # noqa: E402,F401,I001
+from . import db_access, db_accounts, db_automation, db_connectors, db_feedback, db_flags, db_github, db_inbound, db_learning, db_mcp, db_posting, db_releases, db_sources, db_techwatch, db_watch  # noqa: E402,F401,I001

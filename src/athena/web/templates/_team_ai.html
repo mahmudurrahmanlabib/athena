@@ -1,0 +1,58 @@
+{#- Settings → Background: the team's AI (optional). Each person connects their own Claude Code or Codex in Connect
+    your AI; this is only for work that belongs to nobody (overnight triage, drafts for unassigned cases, learning a
+    product). People's chats in the chat app never use it (round 8). Saved as the console's override of athena.yaml
+    (config_layer.py), its key in the .env beside it. Context from web/setup_routes.py team_ai(). -#}
+{% import "_ui.html" as ui %}
+{%- set team = ta_cards|rejectattr('personal')|list %}
+{%- set personal = ta_cards|selectattr('personal')|list %}
+<section class="card team-ai" id="team-ai" aria-labelledby="team-ai-head">
+  <div class="card-head"><h2 id="team-ai-head">Team AI</h2>{{ ui.pill('Optional', 'muted') }}</div>
+  <p class="note team-ai-lede">Each person connects their own Claude Code or Codex, and their chats run only on it. A team AI only does the work that belongs to nobody. Without it, that work waits for a person.</p>
+  {% if not ta_dashboard_on %}
+  {% call ui.callout(tone='warn', title='Console changes to athena.yaml are off') %}<span>Turn on “Overrides athena.yaml” in <a href="/settings/config">Settings → Configuration</a> to change it here.</span>{% endcall %}
+  {% endif %}
+  {% if ta_legacy %}{% call ui.callout(tone='info', title='athena.yaml uses this server’s ' ~ ('Claude Code' if ta_legacy == 'claude-code' else 'Codex') ~ ' sign-in for team work') %}<span>That stays until you pick a team AI here.</span>{% endcall %}{% endif %}
+  <form method="post" action="/setup/model" class="form brain-form">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <fieldset class="provider-grid team-grid"{% if not ta_dashboard_on %} disabled{% endif %}>
+      <legend class="sr-only">The team's AI</legend>
+      {% for c in team %}
+      <label class="provider-card">
+        <input type="radio" name="provider" value="{{ c.id }}"{% if c.on %} checked{% endif %}>
+        <span class="provider-body">
+          <span class="provider-top">
+            <span class="cluster">{% for b in c.brands %}{{ ui.brand_tile(b, 36) }}{% else %}<span class="tile lg">{{ ui.icon('moon', 18) }}</span>{% endfor %}</span>
+            <span class="provider-dot" aria-hidden="true">{{ ui.icon('check', 12, stroke=3) }}</span>
+          </span>
+          <span class="provider-name">{{ 'No team AI' if c.id == 'none' else c.name }}</span>
+          <span class="provider-desc">{{ 'Work that belongs to nobody waits for a person; SLAs, follow-ups and alerts keep running.' if c.id == 'none' else c.desc }}</span>
+        </span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    <fieldset class="form-rows provider-fields brain-rows"{% if not ta_dashboard_on %} disabled{% endif %}>
+      <legend class="sr-only">Model settings</legend>
+      {% for c in team if c.id != 'none' %}
+      <div class="frow" data-for="{{ c.id }}"><label class="frow-label" for="f-name-{{ c.id }}">Model</label><input type="text" id="f-name-{{ c.id }}" name="name__{{ c.id }}" value="{{ c.model_name }}" placeholder="{{ ('Default: ' ~ c.default_name) if c.default_name else 'The provider’s default' }}" list="known-{{ c.id }}" spellcheck="false" autocomplete="off"><datalist id="known-{{ c.id }}">{% for m in c.known %}<option value="{{ m }}">{% endfor %}</datalist></div>
+      {% endfor %}
+      <div class="frow" data-for="openai"><label class="frow-label" for="f-base_url">Endpoint</label><input type="url" id="f-base_url" name="base_url" value="{% for c in team if c.id == 'openai' %}{{ c.base_url }}{% endfor %}" placeholder="http://localhost:11434/v1" class="mono" spellcheck="false"></div>
+      {% for c in team if c.id in ('anthropic', 'openrouter', 'openai') %}
+      <div class="frow" data-for="{{ c.id }}"><label class="frow-label" for="f-key-{{ c.id }}">API key</label><input type="password" id="f-key-{{ c.id }}" name="api_key__{{ c.id }}" autocomplete="off" spellcheck="false" placeholder="{% if c.has_key %}Stored · leave empty to keep it{% elif c.id == 'openai' %}Optional for a local endpoint{% else %}Paste the team's key{% endif %}">{{ ui.icon('lock', 16, cls='frow-end') }}</div>
+      {% endfor %}
+    </fieldset>
+    <div class="team-ai-foot">
+      <span class="cluster">{% if ta_brain.available %}{{ ui.pill('Ready', 'ok', dot=true) }}{% else %}{{ ui.pill('No team AI', 'muted', dot=true) }}{% endif %}<span class="meta">Now: {{ ta_brain.describe() }}{% if ta_test %} · {{ ta_test.summary }}{% endif %}</span></span>
+      <span class="cluster">{% if ta_brain.available %}<button type="submit" class="sm" form="team-ai-test">{{ ui.icon('send', 15) }}Test</button>{% endif %}<button class="primary sm"{% if not ta_dashboard_on %} disabled{% endif %}>Save team AI</button></span>
+    </div>
+  </form>
+  <form id="team-ai-test" method="post" action="/setup/brain/test" hidden><input type="hidden" name="token" value="{{ csrf }}"></form>
+  <details class="personal-policy">
+    <summary>{{ ui.icon('user', 15) }}Which AI people may connect themselves{{ ui.icon('chevron-down', 14) }}</summary>
+    <form method="post" action="/setup/model" class="personal-form">
+      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="personal_posted" value="1">
+      {% for c in personal %}<label class="check">{{ ui.brand_tile(c.brands[0], 24) }}<input type="checkbox" name="personal__{{ c.id }}" value="1"{% if c.on %} checked{% endif %}>{{ c.name }}</label>{% endfor %}
+      <button class="sm">Save</button>
+    </form>
+    <p class="note mb-0">On by default. Turning one off stops people connecting it, and connections already made stop being used.</p>
+  </details>
+</section>

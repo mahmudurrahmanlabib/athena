@@ -3,11 +3,14 @@
 Models:  PROVIDER_<ID>_URL, PROVIDER_<ID>_KEY, PROVIDER_<ID>_MODELS (comma list; else asked from <url>/models),
          PROVIDER_<ID>_NAME, PROVIDER_<ID>_LOCAL (true or false: whether its models are local, in place of the check)
 Agents:  AGENT_<ID>_COMMAND (an ACP agent's command line), AGENT_<ID>_NAME, AGENT_<ID>_CWD, AGENT_<ID>_MODEL,
-         AGENT_<ID>_MODELS (comma list; the only models the page offers for that agent)
+         AGENT_<ID>_MODELS (comma list; the only models the page offers for that agent),
+         AGENT_<ID>_PEOPLE (AUTH_MODE=athena: comma list of account ids or emails; only they see and use the agent).
+         {person} in AGENT_<ID>_COMMAND or _CWD: each person gets a process of their own, with their account id there
 Files:   FILES_ROOTS (folders the file manager may open and agents may work in; else WORKSPACE_DIR and agent folders)
 Athena:  ATHENA_URL, ATHENA_REVIEWER, ATHENA_REVIEWER_TOKEN (the dashboard's bridge to Athena's reviewer API),
          AUTH_MODE=athena (people sign in with their own Athena accounts; see athena_auth.py), ATHENA_CONSOLE_URL,
-         ATHENA_CONSOLE_COOKIE (Athena's console on this same host: one sign-in for both)
+         ATHENA_CONSOLE_COOKIE (Athena's console on this same host: one sign-in for both),
+         PRODUCTS_DIR (a folder per Athena product; default <WORKSPACE_DIR>/products, `off` for none; product_folders.py)
 A value may name another variable as ${NAME}, so keys can stay in the shell environment.
 """
 from __future__ import annotations
@@ -16,12 +19,14 @@ import ipaddress
 import os
 import re
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 ID = re.compile(r"^(PROVIDER|AGENT)_([A-Z0-9]+)_([A-Z]+)$")
 SETTINGS_LIKE_IDS = {"AGENT_IDLE_MINUTES"}  # shaped like an agent key, but a server setting
 VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+PERSON = "{person}"  # in AGENT_<ID>_COMMAND or _CWD: the signed-in person's account id (Agent.per_person)
+PERSON_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,99}")
 
 
 class ConfigError(Exception):
@@ -46,6 +51,25 @@ class Agent:
     cwd: str
     model: str = ""  # the model a new chat starts on when the browser has no choice saved
     models: tuple[str, ...] = ()  # when set, the only models the page offers, whatever the agent lists
+    people: tuple[str, ...] = ()  # AGENT_<ID>_PEOPLE: account ids or emails (lowercase); empty: everyone
+
+    @property
+    def per_person(self) -> bool:
+        """{person} in its command or folder: one process per person, each started with their own account id."""
+        return any(PERSON in part for part in (*self.command, self.cwd))
+
+    def for_person(self, person: str) -> Agent:
+        """This agent as one person runs it: {person} filled in. Only a plain account id (PERSON_ID) goes in."""
+        if not PERSON_ID.fullmatch(person) or person in (".", ".."):
+            raise ValueError(f"not an account id: {person!r}")
+        return replace(self, command=tuple(part.replace(PERSON, person) for part in self.command),
+                       cwd=self.cwd.replace(PERSON, person))
+
+    def allows(self, person: str | None, email: str = "") -> bool:
+        """Whether this person sees and may use it: anyone when AGENT_<ID>_PEOPLE is empty, else the people it names."""
+        if not self.people:
+            return True
+        return bool(person) and (person.lower() in self.people or (bool(email) and email.strip().lower() in self.people))
 
 
 @dataclass(frozen=True)
@@ -81,6 +105,7 @@ class Settings:
     auth_mode: str = "password"  # password: PASSWORD (and LOGIN_EMAIL); athena: each person's Athena account
     athena_console_url: str = ""  # where the account menu's "Open console" goes, in athena mode
     athena_console_cookie: str = ""  # athena mode, console on this host: also set Athena's own session cookie (athena_session)
+    products_dir: str = ""  # where each Athena product gets its folder (product_folders.py); "" for none
 
     @property
     def protected(self) -> bool:
@@ -95,18 +120,24 @@ class Settings:
 
     @property
     def roots(self) -> tuple[str, ...]:
-        """Where the file manager may look and agents may work: FILES_ROOTS, or the folders .env already names."""
-        if self.files_roots:
-            return self.files_roots
-        found: list[str] = []
-        for folder in (self.workspace, *(a.cwd for a in self.agents)):
-            if folder and folder not in found:
-                found.append(folder)
+        """Where the file manager may look and agents may work: FILES_ROOTS, or the folders .env already names. The
+        products' folders (PRODUCTS_DIR) are always among them."""
+        found: list[str] = list(self.files_roots)
+        if not found:
+            for folder in (self.workspace, *(a.cwd for a in self.agents if not a.per_person)):
+                if folder and folder not in found:
+                    found.append(folder)
+        if self.products_dir and not any(_inside(self.products_dir, root) for root in found):
+            found.append(self.products_dir)
         return tuple(found)
 
     def allowed(self, path: str) -> bool:
-        resolved = Path(path).resolve()
-        return any(resolved == Path(root).resolve() or Path(root).resolve() in resolved.parents for root in self.roots)
+        return any(_inside(path, root) for root in self.roots)
+
+
+def _inside(path: str, root: str) -> bool:
+    resolved, top = Path(path).resolve(), Path(root).resolve()
+    return resolved == top or top in resolved.parents
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -160,8 +191,10 @@ def load(env_file: Path | None = None, environ: dict[str, str] | None = None) ->
             if not command:
                 raise ConfigError(f"AGENT_{ident.upper()}_COMMAND is missing")
             models = tuple(m.strip() for m in values.get("MODELS", "").split(",") if m.strip())
+            people = tuple(p.strip().lower() for p in values.get("PEOPLE", "").split(",") if p.strip())
             agents.append(Agent(ident, values.get("NAME") or ident, command,
-                                os.path.expanduser(values.get("CWD") or workspace), values.get("MODEL", ""), models))
+                                os.path.expanduser(values.get("CWD") or workspace), values.get("MODEL", ""), models,
+                                people))
 
     try:
         port = int(env.get("PORT", "3000"))
@@ -171,6 +204,12 @@ def load(env_file: Path | None = None, environ: dict[str, str] | None = None) ->
         raise ConfigError(f"not a number: {exc}") from None
     roots = tuple(str(Path(os.path.expanduser(r.strip())).resolve())
                   for r in env.get("FILES_ROOTS", "").split(",") if r.strip())
+    athena_url = env.get("ATHENA_URL", "").strip().rstrip("/")
+    products_dir = env.get("PRODUCTS_DIR", "").strip()
+    if not athena_url or products_dir.lower() in ("off", "none", "false", "no", "0"):
+        products_dir = ""  # no Athena, no products
+    else:  # each of Athena's products in a folder of its own, inside the workspace unless PRODUCTS_DIR says
+        products_dir = str(Path(os.path.expanduser(products_dir or str(Path(workspace) / "products"))).resolve())
     settings = Settings(
         host=env.get("HOST", "127.0.0.1"), port=port, data_dir=Path(env.get("DATA_DIR", "data")),
         password=env.get("PASSWORD", ""), login_email=env.get("LOGIN_EMAIL", "").strip().lower(), user_name=env.get("USER_NAME", "").strip()[:60],
@@ -185,7 +224,7 @@ def load(env_file: Path | None = None, environ: dict[str, str] | None = None) ->
         embed_secret=env.get("EMBED_SECRET", "").strip(),
         frame_ancestors=tuple(env.get("FRAME_ANCESTORS", "").split()),
         lock_model=_yes(env.get("LOCK_MODEL", "")), lock_folder=_yes(env.get("LOCK_FOLDER", "")),
-        athena_url=env.get("ATHENA_URL", "").strip().rstrip("/"),
+        athena_url=athena_url, products_dir=products_dir,
         athena_reviewer=env.get("ATHENA_REVIEWER", "").strip() or "lead",
         athena_reviewer_token=env.get("ATHENA_REVIEWER_TOKEN", "").strip(),
         auth_mode=env.get("AUTH_MODE", "").strip().lower() or "password",
@@ -196,6 +235,10 @@ def load(env_file: Path | None = None, environ: dict[str, str] | None = None) ->
     athena_mode = settings.auth_mode == "athena"
     if athena_mode and not settings.athena_url:
         raise ConfigError("AUTH_MODE=athena signs people in with their Athena accounts, so it needs ATHENA_URL")
+    for agent in settings.agents:
+        if (agent.per_person or agent.people) and not athena_mode:
+            raise ConfigError(f"AGENT_{agent.id.upper()}_PEOPLE and {{person}} name Athena accounts, so they need "
+                              "AUTH_MODE=athena")
     if settings.athena_console_cookie and not athena_mode:
         raise ConfigError("ATHENA_CONSOLE_COOKIE shares an Athena session, so it needs AUTH_MODE=athena")
     if settings.athena_console_cookie and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", settings.athena_console_cookie):
