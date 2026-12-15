@@ -46,7 +46,9 @@ COUNT_WORDS = {
     "approval": "1 approval waiting", "sla_risk": "1 first reply running late", "stalled": "1 case gone quiet",
     "delivery_failed": "1 send failed", "delivery_unknown": "1 send not confirmed", "dev_overdue": "1 engineering update overdue",
     "reminder": "1 reminder due", "agent_failed": "1 case Athena couldn't finish", "handoff": "1 handoff note",
+    "ready_to_close": "1 case ready to close",
 }
+CLOSE_ACTION = "athena_case_close"  # the Close button on a "Ready to close" notice (closing.py): a person closes
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # +880 1712-345678, (555) 123-4567, 555.123.4567, 01712345678. Dates and ids don't match.
@@ -291,7 +293,8 @@ class ChatBot(Connector):
         thread = None
         if case is not None:
             channel, thread = await self.case_thread(case, channel)
-        await self.post(channel, self.markup(self.escape(private(text))), thread=thread, draft=draft)
+        rows = [Row("", [Button("Close", CLOSE_ACTION, case["id"], style="primary")])] if kind == "ready_to_close" and case else None
+        await self.post(channel, self.markup(self.escape(private(text))), thread=thread, draft=draft, rows=rows)
 
     async def case_thread(self, case: dict[str, Any], channel: str) -> tuple[str, str]:
         """The (channel, root id) of a case's thread in `channel`, posting its parent message the first time."""
@@ -422,10 +425,35 @@ class ChatBot(Connector):
 
     async def on_action(self, *, user: str, action_id: str, value: str, channel: str, message_id: str, thread: str | None,
                         trigger: str | None = None) -> None:
-        """Buttons other than Approve and Reject: quests and setup go to the team desk. Link buttons need nothing."""
+        """Buttons other than Approve and Reject: Close on a "Ready to close" notice, then quests and setup (the team
+        desk). Link buttons need nothing."""
+        if action_id == CLOSE_ACTION:
+            await self.close_case(user=user, case_id=value, channel=channel, thread=thread)
+            return
         if self.team is not None:
             await self.team.on_action(self, user=user, action=action_id, value=value, channel=channel,
                                       message_id=message_id, trigger=trigger)
+
+    async def close_case(self, *, user: str, case_id: str, channel: str, thread: str | None) -> None:
+        """A person pressed Close: only someone Athena knows, who may work cases and see this one, closes it."""
+        from .. import closing, permissions
+        from ..scope import scope_for
+
+        who = await self.principal(user)
+        if who is None:
+            await self.ephemeral(channel, user, self._unmapped(), thread=thread)
+            return
+        with self.ctx.db.session() as s:
+            row = s.get(Case, case_id)
+        if row is None or permissions.lacks(who, "work_cases") or not scope_for(who).allows_case(row):
+            await self.ephemeral(channel, user, "You can't close that case.", thread=thread)
+            return
+        try:
+            said = await closing.close_by_person(self.ctx.runtime, case_id, who.id, via=self.surface)
+        except Exception as e:  # noqa: BLE001 - a helpdesk that refused: it stays open, and they're told why
+            log.warning("%s: closing %s failed", self.name, case_id, exc_info=True)
+            said = f"Not closed: {type(e).__name__}: {e}"
+        await self.post(channel, self.markup(self.escape(said)), thread=thread)
 
     async def on_dialog(self, *, user: str, callback: str, values: dict[str, str], meta: dict[str, Any]) -> dict[str, str]:
         """A submitted form. Returns field errors to show, or {} to close it."""

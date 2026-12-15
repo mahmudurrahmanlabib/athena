@@ -3,7 +3,7 @@
 {% block title %}{{ c.title }}{% endblock %}
 {% block content %}
 {% import "_ui.html" as ui %}
-{% call ui.page_head(c.title) %}<form method="post" action="/ui/cases/{{ c.id }}/work"><input type="hidden" name="token" value="{{ csrf }}"><button>{{ ui.icon('refresh', 16) }}Draft a reply</button></form>{% endcall %}
+{% call ui.page_head(c.title) %}<form method="post" action="/ui/cases/{{ c.id }}/work"><input type="hidden" name="token" value="{{ csrf }}"><button>{{ ui.icon('refresh', 16) }}Draft a reply</button></form>{% if c.status != 'closed' %}<form method="post" action="/ui/cases/{{ c.id }}/close" class="fx-case-close"><input type="hidden" name="token" value="{{ csrf }}"><button{% if (c.meta or {}).get('marks', {}).get('ready_to_close') %} class="primary"{% endif %} title="Athena only marks a case; a person closes it">Close</button></form>{% endif %}{% endcall %}
 <div class="cluster fx-case-chips">
   {% if c.link %}<a class="chip chip-ext" href="{{ c.link.url }}" target="_blank" rel="noopener" title="{{ c.link.title }}">{{ c.link.label }} ↗</a>{% endif %}
   <span class="chip{% if c.link %} muted{% endif %}" title="Athena's case id">{{ c.id }}</span><span class="chip">{{ c.kind }}</span><span class="chip">{{ c.status.replace('_',' ') }}</span>
@@ -11,6 +11,7 @@
   {% if c.channel %}<span class="chip">via {{ c.channel }}</span>{% endif %}
   {% if c.mailbox %}<span class="chip" title="FreeScout mailbox">{{ c.mailbox }} mailbox</span>{% endif %}
   {% for f in snap.flags or [] %}<span class="chip flag {{ f.type }}" title="{{ f.reason }}">{{ f.label }}</span>{% endfor %}
+  {% for k, m in ((c.meta or {}).get('marks') or {}).items() %}<span class="chip mark {{ k }}" title="Marked by {{ m.by }}: {{ m.reason }}">{{ {'ready_to_close': 'Ready to close', 'no_reply': 'No reply needed', 'spam': 'Spam'}.get(k, k) }}</span>{% endfor %}
 </div>
 {% if request.query_params.get('msg') %}<p class="note sla-said" role="status">{{ request.query_params.get('msg') }}</p>{% endif %}
 {% if sla %}

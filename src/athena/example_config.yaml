@@ -43,7 +43,7 @@ policy:
   followups_require_approval: true
   first_followup_hours: 24
   second_followup_hours: 72
-  close_after_followup_hours: 48
+  mark_ready_after_followup_hours: 48   # then "Ready to close": Athena only marks, a person closes
   first_response_minutes: 30
   stall_hours: 24
   approval_ttl_hours: 48
