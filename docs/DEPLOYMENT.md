@@ -169,6 +169,23 @@ The model, extra models, organization name, time zone and approval policy apply 
 (`athena serve`, Docker's `CMD`, systemd's `ExecStart` keep their PID). The chat app's `athena acp` agents restart
 themselves before their next message when the config files change (Athena sends their version as `X-Athena-Config`).
 
+## Per-product readiness
+
+`athena readiness [--product <slug>]` prints one line per check for each product, and exits 1 unless every check is
+green:
+
+- **onboarded:** the product's brief is written.
+- **models routed:** the team's AI answers, or each owner's own AI drafts.
+- **Jev reachable** (#94).
+- **alone mode set** (#98).
+- **pager test sent** (#99): a page reached someone for this product in the last 30 days.
+- **n8n reachable:** at least one workflow is offered as a tool.
+- **verified knowledge:** the product has verified knowledge entries.
+- **metrics up.**
+
+A check whose PR isn't in the build says `n/a` (not in this build) and keeps the product from going green. After a
+deploy: restart, check `/healthz`, then run it for every product.
+
 ## Sizing
 
 Athena itself is a single Python process that idles at under 150 MB of RAM. Model calls are the cost driver. Every run is logged in `agent_runs` with token counts, and `/api/metrics` sums them. To spend less, lower `model.effort` for routine work, raise `proactive.interval_seconds`, or switch `model.name` or `model.provider` ([PROVIDERS.md](PROVIDERS.md)).
