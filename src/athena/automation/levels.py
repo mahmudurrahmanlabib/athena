@@ -3,8 +3,9 @@
 The floor is enforced here, not in the UI:
 - An action that needs a person by default (level >= policy.human_approval_from) always needs one. Individual customer
   messages (L3) can't be made automatic for a product.
-- Privileged and restricted actions (L4, L5) can only be raised. A lead can't turn a refund into a one-reviewer L3, or a
-  two-reviewer L5 deletion into anything less.
+- Privileged and restricted actions (L4, L5) can only be raised. A lead can't turn a refund into a one-reviewer L3, or an
+  L5 deletion into anything less. L5 means Athena calls a person (connectors/pager.py); that person approves it
+  (policy.restricted_reviewers; unset: 1 with features.pager, 2 without it).
 - Routine internal work below the approval line can move freely between L0 and L5.
 """
 

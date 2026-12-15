@@ -110,7 +110,7 @@ def test_the_numbers_in_the_guide_are_the_defaults():
     policy, overview, admins = PolicyConfig(), _text("overview.md"), _text("admins.md")
     assert (policy.human_approval_from, policy.auto_allowed_up_to) == (3, 2)
     assert "where a person starts approving (L3 by default), how high Athena acts alone (L2 by default)" in admins
-    assert (policy.first_followup_hours, policy.second_followup_hours, policy.close_after_followup_hours) == (24, 72, 48)
+    assert (policy.first_followup_hours, policy.second_followup_hours, policy.mark_ready_after_followup_hours) == (24, 72, 48)
     assert "by default 24 and 72 hours later" in overview and "closes 48 hours after the last one" in overview
     assert policy.followups_require_approval and "wait for approval unless your team changed that" in overview
     assert AccessSettings().temp_password_hours == 72 and "72 hours" in _text("engineers.md") and "72 hours" in admins

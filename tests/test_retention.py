@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from athena.accounts import AccountError
+from athena.closing import close as close_case
 from athena.db import AgentRun, Approval, AuditEvent, Case, Customer, Draft, Event, Knowledge, Message, now
 from athena.retention import Retention, email_ref
 from athena.runtime import Athena
@@ -36,7 +37,7 @@ def case_for(athena: Athena, email: str, thread: str, key: str, body: str = "Hel
 def close(athena: Athena, case_id: str, days_ago: int) -> None:
     with athena.db.session() as s:
         c = s.get(Case, case_id)
-        c.status, c.closed_at = "closed", now() - timedelta(days=days_ago)
+        close_case(c, actor="helpdesk:test", identity=None, at=now() - timedelta(days=days_ago))
 
 
 def count(athena: Athena, model, *where) -> int:

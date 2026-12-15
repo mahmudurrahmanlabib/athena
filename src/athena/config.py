@@ -92,6 +92,10 @@ class Reviewer(BaseModel):
 class PolicyConfig(BaseModel):
     # Actions at or above this autonomy level wait for a human. L3 = individualized customer replies.
     human_approval_from: int = 3
+    # L5 means "Athena calls a person" (owner decision 2026-12-08): the person reached by the page approves. Raise it to
+    # 2 for a second, independent reviewer on every L5 action.
+    # People who approve an L5 action. Unset: 1 with the pager on (the person it reached), 2 without it (as before).
+    restricted_reviewers: int | None = Field(None, ge=1, le=3)
     # Highest level Athena may perform without anyone (L2 = templated acks, internal tasks).
     auto_allowed_up_to: int = 2
     approval_ttl_hours: float = 48
@@ -105,7 +109,9 @@ class PolicyConfig(BaseModel):
     followups_require_approval: bool = True
     first_followup_hours: float = 24
     second_followup_hours: float = 72
-    close_after_followup_hours: float = 48
+    # AI never closes a case (closing.py): this long after the last follow-up with no reply, the case is marked
+    # "Ready to close" and a person closes it. The old name close_after_followup_hours is still read, with a warning.
+    mark_ready_after_followup_hours: float = 48
     reopen_window_days: float = 14
     stall_hours: float = 24
     # The first-reply target (min). With features.owner_sla (round 10) it is the target for tickets nobody has rated
@@ -134,6 +140,20 @@ class PolicyConfig(BaseModel):
         "Hi {customer_name},\n\nA quick update: we're still working on your request (reference {case_id}) and haven't "
         "forgotten you. We'll reply as soon as we have a proper answer.\n\n— {sender_name}, {team_name}"
     )
+
+
+    @model_validator(mode="before")
+    @classmethod
+    def _renamed(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "close_after_followup_hours" in data:
+            import warnings
+
+            data = dict(data)
+            old = data.pop("close_after_followup_hours")
+            data.setdefault("mark_ready_after_followup_hours", old)
+            warnings.warn("policy.close_after_followup_hours is now policy.mark_ready_after_followup_hours: Athena only marks a "
+                          "case ready to close, and a person closes it", DeprecationWarning, stacklevel=2)
+        return data
 
 
 class ProactiveConfig(BaseModel):
@@ -207,6 +227,8 @@ FEATURES: dict[str, str] = {
     "recheck_approvals": "Waiting approvals kept current: resolving or closing a case withdraws its drafts that no longer apply, an action draft older than recheck.action_max_age_hours is refused on approval, and the scheduled check (recheck.scheduled) withdraws closed, answered or gone drafts (recheck.py)",
     "inbound_webhooks": "Managed inbound webhook endpoints at /webhooks/in/<id>: a secret per sender, bound to one inbox, with Crisp and Chatwoot presets or a JSON field mapping",
     "code_search": "Read-only code_search and read_file tools (L0) over the product checkouts athena.yaml names under `code:`, for investigating a ticket in the product's source (code_tools.py)",
+    "jev": "Jev (TypeSafe's typed-judgment model) on OpenRouter: Choice, Score and yes/no questions with a daily budget (jev.py); judgments only, code decides",
+    "pager": "L5 call and pager (connectors/pager.py): Slack urgent DM + @channel, phone call (Twilio or ElevenLabs) and PagerDuty, up the product's ladder until someone acknowledges; page_person tool",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -257,6 +279,8 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "recheck_approvals": (),
     "inbound_webhooks": (),
     "code_search": ("setting:code.checkouts",),
+    "jev": ("jev_key",),
+    "pager": ("pager_ladder",),
 }
 
 
@@ -344,6 +368,49 @@ class AutoSendConfig(BaseModel):
 
     min_confidence: float = Field(0.8, ge=0, le=1)  # a draft Athena is less sure of than this waits for a person
     team_daily_cap: int = Field(100, ge=0)  # auto-sends for the whole team per day (config.timezone), scheduled ones included
+
+
+class JevConfig(BaseModel):
+    """Jev, TypeSafe's typed-judgment model (`features: {jev: true}`, jev.py): Choice, Score and yes/no questions about
+    text Athena already has. Jev judges; code decides. Any failure is "no answer", and the caller falls back to its rules."""
+
+    enabled: bool = True  # with features.jev on; false stops every call without touching the flag
+    # openrouter: OpenRouter's chat completions with `model`; typesafe: TypeSafe's own /v1/systemone (model jev-latest)
+    endpoint: Literal["openrouter", "typesafe"] = "openrouter"
+    base_url: str | None = None  # unset: https://openrouter.ai/api/v1, or https://api.typesafe.ai/v1
+    model: str = "~typesafe/jev-latest"
+    api_key_env: str = "OPENROUTER_API_KEY"  # the env var holding the key (TYPESAFE_API_KEY for the typesafe endpoint)
+    timeout_seconds: float = Field(10, gt=0, le=120)  # per attempt; one retry follows a failure
+    daily_budget_usd: float = Field(1.0, ge=0)  # once today's calls cost this much, Jev isn't asked until tomorrow
+class PagerProduct(BaseModel):
+    """One product's ladder and where its @channel alert goes."""
+
+    model_config = ConfigDict(extra="forbid")
+    ladder: list[str] = Field(default_factory=list)  # person ids in order: on-call, backup, lead
+    alert_channel: str | None = None  # a Slack or Mattermost channel; unset: the bot's alert_channel
+
+
+class PagerConfig(BaseModel):
+    """L5: Athena calls (`features: {pager: true}`, connectors/pager.py). A page goes to the first person on the product's
+    ladder by Slack urgent DM, a phone call and PagerDuty (whichever are set), with @channel in the product's alert
+    channel, and moves to the next person every `repeat_minutes` until someone acknowledges."""
+
+    repeat_minutes: float = Field(10, gt=0, le=240)  # each person has this long to acknowledge before the next is paged
+    rounds: int = Field(2, ge=1, le=10)  # times through the ladder before the page gives up and tells the whole team
+    # When an L5 action waits for a person: "alone" pages only while nobody is on shift (alone mode, sprint task E),
+    # "always" pages every time, "never" leaves it to the approval card.
+    page_l5: Literal["alone", "always", "never"] = "alone"
+    ladder: list[str] = Field(default_factory=list)  # the default ladder, for a product without its own
+    products: dict[str, PagerProduct] = Field(default_factory=dict)  # by product slug
+    phones: dict[str, str] = Field(default_factory=dict)  # person id -> phone number, as ${VAR}s from .env
+    phone: Literal["none", "twilio", "elevenlabs"] = "none"
+    twilio_account_sid: str = ""  # ${TWILIO_ACCOUNT_SID}
+    twilio_auth_token: str = ""  # ${TWILIO_AUTH_TOKEN}
+    twilio_from: str = ""  # the calling number, ${TWILIO_FROM}
+    elevenlabs_api_key: str = ""  # ${ELEVENLABS_API_KEY}
+    elevenlabs_agent_id: str = ""  # an ElevenLabs agent that reads the page out
+    elevenlabs_phone_number_id: str = ""  # the agent's phone number id in ElevenLabs
+    pagerduty_routing_key: str = ""  # ${PAGERDUTY_ROUTING_KEY}: Events v2 integration key; empty skips PagerDuty
 
 
 class VerificationConfig(BaseModel):
@@ -499,8 +566,12 @@ class Config(BaseModel):
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification
+    jev: JevConfig = Field(default_factory=JevConfig)  # features.jev: typed judgments (jev.py)
+    # Jev sorts a customer's new message before any Brain run (jev_triage.py): off; shadow = record only; on = follow
+    jev_triage: Literal["off", "shadow", "on"] = "off"
     recheck: RecheckConfig = Field(default_factory=RecheckConfig)  # checking waiting approvals again (recheck.py)
     code: CodeConfig = Field(default_factory=CodeConfig)  # product checkouts for the code tools (athena.yaml only)
+    pager: PagerConfig = Field(default_factory=PagerConfig)  # features.pager: L5 calls and pages (connectors/pager.py)
 
     _source_path: str | None = PrivateAttr(default=None)
     _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in

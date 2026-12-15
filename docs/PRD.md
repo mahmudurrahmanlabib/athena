@@ -190,7 +190,13 @@ A **Product** becomes a first-class object. Onboarding one is how a team hands i
 
 ### R9. Follow-through
 
-- Keep the existing lifecycle: verified resolution required, follow-ups at 24 h and 72 h, auto-close, learning pass, reopen window.
+- Keep the existing lifecycle: verified resolution required, follow-ups at 24 h and 72 h, learning pass, reopen window.
+- **Closing rule: AI only marks a ticket; a person closes it.** Athena never sets a customer's case to closed. After
+  the last follow-up and `policy.mark_ready_after_followup_hours` (48 h) of silence it marks the case **Ready to close**;
+  a spam or no-reply proposal is a mark too. A person closes from the chat card's Close button, the console, or the
+  helpdesk. `closing.py` enforces it twice: `close()` refuses any actor who isn't a person Athena knows (a helpdesk close
+  counts as a person's), and a database guard refuses any other change of a customer case to closed. Athena's own work
+  items (internal, web-change, release cases) still close when resolved.
 - New: SLA targets and follow-up timing **per product and severity**.
 - New: promise tracking. When a reply promises an update by a date, Athena schedules a reminder and nudges the owner before it's due.
 
@@ -207,7 +213,7 @@ Each task has a default level, and the lead can raise or lower it per product (n
 | Propose knowledge from a resolved case | L1 | Yes (stays proposed) |
 | Individual customer reply, follow-up or marketplace answer | L3 | No, one reviewer |
 | Trigger an n8n workflow that changes customer data (refund, licence) | L4 | No, a reviewer cleared for L4 |
-| Delete data, rotate credentials | L5 | No, two reviewers |
+| Delete data, rotate credentials | L5 | No: Athena calls/pages a person, who approves (owner decision 2026-12-08, with `features.pager`; without the pager, two reviewers as before) |
 
 ### R11. Metrics and reporting
 

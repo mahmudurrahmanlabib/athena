@@ -41,6 +41,7 @@ from .config_layer import ConfigLayer
 from .connector_store import ConnectorStore, split
 from .connectors.base import ConnectorContext, ConnectorSet
 from .connectors.mcp import McpHub
+from .connectors.pager import Pager
 from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, now
 from .dispatch import Dispatcher
 from .docsgap import DocsGaps
@@ -51,6 +52,8 @@ from .hybrid import HybridSearch
 from .identity import ConfigIdentityProvider, IdentityProvider, normalize_role
 from .inbound import InboundEndpoints
 from .issues import Issues
+from .jev import Jev
+from .jev_triage import JevTriage
 from .knowledge import KnowledgeStore
 from .knowledge_repo import KnowledgeRepo
 from .learning import Learning
@@ -134,6 +137,8 @@ class Athena:
                                                   yaml_names={c.name or c.type for c in config.connectors})
         self.connectors = ConnectorSet(config.connectors + (self.connector_store.configs() if self.connector_store else []), self.ctx)
         self.knowledge = KnowledgeStore(self.db, config.organization_id)
+        self.jev = Jev(config, self.db)  # typed judgments; asks nothing until `features: {jev: true}` (jev.py)
+        self.triage = JevTriage(self)  # Jev sorts before a Brain run: jev_triage off | shadow | on (jev_triage.py)
         self.dispatcher = Dispatcher(self.db, config, self.policy, self.connectors, identity=self.identity)
         self.ctx.dispatcher = self.dispatcher
         self.ctx.runtime = self
@@ -192,6 +197,11 @@ class Athena:
         self.riskflags = RiskFlags(self)  # off until `features: {risk_flags: true}`
         self.n8n = N8nTools(self)  # off until `features: {n8n_tools: true}`
         self.hybrid = HybridSearch(self)  # off until `features: {hybrid_search: true}`, and PostgreSQL with pgvector
+        self.pager = Pager(self)  # L5: Athena calls a person (connectors/pager.py); off until `features: {pager: true}`
+        if self.pager.enabled:
+            for tool in self.pager.tools():
+                self.toolbox.register(tool)
+        self.dispatcher.on_review.append(self.pager.on_review)  # an L5 action waiting for a person pages one
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -347,7 +357,8 @@ class Athena:
             ok, team = await self._step("team", self.team.tick)
             if ok:
                 stats["team"] = team
-        for key, step in (("source_syncs", self.upkeep.tick),
+        for key, step in (("pager", self.pager.tick),  # the next person on a page nobody acknowledged (features.pager)
+                          ("source_syncs", self.upkeep.tick),
                           ("knowledge_repo", self.knowledge_repo.tick),  # draft pull requests, at most one per source a day
                           ("docs_gaps", lambda: len(self.docs_gaps.tick())),
                           ("release_quests", self.releases.tick), ("learning", self.learning.tick),
@@ -709,10 +720,18 @@ class Athena:
             reason = "A draft is already waiting for approval. Only act on information newer than that draft."
         else:
             reason = "There is new activity on this case, or it has gone quiet. Do the next useful step."
+        started = now()
+        route = None if learning or ctx is not None else await self.triage.before_run(case_id)
+        if route is not None:
+            if self.triage.follow(case_id, route):
+                return None  # marked spam or no reply needed: no Brain run, a person closes it
+            if route.kind == "kb" and route.knowledge_id:
+                reason += f" A verified knowledge entry ({route.knowledge_id}) answers this: draft from it."
         task = self._case_task(case_id, reason, snapshot=snapshot)
 
         result = await self._guarded_run(f"case:{case_id}", task, ctx or ToolContext(origin="proactive", case_id=case_id),
                                          listener=listener, case_id=case_id)
+        self.triage.after_run(case_id, started)
         if result is not None:
             with self.db.session() as s:
                 case = s.get(Case, case_id)
