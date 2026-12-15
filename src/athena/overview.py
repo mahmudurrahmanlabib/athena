@@ -7,6 +7,7 @@ inbox is narrowed.
 
     overview(athena, principal, product_id=None) -> dict   # the page, and GET /api/overview
     duty(athena) -> dict                                     # "On duty · next check in 12 s"
+    coverage_rows(athena, principal, product_id=None)        # alone mode per product (coverage.py), None when off
     note_tick(athena, stats)                                 # runtime.tick() records each supervisor tick
 """
 
@@ -186,7 +187,7 @@ def overview(athena: Athena, principal: Principal, *, product_id: str | None = N
     }
     top = max(hats.values()) or 1
     first = (principal.name or principal.id or "").split()[0] if (principal.name or principal.id) else ""
-    return {
+    out: dict[str, Any] = {
         "date": _day_label(at.replace(tzinfo=UTC).astimezone(zone)),
         "greeting": greeting(zone, at), "first_name": first,
         "since": since.isoformat() + "Z", "timezone": str(zone.key),
@@ -208,6 +209,28 @@ def overview(athena: Athena, principal: Principal, *, product_id: str | None = N
         "system": system_status(athena, at),
         "team": whos_on_what(athena, principal, product.id if product else None, at),
     }
+    rows = coverage_rows(athena, principal, product.id if product else None, at)
+    if rows is not None:  # alone mode (features.off_hours): who is on shift per product
+        out["coverage"] = rows
+    return out
+
+
+def coverage_rows(athena: Athena, principal: Principal, product_id: str | None = None,
+                  at: datetime | None = None) -> list[dict[str, Any]] | None:
+    """Alone mode for each product this person sees (or the one picked), alone ones first, labels in their time zone:
+    coverage.status() as JSON. None while features.off_hours is off, so the overview stays as it was."""
+    from . import coverage
+
+    if not coverage.active(athena):
+        return None
+    zone = zone_for(athena, principal)
+    products: list[Any] = _visible_products(athena, principal)
+    if product_id:
+        products = [p for p in products if p.id == product_id]
+    elif not products and not athena.products.all():
+        products = [None]  # no products yet: Athena covers every inbox, so one line for all of them
+    rows = [coverage.to_json(coverage.status(athena, p, at, zone=zone)) for p in products]
+    return sorted(rows, key=lambda r: (not r["alone"], (r["product"] or "").lower()))
 
 
 def whos_on_what(athena: Athena, principal: Principal, product_id: str | None, at: datetime) -> dict[str, Any]:

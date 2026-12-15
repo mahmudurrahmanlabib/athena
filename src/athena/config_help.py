@@ -29,6 +29,8 @@ SECTIONS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
      ("verification",)),
     ("jev", "Jev", "Typed judgments (spam, product, urgency, risk) from Jev on OpenRouter (features.jev).", ("jev",)),
     ("pager", "Pager", "L5: who Athena calls, in what order, and how (features.pager).", ("pager",)),
+    ("off_hours", "Alone mode", "What Athena may do for a product while nobody who covers it is on shift (features.off_hours).",
+     ("off_hours",)),
     ("recheck", "Waiting approvals", "Checking waiting drafts again, and what runs on its own (features.recheck_approvals).",
      ("recheck",)),
     ("advanced", "Advanced", "Settings most installs never change.", ("diagnostics_allow_private_targets",)),
@@ -47,6 +49,13 @@ LABELS: dict[str, str] = {
     "pager.page_l5": "Page for L5 actions",
     "pager.ladder": "Default ladder",
     "pager.phone": "Phone calls",
+    "off_hours.enabled": "Use alone mode",
+    "off_hours.auto_upto_level": "Alone, runs on its own up to level",
+    "off_hours.stall_levels": "Alone, stalls and queues at levels",
+    "off_hours.page_level": "Alone, calls a person at level",
+    "off_hours.holding_reply": "Send a holding reply",
+    "off_hours.one_holding_per_case": "One holding reply per case",
+    "off_hours.cover": "Who covers each product",
     "policy.restricted_reviewers": "People who approve an L5 action",
     "verification.checker": "Who checks",
     "verification.model": "Team checker",
@@ -146,6 +155,19 @@ LABELS: dict[str, str] = {
 }
 
 HELP: dict[str, str] = {
+    "off_hours.enabled": "With features.off_hours on. Off: every product counts as covered, so everything waits for a person "
+                         "as before.",
+    "off_hours.auto_upto_level": "While nobody is on shift for a product, actions up to this level run on their own and are "
+                                 "logged for the next shift (L2: tags, links, summaries, the fixed acknowledgment).",
+    "off_hours.stall_levels": "While nobody is on shift, these levels stall: a short holding reply to the customer, the real "
+                              "reply drafted and queued for the next person on shift. L4 goes to the top of the queue.",
+    "off_hours.page_level": "While nobody is on shift, this level calls a person now (pager.page_l5: alone).",
+    "off_hours.holding_reply": "Off: a stalled case is only queued; the customer hears nothing until a person is on shift.",
+    "off_hours.one_holding_per_case": "A customer who writes again before anyone is on shift gets no second holding reply; the "
+                                      "case moves up the queue instead.",
+    "off_hours.cover": "Product slug to person ids, e.g. {flywp: [imon, sam]}. Unset: the people assigned to the product and "
+                       "its lead, else everyone who works cases. Their own working hours (Your profile) decide when they "
+                       "are on shift; a day off or leave is a day left out of those hours.",
     "jev.endpoint": "openrouter: OpenRouter's chat completions (owner decision 2026-12-08). typesafe: TypeSafe's own API.",
     "jev.model": "~typesafe/jev-latest on OpenRouter; jev-latest on TypeSafe's own API.",
     "jev.api_key_env": "The .env variable with the key: OPENROUTER_API_KEY, or TYPESAFE_API_KEY for the typesafe endpoint.",

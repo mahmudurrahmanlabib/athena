@@ -78,6 +78,8 @@ pre, .body { margin: 0; white-space: pre-wrap; word-wrap: break-word; font-famil
 .topbar { position: relative; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .topbar .brand, .mobile-menu { display: none; }
 .topbar-end { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.alone-pill { display: inline-flex; align-items: center; gap: 6px; max-width: 360px; min-height: 30px; padding: 0 12px; border-radius: 999px;
+  font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--warn-soft); color: var(--warn-tx); }
 .with-side { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
 .with-side > .side-col { flex: 1 1 240px; min-width: 0; max-width: 300px; }
 .with-side > .content-col { flex: 999 1 560px; min-width: 0; }

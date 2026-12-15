@@ -8,7 +8,7 @@
   everyone may see; they never change or approve anything.
 - @Athena and DMs: answered by Athena with the thread (and its case) as context, under the same autonomy gate.
   No permission prompts here, so an L3+ tool call becomes a draft that waits for approval like any other.
-- /athena inbox | approvals | case <id> | briefing | help, through commands.py, as the mapped reviewer.
+- /athena inbox | approvals | case <id> | briefing | status | help, through commands.py, as the mapped reviewer.
 - Project channels (Slack): a product's `settings.slack_channel` takes its cases' notices to that channel. With
   `shared_counts: true`, a case notice that would land in the shared team channel (no project channel, no route) says
   only what kind of thing is waiting and where, never the case's title or text (audit: shared channels get counts).
@@ -35,8 +35,8 @@ from .routing import Routes
 
 log = logging.getLogger("athena.chat")
 
-SLASH_COMMANDS = ("inbox", "approvals", "case", "briefing")
-HELP = ("Commands: `inbox` (what needs attention), `approvals` (drafts waiting), `case <id>`, `briefing`, `help`. "
+SLASH_COMMANDS = ("inbox", "approvals", "case", "briefing", "status")
+HELP = ("Commands: `inbox` (what needs attention), `approvals` (drafts waiting), `case <id>`, `briefing`, `status` (who is on shift), `help`. "
         "Mention me or DM me to ask anything.")
 MAX_BODY = 2500  # draft text shown on a card; the console has the rest
 # The product setting that names a project's own channel, per surface (contract C5: settings.slack_channel).

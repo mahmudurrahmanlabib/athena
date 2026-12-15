@@ -226,6 +226,34 @@ recheck:
   redrafts_per_day: 100
 ```
 
+## Alone mode
+
+Behind `features: {off_hours: true}` (`src/athena/coverage.py`, issue #98). Nobody is on shift for about 96 of the
+168 hours in a week. In those hours Athena is alone, and the action level decides what she does (the `off_hours:`
+block): L0 to L2 run on their own (`auto_upto_level`), L3 and L4 stall, with one holding reply per case, and wait in a
+queue for the next person on shift (`stall_levels`, `holding_reply`, `one_holding_per_case`), and L5 calls a person
+now (`page_level`, with the pager's `page_l5: alone`). This part knows when Athena is alone and keeps the queue; the
+holding reply, the stall and the shift-start cards build on it.
+
+- **Per product.** Athena is alone for a product while nobody who covers it is inside their working hours. Who covers
+  it: the people in `off_hours.cover` for its slug when set; else the people assigned to it (directly or by a team) and
+  its named lead; else everyone who works cases. Work with no product counts everyone who works cases.
+- **From each person's own hours** (Your profile → Working hours), on their own wall clock and time zone, so a 09:00
+  start in Dhaka and one in Berlin are both 09:00 local, across daylight saving, overnight ranges included. A day off,
+  a holiday or leave is a day left out of those hours: there is no separate leave calendar yet. Someone with working
+  hours turned off never counts as on shift; disabled accounts cover nothing.
+- **Where it shows:** a line per product on the overview and in `GET /api/overview` (`coverage`, each with a `label`
+  such as "Alone for FlyWP since 18:00 — next shift 09:00 (Imon)"), an amber pill in the console header while a product
+  you see is alone, and `/status` (in Slack, `/athena status`). Times are in your own time zone.
+- **`coverage.changed`.** Each tick, when a product goes alone or covered, one `coverage.changed` entry is written to
+  the audit log (product, alone, was_alone, since, next_shift_at, next_person, on_shift) and handed to the listeners on
+  `athena.alone.on_change` (the shift-start cards use it). The first look at a product only records where it stands.
+- **The queue for the next shift** (`queued_actions`, `src/athena/queue.py`): what Athena held while alone, one open
+  row per case and kind, each with its level, draft or tool call, priority and reason. People see it highest level
+  first (L5, L4, L3), then by priority, then oldest; each row goes pending → shown → done or withdrawn.
+- **Off** (the default, or `off_hours.enabled: false`): every product counts as covered, nothing changes, and the
+  pager's `page_l5: alone` pages nobody.
+
 ## Knowledge and memory
 
 - **Statuses.** `verified` entries are authoritative. `proposed` entries come from Athena and wait for review. `rejected` and `deprecated` are kept for history.
@@ -469,7 +497,7 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 - A thread per case for every notice, draft and alert about it.
 - Approval cards with Approve, Reject (with a reason) and Edit in console. They go through the same dispatcher checks as the console.
 - @Athena and DMs are answered with the thread and its case as context. L3+ tool calls become drafts.
-- `/athena inbox | approvals | case <id> | briefing`.
+- `/athena inbox | approvals | case <id> | briefing | status`.
 - Chat users map to reviewers by Slack user id or email.
 
 **Each person's own Slack** (behind `features.slack_people`, with the Slack bot's Client ID and secret; see [CONNECTORS.md](CONNECTORS.md#each-persons-own-slack-featuresslack_people)): a person connects their Slack account on Your accounts, and their own chat in the chat app searches, reads and posts in Slack as them. Every post waits for their confirmation on a card; team bot threads and background work never get these tools.

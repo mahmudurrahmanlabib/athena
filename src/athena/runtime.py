@@ -42,6 +42,7 @@ from .connector_store import ConnectorStore, split
 from .connectors.base import ConnectorContext, ConnectorSet
 from .connectors.mcp import McpHub
 from .connectors.pager import Pager
+from .coverage import AloneMode
 from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, now
 from .dispatch import Dispatcher
 from .docsgap import DocsGaps
@@ -206,6 +207,9 @@ class Athena:
             for tool in self.pager.tools():
                 self.toolbox.register(tool)
         self.dispatcher.on_review.append(self.pager.on_review)  # an L5 action waiting for a person pages one
+        # Alone mode: is anybody on shift for a product (coverage.py); answers nothing until `features: {off_hours: true}`
+        self.alone = AloneMode(self)
+        self.pager.alone = self.alone.for_pager  # pager.page_l5 "alone" pages only while nobody covers the product
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -372,6 +376,9 @@ class Athena:
             ok, value = await self._step(key, step)
             if ok:
                 stats[key] = value
+        ok, coverage = await self._step("coverage", self.alone.tick)  # coverage.changed when a product goes alone or covered
+        if ok and coverage is not None:
+            stats["coverage"] = coverage
         await self._step("daily_briefing", self._maybe_daily_briefing)
         ok, digest = await self._step("weekly_digest", lambda: adoption.tick(self))  # features.weekly_digest, Mondays
         if ok and digest is not None:

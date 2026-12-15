@@ -90,6 +90,7 @@ Your chats with Athena run on **your own** Claude Code (your Claude plan) or Cod
 | `/case <id>` | Show a case record |
 | `/work <id>` | Have Athena work a case now (uses the team AI) |
 | `/briefing` | Today's briefing, counted from the records |
+| `/status` | Whether Athena is on duty and, with alone mode on, who is on shift for each product |
 | `/tick` | Run one round of Athena's background cycle now |
 
 Viewers can't use `/approve`, `/reject`, `/work` or `/tick`.

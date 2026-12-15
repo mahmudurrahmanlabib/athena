@@ -50,6 +50,7 @@ features:
   # Turned on per the sprint's rollout order once their PRs are merged and deployed (deploy/wedevs.md "Rollout"):
   # jev: true                          # #94; then jev_triage: shadow -> on (#100)
   # pager: true                        # #99, with the pager: block below
+  # off_hours: true                    # #98, alone mode: who is on shift per product (off_hours: block in example_config.yaml)
   # eval_cases: true                   # #109
 
 team:

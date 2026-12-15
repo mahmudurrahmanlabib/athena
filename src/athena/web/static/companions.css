@@ -84,6 +84,7 @@
 .ov-duty.warn .dot { background: var(--warn); box-shadow: none; }
 .ov-duty.bad { background: var(--bad-soft); border-color: rgba(255,122,127,.3); color: var(--bad-tx); }
 .ov-duty.bad .dot { background: var(--bad); box-shadow: none; }
+.ov-coverage { display: flex; flex-wrap: wrap; gap: 8px; margin-top: -12px; }
 .ov-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 16px; }
 .ov-stats .stat small.warn { color: var(--warn-tx); }
 .ov-stats .stat .stat-sub { font-size: 13px; color: var(--tx-4); }

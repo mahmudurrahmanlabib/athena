@@ -364,6 +364,28 @@ def shell_projects(request: Request, me: Any) -> list[dict[str, Any]]:
             for p in products]
 
 
+def alone_line(request: Request, me: Any) -> dict[str, str] | None:
+    """The console header's alone-mode pill: the products this person sees (or the one picked) that nobody is on shift
+    for. None while features.off_hours is off, or when someone is on shift for every one of them."""
+    athena = getattr(request.app.state, "athena", None)
+    if athena is None or me is None or getattr(athena, "alone", None) is None or not athena.alone.enabled:
+        return None
+    try:
+        from ..overview import coverage_rows
+
+        picked = current_project_id(request)
+        rows = coverage_rows(athena, me) or []
+        if picked and any(r["product_id"] == picked for r in rows):
+            rows = [r for r in rows if r["product_id"] == picked]
+        alone = [r for r in rows if r["alone"]]
+    except Exception:  # the header must never take a page down
+        return None
+    if not alone:
+        return None
+    text = alone[0]["label"] if len(alone) == 1 else f"Alone for {len(alone)} products"
+    return {"label": text, "title": " · ".join(r["label"] for r in alone)}
+
+
 # ----- install -------------------------------------------------------------------------------------------------------
 
 
@@ -394,7 +416,7 @@ def install(app: FastAPI, athena: Athena, templates: Jinja2Templates, *, require
         static_v=_static_version, icon_paths=ICONS, brand_tile_info=brands.brand_tile, brand_registry=brands.BRANDS,
         brand_categories=brands.CATEGORIES, gradient_for=gradient_for,
         avatar_info=lambda user, size=36, photo=True: avatar_info(athena, user, size, photo),
-        shell_projects=shell_projects, settings_links=settings_links, settings_label=settings_label,
+        shell_projects=shell_projects, alone_line=alone_line, settings_links=settings_links, settings_label=settings_label,
         settings_groups=settings_groups,
         route_exists=lambda request, path: route_exists(request.app, path), agent_setup_steps=lambda: _agent_setup_steps(athena),
         can=_can,  # {% if can(me, 'people') %}: Settings → Roles & permissions (permissions.allows)

@@ -229,6 +229,7 @@ FEATURES: dict[str, str] = {
     "code_search": "Read-only code_search and read_file tools (L0) over the product checkouts athena.yaml names under `code:`, for investigating a ticket in the product's source (code_tools.py)",
     "jev": "Jev (TypeSafe's typed-judgment model) on OpenRouter: Choice, Score and yes/no questions with a daily budget (jev.py); judgments only, code decides",
     "pager": "L5 call and pager (connectors/pager.py): Slack urgent DM + @channel, phone call (Twilio or ElevenLabs) and PagerDuty, up the product's ladder until someone acknowledges; page_person tool",
+    "off_hours": "Alone mode (coverage.py): Athena knows, per product, when nobody who covers it is on shift (from each person's working hours), shows it on the overview, the console header and /status, and records coverage.changed when that flips; the off_hours: block sets what each level may do then",
     "eval_cases": "Every rejected draft and every substantive edit is kept as an eval case (scrubbed of personal data), so `athena eval replay` can test a prompt or model change on past cases before a person approves it (evals.py)",
 }
 
@@ -283,6 +284,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "jev": ("jev_key",),
     "pager": ("pager_ladder",),
     "eval_cases": (),
+    "off_hours": (),
 }
 
 
@@ -413,6 +415,30 @@ class PagerConfig(BaseModel):
     elevenlabs_agent_id: str = ""  # an ElevenLabs agent that reads the page out
     elevenlabs_phone_number_id: str = ""  # the agent's phone number id in ElevenLabs
     pagerduty_routing_key: str = ""  # ${PAGERDUTY_ROUTING_KEY}: Events v2 integration key; empty skips PagerDuty
+
+
+class OffHoursConfig(BaseModel):
+    """Alone mode (`features: {off_hours: true}`, coverage.py): what Athena may do for a product while nobody who covers
+    it is on shift. Who covers a product: the people in `cover` for it, else the people assigned to it (directly or by a
+    team) and its named lead, else everyone who works cases. Their working hours come from their own profiles."""
+
+    enabled: bool = True  # with features.off_hours on; false makes every product count as covered without touching the flag
+    auto_upto_level: int = Field(2, ge=0, le=5)  # alone, actions up to this level run on their own (logged)
+    stall_levels: list[int] = Field(default_factory=lambda: [3, 4])  # alone, these levels stall: holding reply + queue
+    page_level: int = Field(5, ge=0, le=5)  # alone, this level calls a person now (the pager)
+    holding_reply: bool = True  # alone on a stalled level: send the customer a short personal holding reply
+    one_holding_per_case: bool = True  # at most one holding reply per case, however often the customer writes
+    cover: dict[str, list[str]] = Field(default_factory=dict)  # product slug -> person ids who cover it (overrides the rest)
+
+    @model_validator(mode="after")
+    def _levels_apart(self) -> OffHoursConfig:
+        if any(n < 0 or n > 5 for n in self.stall_levels):
+            raise ValueError("off_hours.stall_levels are levels 0 to 5")
+        if any(n <= self.auto_upto_level or n == self.page_level for n in self.stall_levels):
+            raise ValueError("off_hours.stall_levels must be above auto_upto_level and not the page_level")
+        if self.page_level <= self.auto_upto_level:
+            raise ValueError("off_hours.page_level must be above auto_upto_level")
+        return self
 
 
 class VerificationConfig(BaseModel):
@@ -602,6 +628,7 @@ class Config(BaseModel):
     code: CodeConfig = Field(default_factory=CodeConfig)  # product checkouts for the code tools (athena.yaml only)
     pager: PagerConfig = Field(default_factory=PagerConfig)  # features.pager: L5 calls and pages (connectors/pager.py)
     automation: AutomationConfig = Field(default_factory=AutomationConfig)  # n8n workflows per product (features.n8n_tools)
+    off_hours: OffHoursConfig = Field(default_factory=OffHoursConfig)  # features.off_hours: alone mode (coverage.py)
 
     _source_path: str | None = PrivateAttr(default=None)
     _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in

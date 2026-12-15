@@ -290,6 +290,7 @@ connectors:
 #   jev: true              # Jev typed judgments on OpenRouter (see jev: below); judgments only, code decides
 #   weekly_digest: true    # Mondays from 09:00 local time: a short "is Athena helping?" message to each Admin (see baseline: below)
 #   eval_cases: true       # keep each reject and substantive edit as an eval case; `athena eval replay` tests a change on them
+#   off_hours: true        # alone mode: per product, know when nobody is on shift (see off_hours: below)
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.
@@ -336,6 +337,16 @@ connectors:
 # Jev sorts each new customer message before any Brain run (docs/ARCHITECTURE.md, "Sort, then route"):
 # off; shadow = record what Jev would route next to what the Brain did, change nothing; on = follow the route
 # jev_triage: shadow
+# Alone mode (features.off_hours, docs/FEATURES.md "Alone mode"): what Athena may do for a product while nobody who
+# covers it is on shift. Working hours come from each person's profile; a day off or leave is a day left out of them.
+# off_hours:
+#   enabled: true
+#   auto_upto_level: 2             # L0-L2 run on their own, logged for the next shift
+#   stall_levels: [3, 4]           # holding reply + queued for the next person on shift
+#   page_level: 5                  # calls a person now (pager.page_l5: alone)
+#   holding_reply: true
+#   one_holding_per_case: true
+#   cover: {flywp: [imon, sam]}    # who covers a product; unset: its assigned people and lead, else everyone
 # L5 call and pager (features.pager, docs/CONNECTORS.md#pager): reach a person urgently, up the ladder, until someone
 # acknowledges. With the pager on, the paged person approves L5 actions (policy.restricted_reviewers: 2 keeps two).
 # pager:
