@@ -31,9 +31,36 @@ new ──triage──► triaged/investigating ──draft info_request (approv
  │                    └──draft_resolution (approved, evidence) ──► resolved
  │                                                                     │ +24h follow-up 1 (approval)
  │                                                                     │ +72h follow-up 2 (approval)
- │                                                                     │ +48h no reply → closed → learning pass
+ │                                                                     │ +48h no reply → ready to close → a person closes → learning pass
  └── any inbound on resolved/closed (within reopen window) ──► investigating (reopened)
 ```
+
+### Sort, then route (Jev triage)
+
+Before any Brain run on a customer's new message, Jev answers typed questions about it, and code routes on the
+answers (`jev_triage.py`, sprint task F). Jev judges; the decision is the table in `jev_triage.route()`:
+
+```
+new customer message ──► Jev (one request): spam? no reply needed? which product? urgency (sev1-4)?
+                         next action's level (L0-L5)? security risk? data risk? needs a deep look?
+   │
+   ├─ Jev can't answer (off, no key, over budget, an error) ──► fallback: today's path, the Brain decides
+   ├─ security or data risk not ruled out (p >= 0.3) ────────► Brain (deep when the risk is likely)
+   ├─ spam (p > 0.7) ─────────────────────────────────────────► mark spam      ┐ no Brain run; a person
+   ├─ no reply needed (p > 0.7) ──────────────────────────────► mark no_reply  ┘ closes (closing.py)
+   ├─ a verified knowledge answer (knowledge.best_verified_answer, task L) ──► Brain drafts from that entry
+   └─ anything else ──────────────────────────────────────────► Brain via the model router (task B);
+                                                                 deep for sev1, an L4/L5 action, or a deep look
+```
+
+An answer between 0.3 and 0.7 is unsettled and never marks or skips anything. In mode `on`, Jev's severity and product
+fill a case's own only when nothing else set them, and the route goes in `case.meta.route` for the router. Every
+triage is audited (`jev.triage`, with each answer and the route, "fallback" when Jev couldn't answer). A message is
+triaged once.
+
+`jev_triage: shadow` (athena.yaml) asks Jev and records its route next to what the Brain then did (`jev.shadow`:
+drafts made, marks set, whether they agree), and changes nothing anyone sees. Run it for the first days, then
+`jev_triage: on`. The default is `off`, and `features.jev` must be on for either.
 
 ## Event contract
 

@@ -29,6 +29,7 @@ WORDS: dict[str, str] = {
     "resolved_cases": "a case resolved with evidence",
     "triaged_cases": "a case sorted into a category (an AI does this while it works the case)",
     "n8n_tool": "an n8n workflow tool",
+    "jev_key": "a Jev key (jev.api_key_env, OPENROUTER_API_KEY by default, in .env)",
     "pager_ladder": "a pager ladder (pager.ladder or pager.products.<slug>.ladder)",
     "resolved_cases|knowledge": "a case resolved with evidence, or knowledge for at least one product",
     "setting:feedback.reviews.invite_url|product_setting:feedback.invite_url": "a review link (feedback.reviews.invite_url)",
@@ -84,6 +85,8 @@ def met(athena: Athena, need: str) -> bool:
         "triaged_cases": select(Case.id).where(Case.org_id == org, Case.kind == "customer", Case.category.is_not(None),
                                                Case.category != ""),
     }
+    if kind == "jev_key" and not arg:
+        return athena.jev.api_key() is not None
     if kind == "pager_ladder" and not arg:
         pager = athena.config.pager
         return bool(pager.ladder) or any(p.ladder for p in pager.products.values())

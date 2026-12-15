@@ -119,6 +119,12 @@ def product_clause(product_id: str | None = None, products: Collection[str] | No
     return Knowledge.product_id.is_not(None)
 
 
+def best_verified_answer(athena: Any, text: str, *, product: str | None = None) -> dict[str, Any] | None:
+    """The verified knowledge entry that answers `text`, or None. Task L (#108) owns the matcher; until it lands this
+    finds no match, so Jev triage (jev_triage.py) never takes the knowledge route."""
+    return None
+
+
 class KnowledgeStore:
     def __init__(self, db: Database, org_id: str):
         self.db = db

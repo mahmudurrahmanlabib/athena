@@ -61,6 +61,7 @@ NOTICE_KINDS = (
     "review_prompt",     # a review invite is drafted for an engineer to approve (feedback)
     "risk_flag",         # a case was flagged VIP, at risk, refund, angry or legal (riskflags)
     "weekly_digest",     # the weekly adoption numbers, when no Admin can be told in a DM (adoption.py)
+    "ready_to_close",    # follow-ups done, the customer is quiet: a person closes it (closing.py); chat bots add a Close button
     "page",              # an L5 page nobody acknowledged: the whole team is told (connectors/pager.py)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)

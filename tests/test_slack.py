@@ -412,3 +412,24 @@ async def test_garbage_is_refused(tmp_path, payload):
     athena, bot, fake = build(tmp_path)
     with pytest.raises(ValueError):
         await bot.handle_webhook(payload, signed(payload, json_body=False))
+
+
+async def test_ready_to_close_has_a_close_button_and_only_a_person_closes_with_it(tmp_path):
+    """Sprint task C: AI marks a case ready to close; the notice carries Close; pressing it closes for that person."""
+    from athena.connectors.chat_bot import CLOSE_ACTION
+
+    athena, bot, fake = build(tmp_path)
+    case_id = (await athena.ingest(message_event(body="Backups fail"))).case_id
+    athena.supervisor.resolve(case_id, root_cause="x", resolution="y", evidence=["checked"], actor="lead")
+    await athena.dispatcher.notify_team(f"Ready to close: {case_id}", case=case_id, kind="ready_to_close")
+    card = [b for b in fake.of("chat.postMessage") if "Ready to close" in json.dumps(b)][-1]
+    buttons = [e for blk in card.get("blocks", []) if blk.get("type") == "actions" for e in blk["elements"]]
+    assert [(b["action_id"], b["value"]) for b in buttons] == [(CLOSE_ACTION, case_id)]
+
+    await click(bot, "UX", CLOSE_ACTION, case_id)  # someone Athena doesn't know: nothing closes
+    with athena.db.session() as s:
+        assert s.get(Case, case_id).status == "resolved"
+    await click(bot, "ULEAD", CLOSE_ACTION, case_id)
+    with athena.db.session() as s:
+        assert s.get(Case, case_id).status == "closed"
+        assert s.scalars(select(AuditEvent).where(AuditEvent.action == "case.closed")).one().actor == "lead"
