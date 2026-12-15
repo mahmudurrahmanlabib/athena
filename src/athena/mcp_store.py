@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from .config import McpServerConfig
-from .connectors.mcp import McpConnection
+from .connectors.mcp import McpConnection, hint
 from .db import now
 from .policy import Level
 from .redact import remember
@@ -105,10 +105,9 @@ def guard_config(cfg: McpServerConfig) -> McpServerConfig:
 def suggested_level(tool: Any, default: int, url: str | None = None) -> tuple[str, int]:
     """(hint, level) from a tool's MCP annotations: destructive → L5, read-only → at most L1, else the default.
     On Crisp's official server, the guard can raise it (`guarded`)."""
-    notes = getattr(tool, "annotations", None)
-    if notes is not None and getattr(notes, "destructiveHint", None) and not getattr(notes, "readOnlyHint", None):
+    if hint(tool, "destructive") and not hint(tool, "readOnly"):
         return "destructive", 5
-    if notes is not None and getattr(notes, "readOnlyHint", None):
+    if hint(tool, "readOnly"):
         return "read-only", guarded(url, tool.name, min(default, 1))
     return "", guarded(url, tool.name, default)
 
