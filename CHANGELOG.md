@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Approval cards show confidence and evidence
+
+- **Slack, Mattermost and Telegram cards** now show the draft's confidence and up to five evidence items, checked ones first, then how many more are in the console. Long evidence is cut so the card always arrives with its buttons.
+- **Untrusted text:** every evidence field has contact details and keys hidden and markup escaped, can't mention anyone, and a link shows the site it opens. One helper, `src/athena/evidence.py`, does this for every card.
+- **Both forms everywhere:** plain lines and `{claim, source, link, checked}` items are read the same way on the cards, in knowledge notes and when a case is resolved.
+- **Telegram's Edit in console button** appears only when `web.public_url` is a public web address.
+
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 
 Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.

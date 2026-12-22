@@ -305,6 +305,16 @@ const evidenceItem = (e) => (e && typeof e === 'object' && !Array.isArray(e) && 
   ? { text: show(e.claim), url: webUrl(e.link), source: e.source || null, checked: typeof e.checked === 'boolean' ? e.checked : null }
   : { text: show(e), url: webUrl(e), source: null, checked: null });
 
+// A link's words are its own host and path: the claim beside it is a model's and could name another site. An address
+// that hides where it leads (https://bank.example@evil.example) is not a link.
+const site = (url) => {
+  try {
+    const at = new URL(webUrl(url));
+    const words = `${at.host}${at.pathname}`.replace(/\/$/, '');
+    return at.username || at.password ? null : words.length > 60 ? `${words.slice(0, 59)}…` : words;
+  } catch { return null; }
+};
+
 function Sources({ draft, id }) {
   const cited = draft.sources?.knowledge || [];
   const evidence = draft.sources ? draft.sources.evidence || [] : (Array.isArray(draft.evidence) ? draft.evidence : draft.evidence ? [draft.evidence] : [])
@@ -323,9 +333,9 @@ function Sources({ draft, id }) {
         ${k.internal && html`<span class="pill warn" title="Internal knowledge is never quoted to customers">Internal</span>`}
         <${Pill} value=${k.status} title=${k.status_words} /><span class="tn">${k.id}</span></li>`)}
       ${rest.map((e, i) => html`<li key=${`e${i}`} class="ath-source">
-        <${Icon} name=${webUrl(e.url) ? 'link' : 'file-text'} size=${14} />
-        ${webUrl(e.url) ? html`<a href=${webUrl(e.url)} target="_blank" rel="noopener noreferrer" class="ath-grow ath-wrapline">${e.text}</a>`
-          : html`<span class="ath-grow ath-wrapline">${e.text}</span>`}
+        <${Icon} name=${site(e.url) ? 'link' : 'file-text'} size=${14} />
+        <span class="ath-grow ath-wrapline">${e.text !== e.url && e.text}${e.text !== e.url && site(e.url) && ' '}
+          ${site(e.url) ? html`<a href=${e.url} target="_blank" rel="noopener noreferrer">${site(e.url)}</a>` : e.text === e.url && e.text}</span>
         ${e.source && html`<span class="meta ath-wrapline">${e.source}</span>`}
         ${e.checked === true ? html`<span class="pill ok" title="The agent says it verified this itself">Checked</span>`
           : e.checked === false ? html`<span class="pill warn" title="The agent could not verify this">Not checked</span>` : null}</li>`)}

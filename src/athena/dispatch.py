@@ -18,6 +18,7 @@ from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefuse
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .db_notices import Notice
+from .evidence import as_list
 from .helpdesk import ATHENA, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
@@ -180,7 +181,7 @@ class Dispatcher:
             draft = Draft(
                 case_id=case_id, incident_id=incident_id, thread_key=thread_key, kind=kind, revision=revision,
                 connector=connector, destination=destination, subject=subject, body=body,
-                internal_summary=internal_summary, evidence=evidence or [], confidence=confidence, action=action,
+                internal_summary=internal_summary, evidence=as_list(evidence), confidence=confidence, action=action,
                 required_level=int(required_level), meta=meta or {}, created_by=created_by,
                 content_hash=content_hash(body=body, subject=subject, connector=connector, destination=destination, action=action),
             )

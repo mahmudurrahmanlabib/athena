@@ -75,6 +75,12 @@ class Mattermost(ChatBot):
         """No @channel/@here/@user pings and no Markdown links from untrusted text."""
         return text.replace("@", "@​").replace("[", "\\[").replace("]", "\\]")
 
+    def plain(self, text: str) -> str:
+        """Every Markdown mark escaped. The backslash first: `\\[words](address)` would otherwise come out as a live link. The
+        angle brackets become look-alikes, because Mattermost also reads Slack's <address|words>."""
+        text = re.sub(r"([\\`*~\[\]|!#]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9]))", r"\\\1", text.replace("<", "‹").replace(">", "›"))
+        return re.sub(r"@(?!\u200b)", "@\u200b", text)
+
     def _button(self, b: Button) -> dict[str, Any] | None:
         if b.url:
             return None  # Mattermost buttons can't open links: they go in the text instead
@@ -90,6 +96,8 @@ class Mattermost(ChatBot):
         if draft.get("console_url"):
             text += f"\n\n[Edit in console]({draft['console_url']})"
         attachment: dict[str, Any] = {"fallback": self.headline(draft), "text": text[:7000]}
+        if found := self.evidence_block(draft, 3000):  # its own field, below the text: long evidence can't cut the reply
+            attachment["fields"] = [{"title": found[0], "value": found[1], "short": False}]
         if outcome:
             attachment["text"] += f"\n\n{outcome}"
         else:

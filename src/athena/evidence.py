@@ -1,0 +1,171 @@
+"""A draft's evidence and confidence, worded for the people who approve it: chat cards, the web card and notes.
+
+`Draft.evidence` holds plain strings or items {claim, source, link, checked} (investigations.evidence_view reads both).
+A model wrote it, often from a customer's words, so nothing in it is trusted:
+- what leaves the console goes through `hide` (chat_bot.private): no email addresses, phone numbers or keys;
+- invisible and text-reversing characters are dropped, so they can't hide an address from that check or turn words around;
+- an "@" never pings anyone;
+- a link is shown only when it is a plain http(s) address, and its words are the address itself, never the writer's.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import unicodedata
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import quote, unquote, urlsplit
+
+from .investigations import evidence_view, is_web_link
+
+ON_CARDS = 5  # items a card shows before "and N more"
+MAX_CLAIM = 220  # characters of one claim on a chat card
+MAX_SOURCE = 80
+MAX_LINK = 500  # a longer address stays in the console: cut, it would lead somewhere else
+MAX_LABEL = 60
+_MORE = 70  # room kept for the "and N more" line
+
+_JOINERS = re.compile(r"(?<=[\x00-\x7f])[\u200c\u200d]+|[\u200c\u200d]+(?=[\x00-\x7f])")
+_ADDRESS = re.compile(r"https?://\S+", re.I)
+_OTHER_SCHEME = re.compile(r"(?i)\b(?!https?:)([a-z][a-z0-9+.-]*:)(?=//)")
+_HOST = re.compile(r"[a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_])?\.?")
+_KB_ID = re.compile(r"\bkb_[0-9a-f]+")
+_LEFT_OUT = "[link left out]"
+
+Hide = Callable[[str], str]
+
+
+def as_is(text: str) -> str:
+    """Hides nothing: the console, where reviewers see the case itself."""
+    return text
+
+
+def as_list(evidence: Any) -> list[Any]:
+    """Evidence as a list. A model may hand over one line instead of a list, which would read as single letters."""
+    if isinstance(evidence, (list, tuple)):
+        return list(evidence)
+    return [evidence] if evidence else []
+
+
+def clean(text: Any) -> str:
+    """One line without control, invisible or text-reversing characters. The joiners Bengali and Persian need stay."""
+    kept = "".join(" " if (kind := unicodedata.category(c)) == "Cc" else "" if kind == "Cs" or (kind == "Cf" and c not in "\u200c\u200d") else c
+                   for c in str(text or ""))
+    return " ".join(_JOINERS.sub("", kept).split())
+
+
+def clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def web_link(url: Any, hide: Hide = as_is) -> tuple[str, str] | None:
+    """(address, words to show) of a link that is safe to show, or None. The words are the address's own host and path,
+    so a link can't claim to lead somewhere else. One that holds contact details or a key is left out whole."""
+    if not is_web_link(url) or len(url) > MAX_LINK or re.search(r'[\\<>"`{}|^]', url):
+        return None
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+        host = (parts.hostname or "").encode("idna").decode()  # a look-alike letter shows as xn--…
+    except ValueError:
+        return None
+    if "@" in parts.netloc or not _HOST.fullmatch(host):  # https://bank.example@evil.example leads to evil.example
+        return None
+    once = unquote(url)
+    if any(hide(x) != x for x in (url, once, unquote(once))):
+        return None
+    site = host + (f":{port}" if port is not None else "")
+    path = quote(parts.path, safe="/%:;,=+$&!'~*")
+    rest = "".join(mark + quote(part, safe="/%:;,=+$&!'~*?") for mark, part in (("?", parts.query), ("#", parts.fragment)) if part)
+    return f"{parts.scheme}://{site}{path}{rest}", clip((site + path).rstrip("/"), MAX_LABEL)
+
+
+@dataclass(frozen=True)
+class Shown:
+    """One evidence item, ready to show. `link` is (address, words); `left_out` says a link was there but isn't shown."""
+
+    claim: str
+    source: str = ""
+    link: tuple[str, str] | None = None
+    checked: bool | None = None  # the writer's own word: True checked, False could not check, None not said
+    left_out: bool = False
+
+
+def _outside(text: Any, hide: Hide, limit: int) -> str:
+    """Text for a chat or a note. Contact details go before it is cut, so half an address can't slip through."""
+    def address(m: re.Match[str]) -> str:
+        return m.group(0) if web_link(m.group(0).rstrip(".,;:!?)]'*_~"), hide) else _LEFT_OUT
+
+    said = _OTHER_SCHEME.sub("\\1\u200b", _ADDRESS.sub(address, hide(clean(text))))
+    return clip(said, limit).replace("@", "@\u200b")
+
+
+def rows(evidence: Any) -> list[Shown]:
+    """Every item in the order it was given, for the console: nothing hidden or cut."""
+    return [r for r in (_row(e, as_is, console=True) for e in as_list(evidence)) if r is not None]
+
+
+def _row(item: Any, hide: Hide, *, console: bool = False) -> Shown | None:
+    view = evidence_view(item)
+    link = web_link(view["url"], hide)
+    given = view["url"] or (item.get("link") if isinstance(item, dict) and "claim" in item else None)
+    text, source = view["text"], view["source"]
+    if link and view["url"] == view["text"]:
+        text = ""  # the line is only an address
+    claim, source = (clean(text), clean(source)) if console else (_outside(text, hide, MAX_CLAIM), _outside(source, hide, MAX_SOURCE))
+    if not (claim or source or link):
+        return None
+    return Shown(claim, source, link, view["checked"], left_out=bool(given) and link is None)
+
+
+def _strength(row: Shown) -> int:
+    """What a reviewer can lean on comes first: checked, then something they can open, then plain words, then what the
+    writer could not check."""
+    if row.checked is not None:
+        return 0 if row.checked else 3
+    return 1 if row.link or _KB_ID.search(f"{row.claim} {row.source}") else 2
+
+
+def lines(evidence: Any, *, hide: Hide, limit: int, plain: Callable[[str], str] = as_is,
+          link: Callable[[str, str], str] = lambda url, words: url, size: Callable[[str], int] = len, bullet: str = "• ") -> list[str]:
+    """The strongest evidence as lines for a card or a note, at most ON_CARDS of them and `limit` long together, then
+    "and N more". A line is dropped whole, never cut inside a link. `plain` makes text inert for the surface."""
+    found = sorted((r for r in (_row(e, hide) for e in as_list(evidence)) if r is not None), key=_strength)
+    out: list[str] = []
+    left = limit - _MORE
+    for row in found[:ON_CARDS]:
+        state = {True: "Checked: ", False: "Not checked: "}.get(row.checked, "")  # type: ignore[arg-type]
+        text = bullet + state + plain(row.claim)
+        if row.source:
+            text += f" (source: {plain(row.source)})" if row.claim else f"source: {plain(row.source)}"
+        full = text + (f"{' · ' if row.claim or row.source else ''}{link(*row.link)}" if row.link else " · link left out" if row.left_out else "")
+        if size(full) + 1 > left and row.link and (row.claim or row.source):
+            full = f"{text} · link in the console"
+        if size(full) + 1 > left:
+            break
+        out.append(full)
+        left -= size(full) + 1
+    if rest := found[len(out):]:
+        unchecked = sum(r.checked is False for r in rest)
+        out.append(f"…and {len(rest)} more in the console" + (f" ({unchecked} not checked)" if unchecked else "")
+                   if out else f"{len(rest)} item{'s' if len(rest) != 1 else ''}: see the console")
+    return out
+
+
+def percent(confidence: Any) -> str | None:
+    """"82%", or None when no usable number was given: a model may send words, or 82 where 0.82 was asked for."""
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
+        return None
+    return f"{confidence:.0%}"
+
+
+def confidence_line(draft: Mapping[str, Any]) -> str:
+    """How sure the writer is, in words, for a described draft; empty when the draft has neither confidence nor evidence."""
+    sure, given = percent(draft.get("confidence")), as_list(draft.get("evidence"))
+    if sure is None:
+        return "Confidence: not given" if given else ""
+    before = percent((draft.get("verification") or {}).get("capped_from"))
+    line = f"Confidence: {sure} " + (f"(lowered from {before} by the claim check)" if before else "(the writer's own estimate)")
+    return line if given else f"{line}. No evidence was given."

@@ -37,7 +37,7 @@ from typing import Any, ClassVar
 
 from sqlalchemy import delete
 
-from .. import chat_intent, ledger
+from .. import chat_intent, evidence, ledger
 from ..db import KV, Case, new_id, now
 from ..products import ProductStore
 from ..redact import redact
@@ -207,6 +207,14 @@ class ChatBot(Connector):
     def markup(self, markdown: str) -> str:
         """Athena writes Markdown; turn it into this surface's markup."""
         return markdown
+
+    def plain(self, text: str) -> str:
+        """Untrusted text as words only: escaped, and without this surface's bold, code or link marks (evidence)."""
+        return self.escape(text)
+
+    def web_link(self, url: str, words: str) -> str:
+        """A link evidence.web_link() found safe, in this surface's own markup. It is not passed through markup()."""
+        return f"[{self.plain(words)}]({url})"
 
     # ----- background work: chat surfaces want an answer within seconds ---------------------
 
@@ -402,6 +410,7 @@ class ChatBot(Connector):
         """(summary, body) of an approval card, made safe for a team channel."""
         summary = (f"**{self.escape(self.headline(draft))}**\n"
                    f"Case: {self.escape(private(draft.get('case_title') or draft.get('case_id') or '-'))}\n"
+                   f"{self.escape(sure) + chr(10) if (sure := evidence.confidence_line(draft)) else ''}"
                    f"Reviewer note: {self.escape(private(draft.get('internal_summary') or '-'))}")
         from .. import verification  # it imports the dispatcher, which imports the connectors
 
@@ -423,6 +432,11 @@ class ChatBot(Connector):
         if note:
             quoted += f"\n_({', '.join(note)}: the console shows the full text)_"
         return self.markup(summary), self.markup(quoted)
+
+    def evidence_block(self, draft: dict[str, Any], limit: int) -> tuple[str, str] | None:
+        """(title, lines) of the strongest evidence, ready to post as it is: after the reply, above the buttons."""
+        shown = evidence.lines(draft.get("evidence"), hide=private, limit=limit, plain=self.plain, link=self.web_link)
+        return (f"Evidence ({len(evidence.rows(draft.get('evidence')))})", "\n".join(shown)) if shown else None
 
     async def decision(self, user: str, verb: str, draft_id: str, revision: int, note: str = "",
                        content_hash: str = "") -> tuple[bool, str]:
