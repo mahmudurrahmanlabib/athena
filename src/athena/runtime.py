@@ -150,7 +150,7 @@ class Athena:
         self.dispatcher = Dispatcher(self.db, config, self.policy, self.connectors, identity=self.identity)
         self.ctx.dispatcher = self.dispatcher
         self.ctx.runtime = self
-        self.supervisor = Supervisor(self.db, config, self.dispatcher)
+        self.supervisor = Supervisor(self.db, config, self.dispatcher, jev=self.jev)
         # What runs proactive work (PRD R17), and the remote MCP OAuth provider once web/remote_mcp.py installs it.
         self.background: Background | None = Background(self) if config.feature("background_work") else None
         self.remote_mcp: Any = None

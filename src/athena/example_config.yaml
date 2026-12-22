@@ -307,6 +307,7 @@ connectors:
 #   off_hours: true        # alone mode: per product, know when nobody is on shift (see off_hours: below)
 #   model_routing: true    # Sonnet drafts, Opus for heavy work and deep triage (see routing: above); drafts name their model
 #   model_ledger: true     # record every model call's tokens and cost; each case shows its trace and total cost (see prices: below)
+#   jev_supervisor: true   # Jev judges follow-ups, replies after a fix, stalls and ready-to-close; code decides (needs jev)
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.

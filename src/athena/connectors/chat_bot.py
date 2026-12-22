@@ -294,6 +294,8 @@ class ChatBot(Connector):
         if case is not None:
             channel, thread = await self.case_thread(case, channel)
         rows = [Row("", [Button("Close", CLOSE_ACTION, case["id"], style="primary")])] if kind == "ready_to_close" and case else None
+        if draft is None and case and case.get("judgments"):  # features.jev_supervisor; an approval card has its own line
+            text += f"\n{case['judgments']}"
         await self.post(channel, self.markup(self.escape(private(text))), thread=thread, draft=draft, rows=rows)
 
     async def case_thread(self, case: dict[str, Any], channel: str) -> tuple[str, str]:
@@ -348,6 +350,8 @@ class ChatBot(Connector):
             summary += f"\n{self.escape(private(checked))}"
         if draft.get("model"):  # which named model wrote it (features.model_routing)
             summary += f"\nWritten by: {self.escape(str(draft['model']))}"
+        if draft.get("judgments"):  # what Jev judged about the case (features.jev_supervisor)
+            summary += f"\n{self.escape(str(draft['judgments']))}"
         summary += self._ext(draft.get("case_link"))
         body = draft.get("body") or ""
         shown = private(body[:MAX_BODY])

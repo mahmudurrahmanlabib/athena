@@ -18,7 +18,7 @@ Athena reduces the seven-layer, eleven-agent design in the original brief to one
 2. **Policy lives in code.** `Policy.needs_human(level)` is checked when a tool is called (`Toolbox.call`) and again when anything is delivered (`Dispatcher._verify_authorization`).
 3. **An approval binds to bytes.** It records the draft revision and a SHA-256 hash of body, subject, channel, destination, and action. Any edit creates a new revision, and approvals expire after `approval_ttl_hours`.
 4. **Delivery is idempotent.** The `outbound.idempotency_key = <draft>:r<revision>` key is unique. A second execute returns the existing `sent` row. A send that never confirmed becomes `unknown` and is escalated to a human; it is never retried automatically.
-5. **The supervisor is deterministic.** Follow-ups, auto-close, first-response SLA, stalled cases, overdue engineering updates, and stuck deliveries all run without the model.
+5. **The supervisor is deterministic.** Follow-ups, ready-to-close marks, first-response SLA, stalled cases, overdue engineering updates, and stuck deliveries all run without the model. With `features.jev_supervisor`, Jev's typed answers feed it (see [The supervisor](#the-supervisor-jev-judges-code-decides)); without an answer it runs as before.
 6. **Resolution needs evidence.** `Supervisor.resolve()` rejects an empty evidence list. Follow-ups are scheduled only from a real resolution, and only fire while the case is still resolved.
 
 ## Case lifecycle
@@ -61,6 +61,28 @@ triaged once.
 `jev_triage: shadow` (athena.yaml) asks Jev and records its route next to what the Brain then did (`jev.shadow`:
 drafts made, marks set, whether they agree), and changes nothing anyone sees. Run it for the first days, then
 `jev_triage: on`. The default is `off`, and `features.jev` must be on for either.
+
+### The supervisor (Jev judges, code decides)
+
+The supervisor (`supervisor.py`) runs every tick on plain code: SLA clocks, follow-up and mark schedules, auto-assign
+(`assign.py`) and notices. With `features: {jev: true, jev_supervisor: true}`, Jev answers typed questions at the four
+points that turn on what people wrote (`jev_supervisor.py`, sprint task G), and code decides:
+
+| When | Jev is asked | Code does |
+|---|---|---|
+| A follow-up is due, after the code rules let it through | Is a follow-up useful? Did the fix work? | Not useful: no draft. The fix worked too: mark ready to close, and drop the other follow-up. Follow-up 2 held without a confirmed fix: the mark is scheduled as if it had gone out |
+| The mark is due (48 h after follow-up 2) | Is it ready to close? | Clearly not: no mark and no notice (audit `case.mark_held`) |
+| The customer wrote on a resolved case (asked on the next tick) | Did the fix work? Is it ready to close? | Both yes: mark ready to close and tell the team. The case stays reopened |
+| A stall alert is due | Who is it waiting on? Is the customer chasing? | Chasing: the alert says so. Waiting on the customer and not chasing: no alert today (audit `stall.held`) |
+
+Yes is above 0.7 and no is below 0.3. Anything between, and any time Jev can't answer (flag off, no key, over budget, an
+error), is the plain rule, unchanged. If the case moves on while Jev is answering, the answers are dropped. After one
+failed ask Jev isn't asked again until the next tick.
+
+Jev only holds back a draft or a notice, or adds a mark. It sends nothing, changes no status and closes nothing: a
+person closes (`closing.py`). Each answer is audited (`jev.judged`) and kept on the case with its confidence
+(`case.meta.judgments`); the case page and the chat cards show it as "Jev: chasing, 0.91". A new customer message clears
+them.
 
 ## Event contract
 

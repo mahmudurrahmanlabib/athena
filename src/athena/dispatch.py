@@ -772,12 +772,13 @@ class Dispatcher:
 
     def describe(self, d: Draft) -> dict[str, Any]:
         from . import verification  # it imports this module
-        title, link = "", None
+        title, link, judgments = "", None, ""
         if d.case_id:
             with self.db.session() as s:
                 case = s.get(Case, d.case_id)
                 title = case.title if case else ""
                 link = self.connectors.case_link(case) if case else None  # round 10: the ticket where it lives
+                judgments = self._judgments(case)
         out: dict[str, Any] = {
             "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "status": d.status,
             "level": d.required_level, "case_id": d.case_id, "case_title": title, "subject": d.subject, "body": d.body,
@@ -790,7 +791,15 @@ class Dispatcher:
         written = ((d.meta or {}).get("model") or {}).get("label")
         if written:  # the named model that wrote it ("Sonnet 5.5"), when the run was routed (model_router.py)
             out["model"] = written
+        if judgments:
+            out["judgments"] = judgments
         return out
+
+    def _judgments(self, case: Case | None) -> str:
+        """What Jev judged about the case, for a card ("Jev: chasing, 0.91"); empty while features.jev_supervisor is off."""
+        from . import jev_supervisor
+
+        return jev_supervisor.card_line(case) if case is not None and jev_supervisor.enabled(self.config) else ""
 
     def _headline(self, d: Draft) -> str:
         where = f" on {d.case_id}" if d.case_id else ""
@@ -804,9 +813,11 @@ class Dispatcher:
                 case = s.get(Case, case)
         if case is None:
             return None
+        judgments = self._judgments(case)
         return {"id": case.id, "title": case.title, "product": case.product, "product_id": case.product_id,
                 "severity": case.severity, "kind": case.kind, "status": case.status, "number": case.external_number,
-                "console_url": f"{self.config.web.public_url.rstrip('/')}/cases/{case.id}", "link": self.connectors.case_link(case)}
+                "console_url": f"{self.config.web.public_url.rstrip('/')}/cases/{case.id}", "link": self.connectors.case_link(case),
+                **({"judgments": judgments} if judgments else {})}
 
     async def notify_team(self, text: str, *, draft: dict[str, Any] | None = None, case: Case | str | None = None,
                           kind: str | None = None) -> None:
