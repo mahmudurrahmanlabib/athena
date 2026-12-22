@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..db import Case
 from ..events import InboundEvent
@@ -11,6 +12,12 @@ from .base import Connector, Delivery, register
 from .routing import Routes
 
 log = logging.getLogger("athena.telegram")
+
+
+def web_address(url: str) -> bool:
+    """A link Telegram takes on a button. It refuses the whole message for a local one (http://localhost:8080)."""
+    parts = urlsplit(url or "")
+    return parts.scheme in ("http", "https") and "." in (parts.hostname or "")
 
 
 @register
@@ -78,6 +85,8 @@ class Telegram(Connector):
                 {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"},
                 {"text": "✖️ Reject", "callback_data": f"r:{key}"},
             ]]}
+            if web_address(draft["console_url"]):  # as on Slack's card: editing happens in the console
+                markup["inline_keyboard"].append([{"text": "✏️ Edit in console", "url": draft["console_url"]}])
         elif case and (link := case.get("link")) and str(link.get("url") or "").startswith("http"):  # round 10
             text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
         if markup is None and case and case.get("id") and kind in CLOSE_KINDS:

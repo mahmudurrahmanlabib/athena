@@ -105,3 +105,14 @@ async def test_close_on_a_shift_start_card_is_a_persons_click(athena):
 
     assert await press(999) != "closed" and "not mapped" in calls[-1]["text"]
     assert await press(111) == "closed" and calls[-1]["text"].startswith("Closed")
+
+
+async def test_a_card_has_an_edit_button_that_opens_the_console(athena):
+    d = athena.dispatcher.create_draft(kind="reply", body="Hello", thread_key="t:9")
+    bot, calls = bot_for(athena, [-100])
+    for base, edit in (("https://athena.example.com", True), ("http://localhost:8080", False)):  # Telegram refuses a local link
+        athena.config.web.public_url = base
+        await bot.notify("Approval needed", draft=athena.dispatcher.describe(d), kind="approval")
+        rows = calls[-1]["reply_markup"]["inline_keyboard"]
+        assert len(rows[0]) == 2
+        assert rows[1:] == ([[{"text": "✏️ Edit in console", "url": f"{base}/drafts/{d.id}"}]] if edit else [])

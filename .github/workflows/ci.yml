@@ -15,8 +15,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  gate:  # a push to a branch with an open pull request is tested by that pull request: once, not twice
     if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      run: ${{ steps.pr.outputs.run }}
+    steps:
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BRANCH: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          run=true
+          if [ "$EVENT" = push ] && [ "$REF" != refs/heads/main ]; then
+            # No answer means the tests run: a doubt never skips them.
+            open=$(gh pr list -R "$REPO" --head "$BRANCH" --state open --json number,isCrossRepository \
+                     --jq '[.[] | select(.isCrossRepository | not)] | length') || open=0
+            [ "${open:-0}" -gt 0 ] && run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: gate
+    if: github.event_name != 'schedule' && needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -38,7 +65,8 @@ jobs:
       - run: pytest -q -n auto
 
   webui:  # the chat app in webui/ (Athena's copy of AgentWebUI) keeps its own package and tests
-    if: github.event_name != 'schedule'
+    needs: gate
+    if: github.event_name != 'schedule' && needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
