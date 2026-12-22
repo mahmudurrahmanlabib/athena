@@ -6,7 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PLAYWRIGHT_B
 
 WORKDIR /app
 COPY requirements.lock ./
-RUN pip install --require-hashes -r requirements.lock \
+# libatomic1: Playwright's own Node needs it, and the slim image doesn't have it.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+ && pip install --require-hashes -r requirements.lock \
  && playwright install --with-deps --only-shell chromium \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --no-create-home --uid 10001 browser
