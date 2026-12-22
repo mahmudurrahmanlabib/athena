@@ -334,9 +334,11 @@ function Notifications() {
 
 function DefaultTarget() {
   const config = useStore((s) => s.config);
-  const [value, setValue] = useState(defaultTarget());
+  useStore((s) => s.chatPrefs?.hiddenProviders); // hiding the first one on the list moves a default nobody picked
+  const [, setPicked] = useState(null);
+  const value = defaultTarget();
   const all = targets(config);
-  return html`<select class="sel" style="width: 280px" aria-label="Default for new chats" value=${value} onChange=${(e) => { setValue(e.target.value); local.set('defaultTarget', e.target.value); store.set({ draftTarget: e.target.value }); toast('New chats start with it.'); }}>
+  return html`<select class="sel" style="width: 280px" aria-label="Default for new chats" value=${value} onChange=${(e) => { local.set('defaultTarget', e.target.value); setPicked(e.target.value); store.set({ draftTarget: e.target.value }); toast('New chats start with it.'); }}>
     ${all.map((t) => html`<option value=${t.value}>${t.kind === 'agent' ? `Agent · ${t.name}` : `${t.model.provider_name} · ${t.name}`}</option>`)}</select>`;
 }
 

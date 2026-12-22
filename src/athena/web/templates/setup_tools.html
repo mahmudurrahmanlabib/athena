@@ -48,7 +48,7 @@
 {% call ui.callout(tone='warn' if changes.lowered or changes.on_alone or changes.default_lower else 'info', title='Not saved yet. Check what this ' ~ ('lowers' if changes.lowered else 'changes') ~ ', then press ' ~ save ~ ' again.' if draft.asked else draft.note, role='alert' if draft.asked else 'status') %}
   {% set risky = changes.lowered|selectattr('hint', 'equalto', 'destructive')|list|length %}
   {% if changes.lowered %}<span>{% if changes.lowered|length == 1 %}1 tool loses a reviewer{% else %}{{ changes.lowered|length }} tools lose a reviewer{% endif %}{% if risky %}, {{ risky }} of them destructive{% endif %}: Athena could use {{ 'it' if changes.lowered|length == 1 else 'them' }} with fewer people saying yes first.</span>
-  <details class="lowered"{% if changes.lowered|length <= 8 %} open{% endif %}><summary>Which ones</summary>
+  <details class="lowered"{% if risky or changes.lowered|length <= 8 %} open{% endif %}><summary>Which ones</summary>
     <ul>{% for r in changes.lowered %}<li><span class="mono">{{ r.name }}</span>{% if r.hint == 'destructive' %} {{ ui.tag('destructive', 'bad') }}{% endif %} <span>L{{ r.was }} → L{{ r.level }} · {{ r.from_people }} → {{ r.to_people }}{% if not r.allowed %} · turned off now{% endif %}</span></li>{% endfor %}</ul>
   </details>{% elif changes.levels %}<span>No tool loses a reviewer.</span>{% endif %}
   {% if changes.on_alone %}<span>{{ changes.on_alone }} of the tools turned on run{{ 's' if changes.on_alone == 1 }} without asking anyone.</span>{% endif %}
@@ -74,7 +74,7 @@
       <option value="on">On</option>
       <option value="off">Off</option>
     </select></label>
-    <button class="sm" form="{{ form_id }}" formaction="{{ action }}#change" name="do" value="bulk">Preview</button>
+    <button class="sm" form="{{ form_id }}" formaction="{{ action }}#change" name="do" value="bulk" aria-label="Preview the change to many tools">Preview</button>
   </div>
   {% if hand %}<label class="check"><input type="checkbox" name="bulk_by_hand" value="1" form="{{ form_id }}"> Also change the {{ hand }} level{{ 's' if hand != 1 }} set by hand</label>{% endif %}
   <p class="field-hint" id="many-match" data-tool-matches role="status">Nothing is saved until you press {{ save }}.</p>
@@ -92,7 +92,7 @@
       <option value="later">Only tools added later</option>
       {% if rows %}<option value="all">All {{ rows|length }}, by hand too</option>{% endif %}
     </select></label>
-    <button class="sm" form="{{ form_id }}" formaction="{{ action }}#change" name="do" value="default">Preview</button>
+    <button class="sm" form="{{ form_id }}" formaction="{{ action }}#change" name="do" value="default" aria-label="Preview the default level">Preview</button>
   </div>
   <input type="hidden" name="new_default" value="{{ default }}" form="{{ form_id }}">
   {% endif %}

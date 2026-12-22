@@ -342,6 +342,18 @@ def test_a_preview_counts_the_destructive_tools_that_lose_a_reviewer(hosting):
     assert "4 tools lose a reviewer, 1 of them destructive:" in page
 
 
+def test_each_preview_button_says_what_it_previews(hosting):
+    page = hosting.get("/setup/tools?server=hosting").text
+    assert 'aria-label="Preview the change to many tools"' in page and 'aria-label="Preview the default level"' in page
+
+
+def test_a_long_preview_opens_its_list_when_a_destructive_tool_is_on_it(hosting):
+    mcp_store.connection(hosting.athena, "hosting").tools = [*TOOLS, *(tool_called(f"change_{n}") for n in range(9))]
+    page = hosting.post(URL, data={**table(hosting, saved(hosting)), "do": "bulk", "bulk_to": "0"}).text
+    assert "13 tools lose a reviewer, 1 of them destructive:" in page
+    assert '<details class="lowered" open>' in page
+
+
 def test_the_page_says_what_each_level_means_above_the_tools(hosting):
     page = hosting.get("/setup/tools?server=hosting").text
     words = page.index("Who says yes before Athena uses a tool: <b>L0–L2</b> no reviewer")
