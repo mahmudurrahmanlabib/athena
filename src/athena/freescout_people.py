@@ -167,7 +167,8 @@ def save_server(athena: Athena, *, url: str, token: str = "", by: str) -> Server
         row["token"] = athena.secret_box.encrypt(token)
     elif not row.get("token") and not os.environ.get(ENV_TOKEN, "").strip():
         raise ConnectError("Paste freescout-mcp's access token (its MCP_TOKEN).")
-    row["url"] = url
+    if row.get("url") or is_admin(athena.identity, by):  # else it stays FREESCOUT_MCP_URL's, and follows the operator's next one
+        row["url"] = url
     athena.db.kv_set(NS, "server", row)
     athena.db.kv_set(NS, "server_test", None)
     athena.db.audit(athena.config.organization_id, by, "freescout_people.server", url=url, token_changed=bool(token))
@@ -175,6 +176,12 @@ def save_server(athena: Athena, *, url: str, token: str = "", by: str) -> Server
 
 
 def clear_server(athena: Athena, *, by: str) -> None:
+    """Forget the saved address and token. FREESCOUT_MCP_URL then counts again, so where it names another address only an
+    Admin removes the saved one: people's own FreeScout sign-ins would go there."""
+    env_url = os.environ.get(ENV_URL, "").strip()
+    if env_url and env_url != server(athena).url and not is_admin(athena.identity, by):
+        raise ConnectError(f"Only an Admin removes this: {ENV_URL} names another address, and people's own FreeScout "
+                           "sign-ins would go there.")
     athena.db.kv_set(NS, "server", None)
     athena.db.kv_set(NS, "server_test", None)
     athena.db.audit(athena.config.organization_id, by, "freescout_people.server_removed")

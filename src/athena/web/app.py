@@ -27,7 +27,7 @@ from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
 from ..events import InboundEvent
-from ..identity import GONE_WORDS, Principal, actor_role, normalize_role, read_only, read_only_words
+from ..identity import Principal, read_only, read_only_words
 from ..investigations import evidence_view
 from ..knowledge import NO_PRODUCT
 from ..reports import metrics
@@ -43,7 +43,7 @@ from . import overview as overview_web
 from . import posting as posting_web
 from . import products as products_web
 from . import releases as releases_web
-from .auth import WebAuth
+from .auth import CheckOnArrival, WebAuth
 from .automation_api import automation_router
 from .autosend_api import autosend_router
 from .chat import WebChat
@@ -80,6 +80,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         await athena.stop()
 
     app = FastAPI(title="Athena", lifespan=lifespan, docs_url="/api/docs")
+    app.add_middleware(CheckOnArrival)  # first, so it is the innermost
     if athena.config.web.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=athena.config.web.cors_origins, allow_credentials=True,
                            allow_methods=["GET", "POST"], allow_headers=["authorization", "content-type"])
@@ -150,13 +151,6 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     def check_csrf(r: Reviewer, token: str) -> None:
         if not hmac.compare_digest(csrf(r), token or ""):
             raise HTTPException(403, "bad CSRF token; reload the page")
-        # The form has arrived now. The route decided what this person may do before that, by the role they had then.
-        if auth.on:
-            role = actor_role(athena.identity, r.id)
-            if role is None:
-                raise HTTPException(403, GONE_WORDS)
-            if role != normalize_role(r.role):
-                raise HTTPException(403, "your role changed while this was being sent, so nothing was saved: reload the page")
 
     def intake_auth(request: Request) -> None:
         token = athena.config.web.intake_token

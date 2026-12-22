@@ -155,8 +155,9 @@ approved replies. On top of it, each support agent, Lead and Admin can connect *
 (`freescout_people.py`), through one shared [freescout-mcp](https://github.com/ma-04/freescout-mcp) in HTTP mode.
 
 - **Team side, once.** Settings → Connections → FreeScout → *People's own FreeScout access*: the freescout-mcp address
-  (its `/mcp` endpoint, only an Admin sets or changes it) and its `MCP_TOKEN`, encrypted with the server key (kv `freescout_people`/`server`). Without them
-  Athena reads `FREESCOUT_MCP_URL` and `FREESCOUT_MCP_TOKEN` from its environment. *Test* is `GET /healthz`, then an MCP
+  (its `/mcp` endpoint) and its `MCP_TOKEN`, encrypted with the server key (kv `freescout_people`/`server`). Without them
+  Athena reads `FREESCOUT_MCP_URL` and `FREESCOUT_MCP_TOKEN` from its environment. Only an Admin sets or changes the
+  address, or removes it where `FREESCOUT_MCP_URL` names another one; a Lead may save a new token for the same address. *Test* is `GET /healthz`, then an MCP
   `initialize` with the token and nobody's FreeScout sign-in (freescout-mcp answers "Missing FreeScout identity" once
   the token is right). docker-compose.yml's `freescout-mcp` profile runs it next to Athena (docs/DEPLOYMENT.md).
 - **Each person.** Your accounts (`/account/ai`, beside Connect your AI) and the first-day step `/welcome/freescout`

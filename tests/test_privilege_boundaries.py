@@ -958,23 +958,21 @@ def test_a_lead_cannot_declare_an_n8n_workflow_that_sends_an_admins_secret(home)
 
 @pytest.fixture
 def leaves_while_posting(monkeypatch):
-    """`arm(fn)`: the next form post runs fn once its body has arrived, after the route checked who is asking."""
+    """`arm(fn)`: the next request with a body runs fn while that body is on its way, after the route checked who is asking."""
     from starlette.requests import Request
 
     armed: list = []
-    original = Request.form
+    original = Request.stream
 
-    def form(self, **kw):
-        async def read():
-            data = await original(self, **kw)
-            while armed:
-                armed.pop()()
-            return data
-        return read()
+    async def stream(self):
+        while armed:
+            armed.pop()()
+        async for chunk in original(self):
+            yield chunk
 
-    monkeypatch.setattr(Request, "form", form)
+    monkeypatch.setattr(Request, "stream", stream)
     yield armed.append
-    assert not armed, "no form arrived"
+    assert not armed, "no body arrived"
 
 
 def gone(athena: Athena, user_id: str, how: str) -> None:
@@ -1937,3 +1935,135 @@ def test_a_lead_cannot_send_the_teams_freescout_token_or_peoples_sign_ins_to_ano
         assert "error=" in save(theirs) and asked == [ours]  # the operator's own token, from .env
     finally:
         lead.__exit__(None, None, None)
+
+
+# ----- what the sender lost while a request was arriving -----------------------------------------------------------------
+
+
+@pytest.fixture
+def desk(home):
+    """An install with an Admin (ada), a Lead (lee), a product and a case of it."""
+    from athena.db import Case, Product
+
+    (home / "athena.yaml").write_text(YAML.format(data=home / "data").replace("accounts: true", "accounts: true, product_onboarding: true"))
+    athena = configured(home)
+    signed_in(athena, "ada@example.com", "admin").__exit__(None, None, None)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    with athena.db.session() as s:
+        s.add(Product(slug="orbit", name="Orbit"))
+        s.commit()
+    product = athena.products.find("orbit")
+    with athena.db.session() as s:
+        s.add(Case(id="case_1", org_id="t", kind="customer", title="Held", status="new", product="Orbit", product_id=product.id))
+        s.commit()
+    yield athena, lead, product
+    lead.__exit__(None, None, None)
+
+
+def loses(athena: Athena, how: str) -> None:
+    ada, lee = (athena.accounts.by_email(e).id for e in ("ada@example.com", "lee@example.com"))
+    if how == "signed out":
+        athena.accounts.revoke_sessions(lee, by=ada)
+    elif how == "permission":
+        off = {k: False for k in ("work_cases", "connections", "people", "knowledge") if k in athena.permissions.read()["lead"].perms}
+        athena.permissions.save({"lead": {"perms": off}}, actor=athena.identity.get(ada))
+    else:
+        gone(athena, lee, how)
+
+
+@pytest.mark.parametrize("how", ["deleted", "demoted", "signed out", "permission"])
+@pytest.mark.parametrize("path", ["/api/cases/case_1/assign", "/api/chat", "/api/me/freescout", "/settings/connections/freescout/people/remove"])
+def test_a_request_stops_when_its_sender_lost_the_right_while_it_arrived(desk, leaves_while_posting, path, how):
+    athena, lead, _ = desk
+    lee = athena.accounts.by_email("lee@example.com").id
+    form = path.startswith("/settings")
+    data = {"token": token_of(lead)} if form else {"user": lee, "email": "l@example.com", "password": "fake",
+                                                   "messages": [{"role": "user", "parts": [{"type": "text", "text": "hi"}]}]}
+    leaves_while_posting(lambda: loses(athena, how))
+    r = lead.post(path, follow_redirects=False, **({"data": data} if form else {"json": data}))
+    assert r.status_code == 403, r.text
+    assert "while this was being sent" in r.text or "your account was removed" in r.text
+    from athena.db import Case
+
+    with athena.db.session() as s:
+        assert s.get(Case, "case_1").assignee is None
+
+
+def test_a_request_goes_through_when_its_sender_only_gained(desk, leaves_while_posting):
+    athena, lead, _ = desk
+    lee = athena.accounts.by_email("lee@example.com").id
+    ada = athena.identity.get(athena.accounts.by_email("ada@example.com").id)
+    athena.permissions.save({"lead": {"perms": {"people": False}}}, actor=ada)
+    leaves_while_posting(lambda: athena.permissions.save({"lead": {"perms": {"people": True}}}, actor=ada))
+    assert lead.post("/api/cases/case_1/assign", json={"user": lee}).status_code != 403
+
+
+@pytest.mark.parametrize("path", ["auto-send", "title", "projects", "reset-password"])
+def test_a_lead_changes_nobody_made_an_admin_while_the_form_arrived(desk, leaves_while_posting, path):
+    athena, lead, _ = desk
+    sam = athena.accounts.create(email="sam@example.com", name="Sam", role="engineer", by=CLI, password=PW, must_change=False)[0].id
+    before = athena.accounts.get(sam)
+    data = {"token": token_of(lead), "permitted": "on", "name": "Changed", "title": "Changed"}
+    leaves_while_posting(lambda: athena.accounts.update(sam, by=CLI, role="admin"))
+    r = lead.post(f"/settings/users/{sam}" + ("" if path == "title" else f"/{path}"), data=data, follow_redirects=False)
+    after = athena.accounts.get(sam)
+    assert r.status_code == 403, r.text
+    assert (after.name, after.password_hash) == (before.name, before.password_hash)
+
+
+def test_a_logo_found_on_a_slow_page_is_not_saved_for_someone_demoted_meanwhile(desk, monkeypatch):
+    from types import SimpleNamespace
+
+    from athena.web import products as web_products
+
+    athena, lead, product = desk
+
+    async def find_logo(*_a, **_k):
+        loses(athena, "demoted")
+        return SimpleNamespace(data=b"x", image_url="https://slow.example/logo.png")
+
+    monkeypatch.setattr(web_products, "find_logo", find_logo)
+    monkeypatch.setattr(web_products, "save_logo", lambda *_a: "logos/x.png")
+    r = lead.post(f"/products/{product.id}/logo", follow_redirects=False,
+                  data={"token": token_of(lead), "action": "find", "brand_guidelines_url": "https://slow.example"})
+    assert r.status_code == 403 and not (athena.products.get(product.id).settings or {}).get("logo")
+
+
+def test_files_after_the_one_being_read_are_not_added_for_someone_demoted_meanwhile(desk, monkeypatch):
+    athena, lead, product = desk
+    original, names = athena.sources.import_upload, []
+
+    async def import_upload(product_id, name, *a, **k):
+        names.append(name)
+        entry = await original(product_id, name, *a, **k)
+        loses(athena, "demoted")
+        return entry
+
+    monkeypatch.setattr(athena.sources, "import_upload", import_upload)
+    r = lead.post("/knowledge/upload", data={"token": token_of(lead), "product_id": product.id}, follow_redirects=False,
+                  files=[("files", ("one.md", b"# One\n\nfirst")), ("files", ("two.md", b"# Two\n\nsecond"))])
+    assert r.status_code == 403 and names == ["one.md"]
+
+
+def test_a_lead_neither_switches_nor_pins_the_operators_freescout_address(home, monkeypatch):
+    from athena import freescout_people as fsp
+
+    ours, env, moved = "https://fs.example.com/mcp", "https://old.example.com/mcp", "https://new.example.com/mcp"
+    monkeypatch.setenv(fsp.ENV_URL, env)
+    monkeypatch.setenv(fsp.ENV_TOKEN, "e" * 40)
+    athena = configured(home)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    lee = athena.accounts.by_email("lee@example.com").id
+    try:
+        fsp.save_server(athena, url=ours, token="a" * 40, by=CLI)
+        r = lead.post("/settings/connections/freescout/people/remove", data={"token": token_of(lead)}, follow_redirects=False)
+        assert "error=Only" in r.headers["location"] and fsp.server(athena).url == ours
+    finally:
+        lead.__exit__(None, None, None)
+    fsp.clear_server(athena, by=CLI)
+    fsp.save_server(athena, url=env, token="b" * 40, by=lee)
+    assert fsp.server(athena).token == "b" * 40
+    fsp.clear_server(athena, by=lee)  # back to .env's token, at the same address
+    fsp.save_server(athena, url=env, by=lee)
+    monkeypatch.setenv(fsp.ENV_URL, moved)
+    assert fsp.server(athena).url == moved  # the operator's move counts

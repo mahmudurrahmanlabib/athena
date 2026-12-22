@@ -509,16 +509,16 @@ def test_an_admin_gone_while_their_form_arrives_allows_no_public_repository(cons
     accounts.create(email="second@example.com", name="Second", role="admin", by=CLI, password=GOOD, must_change=False)
     second = signed_in("second@example.com")
     data = {"token": token(second), "store": "on", "store_folder": "kb", "store_public": "on"}
-    original = Request.form
+    original = Request.stream
 
-    async def form(self, **kw):
-        got = await original(self, **kw)
+    async def stream(self):
         who = accounts.by_email("second@example.com")
         if who is not None and who.role == "admin":
             accounts.delete(who.id, by=CLI) if how == "deleted" else accounts.update(who.id, by=CLI, role="lead")
-        return got
+        async for chunk in original(self):
+            yield chunk
 
-    monkeypatch.setattr(Request, "form", form)
+    monkeypatch.setattr(Request, "stream", stream)
     r = second.post(f"/knowledge/sources/{src.id}/settings", data=data, follow_redirects=False)
     assert r.status_code == 403
     settings = athena.sources.get(src.id).settings or {}
