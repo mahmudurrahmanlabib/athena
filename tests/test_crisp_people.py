@@ -111,7 +111,7 @@ def test_crisps_official_server_cannot_message_a_visitor_without_approval(admin,
     # A restart reads it back through the guard as well.
     again = Athena(make_config(tmp_path, features=dict(athena.config.features), reviewers=[]), client=FakeClient([]))
     cfg = next(m for m in again.config.mcp_servers if m.name == "crisp")
-    assert cfg.levels == {"send_conversation_message_text": 3, "send_conversation_message_note": 2}
+    assert cfg.levels == {**want, "send_conversation_message_note": 2}  # the ones left out are off, at the level they had
 
 
 def test_a_level_stored_below_the_crisp_guard_is_read_back_raised(tmp_path):

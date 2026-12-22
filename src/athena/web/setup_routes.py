@@ -34,7 +34,7 @@ from ..redact import forget_known
 from ..secretbox import SecretBoxError
 from ..setup import KNOWN_MODELS, STEPS, WIZARD, WIZARD_IDS, announce_token
 from ..tooling import ToolContext
-from . import brands
+from . import brands, tool_levels
 from .ui import ICONS, SettingsLink, add_settings_link, route_exists
 
 if TYPE_CHECKING:
@@ -680,13 +680,36 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     def taken() -> set[str]:
         return {m.name for m in athena.config.mcp_servers} | {s["name"] for s in setup.mcp.list()}
 
-    def tool_rows(infos: list[mcp_store.ToolInfo], cfg: McpServerConfig | None) -> list[dict[str, Any]]:
+    def tool_rows(infos: list[mcp_store.ToolInfo], cfg: McpServerConfig | None, by_hand: set[str] | None = None) -> list[dict[str, Any]]:
         rows = []
         for t in infos:
             allowed = cfg is None or cfg.allow is None or t.name in cfg.allow
             level = cfg.levels.get(t.name, cfg.level) if cfg is not None else t.suggested
-            rows.append({**vars(t), "allowed": allowed, "level": level})
+            rows.append({**vars(t), "allowed": allowed, "level": level, "was": level, "was_allowed": allowed,
+                         "by_hand": t.name in (by_hand or ()), "bulk": False})
         return rows
+
+    def reviewers(level: int) -> int:
+        """How many people approve a call at this level."""
+        return athena.policy.approvals_required(level) if athena.policy.needs_human(level) else 0
+
+    def server_rows(cfg: McpServerConfig) -> list[dict[str, Any]]:
+        """A running server's tools as they are saved."""
+        conn, stored = mcp_store.connection(athena, cfg.name), setup.mcp.get(cfg.name)
+        infos = mcp_store.tool_infos(conn.tools, cfg.level, cfg.url) if conn else []
+        return tool_rows(infos, cfg, mcp_store.set_by_hand(stored, infos) if stored else None)
+
+    async def read_draft(request: Request, rows: list[dict[str, Any]], cfg: McpServerConfig) -> tuple[tool_levels.Draft, bool]:
+        """The posted tool table, with the bulk change it asks for applied; and whether to save it now. A bulk change
+        that was filled in but not previewed is previewed, never skipped."""
+        raw = await request.form()
+        draft = tool_levels.Draft.read(raw, rows, url=cfg.url, default=cfg.level, reviewers=reviewers)
+        to, do = str(raw.get("bulk_to") or ""), raw.get("do")
+        if do == "bulk" or to:
+            draft.set_many(to, names=str(raw.get("bulk_names") or ""), by_hand_too=bool(raw.get("bulk_by_hand")))
+            return draft, False
+        draft.asked = draft.must_show()
+        return draft, not draft.asked
 
     def tally(rows: list[dict[str, Any]]) -> dict[str, int]:
         on = [r for r in rows if r["allowed"]]
@@ -694,28 +717,30 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         return {"total": len(rows), "allowed": len(on), "reviewer": sum(1 for r in needs if r["level"] < 5),
                 "two": sum(1 for r in on if r["level"] >= 5)}
 
-    def tools_page(request: Request, p: Principal, status: int = 200, **ctx: Any) -> HTMLResponse:
+    def tools_page(request: Request, p: Principal, status: int = 200, draft: tool_levels.Draft | None = None,
+                   server: str | None = None, origins: Any = ..., **ctx: Any) -> HTMLResponse:
+        """`draft`: a tool table posted but not saved, for `server`, or for the server under review when that is None."""
         q = request.query_params
         runs = "command" if q.get("runs") == "command" else "url"
         preset = MCP_PRESETS.get(q.get("preset", ""))
         review = None
-        if q.get("review") == "1":
+        if q.get("review") == "1" or (draft is not None and server is None):
             found = setup.mcp.pending(p.id)
             if found:
                 cfg, infos = found
-                rows = tool_rows(infos, None)
+                rows = draft.rows if draft else tool_rows(infos, None)
                 review = {"name": cfg.name, "url": cfg.url, "level": cfg.level, "headers": sorted(cfg.headers), "tools": rows,
                           "tally": tally(rows)}
         editing = None
-        name = q.get("server")
+        name = server or q.get("server")
         if name:
             cfg = next((m for m in athena.config.mcp_servers if m.name == name), None)
             if cfg is None:
                 raise HTTPException(404, "no such MCP server")
             conn = mcp_store.connection(athena, name)
-            rows = tool_rows(mcp_store.tool_infos(conn.tools, cfg.level), cfg) if conn else []
+            rows = draft.rows if draft else server_rows(cfg)
             editing = {"name": name, "url": cfg.url, "stored": setup.mcp.get(name) is not None, "running": conn is not None,
-                       "tools": rows, "tally": tally(rows), "level": cfg.level, "origins": cfg.origins}
+                       "tools": rows, "tally": tally(rows), "level": cfg.level, "origins": cfg.origins if origins is ... else origins}
         snippet = None
         if runs == "command" and q.get("command"):
             cmd_name = re.sub(r"[^a-z0-9_-]", "", (q.get("name") or "").lower())[:40] or "tools"
@@ -727,7 +752,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                                  "    # env: {API_KEY: ${MY_SERVICE_API_KEY}}   # secrets go in .env, referenced like this"])
         return render(request, p, "setup_tools.html", "tools", status=status, servers=servers(), runs=runs, preset=preset,
                       presets=MCP_PRESETS, review=review, editing=editing, snippet=snippet, remote_on=athena.remote_mcp is not None,
-                      origin_choices=mcp_store.ORIGIN_CHOICES, **ctx)
+                      origin_choices=mcp_store.ORIGIN_CHOICES, draft=draft, changes=draft.changes if draft else None,
+                      level_people=[tool_levels.people(reviewers(n)) for n in range(6)], level_reviewers=[reviewers(n) for n in range(6)], **ctx)
 
     @app.get("/setup/tools", response_class=HTMLResponse, include_in_schema=False)
     async def setup_tools(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
@@ -749,16 +775,6 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         setup.mcp.stash(p.id, cfg, mcp_store.tool_infos(tools, level))
         return RedirectResponse("/setup/tools?review=1#review", status_code=303)
 
-    async def chosen_tools(request: Request, names: list[str]) -> tuple[list[str], dict[str, int]]:
-        raw = await request.form()
-        allow = [n for n in raw.getlist("allow") if n in names]
-        levels = {}
-        for n in names:
-            v = raw.get(f"level:{n}")
-            if isinstance(v, str) and v.isdigit() and 0 <= int(v) <= 5:
-                levels[n] = int(v)
-        return allow, levels
-
     @app.post("/setup/tools/add", include_in_schema=False)
     async def setup_tools_add(request: Request, p: Principal = Depends(admin)) -> Response:
         await form(request, p)
@@ -766,10 +782,13 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         if found is None:
             return go("/setup/tools", "that server's tool list expired; find its tools again")
         cfg, infos = found
-        allow, levels = await chosen_tools(request, [t.name for t in infos])
-        cfg = cfg.model_copy(update={"allow": allow, "levels": levels})
+        draft, save = await read_draft(request, tool_rows(infos, None), cfg)
+        if not save:
+            return tools_page(request, p, status=422 if draft.error else 200, draft=draft)
+        new = draft.stored()
+        cfg = cfg.model_copy(update={"allow": new["allow"], "levels": new["levels"]})
         try:
-            setup.mcp.add(cfg, by=p.id, taken=taken())
+            setup.mcp.add(cfg, by=p.id, taken=taken(), by_hand=new["by_hand"], lost_reviewer=new["lost_reviewer"])
         except mcp_store.McpStoreError as e:
             return go("/setup/tools", str(e))
         setup.mcp.drop_pending(p.id)
@@ -784,23 +803,31 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     @app.post("/setup/tools/{name}/tools", include_in_schema=False)
     async def setup_tools_edit(name: str, request: Request, p: Principal = Depends(admin)) -> Response:
         await form(request, p)
-        conn = mcp_store.connection(athena, name)
-        if setup.mcp.get(name) is None or conn is None:
+        cfg = next((m for m in athena.config.mcp_servers if m.name == name), None)
+        if setup.mcp.get(name) is None or cfg is None or mcp_store.connection(athena, name) is None:
             return go("/setup/tools", f"{name} isn't running or wasn't added here")
-        allow, levels = await chosen_tools(request, [t.name for t in conn.tools])
+        draft, save = await read_draft(request, server_rows(cfg), cfg)
         raw = await request.form()
         origins: list[str] | None | object = ...  # a form without the "Offered to" boxes leaves them as they were
         if raw.get("origins_shown"):
             picked = [o for o in raw.getlist("origins") if isinstance(o, str)]
             origins = None if set(picked) >= set(mcp_store.ORIGIN_CHOICES) else picked
+        if not save:
+            return tools_page(request, p, status=422 if draft.error else 200, draft=draft, server=name, origins=origins)
         try:
-            setup.mcp.set_tools(name, allow=allow, levels=levels, by=p.id, origins=origins)
+            setup.mcp.set_tools(name, **draft.stored(), by=p.id, origins=origins)
         except mcp_store.McpStoreError as e:
             return go("/setup/tools", str(e), server=name)
         athena.apply_setup()
         cfg = next(m for m in athena.config.mcp_servers if m.name == name)
         mcp_store.retool(athena, cfg)
         return go("/setup/tools", done=f"saved:{name}")
+
+    @app.get("/setup/tools/add", include_in_schema=False)
+    @app.get("/setup/tools/{name}/tools", include_in_schema=False)
+    async def setup_tools_reload(name: str = "", p: Principal = Depends(admin)) -> Response:
+        """A preview is the answer to a POST; opening its address again goes back to the saved tools."""
+        return go("/setup/tools", server=name) if name else go("/setup/tools", review="1")
 
     @app.post("/setup/tools/{name}/start", include_in_schema=False)
     async def setup_tools_start(name: str, request: Request, p: Principal = Depends(admin)) -> Response:

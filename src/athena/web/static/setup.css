@@ -136,6 +136,19 @@ a.side-link { display: flex; align-items: center; gap: 12px; font-size: 14px; li
 /* the count and Save / Add server: on screen however long the tool list is */
 .tools-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap;
   margin: 0 -12px 12px; padding: 12px; border-radius: 14px; background: var(--pop); border: 1px solid var(--line); }
+.tools-count { display: flex; flex-direction: column; gap: 2px; }
+.tools-pending { font-size: 13px; font-weight: 600; color: var(--warn-tx); }
+.tools-pending:empty { display: none; }
+.many { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; padding: 16px; border-radius: var(--r-input); background: var(--well); border: 1px solid var(--line); scroll-margin-top: 16px; }
+.many:focus { outline: none; }  /* focused only as a link target, so a screen reader starts here after a preview */
+.many h3 { margin: 0; font-size: 15px; }
+.many-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.many-row > .field { flex: 1 1 200px; }
+.many-row > button { min-height: 48px; }
+.many .check { font-size: 14px; }
+.lowered > summary { cursor: pointer; font-weight: 600; }
+.lowered ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.lowered li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 .tool-list input { scroll-margin: 120px 0 24px; }  /* tabbing back up never leaves the focus under the bar */
 .tool-row { gap: 10px 14px; }
 .tool-row .row-main { flex: 1 1 220px; }
@@ -206,6 +219,7 @@ a.side-link { display: flex; align-items: center; gap: 12px; font-size: 14px; li
   .hats { grid-template-columns: minmax(0, 1fr); }
   .provider-grid, .bg-modes, .where-choices { grid-template-columns: minmax(0, 1fr); }
   .frow-inline .frow-label { width: 100%; }
+  .many-row > .field, .many-row > button { flex: 1 1 100%; }
   /* the label takes the whole line, so the field needs one too: at `flex: 1` it shrank to nothing beside it */
   .form-rows > .frow > input, .form-rows > .frow > select { flex-basis: 100%; }
   .created-list .secret { width: 100%; }

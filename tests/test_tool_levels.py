@@ -1,0 +1,214 @@
+"""Setup → Tools & MCP, many tools at once: what a bulk change does, what it says first, and what it leaves alone."""
+
+from __future__ import annotations
+
+import re
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from athena import mcp_store
+from athena.config import McpServerConfig
+from athena.connectors.mcp import McpConnection
+from athena.db import AuditEvent
+from athena.web.tool_levels import matcher
+from test_setup_wizard import PW, csrf_of, fresh, schema, signed_in
+
+
+def tool_called(name: str, read_only: bool = False, destructive: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(name=name, description=name.replace("_", " "), input_schema=schema(),
+                           annotations=SimpleNamespace(readOnlyHint=read_only, destructiveHint=destructive))
+
+
+TOOLS = [tool_called(f"list_{n}", read_only=True) for n in ("sites", "users")] \
+    + [tool_called(f"update_{n}") for n in ("site", "user", "plan")] \
+    + [tool_called("delete_site", destructive=True)]
+URL = "/setup/tools/hosting/tools"
+
+
+@pytest.fixture
+def hosting(tmp_path, monkeypatch):
+    async def fake_open(self, timeout: float = 30.0) -> None:
+        self.tools = list(TOOLS)
+
+    monkeypatch.setattr(McpConnection, "open", fake_open)
+    athena = fresh(tmp_path, monkeypatch)
+    c = signed_in(athena)
+    c.athena, c.csrf = athena, csrf_of(c.get("/setup/tools").text)
+    c.post("/setup/tools/check", data={"token": c.csrf, "name": "hosting", "url": "https://mcp.example.com/mcp", "level": "3"})
+    r = c.post("/setup/tools/add", data=table(c, None), follow_redirects=False)
+    assert "added" in r.headers["location"], r.text
+    yield c
+    c.__exit__(None, None, None)
+
+
+def table(c: TestClient, stored: dict | None, **changes: str) -> dict:
+    """The whole table as the page posts it: every tool on, at its saved level unless `changes` says otherwise."""
+    levels = stored["levels"] if stored else {"list_sites": 1, "list_users": 1, "update_site": 3, "update_user": 3, "update_plan": 3,
+                                              "delete_site": 5}
+    return {"token": c.csrf, "do": "save", "allow": list(levels), **{f"level:{t}": str(n) for t, n in levels.items()},
+            **{f"level:{t}": v for t, v in changes.items()}}
+
+
+def saved(c: TestClient) -> dict:
+    return c.athena.setup.mcp.get("hosting")
+
+
+def hidden(page: str, name: str) -> list[str]:
+    return re.findall(rf'name="{re.escape(name)}" value="([^"]*)"', page)
+
+
+def follow(c: TestClient, page: str, form: dict) -> dict:
+    """The form as the page answered a preview with it: the levels it shows, and what it has shown losing a reviewer."""
+    levels = dict(re.findall(r'name="level:([^"]+)" value="(\d)" form="[^"]+" checked', page))
+    bulk = dict(re.findall(r'name="bulk:([^"]+)" value="(\d)"', page))
+    return {"token": c.csrf, "do": "save", "allow": form["allow"], **{f"level:{t}": n for t, n in levels.items()},
+            **{f"bulk:{t}": n for t, n in bulk.items()}, "seen": hidden(page, "seen"), "new_default": hidden(page, "new_default")[:1]}
+
+
+def last_audit(c: TestClient, action: str) -> dict:
+    with c.athena.db.session() as s:
+        return s.scalars(select(AuditEvent).where(AuditEvent.action == action).order_by(AuditEvent.id.desc())).first().detail
+
+
+def test_names_match_whole_with_a_star_and_anywhere_without():
+    assert [t.name for t in TOOLS if matcher("list_*")(t.name)] == ["list_sites", "list_users"]
+    assert [t.name for t in TOOLS if matcher("SITE")(t.name)] == ["list_sites", "update_site", "delete_site"]
+    assert [t.name for t in TOOLS if matcher("*_plan, delete_*")(t.name)] == ["update_plan", "delete_site"]
+    assert all(matcher("  ")(t.name) for t in TOOLS) and not matcher("[a-z]")("list_sites")
+
+
+def test_a_preview_says_which_tools_lose_a_reviewer_and_saves_nothing(hosting):
+    before = saved(hosting)
+    form = {**table(hosting, before), "do": "bulk", "bulk_to": "1"}
+    page = hosting.post(URL, data=form).text
+    assert "4 tools lose a reviewer" in page and "two people → no reviewer" in page and "one reviewer → no reviewer" in page
+    assert "Not saved: 4 levels changed · 4 lose a reviewer" in page
+    assert page.index("delete_site</span>") < page.index("update_plan</span>")  # the one that deletes comes first
+    assert saved(hosting) == before
+    r = hosting.post(URL, data=follow(hosting, page, form), follow_redirects=False)
+    assert r.headers["location"] == "/setup/tools?done=saved%3Ahosting"
+    assert set(saved(hosting)["levels"].values()) == {1} and saved(hosting)["by_hand"] == []
+    assert hosting.athena.toolbox.tools["mcp__hosting__delete_site"].level == 1
+    log = last_audit(hosting, "mcp.tools_changed")
+    assert log["changed"] == {"delete_site": [5, 1], "update_plan": [3, 1], "update_site": [3, 1], "update_user": [3, 1]}
+    assert set(log["lost_reviewer"]) == set(log["changed"])
+
+
+def test_the_server_holds_back_a_save_that_lowers_many_tools_unseen(hosting):
+    before = saved(hosting)
+    form = table(hosting, before, update_site="0", update_user="1")
+    page = hosting.post(URL, data=form, follow_redirects=False)
+    assert page.status_code == 200 and "Not saved yet. Check what this lowers" in page.text and saved(hosting) == before
+    # Agreeing to that list doesn't agree to a longer or a lower one.
+    more = {**follow(hosting, page.text, form), "level:delete_site": "0", "level:update_plan": "0"}
+    assert "4 tools lose a reviewer" in hosting.post(URL, data=more).text and saved(hosting) == before
+    assert hosting.post(URL, data=follow(hosting, page.text, form), follow_redirects=False).status_code == 303
+    assert saved(hosting)["levels"]["update_site"] == 0
+
+
+def test_one_tool_lowered_by_hand_saves_at_once_and_counts_as_set_by_hand(hosting):
+    r = hosting.post(URL, data=table(hosting, saved(hosting), update_site="2"), follow_redirects=False)
+    assert r.status_code == 303 and saved(hosting)["by_hand"] == ["update_site"]
+    assert "set by hand" in hosting.get("/setup/tools?server=hosting").text
+
+
+def test_levels_set_by_hand_are_kept_unless_asked(hosting):
+    hosting.post(URL, data=table(hosting, saved(hosting), update_site="4"))
+    form = {**table(hosting, saved(hosting)), "do": "bulk", "bulk_to": "5"}
+    page = hosting.post(URL, data=form).text
+    assert "Kept 1 level set by hand." in page
+    hosting.post(URL, data=follow(hosting, page, form))
+    assert saved(hosting)["levels"] == {**dict.fromkeys(saved(hosting)["levels"], 5), "update_site": 4}
+    assert saved(hosting)["by_hand"] == ["update_site"]
+    form = {**table(hosting, saved(hosting)), "do": "bulk", "bulk_to": "5", "bulk_by_hand": "1"}
+    hosting.post(URL, data=follow(hosting, hosting.post(URL, data=form).text, form))
+    assert set(saved(hosting)["levels"].values()) == {5} and saved(hosting)["by_hand"] == []
+
+
+def test_an_edit_not_saved_yet_survives_a_bulk_change(hosting):
+    form = {**table(hosting, saved(hosting), update_site="4"), "do": "bulk", "bulk_to": "5", "bulk_names": "update_*"}
+    page = hosting.post(URL, data=form).text
+    assert 'name="level:update_site" value="4" form="edit-form" checked' in page and "2 tools set to L5, not saved yet." in page
+
+
+def test_a_server_added_before_hand_set_levels_were_kept_works_them_out(hosting):
+    rows = hosting.athena.db.kv_get("mcp", "servers")
+    rows[0].pop("by_hand")
+    rows[0]["levels"]["update_user"] = 4
+    hosting.athena.db.kv_set("mcp", "servers", rows)
+    hosting.athena.apply_setup()
+    assert hosting.get("/setup/tools?server=hosting").text.count("set by hand</span>") == 1
+
+
+def test_hints_and_on_and_off_for_the_tools_that_match(hosting):
+    form = {**table(hosting, saved(hosting), delete_site="4", update_plan="0"), "do": "bulk", "bulk_to": "hints", "bulk_by_hand": "1"}
+    hosting.post(URL, data=follow(hosting, hosting.post(URL, data=form).text, form))
+    assert saved(hosting)["levels"] == {"list_sites": 1, "list_users": 1, "update_site": 3, "update_user": 3, "update_plan": 3,
+                                        "delete_site": 5}
+    page = hosting.post(URL, data={**table(hosting, saved(hosting)), "do": "bulk", "bulk_to": "off", "bulk_names": "delete"}).text
+    assert "1 tool turned off, not saved yet." in page and "5 of 6 allowed" in page and len(saved(hosting)["allow"]) == 6
+
+
+def test_a_bulk_change_left_unpreviewed_is_previewed_not_dropped(hosting):
+    before = saved(hosting)
+    page = hosting.post(URL, data={**table(hosting, before), "do": "save", "bulk_to": "0"}).text
+    assert "lose a reviewer" in page and saved(hosting) == before
+
+
+def test_a_bulk_change_that_makes_no_sense_says_so(hosting):
+    form = {**table(hosting, saved(hosting)), "do": "bulk"}
+    for change, words in (({}, "Choose what to set the tools to."), ({"bulk_to": "9"}, "Choose what"),
+                          ({"bulk_to": "1", "bulk_names": "nope_*"}, "No tool&#39;s name matches")):
+        r = hosting.post(URL, data={**form, **change})
+        assert r.status_code == 422 and words in r.text, change
+
+
+def test_a_save_that_leaves_a_tool_out_keeps_its_level(hosting):
+    hosting.post(URL, data={"token": hosting.csrf, "allow": ["update_site"]})
+    assert saved(hosting)["allow"] == ["update_site"] and saved(hosting)["levels"]["delete_site"] == 5
+
+
+def test_a_new_server_is_not_added_until_lowered_levels_are_shown(hosting):
+    hosting.post("/setup/tools/check", data={"token": hosting.csrf, "name": "crm", "url": "https://crm.example.com/mcp", "level": "3"})
+    form = {**table(hosting, None), "do": "bulk", "bulk_to": "1"}
+    page = hosting.post("/setup/tools/add", data=form).text
+    assert "Found 6 tools on crm" in page and "4 tools lose a reviewer" in page and hosting.athena.setup.mcp.get("crm") is None
+    r = hosting.post("/setup/tools/add", data={**table(hosting, None), "bulk_to": "", **{f"level:{t.name}": "1" for t in TOOLS}})
+    assert "Not saved yet" in r.text and hosting.athena.setup.mcp.get("crm") is None
+    r = hosting.post("/setup/tools/add", data=follow(hosting, page, form), follow_redirects=False)
+    assert r.headers["location"] == "/setup/tools?done=added%3Acrm"
+    assert set(hosting.athena.setup.mcp.get("crm")["levels"].values()) == {1} and len(last_audit(hosting, "mcp.server_added")["lost_reviewer"]) == 4
+
+
+def test_a_bulk_change_cannot_lower_crisps_customer_facing_tools(hosting):
+    tools = [tool_called("send_conversation_message_text"), tool_called("get_conversation")]
+    hosting.athena.setup.mcp.add(McpServerConfig(name="crisp", url="https://api.crisp.chat/mcp/", level=3, allow=[t.name for t in tools]),
+                                 by="ada", taken=set())
+    hosting.athena.apply_setup()
+    hosting.portal.call(mcp_store.start, hosting.athena, hosting.athena.setup.mcp.config("crisp"))
+    mcp_store.connection(hosting.athena, "crisp").tools = tools
+    page = hosting.post("/setup/tools/crisp/tools", data={"token": hosting.csrf, "do": "bulk", "bulk_to": "0",
+                                                          "allow": [t.name for t in tools]}).text
+    assert 'name="level:send_conversation_message_text" value="3" form="edit-form" checked' in page and "stays at L3 or above" in page
+    assert 'name="level:get_conversation" value="0" form="edit-form" checked' in page
+
+
+def test_only_an_admin_changes_levels(hosting):
+    before, form = saved(hosting), {**table(hosting, saved(hosting)), "do": "bulk", "bulk_to": "0"}
+    for role in ("lead", "engineer", "viewer"):
+        email = f"{role}@example.com"
+        hosting.athena.accounts.create(email=email, role=role, by="ada", password=PW, must_change=False)
+        other = TestClient(hosting.app)
+        assert other.post("/api/auth/login", json={"email": email, "password": PW}).status_code == 200
+        assert other.post(URL, data=form).status_code == 403, role
+        assert other.post(URL, data={**form, "do": "save", "bulk_to": ""}).status_code == 403, role
+        assert other.post("/setup/tools/add", data=form).status_code == 403, role
+    assert saved(hosting) == before
+
+
+def test_reloading_a_preview_goes_back_to_the_saved_tools(hosting):
+    assert hosting.get(URL, follow_redirects=False).headers["location"] == "/setup/tools?server=hosting"
+    assert hosting.get("/setup/tools/add", follow_redirects=False).headers["location"] == "/setup/tools?review=1"
