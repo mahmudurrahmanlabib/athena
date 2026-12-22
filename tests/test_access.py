@@ -9,6 +9,7 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from athena.config import ConnectorConfig
+from athena.db import Case
 from athena.dispatch import DispatchError
 from athena.events import InboundEvent
 from athena.runtime import Athena
@@ -459,6 +460,60 @@ def test_the_cases_own_tools_run_in_work_only_on_the_worked_case(world):
         assert not asyncio.run(athena.toolbox.call(name, {**given, "case_id": cases["klasio"]}, work)).is_error, name
         other = asyncio.run(athena.toolbox.call(name, {**given, "case_id": cases["dokan"]}, work))  # lou sees it, but isn't working it
         assert other.is_error and "don't make changes from chat" in other.content, name
+
+
+def test_the_cases_own_tools_cannot_reach_past_the_case_without_chat_tools(world):
+    """Some of the case's own tools take an input that reaches further: a reminder due at once is a message to the team, an
+    issue can go to another product's repo, and a moved case leaves its product's levels behind."""
+    from athena.connectors.github import GitHub
+    from athena.db_sources import ProductSource
+
+    athena, cases, products, _ = world
+    github = GitHub("github", {"repo": "acme/main", "token": "fake-token"}, athena.ctx)
+    athena.connectors.add(github)
+    with athena.db.session() as s:
+        s.add(ProductSource(product_id=products["klasio"], kind="github_repo", url="https://github.com/acme/klasio"))
+        s.add(ProductSource(product_id=products["dokan"], kind="github_repo", url="https://github.com/acme/dokan"))
+    case = cases["klasio"]
+    issue = {"title": "Sync fails", "body": "It fails."}
+    beyond = [("schedule_reminder", {"hours": 0, "text": "hello team"}), ("schedule_reminder", {"hours": -3, "text": "hello team"}),
+              ("schedule_reminder", {"hours": float("nan"), "text": "hello team"}),
+              ("link_dev_issue", {"url": "https://example.com/1", "next_update_hours": -1}),
+              ("escalate_to_engineering", {**issue, "repo": "acme/dokan"}), ("escalate_to_engineering", {**issue, "connector": "desk"}),
+              ("update_case", {"product": "Dokan"}), ("update_case", {"product": "no such product"}), ("update_case", {"product": ""})]
+    within = [("schedule_reminder", {"hours": 2, "text": "check"}),
+              ("link_dev_issue", {"url": "https://example.com/1", "next_update_hours": 4}),
+              ("escalate_to_engineering", {**issue, "repo": "acme/klasio"}), ("escalate_to_engineering", {**issue, "connector": "github"}),
+              ("update_case", {"product": "klasio", "summary": "s"})]
+
+    def call(name: str, given: dict, who: str):
+        ctx = ToolContext(origin="web", operator=who, case_id=case, extra={"work": True})
+        return asyncio.run(athena.toolbox.call(name, {**given, "case_id": case}, ctx))
+
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    for name, given in beyond:
+        out = call(name, given, "kim")
+        assert out.is_error and "needs chat tools" in out.content, (name, given)
+    with athena.db.session() as s:
+        assert s.get(Case, case).product_id == products["klasio"]
+    for name, given in within:
+        assert not call(name, given, "kim").is_error, (name, given)
+    assert not call("schedule_reminder", {"hours": 0, "text": "now"}, "ada").is_error  # an Admin's /work is as before
+    assert not call("update_case", {"product": "Dokan"}, "ada").is_error
+
+
+def test_a_case_with_no_product_gets_one_in_work_only_from_the_persons_products(world):
+    athena, cases, products, _ = world
+    case = cases["klasio"]
+    with athena.db.session() as s:
+        s.get(Case, case).product_id, s.get(Case, case).product = None, ""
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    ctx = ToolContext(origin="web", operator="kim", case_id=case, extra={"work": True})
+    out = asyncio.run(athena.toolbox.call("update_case", {"case_id": case, "product": "Dokan"}, ctx))
+    assert out.is_error and "needs chat tools" in out.content
+    assert not asyncio.run(athena.toolbox.call("update_case", {"case_id": case, "product": "Klasio"}, ctx)).is_error
+    with athena.db.session() as s:
+        assert s.get(Case, case).product_id == products["klasio"]
 
 
 def test_every_tool_that_is_the_cases_own_requires_a_case_and_is_built_in(tmp_path):
