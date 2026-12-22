@@ -638,6 +638,11 @@ Tools appear to Athena as `mcp__<server>__<tool>`. Use the `level` field to say 
 
 `levels: {tool_name: n}` sets one tool's level over the server's `level`. With `setup_ui` on, Admins can also add a remote server (a URL) in the console under Setup → Tools & MCP: Athena lists its tools first, each starting at a level from its own hints (read-only L1, destructive L5), and nothing is added until the Admin has chosen. Those servers live in the database with their headers encrypted by the server key. A server that runs as a command stays in athena.yaml; the page writes the lines to paste.
 
+**Tools** on a connected server opens its tool list. There an Admin can set many tools at once (by name, `list_*`, or all
+of them) and change the server's default level. **Preview** shows how many tools change and which ones would need fewer
+people to approve; nothing is saved until **Save tools**. Levels set by hand are kept unless the Admin ticks the box to
+change them too.
+
 `origins` limits which runs are offered a server's tools. Leave it out and every run gets them. The values are
 `proactive` (Athena's own background work), `draft` (a draft someone asked for, or a background draft on an owner's own
 AI), `web` (the chat app), `acp` (an editor), `cli` (the terminal), `slack` and `mattermost` (a chat with Athena's

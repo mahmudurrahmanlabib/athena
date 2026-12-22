@@ -30,7 +30,7 @@
 {%- endmacro %}
 {#- The count and the buttons that save it. It stays on screen while a long tool list scrolls. -#}
 {% macro tools_bar(t) -%}
-<div class="tools-bar" data-tools-bar data-reviewers="{{ level_reviewers|join(',') }}"><span class="tools-count"><span class="meta" data-tally>{{ tally_line(t) }}</span><span class="tools-pending" data-pending role="status">{% if changes and not draft.error %}{{ pending_line(changes) }}{% endif %}</span></span><span class="cluster">{{ caller() }}</span></div>
+<div class="tools-bar" data-tools-bar data-reviewers="{{ level_reviewers|join(',') }}"{% if changes and changes.default is not none %} data-new-default="{{ changes.default }}"{% endif %}><span class="tools-count"><span class="meta" data-tally>{{ tally_line(t) }}</span><span class="tools-pending" data-pending role="status">{% if changes and not draft.error %}{{ pending_line(changes) }}{% endif %}</span></span><span class="cluster">{{ caller() }}</span></div>
 {%- endmacro %}
 {#- static/setup-tools.js writes the same line as the table changes. -#}
 {% macro pending_line(c) -%}
@@ -40,21 +40,23 @@
 {% macro change_box(form_id, save) -%}
 {% if draft.error %}{{ ui.callout(draft.error, 'bad', role='alert') }}
 {% else %}
-{% call ui.callout(tone='warn' if changes.lowered or changes.on_alone else 'info', title='Not saved yet. Check what this lowers, then press ' ~ save ~ ' again.' if draft.asked else draft.note, role='alert' if draft.asked else 'status') %}
+{% call ui.callout(tone='warn' if changes.lowered or changes.on_alone or changes.default_lower else 'info', title='Not saved yet. Check what this lowers, then press ' ~ save ~ ' again.' if draft.asked else draft.note, role='alert' if draft.asked else 'status') %}
   {% if changes.lowered %}<span>{% if changes.lowered|length == 1 %}1 tool loses a reviewer{% else %}{{ changes.lowered|length }} tools lose a reviewer{% endif %}: Athena could use {{ 'it' if changes.lowered|length == 1 else 'them' }} with fewer people saying yes first.</span>
   <details class="lowered"{% if changes.lowered|length <= 8 %} open{% endif %}><summary>Which ones</summary>
     <ul>{% for r in changes.lowered %}<li><span class="mono">{{ r.name }}</span>{% if r.hint == 'destructive' %} {{ ui.tag('destructive', 'bad') }}{% endif %} <span>L{{ r.was }} → L{{ r.level }} · {{ r.from_people }} → {{ r.to_people }}{% if not r.allowed %} · turned off now{% endif %}</span></li>{% endfor %}</ul>
   </details>{% elif changes.levels %}<span>No tool loses a reviewer.</span>{% endif %}
   {% if changes.on_alone %}<span>{{ changes.on_alone }} of the tools turned on run{{ 's' if changes.on_alone == 1 }} without asking anyone.</span>{% endif %}
+  {% if changes.default_lower %}<span>Tools added later would start with {{ level_people[changes.default] }} instead of {{ level_people[draft.default] }}.</span>{% endif %}
   {% if not draft.asked and (changes.levels or changes.on or changes.off or changes.default is not none) %}<span>Press {{ save }} to keep this, or change more first.</span>{% endif %}
 {% endcall %}
 {% for r in changes.lowered %}<input type="hidden" name="seen" value="{{ r.name }}:{{ r.level }}" form="{{ form_id }}">{% endfor %}
 {% endif %}
 {%- endmacro %}
 {#- Levels for many tools at once. It comes before the bar, so Enter in the name box previews and never saves. -#}
-{% macro many_tools(rows, form_id, action, save) -%}
+{% macro many_tools(rows, form_id, action, save, default=none) -%}
 {% set hand = rows|selectattr('by_hand')|list|length %}
 <div class="many" id="change" tabindex="-1" role="group" aria-labelledby="many-head">
+  {% if draft and (draft.error or draft.note or draft.asked) %}{{ change_box(form_id, save) }}{% endif %}
   <h3 id="many-head">Set many tools at once</h3>
   <div class="many-row">
     <label class="field"><span class="field-label">Tools named</span><input type="text" name="bulk_names" form="{{ form_id }}" data-tool-filter placeholder="All tools, or list_*, show_*" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="many-match"></label>
@@ -69,7 +71,22 @@
   </div>
   {% if hand %}<label class="check"><input type="checkbox" name="bulk_by_hand" value="1" form="{{ form_id }}"> Also change the {{ hand }} level{{ 's' if hand != 1 }} set by hand</label>{% endif %}
   <p class="field-hint" id="many-match" data-tool-matches role="status">Nothing is saved until you press {{ save }}.</p>
-  {% if draft and (draft.error or draft.note or draft.asked) %}{{ change_box(form_id, save) }}{% endif %}
+  {% if default is not none %}
+  <h3 id="default">Default level</h3>
+  <p class="field-hint">What a tool this server adds later starts from: read-only ones go to L1 at most, destructive ones to L5. It stays off until you allow it.</p>
+  <div class="many-row">
+    <label class="field"><span class="field-label">Default level</span><select name="default_to" form="{{ form_id }}">
+      {% for words in level_people %}<option value="{{ loop.index0 }}"{% if loop.index0 == default %} selected{% endif %}>L{{ loop.index0 }} · {{ words }}</option>{% endfor %}
+    </select></label>
+    <label class="field"><span class="field-label">Apply it to</span><select name="default_for" form="{{ form_id }}">
+      {% if hand and hand < rows|length %}<option value="kept">{{ rows|length - hand }} tools not set by hand</option>{% endif %}
+      <option value="all">All {{ rows|length }}{{ ", by hand too" if hand else " tools" }}</option>
+      <option value="later">Only tools added later</option>
+    </select></label>
+    <button class="sm" form="{{ form_id }}" formaction="{{ action }}#change" name="do" value="default">Preview</button>
+  </div>
+  <input type="hidden" name="new_default" value="{{ default }}" form="{{ form_id }}">
+  {% endif %}
 </div>
 {%- endmacro %}
 {% block content %}
@@ -91,7 +108,7 @@
       <span class="row-main"><span class="row-title">{{ s.name }} <span class="meta">· {{ 'HTTP' if s.url else 'command' }}</span></span>
         <span class="row-meta mono-meta">{{ s.url or s.command }}{% if s.running %} · {{ s.allowed }} of {{ s.tools }} tools{% endif %}{% if not s.stored %} · set in athena.yaml{% endif %}</span></span>
       <span class="row-end">
-        {% for l in s.levels %}{{ ui.tag('L' ~ l, 'ok' if l <= 1 else 'strong' if l >= 3 else '') }}{% endfor %}
+        <a class="level-link" href="/setup/tools?server={{ s.name|urlencode }}#{{ 'default' if s.stored and s.running else 'edit' }}" aria-label="{{ s.name }}: default level L{{ s.level }}{% if s.levels %}, tools at {% for l in s.levels %}L{{ l }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}. {{ 'Change' if s.stored else 'See' }} levels"><span>Default L{{ s.level }}</span>{% for l in s.levels %}{{ ui.tag('L' ~ l, 'ok' if l <= 1 else 'strong' if l >= 3 else '') }}{% endfor %}</a>
         {% if s.running %}{{ ui.pill('Running', 'ok', dot=true) }}{% else %}{{ ui.pill('Not connected', 'warn', dot=true) }}{% endif %}
         <a class="btn sm" href="/setup/tools?server={{ s.name|urlencode }}#edit">{{ 'Tools' if s.running else 'Details' }}</a>
       </span>
@@ -111,7 +128,7 @@
   <form method="post" action="/setup/tools/{{ editing.name|urlencode }}/start"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('refresh', 15) }}Connect now</button></form>
   {% elif editing.stored %}
   <form id="edit-form" method="post" action="/setup/tools/{{ editing.name|urlencode }}/tools#change"><input type="hidden" name="token" value="{{ csrf }}"></form>
-  {{ many_tools(editing.tools, 'edit-form', '/setup/tools/' ~ editing.name|urlencode ~ '/tools', 'Save tools') }}
+  {{ many_tools(editing.tools, 'edit-form', '/setup/tools/' ~ editing.name|urlencode ~ '/tools', 'Save tools', editing.level) }}
   {% call tools_bar(editing.tally) %}<button class="primary sm" form="edit-form" name="do" value="save">Save tools</button><a class="btn ghost sm" href="/setup/tools">Cancel</a>{% endcall %}
   {{ tools_table(editing.tools, 'edit-form') }}
   <fieldset class="origins">

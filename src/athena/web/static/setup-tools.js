@@ -1,7 +1,7 @@
 /* Setup → Tools & MCP: the live half of the tool table. Without this file the page still works: Preview and Save send
    the whole table, and the server (web/tool_levels.py) does the counting.
    - [data-tools-bar]: the count and what is not saved yet, as toggles and levels change. data-reviewers has how many
-     people approve a call at L0…L5.
+     people approve a call at L0…L5; data-new-default is a previewed default level.
    - [data-tool-filter]: typing a name shows only the tools that match, by the same rules as the server. */
 (function () {
   'use strict';
@@ -31,6 +31,7 @@
     if (lost) said.push(lost + (lost === 1 ? ' loses' : ' lose') + ' a reviewer');
     if (turnedOn) said.push(turnedOn + ' turned on');
     if (turnedOff) said.push(turnedOff + ' turned off');
+    if (bar.dataset.newDefault) said.push('default L' + bar.dataset.newDefault);
     pending.textContent = said.length ? 'Not saved: ' + said.join(' · ') : '';
   }
   section.addEventListener('change', function (e) { if (e.target.closest('[data-tool]')) count(); });

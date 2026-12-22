@@ -212,3 +212,60 @@ def test_only_an_admin_changes_levels(hosting):
 def test_reloading_a_preview_goes_back_to_the_saved_tools(hosting):
     assert hosting.get(URL, follow_redirects=False).headers["location"] == "/setup/tools?server=hosting"
     assert hosting.get("/setup/tools/add", follow_redirects=False).headers["location"] == "/setup/tools?review=1"
+
+
+# ----- a connected server's default level ----------------------------------------------------------------
+
+
+def test_the_default_level_applies_to_the_tools_not_set_by_hand(hosting):
+    hosting.post(URL, data=table(hosting, saved(hosting), update_site="2"))
+    page = hosting.get("/setup/tools?server=hosting").text
+    assert "5 tools not set by hand" in page and "All 6, by hand too" in page and "Default L3" in page
+    form = {**table(hosting, saved(hosting)), "do": "default", "default_to": "4", "default_for": "kept", "new_default": "3"}
+    page = hosting.post(URL, data=form).text
+    assert "Default level L3 → L4. 5 tools set to L4, not saved yet." in page and "Kept 1 level set by hand." in page and saved(hosting)["level"] == 3
+    assert hosting.post(URL, data=follow(hosting, page, form), follow_redirects=False).status_code == 303
+    assert saved(hosting)["level"] == 4 and saved(hosting)["levels"] == {**dict.fromkeys(saved(hosting)["levels"], 4), "update_site": 2}
+    assert last_audit(hosting, "mcp.tools_changed")["default_level"] == [3, 4]
+    assert "Default L4" in hosting.get("/setup/tools").text
+
+
+def test_the_default_level_can_be_for_every_tool_or_only_later_ones(hosting):
+    hosting.post(URL, data=table(hosting, saved(hosting), update_site="2"))
+    before = saved(hosting)["levels"]
+    form = {**table(hosting, saved(hosting)), "do": "default", "default_to": "1", "default_for": "later", "new_default": "3"}
+    page = hosting.post(URL, data=form).text
+    assert "Tools added later would start with no reviewer instead of one reviewer." in page
+    hosting.post(URL, data=follow(hosting, page, form))
+    assert saved(hosting)["level"] == 1 and saved(hosting)["levels"] == before
+    form = {**table(hosting, saved(hosting)), "do": "default", "default_to": "4", "default_for": "all", "new_default": "1"}
+    hosting.post(URL, data=follow(hosting, hosting.post(URL, data=form).text, form))
+    assert set(saved(hosting)["levels"].values()) == {4} and saved(hosting)["by_hand"] == []
+
+
+def test_save_with_a_new_default_level_picked_shows_it_first(hosting):
+    form = {**table(hosting, saved(hosting)), "default_to": "0", "default_for": "all", "new_default": "3", "bulk_to": "5",
+            "bulk_names": "delete_*"}
+    page = hosting.post(URL, data=form).text
+    # Both were filled in, so both are shown: neither is dropped.
+    assert "Default level L3 → L0" in page and "5 levels changed · 3 lose a reviewer" in page
+    assert 'name="level:delete_site" value="5" form="edit-form" checked' in page and saved(hosting)["level"] == 3
+
+
+def test_a_tool_the_server_adds_later_is_off_and_starts_from_its_hints(hosting):
+    rows = hosting.athena.db.kv_get("mcp", "servers")
+    rows[0]["level"] = 0
+    hosting.athena.db.kv_set("mcp", "servers", rows)
+    hosting.athena.apply_setup()
+    mcp_store.connection(hosting.athena, "hosting").tools = [*TOOLS, tool_called("delete_everything", destructive=True)]
+    page = hosting.get("/setup/tools?server=hosting").text
+    assert "6 of 7 allowed" in page and 'name="level:delete_everything" value="5" form="edit-form" checked' in page
+
+
+def test_a_server_from_athena_yaml_shows_its_default_and_no_controls(hosting):
+    hosting.athena.config.mcp_servers.append(McpServerConfig(name="wiki", url="https://wiki.example.com/mcp", level=2))
+    hosting.portal.call(mcp_store.start, hosting.athena, hosting.athena.config.mcp_servers[-1])
+    page = hosting.get("/setup/tools?server=wiki").text
+    assert "Default L2" in page and 'name="default_to"' not in page and 'name="bulk_to"' not in page
+    r = hosting.post("/setup/tools/wiki/tools", data={"token": hosting.csrf, "do": "default", "default_to": "0"}, follow_redirects=False)
+    assert "added%20here" in r.headers["location"] and hosting.athena.config.mcp_servers[-1].level == 2

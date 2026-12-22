@@ -221,10 +221,11 @@ class McpStore:
 
     def set_tools(self, name: str, *, allow: list[str] | None, levels: dict[str, int], by: str,
                   origins: list[str] | None | object = ..., by_hand: list[str] | None = None,
-                  lost_reviewer: list[str] | None = None) -> None:
-        """`origins`: the runs offered this server's tools (None: every run); left out, they stay as they were.
+                  lost_reviewer: list[str] | None = None, level: int | None = None) -> None:
+        """`origins`: the runs offered this server's tools (None: every run). `level`: the server's default, for tools with
+        no level of their own. Left out, each stays as it was.
         `by_hand` and `lost_reviewer`: as in `add`; the audit log also gets each level that changed, from and to."""
-        if any(v not in LEVELS for v in levels.values()):
+        if any(v not in LEVELS for v in [*levels.values(), *([] if level is None else [level])]):
             raise McpStoreError("a level is L0 to L5")
         if origins is not ... and origins is not None and not set(origins) <= set(ORIGIN_CHOICES):  # type: ignore[arg-type]
             raise McpStoreError("those aren't runs Athena knows")
@@ -233,7 +234,7 @@ class McpStore:
         if row is None:
             raise McpStoreError(f"no MCP server named {name} was added here")
         before, was = dict(row.get("levels") or {}), row.get("level", 3)
-        row["level"], levels = _guard_levels(row["url"], row.get("level", 3), allow, dict(levels))
+        row["level"], levels = _guard_levels(row["url"], was if level is None else level, allow, dict(levels))
         row["allow"], row["levels"] = allow, levels
         if by_hand is not None:
             row["by_hand"] = sorted(by_hand)
@@ -242,6 +243,7 @@ class McpStore:
         self._save(rows)
         self.db.audit(self.org_id, by, "mcp.tools_changed", server=name, allowed=None if allow is None else sorted(allow),
                       levels=dict(levels), origins=row.get("origins"), lost_reviewer=lost_reviewer or [],
+                      default_level=[was, row["level"]] if row["level"] != was else None,
                       changed={t: [before.get(t, was), v] for t, v in sorted(levels.items()) if v != before.get(t, was)})
 
     def remove(self, name: str, *, by: str) -> None:

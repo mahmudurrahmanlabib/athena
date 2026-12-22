@@ -672,7 +672,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             levels = sorted({cfg.levels.get(t.name, cfg.level) for t in conn.tools if cfg.allow is None or t.name in cfg.allow}) \
                 if conn else []
             out.append({"name": cfg.name, "url": cfg.url, "command": " ".join([cfg.command or "", *cfg.args]).strip(),
-                        "level": cfg.level, "levels": levels or [cfg.level], "running": conn is not None,
+                        "level": cfg.level, "levels": levels, "running": conn is not None,
                         "tools": len(conn.tools) if conn else None, "allowed": len(conn.as_tools()) if conn else None,
                         "stored": cfg.name in stored, "headers": stored.get(cfg.name, {}).get("headers", [])})
         return out
@@ -694,9 +694,12 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         return athena.policy.approvals_required(level) if athena.policy.needs_human(level) else 0
 
     def server_rows(cfg: McpServerConfig) -> list[dict[str, Any]]:
-        """A running server's tools as they are saved."""
+        """A running server's tools as they are saved. One it has added since is off and starts from its own hints."""
         conn, stored = mcp_store.connection(athena, cfg.name), setup.mcp.get(cfg.name)
         infos = mcp_store.tool_infos(conn.tools, cfg.level, cfg.url) if conn else []
+        if stored and cfg.allow is not None:
+            fresh = {t.name: t.suggested for t in infos if t.name not in cfg.levels and t.name not in cfg.allow}
+            cfg = cfg.model_copy(update={"levels": {**fresh, **cfg.levels}})
         return tool_rows(infos, cfg, mcp_store.set_by_hand(stored, infos) if stored else None)
 
     async def read_draft(request: Request, rows: list[dict[str, Any]], cfg: McpServerConfig) -> tuple[tool_levels.Draft, bool]:
@@ -704,9 +707,15 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         that was filled in but not previewed is previewed, never skipped."""
         raw = await request.form()
         draft = tool_levels.Draft.read(raw, rows, url=cfg.url, default=cfg.level, reviewers=reviewers)
-        to, do = str(raw.get("bulk_to") or ""), raw.get("do")
-        if do == "bulk" or to:
+        to, do, preview = str(raw.get("bulk_to") or ""), raw.get("do"), False
+        default = str(raw.get("default_to") or draft.new_default)
+        if do == "default" or default != str(draft.new_default):
+            draft.set_default(default, str(raw.get("default_for") or "kept"))
+            preview = True
+        if (do == "bulk" or to) and not draft.error:
             draft.set_many(to, names=str(raw.get("bulk_names") or ""), by_hand_too=bool(raw.get("bulk_by_hand")))
+            preview = True
+        if preview:
             return draft, False
         draft.asked = draft.must_show()
         return draft, not draft.asked
@@ -740,7 +749,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             conn = mcp_store.connection(athena, name)
             rows = draft.rows if draft else server_rows(cfg)
             editing = {"name": name, "url": cfg.url, "stored": setup.mcp.get(name) is not None, "running": conn is not None,
-                       "tools": rows, "tally": tally(rows), "level": cfg.level, "origins": cfg.origins if origins is ... else origins}
+                       "tools": rows, "tally": tally(rows), "level": draft.new_default if draft else cfg.level,
+                       "origins": cfg.origins if origins is ... else origins}
         snippet = None
         if runs == "command" and q.get("command"):
             cmd_name = re.sub(r"[^a-z0-9_-]", "", (q.get("name") or "").lower())[:40] or "tools"
@@ -785,7 +795,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         draft, save = await read_draft(request, tool_rows(infos, None), cfg)
         if not save:
             return tools_page(request, p, status=422 if draft.error else 200, draft=draft)
-        new = draft.stored()
+        new = draft.stored()  # the default level was chosen with the URL; the review only sets the tools'
         cfg = cfg.model_copy(update={"allow": new["allow"], "levels": new["levels"]})
         try:
             setup.mcp.add(cfg, by=p.id, taken=taken(), by_hand=new["by_hand"], lost_reviewer=new["lost_reviewer"])

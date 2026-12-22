@@ -85,7 +85,8 @@ class Draft:
             n = sum(1 for r in rows if r["allowed"] != (to == "on"))
             for r in rows:
                 r["allowed"] = to == "on"
-            self.note = f"{_tools(n)} turned {to}, not saved yet." if n else f"The {_tools(len(rows))} already {'is' if len(rows) == 1 else 'are'} {to}."
+            already = f"The {_tools(len(rows))} {'is' if len(rows) == 1 else 'are'} {to} already."
+            self._say(f"{_tools(n)} turned {to}, not saved yet." if n else already)
             return
         kept = 0 if by_hand_too else sum(1 for r in rows if r["by_hand"])
         moved, held = 0, 0
@@ -103,7 +104,24 @@ class Draft:
             said.append(f"Kept {kept} level{'' if kept == 1 else 's'} set by hand.")
         if held:
             said.append(f"{_tools(held)} can message or block a visitor, so {'it stays' if held == 1 else 'they stay'} at L3 or above.")
-        self.note = " ".join(said)
+        self._say(*said)
+
+    def _say(self, *words: str) -> None:
+        self.note = " ".join([self.note, *words]).strip()
+
+    def set_default(self, level: str, apply_to: str) -> None:
+        """The level tools the server adds later start at, and which of today's tools take it too: `kept` leaves the ones
+        set by hand, `all` changes every one, `later` changes none."""
+        if _level(level, None) is None or apply_to not in ("kept", "all", "later"):
+            self.error = "Choose a default level, and which tools it applies to."
+            return
+        self.new_default = int(level)
+        if self.new_default != self.default:
+            self.note = f"Default level L{self.default} → L{self.new_default}{', not saved yet' if apply_to == 'later' else ''}."
+        else:
+            self.note = f"The default level stays L{self.default}."
+        if apply_to != "later":
+            self.set_many(level, by_hand_too=apply_to == "all")
 
     # ----- what saving would do -------------------------------------------------------------------
 
@@ -120,7 +138,8 @@ class Draft:
         return {"levels": sum(1 for r in self.rows if r["level"] != r["was"]), "lowered": self.lowered,
                 "on": len(on), "on_alone": sum(1 for r in on if not self.reviewers(r["level"])),
                 "off": sum(1 for r in self.rows if r["was_allowed"] and not r["allowed"]),
-                "default": self.new_default if self.new_default != self.default else None}
+                "default": self.new_default if self.new_default != self.default else None,
+                "default_lower": self.reviewers(self.new_default) < self.reviewers(self.default)}
 
     def must_show(self) -> bool:
         """Saving would take a reviewer from several tools the Admin has not been shown."""
@@ -130,7 +149,7 @@ class Draft:
 
     def stored(self) -> dict[str, Any]:
         return {"allow": [r["name"] for r in self.rows if r["allowed"]], "levels": {r["name"]: r["level"] for r in self.rows},
-                "by_hand": [r["name"] for r in self.rows if r["by_hand"]], "lost_reviewer": [r["name"] for r in self.lowered]}
+                "by_hand": [r["name"] for r in self.rows if r["by_hand"]], "lost_reviewer": [r["name"] for r in self.lowered], "level": self.new_default}
 
 
 def _level(value: Any, fallback: Any) -> Any:
