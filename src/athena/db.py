@@ -61,7 +61,7 @@ class Case(Base):
     # products.id when `product` names a known product. Not a database foreign key, so older databases gain it by ALTER TABLE.
     product_id: Mapped[str | None] = mapped_column(String(40), index=True)
     category: Mapped[str | None] = mapped_column(String(100))
-    customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"))
+    customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"), index=True)
     assignee: Mapped[str | None] = mapped_column(String(64))
     source: Mapped[str] = mapped_column(String(64), default="manual")
     connector: Mapped[str | None] = mapped_column(String(64))

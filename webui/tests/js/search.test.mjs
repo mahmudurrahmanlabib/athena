@@ -9,7 +9,7 @@ globalThis.window.addEventListener ??= () => {};
 globalThis.window.matchMedia ??= () => ({ matches: false, addEventListener() {} });
 globalThis.MutationObserver ??= class { observe() {} };
 globalThis.document ??= { documentElement: { hasAttribute: () => false }, addEventListener() {}, querySelector: () => null };
-const { resultHref, resultMeta, withMore, plain } = await import('../../agentwebui/static/js/athena-search.js');
+const { resultHref, resultMeta, withMore, plain, holdFirst } = await import('../../agentwebui/static/js/athena-search.js');
 
 test('each kind of result opens its own page', () => {
   assert.equal(resultHref({ url: '/cases/case_1' }), '#/athena/inbox/case_1');
@@ -38,4 +38,20 @@ test('the line under a result says what tells it apart', () => {
   assert.equal(resultMeta({ status: 'needs_review', product: 'Klasio', who: '' }), 'Needs review · Klasio');
   assert.equal(resultMeta({ related: true, status: 'verified' }), 'Close match · Verified');
   assert.equal(plain([{ text: 'Refund ', match: false }, { text: 'late', match: true }]), 'Refund late');
+});
+
+test('results that arrive later never move under Enter', () => {
+  const rows = (...keys) => keys.map((key) => ({ key }));
+  let held = holdFirst({ q: '', key: '' }, 'ref', rows('chat-1', 'chat-2'));
+  assert.equal(held.key, 'chat-1');
+  held = holdFirst(held, 'ref', rows('case-9', 'chat-1', 'chat-2'));
+  assert.equal(held.key, 'chat-1');
+  assert.equal(holdFirst(held, 'refu', rows('case-9', 'chat-1')).key, 'case-9');  // other words start over
+  assert.equal(holdFirst(held, 'ref', rows('case-9')).key, 'case-9');  // it is gone
+});
+
+test('a result for the earlier words is never the one held', () => {
+  const held = holdFirst({ q: 'ref', key: 'case-1' }, 'refu', [{ key: 'case-1', stale: true }, { key: 'chat-1' }]);
+  assert.equal(held.key, '');
+  assert.equal(holdFirst(held, 'refu', [{ key: 'case-2' }, { key: 'chat-1' }]).key, 'case-2');
 });

@@ -236,21 +236,27 @@ class HybridSearch:
                                                  include_proposed=include_proposed, limit=limit * 4)]
         if isinstance(self.index, PgVectorIndex):  # PostgreSQL full-text instead of the ILIKE fallback
             lexical = self._allowed(self.index.lexical(self.org_id, query, limit * 4), where, customer_id, include_proposed) or lexical
-        try:
-            assert self.index is not None and self.embedder is not None
-            [vector] = await self.embedder.embed([query])
-            nearest = self.index.nearest(self.org_id, vector, self.embedder.model, limit * 4)
-        except Exception as e:  # the embeddings endpoint is down: still answer, from full-text
-            # Never the error's own text: a database error lists the query's values, and people search for names.
-            why = f"HTTP {e.status}" if isinstance(e, EmbeddingsError) else type(e).__name__
-            log.warning("vector search failed, using full-text only: %s", why)
-            nearest = []
-        semantic = self._allowed(nearest, where, customer_id, include_proposed)
+        semantic = self._allowed(await self._nearest(query, limit * 4), where, customer_id, include_proposed)
         merged = rrf([lexical, semantic])[:limit]
         with self.athena.db.session() as s:
             rows = {k.id: k for k in s.scalars(select(Knowledge).where(Knowledge.id.in_(merged)))}
             names = product_names(s, list(rows.values()))
         return [{**_as_citation(rows[i], names), "matched_by": _how(i, lexical, semantic)} for i in merged if i in rows]
+
+    async def by_meaning(self, query: str, *, products: Collection[str] | None, limit: int) -> list[str]:
+        """The ids of the entries closest in meaning, for global search: full-text also matches what search hides."""
+        return self._allowed(await self._nearest(query, limit * 4), product_clause(products=products), None, True)[:limit]
+
+    async def _nearest(self, query: str, n: int) -> list[str]:
+        try:
+            assert self.index is not None and self.embedder is not None
+            [vector] = await self.embedder.embed([query])
+            return self.index.nearest(self.org_id, vector, self.embedder.model, n)
+        except Exception as e:  # the embeddings endpoint is down: still answer, from full-text
+            # Never the error's own text: a database error lists the query's values, and people search for names.
+            why = f"HTTP {e.status}" if isinstance(e, EmbeddingsError) else type(e).__name__
+            log.warning("vector search failed, using full-text only: %s", why)
+            return []
 
     def _allowed(self, ids: list[str], where: Any, customer_id: str | None, include_proposed: bool) -> list[str]:
         """The same filters full-text search applies (`where`: product_clause), in the same order as `ids`. Tenancy and

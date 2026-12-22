@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import uuid
+from datetime import timedelta
 
 import pytest
 from argon2 import PasswordHasher
@@ -18,9 +19,10 @@ from sqlalchemy import create_engine, delete, make_url, select, text, update
 from athena import search as search_mod
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Knowledge, Message
+from athena.db import now as utcnow
 from athena.db_search import SearchDoc
 from athena.events import InboundEvent
-from athena.hybrid import EmbeddingsError
+from athena.hybrid import EmbeddingsError, MemoryVectorIndex
 from athena.runtime import Athena
 from athena.scope import Scope, scope_for
 from athena.web.app import create_app
@@ -341,6 +343,34 @@ def test_text_that_looks_like_a_search_operator_is_only_text(world):
     assert world.found("ada", "quiz OR vendor") == NOTHING  # every word must be there
 
 
+def test_typographic_marks_separate_words(world):
+    with world.athena.db.session() as s:
+        s.get(Case, world.cases["klasio"]).summary = "He said “walrus” and don’t foo—bar tiger…"
+        s.commit()
+    for query in ("walrus", "“walrus”", "don’t", "foo—bar", "bar", "tiger…"):
+        assert world.found("ada", query)["case"] == {"klasio"}, query
+
+
+def test_a_pasted_id_finds_its_record_for_those_who_may_open_it(world):
+    for kind in ("draft", "knowledge"):
+        for name in ("klasio", "dokan"):
+            row_id = world.id(kind, name)
+            assert world.found("ada", row_id) == NOTHING | {kind: {name}}
+            assert world.found("kim", row_id)[kind] == ({name} if name == "klasio" else set())
+
+
+def test_a_case_full_of_notes_does_not_hide_another(world):
+    with world.athena.db.session() as s:
+        for n in range(450):
+            s.add(Message(case_id=world.cases["klasio"], direction="internal", author="x", body="error again",
+                          created_at=utcnow() + timedelta(seconds=n)))
+        s.add(Message(case_id=world.cases["klasio"], direction="internal", author="x", body="the firewall"))
+        s.add(Message(case_id=world.cases["dokan"], direction="internal", author="x", body="error in the firewall",
+                      created_at=utcnow() - timedelta(days=9)))
+        s.commit()
+    assert world.found("ada", "error firewall")["case"] == {"klasio", "dokan"}
+
+
 def test_one_letter_searches_nothing(world):
     assert world.search("ada", "z") == {"groups": [], "short": True}
     assert world.search("ada", " ?! ") == {"groups": [], "short": True}
@@ -428,11 +458,10 @@ def test_close_knowledge_is_offered_when_nothing_has_every_word(world):
 
 def test_hybrid_search_ranks_knowledge_but_never_widens_it(world, monkeypatch):
     async def ranked(query, **options):
-        return [{"id": world.id("knowledge", n), "matched_by": "both"}
-                for n in ("dokan", "klasio-omar", "unplaced", "klasio-priya", "klasio")]
+        return [world.id("knowledge", n) for n in ("dokan", "klasio-omar", "unplaced", "klasio-priya", "klasio")]
 
     monkeypatch.setattr(type(world.athena.hybrid), "enabled", property(lambda self: True))
-    monkeypatch.setattr(world.athena.hybrid, "search", ranked)
+    monkeypatch.setattr(world.athena.hybrid, "by_meaning", ranked)
     group = world.search("kim", "zebra guide", type="knowledge")["groups"][0]
     assert {world.names[("knowledge", r["id"])] for r in group["results"]} == KIM["knowledge"]
     group = world.search("kim", "something else", type="knowledge")["groups"][0]
@@ -448,10 +477,33 @@ def test_a_failing_embeddings_endpoint_logs_no_words(world, caplog, monkeypatch)
     async def refuse(*a, **k):
         raise e
 
-    monkeypatch.setattr(hybrid, "_vector_search", refuse, raising=False)
-    monkeypatch.setattr(hybrid, "embedder", type("E", (), {"embed": refuse, "model": "m", "dims": 3})(), raising=False)
+    monkeypatch.setattr(hybrid, "index", MemoryVectorIndex(world.athena))
+    monkeypatch.setattr(hybrid, "embedder", type("E", (), {"embed": refuse, "model": "m", "dims": 3})())
     world.search("ada", "zebra xyzzyword")
-    assert "xyzzyword" not in caplog.text
+    assert "HTTP 400" in caplog.text and "xyzzyword" not in caplog.text
+
+
+def test_a_failing_close_match_leaves_the_exact_ones(world, caplog, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("near zebra: broken")
+
+    monkeypatch.setattr(world.athena.knowledge, "search", broken)
+    assert world.found("ada", "zebra") == EVERYTHING
+    assert "near zebra" not in caplog.text
+
+
+def test_a_close_match_never_confirms_a_guessed_secret(world):
+    with world.athena.db.session() as s:
+        entry = s.get(Knowledge, world.id("knowledge", "klasio"))
+        entry.body = "The login is password=MySecret99 for the box"
+        s.flush()
+        world.athena.knowledge._index(s, entry)
+        s.commit()
+    for beside in ("", " zzznone", " login", " login box"):  # with it, the answer is the same as for a wrong guess
+        right, wrong = (world.search("kim", guess + beside)["groups"] for guess in ("MySecret99", "WrongOne99"))
+        assert right == wrong, beside
+    if world.athena.db.is_sqlite:
+        assert world.found("kim", "MySecret99 login")["knowledge"] == {"klasio"}  # close, by "login"
 
 
 # ----- the migration --------------------------------------------------------------------------------------------------
@@ -476,11 +528,15 @@ def test_a_search_uses_the_index(world):
         pytest.skip("SQLite's query plan")
     person = world.athena.identity.get("kim")
     with world.athena.db.session() as s:
-        find = search_mod._Search(world.athena, person, scope_for(person), "zebra", search_mod.parse("zebra"), s, 5, 0)
-        sql = str(find.docs(find.terms[0], ("case",), SearchDoc.parent).compile(
-            world.athena.db.engine, compile_kwargs={"literal_binds": True}))
-        plan = " ".join(str(r[3]) for r in s.execute(text("EXPLAIN QUERY PLAN " + sql.replace(":", "\\:"))))
-    assert "search_fts VIRTUAL TABLE INDEX" in plan and "SCAN search_docs" not in plan
+        find = search_mod._Search(world.athena, person, scope_for(person), "zebra quiz", search_mod.parse("zebra quiz"), s, 5, 0)
+        asked = []
+        find.ranked = lambda stmt, *order: asked.append(stmt.order_by(*order)) or []
+        find.case()
+        sql = str(asked[0].compile(world.athena.db.engine, compile_kwargs={"literal_binds": True}))
+        plan = [str(r[3]) for r in s.execute(text("EXPLAIN QUERY PLAN " + sql.replace(":", "\\:")))]
+    reads = [step for step in plan if step.startswith(("SCAN", "SEARCH"))]
+    assert reads and all(step.endswith(("(id=?)", "(rowid=?)", "(customer_id=?)")) or "search_fts VIRTUAL TABLE INDEX" in step
+                         for step in reads), reads  # only rows that match: never every case of the org, or every note
 
 
 def test_close_matches_never_stand_above_an_exact_one(world):

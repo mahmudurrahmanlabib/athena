@@ -23,13 +23,14 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from sqlalchemy import and_, case, column, false, func, literal_column, or_, select, table
+from sqlalchemy import and_, case, column, false, func, literal_column, or_, select, table, union
+from sqlalchemy.orm import aliased
 
 from .db import Case, Customer, DevIssue, Draft, Incident, IncidentResource, Knowledge, Message, Product
 from .db_search import SearchDoc
 from .hybrid import rrf
 from .identity import Principal, sees_all
-from .knowledge import UNSEARCHABLE, product_clause, shown_body
+from .knowledge import UNSEARCHABLE, product_clause, question_terms, shown_body
 from .redact import redact
 from .scope import Scope, scope_for
 
@@ -48,11 +49,14 @@ MAX_QUERY = 200  # characters
 MAX_TERMS = 8
 MAX_NOTE = 6000  # the case page shows this much of a note (tools.case_snapshot)
 RELATED = 3  # knowledge that is close without having every word, when little has them all
+CLOSE = 50  # how many entries are looked at for those
+NOTES = 20  # of one case, the newest with a word
 HYBRID_SECONDS = 3.0  # a slow embeddings endpoint must not hold up the exact matches
 SNIPPET = 170
 
 _FTS = table("search_fts", column("rowid"))
-_PUNCTUATION = re.compile(r"[!-/:-@\[-`{-~]+")  # ASCII, as athena_search_vec() replaces it
+# As athena_search_vec() replaces it: ASCII, and the marks phones and word processors type (migrations/1601).
+_PUNCTUATION = re.compile(r"[!-/:-@\[-`{-~“”„‘’‚«»‹›–—…·•¿¡\u00a0]+")
 _D = SearchDoc
 
 
@@ -202,7 +206,7 @@ class Fields:
 
 @dataclass
 class _Search:
-    """One person's search. Every method below that builds a query starts from `cases` or `scope`."""
+    """One person's search. Every method below that builds a query narrows it with `may_open` or `scope`."""
 
     athena: Athena
     person: Principal
@@ -218,10 +222,10 @@ class _Search:
     def org(self) -> str:
         return self.athena.config.organization_id
 
-    @cached_property
-    def cases(self) -> Any:
-        """The ids of the cases this person may open."""
-        return self.scope.filter_cases(select(Case.id).where(Case.org_id == self.org))
+    def may_open(self, *of: Any) -> Any:
+        """Whether a case this person may open is the one meant (`of`: how to find it). Asked per matching row, so a search
+        doesn't list every case first."""
+        return self.scope.filter_cases(select(Case.id).where(Case.org_id == self.org, *of)).correlate_except(Case).exists()
 
     @cached_property
     def product_names(self) -> dict[str, str]:
@@ -231,6 +235,7 @@ class _Search:
         """A subquery: `of` (ref or parent) of the index rows of these kinds that have the term."""
         stmt = select(of).where(_D.kind.in_(kinds))
         if self.athena.db.is_sqlite:
+            stmt = select(of).where((_D.kind + "").in_(kinds))  # + "": else SQLite reads every row of the kind, not the matches
             match = '"' + term.raw.replace('"', '""') + '"*'
             hits = select(literal_column("rowid")).select_from(_FTS).where(
                 literal_column("search_fts").op("MATCH")(("title : " if title else "") + match))
@@ -242,9 +247,10 @@ class _Search:
         stmt = stmt.where(func.athena_search_vec(_D.title + literal_column("' '") + _D.body).op("@@")(asked))
         return stmt.where(func.athena_search_vec(_D.title).op("@@")(asked)) if title else stmt
 
-    def page(self, ids: Any, load: Callable[[list[Any]], Iterator[dict[str, Any] | None]]) -> dict[str, Any]:
+    def page(self, ids: Any, load: Callable[..., Iterator[dict[str, Any] | None]], close: Iterable[Any] = ()) -> dict[str, Any]:
         """One page of a ranked list of ids. Rows whose words are only in hidden text drop out here, before the page is
-        cut, so neither its length nor `more` gives them away."""
+        cut, so neither its length nor `more` gives them away. `close` fills up a very short list; a row that dropped out
+        may be among them, as it would be for a word that is nowhere."""
         wanted = self.offset + self.limit + 1
         ids = list(ids)
         kept: list[dict[str, Any]] = []
@@ -252,10 +258,21 @@ class _Search:
             kept += [hit for hit in load(ids[at:at + 25]) if hit is not None]
             if len(kept) >= wanted:
                 break
+        else:
+            shown_ids = {hit["id"] for hit in kept}
+            spare = [i for i in close if i not in shown_ids][:max(0, RELATED - len(kept))]
+            kept += [hit for hit in load(spare, every=False) if hit is not None] if spare else []
         return {"results": kept[self.offset:wanted - 1], "more": len(kept) >= wanted and wanted - 1 < MAX_OFFSET}
 
     def ranked(self, stmt: Any, *order: Any) -> list[Any]:
         return list(self.s.scalars(stmt.order_by(*order).limit(SCAN)))
+
+    def named(self, stmt: Any, row_id: Any) -> list[Any]:
+        """The one row whose id was pasted whole, such as the kb_… of a citation; the index doesn't hold these ids."""
+        return list(self.s.scalars(stmt.where(row_id == self.query.lower())))
+
+    def if_named(self, row_id: str) -> str:
+        return row_id if row_id == self.query.lower() else ""
 
     def in_title(self, kind: str, of: Any, row_id: Any) -> Any:
         """0 when every term is in the title, else 1: the first thing results are sorted by."""
@@ -271,30 +288,37 @@ class _Search:
     # ----- each type --------------------------------------------------------------------------------------------------
 
     def case(self) -> dict[str, Any]:
+        this = aliased(Case)  # may_open() asks about `cases` itself
+
         def has(t: Term) -> Any:
-            return or_(Case.id.in_(self.docs(t, ("case", "note"), _D.parent)), Case.customer_id.in_(self.docs(t, ("customer",), _D.ref)))
+            """Two lists put together, not "or": each comes from an index."""
+            theirs = select(Case.id).where(Case.customer_id.in_(self.docs(t, ("customer",), _D.ref)))
+            return this.id.in_(union(self.docs(t, ("case", "note"), _D.parent), theirs))
 
         number = self.query.lstrip("#")
-        customer = and_(*[Case.customer_id.in_(self.docs(t, ("customer",), _D.ref)) for t in self.terms])
-        ids = self.ranked(select(Case.id).where(Case.id.in_(self.cases), *[has(t) for t in self.terms]),
-                          case((or_(Case.id == number.lower(), Case.external_number == number), 0), else_=1),
-                          self.in_title("case", _D.parent, Case.id), case((customer, 0), else_=1),
-                          Case.last_activity_at.desc(), Case.id)
+        customer = and_(*[this.customer_id.in_(self.docs(t, ("customer",), _D.ref)) for t in self.terms])
+        ids = self.ranked(select(this.id).where(self.may_open(Case.id == this.id), *[has(t) for t in self.terms]),
+                          case((or_(this.id == number.lower(), this.external_number == number), 0), else_=1),
+                          self.in_title("case", _D.parent, this.id), case((customer, 0), else_=1),
+                          this.last_activity_at.desc(), this.id)
 
         def load(some: list[str]) -> Iterator[dict[str, Any] | None]:
             rows = {c.id: (c, cus) for c, cus in self.s.execute(
                 select(Case, Customer).outerjoin(Customer, Customer.id == Case.customer_id).where(Case.id.in_(some)))}
-            notes: dict[str, list[str]] = {}
-            hits = or_(*[Message.id.in_(self.docs(t, ("note",), _D.ref)) for t in self.terms])
-            for case_id, body in self.s.execute(select(Message.case_id, Message.body).where(
-                    Message.case_id.in_(some), Message.direction == "internal", hits).order_by(Message.created_at.desc()).limit(SCAN)):
-                notes.setdefault(case_id, []).append(body)
+            notes: dict[str, dict[str, str]] = {}
+            for t in self.terms:  # for each case and word by itself, so a busy case or a common word can't crowd out another
+                newest = func.row_number().over(partition_by=Message.case_id, order_by=(Message.created_at.desc(), Message.id))
+                hits = select(Message.id, Message.case_id, Message.body, newest.label("n")).where(
+                    Message.case_id.in_(some), Message.direction == "internal", Message.id.in_(self.docs(t, ("note",), _D.ref))).subquery()
+                for message_id, case_id, body in self.s.execute(
+                        select(hits.c.id, hits.c.case_id, hits.c.body).where(hits.c.n <= NOTES).order_by(hits.c.n)):
+                    notes.setdefault(case_id, {})[str(message_id)] = body
             for c, cus in (rows[i] for i in some if i in rows):
                 who = shown(" · ".join(x for x in (cus.name, cus.email) if x)) if cus is not None else ""
                 found = Fields(shown(c.title) or "Untitled case", [
                     ("Summary", shown(c.summary)), ("Customer", who), ("Root cause", shown(c.root_cause)), ("Fix", shown(c.resolution)),
                     ("Ticket", f"#{c.external_number}" if c.external_number else ""), ("Case", c.id),
-                    *(("Note", shown(redact(body)[:MAX_NOTE])) for body in notes.get(c.id, [])),
+                    *(("Note", shown(redact(body)[:MAX_NOTE])) for body in notes.get(c.id, {}).values()),
                 ]).match(self.terms)
                 yield found and self.result("case", c.id, found, url=f"/cases/{quote(c.id)}", status=c.status, product=self.product(c),
                                             who=who, at=c.last_activity_at)
@@ -304,12 +328,12 @@ class _Search:
     def draft(self) -> dict[str, Any]:
         # A draft without a case names no product, so there is nothing to check it against: only people who see every
         # product find those (the Approvals page lets everyone see them).
-        mine = Draft.case_id.in_(self.cases)
+        mine = self.may_open(Case.id == Draft.case_id)
         if self.scope.everything:
             mine = or_(mine, Draft.case_id.is_(None))
-        ids = self.ranked(select(Draft.id).where(Draft.status == "pending", mine, *[
-            Draft.id.in_(self.docs(t, ("draft",), _D.ref)) for t in self.terms]),
-            case((Draft.id == self.query.lower(), 0), else_=1), self.in_title("draft", _D.ref, Draft.id),
+        waiting = select(Draft.id).where(Draft.status == "pending", mine)
+        ids = self.named(waiting, Draft.id) or self.ranked(
+            waiting.where(*[Draft.id.in_(self.docs(t, ("draft",), _D.ref)) for t in self.terms]), self.in_title("draft", _D.ref, Draft.id),
             Draft.created_at.desc(), Draft.id)
 
         def load(some: list[str]) -> Iterator[dict[str, Any] | None]:
@@ -318,7 +342,7 @@ class _Search:
             for d, c in (rows[i] for i in some if i in rows):
                 kind = d.kind.replace("_", " ").capitalize()
                 found = Fields(shown(d.subject) or shown(c.title if c is not None else "") or f"{kind} draft", [
-                    ("", shown(d.body)), ("To", shown(d.destination))]).match(self.terms)
+                    ("", shown(d.body)), ("To", shown(d.destination)), ("Draft", self.if_named(d.id))]).match(self.terms)
                 yield found and self.result("draft", d.id, found, url=f"/drafts/{quote(d.id)}", status="waiting for approval",
                                             product=self.product(c), who=kind, at=d.created_at)
 
@@ -331,33 +355,45 @@ class _Search:
         if self.scope.everything and sees_all(self.person):
             mine = or_(mine, Knowledge.product_id.is_(None))
         elif not self.scope.everything:
-            customers = select(Case.customer_id).where(Case.id.in_(self.cases), Case.customer_id.is_not(None))
-            mine = and_(mine, or_(Knowledge.customer_id.is_(None), Knowledge.customer_id.in_(customers)))
+            mine = and_(mine, or_(Knowledge.customer_id.is_(None), self.may_open(Case.customer_id == Knowledge.customer_id)))
         return and_(Knowledge.org_id == self.org, Knowledge.status.not_in(UNSEARCHABLE), mine)
 
     def knowledge(self) -> dict[str, Any]:
-        allowed = self.knowledge_allowed()
+        entries = select(Knowledge.id).where(self.knowledge_allowed())
         matching = [Knowledge.id.in_(self.docs(t, ("knowledge",), _D.ref)) for t in self.terms]
-        ids = self.ranked(select(Knowledge.id).where(allowed, *matching),
-                          case((Knowledge.id == self.query.lower(), 0), else_=1), self.in_title("knowledge", _D.ref, Knowledge.id),
-                          case((Knowledge.status == "verified", 0), else_=1), Knowledge.updated_at.desc(), Knowledge.id)
-        exact = set(ids)
-        near = set(self.s.scalars(select(Knowledge.id).where(allowed, Knowledge.id.in_(self.near)))) if self.near else set()
-        ranking = [i for i in self.near if i in near]
+        ids = self.named(entries, Knowledge.id) or self.ranked(
+            entries.where(*matching), self.in_title("knowledge", _D.ref, Knowledge.id),
+            case((Knowledge.status == "verified", 0), else_=1), Knowledge.updated_at.desc(), Knowledge.id)
+        near = set(self.s.scalars(entries.where(Knowledge.id.in_(self.near)))) if self.near else set()
+        close = [i for i in self.near if i in near]
         if self.athena.hybrid.enabled:
-            ids = [i for i in rrf([ids, ranking]) if i in exact]
-        related = [i for i in ranking if i not in exact][:max(0, RELATED - len(ids))]
+            exact = set(ids)
+            ids = [i for i in rrf([ids, close]) if i in exact]
+        elif close:
+            close = self.sharing(close)
 
-        def load(some: list[str]) -> Iterator[dict[str, Any] | None]:
+        def load(some: list[str], every: bool = True) -> Iterator[dict[str, Any] | None]:
             rows = {k.id: k for k in self.s.scalars(select(Knowledge).where(Knowledge.id.in_(some)))}
             for k in (rows[i] for i in some if i in rows):
-                found = Fields(shown(k.title) or "Untitled", [("", shown(shown_body(k.body)))]).match(self.terms, every=k.id in exact)
+                found = Fields(shown(k.title) or "Untitled", [
+                    ("", shown(shown_body(k.body))), ("Entry", self.if_named(k.id))]).match(self.terms, every=every)
                 yield found and self.result("knowledge", k.id, found, url=f"/knowledge?entry={quote(k.id)}#e-{quote(k.id)}",
                                             status=k.status, product=self.product_names.get(k.product_id or "", "") or "No product",
                                             who="Internal" if k.visibility == "internal" else "",
-                                            related=k.id not in exact, at=k.updated_at)
+                                            related=not every, at=k.updated_at)
 
-        return self.page([*ids, *related], load)
+        return self.page(ids, load, close)
+
+    def sharing(self, ids: list[str]) -> list[str]:
+        """Entries by how many words of the search they show, in any form ("refunds" for "refund"). The knowledge search
+        that found them also reads what is redacted here, so neither its order nor its word for it counts."""
+        asked = question_terms(self.query)
+        ranked = []
+        for k in self.s.scalars(select(Knowledge).where(Knowledge.id.in_(ids))):
+            title = asked & question_terms(shown(k.title))
+            if both := title | asked & question_terms(shown(shown_body(k.body))):
+                ranked.append((-len(both), -len(title), k.status != "verified", k.id))
+        return [r[-1] for r in sorted(ranked)]
 
     def incident(self) -> dict[str, Any]:
         # An incident names no product and its title can name another team's customer or server, so only people who see
@@ -383,7 +419,7 @@ class _Search:
         return self.page(ids, load)
 
     def issue(self) -> dict[str, Any]:
-        ids = self.ranked(select(DevIssue.id).where(DevIssue.case_id.in_(self.cases), *[
+        ids = self.ranked(select(DevIssue.id).where(self.may_open(Case.id == DevIssue.case_id), *[
             DevIssue.id.in_(self.docs(t, ("issue",), _D.ref)) for t in self.terms]),
             self.in_title("issue", _D.ref, DevIssue.id), DevIssue.updated_at.desc(), DevIssue.id)
 
@@ -406,23 +442,24 @@ def _run(athena: Athena, person: Principal, scope: Scope, query: str, terms: lis
 
 
 async def _near(athena: Athena, scope: Scope, query: str, terms: list[Term]) -> list[str]:
-    """Knowledge the existing search ranks for these words: by meaning too where hybrid search is on, else by word stems
-    ("refunds failing" finds "refund failed"). On PostgreSQL without hybrid search that one reads every entry, so not there."""
+    """Knowledge the existing search ranks for these words: by meaning where hybrid search is on, else by word stems
+    ("refunds failing" finds "refund failed"). On PostgreSQL without hybrid search that one reads every entry, so not there.
+    An extra: when it fails, the exact matches still come."""
     products = scope.knowledge_products()
     if len(query) < 3:
         return []
-    if athena.hybrid.enabled:
-        if len(terms) < 2:  # one word is a lookup; don't ask the embeddings endpoint about every half-typed one
+    try:
+        if athena.hybrid.enabled:
+            if len(terms) < 2:  # one word is a lookup; don't ask the embeddings endpoint about every half-typed one
+                return []
+            return await asyncio.wait_for(athena.hybrid.by_meaning(query, products=products, limit=PAGE * 2), HYBRID_SECONDS)
+        if not athena.db.is_sqlite:
             return []
-        try:
-            hits = await asyncio.wait_for(athena.hybrid.search(query, products=products, include_proposed=True, limit=PAGE * 2),
-                                          HYBRID_SECONDS)
-        except TimeoutError:
-            return []
-        return [h["id"] for h in hits if h["matched_by"] != "text"]
-    if not athena.db.is_sqlite:
+        return [h["id"] for h in await asyncio.to_thread(athena.knowledge.search, query, products=products, include_proposed=True,
+                                                         limit=CLOSE)]
+    except Exception as e:  # only the kind of error: its text can hold the words
+        log.warning("no close matches: %s", type(e).__name__)
         return []
-    return [h["id"] for h in await asyncio.to_thread(athena.knowledge.search, query, products=products, include_proposed=True, limit=PAGE)]
 
 
 async def search(athena: Athena, person: Principal, query: str, *, type: str | None = None, limit: int = PAGE,

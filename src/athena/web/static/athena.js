@@ -241,7 +241,7 @@ document.addEventListener('change', function (event) {
     input.setAttribute('aria-expanded', String(yes));
     if (!yes) { input.removeAttribute('aria-activedescendant'); return; }
     var view = window.visualViewport ? window.visualViewport.height : window.innerHeight;  // less than the window with a phone's keyboard up
-    pop.style.maxHeight = Math.max(200, Math.min(640, view - form.getBoundingClientRect().bottom - 20)) + 'px';
+    pop.style.maxHeight = Math.max(120, Math.min(640, view - form.getBoundingClientRect().bottom - 20)) + 'px';
   }
   function select(i, scroll) {
     hot = i;
@@ -250,6 +250,14 @@ document.addEventListener('change', function (event) {
       if (n === hot && scroll) el.scrollIntoView({ block: 'nearest' });
     });
     if (hot >= 0) input.setAttribute('aria-activedescendant', 'ask-opt-' + hot); else input.removeAttribute('aria-activedescendant');
+  }
+  function stale(o) { return state === 'busy' && !!o && !o.ask; }  // found for the earlier words
+  function step(by) {  // the next row that can be chosen
+    var n = options.length, i = hot < 0 && by < 0 ? 0 : hot;
+    for (var tries = 0; tries < n; tries++) {
+      i = (i + by + n) % n;
+      if (!stale(options[i])) { select(i, true); return; }
+    }
   }
   function say(text) { said.textContent = text; }
 
@@ -275,7 +283,8 @@ document.addEventListener('change', function (event) {
       if (mine !== request) return;
       groups = found.groups || [];
       state = found.short ? 'short' : 'done';
-      hot = rows().length ? 0 : -1;
+      var asking = hot >= 0 && options[hot] && options[hot].ask, now = rows();  // picked while waiting: it stays picked
+      hot = asking ? now.length - 1 : now.length ? 0 : -1;
       var n = groups.reduce(function (t, g) { return t + g.results.length; }, 0);
       say(state === 'short' ? '' : n ? n + (n === 1 ? ' result shown' : ' results shown') : 'No results');
       paint();
@@ -292,8 +301,7 @@ document.addEventListener('change', function (event) {
     if (request) request.abort();
     request = null; query = q;
     if (!q) { groups = []; state = 'idle'; hot = -1; say(''); paint(); return; }
-    // The last results stay, dimmed, until the new ones are here; nothing is chosen meanwhile, so Enter can't open a
-    // result for the earlier words.
+    // The last results stay, dimmed, until the new ones are here; stale() keeps them from being chosen meanwhile.
     state = 'busy'; hot = -1; paint();
     timer = setTimeout(search, WAIT);
   }
@@ -317,7 +325,7 @@ document.addEventListener('change', function (event) {
   }
   function choose(i) {
     var o = options[i];
-    if (!o) return;
+    if (!o || stale(o)) return;
     if (o.more) { more(o.group); return; }
     var here = location.pathname + location.search === o.href.split('#')[0];
     open(false);
@@ -332,31 +340,35 @@ document.addEventListener('change', function (event) {
     if (e.isComposing) return;
     var shown = !pop.hidden, n = options.length;
     if (e.key === 'ArrowDown' && !shown) { typed(); e.preventDefault(); }
-    else if (e.key === 'ArrowDown' && n) { e.preventDefault(); select((hot + 1) % n, true); }
-    else if (e.key === 'ArrowUp' && shown && n) { e.preventDefault(); select(hot <= 0 ? n - 1 : hot - 1, true); }
+    else if (e.key === 'ArrowDown' && n) { e.preventDefault(); step(1); }
+    else if (e.key === 'ArrowUp' && shown && n) { e.preventDefault(); step(-1); }
     else if (e.key === 'Escape' && shown) { e.preventDefault(); open(false); }
     else if (e.key === 'Tab') open(false);
     else if (e.key === 'Enter') {
       e.preventDefault();
-      if (shown && hot >= 0) {
+      if (shown && hot >= 0 && !stale(options[hot])) {
         if ((e.metaKey || e.ctrlKey) && options[hot].href) window.open(options[hot].href, '_blank', 'noopener');
         else choose(hot);
       }
     }
   });
   form.addEventListener('submit', function (e) { e.preventDefault(); });
-  pop.addEventListener('mousedown', function (e) { if (!e.target.closest('a')) e.preventDefault(); });  // the cursor stays in the box
+  pop.addEventListener('mousedown', function (e) { if (state === 'busy' || !e.target.closest('a')) e.preventDefault(); });  // the cursor stays in the box
   pop.addEventListener('mousemove', function (e) {
     var el = e.target.closest('[role=option]');
-    if (el && Number(el.getAttribute('data-i')) !== hot) select(Number(el.getAttribute('data-i')));
+    var i = el ? Number(el.getAttribute('data-i')) : hot;
+    if (i !== hot && !stale(options[i])) select(i);
   });
   pop.addEventListener('click', function (e) {
     if (e.target.closest('[data-again]')) { state = 'busy'; paint(); search(); return; }
     var el = e.target.closest('[role=option]');
+    if (el && stale(options[Number(el.getAttribute('data-i'))])) { e.preventDefault(); return; }
     if (!el || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault(); choose(Number(el.getAttribute('data-i')));
   });
   document.addEventListener('click', function (e) { if (!form.contains(e.target) && document.contains(e.target)) open(false); });
+  // A phone's keyboard comes up after the box is focused.
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', function () { if (!pop.hidden) open(true); });
   window.addEventListener('athena:search', function () { input.focus(); input.select(); });
 })();
 

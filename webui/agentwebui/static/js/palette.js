@@ -6,20 +6,23 @@ import { Dialog } from './ui.js';
 import { newChat, openPicker, toggleSidebar, exportChat } from './actions.js';
 import { setPrefs } from './prefs.js';
 import { canAddProduct, addProduct } from './athena-product.js';
-import { useAthenaSearch, resultHref, resultMeta, plain, SEARCH_ICONS } from './athena-search.js';
+import { useAthenaSearch, resultHref, resultMeta, plain, holdFirst, SEARCH_ICONS } from './athena-search.js';
 
 export function Palette({ onClose }) {
   const { chats, prefs, config } = useStore((s) => ({ chats: s.chats, prefs: s.prefs, config: s.config }));
   const [q, setQ] = useState('');
   const [found, setFound] = useState(null);
-  const [picked, setPicked] = useState('');  // the row chosen with the arrows or the pointer; none: the first
+  const [picked, setPicked] = useState('');  // the row chosen with the arrows or the pointer; none: holdFirst()
+  const held = useRef({ q: '', key: '' });
   const athena = useAthenaSearch(q, !!config?.athena?.enabled);
   const list = useRef(null);
   useEffect(() => {
     const needle = q.trim();
     if (needle.length < 2) { setFound(null); return undefined; }
-    const timer = setTimeout(() => api('/api/search', { method: 'POST', body: { q: needle } }).then(setFound).catch(() => setFound(null)), 150);
-    return () => clearTimeout(timer);
+    let live = true;  // an earlier search's answer can come after a later one's
+    const timer = setTimeout(() => api('/api/search', { method: 'POST', body: { q: needle } })
+      .then((d) => { if (live) setFound(d); }).catch(() => { if (live) setFound(null); }), 150);
+    return () => { live = false; clearTimeout(timer); };
   }, [q]);
   const what = config?.athena?.enabled ? 'Search cases, knowledge, chats and settings' : 'Search chats, actions and settings';
   const light = ['light', 'paper'].includes(prefs.theme);
@@ -55,8 +58,8 @@ export function Palette({ onClose }) {
     title: g.label,
     items: [...g.results.map((r) => ({
       key: `${g.type}-${r.id}`, label: plain(r.title), pieces: r.title, icon: SEARCH_ICONS[g.type], snippet: r.snippet, where: r.in, meta: resultMeta(r),
-      stale: athena.state === 'busy', run: () => navigate(resultHref(r)),
-    })), ...(g.more ? [{ key: `${g.type}-more`, label: `Show more ${g.label.toLowerCase()}`, icon: 'chevron-down', stays: true, run: () => athena.more(g) }] : [])],
+      stale: athena.stale, run: () => navigate(resultHref(r)),
+    })), ...(g.more ? [{ key: `${g.type}-more`, label: `Show more ${g.label.toLowerCase()}`, icon: 'chevron-down', stays: true, stale: athena.stale, run: () => athena.more(g) }] : [])],
   }));
   const sections = [
     { title: 'Actions', items: actions.filter((a) => match(a.label)) },
@@ -67,7 +70,8 @@ export function Palette({ onClose }) {
   for (const s of sections) for (const it of s.items) it.key = it.key || `${s.title}-${it.id || it.label}`;
   const flat = sections.flatMap((s) => s.items);
   // By its key, not its place: Athena's results and chats arrive one after the other and push rows down.
-  const hot = Math.max(0, flat.findIndex((it) => it.key === picked));
+  held.current = holdFirst(held.current, q, flat);
+  const hot = Math.max(0, flat.findIndex((it) => it.key === (picked || held.current.key)));
   const setHot = (i) => setPicked(flat[Math.max(0, Math.min(i, flat.length - 1))]?.key || '');
   useEffect(() => setPicked(''), [q]);
   useEffect(() => { list.current?.querySelector('[data-hot="1"]')?.scrollIntoView({ block: 'nearest' }); }, [hot]);
@@ -82,7 +86,7 @@ export function Palette({ onClose }) {
     if (e.key === 'Enter') {
       e.preventDefault();
       if (flat[hot]) run(flat[hot]);
-      else if (q.trim() && !['busy', 'failed'].includes(athena.state)) { onClose(); newChat(); setTimeout(() => window.dispatchEvent(new CustomEvent('awl:prefill', { detail: q.trim() })), 50); }
+      else if (q.trim() && !['busy', 'failed', 'short'].includes(athena.state)) { onClose(); newChat(); setTimeout(() => window.dispatchEvent(new CustomEvent('awl:prefill', { detail: q.trim() })), 50); }
     }
   };
   let index = -1;
@@ -96,7 +100,8 @@ export function Palette({ onClose }) {
         <span class="kbd">Esc</span>
       </div>
       <div class="sr" role="status">${athena.state === 'done' && q.trim() ? `${flat.length} ${flat.length === 1 ? 'result' : 'results'}` : ''}</div>
-      <div class="pal-list" id="pal-list" ref=${list} role="listbox" aria-label="Results" aria-busy=${athena.state === 'busy'}>
+      <div class="pal-list" id="pal-list" ref=${list} role="listbox" aria-label="Results" aria-busy=${athena.state === 'busy'}
+        onMouseDown=${(e) => e.preventDefault() /* the cursor stays in the box, so typing goes on after "Show more" */}>
         ${sections.map((s) => html`<div key=${s.title} role="group" aria-label=${s.title}>
           <div class="pal-title" aria-hidden="true">${s.title}</div>
           ${s.items.map((it) => { index += 1; const i = index; return html`<button key=${it.key} id=${`pal-${i}`} class=${cx('row pal-row', it.meta && 'pal-rec', it.stale && 'pal-stale')} role="option" tabindex="-1" aria-selected=${i === hot}
@@ -110,7 +115,8 @@ export function Palette({ onClose }) {
         </div>`)}
         ${athena.state === 'busy' && !records.length && html`<div class="pal-note">Searching Athena…</div>`}
         ${athena.state === 'failed' && html`<div class="pal-note">Athena’s search didn’t work just now. <button class="linkish" onClick=${athena.retry}>Try again</button></div>`}
-        ${flat.length === 0 && !['busy', 'failed'].includes(athena.state) && html`<div class="pal-empty">Nothing matches. Press <span class="kbd">↵</span> to ask about “${q}” in a new chat.</div>`}
+        ${athena.state === 'short' && flat.length === 0 && html`<div class="pal-note">Type one more letter to search.</div>`}
+        ${flat.length === 0 && !['busy', 'failed', 'short'].includes(athena.state) && html`<div class="pal-empty">Nothing matches. Press <span class="kbd">↵</span> to ask about “${q}” in a new chat.</div>`}
       </div>
       <div class="pal-foot">
         <span><span class="kbd">↑↓</span>Move</span><span><span class="kbd">↵</span>Open</span>

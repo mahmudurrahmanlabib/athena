@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from .. import db_search  # noqa: F401  (the model)
-from . import create_tables
+from . import create_index, create_tables
 
 TABLES = ("search_docs",)
 LOCK = 1601045  # PostgreSQL: two processes starting at once take turns
@@ -67,6 +67,7 @@ _UPDATE = "ON CONFLICT (kind, ref) DO UPDATE SET parent = excluded.parent, title
 
 def upgrade(engine: Engine) -> None:
     create_tables(engine, *TABLES)
+    create_index(engine, "ix_cases_customer_id", "cases", "customer_id")  # a customer's name finds their cases
     if engine.dialect.name == "sqlite":
         with engine.begin() as conn:
             _sqlite(conn)
@@ -98,11 +99,12 @@ def _sqlite(conn: Connection) -> None:
 
 
 # Words as SQLite's index sees them: punctuation separates, so "priya@example.com" is three words in a row on both.
+# The typographic marks are listed because a database with the C locale counts every character beyond ASCII as a letter.
 # Cut at 100,000 characters: PostgreSQL refuses a row whose word list passes 1 MB.
 PG_VECTOR = r"""
 CREATE OR REPLACE FUNCTION athena_search_vec(t text) RETURNS tsvector LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
   SELECT to_tsvector('pg_catalog.simple'::regconfig,
-                     translate(left(t, 100000), '!"#$%&''()*+,-./:;<=>?@[\]^_`{|}~', repeat(' ', 32)))
+                     translate(left(t, 100000), '!"#$%&''()*+,-./:;<=>?@[\]^_`{|}~“”„‘’‚«»‹›–—…·•¿¡' || chr(160), repeat(' ', 50)))
 $fn$"""
 
 

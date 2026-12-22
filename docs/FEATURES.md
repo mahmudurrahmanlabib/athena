@@ -425,9 +425,9 @@ every console page (⌘K, Ctrl+K or `/`); with the chat app in front, it is the 
 console page shown there. The arrow keys move, Enter opens, Esc closes.
 
 - **What it looks in.** Cases: subject, summary, customer name and email, case id, ticket number, internal notes (the
-  first 6,000 characters), root cause and fix. Drafts: subject, destination and text. Knowledge: verified, proposed and
-  waiting for review. Incidents: title and affected resources. Engineering issues: title and address. The customer's own
-  messages aren't searched.
+  first 6,000 characters), root cause and fix. Drafts: subject, destination, text and id. Knowledge: verified, proposed
+  and waiting for review, also by its id. Incidents: title and affected resources. Engineering issues: title and address.
+  The customer's own messages aren't searched.
 - **How it matches.** Every word must be there, in any order, as the start of a word: `ref pri` finds "Refund for Priya".
   Case and accents don't matter on SQLite; on PostgreSQL accents do. When few knowledge entries have every word, up to
   three *close matches* follow, from the knowledge search (by meaning too with `hybrid_search` on).
