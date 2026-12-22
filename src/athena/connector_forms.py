@@ -49,6 +49,8 @@ CUSTOMER_TYPES = {
         FormField("api_key", "API key", "secret", True),
         FormField("mailbox_id", "Mailbox id", "number"),
         FormField("user_id", "Reply as user id", "number", True, "The FreeScout user approved replies are sent as."),
+        FormField("assignees", "Only tickets assigned to", "list", False,
+                  "FreeScout user ids, and -1 for unassigned tickets. Empty: everyone's tickets.", "-1, 12"),
         FormField("send_mailboxes", "Replies may go to mailboxes", "list", False,
                   "Mailbox ids. Empty: any mailbox. A reply on a conversation in another mailbox is not sent."),
         FormField("sending", "Send replies", "text", False, "off stops every reply; cases still come in.", "on"),

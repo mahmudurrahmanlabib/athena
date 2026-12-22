@@ -12,6 +12,10 @@
 - A folder with more than 50 conversations no longer hides the rest: the poll follows the pages, up to `max_pages` per folder (default 10), stops early at a page with nothing new, and goes on from where it stopped when it runs out of pages. The first poll after the upgrade opens every active conversation once.
 - One conversation that can't be opened no longer fails the whole poll; it is tried again on the next one.
 
+### FreeScout: work only some people's tickets (issue #57)
+
+- **`assignees: [-1, 12]`** on a `freescout` or `freescout_mcp` connector (also on its page in Settings → Connections) brings in only conversations assigned to these FreeScout user ids, `-1` for unassigned. Without it nothing changes. A ticket that goes to someone else keeps its case, shows the new assignee and is then left alone until it returns.
+
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 
 Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.

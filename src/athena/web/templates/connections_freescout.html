@@ -37,6 +37,7 @@
         {%- else %}
           <input type="text" id="f-user_id" name="user_id" value="{{ s.get('user_id', '') }}" inputmode="numeric" placeholder="The FreeScout user id approved replies come from"{% if read_only %} disabled{% endif %}>
         {%- endif %}</label>
+        <label class="frow" for="f-assignees"><span class="frow-label">Only tickets assigned to</span><input type="text" id="f-assignees" name="assignees" value="{{ (s.get('assignees') or [])|join(', ') }}" placeholder="Empty: everyone's. FreeScout user ids, -1 for unassigned"{% if read_only %} disabled{% endif %}></label>
       </div>
       <h3 class="eyebrow" id="sending">Sending</h3>
       <div class="form-rows">
@@ -101,6 +102,7 @@
         <label class="frow" for="f-mcp-url"><span class="frow-label">Server address</span><input type="text" id="f-mcp-url" name="url" value="{{ s.get('url', '') }}" placeholder="http://freescout-mcp:8787/mcp" inputmode="url"{% if read_only %} disabled{% endif %}></label>
         <label class="frow" for="f-bearer"><span class="frow-label">Access token</span><input type="password" id="f-bearer" name="bearer" autocomplete="off" placeholder="{{ 'Saved (••••)' if sec.get('headers') else 'Optional' }}"{% if read_only %} disabled{% endif %}></label>
         <label class="frow" for="f-mcp-mailbox"><span class="frow-label">Mailbox id</span><input type="text" id="f-mcp-mailbox" name="mailbox_id" value="{{ s.get('mailbox_id', '') }}" inputmode="numeric" placeholder="Empty: every mailbox the agent sees"{% if read_only %} disabled{% endif %}></label>
+        <label class="frow" for="f-mcp-assignees"><span class="frow-label">Only tickets assigned to</span><input type="text" id="f-mcp-assignees" name="assignees" value="{{ (s.get('assignees') or [])|join(', ') }}" placeholder="Empty: everyone's. FreeScout user ids, -1 for unassigned"{% if read_only %} disabled{% endif %}></label>
       </div>
       {% if not read_only %}<div class="cluster"><button class="primary">{{ 'Save and test' if conn else 'Connect freescout-mcp' }}</button></div>{% endif %}
     </section>
@@ -125,7 +127,7 @@
     </div>
   </div></div>
   {% call ui.dev_details() %}
-  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'freescout' if mode == 'api' else 'freescout_mcp' }}</code>. Settings: <code>url</code>, <code>user_id</code>, <code>mailbox_products</code> (mailbox id → product), <code>bring_in</code> (the mailbox ids pulled; without it the mapped ones, or every mailbox while none is mapped), <code>mailbox_id</code> (one mailbox only), <code>send_mailboxes</code> (the mailbox ids replies may go to), <code>sending</code> (<code>off</code>: nothing is sent), <code>unmapped_sender</code> (<code>fallback</code> or <code>refuse</code>), <code>allow_http</code> (Admins only, in athena.yaml or the API: a FreeScout reached over plain http); secrets <code>api_key</code>, <code>webhook_secret</code> (sent as the <code>X-Athena-Secret</code> header).</span>
+  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'freescout' if mode == 'api' else 'freescout_mcp' }}</code>. Settings: <code>url</code>, <code>user_id</code>, <code>mailbox_products</code> (mailbox id → product), <code>bring_in</code> (the mailbox ids pulled; without it the mapped ones, or every mailbox while none is mapped), <code>mailbox_id</code> (one mailbox only), <code>assignees</code> (the user ids whose tickets come in, <code>-1</code> for unassigned), <code>send_mailboxes</code> (the mailbox ids replies may go to), <code>sending</code> (<code>off</code>: nothing is sent), <code>unmapped_sender</code> (<code>fallback</code> or <code>refuse</code>), <code>allow_http</code> (Admins only, in athena.yaml or the API: a FreeScout reached over plain http); secrets <code>api_key</code>, <code>webhook_secret</code> (sent as the <code>X-Athena-Secret</code> header).</span>
   {% endcall %}
 </aside>
 </div>

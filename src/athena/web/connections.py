@@ -696,6 +696,15 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if out:
             athena.db.kv_set("connections", f"freescout:{name}", out)
 
+    def bad_assignees(settings: dict[str, Any]) -> str | None:
+        from ..connectors.freescout import included_assignees
+
+        try:
+            included_assignees(settings)
+        except ValueError as e:
+            return str(e)
+        return None
+
     @app.post(f"{BASE}/freescout", include_in_schema=False)
     async def freescout_save(request: Request, p: Principal = Depends(manager)) -> Response:
         data = await form_of(request, p)
@@ -732,8 +741,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     return back(here, error=f"{key} is {' or '.join(allowed)}")
                 if key in settings:
                     settings[key] = str(settings[key]).lower()
-            if current is not None and "send_mailboxes" in data and not settings.get("send_mailboxes"):
-                remove = [*(remove or []), "send_mailboxes"]
+            for key in ("send_mailboxes", "assignees"):
+                if current is not None and key in data and not settings.get(key):
+                    remove = [*(remove or []), key]
+            if (wrong := bad_assignees(settings)) is not None:
+                return back(here, error=wrong)
             owner = str(data.get("belongs") or "")
             if owner in ("me", "team") or owner.startswith("team:"):
                 fields = {"owner_user_id": p.id if owner == "me" else None,
@@ -755,7 +767,16 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 settings["mailbox_id"] = int(str(data["mailbox_id"]).strip())
             if str(data.get("bearer") or "").strip():
                 settings["headers"] = {"Authorization": f"Bearer {str(data['bearer']).strip()}"}
-            problem = await save("freescout_mcp", name, settings, p.id)
+            remove = None
+            if "assignees" in data:
+                settings["assignees"] = [x.strip() for x in str(data["assignees"]).split(",") if x.strip()]
+                if (wrong := bad_assignees(settings)) is not None:
+                    return back(here, error=wrong)
+                settings["assignees"] = [int(x) for x in settings["assignees"]]
+                if not settings["assignees"]:
+                    del settings["assignees"]
+                    remove = ["assignees"] if current is not None else None
+            problem = await save("freescout_mcp", name, settings, p.id, remove=remove)
         if problem:
             return back(here, error=problem)
         await test(name)

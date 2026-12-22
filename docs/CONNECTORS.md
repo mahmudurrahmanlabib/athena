@@ -28,8 +28,8 @@ raw list.
 
 | type | In | Out | Settings |
 |---|---|---|---|
-| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout") |
-| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `max_pages`, `adds_signature` (default `true`, as above) |
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout"), `assignees` (see "Only some people's tickets") |
+| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `max_pages`, `assignees` (see "Only some people's tickets"), `adds_signature` (default `true`, as above) |
 
 Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
 
@@ -112,6 +112,22 @@ Until this connector shipped, the n8n workflow "Klasio AppSumo - Q&A alerts (Sla
 2. Compare a day of alerts: every question and customer reply should appear both in n8n's Slack and Telegram alerts and as an Athena case.
 3. In n8n, open the workflow and toggle it **inactive**, or unpublish it. Keep it rather than deleting it, so you can switch back.
 4. If anything still posts AppSumo items to `POST /api/events` with `source: appsumo`, remove that too, or it will duplicate cases.
+
+### Only some people's tickets
+
+`assignees: [-1, 12]` on a `freescout` or `freescout_mcp` connector brings in only the conversations assigned to these
+FreeScout user ids, with `-1` for the unassigned ones. A user's id is the number at the end of their profile's address in
+FreeScout. Without the setting, or with an empty list, everyone's conversations come in, as before.
+
+- A conversation assigned to someone else makes no case.
+- When a ticket Athena already works goes to someone outside the list, its case stays, gets the new assignee, and its new
+  messages are no longer read by the poll or the webhook. `athena sync` and the daily pass still update it.
+- When it returns to someone on the list, what was written meanwhile comes in.
+- After the list is changed, open conversations of the people added come in too.
+- `freescout_mcp` finds the ids with `list_assignees`, read once an hour. Someone missing there, two people with the same
+  name, and the `mine` folder (which shows no owner) cost one page load per changed conversation. `folders` must
+  include the folders these tickets are in: `unassigned` for `-1`, `assigned` for other people, `mine` for the agent
+  freescout-mcp is signed in as.
 
 ### Sending through FreeScout
 

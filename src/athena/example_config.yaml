@@ -113,6 +113,7 @@ connectors:
     api_key: ${FREESCOUT_API_KEY}
     user_id: 1                   # FreeScout user that replies are posted as
     mailbox_id: 1
+    # assignees: [-1, 12]        # only tickets assigned to these FreeScout user ids; -1 is unassigned
     poll_seconds: 60
 
   # The same inbox without the API module, through freescout-mcp (https://github.com/ma-04/freescout-mcp),
@@ -123,6 +124,7 @@ connectors:
     enabled: false
     mailbox_id: 1                # omit to poll every mailbox the agent can see
     folders: [unassigned, mine, assigned]
+    # assignees: [-1, 12]        # only tickets assigned to these FreeScout user ids; -1 is unassigned
     max_pages: 10                # list pages (50 conversations each) read per folder per poll; the next poll goes on
     poll_seconds: 120            # every changed conversation is a page load on FreeScout
     command: node
