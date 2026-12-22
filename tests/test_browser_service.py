@@ -28,13 +28,17 @@ OPEN = Policy()
 def chromium() -> str | None:
     """A browser that is already installed: "" for Playwright's own, a path for another, None for none."""
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import Error, sync_playwright
     except ImportError:
         return None
     if path := os.environ.get("BROWSER_EXECUTABLE"):
         return path
     with sync_playwright() as p:
-        return "" if Path(p.chromium.executable_path).exists() else None
+        try:  # start it: `executable_path` names the full Chromium even where only the smaller headless one is installed
+            p.chromium.launch(headless=True, chromium_sandbox=False).close()
+        except Error:
+            return None
+    return ""
 
 
 @pytest.fixture(scope="session")
