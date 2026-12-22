@@ -186,6 +186,86 @@ green:
 A check whose PR isn't in the build says `n/a` (not in this build) and keeps the product from going green. After a
 deploy: restart, check `/healthz`, then run it for every product.
 
+## Monitoring
+
+`features: {observability: true}` turns on three things (`src/athena/observability.py`, issue #108). Turn on
+`model_ledger` too: costs and Jev calls are counted from the model-call ledger and read 0 without it.
+
+### `GET /metrics` for Prometheus
+
+Set a token in `.env` (`ATHENA_METRICS_TOKEN=$(openssl rand -hex 32)`), name it in `athena.yaml`, and restart Athena:
+
+```yaml
+features: {observability: true, model_ledger: true}
+observability:
+  metrics_token: ${ATHENA_METRICS_TOKEN}
+```
+
+```yaml
+# prometheus.yml, with Prometheus on Athena's compose network (from the host: 127.0.0.1:8088)
+scrape_configs:
+  - job_name: athena
+    scrape_interval: 60s
+    authorization: {type: Bearer, credentials_file: /etc/prometheus/athena-metrics-token}
+    static_configs: [{targets: ["athena:8088"]}]
+```
+
+- **It is never public.** Without the token the answer is 401 (404 while the feature is off). The token only reads this
+  page; it is not the intake token, which can create cases. A signed-in person who sees every product can open the page
+  too. The shipped nginx and Caddy configs don't route `/metrics` to Athena, so scrape it over the compose network or
+  `127.0.0.1:8088`; don't add a public route for it.
+- **What is in it:** product slugs, model names, counts, dollars and ages. No customer, case or person.
+- Every metric is a gauge. `_24h` means the last 24 hours up to the scrape, so read it as it is: don't use `rate()` or
+  `increase()` on it. Numbers with nothing behind them are 0; an average or a share with nothing behind it is absent.
+
+| Metric | Labels | What it says |
+|---|---|---|
+| `athena_cases_24h` | `level`, `route` | cases by their latest sort; `untriaged`: Jev never sorted it |
+| `athena_jev_up`, `athena_jev_unavailable_seconds` | | whether Jev answers, and for how long it hasn't |
+| `athena_jev_calls_24h`, `athena_jev_fallbacks_24h` | `outcome` (calls) | Jev calls, and messages the Brain had to sort |
+| `athena_model_calls_24h`, `athena_model_cost_usd_24h` | `product`, `model` | model calls and their cost |
+| `athena_model_unpriced_calls_24h` | | calls the cost leaves out, because no price is known |
+| `athena_model_cost_today_usd`, `athena_model_cost_budget_usd` | `product` (cost) | since 00:00 UTC, and the daily budget (0: none) |
+| `athena_drafts_approved_24h`, `athena_drafts_approved_unedited_24h` | `product` | drafts a person approved, and those nobody edited |
+| `athena_drafts_approved_unedited_ratio` | | the share of the two |
+| `athena_drafts_rejected_24h` | `reason` | rejects, grouped from the reviewer's note by keywords |
+| `athena_draft_quality_score`, `athena_drafts_scored_24h` | `component` | average quality, and how many drafts it covers |
+| `athena_holding_replies_24h`, `athena_auto_actions_24h` | `product` (replies) | what Athena did on her own off hours |
+| `athena_pages_24h`, `athena_pages_open`, `athena_page_ack_seconds` | `status`, `stat` | pages, and the time to acknowledge |
+| `athena_queue_items`, `athena_queue_oldest_age_seconds` | `product` | what waits for the next shift, and since when |
+| `athena_alerts_active` | `alert` | the alerts below that hold now |
+| `athena_metrics_errors` | | parts of this list that couldn't be read; Athena's log says why |
+
+The first 50 products and the 20 busiest models keep their names; the rest are summed as `other`.
+
+`/api/metrics?days=7` has the same numbers for a longer period in an `observability` block, within the caller's own
+products, with the cost per day, product and model, and the latest 50 drafts with their **quality scores** from 0 to 1:
+
+- `jev_check`: Jev's score of the draft, today the holding reply's (`meta.jev_check`);
+- `verification`: the share of its claims that aren't unsupported (`features.draft_verification`);
+- `reviewer`: 1 approved as written, 0.5 approved after an edit, 0 rejected;
+- `overall`: the average of the ones that are known.
+
+### Alerts
+
+They go through the team notice outbox, so a channel that is down gets them later. An alert about one product goes to
+its alert channel (`pager.products.<slug>.alert_channel`, else the product's own Slack channel), the rest to the bot's
+`alert_channel`. With `chat_routing`, a route with `notice: ops_alert` wins. Each one is sent once, and again only after
+its condition cleared; the audit log has `alert.raised` and `alert.cleared`.
+
+| Alert | When | Setting under `observability:` |
+|---|---|---|
+| Cost over budget | today's model calls (from 00:00 UTC) cost more than the budget; nothing is stopped | `daily_cost_usd`, `product_daily_cost_usd: {slug: usd}`; unset: no alert |
+| Jev unavailable | its calls fail, or it has no key or budget left, for more than 10 minutes | `jev_down_minutes` |
+| Queue late | a queued action waits longer than its case's first-reply target while somebody is on shift | `queue_sla_minutes` for one fixed limit |
+| Page not acknowledged | nobody took a page within 15 minutes | `page_ack_minutes` |
+
+Athena can't tell you that she is down. Watch `/healthz` from outside, for example with Uptime Kuma.
+
+### Grafana
+
+`deploy/grafana/athena.json` is an optional dashboard: Dashboards → New → Import, upload it, and pick your Prometheus.
+
 ## Sizing
 
 Athena itself is a single Python process that idles at under 150 MB of RAM. Model calls are the cost driver. Every run is logged in `agent_runs` with token counts, and `/api/metrics` sums them. To spend less, lower `model.effort` for routine work, raise `proactive.interval_seconds`, or switch `model.name` or `model.provider` ([PROVIDERS.md](PROVIDERS.md)).

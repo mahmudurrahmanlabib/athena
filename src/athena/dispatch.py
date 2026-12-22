@@ -65,6 +65,7 @@ NOTICE_KINDS = (
     "weekly_digest",     # the weekly adoption numbers, when no Admin can be told in a DM (adoption.py)
     "ready_to_close",    # follow-ups done, the customer is quiet: a person closes it (closing.py); chat bots add a Close button
     "page",              # an L5 page nobody acknowledged: the whole team is told (connectors/pager.py)
+    "ops_alert",         # cost over budget, Jev down, queue late, page not acknowledged (observability.py)
     "eval_report",       # a replay report waiting for a person's approval (evals.py)
     "shift_start",       # a case that waited while nobody was on shift, shown to whoever comes on (offhours.py)
 )
@@ -819,15 +820,24 @@ class Dispatcher:
                 "console_url": f"{self.config.web.public_url.rstrip('/')}/cases/{case.id}", "link": self.connectors.case_link(case),
                 **({"judgments": judgments} if judgments else {})}
 
+    def product_brief(self, product_id: str | None) -> dict[str, Any] | None:
+        """A notice about a product and no case: the same shape as case_brief, with no id (nothing to thread or open)."""
+        if not product_id:
+            return None
+        with self.db.session() as s:
+            product = s.get(Product, product_id)
+        return {"id": None, "product": product.name or product.slug, "product_id": product.id} if product is not None else None
+
     async def notify_team(self, text: str, *, draft: dict[str, Any] | None = None, case: Case | str | None = None,
-                          kind: str | None = None) -> None:
+                          kind: str | None = None, product_id: str | None = None) -> None:
         """Every notify connector hears it. With a case (or a draft on one) and a kind (NOTICE_KINDS), chat bots
-        route and thread it. Connectors whose notify() takes neither still get `notify(text, draft=...)`."""
+        route and thread it. With a product_id and no case it is about that product: chat bots post it in the product's
+        alert channel. Connectors whose notify() takes neither still get `notify(text, draft=...)`."""
         if kind is not None and kind not in NOTICE_KINDS:
             raise ValueError(f"unknown notice kind '{kind}'. Known: {', '.join(NOTICE_KINDS)}")
         if case is None and draft and draft.get("case_id"):
             case = draft["case_id"]
-        extra = {"case": self.case_brief(case), "kind": kind}
+        extra = {"case": self.case_brief(case) or self.product_brief(product_id), "kind": kind}
         for conn in self.connectors.with_capability("notify"):
             # Recorded before it is tried, so a channel that refuses it can't lose it: drain_notices() tries again.
             held = self._held_until(conn.name)

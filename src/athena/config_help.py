@@ -33,6 +33,8 @@ SECTIONS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("pager", "Pager", "L5: who Athena calls, in what order, and how (features.pager).", ("pager",)),
     ("off_hours", "Alone mode", "What Athena may do for a product while nobody who covers it is on shift (features.off_hours).",
      ("off_hours",)),
+    ("observability", "Metrics and alerts", "Prometheus metrics, and when the team is told something is wrong (features.observability).",
+     ("observability",)),
     ("recheck", "Waiting approvals", "Checking waiting drafts again, and what runs on its own (features.recheck_approvals).",
      ("recheck",)),
     ("advanced", "Advanced", "Settings most installs never change.", ("diagnostics_allow_private_targets",)),
@@ -51,6 +53,12 @@ LABELS: dict[str, str] = {
     "pager.page_l5": "Page for L5 actions",
     "pager.ladder": "Default ladder",
     "pager.phone": "Phone calls",
+    "observability.metrics_token": "Metrics token",
+    "observability.daily_cost_usd": "Daily model budget (USD)",
+    "observability.product_daily_cost_usd": "Daily model budget per product (USD)",
+    "observability.jev_down_minutes": "Alert when Jev is down longer than (minutes)",
+    "observability.queue_sla_minutes": "Alert when a queued action waits longer than (minutes)",
+    "observability.page_ack_minutes": "Alert when a page isn't acknowledged within (minutes)",
     "off_hours.enabled": "Use alone mode",
     "off_hours.auto_upto_level": "Alone, runs on its own up to level",
     "off_hours.stall_levels": "Alone, stalls and queues at levels",
@@ -163,6 +171,10 @@ LABELS: dict[str, str] = {
 }
 
 HELP: dict[str, str] = {
+    "observability.metrics_token": "What Prometheus sends as a bearer token to read /metrics. It opens nothing else.",
+    "observability.daily_cost_usd": "Only an alert: nothing stops. Needs features.model_ledger. The day starts at 00:00 UTC.",
+    "observability.product_daily_cost_usd": "Product slug to dollars, e.g. {flywp: 5}. The alert goes to that product's channel.",
+    "observability.queue_sla_minutes": "Unset: each action is late after its own case's first-reply target.",
     "off_hours.enabled": "With features.off_hours on. Off: every product counts as covered, so everything waits for a person "
                          "as before.",
     "off_hours.auto_upto_level": "While nobody is on shift for a product, actions up to this level run on their own and are "

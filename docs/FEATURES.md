@@ -585,6 +585,10 @@ See [SECURITY.md](SECURITY.md).
 
 All of these are computed from operational records, never estimated by the model. Every agent run is stored in `agent_runs` with origin, stop reason, tool calls, tokens, and any error.
 
+With `features: {observability: true}`, `GET /metrics` serves Prometheus (behind its own token), `/api/metrics` gains an
+`observability` block (cases by level and route, Jev, model cost, reviewers' decisions, quality scores per draft, pages,
+the queue), and four alerts go to the product's alert channel. See [DEPLOYMENT.md](DEPLOYMENT.md#monitoring).
+
 ### Is Athena helping? (adoption and the weekly digest)
 
 For people who see every product or change Settings, `/api/metrics` also has an `adoption` block for the same window

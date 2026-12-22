@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.offhours")
 
 AUTO = "athena:auto"  # the actor of everything Athena did on its own while alone; never a person (closing.is_person)
+AUTO_DONE = ("auto.done", "dev_issue.linked", "dispatch.sent")  # audit entries that are an action, not a note about one
 AUTO_KINDS = ("ack", "dev_issue", "holding")
 CHASING = 10  # queue priority a chasing customer adds (callback.py)
 MAX_CARDS = 10  # cards per product and tick: a long night doesn't flood the channel (the rest follow, a tick apart)
@@ -48,6 +49,13 @@ def fingerprint(title: str) -> str:
     """The words that say what an issue is about, without ids, hosts, numbers or order: two reports of one problem match."""
     words = {w.strip(".,:;!?()[]'\"`") for w in normalize_signature(title or "").split()}
     return " ".join(sorted(w for w in words if len(w) > 1 and w not in _COMMON and not w.startswith("<")))
+
+
+def handled(org: str, since: datetime) -> list[Any]:
+    """WHERE clauses for what Athena did on her own since then: tools, filed or linked issues and automatic sends. Not the
+    holding replies, which are counted apart, and not her notes about a case (callback.judged, holding.sent)."""
+    return [AuditEvent.org_id == org, AuditEvent.actor == AUTO, AuditEvent.action.in_(AUTO_DONE), AuditEvent.created_at >= since,
+            func.coalesce(AuditEvent.detail["kind"].as_string(), "") != "holding"]
 
 
 class OffHours:
@@ -258,16 +266,13 @@ class OffHours:
             def count(stmt: Any) -> int:
                 return int(s.scalar(stmt) or 0)
 
-            # An automatic tool, a link to a filed issue, and each automatic send but the holding reply (counted apart)
-            handled = count(select(func.count(AuditEvent.id)).where(
-                AuditEvent.org_id == org, AuditEvent.actor == AUTO, AuditEvent.action.in_(("auto.done", "dev_issue.linked", "dispatch.sent")),
-                AuditEvent.created_at >= since, AuditEvent.case_id.in_(cases)))
+            done = count(select(func.count(AuditEvent.id)).where(*handled(org, since), AuditEvent.case_id.in_(cases)))
             holding = count(select(func.count(Draft.id)).where(Draft.kind == "holding", Draft.status == "sent",
                                                                Draft.created_at >= since, Draft.case_id.in_(cases)))
             waiting = count(select(func.count(QueuedAction.id)).where(QueuedAction.org_id == org, QueuedAction.state.in_(queue.OPEN),
                                                                       QueuedAction.case_id.in_(cases)))
             pages = count(select(func.count(Page.id)).where(Page.org_id == org, Page.created_at >= since, Page.case_id.in_(cases)))
-        return {"handled": max(0, handled - holding), "holding": holding, "waiting": waiting, "pages": pages,
+        return {"handled": done, "holding": holding, "waiting": waiting, "pages": pages,
                 "since": since.isoformat(timespec="seconds") + "Z"}
 
     @staticmethod
