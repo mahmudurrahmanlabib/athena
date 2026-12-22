@@ -29,7 +29,7 @@ raw list.
 | type | In | Out | Settings |
 |---|---|---|---|
 | `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout") |
-| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `adds_signature` (default `true`, as above) |
+| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `max_pages`, `adds_signature` (default `true`, as above) |
 
 Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
 
@@ -145,6 +145,7 @@ With `features: {helpdesk_send_guard: true}`:
 `freescout_mcp` reaches FreeScout through [freescout-mcp](https://github.com/ma-04/freescout-mcp), which works the inbox as a support agent, using a browser session cookie or that agent's username and password. Use it when the agent's account can't use the API & Webhooks module. See `example_config.yaml` for both the stdio and the HTTP setup.
 
 - **Intake** polls `list_conversations` for each folder in `folders` (default `unassigned`, `mine`, `assigned`) and opens only the active conversations whose thread count changed since the last poll. Each one opened is a page load on FreeScout, so keep `poll_seconds` at 120 or more on busy inboxes. There is no webhook.
+- **Long folders.** freescout-mcp lists 50 conversations per page, the newest first. A poll reads on until a page has nothing new, and at most `max_pages` pages per folder (default `10`). When it stops there it logs a warning, and the next poll goes on from that page, so a long folder is read over several polls. Once an hour every page is read, which finds an old conversation that was moved into the folder.
 - **Delivery** never reaches the customer directly. freescout-mcp has no send tool, so every approved reply, follow-up, and auto-acknowledgment is saved with `save_draft`, and that agent sends it from FreeScout. Athena counts a reply as sent once the draft is saved. Set `policy.auto_acknowledge: false` if ack drafts are noise.
 - **Tools** match the `freescout` connector: `<name>_get_conversation`. To give Athena freescout-mcp's other tools (search, notes, tags, close), also list the server under `mcp_servers` with a level per tool group.
 

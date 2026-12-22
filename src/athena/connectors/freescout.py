@@ -7,10 +7,11 @@ import hashlib
 import hmac
 import html as htmllib
 import json
+import logging
 import re
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -25,6 +26,8 @@ from ..tooling import Tool, ToolContext, schema
 from .base import Connector, Delivery, DeliveryUnknown, SendRefused, register
 from .mcp import McpConnection
 
+log = logging.getLogger("athena.connectors.freescout")
+
 _TAGS = re.compile(r"<[^>]+>")
 _SCRIPTS = re.compile(r"<(script|style)\b[^>]*>.*?(</\1\s*>|$)", re.I | re.S)
 _BREAKS = re.compile(r"<br\b[^>]*>|</(?:p|div|li|tr|h[1-6])\s*>", re.I)  # where a line ends on the page
@@ -37,6 +40,9 @@ BACKFILL = 20  # older cases whose mailbox is looked up per poll
 PACE = 0.25  # seconds between two requests to FreeScout (setting pace_seconds)
 NAMES_EVERY = 600  # seconds between two reads of the mailbox list
 USERS_EVERY = 86400  # seconds between two reads of FreeScout's user list (who replied, round 10)
+MCP_MAX_PAGES = 10  # freescout_mcp: list pages per folder per poll, 50 conversations each (setting max_pages)
+MCP_FULL_READ_EVERY = 3600  # seconds between two reads of every page of a folder, unchanged or not
+MCP_ROWS_KEEP = 20000  # list rows remembered, to see which conversations changed
 STATE_KEEP = 5000  # conversations whose last reported status is remembered (cursor conv_state)
 OPEN_STATUS = "active"
 ALL_STATUSES = "active,pending,closed"  # FreeScout's status filter takes several, comma separated
@@ -888,6 +894,20 @@ class FreeScout(Connector):
                      schema({"conversation_id": {"type": "string"}}, ["conversation_id"]), get_conversation, 0, "read")]
 
 
+@dataclass
+class _McpPoll:
+    """What one poll of freescout-mcp has read so far."""
+
+    seen: dict[str, int]  # conversation id -> its newest thread already reported
+    rows: dict[str, str]  # conversation id -> its list row when it was last read
+    reported: dict[str, str]  # conversation id -> the status last reported (status_event)
+    events: list[InboundEvent] = field(default_factory=list)
+    found: dict[str, tuple[str, str]] = field(default_factory=dict)  # conversation id -> (mailbox id, name), for record()
+    done: set[str] = field(default_factory=set)
+    read: int = 0
+    failed: RuntimeError | None = None
+
+
 @register
 class FreeScoutMcp(Connector):
     """FreeScout through freescout-mcp (https://github.com/ma-04/freescout-mcp), for accounts without the API module.
@@ -954,41 +974,94 @@ class FreeScoutMcp(Connector):
             listed = (await self.call("list_mailboxes", {"include_folders": False}))["mailboxes"]
             names = {str(m["id"]): str(m.get("name") or f"Mailbox {m['id']}") for m in listed}
         mailboxes = [int(m) for m in (wanted if wanted is not None else sorted(names, key=_num)) if str(m).isdigit()]
-        events: list[InboundEvent] = []
-        seen: dict[str, int] = self.cursor("last_thread", {}) or {}
-        counts: dict[str, int] = self.cursor("thread_count", {}) or {}
-        reported: dict[str, str] = self.cursor("conv_state", {}) or {}
-        found: dict[str, tuple[str, str]] = {}  # conversation id -> (mailbox id, name): recorded on their cases
+        run = _McpPoll(seen=self.cursor("last_thread", {}) or {}, rows=self.cursor("rows", {}) or {},
+                       reported=self.cursor("conv_state", {}) or {})
+        folders: dict[str, dict[str, Any]] = self.cursor("folders", {}) or {}
         for mailbox_id in mailboxes:
             box = (str(mailbox_id), names.get(str(mailbox_id)) or f"Mailbox {mailbox_id}")
             for folder in self.setting("folders", ["unassigned", "mine", "assigned"]):
-                listing = await self.call("list_conversations", {"mailbox_id": mailbox_id, "folder": folder})
-                for row in listing.get("conversations", []):
-                    cid, count = str(row["id"]), row.get("thread_count")
-                    found[cid] = box
-                    # each conversation is a page load, so skip the ones whose thread count has not moved
-                    if row.get("status") != "active" or (count is not None and counts.get(cid) == count):
-                        continue
-                    conv = await self.call("get_conversation", {"id": row["id"]})
-                    turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, cid))
-                    found_events = self._customer_threads(conv, after=seen.get(cid, 0), mailbox=box)
-                    found_events += reply_events(self.name, cid, turns, seen.get(cid, 0))  # round 10, no text
-                    found_events.sort(key=lambda e: int(e.payload["external_message_id"]))
-                    events += found_events
-                    if (status := status_event(self.name, {**conv, "id": cid}, turns, reported)) is not None:
-                        events.append(status)
-                    ids = [t["thread_id"] for t in conv.get("threads", []) if t.get("thread_id")]
-                    if ids:
-                        seen[cid] = max(ids)
-                    if count is not None:
-                        counts[cid] = count
-        self.save_cursor("last_thread", seen)
-        self.save_cursor("thread_count", counts)
-        self.save_cursor("conv_state", keep_recent(reported))
+                key = f"{mailbox_id}:{folder}"
+                folders[key] = await self._poll_folder(run, box, folder, folders.get(key) or {})
+        if run.failed and not run.read:
+            raise run.failed  # nothing could be opened: a poll that failed, not a quiet inbox
+        self.save_cursor("last_thread", run.seen)
+        self.save_cursor("rows", dict(list(run.rows.items())[-MCP_ROWS_KEEP:]))
+        self.save_cursor("conv_state", keep_recent(run.reported))
+        self.save_cursor("folders", folders)
         from ..freescout_mailboxes import record
 
-        record(self.ctx.db, self.name, found, self.setting("mailbox_products") or {})
-        return events
+        record(self.ctx.db, self.name, run.found, self.setting("mailbox_products") or {})
+        return run.events
+
+    async def _poll_folder(self, run: _McpPoll, box: tuple[str, str], folder: str, mark: dict[str, Any]) -> dict[str, Any]:
+        """One folder, page by page. FreeScout lists the newest first, so a page with nothing new on it ends the reading.
+        Two things can sit further down: what a poll that ran out of pages (max_pages) left, which the next poll goes on
+        with, and an old conversation moved into the folder, found by reading every page once an hour. Returns the
+        folder's new mark: when every page was last read (`at`), the page to go on from (`next`), and whether a
+        conversation failed to open on the way (`retry`)."""
+        cap = max(1, int(self.setting("max_pages", MCP_MAX_PAGES)))
+        behind, retry = mark.get("next"), bool(mark.get("retry"))
+        full = bool(behind) or time.time() - float(mark.get("at") or 0) >= MCP_FULL_READ_EVERY
+        page, newest = 1, True  # newest: still among the pages with news at the top of the list
+        for left in range(cap - 1, -1, -1):
+            listing = await self.call("list_conversations", {"mailbox_id": int(box[0]), "folder": folder,
+                                                             **({"page": page} if page > 1 else {})})
+            changed, opened = await self._take_rows(run, box, folder, listing.get("conversations") or [])
+            retry = retry or not opened
+            if not listing.get("has_next_page"):
+                return {"at": 0 if retry else time.time()}
+            page += 1
+            if newest and not changed:
+                newest = False
+                if not full:
+                    return {"at": 0} if retry else mark
+                if behind:  # one page back when there is room: conversations that left the folder moved the rest up
+                    page = max(page, int(behind) - (1 if left > 1 else 0))
+        log.warning("%s: stopped after %d pages of folder %s in mailbox %s (max_pages); the next poll goes on from page %d",
+                    self.name, cap, folder, box[0], page)
+        return {"at": 0, "next": page, "retry": retry}
+
+    async def _take_rows(self, run: _McpPoll, box: tuple[str, str], folder: str, rows: list[dict[str, Any]]) -> tuple[bool, bool]:
+        """Opens the active conversations on one list page that changed since they were last read. Returns whether any row
+        was new or changed, and whether every conversation that had to be opened was."""
+        changed, opened = False, True
+        for row in rows:
+            cid, count = str(row["id"]), row.get("thread_count")
+            run.found[cid] = box
+            if cid in run.done:
+                continue  # listed in two folders, or moved down a page while this poll was reading
+            mark = f"{row.get('status')}|{count}"
+            if count is not None and run.rows.get(cid) == mark:
+                run.rows[cid] = run.rows.pop(cid)  # re-insert at the end: the ones still listed are kept when trimmed
+                continue
+            changed = True
+            # Each conversation opened is a page load on FreeScout, so only an active one with news is.
+            if row.get("status") == OPEN_STATUS:
+                try:
+                    await self._read_new(run, box, cid)
+                except RuntimeError as e:
+                    if str(e).startswith("AuthError"):
+                        raise  # signed out: every other one would fail too
+                    log.warning("%s: conversation %s could not be read, trying again on the next poll: %s", self.name, cid, e)
+                    run.failed, opened = e, False
+                    continue
+            run.done.add(cid)
+            run.rows.pop(cid, None)
+            run.rows[cid] = mark
+        return changed, opened
+
+    async def _read_new(self, run: _McpPoll, box: tuple[str, str], cid: str) -> None:
+        """Everything new in one conversation: customer messages, the team's replies (without text) and its status."""
+        conv = await self.call("get_conversation", {"id": int(cid)})
+        run.read += 1
+        after = run.seen.get(cid, 0)
+        turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, cid))
+        found = self._customer_threads(conv, after=after, mailbox=box) + reply_events(self.name, cid, turns, after)
+        run.events += sorted(found, key=lambda e: int(e.payload["external_message_id"]))  # in the order they happened
+        if (status := status_event(self.name, {**conv, "id": cid}, turns, run.reported)) is not None:
+            run.events.append(status)
+        if ids := [t["thread_id"] for t in conv.get("threads", []) if t.get("thread_id")]:
+            run.seen[cid] = max(ids)
 
     async def read_conversation(self, thread_ref: str) -> dict[str, Any] | None:
         """One conversation with its threads, for `athena sync helpdesk` (helpdesk_sync.py)."""

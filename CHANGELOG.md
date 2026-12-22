@@ -7,6 +7,11 @@
 - **`policy.auto_acknowledge` now defaults to `false`.** A fresh install sends no customer anything a person hasn't read. **If you never set it and relied on the acknowledgment, add `auto_acknowledge: true` under `policy:`** (or tick *Acknowledge new cases* in setup). A value already in `athena.yaml`, or saved in the wizard or in Settings, is kept.
 - **What else follows it:** with `owner_sla`, the late acknowledgment and the "still working on it" reply go out only with it on; the warnings to the team are unchanged. With `off_hours`, the acknowledgment at intake needs it; the checked holding reply has its own switch (`off_hours.holding_reply`) and is unchanged.
 
+### FreeScout through freescout-mcp: every page is read (issue #52)
+
+- A folder with more than 50 conversations no longer hides the rest: the poll follows the pages, up to `max_pages` per folder (default 10), stops early at a page with nothing new, and goes on from where it stopped when it runs out of pages. The first poll after the upgrade opens every active conversation once.
+- One conversation that can't be opened no longer fails the whole poll; it is tried again on the next one.
+
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 
 Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.

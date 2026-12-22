@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,68 @@ async def test_poll_only_opens_conversations_whose_thread_count_moved(helpdesk):
     events = await helpdesk.poll()
     assert [e.payload["body"] for e in events] == ["Any news?"]
     assert (await helpdesk.call("call_counts", {}))["get_conversation"] == opened + 1
+
+
+async def pages(conn: FreeScoutMcp, folder: str = "unassigned") -> list[int]:
+    return [p for f, p in (await conn.call("pages_read", {}))["pages"] if f == folder]
+
+
+def arrived(events: list[Any]) -> set[str]:
+    return {e.payload["thread_ref"] for e in events if e.event_type == "case.message.received"}
+
+
+async def test_a_folder_with_120_active_conversations_yields_all_of_them(helpdesk):
+    await helpdesk.call("fill", {"first": 100, "count": 119})  # and #7
+    assert arrived(await helpdesk.poll()) == {"7", "9", *map(str, range(100, 219))}
+    assert await pages(helpdesk) == [1, 2, 3]
+    # Nothing new on the first page: the next poll stops there, and opens nothing.
+    opened = (await helpdesk.call("call_counts", {}))["get_conversation"]
+    assert await helpdesk.poll() == []
+    assert await pages(helpdesk) == [1] and (await helpdesk.call("call_counts", {}))["get_conversation"] == opened
+
+
+async def test_a_page_of_closed_conversations_does_not_hide_the_next_page(helpdesk):
+    await helpdesk.call("fill", {"first": 1000, "count": 60, "status": "pending"})
+    await helpdesk.poll()
+    await helpdesk.call("fill", {"first": 100, "count": 70})
+    assert arrived(await helpdesk.poll()) == set(map(str, range(100, 170)))
+
+
+async def test_a_poll_that_runs_out_of_pages_says_so_and_the_next_one_goes_on(athena, caplog):
+    conn = ConnectorSet([helpdesk_config(max_pages=2, folders=["unassigned"])], athena.ctx).get("helpdesk")
+    try:
+        await conn.call("fill", {"first": 100, "count": 199})
+        first = arrived(await conn.poll())
+        assert len(first) == 100 and await pages(conn) == [1, 2]
+        assert "max_pages" in caplog.text and "page 3" in caplog.text
+        second = arrived(await conn.poll())
+        assert await pages(conn) == [1, 3] and len(second) == 50
+        third = arrived(await conn.poll())
+        assert await pages(conn) == [1, 4]
+        assert first | second | third == {"7", *map(str, range(100, 299))}
+    finally:
+        await conn.stop()
+
+
+async def test_an_old_conversation_moved_into_a_long_folder_is_found_within_the_hour(helpdesk, monkeypatch):
+    await helpdesk.call("fill", {"first": 100, "count": 119})
+    await helpdesk.poll()
+    await helpdesk.call("fill", {"first": 50, "count": 1})  # older than everything on the first two pages
+    assert arrived(await helpdesk.poll()) == set()
+    later = time.time() + 3700
+    monkeypatch.setattr("athena.connectors.freescout.time.time", lambda: later)
+    assert arrived(await helpdesk.poll()) == {"50"}
+
+
+async def test_one_conversation_that_cannot_be_read_does_not_hold_up_the_others(helpdesk):
+    await helpdesk.call("behave", {"settings": '{"broken": [7]}'})
+    assert arrived(await helpdesk.poll()) == {"9"}
+    await helpdesk.call("behave", {"settings": '{"broken": []}'})
+    assert arrived(await helpdesk.poll()) == {"7"}
+    await helpdesk.call("customer_writes", {"conversation_id": 7, "body": "Hello?"})
+    await helpdesk.call("behave", {"settings": '{"broken": [7]}'})
+    with pytest.raises(RuntimeError, match="unexpected page"):  # nothing could be read: Health shows the failed poll
+        await helpdesk.poll()
 
 
 async def test_poll_reads_every_mailbox_when_none_is_set(athena):

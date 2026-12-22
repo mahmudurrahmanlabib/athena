@@ -123,6 +123,7 @@ connectors:
     enabled: false
     mailbox_id: 1                # omit to poll every mailbox the agent can see
     folders: [unassigned, mine, assigned]
+    max_pages: 10                # list pages (50 conversations each) read per folder per poll; the next poll goes on
     poll_seconds: 120            # every changed conversation is a page load on FreeScout
     command: node
     args: [/opt/freescout-mcp/dist/index.js]
