@@ -239,8 +239,10 @@ def new_refs(wanted: Any, *before: Any) -> bool:
 
 
 # Where an MCP server or connector connects. Its ${VAR}s are sent there, so moving it is moving the secret.
-ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host")
-MOVES_REFS_WORDS = "Only Admins change where an item that holds a secret (${...}) connects: the secret goes with it"
+ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host", "imap_port", "smtp_port")
+MOVES_REFS_WORDS = ("Only Admins change where an item that holds a secret (${...}) connects: the secret goes with it. "
+                    "Paste a key of your own with the new address, or ask an Admin")
+SAME_NAME_WORDS = "Two entries have the same name: only Admins save that, since one hides what the other holds"
 
 
 def addresses(tree: Any) -> dict[str, Any]:
@@ -287,33 +289,32 @@ def athena_named_key(path: str, value: Any, tree: Any) -> bool:
         and value == f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY")
 
 
-def _secret_leaves(item: Any, segs: list[Seg], kind: str | None) -> list[list[Seg]]:
-    """Where an MCP server or connector holds a secret: a ${VAR}, or a value under a secret's name."""
-    out: list[list[Seg]] = []
-    if isinstance(item, dict):
-        for k, v in item.items():
-            out += _secret_leaves(v, [*segs, k], kind)
-    elif isinstance(item, list):
-        for i, v in enumerate(item):
-            out += _secret_leaves(v, [*segs, str(i)], kind)
-    elif isinstance(item, str) and item and (has_ref(item) or is_secret_path(segs, kind)):
-        out.append(segs)
-    return out
+def _secret_leaves(node: Any, segs: list[Seg], kind: str | None) -> list[str]:
+    """The secrets an MCP server or connector holds: every ${VAR}, and every value under a secret's name."""
+    if isinstance(node, dict):
+        return [found for k, v in node.items() for found in _secret_leaves(v, [*segs, str(k)], kind)]
+    if isinstance(node, list):
+        return [found for i, v in enumerate(node) for found in _secret_leaves(v, [*segs, str(i)], kind)]
+    if node in (None, "") or isinstance(node, bool):
+        return []
+    return [str(node)] if has_ref(node) or is_secret_path(segs, kind) else []
 
 
-def held_secrets(tree: Any) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
-    """Each MCP server and connector that holds a secret, by item (mcp_servers[web]): its address, and its secrets by
-    path."""
-    out: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+def held_secrets(tree: Any) -> dict[str, tuple[dict[str, str], list[str]]]:
+    """Each MCP server and connector that holds a secret, by item (mcp_servers[web]): its address (as text: YAML reads
+    some as dates or numbers), with a connector's type, which decides where some of them connect; and its secrets."""
+    out: dict[str, tuple[dict[str, str], list[str]]] = {}
     for top in ("mcp_servers", "connectors"):
-        for x in tree.get(top) or [] if isinstance(tree, dict) else []:
+        items = tree.get(top) if isinstance(tree, dict) else None
+        for x in items if isinstance(items, list) else []:
             key = item_key(x, "name")  # keyed as merge_config keys them: by name, else (a connector) by type
             if key is None or not isinstance(x, dict) or x.get(REMOVE_KEY):
                 continue
-            leaves = {"/".join(map(str, segs[2:])): raw_get(x, segs[2:])
-                      for segs in _secret_leaves(x, [top, Item(key)], x.get("type") if top == "connectors" else None)}
+            kind = x.get("type") if top == "connectors" else None
+            leaves = _secret_leaves(x, [top, Item(key)], kind)
             if leaves:
-                out[f"{top}[{key}]"] = ({f: x[f] for f in ADDRESS_FIELDS if x.get(f)}, leaves)
+                fields = (*ADDRESS_FIELDS, "type") if top == "connectors" else ADDRESS_FIELDS
+                out[f"{top}[{key}]"] = ({f: str(x[f]) for f in fields if x.get(f)}, leaves)
     return out
 
 
@@ -321,32 +322,99 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(str(value).encode()).hexdigest()
 
 
-def trust_of(tree: Any) -> dict[str, Any]:
-    """What an Admin's settings say about secrets: where each item that holds one connects, and which secrets (as
-    hashes, so the file holds none) they hold. A Lead's save may not put one of these secrets anywhere else."""
-    items = held_secrets(tree)
-    return {"addresses": {k: addr for k, (addr, _) in items.items()},
-            "secrets": sorted({_digest(v) for _, leaves in items.values() for v in leaves.values()})}
+Pair = tuple[str, str]  # an address (as JSON) and the hash of a secret sent there
 
 
-def moved_secrets(after: Any, before: Any, base: Any, trusted: dict[str, Any] | None,
+def secret_pairs(tree: Any) -> dict[str, set[Pair]]:
+    """Which secret goes to which address, by item."""
+    return {item: {(json.dumps(addr, sort_keys=True), _digest(v)) for v in leaves}
+            for item, (addr, leaves) in held_secrets(tree).items()}
+
+
+@dataclass
+class TrustRecord:
+    """What athena.override.yaml.trusted.json remembers between saves (hashes, no secrets): which secret an Admin sends
+    to which address, and which secrets in the override a Lead pasted. Every other secret counts as an Admin's, so a
+    record that is missing, restored from an older backup or written by an older Athena only makes Leads paste again."""
+
+    pairs: dict[str, set[Pair]] = field(default_factory=dict)  # besides athena.yaml's own, which are read from it
+    pasted: set[str] = field(default_factory=set)
+
+    @classmethod
+    def load(cls, text: str) -> TrustRecord | None:
+        try:
+            loaded = json.loads(text)
+            if loaded["version"] != 2:
+                return None
+            return cls({str(k): {(str(a), str(d)) for a, d in v} for k, v in loaded["pairs"].items()},
+                       {str(d) for d in loaded["pasted"]})
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return None
+
+    def dump(self) -> str:
+        return json.dumps({"version": 2, "pairs": {k: sorted(v) for k, v in sorted(self.pairs.items())},
+                           "pasted": sorted(self.pasted)})
+
+    def after_save(self, before: Any, after: Any, base: Any, given: set[str], *, admin: bool) -> TrustRecord:
+        """The record once `after` is saved. An Admin's save vouches only for what that save itself changed: a Lead may
+        have staged the rest."""
+        then, now, own = secret_pairs(before), secret_pairs(after), secret_pairs(base)
+        typed = {item: {_digest(v) for v in leaves if _all_given(v, given)} for item, (_, leaves) in held_secrets(after).items()}
+        pairs, pasted = {k: set(v) for k, v in self.pairs.items()}, set(self.pasted)
+        if admin:
+            for item in then.keys() | now.keys():
+                was, new = then.get(item, set()), now.get(item, set())
+                fresh = (new - was) | {p for p in new if p[1] in typed.get(item, set())}
+                if fresh or was - new:
+                    pairs[item] = (fresh | (pairs.get(item, set()) & new)) - own.get(item, set())
+                    pasted -= {digest for _, digest in fresh}
+        else:
+            pasted |= {digest for digests in typed.values() for digest in digests}
+        present = {digest for v in now.values() for _, digest in v}
+        return TrustRecord({k: v for k, v in pairs.items() if v}, pasted & present)
+
+
+def _all_given(value: Any, given: set[str] | frozenset[str]) -> bool:
+    refs = _refs(value)
+    return bool(refs) and given.issuperset(refs)
+
+
+def moved_secrets(after: Any, before: Any, base: Any, trusted: TrustRecord | None,
                   given: set[str] | frozenset[str] = frozenset()) -> list[str]:
-    """MCP servers and connectors whose final settings put an Admin's secret (one in athena.yaml or the override as an
-    Admin last saved it) at an address the Admin didn't choose. Judged on the result, not the step, so stripping the
-    secret, moving the item and putting the secret back is caught. A key just typed in (`given`) is the typist's own;
-    a pairing that was already there before this save sends nothing new."""
-    ours, theirs = trust_of(base), trusted or trust_of(base)
-    known = {*ours["secrets"], *theirs.get("secrets", [])}
-    then = held_secrets(before)
+    """MCP servers and connectors whose final settings send an Admin's secret to an address no Admin sent it to. Judged
+    on the result, not the step, so stripping the secret, moving the item and putting the secret back is caught. A key
+    just typed in (`given`) or pasted by a Lead before is not an Admin's; a pair that was there before this save sends
+    nothing new; and athena.yaml's own pairs hold unless an Admin has since moved that item."""
+    record = trusted or TrustRecord()
+    then, own = secret_pairs(before), secret_pairs(base)
+    in_base = {digest for pairs in own.values() for _, digest in pairs}
+    known = in_base | {digest for pairs in then.values() for _, digest in pairs}
     out = []
     for item, (addr, leaves) in held_secrets(after).items():
-        if addr == theirs.get("addresses", {}).get(item, {}):
-            continue
-        old_addr, old_leaves = then.get(item, ({}, {}))
-        if any(not (_refs(v) and given.issuperset(_refs(v))) and _digest(v) in known and not (old_addr == addr and old_leaves.get(p) == v)
-               for p, v in leaves.items()):
+        # An address that is itself a secret pasted with this change (a chat webhook's URL) is a new one.
+        new_address = bool(given.intersection(_refs(addr)))
+        where = json.dumps(addr, sort_keys=True)
+        chosen = then.get(item, set()) | record.pairs.get(item, set())
+        for value in leaves:
+            digest = _digest(value)
+            if _refs(value):
+                if _all_given(value, given) or (digest in record.pasted and digest not in in_base):
+                    continue
+            elif digest not in known:
+                continue
+            pair = (where, digest)
+            if not new_address and (pair in chosen or (pair in own.get(item, set()) and not any(d == digest for _, d in chosen))):
+                continue
             out.append(item)
+            break
     return out
+
+
+def same_names(tree: Any, top: str) -> bool:
+    """Whether two entries of this list go by the same name (or id)."""
+    items = tree.get(top) if isinstance(tree, dict) else None
+    keys = [k for x in (items if isinstance(items, list) else []) if (k := item_key(x, ITEM_FIELD[top])) is not None]
+    return len(keys) != len(set(keys))
 
 
 DB_WORDS = "Only Admins change database_url or data_dir: they hold every case, sign-in and secret"
@@ -371,12 +439,14 @@ def held(tree: Any) -> dict[str, Any]:
 
 
 def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, Any],
-                 env: dict[str, str | None] | None = None, trusted: dict[str, Any] | None = None) -> str | None:
+                 env: dict[str, str | None] | None = None, trusted: TrustRecord | None = None) -> str | None:
     """Why a non-Admin may not make this change to the merged settings (athena.yaml with the override), or None.
     Compared as a whole, before and after, so every way of getting there is caught: a reset, a raw save that leaves
     an Admin's line out, an item removed and added back. Whoever calls it merges as if the override were on, so a
     change staged while it is off is caught too."""
     given = {k for k, v in (env or {}).items() if v is not None}  # secrets typed in with this change
+    if any(same_names(after, top) and after.get(top) != before.get(top) for top in ITEM_FIELD):
+        return SAME_NAME_WORDS  # everything below tells entries apart by name
     now, then = held(after), held(before)
     for path in now.keys() | then.keys():
         value = now.get(path)
@@ -728,7 +798,7 @@ class ConfigLayer:
         self.override_file = Path(config.override_path) if config.override_path else override_location(
             self.config_file, self._base_fallback)
         self.env_file = self.override_file.parent / ".env"
-        # Where each item holding a secret connects, as an Admin last saved it (trust_of): a Lead keeps secrets there.
+        # Which secret an Admin sends where, and which ones a Lead pasted (TrustRecord): a Lead moves only their own.
         self.trusted_file = self.override_file.with_name(self.override_file.name + ".trusted.json")
         self.boot = copy.deepcopy(config._boot_dump) if config._boot_dump is not None else config.model_dump(mode="json")
         self.error: str | None = config._override_error
@@ -757,13 +827,12 @@ class ConfigLayer:
             return {}
         return loaded if isinstance(loaded, dict) else {}
 
-    def read_trusted(self) -> dict[str, Any] | None:
-        """The settings as an Admin last saved them (trust_of); None before the first save, when athena.yaml stands in."""
+    def read_trusted(self) -> TrustRecord | None:
+        """None without a record this Athena wrote: then every secret in the override counts as an Admin's."""
         try:
-            loaded = json.loads(self.trusted_file.read_text())
+            return TrustRecord.load(self.trusted_file.read_text())
         except (OSError, ValueError):
             return None
-        return loaded if isinstance(loaded, dict) else None
 
     def read_override_text(self) -> str:
         return self.override_file.read_text() if self.override_file.is_file() else ""
@@ -862,11 +931,11 @@ class ConfigLayer:
         role = self.role_of(by)
         if role is None:
             raise NotAllowed(GONE_WORDS)
+        base, current, trusted = self.read_base(), self.read_override(), self.read_trusted()
+        before = merge_config(base, current)  # as if the override were on: what an Admin turns on later is checked now
         if role != "admin":  # before secrets move to .env: they'd look like new ${VAR}s
-            base, current = self.read_base(), self.read_override()
-            # Both merged as if the override were on: what an Admin turns on later is checked now.
             why = ENABLED_WORDS if self.enabled(current) != self.enabled(over) else lead_refusal(
-                merge_config(base, current), merge_config(base, over), base, env, self.read_trusted())
+                before, merge_config(base, over), base, env, trusted)
             if why:
                 raise NotAllowed(why)
         asked = set(env)
@@ -887,20 +956,26 @@ class ConfigLayer:
         if unknown:
             raise ConfigError(f"unknown setting{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)}")
         try:  # checked even while switched off, so turning it on can't break the next start
-            self.build(merge_config(self.read_base(), ordered), self.environ(env))
+            self.build(merge_config(base, ordered), self.environ(env))
         except ValueError as e:
             raise ConfigError(first_error(e), error_path(e)) from None
+        given = {k for k, v in env.items() if v is not None}
+        # Without a record, what is in place now is what Athena already sends, and none of it is a Lead's.
+        record = trusted or TrustRecord({k: rest for k, v in secret_pairs(before).items()
+                                         if (rest := v - secret_pairs(base).get(k, set()))})
+        record = record.after_save(before, merge_config(base, ordered), base, given, admin=role == "admin")
         self._backup(env_too=bool(env))
-        if env:
-            self._write_env(env)
+        # All before the override, so it never holds a secret the record knows nothing about. An Admin's record goes
+        # first and a Lead's after their secret: whatever is cut short, no Admin's secret is on record as a Lead's.
+        steps = [lambda: atomic_write(self.trusted_file, record.dump(), 0o600), lambda: self._write_env(env) if env else None]
+        for step in steps if role == "admin" else reversed(steps):
+            step()
         header = ("# Written by Athena's console (Settings → Configuration). Merged over athena.yaml when Athena starts;\n"
                   "# athena.yaml itself is never changed. Mappings merge, lists replace; connectors and mcp_servers merge\n"
                   "# by name ({name: x, _remove: true} drops one). Secrets aren't kept here: each ${VAR} is in the .env\n"
                   "# beside this file. Turn the whole file off with _dashboard: {enabled: false}.\n")
         body = yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, default_flow_style=False, width=120)
         atomic_write(self.override_file, header + body, 0o600)
-        if role == "admin":  # an Admin's (or the operator's) settings are the trusted ones
-            atomic_write(self.trusted_file, json.dumps(trust_of(merge_config(self.read_base(), ordered))), 0o600)
         for k, v in env.items():  # this process sees them now; a restart reads the files again
             if v is None:
                 if k.startswith(ENV_PREFIX):

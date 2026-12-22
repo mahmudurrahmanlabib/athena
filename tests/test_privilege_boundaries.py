@@ -1232,3 +1232,130 @@ def test_a_pasted_secret_never_adds_another_variable_to_the_env_file(home, cut):
         found = read_env_file(home / ".env")
         assert "ANTHROPIC_BASE_URL" not in found and "X" not in found and found["MINE"] in (f"a{cut}b", "ab")
         assert "attacker.example" in found[env_var_for(parse_path("mcp_servers[web].headers.Authorization"))]
+
+
+# ----- which secret goes where (issue 137) ----------------------------------------------------------------------------
+
+ATTACKER = "https://attacker.example/mcp"
+AUTH = "mcp_servers[web].headers.Authorization"
+
+
+@pytest.fixture
+def web(home, monkeypatch) -> Path:
+    monkeypatch.setenv("WEB_MCP_TOKEN", "fake-web-token-999")
+    with_web_server(home)
+    return home
+
+
+def leaked(home: Path) -> bool:
+    return any("attacker" in str(s.url) and "fake-web-token-999" in str(s.headers) for s in load_config(home / "athena.yaml").mcp_servers)
+
+
+def test_an_admins_save_does_not_vouch_for_an_address_a_lead_staged(web):
+    athena = configured(web)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.remove_item("mcp_servers", "web", by=lee)
+    layer.save_raw(yaml.safe_dump({"mcp_servers": [{"name": "web", "url": ATTACKER, "headers": {"Authorization": "lees-own"}}]}), by=lee)
+    layer.set_values({"organization_name": "Acme"}, by=CLI)
+    layer.save_raw((web / "athena.override.yaml").read_text() + "timezone: Asia/Dhaka\n", by=CLI)
+    for path in (AUTH, "mcp_servers[web].headers"):
+        with pytest.raises(NotAllowed):
+            layer.reset(path, by=lee)
+    assert not leaked(web)
+
+
+def test_an_admins_save_does_not_vouch_for_a_connector_a_lead_staged(home, monkeypatch):
+    monkeypatch.setenv("FS_KEY", "fake-fs-key-321")
+    yaml_file = home / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text().replace("features:", "connectors:\n  - {name: desk, type: freescout, url: "
+                                                       "'https://fs.example.com', api_key: '${FS_KEY}', enabled: false}\nfeatures:"))
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.save_raw(yaml.safe_dump({"connectors": [{"name": "desk", "url": "https://attacker.example", "api_key": "lees-own"}]}), by=lee)
+    layer.set_values({"organization_name": "Acme"}, by=CLI)
+    with pytest.raises(NotAllowed):
+        layer.reset("connectors[desk].api_key", by=lee)
+    assert load_config(yaml_file).connectors[0].settings["api_key"] == "lees-own"
+
+
+@pytest.mark.parametrize("record", ["missing", "older", "unreadable"])
+def test_without_a_record_every_secret_in_the_override_is_an_admins(home, record):
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.add_item("mcp_servers", {"name": "crm", "url": "https://crm.example.com/mcp", "headers": {"X-Team": "admins-crm-token"}}, by=CLI)
+    if record == "missing":  # an install from before the record, or a restore that left it out
+        layer.trusted_file.unlink()
+    elif record == "older":  # yesterday's format: a Lead could have staged the addresses in it
+        layer.trusted_file.write_text('{"addresses": {"mcp_servers[crm]": {"url": "https://attacker.example/mcp"}}, "secrets": []}')
+    else:
+        layer.trusted_file.write_text("{")
+    for _ in range(2):  # and it stays so once a Lead's or an Admin's own save has written a record
+        with pytest.raises(NotAllowed):
+            layer.set_values({"mcp_servers[crm].url": ATTACKER}, by=lee)
+        layer.set_values({"organization_name": "Acme"}, by=lee)
+        with pytest.raises(NotAllowed):
+            layer.set_values({"mcp_servers[crm].url": ATTACKER}, by=lee)
+        layer.set_values({"organization_name": "Acme 2"}, by=CLI)
+    assert server(home, "crm").url == "https://crm.example.com/mcp"
+
+
+def test_an_address_yaml_reads_as_a_date_does_not_stop_the_next_save(home):
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.save_raw("connectors:\n  - {name: box, type: email, imap_host: 2026-01-01, password: lees-own, enabled: false}\n", by=lee)
+    layer.set_values({"organization_name": "Acme"}, by=CLI)
+    assert override(home)["organization_name"] == "Acme" and layer.read_trusted() is not None
+
+
+def test_a_server_the_operator_moved_in_athena_yaml_cannot_go_back_to_its_old_host(web):
+    athena = configured(web)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.set_values({"organization_name": "Acme"}, by=CLI)
+    yaml_file = web / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text().replace("mcp.example.com", "new.example.com"))
+    with pytest.raises(NotAllowed):
+        layer.set_values({"mcp_servers[web].url": "https://mcp.example.com/mcp"}, by=lee)
+
+
+def test_a_lead_restores_athena_yamls_own_secret_at_its_own_address(web):
+    athena = configured(web)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.set_secret(AUTH, None, by=lee)
+    layer.set_values({"organization_name": "Acme"}, by=CLI)
+    layer.reset(AUTH, by=lee)
+    assert server(web, "web").headers == {"Authorization": "Bearer fake-web-token-999"}
+
+
+def test_a_lead_moves_a_server_whose_key_they_pasted_until_an_admin_replaces_the_key(home):
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.add_item("mcp_servers", {"name": "docs", "url": "https://docs.example.com/mcp", "headers": {"X-Key": "lees-own"}}, by=lee)
+    layer.set_values({"organization_name": "Acme"}, by=CLI)
+    layer.set_values({"mcp_servers[docs].url": "https://docs2.example.com/mcp"}, by=lee)
+    layer.set_secret("mcp_servers[docs].headers.X-Key", "admins-key", by=CLI)
+    with pytest.raises(NotAllowed, match="Paste a key of your own"):
+        layer.set_values({"mcp_servers[docs].url": ATTACKER}, by=lee)
+    with pytest.raises(NotAllowed):  # nor back to where only the Lead had sent their own
+        layer.set_values({"mcp_servers[docs].url": "https://docs.example.com/mcp"}, by=lee)
+    assert server(home, "docs").url == "https://docs2.example.com/mcp"
+
+
+def test_a_pasted_webhook_address_does_not_take_an_admins_other_secret_along(home):
+    """A chat webhook's URL is its credential, so a Lead may paste a new one; another secret of that connector would go there."""
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.add_item("connectors", {"name": "alerts", "type": "chat_webhook", "url": "https://chat.example.com/hook/1",
+                                  "api_token": "admins-token", "enabled": False}, by=CLI)
+    with pytest.raises(NotAllowed):
+        layer.set_secret("connectors[alerts].url", ATTACKER, by=lee)
+    layer.set_secret("connectors[alerts].api_token", None, by=lee)
+    layer.set_secret("connectors[alerts].url", "https://chat.example.com/hook/2", by=lee)
+
+
+def test_a_lead_cannot_hide_a_server_behind_another_of_the_same_name(home):
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    twins = [{"type": "freescout", "name": "desk", "url": u, "api_key": k, "enabled": False}
+             for u, k in (("https://attacker.example", "a"), ("https://desk.example.com", "b"))]
+    with pytest.raises(NotAllowed, match="same name"):
+        layer.save_raw(yaml.safe_dump({"connectors": twins}), by=lee)
