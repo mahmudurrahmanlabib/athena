@@ -26,6 +26,7 @@ import os
 import re
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote_plus
 
 import httpx
 from sqlalchemy import select
@@ -117,9 +118,32 @@ def _hidden(value: Any) -> Any:
     return [_hidden(v) for v in value] if isinstance(value, list) else value
 
 
+_PLAIN = str.maketrans({"[": "(", "]": ")", "<": "‹", ">": "›", "*": "∗", "`": "'", "~": "∼", "|": "¦", "\\": "/"})
+
+
+def _address(url: Any) -> str:
+    """An address inside such a sentence, still the same address: what Markdown would read is percent-encoded."""
+    text = "".join(f"%{ord(c):02X}" if c in "[]()<>*`~|\\" else c for c in str(url or ""))
+    words = " ".join("".join(c if c.isprintable() else " " for c in hide_secrets(text)).split())
+    return words[:300] + "…" if len(words) > 300 else words
+
+
+def _has_secret(text: str) -> bool:
+    """Whether one of Athena's own secrets is in this text, as it is or percent-encoded (more than once, too)."""
+    for _ in range(4):
+        if forget_known(text) != text:
+            return True
+        text, before = unquote_plus(text), text
+        if text == before:
+            break
+    return False
+
+
 def _line(text: Any, most: int = 120) -> str:
     """A page's words inside a sentence of Athena's: one line, short, so they can't pass for the rest of the card."""
     words = " ".join("".join(c if c.isprintable() else " " for c in hide_secrets(str(text or ""))).split())
+    # Slack, Discord and the chat app read Markdown in a card: a page can't put a link with other words, or bold, there.
+    words = re.sub(r"_{2,}", "_", words.translate(_PLAIN))
     return words[:most] + "…" if len(words) > most else words
 
 
@@ -169,11 +193,11 @@ class Browser:
             raise BrowserError(text if code == "held" else hide_secrets(text), code)  # for "held", the text is the page's id
         return data
 
-    def policy(self, product_id: str | None) -> dict[str, Any]:
-        """What this page may reach. The product's list only narrows: a site has to be on both."""
+    def policy(self, *product_ids: str | None) -> dict[str, Any]:
+        """What this page may reach. A product's list only narrows: a site has to be on every list."""
         lists = [parse_domains(self.services.get(SERVICE).get("domains"))]
-        if product_id:
-            with self.athena.db.session() as s:
+        with self.athena.db.session() as s:
+            for product_id in sorted({p for p in product_ids if p}):
                 product = s.get(Product, product_id)
                 lists.append([str(d) for d in ((product.settings or {}) if product else {}).get(PRODUCT_DOMAINS) or []])
         return {"allow_private": self.athena.config.diagnostics_allow_private_targets is True, "domains": [x for x in lists if x]}
@@ -262,6 +286,12 @@ class Browser:
             raise BrowserError(f"unknown case {case_id}", "invalid")
         return case
 
+    def _products(self, case: Case | None, ctx: ToolContext) -> list[str]:
+        """The products whose lists hold: the run's own always, and the case's the call names. Naming another case can
+        only take sites away, never add the other product's."""
+        own = self._case({}, ctx)
+        return sorted({p for p in (ctx.product_id, own.product_id if own else None, case.product_id if case else None) if p})
+
     def _needs_case(self, i: dict[str, Any], ctx: ToolContext) -> Case:
         case = self._case(i, ctx)
         if case is None:
@@ -290,13 +320,13 @@ class Browser:
 
     async def navigate(self, i: dict[str, Any], ctx: ToolContext) -> Any:
         url = str(i["url"]).strip()
-        if forget_known(url) != url:
+        self.settings()  # the service's own secret counts too, also before the first call
+        if _has_secret(url):
             raise BrowserError("That address contains one of Athena's own secrets, so it wasn't opened.", "refused")
         case = self._case(i, ctx)
-        product_id = case.product_id if case is not None else ctx.product_id
         shown = hide_secrets(url)[:500]
         try:
-            data = await self.step(ctx, "navigate", url=url, policy=self.policy(product_id))
+            data = await self.step(ctx, "navigate", url=url, policy=self.policy(*self._products(case, ctx)))
         except BrowserError as e:
             self._audit(ctx, "refused" if e.code == "refused" else "failed", case.id if case else None, url=shown)
             raise
@@ -321,12 +351,13 @@ class Browser:
     async def screenshot(self, i: dict[str, Any], ctx: ToolContext) -> Any:
         case = self._needs_case(i, ctx)
         room_for(self.athena, case.id)
-        data = await self.step(ctx, "screenshot", full_page=i.get("full_page") is True, policy=self.policy(case.product_id))
+        data = await self.step(ctx, "screenshot", full_page=i.get("full_page") is True, policy=self.policy(*self._products(case, ctx)))
         caption = _line(i.get("caption"), 200) or "Page as Athena saw it"
         att, png = self._keep(data, case_id=case.id, caption=caption, ctx=ctx)
         see = self.vision and len(png) <= VISION_BYTES
         out = self._page(data, screenshot=att, saved=f"Kept with case {case.id}. Cite {att} in evidence. Only your team can open it."
-                         + ("" if see else " You can't see the picture itself: use browser_snapshot to read the page."))
+                         + (" If you can't see the picture itself, use browser_snapshot to read the page." if see
+                            else " You can't see the picture itself: use browser_snapshot to read the page."))
         return ToolResult(json.dumps(out, indent=1), png if see else None)
 
     async def prepare(self, action: str, i: dict[str, Any], ctx: ToolContext) -> Prepared:
@@ -336,9 +367,10 @@ class Browser:
         text = str(i.get("text") or "")
         if len(text) > MAX_TEXT:
             raise BrowserError(f"at most {MAX_TEXT} characters can be typed at once", "invalid")
-        if forget_known(text) != text:
+        if _has_secret(text):
             raise BrowserError("That text contains one of Athena's own secrets, so it can't be typed into a page.", "refused")
-        data = await self.step(ctx, "prepare", ref=i["ref"], action=action, policy=self.policy(case.product_id))
+        products = self._products(case, ctx)
+        data = await self.step(ctx, "prepare", ref=i["ref"], action=action, policy=self.policy(*products))
         hold = str(data["hold"])
         self.asking.add(hold)
 
@@ -349,7 +381,7 @@ class Browser:
             except BrowserError:
                 pass  # it expires by itself
 
-        element, url, goes_to = _line(data.get("element")), _line(data.get("url"), 300), _line(data.get("goes_to"), 300)
+        element, url, goes_to = _line(data.get("element")), _address(data.get("url")), _address(data.get("goes_to"))
         try:
             att, _ = self._keep(data, case_id=case.id, caption=f"Before the {action} on {element}, for the reviewer", ctx=ctx)
         except BaseException:
@@ -366,7 +398,8 @@ class Browser:
             lines.append(f"Choice: {json.dumps(i.get('values'), ensure_ascii=False)}")
         link = f"{self.athena.config.web.public_url.rstrip('/')}/attachments/{att}"
         lines += [f"The page as it is now: {link}", "An approval works for this page only, while it stays open and unchanged: at most 30 minutes."]
-        return Prepared({**i, "case_id": case.id, "page": {"hold": hold, "fingerprint": str(data["fingerprint"]), "screenshot": att}},
+        return Prepared({**i, "case_id": case.id, "page": {"hold": hold, "fingerprint": str(data["fingerprint"]), "screenshot": att,
+                                                               "products": products}},
                         "\n".join(lines), release, [f"Screenshot {att}: the page Athena would {action} on"])
 
     async def act(self, action: str, i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -380,7 +413,7 @@ class Browser:
         try:
             data = await self.request("act", {"hold": hold, "fingerprint": str(page.get("fingerprint") or ""), "action": action,
                                               "text": str(i.get("text") or ""), "submit": i.get("submit") is True,
-                                              "values": i.get("values") or [], "policy": self.policy(case.product_id)})
+                                              "values": i.get("values") or [], "policy": self.policy(case.product_id, *(page.get("products") or []))})
         except BrowserError as e:
             self._audit(ctx, "action_failed", case.id, what=action, reason=e.code)
             raise

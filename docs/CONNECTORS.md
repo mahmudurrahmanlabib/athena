@@ -637,7 +637,8 @@ Settings → Services → Browser. Installing it: [DEPLOYMENT.md](DEPLOYMENT.md#
 
 **What she may open.** Only `http` and `https`, and never an address inside your network unless
 `diagnostics_allow_private_targets` is on. An Admin can list the allowed sites (`example.com`, `*.example.com`), and a
-shorter list for one product: a case of that product needs a site to be on both. The lists also cover what a page loads,
+shorter list for one product: a case of that product needs a site to be on both. When a run touches cases of two products,
+a site must be on both products' lists. The lists also cover what a page loads,
 so add the sites its styles, scripts and pictures come from, or the page may look broken.
 
 **Approving a click.** The card shows a picture of the page, the element in the page's own words and where it leads. The

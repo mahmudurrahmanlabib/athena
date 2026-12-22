@@ -146,12 +146,16 @@ class PolicyProxy:
             return await self._refuse(writer, netloc, "an upload of unknown size", "411 Length Required")
         length = int(names.get("content-length") or 0)
         sent = [f"{n}: {v}" for n, v in headers if n.lower() not in HOP and n.lower() != "host"]
-        up_writer.write("\r\n".join([f"{method} {path} HTTP/1.1", f"Host: {netloc}", *sent, "Connection: close", "", ""]).encode("latin-1"))
+        host = netloc.rpartition("@")[2]  # never a user name or password from the address
+        up_writer.write("\r\n".join([f"{method} {path} HTTP/1.1", f"Host: {host}", *sent, "Connection: close", "", ""]).encode("latin-1"))
 
         async def upload() -> None:
             left = length
-            while left > 0 and (chunk := await reader.read(min(left, 65536))):
+            while left > 0 and (chunk := await asyncio.wait_for(reader.read(min(left, 65536)), IDLE)):
                 left -= len(chunk)
+                if self._too_much(len(chunk)):
+                    up_writer.close()  # the site won't get the rest, so don't wait for its answer
+                    return
                 up_writer.write(chunk)
                 await up_writer.drain()
 
@@ -171,13 +175,17 @@ class PolicyProxy:
             uploading.cancel()
             await asyncio.gather(uploading, return_exceptions=True)
 
+    def _too_much(self, more: int) -> bool:
+        """Count what a page loads and sends. Past the limit, nothing else goes through until the next page."""
+        self.bytes += more
+        if self.bytes > self.max_bytes and not self.over:
+            self.over = True
+            self._block("page", "the page is larger than the limit")
+        return self.over
+
     async def _copy(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, idle: float = IDLE) -> None:
         while chunk := await asyncio.wait_for(reader.read(65536), idle):
-            self.bytes += len(chunk)
-            if self.bytes > self.max_bytes:
-                if not self.over:
-                    self.over = True
-                    self._block("page", "the page is larger than the limit")
+            if self._too_much(len(chunk)):
                 return
             writer.write(chunk)
             await writer.drain()

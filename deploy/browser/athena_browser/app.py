@@ -55,13 +55,16 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
         return answer(*await sessions.prepare(run_of(b), str(b.get("ref") or ""), str(b.get("action") or "")))
 
     async def act(b: dict[str, Any]) -> dict[str, Any]:
-        same_rules(b, hold=str(b.get("hold") or ""))
+        try:
+            same_rules(b, hold=str(b.get("hold") or ""))
+        except Problem:  # the approval is used up either way: don't keep the page waiting for another
+            await sessions.release(str(b.get("hold") or ""))
+            raise
         return answer(*await sessions.act(str(b.get("hold") or ""), str(b.get("fingerprint") or ""), str(b.get("action") or ""),
                                           str(b.get("text") or ""), b.get("submit") is True, [str(v) for v in b.get("values") or []]))
 
     async def status(b: dict[str, Any]) -> dict[str, Any]:
-        browser = await sessions.browser()
-        return {"ok": True, "browser": browser.version, "sandbox": sessions.sandbox, "open": len(sessions.runs), "waiting": len(sessions.holds)}
+        return {"ok": True, "browser": await sessions.version(), "sandbox": sessions.sandbox, "open": len(sessions.runs), "waiting": len(sessions.holds)}
 
     async def holds(b: dict[str, Any]) -> dict[str, Any]:
         return {"holds": sessions.waiting()}

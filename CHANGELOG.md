@@ -6,7 +6,7 @@
 
 - **A browser next to Athena.** The compose profile `browser` runs Chromium in its own container, set up and tested in Settings → Services → Browser. Off until `features: {browser_tools: true}`. Athena's own install needs no browser.
 - **She reads on her own (L1):** `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_wait_for`, `browser_console`, `browser_network`, `browser_close`. **Clicking, typing and choosing wait for approval (L4)**, on the page the reviewer saw or not at all.
-- **Safe addresses only.** Only http and https; private addresses are refused unless `diagnostics_allow_private_targets` is on; an optional list of allowed sites, for the install and for each product.
+- **Safe addresses only.** Only http and https; private addresses are refused unless `diagnostics_allow_private_targets` is on; an optional list of allowed sites, for the install and for each product. **Changed:** only Admins can turn `diagnostics_allow_private_targets` on in Settings; Leads could before.
 - **Screenshots stay with the case:** on the case page and the approval card, citable as evidence (`att_…`), only for people who may see the case, never sent to a customer. New table `attachments` (migration `1701_attachments`).
 - Not yet: signing in to a site (phase 2).
 

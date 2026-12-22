@@ -350,6 +350,9 @@ sudo install -m 644 deploy/backup/athena-backup.service deploy/backup/athena-bac
 sudo systemctl daemon-reload && sudo systemctl enable --now athena-backup.timer
 ```
 
+It doesn't copy the browser's screenshots (`storage/` in Athena's data folder). If you use the browser, copy them too, for
+example with `docker compose cp athena:/data/storage /opt/athena/backups/storage` after the job.
+
 Then run `sudo athena-backup` once and check two new files in `/opt/athena/backups`. Settings go in
 `/etc/default/athena-backup` (mode 600): `ATHENA_BACKUP_REMOTE=<rclone remote:path>` (configure that remote with
 `sudo rclone config` first), and if your layout differs, `ATHENA_APP_DIR`, `ATHENA_BACKUP_DIR`, `ATHENA_BACKUP_KEEP`.

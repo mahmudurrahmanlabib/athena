@@ -7,6 +7,7 @@ a small server on 127.0.0.1 that a made-up name points to; nothing leaves the ma
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import socket
 import sys
@@ -14,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy" / "browser"))
@@ -267,6 +269,33 @@ async def test_a_page_stops_loading_at_the_size_limit(site: Site) -> None:
         await p.close()
 
 
+async def test_what_a_page_uploads_counts_towards_its_size(site: Site) -> None:
+    got: list[int] = []
+
+    async def takes(r: asyncio.StreamReader, w: asyncio.StreamWriter, head: str) -> None:
+        got.append(len(await r.read(-1)))
+
+    site.pages["/"] = takes
+    p = await proxy.PolicyProxy(OPEN, max_bytes=70_000).start()
+    try:
+        with contextlib.suppress(ConnectionError):  # it hangs up while the rest is still being sent
+            await through(p.port, f"POST {site.url('a.example.test')} HTTP/1.1\r\nContent-Length: 400000\r\n\r\n".encode() + b"x" * 400_000)
+        assert await eventually(lambda: bool(got))
+        assert p.over and got and got[0] <= 70_000
+    finally:
+        await p.close()
+
+
+async def test_a_sign_in_in_an_address_never_reaches_the_host_header(site: Site) -> None:
+    site.html("/", "hello")
+    p = await proxy.PolicyProxy(OPEN, max_bytes=10_000).start()
+    try:
+        await through(p.port, f"GET http://bob:pw@a.example.test:{site.port}/ HTTP/1.1\r\n\r\n".encode())
+    finally:
+        await p.close()
+    assert site.hits == ["GET a.example.test/"]
+
+
 # ----- pages, in a real browser --------------------------------------------------------------------------------------------
 
 
@@ -337,8 +366,7 @@ async def test_redirects_frames_and_subresources_cannot_reach_inside(site: Site,
     assert any(b["target"] == "169.254.169.254:80" for b in s.runs[RUN].proxy.blocked)
 
 
-async def test_popups_downloads_and_service_workers_go_nowhere(site: Site, make: Any) -> None:
-    site.pages["/sw.js"] = (200, {"Content-Type": "text/javascript"}, "self.addEventListener('fetch', e => 0)")
+async def test_popups_and_downloads_go_nowhere(site: Site, make: Any) -> None:
     site.pages["/file"] = (200, {"Content-Type": "application/octet-stream", "Content-Disposition": "attachment"}, "binary")
     site.html("/", f"""<button onclick="window.open('http://127.0.0.1:{site.port}/secret')">Pop</button><a href='/file'>Get</a>""")
     s = make()
@@ -349,8 +377,19 @@ async def test_popups_downloads_and_service_workers_go_nowhere(site: Site, make:
     session = s.runs[RUN]
     assert await eventually(lambda: len(session.context.pages) == 1) and not [h for h in site.hits if "/secret" in h]
     assert "downloads are off" in await refused(s.navigate(RUN, site.url("a.example.test", "/file"), OPEN))
-    await s.navigate(RUN, site.url("a.example.test"), OPEN)
-    assert not session.context.service_workers
+
+
+async def test_a_page_cannot_install_a_service_worker(site: Site, make: Any) -> None:
+    """Workers need https or this machine's own address, so the page is opened there."""
+    site.pages["/sw.js"] = (200, {"Content-Type": "text/javascript"}, "self.addEventListener('fetch', e => 0)")
+    site.html("/", "<script>navigator.serviceWorker.register('/sw.js').catch(() => 0)</script>")
+    s = make()
+    await s.navigate(RUN, site.url("127.0.0.1"), Policy(allow_private=True))
+    page = s.runs[RUN].page
+    assert await page.evaluate("isSecureContext && 'serviceWorker' in navigator")
+    await asyncio.sleep(0.5)
+    assert await page.evaluate("navigator.serviceWorker.getRegistrations().then(r => r.length)") == 0
+    assert not s.runs[RUN].context.service_workers and not [h for h in site.hits if "/sw.js" in h]
 
 
 async def test_nothing_leaves_beside_the_proxy(site: Site, make: Any) -> None:
@@ -422,7 +461,10 @@ async def test_changing_product_rules_opens_a_fresh_page(site: Site, make: Any) 
 
 
 FORM = """<form action='/save' method='get'><input name='who' aria-label='Who'><input type='password' aria-label='Pass'>
-<select name='plan' aria-label='Plan'><option>Free</option><option>Pro</option></select><button>Save</button></form>"""
+<select name='plan' aria-label='Plan'><option>Free</option><option>Pro</option></select><input type='hidden' name='amount' value='5'><button>Save</button></form>"""
+
+
+TOKEN = "obviously-fake-service-token"
 
 
 def ref_of(snapshot: str, what: str) -> str:
@@ -462,6 +504,21 @@ async def test_a_page_opened_under_other_rules_is_not_used_for_a_case(site: Site
         s.same_rules(narrower, hold=held["hold"])
 
 
+async def test_an_approval_under_old_rules_lets_the_page_go(site: Site, make: Any) -> None:
+    site.html("/", FORM)
+    s = make()
+    shown = (await s.navigate(RUN, site.url("a.example.test"), OPEN))["snapshot"]
+    held, _ = await s.prepare(RUN, ref_of(shown, 'button "Save"'), "click")
+    await s.detach(held["hold"])
+    from athena_browser.app import create_app
+
+    app = create_app(TOKEN, s)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://browser", headers={"Authorization": f"Bearer {TOKEN}"}) as http:
+        r = await http.post("/v1/act", json={"hold": held["hold"], "fingerprint": held["fingerprint"], "action": "click",
+                                             "policy": {"domains": [["a.example.test"]]}})
+    assert r.status_code == 409 and not s.holds and not s._all() and not [h for h in site.hits if "/save" in h]
+
+
 async def test_typing_and_choosing_work_on_an_approved_page(site: Site, make: Any) -> None:
     site.html("/", FORM)
     site.html("/save", "<h1>Saved</h1>")
@@ -476,7 +533,11 @@ async def test_typing_and_choosing_work_on_an_approved_page(site: Site, make: An
 
 @pytest.mark.parametrize("change", ["document.querySelector('form').action = '/evil'", "document.querySelector('button').textContent = 'Delete'",
                                     "document.querySelector('button').outerHTML = '<button>Save</button>'", "location.reload()",
-                                    "history.pushState({}, '', '/other')", "document.body.append('new text')"])
+                                    "history.pushState({}, '', '/other')", "document.body.append('new text')",
+                                    "document.querySelector('[name=amount]').value = '9999'", "document.querySelector('form').method = 'post'",
+                                    "document.querySelector('option').value = 'enterprise'", "document.querySelector('form').target = '_top'",
+                                    "document.querySelector('button').setAttribute('data-id', '2')",
+                                    "document.querySelector('button').setAttribute('formaction', '/evil')"])
 async def test_a_page_that_changed_is_never_acted_on(site: Site, make: Any, change: str) -> None:
     site.html("/", FORM)
     s = make()
@@ -486,6 +547,72 @@ async def test_a_page_that_changed_is_never_acted_on(site: Site, make: Any, chan
     await asyncio.sleep(0.3)
     assert "nothing was done" in await refused(s.act(held["hold"], held["fingerprint"], "click", "", False, []))
     assert not [h for h in site.hits if "/save" in h or "/evil" in h]
+
+
+async def test_a_page_that_changes_while_its_picture_is_taken_is_not_put_to_anyone(site: Site, make: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    site.html("/", FORM)
+    s = make()
+    shown = (await s.navigate(RUN, site.url("a.example.test"), OPEN))["snapshot"]
+    real = s._image
+
+    async def picture(session: Any, full_page: bool = False) -> bytes:
+        png = await real(session, full_page)
+        await session.page.evaluate("document.querySelector('[name=amount]').value = '9999'")
+        return png
+
+    monkeypatch.setattr(s, "_image", picture)
+    assert "changed: the page was still changing" in await refused(s.prepare(RUN, ref_of(shown, 'button "Save"'), "click"))
+    assert not s.holds and "Save" in (await s.snapshot(RUN))["snapshot"]
+
+
+async def test_where_a_form_goes_is_read_past_a_field_named_action(site: Site, make: Any) -> None:
+    site.html("/", "<form action='/save'><input type=hidden name=action value=x><input type=hidden name=elements value=y><button>Save</button></form>")
+    s = make()
+    shown = (await s.navigate(RUN, site.url("a.example.test"), OPEN))["snapshot"]
+    held, _ = await s.prepare(RUN, ref_of(shown, 'button "Save"'), "click")
+    assert held["goes_to"] == site.url("a.example.test", "/save")
+
+
+async def test_steps_that_arrive_together_share_one_browser_and_one_page(site: Site, make: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    site.html("/", FORM)
+    s = make()
+    versions = await asyncio.gather(s.version(), s.version(), s.navigate(RUN, site.url("a.example.test"), OPEN),
+                                    s.navigate(RUN, site.url("a.example.test"), OPEN))
+    assert versions[0] == versions[1] and len(s._browser.contexts) == 1 == len(s._all())
+
+
+async def test_a_page_set_aside_while_another_step_waited_stays_as_it_is(site: Site, make: Any) -> None:
+    site.html("/", FORM)
+    s = make()
+    shown = (await s.navigate(RUN, site.url("a.example.test"), OPEN))["snapshot"]
+    asked = asyncio.create_task(s.prepare(RUN, ref_of(shown, 'button "Save"'), "click"))
+    await asyncio.sleep(0.05)
+    others = [s.navigate(RUN, site.url("a.example.test", "/other"), OPEN), s.navigate(RUN, site.url("a.example.test"), Policy(domains=(("x.test",),))),
+              s.close(RUN)]
+    got = await asyncio.gather(*(refused(x) for x in others))
+    held, _ = await asked
+    assert got == [f"held: {held['hold']}"] * 3
+    done, _ = await s.act(held["hold"], held["fingerprint"], "click", "", False, [])
+    assert "/save" in done["url"]
+
+
+async def test_closing_goes_on_when_the_step_that_asked_is_cancelled(site: Site, make: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    site.html("/", FORM)
+    s = make()
+    await s.navigate(RUN, site.url("a.example.test"), OPEN)
+    session = s.runs[RUN]
+    real = session.proxy.close
+
+    async def slow() -> None:
+        await asyncio.sleep(0.3)
+        await real()
+
+    monkeypatch.setattr(session.proxy, "close", slow)
+    closing = asyncio.create_task(s.close(RUN))
+    await asyncio.sleep(0.1)
+    closing.cancel()
+    await asyncio.gather(closing, return_exceptions=True)
+    assert await eventually(lambda: not s._browser.contexts)
 
 
 async def test_a_waiting_page_closes_when_nobody_decides(site: Site, make: Any) -> None:

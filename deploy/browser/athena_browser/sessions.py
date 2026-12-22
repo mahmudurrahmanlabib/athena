@@ -45,9 +45,17 @@ DESCRIBE = """el => {
   const cut = v => String(v == null ? '' : v).slice(0, 500);
   const link = el.closest('a[href], area[href]');
   const form = el.form || el.closest('form');
+  // Read the form past any field called "action" or "elements", which would otherwise answer in its place.
+  const of = name => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get.call(form);
+  const field = f => [f.tagName, f.type, f.name, f.value, f.checked, f.disabled, f.options ? [...f.options].map(o => [o.value, o.text, o.disabled]) : 0];
   const submits = form && (el.matches('input, select, textarea') || el.matches('button, input[type=submit], input[type=image]'));
   return {tag: el.tagName.toLowerCase(), type: cut(el.type), name: cut(el.getAttribute('aria-label') || el.innerText || el.name || ''),
-          link: link ? cut(link.href) : '', form: submits ? cut(el.getAttribute('formaction') ? el.formAction : form.action) : '',
+          link: link ? cut(link.href) : '', form: submits ? cut(el.getAttribute('formaction') ? el.formAction : of('action')) : '',
+          // What the reviewer can't see but the action would send or use: hidden values, how a form is sent, a choice's value.
+          sends: [form ? [of('action'), of('method'), of('enctype'), of('target'), [...of('elements')].map(field)] : 0,
+                  el.matches('input, select, textarea, button') ? field(el) : 0,
+                  [...el.attributes].filter(a => !['class', 'style'].includes(a.name)).map(a => [a.name, a.value]),
+                  [...document.querySelectorAll('input[type=hidden]')].map(field)],
           editable: el.isContentEditable || el.matches('textarea, input'), options: el.matches('select')};
 }"""
 
@@ -96,6 +104,7 @@ class Session:
     held_at: float = 0
     detached: bool = False
     closed: bool = False
+    closing: asyncio.Task[None] | None = None
 
 
 def shown(headers: dict[str, str]) -> dict[str, str]:
@@ -127,7 +136,12 @@ class Sessions:
 
     # ----- the browser --------------------------------------------------------------------------------------------
 
+    async def version(self) -> str:
+        async with self._opening:  # a test and a run may both find Chromium stopped: only one of them starts it
+            return (await self.browser()).version
+
     async def browser(self) -> Browser:
+        """The running Chromium, started if need be. Call it with `_opening` held."""
         if self._browser is not None and self._browser.is_connected():
             return self._browser
         if self._deny is None:  # whatever Chromium itself wants to fetch goes to a proxy that refuses everything
@@ -145,15 +159,16 @@ class Sessions:
         return self._browser
 
     async def stop(self) -> None:
-        for s in self._all():
-            await self._close(s)
-        await self._stop_browser()
-        if self._playwright is not None:
-            await self._playwright.stop()
-            self._playwright = None
-        if self._deny is not None:
-            await self._deny.close()
-            self._deny = None
+        async with self._opening:
+            for s in self._all():
+                await self._close(s)
+            await self._stop_browser()
+            if self._playwright is not None:
+                await self._playwright.stop()
+                self._playwright = None
+            if self._deny is not None:
+                await self._deny.close()
+                self._deny = None
 
     async def _stop_browser(self) -> None:
         browser, self._browser = self._browser, None
@@ -179,12 +194,16 @@ class Sessions:
                 await self._stop_browser()
 
     async def _close(self, s: Session) -> None:
-        if s.closed:
-            return
-        s.closed = True
-        if self.runs.get(s.run) is s:
-            del self.runs[s.run]
-        self.holds.pop(s.hold, None)
+        """Close a page for good. It goes on when the step that asked is cancelled (its time ran out), so nothing stays open."""
+        if s.closing is None:
+            s.closed = True
+            if self.runs.get(s.run) is s:
+                del self.runs[s.run]
+            self.holds.pop(s.hold, None)
+            s.closing = asyncio.create_task(self._shut(s))
+        await asyncio.shield(s.closing)
+
+    async def _shut(self, s: Session) -> None:
         await s.proxy.close()  # first, so nothing the page still wants to send goes out
         try:
             await asyncio.wait_for(s.context.close(), 10)
@@ -196,10 +215,16 @@ class Sessions:
 
     async def _open(self, run: str, policy: Policy) -> Session:
         async with self._opening:
+            there = self.runs.get(run)
+            if there is not None:  # another step of this run opened it while this one waited
+                if there.policy != policy:
+                    raise Problem("another step of this run just opened a page under other rules. Try again.", "busy")
+                return there
             if len(self._all()) >= self.limits.contexts:
                 raise Problem("every browser page is in use right now. Try again in a few minutes.", "busy")
             browser = await self.browser()
             proxy = await PolicyProxy(policy, max_bytes=self.limits.page_bytes).start()
+            context: BrowserContext | None = None
             try:
                 context = await browser.new_context(
                     proxy={"server": proxy.url}, service_workers="block", accept_downloads=False, viewport={"width": 1280, "height": 800},
@@ -210,6 +235,8 @@ class Sessions:
                 page = await context.new_page()
             except BaseException:
                 await proxy.close()
+                if context is not None:
+                    self._later(context.close())
                 raise
             now = self.clock()
             s = self.runs[run] = Session(run, policy, proxy, context, page, now, now)
@@ -273,11 +300,14 @@ class Sessions:
     # ----- one step at a time -------------------------------------------------------------------------------------
 
     @contextlib.asynccontextmanager
-    async def _using(self, s: Session) -> AsyncIterator[Session]:
-        """One step on a page: no other step runs on it meanwhile, and a page that hangs is closed."""
+    async def _using(self, s: Session, *, held: bool = False) -> AsyncIterator[Session]:
+        """One step on a page: no other step runs on it meanwhile, and a page that hangs is closed. `held`: the approved
+        action's own step; any other one finds a page set aside while it waited its turn closed to it."""
         async with s.lock:
             if s.closed:
                 raise Problem("that page is no longer open", "gone")
+            if not held:
+                self._not_held(s)
             s.used = self.clock()
             s.notes.clear()
             try:
@@ -354,7 +384,7 @@ class Sessions:
         if s is not None:
             self._not_held(s)
         if s is not None and s.policy != policy:  # another product's rules: a page opened under the old ones stays behind
-            await self._close(s)
+            await self._leave(s)
             s = None
         if s is None:
             s = await self._open(run, policy)
@@ -435,9 +465,14 @@ class Sessions:
         s = self.runs.get(run)
         if s is not None:
             self._not_held(s)
-        if s is not None:
-            await self._close(s)
+            await self._leave(s)
         return {"closed": s is not None}
+
+    async def _leave(self, s: Session) -> None:
+        """Close a run's page once the step on it is done, unless that step set it aside for approval."""
+        async with s.lock:
+            self._not_held(s)
+            await self._close(s)
 
     # ----- a click that waits for approval ------------------------------------------------------------------------
 
@@ -452,8 +487,7 @@ class Sessions:
         """Find the element, describe it and keep the page as it is until someone decides."""
         if not REF.match(ref or ""):
             raise Problem("that isn't an element reference from the page's snapshot (like e12)", "invalid")
-        if len(self.holds) >= max(1, self.limits.contexts - 1):
-            raise Problem("too many pages are waiting for approval. Someone needs to decide on those first.", "busy")
+        self._room_to_hold()
         async with self._using(self._get(run)) as s:
             await self._settle(s)
             try:
@@ -462,14 +496,24 @@ class Sessions:
                 raise Problem(f"there is no element {ref} on the page now. Take a new snapshot.", "invalid") from e
             about = await element.evaluate(DESCRIBE)
             self._fits(action, about)
+            before, _ = await self._fingerprint(s, about)
             image = await self._image(s)
+            about = await element.evaluate(DESCRIBE)
             fingerprint, snapshot = await self._fingerprint(s, about)
+            if fingerprint != before:  # the picture may show the page as it was a moment ago
+                raise Problem("the page was still changing while its picture was taken, so nobody was asked. Wait a moment, take a "
+                              "new snapshot and try again.", "changed")
+            self._room_to_hold()
             line = next((x.strip(" -:") for x in snapshot.split("\n") if f"[ref={ref}]" in x), "")
             s.hold, s.fingerprint, s.element, s.held_at = "hold_" + secrets.token_urlsafe(16), fingerprint, element, self.clock()
             self.holds[s.hold] = s
             state = await self._state(s, snapshot=False)
             return {**state, "hold": s.hold, "fingerprint": fingerprint, "goes_to": about["link"] or about["form"],
                     "element": re.sub(r"\s*\[(ref|cursor|active)[^\]]*\]", "", line)[:200] or f"{about['tag']} \"{about['name'][:100]}\""}, image
+
+    def _room_to_hold(self) -> None:
+        if len(self.holds) >= max(1, self.limits.contexts - 1):
+            raise Problem("too many pages are waiting for approval. Someone needs to decide on those first.", "busy")
 
     @staticmethod
     def _fits(action: str, about: dict[str, Any]) -> None:
@@ -522,7 +566,7 @@ class Sessions:
             raise Problem(gone, "gone")
         done = False
         try:
-            async with self._using(s):
+            async with self._using(s, held=True):
                 element = s.element
                 if s.hold != hold or element is None:
                     raise Problem(gone, "gone")

@@ -144,7 +144,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 back = "/settings/services"
             mode = form.get("mode", "off")
             try:
-                services.save(name, by=p.id, mode=mode, url=form.get("url") if mode == "existing" else None, values=values)
+                services.save(name, by=p.id, mode=mode, url=form.get("url") if mode == "existing" else None, values=values,
+                              clear=[k[6:] for k in form if k.startswith("clear_")])
             except (AccountError, SecretBoxError) as e:
                 return go(back, error=str(e))
             nxt = form.get("next", "")

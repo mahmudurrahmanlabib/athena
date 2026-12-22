@@ -15,7 +15,7 @@ The browser (browser.py) is set up here too, by Admins only: its settings decide
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlparse
@@ -101,7 +101,8 @@ class Services:
     def rows(self) -> list[dict[str, Any]]:
         return [self.row(n) for n in SPECS]
 
-    def save(self, name: str, *, by: str, mode: str, url: str | None = None, values: dict[str, Any] | None = None) -> dict[str, Any]:
+    def save(self, name: str, *, by: str, mode: str, url: str | None = None, values: dict[str, Any] | None = None,
+             clear: Collection[str] = ()) -> dict[str, Any]:
         """Set one service up: off, bundled (the compose profile; URL defaults to the service's address on the compose
         network), or an existing instance (URL required). The setup wizard calls this too."""
         spec = _spec(name)
@@ -130,10 +131,14 @@ class Services:
                 secret[k] = str(v)
             else:
                 plain[k] = "" if v is None else str(v).strip()
+        for k in clear:  # an empty field means "unchanged", so forgetting a stored secret is asked for by name
+            if k in spec.secrets:
+                secret.pop(k, None)
         self.db.kv_set("services", name, {"mode": mode, "url": url if mode != "bundled" or url != spec.bundled_url else "",
                                           "settings": plain, "secrets": self.box.encrypt_json(secret) if secret else None})
         remember(secret)
-        self.db.audit(self.org_id, by, "service.saved", service=name, mode=mode, changed=sorted(values or {}))
+        self.db.audit(self.org_id, by, "service.saved", service=name, mode=mode, changed=sorted(values or {}),
+                      **({"cleared": sorted(clear)} if clear else {}))
         return self.row(name)
 
 

@@ -154,14 +154,18 @@ class Toolbox:
             elif tool.confirm:  # a person's own change: only they confirm it, here; nobody approves it for them later
                 return ToolOutcome(_no_card(operator, level, interactive=permission is not None), is_error=True)
             else:
-                draft = athena.dispatcher.create_draft(
-                    kind="action", body=_describe_action(tool, given, level, summary), case_id=case_id,
-                    incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
-                    internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
-                    evidence=prepared.evidence if prepared is not None else None,
-                    thread_key=f"{case_id or ctx.incident_id or 'org'}:action:{name}",
-                    meta=investigations.carried(athena, ctx) or None,  # marked before anyone is told of it
-                )
+                try:
+                    draft = athena.dispatcher.create_draft(
+                        kind="action", body=_describe_action(tool, given, level, summary), case_id=case_id,
+                        incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
+                        internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
+                        evidence=prepared.evidence if prepared is not None else None,
+                        thread_key=f"{case_id or ctx.incident_id or 'org'}:action:{name}",
+                        meta=investigations.carried(athena, ctx) or None,  # marked before anyone is told of it
+                    )
+                except BaseException:  # nobody will ever be asked about what was set aside
+                    await _let_go(prepared)
+                    raise
                 await athena.dispatcher.submit(draft)
                 return ToolOutcome(f"{name} is L{level} and needs human approval. Queued as draft {draft.id}; "
                                    f"it has NOT run. Continue with what you can do now.", queued_draft=draft.id)
