@@ -318,3 +318,8 @@ def test_a_card_for_an_unrouted_draft_has_no_model_line(tmp_path):
     draft = athena.dispatcher.create_draft(kind="reply", body="Hi", case_id=new_case(athena))
     summary, _ = athena.connectors.get("slack").card_text(athena.dispatcher.describe(draft))
     assert "Written by" not in summary
+
+
+def test_a_named_model_without_a_name_is_labelled_by_its_providers_default(tmp_path):
+    athena, _ = build(tmp_path, models=[SONNET, ModelChoice(id="opus", label="Heavy")])
+    assert model_router.route(athena, task="heavy").label == "Opus 5.5"  # anthropic's default is claude-opus-5-5

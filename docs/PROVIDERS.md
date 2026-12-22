@@ -169,12 +169,13 @@ The rules, in code:
 | `holding`, `adapt`: a holding reply, a verified answer adapted to the customer | always `routing.draft` |
 | `heavy`, `triage`: an incident run, the Brain's deep triage | always `routing.heavy` |
 
-A case is heavy work when any of these holds: `deep_triage=True` from the caller, Jev's triage route says `deep` (`case.meta.route.model`, jev_triage.py), a person set `case.meta.deep_triage`, the case is linked to an incident (`incidents`), its severity is in `heavy_severities`, it has `long_thread_messages` messages, or its last run used `many_tool_turns` tool calls.
+A case is heavy work when any of these holds: `deep_triage=True` from the caller, Jev's triage route says `deep` (`case.meta.route.model`, jev_triage.py), `case.meta.deep_triage` is set (a hook for a person's "deep triage" button; nothing sets it yet), the case is linked to an incident (`incidents`), its severity is in `heavy_severities`, it has `long_thread_messages` messages, or its last run used `many_tool_turns` tool calls.
 
 - `routing.draft` and `routing.heavy` must be model ids, or the config fails to load.
 - Without the flag or without `routing:`, every run is on `model` exactly as before.
 - Never routed: a person's own AI (`personal:…`), Background's local model, chats (each person picks their model), and the claim checker (`verification.model`).
 - A routed model that can't run (no key, marked down) falls back to the model the run would have used.
+- With `verification.not_the_writer` on and no separate `verification.model`, a draft Opus wrote and Opus would check is "not verified": name a third model as the checker.
 - `agent_runs.model` records the routed provider and model (`anthropic · claude-sonnet-5-5`); each routed run is audited as `model.routed` with its task, tier and reasons.
 - Drafts from a routed run say which model wrote them: a chip on the console's draft ("Sonnet 5.5", "Opus 5.5") and a "Written by:" line on the Slack, Mattermost and Telegram approval cards.
 - From code: `model_router.route(athena, task=..., case=..., deep_triage=...)` returns a `Choice` whose `model_id` goes to `Brain.run(model_id=...)` (None: the usual model).

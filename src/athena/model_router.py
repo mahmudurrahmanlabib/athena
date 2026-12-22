@@ -113,7 +113,10 @@ def route(athena: Athena, *, task: str, case: Case | str | None = None, deep_tri
         # The named model can't run now (no key for it, marked down): the caller's own model does the job, as before.
         return Choice(model_id=None, tier="default",
                       why=(f"{mid} unavailable: {(provider.unavailable_reason or 'no model access')[:200]}",))
-    return Choice(model_id=mid, tier=tier, label=label_of(config, mid), why=tuple(why))
+    model = athena.brain.choices[mid]
+    if not model.name and getattr(provider, "model", None):  # no name in athena.yaml: the provider's default model
+        model = model.model_copy(update={"name": provider.model})
+    return Choice(model_id=mid, tier=tier, label=friendly(model), why=tuple(why))
 
 
 def heavy_signs(athena: Athena, case: Case | str | None) -> list[str]:
