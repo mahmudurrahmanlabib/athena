@@ -271,7 +271,7 @@ class N8nTools:
         if row.auth_header and row.secret_env:
             if not _ENV.match(row.secret_env):  # a tool saved before only ATHENA_N8N_ names were allowed
                 raise RuntimeError(f"n8n_{row.name} reads {row.secret_env}, which doesn't start with ATHENA_N8N_: "
-                                   "an Admin or Lead changes its secret_env before it runs again")
+                                   "an Admin changes its secret_env before it runs again")
             secret = os.environ.get(row.secret_env)
             if not secret:
                 raise RuntimeError(f"{row.secret_env} is not set, so the workflow can't be authenticated")
@@ -320,6 +320,6 @@ def describe(row: N8nTool) -> dict[str, Any]:
     legacy = bool(row.secret_env and not _ENV.match(row.secret_env))
     return {"id": row.id, "tool": f"n8n_{row.name}", **_as_dict(row), "offered": bool(row.enabled and not legacy),
             "secret_set": bool(row.secret_env and not legacy and os.environ.get(row.secret_env)),
-            "secret_note": f"Rename {row.secret_env} to an ATHENA_N8N_ name, in .env and here: until then Athena doesn't "
-                           "offer this workflow" if legacy else "",
+            "secret_note": f"An Admin renames {row.secret_env} to an ATHENA_N8N_ name, in .env and here: until then Athena "
+                           "doesn't offer this workflow" if legacy else "",
             "created_by": row.created_by, "updated_at": row.updated_at.isoformat(timespec="seconds") if row.updated_at else None}

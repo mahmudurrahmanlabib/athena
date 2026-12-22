@@ -37,9 +37,11 @@ from pydantic import BaseModel
 from . import config_help
 from .config import (
     _ENV_LINE,
+    ADDRESS_FIELDS,
     DASHBOARD_KEY,
     FEATURES,
     FILE_ENV,
+    INBOUND_ONLY_SETTINGS,
     KEYED_LISTS,
     REMOVE_KEY,
     YAML_ONLY,
@@ -167,40 +169,6 @@ PROGRAMS_WORDS = ("Only Admins add or change what Athena runs (MCP server comman
                   "(its key is sent there), which variable a key is read from, or FreeScout's allow_http")
 
 
-def programs(tree: Any) -> dict[str, Any]:
-    """What in these settings (athena.yaml's shape, or the override's) names a program Athena starts, by its path:
-    mcp_servers[hosting].command, model.cli_path, models[fast].cli_path. Empty values start nothing and are left out."""
-    out: dict[str, Any] = {}
-    if not isinstance(tree, dict):
-        return out
-    for pattern in RUNS_PROGRAMS:
-        top, *rest = pattern.split(".")
-        node = tree.get(top)
-        if rest[0] == "*":
-            for x in node if isinstance(node, list) else []:
-                if isinstance(x, dict) and not x.get(REMOVE_KEY) and x.get(rest[1]):
-                    out[f"{top}[{item_key(x, ITEM_FIELD[top])}].{rest[1]}"] = x[rest[1]]
-        elif isinstance(node, dict) and node.get(rest[0]):
-            out[pattern] = node[rest[0]]
-    return out
-
-
-def removed_programs(over: Any, base: Any) -> set[str]:
-    """Items an Admin removed whose athena.yaml entry starts a program, by path (mcp_servers[hosting]). Dropping the
-    removal brings the program back, so it counts as a change to what Athena runs."""
-    out: set[str] = set()
-    if not isinstance(over, dict):
-        return out
-    for path in programs(base):
-        if "[" not in path:
-            continue
-        top, key = path.split("[", 1)[0], path.split("[", 1)[1].split("]", 1)[0]
-        if any(isinstance(x, dict) and x.get(REMOVE_KEY) and item_key(x, ITEM_FIELD[top]) == key
-               for x in over.get(top) or []):
-            out.add(f"{top}[{key}]")
-    return out
-
-
 # Every ${VAR} in a value counts, not only its first: "${MINE}-${ATHENA_SECRET_KEY}" shows both.
 REFS_WORDS = "Only Admins point a setting at an environment variable (${...}): it could show a server secret"
 
@@ -226,45 +194,9 @@ def ref_leaves(tree: Any, segs: tuple[Seg, ...] = ()) -> dict[tuple[Seg, ...], s
     return out
 
 
-def runs_program(path: str) -> bool:
-    """Whether this setting (or something inside it) names a program Athena starts."""
-    pattern = pattern_of(parse_path(path))
-    return any(pattern == r or pattern.startswith(r + ".") for r in RUNS_PROGRAMS)
-
-
-def new_refs(wanted: Any, *before: Any) -> bool:
-    """Whether `wanted` holds a ${VAR} that none of the `before` trees already has at the same place."""
-    known = [ref_leaves(tree) for tree in before]
-    return any(not any(k.get(path) == v for k in known) for path, v in ref_leaves(wanted).items())
-
-
-# Where an MCP server or connector connects. Its ${VAR}s are sent there, so moving it is moving the secret.
-ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host", "imap_port", "smtp_port")
 MOVES_REFS_WORDS = ("Only Admins change where an item that holds a secret (${...}) connects: the secret goes with it. "
                     "Paste a key of your own with the new address, or ask an Admin")
 SAME_NAME_WORDS = "Two entries have the same name: only Admins save that, since one hides what the other holds"
-
-
-def addresses(tree: Any) -> dict[str, Any]:
-    """Every MCP server's and connector's address, by path: mcp_servers[web].url."""
-    out: dict[str, Any] = {}
-    for top in ("mcp_servers", "connectors"):
-        for x in tree.get(top) or [] if isinstance(tree, dict) else []:
-            key = item_key(x, "name")  # keyed as merge_config keys them: by name, else (a connector) by type
-            if key is not None:
-                out.update({f"{top}[{key}].{f}": x[f] for f in ADDRESS_FIELDS if f in x})
-    return out
-
-
-def moves_refs(values: dict[str, Any], tree: Any) -> bool:
-    """Whether these settings (by path) change the address of an item in `tree` that holds a ${VAR}."""
-    for path, value in values.items():
-        segs = parse_path(path)
-        now = raw_get(tree, segs)
-        if (len(segs) == 3 and segs[0] in ("mcp_servers", "connectors") and str(segs[-1]) in ADDRESS_FIELDS
-                and (value or None) != (None if now is MISSING else now or None) and ref_leaves(raw_get(tree, segs[:-1]))):
-            return True
-    return False
 
 
 def pasted_secret(segs: tuple[Seg, ...], value: str, given: set[str] | frozenset[str], tree: Any) -> bool:
@@ -277,6 +209,11 @@ def pasted_secret(segs: tuple[Seg, ...], value: str, given: set[str] | frozenset
             and is_secret_path(list(segs), item.get("type") if isinstance(item, dict) else None))
 
 
+def provider_key_var(provider: str) -> str:
+    """The variable a key pasted for the team's model goes in, one per provider."""
+    return f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY"
+
+
 def athena_named_key(path: str, value: Any, tree: Any) -> bool:
     """A key field pointing at the variable Athena itself names for it when someone pastes a key (set_key, the setup
     wizard): nobody chose another secret."""
@@ -286,11 +223,14 @@ def athena_named_key(path: str, value: Any, tree: Any) -> bool:
     provider = raw_get(tree, ["model", "provider"])
     return value == env_var_for([*segs[:-1], str(segs[-1]).removesuffix("_env")]) or (
         path == "model.api_key_env" and isinstance(provider, str)
-        and value == f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY")
+        and value == provider_key_var(provider))
 
 
 def _secret_leaves(node: Any, segs: list[Seg], kind: str | None) -> list[str]:
-    """The secrets an MCP server or connector holds: every ${VAR}, and every value under a secret's name."""
+    """The secrets an MCP server or connector sends to its address: every ${VAR}, and every value under a secret's name,
+    but not a connector's secrets that only check what comes in."""
+    if segs[0] == "connectors" and len(segs) == 3 and segs[2] in INBOUND_ONLY_SETTINGS:
+        return []
     if isinstance(node, dict):
         return [found for k, v in node.items() for found in _secret_leaves(v, [*segs, str(k)], kind)]
     if isinstance(node, list):
@@ -493,11 +433,14 @@ def held(tree: Any) -> dict[str, Any]:
     out = {path: resolved(tree, path) for path in HELD}
     for pattern in ITEMS_HELD:
         top, _, name = pattern.split(".")
-        items = tree.get(top) if isinstance(tree, dict) else None
-        for x in items if isinstance(items, list) else []:
-            if isinstance(x, dict) and not x.get(REMOVE_KEY) and x.get(name):
-                out[f"{top}[{item_key(x, ITEM_FIELD[top])}].{name}"] = x[name]
+        out.update({f"{top}[{item_key(x, 'name')}].{name}": x[name] for x in _items(tree, top) if x.get(name)})
     return out
+
+
+def _items(tree: Any, top: str) -> list[dict[str, Any]]:
+    """The MCP servers or connectors in these settings, without the ones an override only removes."""
+    items = tree.get(top) if isinstance(tree, dict) else None
+    return [x for x in (items if isinstance(items, list) else []) if isinstance(x, dict) and not x.get(REMOVE_KEY)]
 
 
 def choice_refusal(before: Any, after: Any, own_key: Callable[[str, Any], bool]) -> str | None:
@@ -535,8 +478,13 @@ def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, 
         return isinstance(value, str) and value in given and athena_named_key(path, value, after)
 
     now, then = held(after), held(before)
+    items = {f"{top}[{item_key(x, 'name')}]" for top in KEYED_LISTS for x in _items(after, top)}
     for path in sorted(now.keys() | then.keys(), key=lambda p: p != "model.provider"):  # the clearest reason first
-        if now.get(path) != then.get(path) and not own_key(path, now.get(path)):
+        if path not in HELD and path.rpartition(".")[0] not in items:
+            continue  # the whole server or connector is gone: that runs and sends nothing
+        value = now.get(path)
+        # A secret typed in now for a variable the setting already names changes it too, though it reads the same.
+        if (value != then.get(path) or given.intersection(_refs(value))) and not own_key(path, value):
             return HELD.get(path, PROGRAMS_WORDS)
     if why := choice_refusal(before, after, own_key):
         return why
@@ -894,6 +842,9 @@ class ConfigLayer:
         # The role a person acts with right now (identity.actor_role), None for an account that is gone; set by Athena,
         # which knows people. A layer used on its own (no Athena) has only its caller to answer to.
         self.role_of: Callable[[str], str | None] = lambda by: "admin"
+        # The model an older install's setup wizard keeps in the database, as `model:` would say it. It runs while neither
+        # athena.yaml nor the override sets a model, so it is what a change is compared with then. Set by Athena too.
+        self.wizard_model: Callable[[], dict[str, Any] | None] = lambda: None
 
     # ----- reading ---------------------------------------------------------------------------------------------------
 
@@ -1019,10 +970,29 @@ class ConfigLayer:
         if role != "admin":  # as if the override were on: what an Admin turns on later is checked now
             base, current = self.read_base(), self.read_override()
             why = ENABLED_WORDS if self.enabled(current) != self.enabled(over) else lead_refusal(
-                merge_config(base, current), merge_config(base, over), base, env, self.read_trusted())
+                self._as_run(merge_config(base, current)), self._as_run(merge_config(base, over)), base, env, self.read_trusted())
             if why:
                 raise NotAllowed(why)
         return role
+
+    def _as_run(self, tree: dict[str, Any]) -> dict[str, Any]:
+        """These merged settings with the wizard's model, where nothing else sets one."""
+        wizard = None if "model" in tree else self.wizard_model()
+        return {**tree, "model": wizard} if wizard else tree
+
+    def _take_over_wizard(self, over: dict[str, Any]) -> dict[str, str | None]:
+        """The first model setting in the override switches the wizard's model off, so all of that model comes along: its
+        settings into `over`, its key (returned) into .env, or the provider and key would change unasked."""
+        merged = self.merged_raw(over=over)
+        wizard = None if "model" in merged else self.wizard_model()
+        if not wizard:
+            return {}
+        over["model"] = model = {k: v for k, v in wizard.items() if v is not None}
+        key = self.environ().get(model.pop("api_key_env", ""))
+        if not key:
+            return {}
+        model["api_key_env"] = provider_key_var(model["provider"])
+        return {model["api_key_env"]: key}
 
     def write(self, over: dict[str, Any], env: dict[str, str | None] | None = None, *, by: str) -> int:
         """Validate the merged result, then write the override (and .env) atomically, keeping backups. Returns how many
@@ -1186,19 +1156,21 @@ class ConfigLayer:
                    over: dict[str, Any] | None = None) -> list[str]:
         """Set settings (path → JSON-like value), each written only where it differs from athena.yaml. Returns the
         paths that changed."""
-        over, changed = self._with_values(values, over)
+        over, changed, kept = self._with_values(values, over)
         if changed or env:
-            self.write(over, env, by=by)
+            self.write(over, {**kept, **(env or {})}, by=by)
         return changed
 
-    def plan_values(self, values: dict[str, Any], *, by: str) -> list[str]:
+    def plan_values(self, values: dict[str, Any], *, by: str, env: dict[str, str | None] | None = None) -> list[str]:
         """What set_values would change, or its NotAllowed, without writing: asked before someone is offered a change."""
-        over, changed = self._with_values(values)
+        over, changed, kept = self._with_values(values)
         if changed:
-            self.check(over, by=by)
+            self.check(over, {**kept, **(env or {})}, by=by)
         return changed
 
-    def _with_values(self, values: dict[str, Any], over: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[str]]:
+    def _with_values(self, values: dict[str, Any], over: dict[str, Any] | None = None
+                     ) -> tuple[dict[str, Any], list[str], dict[str, str | None]]:
+        """The override with these settings, the paths that change, and the wizard's key when its model comes along."""
         over = copy.deepcopy(self.read_override() if over is None else over)
         if not self.enabled(over):
             raise ConfigError("Dashboard changes are off: turn on \"Overrides athena.yaml\" first")
@@ -1206,18 +1178,24 @@ class ConfigLayer:
         eff = self.effective().model_dump(mode="json")
         base = self.base_config().model_dump(mode="json")
         eff_raw = self.merged_raw(over=over, base=base_raw)
-        changed = []
+        eff["model"] = {**eff["model"], **(self._as_run(eff_raw).get("model") or {} if "model" not in eff_raw else {})}
+        changed: list[str] = []
+        kept: dict[str, str | None] = {}
         for path, value in values.items():
             segs = parse_path(path)
             # Compared as written too: yaml fields come back with their ${VAR}s, not the values filled in.
             if value == raw_get(eff, segs) or value == raw_get(eff_raw, segs):
                 continue
             changed.append(path)
-            if value in (raw_get(base, segs), raw_get(base_raw, segs)):  # athena.yaml (or the default) says the same
+            if segs[0] == "model":
+                kept.update(self._take_over_wizard(over))
+            if value in (raw_get(base, segs), raw_get(base_raw, segs)) and not (
+                    segs[0] == "model" and self.wizard_model()):  # said out loud, or the wizard's would come back
+                # athena.yaml (or the default) says the same
                 _delete(over, segs, base_raw)
             else:
                 _set(over, segs, value, self.merged_raw(over=over, base=base_raw))
-        return over, changed
+        return over, changed, kept
 
     def reset(self, path: str, *, by: str) -> None:
         """Back to athena.yaml's value (or the default): the override forgets the setting, and its secret."""
@@ -1264,23 +1242,21 @@ class ConfigLayer:
             raise ConfigError("enter the key")
         var = env_var_for([*segs[:-1], str(segs[-1]).removesuffix("_env")])
         over = self.read_override()
+        kept = self._take_over_wizard(over) if segs[0] == "model" else {}
         _set(over, segs, var, self.merged_raw(over=over))
-        self.write(over, {var: value.strip()}, by=by)
+        self.write(over, {**kept, var: value.strip()}, by=by)
         return var
 
-    def save_model(self, *, provider: str, name: str = "", base_url: str = "", api_key: str = "", by: str,
-                   endpoint_fixed: bool = False) -> list[str]:
+    def save_model(self, *, provider: str, name: str = "", base_url: str = "", api_key: str = "", by: str) -> list[str]:
         """The setup wizard's brain step: provider, model, endpoint and key, as an override of athena.yaml's `model:`.
-        A new key goes to .env (one variable per provider, so switching back keeps it). "none" = supervisor only.
-        `endpoint_fixed` (anyone but an Admin): another provider or a new endpoint is refused, since the model's key is
-        sent there."""
+        A new key goes to .env (one variable per provider, so switching back keeps it). "none" = supervisor only."""
         from .setup import PROVIDERS
 
         if provider != "none" and provider not in PROVIDERS:
             raise ConfigError(f"provider must be one of: {', '.join([*PROVIDERS, 'none'])}")
         eff = self.effective().model_dump(mode="json")["model"]
-        if endpoint_fixed and provider != eff["provider"]:
-            raise NotAllowed(PROVIDER_WORDS, "model.provider")
+        if "model" not in (merged := self.merged_raw()):
+            eff.update(self._as_run(merged).get("model") or {})
         base = self.base_config().model_dump(mode="json")["model"]
         values: dict[str, Any] = {"model.provider": provider}
         env: dict[str, str | None] = {}
@@ -1293,7 +1269,7 @@ class ConfigLayer:
                 values["model.base_url"] = base_url.strip()
             elif switching:  # an endpoint belongs to the provider it was written for
                 values["model.base_url"] = base["base_url"] if base["provider"] == provider else None
-            var = f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY"
+            var = provider_key_var(provider)
             stored = self.environ()
             if api_key.strip():
                 env[var] = api_key.strip()
@@ -1303,9 +1279,8 @@ class ConfigLayer:
                     base["api_key_env"] if base["provider"] == provider else None)
             key_env = values.get("model.api_key_env", eff["api_key_env"]) or PROVIDER_KEY_ENV.get(provider)
             if info["key"] and not (env.get(var) or (key_env and self.environ(env).get(key_env))):
+                self.plan_values(values, by=by, env=env)  # someone who may not choose this provider hears that first
                 raise ConfigError(f"{info['label']} needs an API key", "model.api_key_env")
-        if endpoint_fixed and values.get("model.base_url") and values["model.base_url"] != eff["base_url"]:
-            raise ConfigError(PROGRAMS_WORDS, "model.base_url")
         return self.set_values(values, env=env, by=by) or (list(env) and ["model.api_key_env"])
 
     def key_status(self, segs: list[Seg], cfg: Config | None = None) -> dict[str, Any]:
@@ -1384,6 +1359,10 @@ class ConfigLayer:
         raw = self.merged_raw()
         cfg = athena.config
         changed = [k for k in LIVE if before.get(k) != after.get(k)]
+        # The wizard's model was running, which neither `before` nor `after` shows, and something took its place.
+        if athena.setup is not None and athena.setup.runs_wizard_model and "model" not in changed and (
+                "model" in raw or not self.wizard_model()):
+            changed.append("model")
         for key in changed:
             setattr(cfg, key, copy.deepcopy(getattr(after_cfg, key)))
             if key not in raw:  # not set anywhere: the wizard's own value may apply again

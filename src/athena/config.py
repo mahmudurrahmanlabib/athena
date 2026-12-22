@@ -764,6 +764,11 @@ class Config(BaseModel):
 
 
 OVERRIDE_NAME = "athena.override.yaml"
+# Where an MCP server or connector connects: its secrets are sent there, so moving it is moving them.
+ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host", "imap_port", "smtp_port")
+# A connector's secrets that only check what comes in (webhooks, Slack's signature, Mattermost's slash command): never sent
+# to its address, so it may move with them. A secret that is also sent anywhere doesn't belong here.
+INBOUND_ONLY_SETTINGS = frozenset({"webhook_secret", "signing_secret", "command_token"})
 DASHBOARD_KEY = "_dashboard"  # the override's own settings: {enabled: true|false, updated_at, updated_by}
 REMOVE_KEY = "_remove"  # in an override's connectors or mcp_servers: {name: x, _remove: true} drops x
 KEYED_LISTS = {"connectors": "name", "mcp_servers": "name"}  # merged item by item; every other list replaces

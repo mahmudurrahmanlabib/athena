@@ -485,8 +485,9 @@ class People:
                     self.access.set_level(pid, max_level=level, by=by, user_id=u.id, dry_run=True)
                     writes.append(lambda pid=pid, level=level: self.access.set_level(pid, max_level=level, by=by, user_id=u.id))
                     changed.append(f"level:{pid}")
-        for write in writes:
-            write()
+        with self.db.transaction():
+            for write in writes:
+                write()
         return changed
 
     # --- the drawer ---

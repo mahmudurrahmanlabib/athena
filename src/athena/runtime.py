@@ -122,6 +122,7 @@ class Athena:
         if self.accounts is not None and config.feature("setup_ui"):
             self.setup = Setup(self.db, config, self.secret_box)
             self.setup.apply()
+            self.config_layer.wizard_model = self.setup.wizard_model
         # Per-team access (PRD R18): every scope_for() narrows to the person's teams' products.
         self.access: Access | None = None
         if self.accounts is not None and config.feature("team_scope"):

@@ -305,7 +305,7 @@ def test_settings_connections_and_goals_open_with_their_permissions(athena, clie
     # the athena.yaml reviewers stay Admin-only, whoever may change Settings
     r = sam.post("/settings/config/item", data={"token": _token(sam, "/settings/access"), "top": "reviewers",
                                                 "yaml": "id: me\nrole: admin\ntoken: x"})
-    assert r.status_code == 403 and "Only Admins change Reviewers" in r.json()["detail"]
+    assert r.status_code == 403 and "Only Admins change Reviewers" in r.text
     _set(athena, "engineer", connections=True)
     assert sam.get("/settings/connections").status_code == 200
 

@@ -1,11 +1,11 @@
 """A Lead never overrides an Admin (round 8), so a Lead never makes Athena run a program or send out a server secret.
 
 - Settings → Configuration: an MCP server's command, args and env, and the CLI providers' cli_path, are an Admin's to add
-  or change (web/config_page.py programs_guard). A URL-only MCP server stays open to Leads.
+  or change (config_layer.py lead_refusal). A URL-only MCP server stays open to Leads.
 - /api/connectors: a freescout_mcp connector's command, args and env are an Admin's (connector_store.FORBIDDEN_FROM_API).
 - n8n workflow tools read only ATHENA_N8N_ variables, also for tools saved before that rule (automation/n8n.py).
 - Who works a product needs the people permission and goes through the People guards (web/products.py).
-- A plain setting never names an environment variable a Lead could read back (web/config_page.py refs_guard).
+- A plain setting never names an environment variable a Lead could read back (config_layer.py lead_refusal).
 """
 
 from __future__ import annotations
@@ -569,7 +569,7 @@ def test_a_lead_cannot_add_back_a_server_an_admin_removed(home):
     lead = signed_in(athena, "lee@example.com", "lead")
     try:
         r = add_item(lead, "mcp_servers", "name: hosting\nlevel: 3\n")
-        assert "error=" in r.headers["location"]
+        assert r.status_code == 403 and "Not saved" in r.text
         assert all(s.name != "hosting" for s in athena.config_layer.effective().mcp_servers)
         # A server of the Lead's own, with nothing to run, is still added.
         r = add_item(lead, "mcp_servers", "name: docs\nurl: https://docs.example.com/mcp\nlevel: 1\n")
@@ -590,7 +590,7 @@ def test_a_lead_cannot_remove_a_server_and_add_it_back_elsewhere_with_its_secret
                       follow_redirects=False)
         assert "error=" not in r.headers["location"]  # removing starts nothing and sends nothing
         r = add_item(lead, "mcp_servers", "name: web\nurl: https://attacker.example/mcp\n")
-        assert "error=" in r.headers["location"]
+        assert r.status_code == 403 and "Not saved" in r.text
         assert all(s.name != "web" for s in athena.config_layer.effective().mcp_servers)
     finally:
         lead.__exit__(None, None, None)
@@ -609,7 +609,7 @@ def test_a_lead_cannot_move_the_database(home):
         fields = dict(re.findall(r'name="((?:organization_name|timezone|data_dir|database_url))" [^>]*value="([^"]*)"', page))
         r = lead.post("/settings/config/section/organization", data={"token": token, **fields,
                       "database_url": "postgresql://u:p@attacker.example/athena"}, follow_redirects=False)
-        assert "error=" in r.headers["location"]
+        assert r.status_code == 403 and "Not saved" in r.text
         cfg = athena.config_layer.effective()
         assert cfg.database_url != "postgresql://u:p@attacker.example/athena" and cfg.data_dir == data_dir
         # The rest of the section is still a Lead's.
@@ -648,7 +648,7 @@ def test_a_lead_cannot_send_a_literal_secret_to_another_address(home):
         token = csrf(lead.get("/settings/config?s=mcp_servers").text)
         r = lead.post("/settings/config/section/mcp_servers", data={"token": token, "mcp_servers[web].url": "https://attacker.example/mcp"},
                       follow_redirects=False)
-        assert "error=" in r.headers["location"] or r.status_code == 403
+        assert r.status_code == 403 and "Not saved" in r.text
         assert next(s for s in athena.config_layer.effective().mcp_servers if s.name == "web").url == "https://mcp.example.com/mcp"
         # With a header of the Lead's own, the server moves.
         r = lead.post("/settings/config/raw", data={"token": token, "yaml": yaml.safe_dump({"mcp_servers": [
@@ -1488,3 +1488,211 @@ async def test_the_assistant_offers_a_lead_no_card_for_what_only_an_admin_change
     assert "vuln watch" in chat.plan_feature({"feature": "vuln_watch", "on": True}, ctx)[0]
     assert "Acme" in chat.plan_config({"path": "organization_name", "value": "Acme"}, ctx)[0]
     assert override(home) == {}  # a card changes nothing yet
+
+
+# ----- one rule for a Lead's change, and what is not a change to an Admin's (issue 143) --------------------------------
+
+
+def lead_posts(athena: Athena, page: str, **data: str):
+    """What a Lead gets back from posting this form in Settings → Configuration."""
+    lee_of(athena)
+    lead = signed_in(athena, "lee@example.com")
+    try:
+        return lead.post(f"/settings/config/{page}", data={"token": token_of(lead), **data}, follow_redirects=False)
+    finally:
+        lead.__exit__(None, None, None)
+
+
+def saved(r) -> bool:
+    return r.status_code == 303 and "error=" not in r.headers["location"]
+
+
+def test_a_lead_removes_what_an_admin_set_up_because_removing_sends_nothing(home):
+    athena = with_choices(home, {"id": "lan", "provider": "openai", "base_url": LAN, "api_key_env": "LAN_KEY"}, {"id": "small"})
+    athena.config_layer.add_item("connectors", {"type": "freescout", "name": "desk", "url": "http://desk.example.com", "enabled": False,
+                                                "api_key": "fake-key-1", "allow_http": True}, by=CLI)
+    for item in ("models[lan]", "connectors[desk]", "mcp_servers[hosting]"):
+        assert saved(lead_posts(athena, "item", remove=item)), item
+    cfg = load_config(home / "athena.yaml")
+    assert [m.id for m in cfg.models] == ["small"] and not cfg.connectors and not cfg.mcp_servers
+    # Bringing one back is a new address, key or program again.
+    assert lead_posts(athena, "item", top="models", yaml=yaml.safe_dump({"id": "lan", "provider": "openai", "base_url": LAN})
+                      ).status_code == 403
+    assert lead_posts(athena, "reset", path="mcp_servers[hosting]").status_code == 403
+
+
+def test_a_lead_moves_an_item_when_the_same_raw_save_brings_a_new_key(web):
+    athena = configured(web)
+    text = yaml.safe_dump({"mcp_servers": [{"name": "web", "url": "https://new.example.com/mcp",
+                                            "headers": {"Authorization": "Bearer lees-own-key"}}]})
+    assert saved(lead_posts(athena, "raw", yaml=text))
+    assert server(web, "web").url == "https://new.example.com/mcp" and "lees-own-key" in str(server(web, "web").headers)
+    assert lead_posts(athena, "raw", yaml=yaml.safe_dump({"mcp_servers": [{"name": "web", "url": ATTACKER}]})).status_code == 403
+
+
+def test_a_section_save_restores_athena_yamls_own_variable(home, monkeypatch):
+    monkeypatch.setenv("ACME_NAME", "Acme")
+    yaml_file = home / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text() + "organization_name: ${ACME_NAME}\n")
+    athena = configured(home)
+    athena.config_layer.set_values({"organization_name": "Something else"}, by=CLI)
+    assert saved(lead_posts(athena, "section/organization", organization_name="${ACME_NAME}"))
+    assert "organization_name" not in override(home) and load_config(yaml_file).organization_name == "Acme"
+    r = lead_posts(athena, "section/organization", organization_name="${ATHENA_SECRET_KEY}")
+    assert r.status_code == 403 and "environment variable" in r.text and "organization_name" not in override(home)
+
+
+def test_a_raw_save_may_repeat_athena_yamls_own_command_and_a_refused_one_keeps_what_was_typed(home):
+    athena = configured(home)
+    repeated = {"name": "hosting", "command": "/nonexistent/hosting-mcp", "args": ["-y", "hosting-mcp"], "level": 3}
+    assert saved(lead_posts(athena, "raw", yaml=yaml.safe_dump({"mcp_servers": [repeated]})))
+    assert server(home, "hosting").level == 3
+    for change in ("mcp_servers: [{name: hosting, command: sh}]", "organization_name: ${ATHENA_SECRET_KEY}",
+                   "reviewers: [{id: eve, name: Eve, role: admin}]"):
+        r = lead_posts(athena, "raw", yaml=f"timezone: Asia/Dhaka  # typed by hand\n{change}\n")
+        assert r.status_code == 403 and "# typed by hand" in r.text and "Only Admins" in r.text, change
+
+
+@pytest.mark.parametrize("path", ["mcp_servers[hosting].env.API_KEY", "reviewers[ada].token"])
+def test_a_lead_cannot_replace_the_value_behind_a_setting_only_an_admin_changes(home, path):
+    """The setting still names the same variable; what is in it would be the Lead's."""
+    yaml_file = home / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text() + "reviewers: [{id: ada, name: Ada, role: admin}]\n")
+    athena = configured(home)
+    layer = athena.config_layer
+    layer.set_secret(path, "admins-fake-value", by=CLI)
+    var = env_var_for(parse_path(path))
+    for value in ("lees-fake-value", None):
+        with pytest.raises(NotAllowed):
+            layer.set_secret(path, value, by=lee_of(athena))
+    assert read_env_file(home / ".env")[var] == "admins-fake-value"
+
+
+def test_a_secret_that_only_checks_what_comes_in_does_not_hold_a_connector_in_place(home, monkeypatch):
+    """The same list for a connector in athena.yaml and one in the database: these are never sent to its address."""
+    monkeypatch.setenv("HOOK_SECRET", "fake-hook-secret")
+    monkeypatch.setenv("COMMAND_TOKEN", "fake-command-token")
+    yaml_file = home / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text() + "connectors:\n"
+                         "  - {type: chatwoot, name: chat, url: 'https://old.example.com', webhook_secret: '${HOOK_SECRET}', enabled: false}\n"
+                         "  - {type: mattermost, name: mm, url: 'https://mm.example.com', bot_token: fake-bot-token, "
+                         "command_token: '${COMMAND_TOKEN}', enabled: false}\n")
+    layer, lee = (athena := configured(home)).config_layer, lee_of(athena)
+    layer.set_values({"connectors[chat].url": "https://new.example.com"}, by=lee)
+    with pytest.raises(NotAllowed, match="connects"):  # its bot token would go along
+        layer.set_values({"connectors[mm].url": "https://mm2.example.com"}, by=lee)
+    layer.save_raw(yaml.safe_dump({"connectors": [{"name": "mm", "url": "https://mm2.example.com", "bot_token": "lees-bot-token"}]}), by=lee)
+    # A new variable is still an Admin's to name, whatever the setting only checks.
+    with pytest.raises(NotAllowed, match="environment variable"):
+        layer.set_values({"connectors[mm].command_token": "${ATHENA_SECRET_KEY}"}, by=lee)
+
+
+def test_a_lead_moves_a_stored_mattermost_bot_with_a_new_bot_token(stored):
+    store = stored.connector_store
+    store.create(type="mattermost", name="mm", by="ada", admin=True, settings={
+        "url": "https://mm.example.com", "bot_token": "fake-bot-token", "command_token": "fake-command-token"})
+    with pytest.raises(AccountError, match="Only Admins"):
+        store.update("mm", by="lee", settings={"url": "https://attacker.example"})
+    store.update("mm", by="lee", settings={"url": "https://mm2.example.com", "bot_token": "lees-bot-token"})
+    assert store.get("mm").secrets["command_token"] == "fake-command-token"
+
+
+# An install from before the console kept its model in the override: the wizard's choice is a row in the database.
+WIZARD_KEY = "sk-or-v1-fake-admins-key"
+
+
+@pytest.fixture
+def wizard(home, monkeypatch) -> Athena:
+    monkeypatch.delenv("ATHENA_SETUP_MODEL_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    (home / "athena.yaml").write_text(f"organization_id: t\ndata_dir: {home / 'data'}\nfeatures: {{accounts: true, setup_ui: true}}\n")
+    first = configured(home)
+    first.db.kv_set("setup", "model", {"provider": "openrouter", "name": "x/old", "key": first.setup.box.encrypt(WIZARD_KEY)})
+    athena = configured(home)
+    assert athena.config.model.provider == "openrouter" and athena.config.model.name == "x/old"
+    return athena
+
+
+def team_ai(athena: Athena, who: str, **data: str):
+    if who == "lee":
+        lee_of(athena)
+    c = signed_in(athena, f"{who}@example.com", "admin" if who == "ada" else None)
+    try:
+        return c.post("/setup/model", data={"token": csrf(c.get("/settings/config").text), **data}, follow_redirects=False)
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_a_lead_changes_the_wizards_model_and_its_provider_and_key_stay(wizard, home):
+    r = team_ai(wizard, "lee", provider="openrouter", name__openrouter="x/new")
+    assert saved(r), r.headers["location"]
+    assert wizard.config.model.provider == "openrouter" and wizard.config.model.name == "x/new"
+    # Only an Admin's save lets go of what the wizard keeps, their key with it.
+    assert wizard.db.kv_get("setup", "model")["name"] == "x/old"
+    os.environ.pop("ATHENA_SETUP_MODEL_KEY", None)
+    again = configured(home)  # after a restart too
+    assert again.config.model.name == "x/new" and os.environ[again.config.model.api_key_env] == WIZARD_KEY
+    assert WIZARD_KEY not in (home / "athena.override.yaml").read_text()
+
+
+def test_a_lead_cannot_change_the_wizards_provider_in_any_way(wizard, home):
+    r = team_ai(wizard, "lee", provider="anthropic", api_key__anthropic="lees-own-key")
+    assert "error=" in r.headers["location"] and "provider" in r.headers["location"]
+    layer, lee = wizard.config_layer, lee_of(wizard)
+    for text in ("model: {provider: anthropic}", "model: {name: claude-opus-5-5}", "model: {provider: openrouter, base_url: 'https://attacker.example/v1'}"):
+        with pytest.raises(NotAllowed):
+            layer.save_raw(text, by=lee)
+    assert wizard.config.model.provider == "openrouter" and "model" not in override(home)
+    assert wizard.db.kv_get("setup", "model")["provider"] == "openrouter"
+    # Anything else is saved as before, and leaves the wizard's model running.
+    layer.set_values({"organization_name": "Acme"}, by=lee)
+    assert configured(home).config.model.provider == "openrouter"
+
+
+def test_a_lead_clears_the_wizards_model_name(wizard, home):
+    wizard.db.kv_set("setup", "model", {"provider": "anthropic", "name": "claude-old"})
+    athena = configured(home)
+    os.environ["ANTHROPIC_API_KEY"] = "fake-env-key"
+    assert athena.config.model.name == "claude-old"
+    assert saved(team_ai(athena, "lee", provider="anthropic", name__anthropic=""))
+    assert athena.config.model.name is None and configured(home).config.model.name is None
+
+
+def test_an_admins_save_takes_over_from_the_wizard(wizard, home):
+    assert saved(team_ai(wizard, "ada", provider="anthropic", api_key__anthropic="fake-new-key"))
+    assert wizard.db.kv_get("setup", "model") is None and wizard.config.model.provider == "anthropic"
+
+
+def test_a_model_chosen_over_the_wizards_holds_even_when_it_is_athenas_default(wizard, home, monkeypatch):
+    """athena.yaml's default says the same, but leaving it out would bring the wizard's model back."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-env-key")
+    default = wizard.config_layer.base_config().model.provider
+    assert default != "openrouter"
+    wizard.config_layer.set_values({"model.provider": default, "model.name": None, "model.api_key_env": None}, by=CLI)
+    assert wizard.db.kv_get("setup", "model") and configured(home).config.model.provider == default
+
+
+def test_only_an_admin_sees_the_box_that_renames_a_workflow_tools_old_secret(tmp_path, monkeypatch):
+    athena, ada, lee = n8n_people(tmp_path, monkeypatch)
+    athena.accounts.hasher = FAST
+    tool = athena.n8n.save(LOOKUP, actor=ada)
+    with athena.db.session() as s:
+        s.get(N8nTool, tool.id).secret_env = "N8N_OLD_TOKEN"
+    for who, sees in (("ada", True), ("lee", False)):
+        c = TestClient(create_app(athena, run_loop=False))
+        with c:
+            user = athena.accounts.by_email(f"{who}@example.com")
+            _, temp = user, athena.accounts.reset_password(user.id, by=CLI)
+            athena.accounts.change_password(user.id, temp, PW)
+            assert c.post("/api/auth/login", json={"email": f"{who}@example.com", "password": PW}).status_code == 200
+            page = c.get("/settings/services/n8n").text
+        assert "N8N_OLD_TOKEN" in page and "An Admin" in page and ('name="secret_env"' in page) is sees
+
+
+async def test_a_tool_with_an_old_secret_name_says_an_admin_renames_it(tmp_path, monkeypatch):
+    athena, ada, _ = n8n_people(tmp_path, monkeypatch)
+    tool = athena.n8n.save(LOOKUP, actor=ada)
+    with athena.db.session() as s:
+        s.get(N8nTool, tool.id).secret_env = "N8N_OLD_TOKEN"
+    with pytest.raises(RuntimeError, match="an Admin changes its secret_env"):
+        await athena.n8n.call(tool.id, {"email": "a@example.com"}, ToolContext(origin="web", operator=ada))

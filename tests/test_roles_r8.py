@@ -217,7 +217,7 @@ def test_a_lead_opens_settings_but_not_reviewers(athena, kim):
     r = kim.post("/settings/access", data={"token": token, "password_min_length": "14"}, follow_redirects=False)
     assert r.status_code == 303 and athena.accounts.settings().password_min_length == 14
     r = kim.post("/settings/config/item", data={"token": token, "top": "reviewers", "yaml": "id: me\nrole: admin\ntoken: x"})
-    assert r.status_code == 403 and "Only Admins change Reviewers" in r.json()["detail"]
+    assert r.status_code == 403 and "Only Admins change Reviewers" in r.text
     r = kim.post("/settings/config/secret", data={"token": token, "path": "reviewers[cto].token", "value": "mine"})
     assert r.status_code == 403
 

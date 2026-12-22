@@ -1,8 +1,9 @@
-"""Settings → Configuration (/settings/config, Admins): every athena.yaml setting, changed from the console.
+"""Settings → Configuration (/settings/config, Admins and Leads): every athena.yaml setting, changed from the console.
 
-What the admin saves goes through config_layer.py into athena.override.yaml (secrets into the .env beside it), never
-into athena.yaml. A few settings apply at once; the rest show "Restart needed" with a Restart Athena button
-(restart.py), and the page waits on /healthz until the new process answers. Installed from web/app.py.
+What a Lead may not change is decided in one place, config_layer.py (lead_refusal), whichever form asks; this page only
+shows its answer. What someone saves goes through config_layer.py into athena.override.yaml (secrets into the .env
+beside it), never into athena.yaml. A few settings apply at once; the rest show "Restart needed" with a Restart Athena
+button (restart.py), and the page waits on /healthz until the new process answers. Installed from web/app.py.
 
 Every response carries X-Athena-Boot (this process's start) and /api/* and /healthz responses X-Athena-Config (the
 config files' version): the chat app (webui/agentwebui/athena.py) restarts its idle `athena acp` agents when it
@@ -16,8 +17,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode
 
-import yaml
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.background import BackgroundTask
 
@@ -27,15 +27,11 @@ from ..config import FEATURES, item_key
 from ..config_layer import (
     ITEM_FIELD,
     LIVE,
-    PROGRAMS_WORDS,
-    REFS_WORDS,
-    RUNS_PROGRAMS,
     ConfigError,
     FieldSpec,
     Form,
     Item,
     path_str,
-    programs,
     raw_get,
     ref_leaves,
 )
@@ -156,52 +152,6 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     def admin(request: Request) -> Principal:
         return auth.require_admin(request)
 
-    def reviewers_guard(p: Principal, *paths: str | None) -> None:
-        """athena.yaml's reviewers are accounts (an Admin's among them) and their tokens sign in: a Lead, who never
-        overrides an Admin, doesn't change them (round 8), nor what Athena runs (programs_guard)."""
-        if p.role != "admin" and any(str(x).split(".")[0].split("[")[0].strip() == "reviewers" for x in paths if x):
-            raise HTTPException(403, "Only Admins change Reviewers: they are accounts, Admins’ among them")
-
-    def programs_guard(p: Principal, wanted: dict[str, Any] | None, before: dict[str, Any], *,
-                       values: dict[str, Any] | None = None, also: tuple[dict[str, Any], ...] = ()) -> None:
-        """Only an Admin adds or changes something that starts a program (an MCP server's command, the CLI's path).
-        `wanted` and `before` are settings trees (an override, a new item); `values` are single settings by path (a
-        section's save), unchanged when they equal `before` or any of `also`. Removing one is left to Leads: it starts
-        nothing."""
-        if p.role == "admin":
-            return
-        now = programs(before)
-        asked = programs(wanted)
-        for path, value in (values or {}).items():
-            segs = cl.parse_path(path)
-            if cl.pattern_of(segs) in RUNS_PROGRAMS and value not in (None, "", [], {}) and not any(
-                    value == raw_get(tree, segs) for tree in (before, *also)):
-                asked[path] = value
-        if any(v != now.get(k) for k, v in asked.items()):
-            raise HTTPException(403, PROGRAMS_WORDS)
-
-    def refs_guard(p: Principal, wanted: Any, *before: Any) -> None:
-        """A ${VAR} is filled in from the server's environment, where every secret is: only an Admin adds one, or a Lead
-        could name ATHENA_SECRET_KEY in a plain setting and read it back. One already there, left as it is, is fine."""
-        if p.role == "admin":
-            return
-        if cl.new_refs(wanted, *before):
-            raise HTTPException(403, REFS_WORDS)
-
-    def programs_path_guard(p: Principal, path: str | None, section: str | None = None) -> None:
-        """A secret replaced, or a setting or section reset, inside what starts a program: an Admin's too. A reset
-        counts as a change: it puts back athena.yaml's command in place of the one an Admin chose."""
-        if p.role == "admin":
-            return
-        if path and cl.runs_program(path):
-            raise HTTPException(403, PROGRAMS_WORDS)
-        override = layer.read_override()
-        over = [*programs(override), *cl.removed_programs(override, layer.read_base())]
-        tops = {spec.path for spec in cl.section(section)["fields"]} if section else set()
-        for k in over:
-            if path and (k == path or k.startswith((path + ".", path + "["))) or k.split(".")[0].split("[")[0] in tops:
-                raise HTTPException(403, PROGRAMS_WORDS)
-
     async def posted(request: Request, p: Principal) -> Form:
         form = await request.form()
         items = [(k, v) for k, v in form.multi_items() if isinstance(v, str)]
@@ -212,6 +162,11 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         q = {"s": section} if section else {}
         q.update({k: v for k, v in params.items() if v})
         return RedirectResponse("/settings/config" + (f"?{urlencode(q, quote_via=quote)}" if q else ""), status_code=303)
+
+    def not_saved(request: Request, p: Principal, section: str | None, e: ConfigError, field: str | None = None) -> Response:
+        if isinstance(e, cl.NotAllowed):
+            return section_page(request, p, section or "", status=403, refused=str(e))
+        return go(section, error=str(e), field=field)
 
     def audit(p: Principal, action: str, **detail: Any) -> None:
         athena.db.audit(athena.config.organization_id, p.id, action, **detail)
@@ -406,19 +361,12 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     @app.post("/settings/config/section/{key}", include_in_schema=False)
     async def save_section(key: str, request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
-        reviewers_guard(p, *(spec.path for spec in cl.section(key)["fields"]) if key in {x["key"] for x in cl.sections()} else ())
         before = layer.effective().model_dump(mode="json")
         try:
             cl.section(key)
-            values = collect(key, form)
-            programs_guard(p, None, before, values=values, also=(layer.merged_raw(),))
-            raw_now = layer.merged_raw()
-            refs_guard(p, values, {path: raw_get(raw_now, cl.parse_path(path)) for path in values})
-            if p.role != "admin" and cl.moves_refs(values, raw_now):
-                raise HTTPException(403, cl.MOVES_REFS_WORDS)
-            changed = layer.set_values(values, by=p.id)
+            changed = layer.set_values(collect(key, form), by=p.id)
         except ConfigError as e:
-            return go(key, error=str(e), field=e.path)
+            return not_saved(request, p, key, e, e.path)
         live = layer.apply_live(athena, before) if changed else []
         if changed:
             audit(p, "config.saved", section=key, paths=changed[:50], live=live)
@@ -428,12 +376,6 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     async def save_secret(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
         path, section = form.get("path") or "", form.get("s") or None
-        reviewers_guard(p, path)
-        try:
-            if not (form.get("key") and cl.pattern_of(cl.parse_path(path)) in cl.KEY_REFS):  # a pasted key: Athena names it
-                programs_path_guard(p, path)
-        except ConfigError as e:
-            return go(section, error=str(e), field=path)
         before = layer.effective().model_dump(mode="json")
         try:
             if form.get("key"):
@@ -446,7 +388,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 layer.set_secret(path, form.get("value") or "", by=p.id)
                 audit(p, "config.secret_replaced", path=path)
         except ConfigError as e:
-            return go(section, error=str(e), field=path)
+            return not_saved(request, p, section, e, path)
         layer.apply_live(athena, before)
         return go(section, saved="restart" if layer.pending_restart() else "live")
 
@@ -454,11 +396,6 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     async def reset(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
         section = form.get("s") or None
-        reviewers_guard(p, form.get("section"), form.get("path"))
-        try:
-            programs_path_guard(p, form.get("path"), form.get("section"))
-        except ConfigError as e:
-            return go(section, error=str(e))
         before = layer.effective().model_dump(mode="json")
         try:
             if form.get("section"):
@@ -468,7 +405,7 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 layer.reset(form.get("path") or "", by=p.id)
                 audit(p, "config.reset", path=form.get("path"))
         except ConfigError as e:
-            return go(section, error=str(e))
+            return not_saved(request, p, section, e)
         layer.apply_live(athena, before)
         return go(section, saved="reset")
 
@@ -476,7 +413,6 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     async def item(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
         section = form.get("s") or None
-        reviewers_guard(p, form.get("remove"), form.get("top"))
         before = layer.effective().model_dump(mode="json")
         try:
             if form.get("remove"):
@@ -490,26 +426,22 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
                 value = cl.parse_yaml(form.get("yaml") or "", "The new item")
                 if not isinstance(value, dict):
                     raise ConfigError("Describe the new item as YAML settings, like the example")
-                programs_guard(p, {top: [value]}, {})  # a new item: anything it would run is new
-                refs_guard(p, value)
                 layer.add_item(top, value, by=p.id)
                 audit(p, "config.item_added", top=top, key=item_key(value, ITEM_FIELD.get(top, "name")))
         except ConfigError as e:
-            return go(section, error=str(e))
+            return not_saved(request, p, section, e)
         layer.apply_live(athena, before)
         return go(section, saved="restart" if layer.pending_restart() else "live")
 
     @app.post("/settings/config/switch", include_in_schema=False)
     async def switch(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
-        if p.role != "admin":  # off, every Admin override goes at once (a removed server back, a command undone)
-            raise HTTPException(403, "Only Admins turn the override on or off")
         on = form.get("enabled") == "on"
         before = layer.effective().model_dump(mode="json")
         try:
             layer.set_enabled(on, by=p.id)
         except ConfigError as e:
-            return go(form.get("s") or None, error=str(e))
+            return not_saved(request, p, form.get("s") or None, e)
         layer.apply_live(athena, before)
         audit(p, "config.overrides_" + ("on" if on else "off"))
         return go(form.get("s") or None, saved="switch-on" if on else "switch-off")
@@ -518,22 +450,6 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
     async def save_raw(request: Request, p: Principal = Depends(admin)) -> Response:
         form = await posted(request, p)
         text = form.get("yaml") or ""
-        if p.role != "admin":  # the raw override may carry reviewers and programs too: a Lead leaves them as they are
-            try:
-                wanted = yaml.safe_load(text) if text.strip() else {}
-            except yaml.YAMLError:
-                wanted = None  # save_raw says what's wrong with it
-            if isinstance(wanted, dict):
-                over = layer.read_override()
-                if wanted.get("reviewers") != over.get("reviewers"):
-                    reviewers_guard(p, "reviewers")
-                programs_guard(p, wanted, over)
-                if cl.removed_programs(over, base := layer.read_base()) - cl.removed_programs(wanted, base):
-                    raise HTTPException(403, PROGRAMS_WORDS)
-                refs_guard(p, wanted, over, layer.read_base())
-                now = layer.merged_raw()
-                if cl.moves_refs(cl.addresses(layer.merged_raw(over=wanted)), now):
-                    raise HTTPException(403, cl.MOVES_REFS_WORDS)
         before = layer.effective().model_dump(mode="json")
         try:
             moved = layer.save_raw(text, by=p.id)
