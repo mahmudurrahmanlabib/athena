@@ -13,6 +13,7 @@
   {% if c.mailbox %}<span class="chip" title="FreeScout mailbox">{{ c.mailbox }} mailbox</span>{% endif %}
   {% for f in snap.flags or [] %}<span class="chip flag {{ f.type }}" title="{{ f.reason }}">{{ f.label }}</span>{% endfor %}
   {% for k, m in ((c.meta or {}).get('marks') or {}).items() %}<span class="chip mark {{ k }}" title="Marked by {{ m.by }}: {{ m.reason }}">{{ {'ready_to_close': 'Ready to close', 'no_reply': 'No reply needed', 'spam': 'Spam'}.get(k, k) }}</span>{% endfor %}
+  {% for j in judgments or [] %}<span class="chip judgment" title="Judged by Jev{% if j.at %} at {{ (j.at|string|replace('T', ' '))[:16] }}{% endif %}, from the conversation then. Code and people decide.">{{ j.words }}</span>{% endfor %}
 </div>
 {% if request.query_params.get('msg') %}<p class="note sla-said" role="status">{{ request.query_params.get('msg') }}</p>{% endif %}
 {% if sla %}

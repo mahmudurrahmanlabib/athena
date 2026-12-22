@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from . import closing
+from . import closing, jev_supervisor
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .followups import note_inbound
 from .helpdesk import display_name, parse_time, person_for, status_after
@@ -296,6 +296,7 @@ class Intake:
             case.needs_attention = True
             for kind in closing.MARKS:  # the customer wrote again: nothing marked before this still stands
                 closing.unmark(case, kind)
+            jev_supervisor.clear(case)  # and no judgment about the conversation before it is current
             # An autoresponder, a mailing list or a no-reply sender gets no follow-up once resolved (followups.py, #86).
             # A message from an address not yet confirmed as the customer's (held) can't vouch that a person writes.
             note_inbound(case, p.get("headers") if isinstance(p.get("headers"), dict) else None,
@@ -314,6 +315,10 @@ class Intake:
                         job.status = "cancelled"
                 for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
                     d.status = "superseded"
+                if reopened and case.kind == "customer" and jev_supervisor.enabled(self.config):
+                    # The next tick asks Jev whether this says the fix worked (supervisor.py), so intake never waits for it.
+                    s.add(ScheduledJob(kind=jev_supervisor.JUDGE_REPLY, case_id=case_id, due_at=now(), payload={},
+                                       dedupe_key=f"{case_id}:{jev_supervisor.JUDGE_REPLY}:{ev.event_id}"))
         self.db.audit(self.org_id, ev.source, "case.reopened" if reopened else ("case.created" if created else "case.message"), case_id, event_id=ev.event_id)
         if held is not None:
             self.db.audit(self.org_id, ev.source, "case.reply_address_held", case_id, event_id=ev.event_id, requested=held[0], kept=held[1])

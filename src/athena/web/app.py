@@ -622,11 +622,12 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             raise HTTPException(404, f"unknown case {case_id}")
         with athena.db.session() as s:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
-        from .. import ledger, trace
+        from .. import jev_supervisor, ledger, trace
 
         return page(request, "case.html", r, snap=snap, drafts=drafts, case_links={case_id: snap["case"].get("link")},
                     sla=sla_row(r, case_id), tech=technical_level_web.case_view(athena, r, (snap["customer"] or {}).get("id")),
-                    trace=trace.build(athena, case_id) if ledger.enabled(athena.config) else None)
+                    trace=trace.build(athena, case_id) if ledger.enabled(athena.config) else None,
+                    judgments=jev_supervisor.chips(snap["case"]["meta"]) if jev_supervisor.enabled(athena.config) else [])
 
     def sla_row(r: Reviewer, case_id: str) -> dict[str, Any] | None:
         """Round 10: where this ticket stands on the SLA queue, for this person (owner_sla.queue), or None."""

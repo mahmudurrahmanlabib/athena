@@ -233,6 +233,7 @@ FEATURES: dict[str, str] = {
     "eval_cases": "Every rejected draft and every substantive edit is kept as an eval case (scrubbed of personal data), so `athena eval replay` can test a prompt or model change on past cases before a person approves it (evals.py)",
     "model_routing": "Named models per task (`routing:`, model_router.py): drafts on the draft model (Claude Sonnet 5.5), heavy work and deep triage on the heavy model (Claude Opus 5.5); drafts say which model wrote them",
     "model_ledger": "The model-call ledger: every model call (Claude, OpenRouter, OpenAI-compatible, Jev) is recorded with its tokens, cost and purpose, and each case shows its trace and total cost (ledger.py, trace.py)",
+    "jev_supervisor": "Supervisor judgments from Jev (jev_supervisor.py): is the customer chasing, did the fix work, is a follow-up useful, who is a stalled case waiting on, is it ready to close; shown on the case and chat cards. Code decides; a person closes. Needs jev",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -289,6 +290,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "eval_cases": (),
     "model_routing": ("team_ai", "setting:routing"),
     "model_ledger": (),
+    "jev_supervisor": ("feature:jev", "jev_key"),
 }
 
 

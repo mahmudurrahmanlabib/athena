@@ -42,7 +42,7 @@ ACTIONS = {
     "case.work_requested": "draft", "case.drafted": "draft", "case.draft_failed": "draft",
     "case.background_draft_failed": "draft", "draft.created": "draft", "draft.redraft_requested": "draft",
     "draft.saved_in_helpdesk": "draft",
-    "draft.verified": "check", "draft.not_verified": "check",
+    "jev.judged": "check", "draft.verified": "check", "draft.not_verified": "check",
     "approval.denied": "gate", "approval.refused_stale": "gate", "autosend.scheduled": "gate", "autosend.held": "gate",
     "autosend.cancelled": "gate", "dispatch.refused": "gate", "draft.redraft_refused": "gate",
     "draft.approved": "approval", "draft.rejected": "approval", "draft.withdrawn": "approval", "draft.dismissed": "approval",
@@ -110,6 +110,8 @@ def _audit_item(a: AuditEvent, athena: Athena) -> list[Item]:
     if a.action == "jev.triage":
         answers = d.get("answers") or {}
         what = "Jev sorted the message" + (": " + "; ".join(f"{k} {v}" for k, v in answers.items()) if answers else " (no answer)")
+    elif a.action == "jev.judged":
+        what = "Jev judged: " + "; ".join(f"{v.get('text')} {v.get('confidence')}" for v in (d.get("answers") or {}).values())
     elif a.action == "case.marked":
         what = f"Marked {d.get('kind') or d.get('mark') or ''}".strip()
     elif a.action == "draft.created":

@@ -1,4 +1,7 @@
-"""The case supervisor: deterministic, LLM-free. It keeps working when the model is unavailable."""
+"""The case supervisor: deterministic, LLM-free. It keeps working when the model is unavailable.
+
+With features.jev_supervisor, Jev answers typed questions at four points and code here decides (jev_supervisor.py has
+the table). Without an answer, every step is the plain rule."""
 
 from __future__ import annotations
 
@@ -10,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from . import closing, followups, routines
+from . import jev_supervisor as judged
 from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
 from .events import OPEN_STATUSES
@@ -18,6 +22,7 @@ from .policy import Level
 if TYPE_CHECKING:
     from .config import Config
     from .dispatch import Dispatcher
+    from .jev import Jev
 
 log = logging.getLogger("athena.supervisor")
 
@@ -31,13 +36,14 @@ FOLLOWUP_TEMPLATES = {
 
 
 class Supervisor:
-    def __init__(self, db: Database, config: Config, dispatcher: Dispatcher):
+    def __init__(self, db: Database, config: Config, dispatcher: Dispatcher, jev: Jev | None = None):
         self.db = db
         self.config = config
         self.dispatcher = dispatcher
         self.org_id = config.organization_id
         dispatcher.on_sent.append(self._on_sent)
         self.autosend = AutoSender(db, config, dispatcher)  # replies people let Athena send for them (features.auto_send)
+        self.judge = judged.SupervisorJudge(db, config, jev)  # judgments only; answers nothing while its flag is off
 
     # ----- scheduling -------------------------------------------------------------
 
@@ -105,6 +111,7 @@ class Supervisor:
 
     async def tick(self, at: datetime | None = None) -> dict[str, int]:
         at = at or now()
+        self.judge.new_tick()
         stats = {"jobs": 0, "sla_alerts": 0, "stalled": 0, "dev_nudges": 0, "stuck_deliveries": 0}
         if (auto_sent := await self.autosend.tick(at)) is not None:  # None while features.auto_send is off
             stats["auto_sends"] = auto_sent
@@ -121,6 +128,9 @@ class Supervisor:
             jobs = s.scalars(select(ScheduledJob).where(ScheduledJob.status == "pending", ScheduledJob.due_at <= at)
                              .order_by(ScheduledJob.due_at).limit(100)).all()
         for job in jobs:
+            with self.db.session() as s:
+                if s.get(ScheduledJob, job.id).status != "pending":
+                    continue  # an earlier job in this batch, or a new message, cancelled it
             try:
                 await self._run_job(job)
                 status = "done"
@@ -151,6 +161,8 @@ class Supervisor:
             if skip is not None:  # spam, a newsletter or autoresponder, or nobody on the team ever replied (#86)
                 self.db.audit(self.org_id, "supervisor", "followup.skipped", case.id, stage=stage, reason=skip)
                 return
+            if await self._followup_held(job, stage):
+                return
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
             body = FOLLOWUP_TEMPLATES[stage].format(name=name, title=case.title, case_id=case.id, team=self.config.policy.team_name)
             level = Level.CUSTOMER if self.config.policy.followups_require_approval else Level.TEMPLATED
@@ -164,16 +176,61 @@ class Supervisor:
             # AI only marks a ticket; a person closes it (closing.py). Silence after the last follow-up is a mark.
             if case.status == "resolved" and (case.last_inbound_at is None or case.last_inbound_at <= job.created_at):
                 hours = self.config.policy.mark_ready_after_followup_hours
-                reason = f"Both follow-ups went out and the customer hasn't written in {hours:g} h."
-                with self.db.session() as s:
-                    marked = closing.mark(s.get(Case, case.id), "ready_to_close", reason=reason, by="supervisor")
-                if marked:
-                    self.db.audit(self.org_id, "supervisor", "case.marked", case.id, mark="ready_to_close", reason=reason)
-                    await self.dispatcher.notify_team(
-                        f"Ready to close: {case.id} \"{case.title}\". {reason} A person closes it: Close here, in the "
-                        "console, or in the helpdesk.", case=case.id, kind="ready_to_close")
+                sent = "The last follow-up wasn't needed" if (job.payload or {}).get("followup_held") else "Both follow-ups went out"
+                reason = f"{sent} and the customer hasn't written in {hours:g} h."
+                answers = await self.judge.ask(case.id, ("ready_to_close",), purpose="mark")
+                if answers is not None and judged.no(answers["ready_to_close"]):
+                    self.db.audit(self.org_id, "supervisor", "case.mark_held", case.id, mark="ready_to_close",
+                                  reason=f"Jev: not ready to close ({answers['ready_to_close'].reason})")
+                    # Nothing else looks at a resolved case again, so a person is told: held in silence is lost
+                    await self.dispatcher.notify_team(f"Not ready to close: {case.id} \"{case.title}\". {reason} But something still "
+                                                      "looks open in the conversation (judged by Jev). Please look.", case=case.id, kind="stalled")
+                    return
+                await self._mark_ready(case.id, reason, by="supervisor", statuses=("resolved",))
+        elif job.kind == judged.JUDGE_REPLY:
+            if case.status not in OPEN_STATUSES:
+                return  # somebody resolved or closed it again meanwhile
+            answers = await self.judge.ask(case.id, ("fix_worked", "ready_to_close"), purpose="reply")
+            if answers is not None and judged.yes(answers["fix_worked"]) and judged.yes(answers["ready_to_close"]):
+                await self._mark_ready(case.id, "The customer wrote that the fix worked, and nothing else is open (judged by Jev).",
+                                       by="jev", statuses=OPEN_STATUSES)
         elif job.kind == "reminder":
             await self.dispatcher.notify_team(f"Reminder for {case.id}: {job.payload.get('text', '')}", case=case.id, kind="reminder")
+
+    async def _followup_held(self, job: ScheduledJob, stage: int) -> bool:
+        """Whether this follow-up isn't drafted after all: Jev says it's of no use, or the case moved on while Jev was
+        answering. When the customer already confirmed the fix, the case is marked ready to close instead."""
+        case_id = job.case_id or ""
+        answers = await self.judge.ask(case_id, ("followup_useful", "fix_worked"), purpose="followup", followup=f"{stage} of 2")
+        if self.judge.on:
+            with self.db.session() as s:
+                if s.get(Case, case_id).status != "resolved":
+                    return True
+        if answers is None or not judged.no(answers["followup_useful"]):
+            return False
+        self.db.audit(self.org_id, "supervisor", "followup.skipped", case_id, stage=stage,
+                      reason=f"Jev: a follow-up isn't needed ({answers['followup_useful'].reason})")
+        if judged.yes(answers["fix_worked"]):
+            self.cancel(case_id, ("followup_2",) if stage == 1 else ("followup_1",))
+            await self._mark_ready(case_id, "The customer already confirmed the fix worked (judged by Jev), so no follow-up is needed.",
+                                   by="jev", statuses=("resolved",))
+        elif stage == 2:  # nothing goes out, so _on_sent never schedules the mark: do it here
+            self.schedule(kind="mark_ready", case_id=case_id, payload={"followup_held": True},
+                          due_at=now() + timedelta(hours=self.config.policy.mark_ready_after_followup_hours),
+                          dedupe_key=f"{case_id}:mark_ready:{job.id}")
+        return True
+
+    async def _mark_ready(self, case_id: str, reason: str, *, by: str, statuses: tuple[str, ...]) -> None:
+        """Mark the case ready to close and tell the team, once. Only a mark: a person closes it (closing.py)."""
+        with self.db.session() as s:
+            case = s.get(Case, case_id)
+            title = case.title
+            marked = case.status in statuses and closing.mark(case, "ready_to_close", reason=reason, by=by)
+        if marked:
+            self.db.audit(self.org_id, by, "case.marked", case_id, mark="ready_to_close", reason=reason)
+            await self.dispatcher.notify_team(
+                f"Ready to close: {case_id} \"{title}\". {reason} A person closes it: Close here, in the "
+                "console, or in the helpdesk.", case=case_id, kind="ready_to_close")
 
     async def _on_sent(self, draft: Draft) -> None:
         if draft.kind == "followup" and int((draft.meta or {}).get("stage", 0)) == 2 and draft.case_id:
@@ -223,10 +280,29 @@ class Supervisor:
             if "stalled" in off.get(c.product_id or "", ()):
                 continue  # still flagged for attention; only the alert is switched off for this project
             if self._once("stall_alert", c.id, at.date().isoformat()):
+                hold, chasing = await self._stall_judged(c, cutoff)
+                if hold:
+                    continue
                 n += 1
                 await self.dispatcher.notify_team(f"Stalled: {c.id} \"{c.title}\" has had no activity for "
-                                                  f"{self.config.policy.stall_hours:.0f}h (status {c.status}).", case=c, kind="stalled")
+                                                  f"{self.config.policy.stall_hours:.0f}h (status {c.status}).{chasing}", case=c.id, kind="stalled")
         return n
+
+    async def _stall_judged(self, case: Case, cutoff: datetime) -> tuple[bool, str]:
+        """(hold today's stall alert, words to add to it). (False, "") is the plain alert."""
+        if case.kind != "customer":
+            return False, ""  # Athena's own work items have no customer to wait on
+        answers = await self.judge.ask(case.id, ("stalled", "chasing"), purpose="stall")
+        if answers is None:
+            return False, ""
+        with self.db.session() as s:
+            if s.get(Case, case.id).last_activity_at > cutoff:
+                return True, ""  # somebody wrote or acted while Jev was answering
+        if judged.picked(answers["stalled"], "waiting_on_customer") and judged.no(answers["chasing"]):
+            self.db.audit(self.org_id, "supervisor", "stall.held", case.id,
+                          reason=f"Jev: waiting on the customer ({answers['stalled'].reason})")
+            return True, ""
+        return False, " The customer is chasing us." if judged.yes(answers["chasing"]) else ""
 
     async def _dev_issue_updates(self, at: datetime) -> int:
         off = routines.all_switched_off(self.db)
