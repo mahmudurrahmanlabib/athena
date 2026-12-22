@@ -143,8 +143,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         briefing = None
         if member is not None and member.opted_in_at:
             briefing = {"at": member.briefing_time, "sent": athena.db.kv_get("team_briefing", member.id) == today}
-        left = [s for s in setup.unfinished(profile, setup.steps_for(athena)) if s != "password"] \
-            if user is not None and p.role != "admin" and not read_only(p) else []
+        left = [s["key"] for s in (my_setup(p) or {"steps": []})["steps"] if not s["state"]]  # as the chat app's card counts them
         streak = None
         if data.get("quests"):  # quests are on: show the streak beside them (days they don't work don't break it)
             from .. import goals

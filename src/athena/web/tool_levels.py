@@ -10,6 +10,8 @@ not saved yet survive a preview.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -37,6 +39,13 @@ def _tools(n: int) -> str:
     return f"{n} tool{'' if n == 1 else 's'}"
 
 
+def version(server: str, rows: Iterable[dict[str, Any]], default: int) -> str:
+    """A short mark of a server's tools as they are saved. The page sends it back, so a page opened before someone else's
+    save can't quietly undo it."""
+    saved = [server, default, *([r["name"], r["was"], r["was_allowed"]] for r in rows)]
+    return hashlib.sha256(json.dumps(saved).encode()).hexdigest()[:16]
+
+
 @dataclass
 class Draft:
     """A server's tools as the Admin's form has them, next to how they are saved (`was`, `was_allowed`)."""
@@ -50,12 +59,15 @@ class Draft:
     note: str = ""
     error: str = ""
     asked: bool = False  # a save was held back to show what it lowers
+    opened: str = ""  # version() of what was saved when the page was opened
+    stale: bool = False  # it has been saved again since
 
     @classmethod
     def read(cls, form: Any, rows: Iterable[dict[str, Any]], *, url: str | None, default: int,
-             reviewers: Callable[[int], int]) -> Draft:
+             reviewers: Callable[[int], int], server: str = "") -> Draft:
         """The posted table. A tool the form left out keeps its saved level: an older page can't reset it."""
-        allow = set(form.getlist("allow"))
+        rows, allow = list(rows), set(form.getlist("allow"))
+        opened, now = str(form.get("opened") or ""), version(server, rows, default)
         out = []
         for row in rows:
             name = row["name"]
@@ -67,7 +79,7 @@ class Draft:
                 by_hand, bulk = row["by_hand"] or level != row["was"], False
             out.append({**row, "level": level, "allowed": name in allow, "by_hand": by_hand, "bulk": bulk})
         return cls(out, url, default, reviewers, _level(form.get("new_default"), default),
-                   frozenset(v for v in form.getlist("seen") if isinstance(v, str)))
+                   frozenset(v for v in form.getlist("seen") if isinstance(v, str)), opened=opened, stale=opened not in ("", now))
 
     # ----- changing many --------------------------------------------------------------------------
 
@@ -126,7 +138,7 @@ class Draft:
             self.note = f"Default level L{self.default} → L{self.new_default}{', not saved yet' if apply_to == 'later' else ''}."
         else:
             self.note = f"The default level stays L{self.default}."
-        if apply_to != "later":
+        if apply_to != "later" and self.rows:
             self.set_many("hints", by_hand_too=apply_to == "all", where=f"L{level}, or to what their own hints say")
 
     # ----- what saving would do -------------------------------------------------------------------
@@ -148,7 +160,11 @@ class Draft:
                 "default_lower": self.reviewers(self.new_default) < self.reviewers(self.default)}
 
     def must_show(self) -> bool:
-        """Saving would take a reviewer from several tools the Admin has not been shown."""
+        """Saving would take a reviewer from several tools the Admin has not been shown, or would undo what was saved
+        after they opened the page."""
+        c = self.changes
+        if self.stale and (c["levels"] or c["on"] or c["off"] or c["default"] is not None):
+            return True
         return sum(1 for r in self.lowered if f"{r['name']}:{r['level']}" not in self.seen) >= ASK_FROM
 
     # ----- what is stored -------------------------------------------------------------------------

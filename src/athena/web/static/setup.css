@@ -154,7 +154,8 @@ a.side-link { display: flex; align-items: center; gap: 12px; font-size: 14px; li
 .lowered > summary { cursor: pointer; font-weight: 600; }
 .lowered ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .lowered li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
-.tool-list input { scroll-margin: 120px 0 24px; }  /* tabbing back up never leaves the focus under the bar */
+/* tabbing back up never leaves the focus under the bar, which wraps to about 130px on a phone */
+.tools-bar ~ * :is(input, select, button, a) { scroll-margin: 168px 0 24px; }
 .tool-row { gap: 10px 14px; }
 .tool-row .row-main { flex: 1 1 220px; }
 .tool-row .mono { font-size: 14px; }

@@ -196,17 +196,100 @@ def test_a_bulk_change_cannot_lower_crisps_customer_facing_tools(hosting):
     assert 'name="level:get_conversation" value="0" form="edit-form" checked' in page
 
 
-def test_only_an_admin_changes_levels(hosting):
-    before, form = saved(hosting), {**table(hosting, saved(hosting)), "do": "bulk", "bulk_to": "0"}
-    for role in ("lead", "engineer", "viewer"):
-        email = f"{role}@example.com"
-        hosting.athena.accounts.create(email=email, role=role, by="ada", password=PW, must_change=False)
-        other = TestClient(hosting.app)
-        assert other.post("/api/auth/login", json={"email": email, "password": PW}).status_code == 200
-        assert other.post(URL, data=form).status_code == 403, role
-        assert other.post(URL, data={**form, "do": "save", "bulk_to": ""}).status_code == 403, role
-        assert other.post("/setup/tools/add", data=form).status_code == 403, role
+def sign_in(c: TestClient, role: str) -> tuple[TestClient, str]:
+    """Someone else, with their own session and their own form token (so a refusal is about the role, not the token)."""
+    email = f"{role}@example.com"
+    c.athena.accounts.create(email=email, role=role, by="ada", password=PW, must_change=False)
+    other = TestClient(c.app)
+    assert other.post("/api/auth/login", json={"email": email, "password": PW}).status_code == 200
+    return other, csrf_of(other.get("/account").text)
+
+
+@pytest.mark.parametrize("role", ["lead", "engineer", "viewer"])
+def test_without_the_settings_permission_nobody_changes_levels(hosting, role):
+    if role == "lead":  # a Lead holds it by default; here an Admin took it away
+        hosting.athena.permissions.save({"lead": {"perms": {"settings": False}}}, actor=hosting.athena.identity.get("ada"))
+    before, (other, token) = saved(hosting), sign_in(hosting, role)
+    form = {**table(hosting, before), "token": token, "do": "bulk", "bulk_to": "0"}
+    for path, data in ((URL, form), (URL, {**form, "do": "save", "bulk_to": ""}), (URL, {**form, "do": "default", "default_to": "0"}),
+                       ("/setup/tools/add", form)):
+        r = other.post(path, data=data)
+        assert r.status_code == 403 and "token" not in r.text.lower(), (role, path, r.text)
     assert saved(hosting) == before
+
+
+def test_a_lead_with_the_settings_permission_sees_what_a_change_lowers_too(hosting):
+    """The rule from before: Setup belongs to whoever holds the settings permission. They get the same check as an Admin."""
+    lead, token = sign_in(hosting, "lead")
+    r = lead.post(URL, data={**table(hosting, saved(hosting), update_site="0", delete_site="0"), "token": token})
+    assert r.status_code == 200 and "2 tools lose a reviewer, 1 of them destructive" in r.text
+    assert saved(hosting)["levels"]["delete_site"] == 5
+
+
+def test_a_page_opened_before_someone_elses_save_never_undoes_it_unseen(hosting):
+    opened = hidden(hosting.get("/setup/tools?server=hosting").text, "opened")[0]
+    old = {**table(hosting, saved(hosting)), "opened": opened, "new_default": "3", "default_to": "3"}
+    up = {**table(hosting, saved(hosting), update_site="5"), "do": "default", "default_to": "5", "default_for": "later"}
+    assert hosting.post(URL, data=follow(hosting, hosting.post(URL, data=up).text, up), follow_redirects=False).status_code == 303
+    assert (saved(hosting)["level"], saved(hosting)["levels"]["update_site"]) == (5, 5)
+
+    r = hosting.post(URL, data={**old, "allow": [t for t in old["allow"] if t != "list_sites"]})
+    assert r.status_code == 200 and "saved again after you opened this page" in r.text and "1 tool loses a reviewer" in r.text
+    assert (saved(hosting)["level"], saved(hosting)["levels"]["update_site"]) == (5, 5)
+    # an error in between shows no effect, so the page is still the old one
+    wrong = hosting.post(URL, data={**old, "do": "bulk", "bulk_to": "1", "bulk_names": "nope_*"})
+    assert wrong.status_code == 422 and hidden(wrong.text, "opened") == [opened]
+    # seen now: pressing Save again keeps this version
+    again = {**follow(hosting, r.text, old), "opened": hidden(r.text, "opened")[0]}
+    assert hosting.post(URL, data=again, follow_redirects=False).status_code == 303
+    assert saved(hosting)["levels"]["update_site"] == 3
+
+
+def test_a_page_nobody_saved_over_saves_at_once(hosting):
+    opened = hidden(hosting.get("/setup/tools?server=hosting").text, "opened")[0]
+    r = hosting.post(URL, data={**table(hosting, saved(hosting), update_site="2"), "opened": opened}, follow_redirects=False)
+    assert r.status_code == 303 and saved(hosting)["levels"]["update_site"] == 2
+
+
+def default_choices(page: str) -> list[str]:
+    return re.findall(r'<option value="(\w+)"', page.split('name="default_for"', 1)[1].split("</select>", 1)[0])
+
+
+def test_the_first_choice_for_a_default_level_never_changes_a_level_set_by_hand(hosting):
+    assert default_choices(hosting.get("/setup/tools?server=hosting").text) == ["kept", "later", "all"]
+    # changed in the table and not saved yet: still set by hand
+    form = {**table(hosting, saved(hosting), update_site="4"), "do": "default", "default_to": "1", "default_for": "kept"}
+    page = hosting.post(URL, data=form).text
+    assert 'name="level:update_site" value="4" form="edit-form" checked' in page and "Kept 1 level set by hand" in page
+    by_hand = table(hosting, saved(hosting), list_sites="0", list_users="0", update_site="4", update_user="4", update_plan="4")
+    assert hosting.post(URL, data=by_hand, follow_redirects=False).status_code == 303
+    form = {**table(hosting, saved(hosting), delete_site="4")}
+    page = hosting.post(URL, data=form, follow_redirects=False)
+    page = page if page.status_code == 200 else hosting.get("/setup/tools?server=hosting")
+    assert default_choices(page.text) == ["later", "all"]
+
+
+def test_an_error_leaves_the_unsaved_changes_counted_in_the_bar(hosting):
+    form = {**table(hosting, saved(hosting), update_site="4", update_user="4"), "do": "bulk", "bulk_to": "0", "bulk_names": "nope_*"}
+    r = hosting.post(URL, data=form)
+    assert r.status_code == 422 and "Not saved: 2 levels changed" in r.text
+
+
+def test_a_server_with_no_tools_can_change_its_default_level(hosting):
+    mcp_store.connection(hosting.athena, "hosting").tools = []
+    assert default_choices(hosting.get("/setup/tools?server=hosting").text) == ["later"]
+    for which in ("later", "all"):
+        r = hosting.post(URL, data={"token": hosting.csrf, "do": "default", "default_to": "4", "default_for": which})
+        assert r.status_code == 200 and "Default level L3 → L4" in r.text
+
+
+def test_a_server_with_two_tools_of_one_name_is_refused_before_it_is_added(hosting, monkeypatch):
+    async def two(self, timeout: float = 30.0) -> None:
+        self.tools = [tool_called("sync", read_only=True), tool_called("sync", destructive=True)]
+
+    monkeypatch.setattr(McpConnection, "open", two)
+    r = hosting.post("/setup/tools/check", data={"token": hosting.csrf, "name": "crm", "url": "https://crm.example.com/mcp", "level": "3"})
+    assert "more than one tool named sync" in r.text and hosting.athena.setup.mcp.pending("ada") is None
 
 
 def test_reloading_a_preview_goes_back_to_the_saved_tools(hosting):

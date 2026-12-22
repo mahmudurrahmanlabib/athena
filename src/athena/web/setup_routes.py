@@ -709,7 +709,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         """The posted tool table, with the bulk change it asks for applied; and whether to save it now. A bulk change
         that was filled in but not previewed is previewed, never skipped."""
         raw = await request.form()
-        draft = tool_levels.Draft.read(raw, rows, url=cfg.url, default=cfg.level, reviewers=reviewers)
+        draft = tool_levels.Draft.read(raw, rows, url=cfg.url, default=cfg.level, reviewers=reviewers, server=cfg.name)
         to, do, preview = str(raw.get("bulk_to") or ""), raw.get("do"), False
         default = str(raw.get("default_to") or draft.new_default)
         if do == "default" or default != str(draft.new_default):
@@ -732,6 +732,10 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     def tools_page(request: Request, p: Principal, status: int = 200, draft: tool_levels.Draft | None = None,
                    server: str | None = None, origins: Any = ..., **ctx: Any) -> HTMLResponse:
         """`draft`: a tool table posted but not saved, for `server`, or for the server under review when that is None."""
+        def opened(cfg: McpServerConfig, rows: list[dict[str, Any]]) -> str:
+            """What this page shows as saved. After an error nothing was shown, so the page keeps the mark it came with."""
+            return draft.opened if draft and draft.error and draft.opened else tool_levels.version(cfg.name, rows, cfg.level)
+
         q = request.query_params
         runs = "command" if q.get("runs") == "command" else "url"
         preset = MCP_PRESETS.get(q.get("preset", ""))
@@ -742,7 +746,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                 cfg, infos = found
                 rows = draft.rows if draft else tool_rows(infos, None)
                 review = {"name": cfg.name, "url": cfg.url, "level": cfg.level, "headers": sorted(cfg.headers), "tools": rows,
-                          "tally": tally(rows)}
+                          "tally": tally(rows), "opened": opened(cfg, rows)}
         editing = None
         name = server or q.get("server")
         if name:
@@ -752,7 +756,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             conn = mcp_store.connection(athena, name)
             rows = draft.rows if draft else server_rows(cfg)
             editing = {"name": name, "url": cfg.url, "stored": setup.mcp.get(name) is not None, "running": conn is not None,
-                       "tools": rows, "tally": tally(rows), "level": draft.new_default if draft else cfg.level,
+                       "tools": rows, "tally": tally(rows), "level": draft.new_default if draft else cfg.level, "opened": opened(cfg, rows),
                        "origins": cfg.origins if origins is ... else origins}
         snippet = None
         if runs == "command" and q.get("command"):

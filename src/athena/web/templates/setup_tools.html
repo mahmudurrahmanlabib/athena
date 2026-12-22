@@ -34,7 +34,7 @@
 {%- endmacro %}
 {#- The count and the buttons that save it. It stays on screen while a long tool list scrolls. -#}
 {% macro tools_bar(t) -%}
-<div class="tools-bar" data-tools-bar data-reviewers="{{ level_reviewers|join(',') }}"{% if changes and changes.default is not none %} data-new-default="{{ changes.default }}"{% endif %}><span class="tools-count"><span class="meta" data-tally>{{ tally_line(t) }}</span><span class="tools-pending" data-pending role="status">{% if changes and not draft.error %}{{ pending_line(changes) }}{% endif %}</span></span><span class="cluster">{{ caller() }}</span></div>
+<div class="tools-bar" data-tools-bar data-reviewers="{{ level_reviewers|join(',') }}"{% if changes and changes.default is not none %} data-new-default="{{ changes.default }}"{% endif %}><span class="tools-count"><span class="meta" data-tally>{{ tally_line(t) }}</span><span class="tools-pending" data-pending role="status">{% if changes %}{{ pending_line(changes) }}{% endif %}</span></span><span class="cluster">{{ caller() }}</span></div>
 {%- endmacro %}
 {#- static/setup-tools.js writes the same line as the table changes. -#}
 {% macro pending_line(c) -%}
@@ -44,7 +44,8 @@
 {% macro change_box(form_id, save) -%}
 {% if draft.error %}{{ ui.callout(draft.error, 'bad', role='alert') }}
 {% else %}
-{% call ui.callout(tone='warn' if changes.lowered or changes.on_alone or changes.default_lower else 'info', title='Not saved yet. Check what this lowers, then press ' ~ save ~ ' again.' if draft.asked else draft.note, role='alert' if draft.asked else 'status') %}
+{% if draft.stale %}{{ ui.callout("These tools were saved again after you opened this page. The list below is yours, marked where it differs from what is saved now. " ~ save ~ " keeps yours. Cancel drops it.", 'warn', role='alert') }}{% endif %}
+{% call ui.callout(tone='warn' if changes.lowered or changes.on_alone or changes.default_lower else 'info', title='Not saved yet. Check what this ' ~ ('lowers' if changes.lowered else 'changes') ~ ', then press ' ~ save ~ ' again.' if draft.asked else draft.note, role='alert' if draft.asked else 'status') %}
   {% set risky = changes.lowered|selectattr('hint', 'equalto', 'destructive')|list|length %}
   {% if changes.lowered %}<span>{% if changes.lowered|length == 1 %}1 tool loses a reviewer{% else %}{{ changes.lowered|length }} tools lose a reviewer{% endif %}{% if risky %}, {{ risky }} of them destructive{% endif %}: Athena could use {{ 'it' if changes.lowered|length == 1 else 'them' }} with fewer people saying yes first.</span>
   <details class="lowered"{% if changes.lowered|length <= 8 %} open{% endif %}><summary>Which ones</summary>
@@ -58,8 +59,9 @@
 {% endif %}
 {%- endmacro %}
 {#- Levels for many tools at once. It comes before the bar, so Enter in the name box previews and never saves. -#}
-{% macro many_tools(rows, form_id, action, save, default=none) -%}
+{% macro many_tools(rows, form_id, action, save, opened, default=none) -%}
 {% set hand = rows|selectattr('by_hand')|list|length %}
+<input type="hidden" name="opened" value="{{ opened }}" form="{{ form_id }}">
 <div class="many" id="change" tabindex="-1" role="group" aria-labelledby="many-head">
   {% if draft and (draft.error or draft.note or draft.asked) %}{{ change_box(form_id, save) }}{% endif %}
   <h3 id="many-head">Set many tools at once</h3>
@@ -84,9 +86,11 @@
       {% for words in level_people %}<option value="{{ loop.index0 }}"{% if loop.index0 == default %} selected{% endif %}>L{{ loop.index0 }} · {{ words }}</option>{% endfor %}
     </select></label>
     <label class="field"><span class="field-label">Apply it to</span><select name="default_for" form="{{ form_id }}">
-      {% if hand and hand < rows|length %}<option value="kept">{{ rows|length - hand }} tools not set by hand</option>{% endif %}
-      <option value="all">All {{ rows|length }}{{ ", by hand too" if hand else " tools" }}</option>
+      {#- The first choice never touches a level set by hand, also one changed below and not saved yet. -#}
+      {% set free = rows|length - hand %}
+      {% if free %}<option value="kept">{{ free }} tool{{ 's' if free != 1 }} not set by hand</option>{% endif %}
       <option value="later">Only tools added later</option>
+      {% if rows %}<option value="all">All {{ rows|length }}, by hand too</option>{% endif %}
     </select></label>
     <button class="sm" form="{{ form_id }}" formaction="{{ action }}#change" name="do" value="default">Preview</button>
   </div>
@@ -133,7 +137,7 @@
   <form method="post" action="/setup/tools/{{ editing.name|urlencode }}/start"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('refresh', 15) }}Connect now</button></form>
   {% elif editing.stored %}
   <form id="edit-form" method="post" action="/setup/tools/{{ editing.name|urlencode }}/tools#change"><input type="hidden" name="token" value="{{ csrf }}"></form>
-  {{ many_tools(editing.tools, 'edit-form', '/setup/tools/' ~ editing.name|urlencode ~ '/tools', 'Save tools', editing.level) }}
+  {{ many_tools(editing.tools, 'edit-form', '/setup/tools/' ~ editing.name|urlencode ~ '/tools', 'Save tools', editing.opened, editing.level) }}
   {% call tools_bar(editing.tally) %}<button class="primary sm" form="edit-form" name="do" value="save">Save tools</button><a class="btn ghost sm" href="/setup/tools">Cancel</a>{% endcall %}
   {{ level_words() }}
   {{ tools_table(editing.tools, 'edit-form') }}
@@ -162,7 +166,7 @@
   <div class="card-head"><h2 id="review-head">Found {{ review.tools|length }} tool{{ 's' if review.tools|length != 1 }} on {{ review.name }}</h2></div>
   <p class="muted">{{ review.url }}{% if review.headers %} · {{ review.headers|join(', ') }} header encrypted{% endif %}. Choose what Athena may use. Nothing is added until you press Add server.</p>
   <form id="add-form" method="post" action="/setup/tools/add#change"><input type="hidden" name="token" value="{{ csrf }}"></form>
-  {{ many_tools(review.tools, 'add-form', '/setup/tools/add', 'Add server') }}
+  {{ many_tools(review.tools, 'add-form', '/setup/tools/add', 'Add server', review.opened) }}
   {% call tools_bar(review.tally) %}<button class="primary sm" form="add-form" name="do" value="save">{{ ui.icon('plus', 15) }}Add server</button><a class="btn ghost sm" href="/setup/tools">Cancel</a>{% endcall %}
   {{ level_words() }}
   {{ tools_table(review.tools, 'add-form') }}

@@ -135,7 +135,7 @@ async def probe(cfg: McpServerConfig, timeout: float = 20.0) -> list[Any]:
     conn = McpConnection(cfg)
     try:
         await conn.open(timeout=timeout)
-        return list(conn.tools)
+        tools = list(conn.tools)
     except TimeoutError:
         raise McpStoreError(f"{cfg.url or cfg.name} didn't answer within {int(timeout)} seconds") from None
     except Exception as e:  # noqa: BLE001  (any failure to connect is shown to the admin)
@@ -143,6 +143,11 @@ async def probe(cfg: McpServerConfig, timeout: float = 20.0) -> list[Any]:
         raise McpStoreError(f"couldn't list its tools: {type(cause).__name__}: {str(cause)[:200]}") from None
     finally:
         await conn.close()
+    names = [t.name for t in tools]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:  # one name is one level: with two, nobody could say which of them it is for
+        raise McpStoreError(f"it lists more than one tool named {', '.join(twice[:3])}, so Athena can't tell them apart")
+    return tools
 
 
 class McpStore:

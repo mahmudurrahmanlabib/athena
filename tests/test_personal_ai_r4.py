@@ -631,10 +631,11 @@ def test_without_the_settings_permission_nobody_chooses_which_ai_the_team_sees(t
 def test_hidden_ai_does_not_count_as_not_set_up(athena):
     ai.set_allowed(athena.db, ai.PERSONAL, by="test", org_id="test")
     client = signed_in(athena, "sam@example.com")
-    assert my_ai_step(client) == ""
+    assert my_ai_step(client) == "" and "your Claude" in client.get("/morning").text
     for provider in ai.PERSONAL:
         assert client.post(f"/api/me/ai/{provider}/hide", json={}).status_code == 200
     assert client.get("/api/me/ai").json()["listed"] == [] and my_ai_step(client) == "skipped"
+    assert "your Claude" not in client.get("/morning").text  # the console's own "Finish setting up" line
     page = client.get("/account/ai").text
     assert page.count("/show\"") == len(ai.PERSONAL)
     assert client.post("/api/me/ai/codex/show", json={}).json()["listed"] == ["codex"] and my_ai_step(client) == ""
