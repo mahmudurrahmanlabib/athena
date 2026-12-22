@@ -130,7 +130,8 @@ input.otp { width: 140px; text-align: center; font-family: var(--mono); font-siz
 details.fold + details.fold { margin-top: 10px; }
 
 /* ----- tools -------------------------------------------------------------------------------------------------- */
-.side-link { display: flex; align-items: flex-start; gap: 12px; font-size: 14px; line-height: 1.5; color: var(--tx-2); }
+/* `a.` so it outranks athena.css's `a.card { display: block }` */
+a.side-link { display: flex; align-items: center; gap: 12px; font-size: 14px; line-height: 1.5; color: var(--tx-2); }
 .side-link b { color: var(--tx); }
 .tool-row { gap: 10px 14px; }
 .tool-row .row-main { flex: 1 1 220px; }
