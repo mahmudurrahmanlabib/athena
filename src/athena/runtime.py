@@ -20,6 +20,7 @@ from . import (
     freescout_mailboxes,
     freescout_people,
     helpdesk_sync,
+    ledger,
     model_router,
     owner_sla,
     permissions,
@@ -141,6 +142,7 @@ class Athena:
         self.connectors = ConnectorSet(config.connectors + (self.connector_store.configs() if self.connector_store else []), self.ctx)
         self.knowledge = KnowledgeStore(self.db, config.organization_id)
         self.jev = Jev(config, self.db)  # typed judgments; asks nothing until `features: {jev: true}` (jev.py)
+        self.jev.hooks.append(ledger.jev_hook(self.db, config))  # each Jev call in the model-call ledger (features.model_ledger)
         self.triage = JevTriage(self)  # Jev sorts before a Brain run: jev_triage off | shadow | on (jev_triage.py)
         self.dispatcher = Dispatcher(self.db, config, self.policy, self.connectors, identity=self.identity)
         self.ctx.dispatcher = self.dispatcher

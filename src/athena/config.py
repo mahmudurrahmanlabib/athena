@@ -232,6 +232,7 @@ FEATURES: dict[str, str] = {
     "off_hours": "Alone mode (coverage.py): Athena knows, per product, when nobody who covers it is on shift (from each person's working hours), shows it on the overview, the console header and /status, and records coverage.changed when that flips; the off_hours: block sets what each level may do then",
     "eval_cases": "Every rejected draft and every substantive edit is kept as an eval case (scrubbed of personal data), so `athena eval replay` can test a prompt or model change on past cases before a person approves it (evals.py)",
     "model_routing": "Named models per task (`routing:`, model_router.py): drafts on the draft model (Claude Sonnet 5.5), heavy work and deep triage on the heavy model (Claude Opus 5.5); drafts say which model wrote them",
+    "model_ledger": "The model-call ledger: every model call (Claude, OpenRouter, OpenAI-compatible, Jev) is recorded with its tokens, cost and purpose, and each case shows its trace and total cost (ledger.py, trace.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -287,6 +288,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "eval_cases": (),
     "off_hours": (),
     "model_routing": ("team_ai", "setting:routing"),
+    "model_ledger": (),
 }
 
 
@@ -388,6 +390,16 @@ class JevConfig(BaseModel):
     api_key_env: str = "OPENROUTER_API_KEY"  # the env var holding the key (TYPESAFE_API_KEY for the typesafe endpoint)
     timeout_seconds: float = Field(10, gt=0, le=120)  # per attempt; one retry follows a failure
     daily_budget_usd: float = Field(1.0, ge=0)  # once today's calls cost this much, Jev isn't asked until tomorrow
+class ModelPrice(BaseModel):
+    """What one model costs, in US dollars per million tokens (`prices:` in athena.yaml, features.model_ledger)."""
+
+    model_config = ConfigDict(extra="forbid")
+    input: float = Field(ge=0)
+    output: float = Field(ge=0)
+    cache_read: float | None = Field(None, ge=0)  # unset: a tenth of `input`
+    cache_write: float | None = Field(None, ge=0)  # unset: 1.25 times `input`
+
+
 class PagerProduct(BaseModel):
     """One product's ladder and where its @channel alert goes."""
 
@@ -649,6 +661,8 @@ class Config(BaseModel):
     pager: PagerConfig = Field(default_factory=PagerConfig)  # features.pager: L5 calls and pages (connectors/pager.py)
     automation: AutomationConfig = Field(default_factory=AutomationConfig)  # n8n workflows per product (features.n8n_tools)
     off_hours: OffHoursConfig = Field(default_factory=OffHoursConfig)  # features.off_hours: alone mode (coverage.py)
+    # Model prices for the ledger (features.model_ledger), by model id: they win over Athena's own table (ledger.PRICES)
+    prices: dict[str, ModelPrice] = Field(default_factory=dict)
 
     _source_path: str | None = PrivateAttr(default=None)
     _override_path: str | None = PrivateAttr(default=None)  # the dashboard's athena.override.yaml, when merged in

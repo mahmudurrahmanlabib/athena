@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
 
 import anthropic
@@ -15,6 +16,7 @@ DEFAULT_MODEL = "claude-opus-5-5"
 
 class AnthropicProvider(Provider):
     name = "anthropic"
+    ledgers_calls = True
 
     def __init__(self, *args: Any, client: Any | None = None, **kwargs: Any):
         super().__init__(*args, **kwargs)
@@ -72,13 +74,25 @@ class AnthropicProvider(Provider):
                 if req.cancel is not None and req.cancel.is_set():
                     result.stop_reason = "cancelled"
                     return
-                response = await race(self.client.beta.messages.create(**request, messages=messages), req.cancel)
+                started = time.monotonic()
+                try:
+                    response = await race(self.client.beta.messages.create(**request, messages=messages), req.cancel)
+                except Exception:
+                    self.note_call(req, started=started, outcome="error")
+                    raise
                 if response is None:
+                    self.note_call(req, started=started, outcome="cancelled")
                     result.stop_reason = "cancelled"
                     return
                 usage = response.usage
                 result.input_tokens += (usage.input_tokens or 0) + (getattr(usage, "cache_read_input_tokens", 0) or 0)
                 result.output_tokens += usage.output_tokens or 0
+                read = getattr(usage, "cache_read_input_tokens", 0) or 0
+                written = getattr(usage, "cache_creation_input_tokens", 0) or 0
+                served = getattr(response, "model", None)
+                self.note_call(req, started=started, model=served if isinstance(served, str) and served else self.model,
+                               input_tokens=(usage.input_tokens or 0) + read + written, output_tokens=usage.output_tokens or 0,
+                               cache_read_tokens=read, cache_write_tokens=written)
                 messages.append({"role": "assistant", "content": response.content})  # full blocks, append-only
 
                 texts = []

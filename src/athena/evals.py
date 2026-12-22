@@ -246,12 +246,14 @@ class Replay:
         return make_provider(cfg, _NoTools(), system, client=self.client)  # type: ignore[arg-type]
 
     async def _draft(self, provider: Any, state: dict[str, Any]) -> tuple[str, int, int]:
+        from .ledger import ledger_for
         from .providers import NullListener, RunRequest, RunResult
         from .tooling import ToolContext
 
         result = RunResult(text="", stop_reason="end_turn", messages=[])
         req = RunRequest(task=TASK.format(conversation=conversation(state)), ctx=ToolContext(origin="eval", actor="eval"),
-                         history=[], listener=NullListener(), permission=None, cancel=None, extra_tools=None)
+                         history=[], listener=NullListener(), permission=None, cancel=None, extra_tools=None,
+                         ledger=ledger_for(self.athena.db, self.athena.config))  # replays are model spend too (purpose eval)
         await asyncio.wait_for(provider.run(req, result), timeout=self.timeout)
         return result.text.strip(), result.input_tokens, result.output_tokens
 

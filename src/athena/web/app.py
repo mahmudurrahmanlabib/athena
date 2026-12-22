@@ -324,6 +324,21 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         snap["suggested_owner"] = suggested_owner(r, case_id)
         return snap
 
+    @app.get("/api/cases/{case_id}/trace")
+    async def api_case_trace(case_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """The case's timeline, step by step, with what each step cost and the total (trace.py, features.model_ledger)."""
+        from .. import ledger, trace
+
+        if not ledger.enabled(athena.config):
+            raise HTTPException(404, "the trace is off (features.model_ledger)")
+        try:
+            snap = case_snapshot(athena, case_id, messages=1)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        if not scope_for(athena.identity.get(r.id)).allows_case(snap["case"]):
+            raise HTTPException(404, f"unknown case {case_id}")
+        return trace.build(athena, case_id)
+
     def suggested_owner(r: Reviewer, case_id: str) -> dict[str, Any] | None:
         """Who Athena suggests for this unowned ticket (assign.py), and whether this person may assign them."""
         from ..assign import suggested_owner as suggested
@@ -607,8 +622,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             raise HTTPException(404, f"unknown case {case_id}")
         with athena.db.session() as s:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
+        from .. import ledger, trace
+
         return page(request, "case.html", r, snap=snap, drafts=drafts, case_links={case_id: snap["case"].get("link")},
-                    sla=sla_row(r, case_id), tech=technical_level_web.case_view(athena, r, (snap["customer"] or {}).get("id")))
+                    sla=sla_row(r, case_id), tech=technical_level_web.case_view(athena, r, (snap["customer"] or {}).get("id")),
+                    trace=trace.build(athena, case_id) if ledger.enabled(athena.config) else None)
 
     def sla_row(r: Reviewer, case_id: str) -> dict[str, Any] | None:
         """Round 10: where this ticket stands on the SLA queue, for this person (owner_sla.queue), or None."""

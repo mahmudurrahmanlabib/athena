@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from typing import Any, ClassVar
 
 import httpx
@@ -23,6 +24,7 @@ RETRYABLE = {408, 409, 425, 429, 500, 502, 503, 504}
 
 class OpenAICompatProvider(Provider):
     name = "openai"
+    ledgers_calls = True
     default_base_url: ClassVar[str] = "https://api.openai.com/v1"
     default_key_env: ClassVar[str] = "OPENAI_API_KEY"
     default_model: ClassVar[str | None] = None
@@ -91,13 +93,20 @@ class OpenAICompatProvider(Provider):
                 if req.cancel is not None and req.cancel.is_set():
                     result.stop_reason = "cancelled"
                     return
-                data = await race(self._post(http, self.body(messages, tools)), req.cancel)
+                started = time.monotonic()
+                try:
+                    data = await race(self._post(http, self.body(messages, tools)), req.cancel)
+                except Exception:
+                    self.note_call(req, started=started, outcome="error")
+                    raise
                 if data is None:
+                    self.note_call(req, started=started, outcome="cancelled")
                     result.stop_reason = "cancelled"
                     return
                 usage = data.get("usage") or {}
                 result.input_tokens += int(usage.get("prompt_tokens") or 0)
                 result.output_tokens += int(usage.get("completion_tokens") or 0)
+                self.note_usage(req, started, data)
                 choice = (data.get("choices") or [{}])[0]
                 msg = choice.get("message") or {}
                 finish = choice.get("finish_reason")
@@ -136,6 +145,18 @@ class OpenAICompatProvider(Provider):
                     content = f"ERROR: {outcome.content}" if outcome.is_error else outcome.content
                     messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": content})
             result.stop_reason = "max_turn_requests"
+
+    def note_usage(self, req: RunRequest, started: float, data: dict[str, Any]) -> None:
+        """The ledger row for one completion. OpenRouter says what the call cost (`usage.cost`); otherwise the price
+        table prices the tokens, cached prompt tokens at the cache-read price."""
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+        cost = usage.get("cost")
+        served = data.get("model")
+        self.note_call(req, started=started, model=served if isinstance(served, str) and served else self.model,
+                       input_tokens=int(usage.get("prompt_tokens") or 0), output_tokens=int(usage.get("completion_tokens") or 0),
+                       cache_read_tokens=int(details.get("cached_tokens") or 0),
+                       cost_usd=float(cost) if isinstance(cost, int | float) and not isinstance(cost, bool) else None)
 
     async def _post(self, http: httpx.AsyncClient, body: dict[str, Any]) -> dict[str, Any]:
         delay = 2.0

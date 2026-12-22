@@ -9,6 +9,7 @@
   <span class="chip{% if c.link %} muted{% endif %}" title="Athena's case id">{{ c.id }}</span><span class="chip">{{ c.kind }}</span><span class="chip">{{ c.status.replace('_',' ') }}</span>
   <span class="chip {{ c.severity }}">{{ c.severity if c.severity_set_by or c.kind != 'customer' else 'unrated' }}</span>{% if c.product %}<span class="chip">{{ c.product }}</span>{% endif %}
   {% if c.channel %}<span class="chip">via {{ c.channel }}</span>{% endif %}
+  {% if trace %}<a class="chip case-cost" href="#trace" title="What this case cost in model calls{% if trace.total.unpriced %}; {{ trace.total.unpriced }} without a known price{% endif %}">Cost ${{ '%.4f'|format(trace.total.cost_usd) }}</a>{% endif %}
   {% if c.mailbox %}<span class="chip" title="FreeScout mailbox">{{ c.mailbox }} mailbox</span>{% endif %}
   {% for f in snap.flags or [] %}<span class="chip flag {{ f.type }}" title="{{ f.reason }}">{{ f.label }}</span>{% endfor %}
   {% for k, m in ((c.meta or {}).get('marks') or {}).items() %}<span class="chip mark {{ k }}" title="Marked by {{ m.by }}: {{ m.reason }}">{{ {'ready_to_close': 'Ready to close', 'no_reply': 'No reply needed', 'spam': 'Spam'}.get(k, k) }}</span>{% endfor %}
@@ -56,6 +57,17 @@
 {% for m in snap.messages_newest_first %}
 <div class="msg {{ m.direction }}"><div class="meta">{{ m.direction }}{% if m.from_helpdesk %} · from {{ 'FreeScout' if m.from_helpdesk == 'freescout' else m.from_helpdesk }}{% endif %} · {{ m.author }} · {{ (m.at|string|replace('T', ' '))[:16] }}</div><pre class="body">{{ m.body }}</pre></div>
 {% endfor %}
+
+{% if trace %}
+<h2 id="trace">Trace</h2>
+<p class="note">Total <b>${{ '%.4f'|format(trace.total.cost_usd) }}</b> · {{ trace.total.calls }} model call{{ '' if trace.total.calls == 1 else 's' }} · {{ trace.total.input_tokens }} tokens in, {{ trace.total.output_tokens }} out{% if trace.total.unpriced %} · {{ trace.total.unpriced }} without a known price{% endif %}</p>
+{% if trace.steps %}<div class="cluster trace-steps">{% for st in trace.steps %}<span class="chip" title="{{ st['items'] }} on the trace">{{ st.label }}{% if st.cost_usd is not none %} · ${{ '%.4f'|format(st.cost_usd) }}{% endif %}</span>{% endfor %}</div>{% endif %}
+<table class="trace">
+<tr><th>When</th><th>Step</th><th>What</th><th>Who</th><th>Tokens</th><th>Cost</th></tr>
+{% for t in trace['items'] %}<tr class="trace-{{ t.step }}"><td class="nowrap">{{ (t.at|string|replace('T', ' '))[:19] }}</td><td>{{ t.label }}</td><td>{{ t.what }}</td><td>{{ t.actor }}</td><td class="nowrap">{% if t.input_tokens or t.output_tokens %}{{ t.input_tokens }} / {{ t.output_tokens }}{% endif %}</td><td class="nowrap">{% if t.cost_usd is not none %}${{ '%.4f'|format(t.cost_usd) }}{% elif t.calls or t.source == 'run' %}—{% endif %}</td></tr>
+{% else %}<tr><td colspan="6">Nothing on the trace yet.</td></tr>{% endfor %}
+</table>
+{% endif %}
 
 <h2>Activity</h2>
 <table>{% for a in snap.recent_activity %}<tr><td class="nowrap">{{ (a.at|string|replace('T', ' '))[:16] }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td></tr>{% endfor %}</table>

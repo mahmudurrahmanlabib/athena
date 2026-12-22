@@ -306,6 +306,7 @@ connectors:
 #   eval_cases: true       # keep each reject and substantive edit as an eval case; `athena eval replay` tests a change on them
 #   off_hours: true        # alone mode: per product, know when nobody is on shift (see off_hours: below)
 #   model_routing: true    # Sonnet drafts, Opus for heavy work and deep triage (see routing: above); drafts name their model
+#   model_ledger: true     # record every model call's tokens and cost; each case shows its trace and total cost (see prices: below)
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.
@@ -349,6 +350,12 @@ connectors:
 #   api_key_env: OPENROUTER_API_KEY
 #   timeout_seconds: 10              # per attempt; one retry
 #   daily_budget_usd: 1.0            # Jev isn't asked again today once this is spent
+# Model prices for the model-call ledger (features.model_ledger), in US dollars per million tokens. Athena knows
+# Anthropic's list prices (ledger.PRICES); a model named here wins over them. OpenRouter replies carry their own cost.
+# A model with no price is recorded with its tokens and no cost.
+# prices:
+#   claude-sonnet-5-5: {input: 2.00, output: 10.00, cache_read: 0.10}   # cache_write: unset is 1.25 x input
+#   llama3.1:70b: {input: 0, output: 0}                                  # a local model costs nothing per token
 # Jev sorts each new customer message before any Brain run (docs/ARCHITECTURE.md, "Sort, then route"):
 # off; shadow = record what Jev would route next to what the Brain did, change nothing; on = follow the route
 # jev_triage: shadow

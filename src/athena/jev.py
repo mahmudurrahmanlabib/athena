@@ -41,9 +41,9 @@ TYPESAFE_URL = "https://api.typesafe.ai/v1"
 PRICE_PER_INPUT_TOKEN = 0.042 / 1_000_000
 YES, NO = 0.7, 0.3  # a Noul above YES reads as yes, below NO as no; between them the question isn't settled
 
-# Model-call ledger (sprint task D, record_model_call): whoever keeps the ledger appends a callable here, and every Jev
-# call is handed to it as one dict {provider, model, purpose, question_ids, case_id, latency_ms, cost_usd, input_tokens,
-# ok, error}. Nothing is appended until the ledger exists, so a call is only noted in the health marker.
+# Model-call ledger (sprint task D, ledger.py): every Jev call is handed to each hook here and on the client's own `hooks`
+# as one dict {provider, model, purpose, question_ids, case_id, latency_ms, cost_usd, input_tokens, ok, error}. Athena
+# puts its ledger on its own client (Jev.hooks, runtime.py), so two Athenas in one process never write each other's rows.
 ledger_hooks: list[Callable[[dict[str, Any]], None]] = []
 
 
@@ -92,6 +92,7 @@ class Jev:
         self.db = db
         self.transport = transport  # tests: httpx.MockTransport
         self.clock = clock
+        self.hooks: list[Callable[[dict[str, Any]], None]] = []  # this client's own ledger hooks (see ledger_hooks)
 
     # ----- whether Jev can be asked ---------------------------------------------------
 
@@ -163,7 +164,7 @@ class Jev:
         call = {"provider": self.cfg.endpoint, "model": self.cfg.model, "purpose": purpose, "question_ids": sorted(questions),
                 "case_id": case_id, "latency_ms": latency_ms, "cost_usd": round(cost, 8), "input_tokens": tokens,
                 "ok": answers is not None, "error": error}
-        for hook in list(ledger_hooks):
+        for hook in [*ledger_hooks, *self.hooks]:
             try:
                 hook(call)
             except Exception:  # noqa: BLE001 - the ledger must never cost a judgment
