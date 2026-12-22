@@ -486,12 +486,14 @@ class Athena:
 
     async def _backups(self) -> None:
         await asyncio.to_thread(self.backups.tick)
-        for backup_id, words in await asyncio.to_thread(self.backups.alerts):
-            try:
-                await self.dispatcher.notify_team(words, kind="backup_failed")
-            except Exception:
+        untold = await asyncio.to_thread(self.backups.alerts)
+        try:
+            while untold:
+                await self.dispatcher.notify_team(untold[0][1], kind="backup_failed")
+                untold.pop(0)
+        finally:
+            for backup_id, _ in untold:
                 self.backups.unclaim(backup_id)  # the next check tells them
-                raise
 
     async def _step(self, name: str, run: Callable[[], Any]) -> tuple[bool, Any]:
         """Run one tick step. A failure is logged and kept in kv("health", "tick_errors") until the step works again."""

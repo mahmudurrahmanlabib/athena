@@ -202,6 +202,7 @@ def _mcp_http(args: argparse.Namespace) -> None:
     the proactive loop (run `athena serve` for that)."""
     import uvicorn
 
+    from . import running
     from .runtime import Athena
     from .web.app import create_app
 
@@ -209,6 +210,7 @@ def _mcp_http(args: argparse.Namespace) -> None:
     if not cfg.feature("accounts"):
         raise SystemExit("The remote MCP server signs people in with Athena accounts: set `features: {accounts: true}` first.")
     cfg.features["remote_mcp"] = True
+    _in_use(cfg.data_dir, running.announce)
     athena = Athena(cfg)
     uvicorn.run(create_app(athena, run_loop=False), host=args.host or cfg.web.host, port=args.port or cfg.web.port,
                 log_level="info", proxy_headers=True)
@@ -500,7 +502,7 @@ def cmd_backup_archive(args: argparse.Namespace) -> None:
             print(f"{row.name} ({_size(row.size)}, {row.seconds:.0f} s) · {BACKENDS[row.destination]}")
             return
         for place in BACKENDS:
-            if place == "s3" and not service.storage.settings().s3.bucket:
+            if place == "s3" and not service.storage.public()["s3"]["bucket"]:
                 continue
             try:
                 service.reconcile(place)
@@ -522,22 +524,12 @@ def _size(n: int) -> str:
     return size_words(n)
 
 
-def _storage(args: argparse.Namespace) -> Any:
-    from .db import Database
-    from .secretbox import SecretBox
-    from .storage import StorageService
-
-    cfg = load_config(args.config)
-    db = Database(cfg.db_url)
-    db.create_all()
-    return StorageService(db, cfg, lambda: SecretBox.from_env(cfg.data_dir))
-
-
 def cmd_storage_test(args: argparse.Namespace) -> None:
     from .storage import BACKENDS, StorageError
 
     try:
-        got = _storage(args).test()
+        with _backups(args) as backups:
+            got = backups.storage.test()
     except StorageError as e:
         sys.exit(f"storage test failed: {e}")
     print(f"{BACKENDS[got['backend']]}: works ({got['ms']} ms"

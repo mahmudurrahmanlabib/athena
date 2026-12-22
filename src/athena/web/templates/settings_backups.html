@@ -59,7 +59,7 @@
     {% for b in rows %}{% set word, tone = words[b.status] %}
     <div class="row">
       <span class="row-main"><span class="row-title">{{ when(b.started_at) }}</span>
-        <span class="row-meta">{% if b.size %}{{ size(b.size) }} · {% endif %}{{ backends[b.destination] }} · {{ triggers[b.trigger] }}{% if b.finished_at and b.status != 'missed' %} · took {{ '%.0f'|format(b.seconds) if b.seconds >= 1 else 'under 1' }} s{% endif %}{% if b.encrypted %} · encrypted{% endif %}</span>
+        <span class="row-meta">{% if b.size %}{{ size(b.size) }} · {% endif %}{{ backends[b.destination] }} · {{ triggers[b.trigger] }}{% if b.seconds is not none %} · took {{ '%.0f'|format(b.seconds) if b.seconds >= 1 else 'under 1' }} s{% endif %}{% if b.encrypted %} · encrypted{% endif %}</span>
         {% if b.error %}<span class="row-meta">{{ b.error[:1]|upper }}{{ b.error[1:] }}</span>{% endif %}</span>
       <span class="row-end">{{ ui.pill(word, tone, dot=true) }}{% if b.status == 'ok' %}<a class="btn sm" href="/settings/backups/{{ b.id }}/download" aria-label="Download the backup of {{ when(b.started_at) }}">{{ ui.icon('download', 16) }}Download</a>{% endif %}</span>
     </div>{% endfor %}

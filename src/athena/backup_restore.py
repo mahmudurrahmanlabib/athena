@@ -21,15 +21,16 @@ import sqlite3
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
-from sqlalchemy import inspect, text, update
+from sqlalchemy import inspect, select, text, update
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import migrations, postgres_tools, running
 from .backup import BackupError
-from .backup_archive import CHUNK, NAME, TRUSTED, belongs, runtime_files, unpack
+from .backup_archive import CHUNK, KEY_ENV, NAME, TRUSTED, belongs, is_encrypted, runtime_files, unpack
 from .backups import DEAD_AFTER, NS, BackupService, iso, key_check
 from .config import _ENV_PATTERN, Config, override_location
 from .db import Base, Database, now
@@ -37,10 +38,11 @@ from .db_accounts import UserSession
 from .db_autosend import AutoSend
 from .db_backups import Backup
 from .secretbox import ENV_KEY, SecretBox
-from .storage import StorageError, StorageService, sha256_of
+from .storage import StorageError, StorageService, org_folder, sha256_of
 
 log = logging.getLogger("athena.backups")
 Say = Callable[[str], None]
+T = TypeVar("T")
 
 
 def restore(config: Config, config_file: Path, wanted: str, *, force: bool = False, say: Say = print) -> Path:
@@ -66,12 +68,16 @@ def restore(config: Config, config_file: Path, wanted: str, *, force: bool = Fal
         work.mkdir(mode=0o700)
         archive = _find(config, db, wanted, work)
         say(f"Checking {archive.name} ...")
+        with archive.open("rb") as f:
+            whole = sha256_of(iter(lambda: f.read(CHUNK), b""))
+        if (made := _made(db, archive.name)) and made != whole[0]:
+            raise BackupError(f"{archive.name} isn't the file Athena made under that name: its checksum is another one")
+        if os.environ.get(KEY_ENV, "").strip() and not is_encrypted(archive):
+            say(f"Warning: this backup isn't encrypted, although {KEY_ENV} is set. Nothing proves where it comes from.")
         (work / "files").mkdir(mode=0o700)
         manifest = unpack(archive, work / "files")
         _fits(manifest, db, work / "files")
         say(f"It is complete: Athena {manifest['athena']}, made {manifest['made_at']}, {len(manifest['files'])} files. Restoring ...")
-        with archive.open("rb") as f:  # now: the archive may lie among the files that move
-            whole = sha256_of(iter(lambda: f.read(CHUNK), b""))
         _swap(config, config_file, db, manifest, work, aside, say)
         _settle(db, manifest, whole, say)
         _advise(config, manifest, say)
@@ -103,21 +109,42 @@ def _nobody_connected(db: Database) -> None:
                           "else that uses it first (--force restores anyway)")
 
 
+def _ask(db: Database, question: Callable[[], T], otherwise: T) -> T:
+    """An answer from the database as it is now. It may be empty, damaged or not there, which is what a restore is for, and
+    looking must not make one."""
+    if db.is_sqlite and not Path(make_url(db.url).database or "").expanduser().is_file():
+        return otherwise
+    try:
+        return question()
+    except (SQLAlchemyError, sqlite3.Error):
+        return otherwise
+    finally:
+        db.engine.dispose()
+
+
+def _made(db: Database, name: str) -> str:
+    """The checksum noted when the backup of this name was made, if this database knows it."""
+    def look() -> str:
+        with db.session() as s:
+            return s.scalar(select(Backup.sha256).where(Backup.name == name, Backup.status.in_(("ok", "missing")))) or ""
+
+    return _ask(db, look, "")
+
+
 def _find(config: Config, db: Database, wanted: str, work: Path) -> Path:
     path = Path(wanted).expanduser()
     if path.is_file():
         return path.resolve()
     if not NAME.fullmatch(wanted):
         raise BackupError(f"there is no backup at {wanted}")
+    storage = StorageService(db, config, lambda: SecretBox.from_env(config.data_dir))
     try:
-        db.create_all()  # a new install has no tables yet, and the bucket's settings may be in them
-        service = BackupService(db, config, lambda: SecretBox.from_env(config.data_dir),
-                                StorageService(db, config, lambda: SecretBox.from_env(config.data_dir)))
-        if (local := service.local.path(wanted)).is_file():
+        if (local := BackupService(db, config, lambda: SecretBox.from_env(config.data_dir), storage).local.path(wanted)).is_file():
             return local
+        bucket = storage.open_s3(_ask(db, lambda: storage.settings().s3, config.storage.s3))  # a new install only has athena.yaml's
         target = work / wanted
         with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
-            for chunk in service.open("s3", wanted):
+            for chunk in bucket.get(f"{org_folder(config.organization_id)}/backups/{wanted}"):
                 out.write(chunk)
         return target
     except StorageError as e:
@@ -164,6 +191,8 @@ class _Swap:
             self._moved.append((kept, path))
 
     def put(self, source: Path, target: Path) -> None:
+        if os.path.lexists(target):  # never over something: back() deletes what was placed
+            raise BackupError(f"{target} is in the way")
         _folder(target.parent, self.data)
         self._placed.append(target)
         shutil.move(source, target)
@@ -199,13 +228,14 @@ def _swap(config: Config, config_file: Path, db: Database, manifest: dict[str, A
     backups = Path(config.backups.dir).expanduser().resolve() if config.backups.dir else data / "backups"
     aside.mkdir(mode=0o700)
     _own(aside, data)
-    swap, undo_db = _Swap(data, aside), None
+    swap, undo_db, db_moved = _Swap(data, aside), None, False
     try:
         for rel, path in list(runtime_files(config, {backups})):
             swap.out(path, rel)
         for source in sorted(p for p in (files / "data").rglob("*") if p.is_file()):
             rel = source.relative_to(files / "data").as_posix()
             if belongs(rel):
+                swap.out(data / rel, f"data/{rel}")  # a link, which runtime_files() leaves out
                 swap.put(source, data / rel)
         _put_config(config, config_file, files / "config", swap, say)
         db.engine.dispose()
@@ -213,13 +243,14 @@ def _swap(config: Config, config_file: Path, db: Database, manifest: dict[str, A
             target = Path(str(make_url(db.url).database)).expanduser().resolve()
             for end in ("", "-wal", "-shm", "-journal"):  # the old -wal would be replayed over the restored copy
                 swap.out(target.with_name(target.name + end), f"database/{target.name}{end}")
+            db_moved = True
             swap.put(files / "database/athena.db", target)
         else:
             undo_db = _swap_postgres(db, files / "database/athena.dump", work, aside)
         db.create_all()
     except BaseException as e:
         db.engine.dispose()
-        if db.is_sqlite:  # what create_all() may have left beside the copy
+        if db_moved:  # what create_all() may have left beside the copy. Before the move, these are the database's own changes
             target = Path(str(make_url(db.url).database)).expanduser().resolve()
             for end in ("-wal", "-shm", "-journal"):
                 target.with_name(target.name + end).unlink(missing_ok=True)
@@ -242,18 +273,16 @@ def _swap_postgres(db: Database, dump: Path, work: Path, aside: Path) -> Callabl
     ours = set(Base.metadata.tables) | migrations.owned_tables()
     before = aside / "database/athena.dump"
     _folder(before.parent, aside.parent)
-    has_tables = bool(inspect(db.engine).get_table_names())
+    replaced = ours | postgres_tools.tables_in(dump, db.url)
+    there = replaced & set(inspect(db.engine).get_table_names())
     db.engine.dispose()
-    if has_tables:
-        postgres_tools.run("pg_dump", ["--format=custom", "--no-owner", "--no-privileges", f"--file={before}"], db.url)
-        before.chmod(0o600)
+    if there:  # only what the restore replaces: somebody else's tables stay where they are, also in an undo
+        postgres_tools.dump_tables(db.url, before, there)
         _own(before, aside.parent)
-    in_dump = postgres_tools.tables_in(dump, db.url)
-    postgres_tools.restore(dump, db.url, ours | in_dump, work)
+    postgres_tools.restore(dump, db.url, replaced, work)
 
     def undo() -> None:
-        if has_tables:
-            postgres_tools.restore(before, db.url, ours | in_dump, work)
+        postgres_tools.restore(before if there else None, db.url, replaced, work)
 
     return undo
 

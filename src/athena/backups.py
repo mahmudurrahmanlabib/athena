@@ -37,7 +37,7 @@ from .db_backups import Backup
 from .db_storage import StoredFile
 from .redact import forget_known
 from .secretbox import ENV_KEY, SecretBox
-from .storage import BACKENDS, LocalStorage, Storage, StorageError, StorageService, copy_checked, org_folder, sha256_of
+from .storage import BACKENDS, LocalStorage, Storage, StorageError, StorageService, copy_checked, delete_or_say, org_folder, sha256_of
 
 log = logging.getLogger("athena.backups")
 
@@ -361,11 +361,11 @@ class BackupService:
             with self.db.session() as s:
                 still = s.execute(update(Backup).where(Backup.id == row.id).values(destination=to)).rowcount  # type: ignore[attr-defined]
             if not still:  # rotated away meanwhile: the copy goes too
-                target.delete(folder + row.name)
+                delete_or_say(target, folder + row.name, row.name, say)
                 continue
             done += 1
             if remove_source:
-                source.delete(its_folder + row.name)
+                delete_or_say(source, its_folder + row.name, row.name, say)
         if rows:
             self.db.audit(self.org_id, by, "backup.migrated", to=to, archives=done, failed=failed, removed_source=remove_source)
         return {"moved": done, "failed": failed}

@@ -26,7 +26,10 @@ class RunningError(Exception):
 def _lock(data_dir: str | os.PathLike[str], how: int) -> IO[bytes] | None:
     folder = Path(data_dir).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
-    f = os.fdopen(os.open(folder / NAME, os.O_RDWR | os.O_CREAT, 0o660), "r+b")
+    f = os.fdopen(os.open(folder / NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o660), "r+b")
+    if os.geteuid() == 0 and os.fstat(f.fileno()).st_size == 0:  # made as root, Athena's own user must still be able to lock it
+        owner = folder.stat()
+        os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
     try:
         fcntl.flock(f, how | fcntl.LOCK_NB)
     except BlockingIOError:

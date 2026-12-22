@@ -135,6 +135,13 @@ def test_a_file_that_holds_the_server_key_stops_the_backup(athena, home):
     assert list(athena.backups.local.root.iterdir()) == []
 
 
+def test_settings_first_saved_in_the_console_since_the_start_are_in_the_backup(athena, home):
+    (home / "athena.override.yaml").write_text("timezone: UTC\n")
+    (home / "athena.override.yaml.trusted.json").write_text("{}")
+    names = _members(_archive(athena, _make(athena)))
+    assert {"config/athena.override.yaml", "config/athena.override.yaml.trusted.json"} <= set(names)
+
+
 def test_an_encrypted_backup_opens_only_with_its_own_key(athena, monkeypatch, tmp_path):
     with pytest.raises(BackupError, match="ATHENA_BACKUP_KEY"):
         athena.backups.save({"encrypt": True}, by="test")
@@ -254,6 +261,24 @@ async def test_an_alert_that_could_not_be_sent_is_tried_again(athena, monkeypatc
     with pytest.raises(RuntimeError):
         await athena._backups()
     assert len(athena.backups.alerts()) == 1
+
+
+async def test_one_alert_that_fails_does_not_lose_the_others(athena, monkeypatch):
+    monkeypatch.setattr(backups_module, "write_archive", lambda *a, **k: (_ for _ in ()).throw(BackupError("no")))
+    _make(athena)
+    _make(athena)
+    told = []
+
+    async def first_only(words, **k):
+        if told:
+            raise RuntimeError("Slack is down")
+        told.append(words)
+
+    monkeypatch.setattr(athena.dispatcher, "notify_team", first_only)
+    _make(athena)
+    with pytest.raises(RuntimeError):
+        await athena._backups()
+    assert len(told) == 1 and len(athena.backups.alerts()) == 2
 
 
 # ----- keeping and removing ---------------------------------------------------------------------------------------------
@@ -453,7 +478,7 @@ def _manifest(**over):
 def test_a_wrong_archive_changes_nothing(athena, home, tmp_path, change, why):
     row = _make(athena)
     athena.db.audit("test", "test", "seed.after", None)
-    bad = _rewrite(_archive(athena, row), tmp_path / row.name, change)
+    bad = _rewrite(_archive(athena, row), tmp_path / new_name(False), change)
     _stop(athena)
     with pytest.raises(BackupError, match=why):
         _restore(home, bad)
@@ -472,7 +497,7 @@ def test_a_backup_of_the_other_database_type_is_refused(athena, home, tmp_path):
             return name, json.dumps(m).encode()
         return name.replace("athena.db", "athena.dump"), data
 
-    other = _rewrite(_archive(athena, row), tmp_path / row.name, postgres)
+    other = _rewrite(_archive(athena, row), tmp_path / new_name(False), postgres)
     _stop(athena)
     with pytest.raises(BackupError, match="postgres database, and this Athena uses sqlite"):
         _restore(home, other)
@@ -501,6 +526,136 @@ def test_restore_refuses_while_athena_runs_and_athena_waits_for_a_restore(athena
         cli.main(["--config", str(home / "athena.yaml"), "backup", "create"])
     restoring.close()
     _restore(home, row.name)
+
+
+def test_a_restore_that_stops_before_the_database_moves_leaves_its_unmerged_changes(athena, home, monkeypatch):
+    row = _make(athena)
+    _stop(athena)
+    wal = home / "data" / "athena.db-wal"
+
+    def stop(*a, **k):
+        wal.write_bytes(b"changes SQLite has not merged yet")  # as after a crash of the old Athena
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("athena.backup_restore._put_config", stop)
+    with pytest.raises(BackupError, match="Everything is as it was"):
+        _restore(home, home / "data" / "backups" / row.name)
+    assert wal.read_bytes() == b"changes SQLite has not merged yet"
+
+
+def test_a_link_where_a_restored_file_goes_is_back_after_an_undo(athena, home, monkeypatch):
+    (home / "data" / "avatars").mkdir()
+    picture = home / "data" / "avatars" / "a.png"
+    picture.write_bytes(b"picture")
+    row = _make(athena)
+    _stop(athena)
+    picture.unlink()
+    picture.symlink_to(home / "elsewhere.png")
+    (home / "elsewhere.png").write_bytes(b"another disk")
+    from athena.db import Database
+
+    monkeypatch.setattr(Database, "create_all", lambda self: (_ for _ in ()).throw(RuntimeError("a migration broke")))
+    with pytest.raises(BackupError, match="Everything is as it was"):
+        _restore(home, home / "data" / "backups" / row.name)
+    assert picture.is_symlink() and picture.read_bytes() == b"another disk"
+
+
+def test_the_page_opens_after_a_restore_and_after_a_backup_that_was_cut_short(athena, home):
+    row = _make(athena)
+    _stop(athena)
+    _restore(home, row.name)
+    again = _start(home)
+    with again.db.session() as s:
+        s.add(Backup(org_id="test", trigger="manual", created_by="x", lock="test", destination="local", name=new_name(False),
+                     heartbeat_at=now() - timedelta(hours=1)))
+    again.backups.clear_dead()
+    _person(again, "admin", "ada")
+    page = _client(create_app(again), "ada").get("/settings/backups")
+    assert page.status_code == 200 and "cut short" in page.text
+
+
+def test_a_plain_archive_in_the_place_of_an_encrypted_one_is_refused(athena, home, tmp_path, monkeypatch):
+    plain = _archive(athena, _make(athena))
+    swapped = tmp_path / new_name(True)
+    shutil.copy(plain, swapped)
+    monkeypatch.setenv("ATHENA_BACKUP_KEY", BACKUP_KEY)
+    _stop(athena)
+    with pytest.raises(BackupError, match="isn't encrypted"):
+        _restore(home, swapped)
+    _, said = _restore(home, plain)  # one that never claimed to be encrypted: allowed, and said
+    assert "isn't encrypted" in said
+
+
+def test_an_archive_that_is_not_the_one_athena_made_is_refused(athena, home, tmp_path):
+    row = _make(athena)
+    other = _rewrite(_archive(athena, row), tmp_path / "other.tar.gz", lambda n, d: (n, d))  # complete, but other bytes
+    shutil.copy(other, _archive(athena, row))
+    _stop(athena)
+    with pytest.raises(BackupError, match="isn't the file Athena made"):
+        _restore(home, row.name)
+
+
+def test_looking_for_a_backup_that_is_not_there_makes_no_database(athena, home):
+    _stop(athena)
+    shutil.rmtree(home / "data")
+    with pytest.raises(BackupError, match="couldn't be read from the bucket"):
+        _restore(home, new_name(False))
+    assert not (home / "data" / "athena.db").exists()
+
+
+def test_a_damaged_database_does_not_stop_a_restore_by_name(athena, home):
+    athena.db.audit("test", "test", "seed.before", None)
+    row = _make(athena)
+    _stop(athena)
+    for end in ("-wal", "-shm"):
+        (home / "data" / f"athena.db{end}").unlink(missing_ok=True)
+    (home / "data" / "athena.db").write_bytes(b"not a database any more" * 500)
+    _restore(home, row.name)
+    assert len(_audits(_start(home), "seed.before")) == 1
+
+
+def test_an_archive_bigger_than_the_free_disk_is_refused_before_it_fills_it(athena, home, monkeypatch):
+    row = _make(athena)
+    _stop(athena)
+    monkeypatch.setattr("athena.backup_archive.free_bytes", lambda folder: 1000)
+    with pytest.raises(BackupError, match="isn't enough free disk"):
+        _restore(home, row.name)
+    monkeypatch.undo()
+    monkeypatch.setattr("athena.backup_archive._FILES_MAX", 1)
+    with pytest.raises(BackupError, match="more files"):
+        unpack(home / "data" / "backups" / row.name)
+
+
+def test_a_restore_as_root_leaves_a_lock_athena_can_still_open(tmp_path, monkeypatch):
+    given = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: given.append((uid, gid)))
+    running.alone(tmp_path).close()
+    assert given == [(tmp_path.stat().st_uid, tmp_path.stat().st_gid)]
+
+
+def test_every_command_that_opens_the_database_holds_the_data_folder(athena, home, monkeypatch):
+    import uvicorn
+
+    _stop(athena)
+    where = ["--config", str(home / "athena.yaml")]
+    seen = []
+
+    def serve(*a, **k):
+        with pytest.raises(running.RunningError):
+            running.alone(home / "data")
+        seen.append("mcp")
+
+    monkeypatch.setattr(uvicorn, "run", serve)
+    cli.main([*where, "mcp-serve", "--http"])
+    assert seen == ["mcp"]
+    while running._held:
+        running._held.pop().close()
+    restoring = running.alone(home / "data")
+    for command in (["storage", "test"], ["users", "list"]):
+        with pytest.raises(SystemExit, match="being restored"):
+            cli.main([*where, *command])
+    restoring.close()
 
 
 def test_a_restore_that_fails_half_way_puts_everything_back(athena, home, monkeypatch):
@@ -538,7 +693,7 @@ def test_an_older_backup_gets_the_migrations_it_lacks(athena, home, tmp_path):
     import hashlib
 
     db = (tmp_path / "old.db").read_bytes()
-    old = _rewrite(first, tmp_path / row.name, lambda n, d: (n, json.dumps({**(m := json.loads(d)), "migrations": [
+    old = _rewrite(first, tmp_path / new_name(False), lambda n, d: (n, json.dumps({**(m := json.loads(d)), "migrations": [
         x for x in m["migrations"] if x != "1502_backups"], "files": [{**f, "size": len(db), "sha256": hashlib.sha256(db).hexdigest()}
                                                                     if f["path"].endswith(".db") else f for f in m["files"]]}).encode())
                    if n == "manifest.json" else (n, d))
@@ -641,3 +796,30 @@ def test_storage_migrate_moves_the_archives_both_ways(in_bucket, home, s3, capsy
     assert _archive(in_bucket, row).is_file() and not any(row.name in k for k in s3.objects)
     cli.main(["--config", str(home / "athena.yaml"), "storage", "migrate", "--to", "s3"])
     assert any(row.name in k for k in s3.objects) and in_bucket.backups.get(row.id).destination == "s3"
+
+
+def test_migrate_goes_on_when_an_old_copy_cannot_be_deleted(in_bucket, home, monkeypatch, capsys):
+    from athena.storage import S3Storage, StorageError
+
+    rows = [_make(in_bucket), _make(in_bucket)]
+    monkeypatch.setattr(S3Storage, "delete", lambda self, key: (_ for _ in ()).throw(StorageError("no permission to delete")))
+    cli.main(["--config", str(home / "athena.yaml"), "storage", "migrate", "--to", "local", "--remove-source"])
+    said = capsys.readouterr()
+    assert "Moved 2 files" in said.out and said.err.count("no permission to delete") == 2
+    assert {in_bucket.backups.get(r.id).destination for r in rows} == {"local"}
+
+
+def test_bucket_credentials_that_cannot_be_read_do_not_hide_the_other_backups(in_bucket, home, monkeypatch, capsys):
+    in_bucket.backups.save({"to": "local"}, by="test")
+    row = _make(in_bucket)
+    _person(in_bucket, "admin", "ada")
+    _stop(in_bucket)
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "z" * 40)
+    again = _start(home)
+    c = _client(create_app(again), "ada")
+    page = c.get("/settings/backups")
+    assert page.status_code == 200 and "credentials can" in page.text
+    assert [b["id"] for b in c.get("/api/backups").json()["backups"]] == [row.id]
+    cli.main(["--config", str(home / "athena.yaml"), "backup", "list"])
+    said = capsys.readouterr()
+    assert row.name in said.out and "credentials can't be read" in said.err

@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 
 from athena.backup import BackupError
@@ -127,6 +127,34 @@ def test_a_postgres_restore_is_refused_while_something_is_connected_and_undone_w
     again = _start(cfg)
     assert _seeds(again) == ["seed.after"]
     again.db.engine.dispose()
+
+
+@needs_postgres
+@pytest.mark.parametrize("used", [True, False], ids=["over a used database with somebody else's table", "into an empty database"])
+def test_a_failed_postgres_restore_leaves_exactly_the_tables_there_were(tmp_path, new_database, monkeypatch, used):
+    first = _home(tmp_path / "one", new_database())
+    athena = _start(first)
+    archive = str(athena.backups.local.root / _make(athena).name)
+    athena.db.audit("test", "test", "seed.after", None)
+    athena.db.engine.dispose()
+    cfg = first if used else _home(tmp_path / "two", new_database())
+    db = Database(load_config(cfg).db_url)
+    with db.engine.begin() as c:
+        c.execute(text("CREATE TABLE not_athenas (id int)"))
+        c.execute(text("INSERT INTO not_athenas VALUES (7)"))
+    tables = set(inspect(db.engine).get_table_names())
+    db.engine.dispose()
+    real = Database.create_all
+    monkeypatch.setattr(Database, "create_all", lambda self: (_ for _ in ()).throw(RuntimeError("a migration broke")))
+    with pytest.raises(BackupError, match="Everything is as it was"):
+        restore(load_config(cfg), cfg, archive, say=lambda _: None)
+    monkeypatch.setattr(Database, "create_all", real)
+    assert set(inspect(db.engine).get_table_names()) == tables
+    with db.engine.connect() as c:
+        assert c.execute(text("SELECT id FROM not_athenas")).scalars().all() == [7]
+        if used:
+            assert c.execute(text("SELECT count(*) FROM audit_events WHERE action = 'seed.after'")).scalar() == 1
+    db.engine.dispose()
 
 
 @needs_postgres

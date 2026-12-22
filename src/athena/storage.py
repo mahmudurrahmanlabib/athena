@@ -192,11 +192,21 @@ class LocalStorage(Storage):
     def list(self, prefix: str = "") -> list[Stored]:
         folder = self.path(prefix.rstrip("/")) if prefix else self.root
         out = []
-        for path in sorted(folder.rglob("*")) if folder.is_dir() else []:
-            if path.is_file() and not path.is_symlink() and not path.name.startswith("."):
-                stat = path.stat()
-                out.append(Stored(path.relative_to(self.root).as_posix(), stat.st_size, datetime.fromtimestamp(stat.st_mtime)))
-        return out
+
+        def failed(e: OSError) -> None:
+            if not isinstance(e, FileNotFoundError):  # an empty answer would read as "the files are gone"
+                raise StorageError(f"couldn't read the storage folder: {e.strerror or type(e).__name__}") from e
+
+        for here, folders, files in os.walk(folder, onerror=failed):
+            folders[:] = [d for d in folders if not d.startswith(".")]  # work in progress
+            for path in (Path(here) / name for name in files if not name.startswith(".")):
+                try:
+                    if path.is_file() and not path.is_symlink():
+                        stat = path.stat()
+                        out.append(Stored(path.relative_to(self.root).as_posix(), stat.st_size, datetime.fromtimestamp(stat.st_mtime)))
+                except FileNotFoundError:  # deleted a moment ago
+                    continue
+        return sorted(out, key=lambda f: f.key)
 
     def delete(self, key: str) -> None:
         try:
@@ -225,27 +235,42 @@ def _is_public(address: str) -> bool:
 
 
 def _http_client(allow_private: bool) -> Any:
-    """urllib3 with short timeouts that, unless private addresses are allowed, refuses the connection itself when it
-    reached one. Checking the connected address leaves no gap between looking a name up and using it."""
+    """urllib3 with short timeouts that never follows a redirect (it could lead to plain http or another server, with the
+    temporary token in the headers). Unless private addresses are allowed, it looks the name up itself and connects only to
+    the public addresses it found, so there is no gap between checking an address and using it."""
     import certifi
     import urllib3
     from urllib3.connection import HTTPConnection, HTTPSConnection
     from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+    from urllib3.exceptions import ConnectTimeoutError, NameResolutionError, NewConnectionError
 
     def guarded(base: type) -> type:
         class Guarded(base):  # type: ignore[misc, valid-type]
             def _new_conn(self) -> socket.socket:
-                sock = super()._new_conn()
-                if not _is_public(sock.getpeername()[0]):
-                    sock.close()
+                name = self._dns_host
+                try:
+                    found = list(dict.fromkeys(str(i[4][0]) for i in socket.getaddrinfo(name.strip("[]"), self.port, type=socket.SOCK_STREAM)))
+                except OSError as e:
+                    raise NameResolutionError(name, self, e) from e  # type: ignore[arg-type]
+                if not all(_is_public(a) for a in found):
                     raise PermissionError("private address")
-                return sock
+                try:
+                    for n, address in enumerate(found):
+                        self._dns_host = address
+                        try:
+                            return super()._new_conn()
+                        except (NewConnectionError, ConnectTimeoutError):
+                            if n == len(found) - 1:
+                                raise
+                    raise PermissionError("no address")  # getaddrinfo never answers with an empty list
+                finally:
+                    self._dns_host = name  # the certificate is checked against the name
 
         return Guarded
 
     pool = urllib3.PoolManager(timeout=urllib3.Timeout(connect=5, read=60), maxsize=8, cert_reqs="CERT_REQUIRED",
                                ca_certs=os.environ.get("SSL_CERT_FILE") or certifi.where(),
-                               retries=urllib3.Retry(total=2, backoff_factor=0.3, status_forcelist=[500, 502, 503, 504]))
+                               retries=urllib3.Retry(total=2, redirect=False, backoff_factor=0.3, status_forcelist=[500, 502, 503, 504]))
     if not allow_private:
         http = type("GuardedHTTPPool", (HTTPConnectionPool,), {"ConnectionCls": guarded(HTTPConnection)})
         https = type("GuardedHTTPSPool", (HTTPSConnectionPool,), {"ConnectionCls": guarded(HTTPSConnection)})
@@ -776,14 +801,22 @@ class StorageService:
             with self.db.session() as s:
                 row = s.get(StoredFile, f.id)
                 if row is None:  # deleted meanwhile: the copy goes too
-                    target.delete(f.key)
+                    delete_or_say(target, f.key, f.id, say)
                     continue
                 row.backend = to
             done += 1
             if remove_source:
-                self.backend(source).delete(f.key)
+                delete_or_say(self.backend(source), f.key, f.id, say)
         self.db.audit(self.org_id, by, "storage.migrated", to=to, files=done, failed=failed, removed_source=remove_source)
         return {"moved": done, "failed": failed}
+
+
+def delete_or_say(store: Storage, key: str, what: str, say: Callable[[str], None]) -> None:
+    """Delete a copy nobody needs any more. One that can't be deleted must not stop the files after it."""
+    try:
+        store.delete(key)
+    except StorageError as e:
+        say(f"{what}: the copy that isn't used any more is still in {BACKENDS[store.name]}: {e}")
 
 
 def copy_checked(source: Storage, target: Storage, key: str, sha256: str, content_type: str = "application/octet-stream", *,

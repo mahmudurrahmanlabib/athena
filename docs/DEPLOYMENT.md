@@ -406,9 +406,14 @@ On bare metal (systemd, no Docker), run `athena backup --verify` from a timer or
 ### Restore
 
 `athena backup restore <name or file>` puts a whole backup back. It is on the command line only. Before it changes
-anything it reads the whole archive and refuses a wrong checksum, a backup from a newer Athena, one from the other
-database type, and a data folder that a running Athena or chat app uses (`--force` skips only that last check). What
+anything it reads the whole archive and refuses a wrong checksum, a file that isn't the one Athena made under that name,
+an `.enc` file that isn't encrypted, a backup from a newer Athena, one from the other database type, one that needs more
+disk than is free, and a data folder that a running Athena or chat app uses (`--force` skips only that last check). What
 was there before moves to `before-restore-<time>/` in the data folder. If a step fails, everything goes back.
+
+A new install has no record of the backup's checksum, so it can't tell whether somebody replaced the file. With
+`ATHENA_BACKUP_KEY` set, an encrypted backup proves it was made with your key, and restore warns about one that isn't
+encrypted.
 
 In Docker, from the compose folder:
 
@@ -425,7 +430,8 @@ With PostgreSQL, leave the `db` service running. To restore a file from outside 
 `-v /path/to/folder:/restore:ro` to `run` and name `/restore/<file>`. It must be readable by uid 10001.
 
 **Onto a new server:** install Athena as usual, put the original `.env` back first, then restore. If the backup is in a
-bucket, download it with the bucket's own tools, because a new install doesn't know the bucket yet.
+bucket, set `storage.s3` in `athena.yaml` first, or download the file with the bucket's own tools: a bucket that was set
+in the console isn't known to a new install.
 
 Afterwards:
 

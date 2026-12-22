@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import socket
 from pathlib import Path
 
 import pytest
@@ -126,6 +127,23 @@ def test_a_failed_write_leaves_no_partial_file(tmp_path):
     with pytest.raises(StorageError, match="No space left"):
         LocalStorage(tmp_path / "s").put("org/a", Broken(b"x"), 1)
     assert [p for p in (tmp_path / "s").rglob("*") if p.is_file()] == []
+
+
+def test_listing_skips_work_folders_and_files_that_vanish_meanwhile(tmp_path, monkeypatch):
+    store = LocalStorage(tmp_path)
+    for key in ("test/a", "test/b"):
+        store.put(key, io.BytesIO(b"x"), 1)
+    (tmp_path / ".work-1").mkdir()
+    (tmp_path / ".work-1" / "athena.db").write_bytes(b"x")
+    real = Path.stat
+
+    def stat(self, **kw):
+        if self.name == "a":
+            raise FileNotFoundError(self)
+        return real(self, **kw)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    assert [f.key for f in store.list()] == ["test/b"]
 
 
 def test_an_organization_id_never_becomes_a_path():
@@ -309,6 +327,25 @@ def test_a_private_address_is_refused_unless_allowed(s3, monkeypatch):
     with pytest.raises(StorageError, match="private"):
         S3Storage(S3Config(**s3.settings()), allow_private=False).check()
     assert s3.requests == []
+
+
+def test_a_private_address_is_not_even_connected_to():
+    """Otherwise the time or the words of the answer say which ports are open inside the network."""
+    with socket.create_server(("127.0.0.1", 0)) as inside:
+        inside.setblocking(False)
+        with pytest.raises(Exception, match="private address"):
+            storage._http_client(False).request("GET", f"http://127.0.0.1:{inside.getsockname()[1]}/", retries=False)
+        with pytest.raises(BlockingIOError):
+            inside.accept()
+
+
+def test_a_redirect_is_not_followed(s3):
+    """It could lead to plain http or another server, with the temporary token in the headers."""
+    with running() as other:
+        s3.redirect = other.endpoint
+        with pytest.raises(StorageError):
+            S3Storage(S3Config(**s3.settings()), allow_private=True).list()
+        assert s3.requests and other.requests == []
 
 
 def test_private_targets_are_refused_by_the_page_when_the_setting_is_off(tmp_path, monkeypatch, s3):

@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import struct
 import tarfile
 import tempfile
@@ -37,7 +38,7 @@ from sqlalchemy.engine import make_url
 
 from . import __version__, postgres_tools
 from .backup import BackupError, backup_sqlite, verify
-from .config import Config
+from .config import Config, override_location
 from .db import Database, SchemaMigration, now
 from .redact import remember
 
@@ -184,8 +185,10 @@ def runtime_files(config: Config, leave_out: set[Path]) -> Iterator[tuple[str, P
 def _config_files(config: Config) -> Iterator[tuple[str, Path]]:
     if config.source_path:
         yield "config/athena.yaml", Path(config.source_path)
-    if config.override_path:
-        override = Path(config.override_path)
+    # Looked up now: the console may have saved its first change after this Athena started.
+    override = Path(config.override_path) if config.override_path else override_location(
+        Path(config.source_path) if config.source_path else None, config._base_raw or {"data_dir": config.data_dir})
+    if override.is_file():
         yield "config/athena.override.yaml", override
         if (trusted := override.with_name(override.name + TRUSTED)).is_file():
             yield "config/athena.override.yaml" + TRUSTED, trusted
@@ -261,6 +264,17 @@ def write_archive(config: Config, db: Database, target: Path, work: Path, *, enc
 # ----- reading one -----------------------------------------------------------------------------------------------------
 
 _MANIFEST_MAX = 256 * 1024 * 1024
+_FILES_MAX = 1_000_000
+_SPARE = 64 * 1024 * 1024  # what unpacking always leaves free on the disk
+
+
+def is_encrypted(archive: Path) -> bool:
+    with archive.open("rb") as f:
+        return f.read(len(_MAGIC)) == _MAGIC
+
+
+def free_bytes(folder: Path) -> int:
+    return shutil.disk_usage(folder).free
 
 
 def _place(name: str, into: Path | None, said: io.BytesIO) -> Any:
@@ -281,9 +295,10 @@ def unpack(archive: Path, into: Path | None = None) -> dict[str, Any]:
     found: dict[str, tuple[str, int]] = {}
     said = io.BytesIO()  # the manifest
     try:
+        sealed = is_encrypted(archive)
+        if archive.name.endswith(".enc") and not sealed:  # else a forged file could take the place of an encrypted one
+            raise BackupError("the archive's name says it is encrypted, but it isn't encrypted: it is not the file Athena made")
         with archive.open("rb") as raw:
-            sealed = raw.read(len(_MAGIC)) == _MAGIC
-            raw.seek(0)
             source: Any = io.BufferedReader(Decrypted(raw, backup_key()), _BLOCK) if sealed else raw
             with gzip.GzipFile(fileobj=source, mode="rb") as gz:
                 with tarfile.open(fileobj=gz, mode="r|") as tar:
@@ -295,6 +310,10 @@ def unpack(archive: Path, into: Path | None = None) -> dict[str, Any]:
                             raise BackupError(f"the archive holds {name[:100]!r} twice")
                         if name == "manifest.json" and member.size > _MANIFEST_MAX:
                             raise BackupError("the archive's manifest can't be read")
+                        if len(found) >= _FILES_MAX:
+                            raise BackupError("the archive holds more files than Athena puts in a backup")
+                        if into is not None and member.size > free_bytes(into) - _SPARE:
+                            raise BackupError(f"there isn't enough free disk space to unpack it: {name[:100]} needs {member.size // 1024**2} MB")
                         digest, size = hashlib.sha256(), 0
                         data = tar.extractfile(member)
                         assert data is not None

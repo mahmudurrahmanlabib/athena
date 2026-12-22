@@ -40,12 +40,14 @@ def install(app: FastAPI, athena: Athena, *, auth: Any, page: Callable[..., HTML
     owner = auth.require_owner  # Admins, whatever Settings → Roles & permissions gives the others
     form_of = partial(forms.strings_without_token, check_csrf=check_csrf)
 
+    def bucket() -> str:
+        return athena.storage.public()["s3"]["bucket"]  # known even when its credentials can't be read
+
     def look() -> dict[str, Any]:
         """The archives, checked against what is really there. A place that doesn't answer is said, and never an error page."""
         problems, found = [], []
-        s3 = athena.storage.settings().s3
         for place in BACKENDS:
-            if place == "s3" and not s3.bucket:
+            if place == "s3" and not bucket():
                 continue
             try:
                 backups.reconcile(place)
@@ -67,7 +69,7 @@ def install(app: FastAPI, athena: Athena, *, auth: Any, page: Callable[..., HTML
         if done and request.query_params["done"] == "started" and seen["state"]["running"] is None:
             done = None  # it has ended: the page itself says how
         response = page(request, "settings_backups.html", p, tab="backups", v={**backups.settings(), **(typed or {})}, every=EVERY, days=DAYS,
-                        backends=BACKENDS, defaults=DEFAULTS, bucket=athena.storage.settings().s3.bucket, folder=str(backups.local.root), ago=ago,
+                        backends=BACKENDS, defaults=DEFAULTS, bucket=bucket(), folder=str(backups.local.root), ago=ago,
                         when=backups.local_time, size=size_words, triggers=TRIGGERS, words=STATUS, zone=athena.config.timezone,
                         key_env=KEY_ENV, key_problem=key_problem(), problem=error, saved=done, sqlite=athena.db.is_sqlite, **seen)
         response.status_code = status

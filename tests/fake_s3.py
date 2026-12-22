@@ -23,6 +23,7 @@ class FakeS3:
         self.no_sse = False  # refuses the SSE-S3 header, like some providers
         self.full = False  # refuses writes
         self.down = False  # refuses everything
+        self.redirect = ""  # sends everybody to this address
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.parts: dict[str, dict[int, bytes]] = {}
         fake = self
@@ -51,6 +52,8 @@ class FakeS3:
                 bucket, _, key = unquote(url.path).lstrip("/").partition("/")
                 body = self.body()
                 fake.requests.append((self.command, self.path, dict(self.headers)))
+                if fake.redirect:
+                    return self.answer(307, Location=fake.redirect + self.path)
                 if fake.down:
                     return self.refuse(403, "AccessDenied")
                 signed = "Authorization" in self.headers or "X-Amz-Signature" in q

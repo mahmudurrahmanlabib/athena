@@ -60,6 +60,17 @@ def dump(db_url: str, target: Path) -> None:
         raise BackupError("pg_dump's copy has no cases table, so it isn't Athena's database")
 
 
+def dump_tables(db_url: str, target: Path, tables: set[str]) -> None:
+    """A copy of only these tables."""
+    run("pg_dump", ["--format=custom", "--no-owner", "--no-privileges", *(f"--table=public.{_quoted(t)}" for t in sorted(tables)),
+                    f"--file={target}"], db_url)
+    target.chmod(0o600)
+
+
+def _quoted(table: str) -> str:
+    return '"' + table.replace('"', '""') + '"'
+
+
 def tables_in(dump_file: Path, db_url: str) -> set[str]:
     """The tables a dump would create."""
     found = set()
@@ -70,12 +81,15 @@ def tables_in(dump_file: Path, db_url: str) -> set[str]:
     return found
 
 
-def restore(dump_file: Path, db_url: str, drop: set[str], work: Path) -> None:
+def restore(dump_file: Path | None, db_url: str, drop: set[str], work: Path) -> None:
     """Replace Athena's tables with the dump's, in one transaction: it all happens, or nothing does. `drop` names the
-    tables that go first, including ones a newer Athena added, which the dump knows nothing about."""
+    tables that go first, including ones a newer Athena added, which the dump knows nothing about. Without a dump they
+    only go."""
     first, script = work / "first.sql", work / "restore.sql"
-    quoted = ['"' + t.replace('"', '""') + '"' for t in sorted(drop)]
-    first.write_text("".join(f"DROP TABLE IF EXISTS public.{t} CASCADE;\n" for t in quoted))
-    run("pg_restore", ["--no-owner", "--no-privileges", "--no-comments", f"--file={script}", str(dump_file)], db_url)
+    first.write_text("".join(f"DROP TABLE IF EXISTS public.{_quoted(t)} CASCADE;\n" for t in sorted(drop)))
+    if dump_file is None:
+        script.write_text("")
+    else:
+        run("pg_restore", ["--no-owner", "--no-privileges", "--no-comments", f"--file={script}", str(dump_file)], db_url)
     run("psql", ["--no-psqlrc", "--quiet", "--single-transaction", "--set=ON_ERROR_STOP=1", f"--file={first}", f"--file={script}"], db_url,
         output=work / "psql.out")
