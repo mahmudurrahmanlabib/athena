@@ -229,6 +229,7 @@ FEATURES: dict[str, str] = {
     "code_search": "Read-only code_search and read_file tools (L0) over the product checkouts athena.yaml names under `code:`, for investigating a ticket in the product's source (code_tools.py)",
     "jev": "Jev (TypeSafe's typed-judgment model) on OpenRouter: Choice, Score and yes/no questions with a daily budget (jev.py); judgments only, code decides",
     "pager": "L5 call and pager (connectors/pager.py): Slack urgent DM + @channel, phone call (Twilio or ElevenLabs) and PagerDuty, up the product's ladder until someone acknowledges; page_person tool",
+    "eval_cases": "Every rejected draft and every substantive edit is kept as an eval case (scrubbed of personal data), so `athena eval replay` can test a prompt or model change on past cases before a person approves it (evals.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -281,6 +282,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "code_search": ("setting:code.checkouts",),
     "jev": ("jev_key",),
     "pager": ("pager_ladder",),
+    "eval_cases": (),
 }
 
 

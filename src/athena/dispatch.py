@@ -63,6 +63,7 @@ NOTICE_KINDS = (
     "weekly_digest",     # the weekly adoption numbers, when no Admin can be told in a DM (adoption.py)
     "ready_to_close",    # follow-ups done, the customer is quiet: a person closes it (closing.py); chat bots add a Close button
     "page",              # an L5 page nobody acknowledged: the whole team is told (connectors/pager.py)
+    "eval_report",       # a replay report waiting for a person's approval (evals.py)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
 # The team notice outbox (db_notices.py). A channel that failed CIRCUIT_AFTER times in a row isn't tried with every new
@@ -116,6 +117,7 @@ class Dispatcher:
         self.level_for: Callable[[str, str | None, int], int] | None = None
         self.on_sent: list[Callable[[Draft], Awaitable[None]]] = []
         self.on_review: list[Callable[[Draft], Awaitable[Any]]] = []  # a draft went to reviewers (autosend.py)
+        self.on_reject: list[Callable[[Draft, str, str], Awaitable[Any]]] = []  # (draft, person, reason): evals.py
         # Runs before reviewers are told about a draft (the claim check, verification.py). A failure never holds it back.
         # A hook returns True when it waited on something, so the draft has to be read again.
         self.before_review: list[Callable[[Draft], Awaitable[Any]]] = []
@@ -489,6 +491,11 @@ class Dispatcher:
                 s.add(Message(case_id=case.id, direction="internal", author=approver,
                               body=f"Rejected draft {d.id} r{d.revision}: {note or '(no reason given)'}"))
         self.db.audit(self.org_id, approver, "draft.rejected", d.case_id, draft_id=d.id, note=note, via=via)
+        for hook in self.on_reject:
+            try:
+                await hook(d, approver, note)
+            except Exception:  # a hook failing must never undo or hide a person's reject
+                log.exception("a reject hook failed on draft %s", d.id)
         return d
 
     # ----- delivery ---------------------------------------------------------------
