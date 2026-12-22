@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -177,14 +178,16 @@ class KnowledgeAnswers:
 
 
 def answered_from_kb(db: Database, *, since: datetime, until: datetime | None = None,
-                     product_ids: set[str | None] | None = None) -> dict[str, Any]:
+                     product_ids: set[str | None] | None = None,
+                     narrow: Callable[[Any], Any] | None = None) -> dict[str, Any]:
     """Of the cases Athena sent an approved answer on since `since` (and before `until`), how many were answered by
     adapting a verified entry: {"answered", "from_kb", "share" (0 to 1, None with no answers), "by_product": {products.id
     or None: the same three}}. A case counts once, and an adapted answer a reviewer edited still counts. `product_ids`
-    keeps only cases of those products (None in it: cases with no product)."""
+    keeps only cases of those products (None in it: cases with no product); `narrow` adds a person's scope to the query."""
     stmt = (select(Draft.case_id, Draft.meta, Case.product_id).join(Outbound, Outbound.draft_id == Draft.id)
             .join(Case, Case.id == Draft.case_id)
             .where(Draft.kind.in_(ANSWERS), Outbound.status == "sent", Outbound.sent_at >= since))
+    stmt = narrow(stmt) if narrow is not None else stmt
     if until is not None:
         stmt = stmt.where(Outbound.sent_at < until)
     cases: dict[str, tuple[str | None, bool]] = {}

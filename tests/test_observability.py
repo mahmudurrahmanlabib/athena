@@ -260,7 +260,10 @@ def test_holding_replies_and_automatic_actions_count_once_they_exist(tmp_path):
     athena.db.audit("test", "athena:auto", "dispatch.sent", case, kind="holding")  # counted as a holding reply
     athena.db.audit("test", "athena:auto", "callback.judged", case, kind="chasing")  # a note, not an action
     athena.db.audit("test", "athena", "auto.done", case)
+    add(athena, Outbound(draft_id=a_draft(athena, a_case(athena), kind="reply", meta={"knowledge_id": "kn_1"}), idempotency_key="kb",
+                         status="sent", sent_at=now()))
     got = scrape(athena)
+    assert (got['athena_cases_answered_24h{source="knowledge"}'], got['athena_cases_answered_24h{source="run"}']) == (1, 1)
     assert got['athena_holding_replies_24h{product="flywp"}'] == 1 and got["athena_auto_actions_24h"] == 1
 
 
