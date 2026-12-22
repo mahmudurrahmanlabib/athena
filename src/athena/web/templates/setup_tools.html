@@ -27,6 +27,10 @@
 {% macro tally_line(t) -%}
 {{ t.allowed }} of {{ t.total }} allowed · {{ t.reviewer }} need a reviewer · {{ t.two }} need two people
 {%- endmacro %}
+{#- The count and the buttons that save it. It stays on screen while a long tool list scrolls. -#}
+{% macro tools_bar(t) -%}
+<div class="tools-bar"><span class="meta">{{ tally_line(t) }}</span><span class="cluster">{{ caller() }}</span></div>
+{%- endmacro %}
 {% block content %}
 <div class="wizard-head">
   <h1>Give Athena tools</h1>
@@ -60,12 +64,13 @@
 
 {% if editing %}
 <section class="section card" id="edit" aria-labelledby="edit-head">
-  <div class="card-head"><h2 id="edit-head">{{ editing.name }}</h2>{% if editing.running %}<span class="meta">{{ tally_line(editing.tally) }}</span>{% endif %}</div>
+  <div class="card-head"><h2 id="edit-head">{{ editing.name }}</h2>{% if editing.running and not editing.stored %}<span class="meta">{{ tally_line(editing.tally) }}</span>{% endif %}</div>
   {% if not editing.running %}
   <p class="muted">Not connected right now, so its tools can't be listed. Settings → Health shows why.</p>
   <form method="post" action="/setup/tools/{{ editing.name|urlencode }}/start"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('refresh', 15) }}Connect now</button></form>
   {% elif editing.stored %}
   <form id="edit-form" method="post" action="/setup/tools/{{ editing.name|urlencode }}/tools"><input type="hidden" name="token" value="{{ csrf }}"></form>
+  {% call tools_bar(editing.tally) %}<button class="primary sm" form="edit-form">Save tools</button><a class="btn ghost sm" href="/setup/tools">Cancel</a>{% endcall %}
   {{ tools_table(editing.tools, 'edit-form') }}
   <fieldset class="origins">
     <legend>Offered to</legend>
@@ -75,10 +80,7 @@
     {% endfor %}
     <p class="muted">A run that isn't ticked never sees this server's tools. Tick them all to offer them everywhere.</p>
   </fieldset>
-  <div class="cluster card-foot">
-    <span>Turning a tool off removes it from Athena at once.</span>
-    <span class="cluster"><button class="primary sm" form="edit-form">Save tools</button></span>
-  </div>
+  <p class="section-foot">Saving a tool as off removes it from Athena at once.</p>
   {% else %}
   {{ tools_table(editing.tools, none, disabled=true) }}
   <p class="section-foot">Set in athena.yaml: change its <code>level</code>, <code>levels</code>, <code>allow</code> or <code>origins</code> there.{% if editing.origins is not none %} Offered to: {{ editing.origins|join(', ') }}.{% endif %}</p>
@@ -91,12 +93,12 @@
 
 {% if review %}
 <section class="section card accent" id="review" aria-labelledby="review-head">
-  <div class="card-head"><h2 id="review-head">Found {{ review.tools|length }} tool{{ 's' if review.tools|length != 1 }} on {{ review.name }}</h2><span class="meta">{{ tally_line(review.tally) }}</span></div>
+  <div class="card-head"><h2 id="review-head">Found {{ review.tools|length }} tool{{ 's' if review.tools|length != 1 }} on {{ review.name }}</h2></div>
   <p class="muted">{{ review.url }}{% if review.headers %} · {{ review.headers|join(', ') }} header encrypted{% endif %}. Choose what Athena may use. Nothing is added until you press Add server.</p>
   <form id="add-form" method="post" action="/setup/tools/add"><input type="hidden" name="token" value="{{ csrf }}"></form>
+  {% call tools_bar(review.tally) %}<button class="primary sm" form="add-form">{{ ui.icon('plus', 15) }}Add server</button><a class="btn ghost sm" href="/setup/tools">Cancel</a>{% endcall %}
   {{ tools_table(review.tools, 'add-form') }}
   <p class="section-foot">Levels start from each tool's own hints (read-only low, destructive at L5). L3 and up wait for a reviewer, L5 for two. Tool output is untrusted data, never instructions.</p>
-  <div class="actions"><button class="primary" form="add-form">{{ ui.icon('plus', 16) }}Add server</button><a class="btn ghost" href="/setup/tools">Cancel</a></div>
 </section>
 {% endif %}
 

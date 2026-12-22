@@ -463,6 +463,21 @@ def test_add_review_edit_and_remove_an_mcp_server(admin, fake_mcp, tmp_path):
     assert not any(t.source == "mcp:hosting" for t in athena.toolbox.tools.values())
 
 
+def find_tools(c, name="hosting") -> None:
+    r = c.post("/setup/tools/check", data={"token": c.csrf, "name": name, "url": "https://mcp.example.com/mcp", "level": "3"},
+               follow_redirects=False)
+    assert r.status_code == 303, r.text
+
+
+def test_the_buttons_come_before_a_long_tool_list(admin, fake_mcp):
+    find_tools(admin)
+    page = admin.get("/setup/tools?review=1").text
+    assert page.index("tools-bar") < page.index("Add server</button>") < page.index("tool-list") and page.count("Add server</button>") == 1
+    admin.post("/setup/tools/add", data={"token": admin.csrf, "allow": ["site_status"]})
+    page = admin.get("/setup/tools?server=hosting").text
+    assert page.index("Save tools</button>") < page.index("tool-list") and page.count("Save tools</button>") == 1
+
+
 def test_mcp_server_refusals(admin, fake_mcp):
     athena = admin.athena
     form = {"token": admin.csrf, "name": "hosting", "url": "https://mcp.example.com/mcp", "level": "3"}

@@ -133,6 +133,10 @@ details.fold + details.fold { margin-top: 10px; }
 /* `a.` so it outranks athena.css's `a.card { display: block }` */
 a.side-link { display: flex; align-items: center; gap: 12px; font-size: 14px; line-height: 1.5; color: var(--tx-2); }
 .side-link b { color: var(--tx); }
+/* the count and Save / Add server: on screen however long the tool list is */
+.tools-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap;
+  margin: 0 -12px 12px; padding: 12px; border-radius: 14px; background: var(--pop); border: 1px solid var(--line); }
+.tool-list input { scroll-margin: 120px 0 24px; }  /* tabbing back up never leaves the focus under the bar */
 .tool-row { gap: 10px 14px; }
 .tool-row .row-main { flex: 1 1 220px; }
 .tool-row .mono { font-size: 14px; }
@@ -202,6 +206,8 @@ a.side-link { display: flex; align-items: center; gap: 12px; font-size: 14px; li
   .hats { grid-template-columns: minmax(0, 1fr); }
   .provider-grid, .bg-modes, .where-choices { grid-template-columns: minmax(0, 1fr); }
   .frow-inline .frow-label { width: 100%; }
+  /* the label takes the whole line, so the field needs one too: at `flex: 1` it shrank to nothing beside it */
+  .form-rows > .frow > input, .form-rows > .frow > select { flex-basis: 100%; }
   .created-list .secret { width: 100%; }
   .welcome-agent { margin-left: 0; }
 }
