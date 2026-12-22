@@ -10,7 +10,7 @@ a security or data risk? does it need a deep look?), and the table in `route()` 
 | security or data risk not ruled out (p >= 0.3)    | brain; deep when the risk is likely (p > 0.7)        |
 | spam (p > 0.7)                                    | mark spam: no Brain run, a person closes (closing.py) |
 | no reply needed (p > 0.7)                         | mark no_reply: no Brain run, a person closes         |
-| a verified knowledge answer matches               | kb: the Brain drafts from that entry                 |
+| a verified knowledge answer matches               | kb: that entry is adapted (knowledge_answers.py)     |
 | anything else                                     | brain; deep for sev1, an L4/L5 action, or a deep look |
 
 The questions live in QUESTIONS, the thresholds in jev.YES / jev.NO. `jev_triage` (athena.yaml) is the switch:
@@ -186,9 +186,7 @@ class JevTriage:
         answers = await self.athena.jev.ask(questions(products), state, purpose="triage", case_id=case_id)
         kb_hit = None
         if answers is not None:
-            from .knowledge import best_verified_answer
-
-            kb_hit = best_verified_answer(self.athena, state["message"], product=None)
+            kb_hit = self._verified_answer(case_id, state["message"], answers)
         decided = route(answers, kb_hit=kb_hit)
         detail = {"mode": self.mode, "message_id": message_id, "route": asdict(decided),
                   "answers": {k: a.reason for k, a in (answers or {}).items()}}
@@ -197,6 +195,20 @@ class JevTriage:
             self.db.kv_set(NS, f"shadow:{case_id}", {"route": asdict(decided), "at": now().isoformat()})
             return None
         return decided
+
+    def _verified_answer(self, case_id: str, message: str, answers: dict[str, J.Answer]) -> dict[str, Any] | None:
+        """A verified entry that answers the message (features.knowledge_answers): of the case's product, else the one
+        Jev named, and never another customer's."""
+        if not self.config.feature("knowledge_answers"):
+            return None
+        from .knowledge import best_verified_answer
+
+        with self.db.session() as s:
+            case = s.get(Case, case_id)
+            product, customer_id = (case.product_id, case.customer_id) if case is not None else (None, None)
+        if product is None and "product" in answers and p(answers, "names_product") > J.YES:
+            product = str(answers["product"].value)
+        return best_verified_answer(self.athena, message, product=product, customer_id=customer_id)
 
     def _standing_mark(self, case_id: str) -> Route | None:
         if self.mode != "on":

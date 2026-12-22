@@ -89,7 +89,7 @@ class Item:
 def _step_of_call(call: ModelCall) -> str:
     if call.purpose in ("jev", "triage"):
         return "sort"
-    if call.purpose in ("draft", "ask", "holding"):
+    if call.purpose in ("draft", "ask", "holding", "adapt"):
         return "draft"
     if call.purpose == "check":
         return "check"

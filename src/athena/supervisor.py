@@ -6,6 +6,7 @@ the table). Without an answer, every step is the plain rule."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -41,6 +42,7 @@ class Supervisor:
         self.config = config
         self.dispatcher = dispatcher
         self.org_id = config.organization_id
+        self.on_resolved: list[Callable[[str, str], Any]] = []  # (case id, actor), once resolved with evidence
         dispatcher.on_sent.append(self._on_sent)
         self.autosend = AutoSender(db, config, dispatcher)  # replies people let Athena send for them (features.auto_send)
         self.judge = judged.SupervisorJudge(db, config, jev)  # judgments only; answers nothing while its flag is off
@@ -92,6 +94,11 @@ class Supervisor:
             with self.db.session() as s:
                 c = s.get(Case, case_id)
                 c.status, c.closed_at = "closed", now()
+        for hook in self.on_resolved:
+            try:
+                hook(case_id, actor)
+            except Exception:  # a hook failing must never undo a resolution
+                log.exception("an on_resolved hook failed on %s", case_id)
         return case
 
     def _withdraw(self, s: Any, case_id: str, step: str, actor: str) -> list[dict[str, Any]]:

@@ -49,7 +49,8 @@ if TYPE_CHECKING:
     from ..runtime import Athena
 
 KINDS = {"faq": "FAQ", "procedure": "How-to", "known_issue": "Known issue", "limit": "Limit", "note": "Internal note",
-         "doc": "Document", "release": "Release note", "resolution": "Resolution", "policy": "Policy"}
+         "doc": "Document", "release": "Release note", "resolution": "Resolution", "policy": "Policy",
+         "answer": "Answer", "solved": "Solved ticket", "correction": "Correction"}
 WRITE_KINDS = ("faq", "procedure", "known_issue", "limit", "note")
 LIVE = ("verified", "proposed", "needs_review")
 TABS = (("all", "All"), ("verified", "Verified"), ("proposed", "Proposed"), ("internal", "Internal"), ("sources", "Sources"))

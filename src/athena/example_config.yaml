@@ -309,6 +309,8 @@ connectors:
 #   model_ledger: true     # record every model call's tokens and cost; each case shows its trace and total cost (see prices: below)
 #   jev_supervisor: true   # Jev judges follow-ups, replies after a fix, stalls and ready-to-close; code decides (needs jev)
 #   observability: true    # GET /metrics for Prometheus, quality scores in /api/metrics, alerts to the product's channel (see observability: below)
+#   knowledge_candidates: true  # sent answers, factual edits and solved tickets proposed as knowledge; a person verifies each one
+#   knowledge_answers: true  # with jev_triage: on, a verified answer is adapted for the customer instead of a full run (still approved by a person)
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.

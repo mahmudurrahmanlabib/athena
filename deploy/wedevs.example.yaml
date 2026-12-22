@@ -56,6 +56,8 @@ features:
   # model_ledger: true                 # #97: cost and trace per case
   # jev_supervisor: true               # #101: supervisor judgments from Jev (needs jev: true)
   # observability: true                # #108: /metrics, quality scores, alerts (needs ATHENA_METRICS_TOKEN; observability: in example_config.yaml)
+  # knowledge_candidates: true         # #107: sent answers and solved tickets proposed as knowledge, for a person to verify
+  # knowledge_answers: true            # #107, after jev_triage: on: a verified answer is adapted instead of a full run
 
 team:
   nudges_per_hour: 3

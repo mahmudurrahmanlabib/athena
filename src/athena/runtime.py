@@ -62,6 +62,8 @@ from .issues import Issues
 from .jev import Jev
 from .jev_triage import JevTriage
 from .knowledge import KnowledgeStore
+from .knowledge_answers import KnowledgeAnswers
+from .knowledge_candidates import KnowledgeCandidates
 from .knowledge_repo import KnowledgeRepo
 from .learning import Learning
 from .offhours import OffHours
@@ -198,6 +200,10 @@ class Athena:
         self.evals = EvalCapture(self)  # rejects and substantive edits kept as eval cases (features.eval_cases)
         self.dispatcher.on_sent.append(self.evals.on_sent)
         self.dispatcher.on_reject.append(self.evals.on_reject)
+        self.candidates = KnowledgeCandidates(self)  # sent answers and solved tickets proposed as knowledge (features.knowledge_candidates)
+        self.dispatcher.on_sent.append(self.candidates.on_sent)
+        self.supervisor.on_resolved.append(self.candidates.on_resolved)
+        self.kb_answers = KnowledgeAnswers(self)  # a verified answer adapted instead of a full run (features.knowledge_answers)
         for tool in self.learning.tools():
             self.toolbox.register(tool)
         # Read-only code_search and read_file over athena.yaml's product checkouts (feature: code_search); off, no tools
@@ -781,7 +787,12 @@ class Athena:
             if self.triage.follow(case_id, route):
                 return None  # marked spam or no reply needed: no Brain run, a person closes it
             if route.kind == "kb" and route.knowledge_id:
-                reason += f" A verified knowledge entry ({route.knowledge_id}) answers this: draft from it."
+                adapted = await self.kb_answers.draft(case_id, route.knowledge_id)
+                if adapted is not None:
+                    with self.db.session() as s:
+                        s.add(Message(case_id=case_id, direction="internal", author="athena", body=adapted.text))
+                    return adapted  # the answer waits for a person like any draft
+                reason += f" A verified knowledge entry ({route.knowledge_id}) may answer this: check it, and draft from it if it does."
         task = self._case_task(case_id, reason, snapshot=snapshot)
         run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
         routed = self._route(run_ctx, "draft", case_id, deep_triage=route is not None and route.model == "deep")

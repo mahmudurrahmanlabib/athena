@@ -62,10 +62,11 @@ class EvalCapture:
     def enabled(self) -> bool:
         return self.athena.config.feature("eval_cases")
 
-    def _scrub(self, text: str, names: list[str]) -> str:
+    def scrub(self, text: str, names: list[str]) -> str:
+        """Text without secrets, contact details or these names."""
         return forget_known(redact_personal(text or "", names=names))
 
-    def _state(self, case_id: str | None, before: datetime | None) -> tuple[dict[str, Any], list[str], str | None]:
+    def state(self, case_id: str | None, before: datetime | None) -> tuple[dict[str, Any], list[str], str | None]:
         """What the draft was written from: the latest customer message before it and a short thread. (state, the
         customer's names to scrub, product id)."""
         if not case_id:
@@ -81,10 +82,10 @@ class EvalCapture:
                 stmt = stmt.where(Message.created_at <= before)
             msgs = list(s.scalars(stmt.order_by(Message.created_at.desc()).limit(6)))
             latest = next((m for m in msgs if m.direction == "inbound"), None)
-            state = {"subject": self._scrub(case.title or "", names), "product": case.product or "",
-                     "message": self._scrub((latest.body if latest else "")[:4000], names),
+            state = {"subject": self.scrub(case.title or "", names), "product": case.product or "",
+                     "message": self.scrub((latest.body if latest else "")[:4000], names),
                      "thread": [{"from": "customer" if m.direction == "inbound" else "our team",
-                                 "text": self._scrub((m.body or "")[:1500], names)} for m in reversed(msgs)]}
+                                 "text": self.scrub((m.body or "")[:1500], names)} for m in reversed(msgs)]}
             return state, names, case.product_id
 
     def _save(self, row: EvalCase) -> EvalCase | None:
@@ -98,10 +99,10 @@ class EvalCapture:
     async def on_reject(self, draft: Draft, person: str, reason: str) -> EvalCase | None:
         if not self.enabled or draft.kind not in LEARNED_KINDS:
             return None
-        state, names, product_id = self._state(draft.case_id, draft.created_at)
+        state, names, product_id = self.state(draft.case_id, draft.created_at)
         return self._save(EvalCase(org_id=self.org_id, kind="reject", case_id=draft.case_id, product_id=product_id,
-                                   draft_id=draft.id, created_by=person, state=state, bad_draft=self._scrub(draft.body, names),
-                                   note=self._scrub(reason, names)[:2000], tags=["reject"]))
+                                   draft_id=draft.id, created_by=person, state=state, bad_draft=self.scrub(draft.body, names),
+                                   note=self.scrub(reason, names)[:2000], tags=["reject"]))
 
     async def on_sent(self, draft: Draft) -> EvalCase | None:
         """A sent draft a person changed substantively from Athena's: Athena's revision is the bad draft, the sent text
@@ -112,8 +113,8 @@ class EvalCapture:
         original = chain[-1]
         if len(chain) == 1 or original.body.strip() == draft.body.strip():
             return None
-        state, names, product_id = self._state(draft.case_id, original.created_at)
-        before, after = self._scrub(original.body, names), self._scrub(draft.body, names)
+        state, names, product_id = self.state(draft.case_id, original.created_at)
+        before, after = self.scrub(original.body, names), self.scrub(draft.body, names)
         similarity = round(difflib.SequenceMatcher(None, before, after).ratio(), 3)
         tags = classify(before, after)
         if similarity >= SUBSTANTIVE and not {"factual", "policy"} & set(tags):
