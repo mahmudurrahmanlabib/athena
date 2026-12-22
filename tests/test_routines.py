@@ -135,6 +135,7 @@ async def test_follow_ups_are_skipped_for_a_switched_off_project(athena):
 
 
 async def test_acknowledgment_follows_the_project_switch(athena):
+    athena.config.policy.auto_acknowledge = True
     klasio, _ = _ids(athena)
     routines.set_switches(athena, klasio, {"ack": False}, by="lead")
     k = _case(athena, klasio)

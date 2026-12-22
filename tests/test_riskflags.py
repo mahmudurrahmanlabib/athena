@@ -90,6 +90,7 @@ async def test_flags_never_change_what_is_sent(tmp_path):
     flagged, flagged_desk = build(tmp_path / "flagged")
     body = "My lawyer will hear about this. I'm switching to another provider and want a refund."
     for athena in (plain, flagged):
+        athena.config.policy.auto_acknowledge = True
         case_id = (await athena.ingest(message_event(body=body, product="Klasio"))).case_id
         await athena.riskflags.tick()
         athena.dispatcher.create_draft(kind="reply", body="We're on it.", case_id=case_id)

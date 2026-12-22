@@ -233,7 +233,7 @@ HELP: dict[str, str] = {
     "policy.human_approval_from": "Actions at or above this level wait for a person. 3 = individual customer replies.",
     "policy.auto_allowed_up_to": "The highest level Athena performs on her own. 2 = templated acks, internal tasks.",
     "policy.approval_ttl_hours": "Unanswered approval requests expire after this long.",
-    "policy.auto_acknowledge": "With SLA warnings on: when a ticket reaches its target and nobody has replied, send the acknowledgment as the case owner, and a second short reply when it's overdue. Without them: a templated acknowledgment as soon as a case arrives.",
+    "policy.auto_acknowledge": "With SLA warnings on: when a ticket reaches its target and nobody has replied, send the acknowledgment as the case owner, and a second short reply when it's overdue. Without them: a templated acknowledgment as soon as a case arrives. Off unless you turn it on, because these messages reach the customer without a person reading them.",
     "policy.acknowledgment_template": "{customer_name}, {case_id} and {team_name} are filled in.",
     "policy.team_name": "How customer messages are signed.",
     "policy.followups_require_approval": "Follow-ups to quiet customers wait for a person.",

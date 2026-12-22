@@ -99,7 +99,8 @@ class PolicyConfig(BaseModel):
     # Highest level Athena may perform without anyone (L2 = templated acks, internal tasks).
     auto_allowed_up_to: int = 2
     approval_ttl_hours: float = 48
-    auto_acknowledge: bool = True
+    # Off since issue #51: an acknowledgment reaches a customer without a person reading it, so an install asks for it.
+    auto_acknowledge: bool = False
     acknowledgment_template: str = (
         "Hi {customer_name},\n\nThanks for reaching out. We've received your request "
         "(reference {case_id}) and are looking into it now. We'll follow up as soon as we "

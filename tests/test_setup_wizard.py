@@ -264,6 +264,8 @@ def test_workspace_org_time_zone_and_approval_defaults(admin):
     athena = admin.athena
     page = admin.get("/setup/workspace").text
     assert "How far Athena goes alone" in page and 'name="templated_on_own"' in page and "Add a second Admin" in page
+    [ack] = re.findall(r'<input[^>]*name="auto_acknowledge"[^>]*>', page)
+    assert "checked" not in ack and "Off unless you turn it on" in page  # issue #51: a person opts in
     r = admin.post("/setup/organization", data={"token": admin.csrf, "organization_name": "weDevs", "team_name": "Night Owls",
                                                 "timezone": "Mars/Olympus", "approvals": "1"}, follow_redirects=False)
     assert "isn%27t%20a%20time%20zone" in r.headers["location"]

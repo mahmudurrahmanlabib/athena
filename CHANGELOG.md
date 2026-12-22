@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Automatic acknowledgments are off by default (issue #51)
+
+- **`policy.auto_acknowledge` now defaults to `false`.** A fresh install sends no customer anything a person hasn't read. **If you never set it and relied on the acknowledgment, add `auto_acknowledge: true` under `policy:`** (or tick *Acknowledge new cases* in setup). A value already in `athena.yaml`, or saved in the wizard or in Settings, is kept.
+- **What else follows it:** with `owner_sla`, the late acknowledgment and the "still working on it" reply go out only with it on; the warnings to the team are unchanged. With `off_hours`, the acknowledgment at intake needs it; the checked holding reply has its own switch (`off_hours.holding_reply`) and is unchanged.
+
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 
 Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.

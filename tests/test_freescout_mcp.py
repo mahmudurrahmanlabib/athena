@@ -109,6 +109,7 @@ def test_has_no_webhook():
 
 async def test_polled_cases_get_their_ack_as_a_freescout_draft(tmp_path):
     athena = Athena(make_config(tmp_path, connectors=[helpdesk_config()]), client=FakeClient([]))
+    athena.config.policy.auto_acknowledge = True
     await athena.start()
     try:
         assert await athena.poll_connectors(force=True) == 4  # three customer messages and the team's reply on #107

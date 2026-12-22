@@ -1315,6 +1315,7 @@ def test_settings_webhooks_is_closed_to_those_without_the_connections_permission
 
 
 def test_the_recheck_never_reads_the_helpdesk_for_a_webhook_case_and_never_takes_it_as_gone(athena, client):
+    athena.config.policy.auto_acknowledge = True
     import asyncio
 
     from athena.events import InboundEvent

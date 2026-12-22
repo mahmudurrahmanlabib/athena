@@ -52,7 +52,7 @@ model:
 policy:
   human_approval_from: 3          # L3+ (individual customer messages, production changes) waits for a human
   auto_allowed_up_to: 2           # L2 (templated acks, engineering tickets, team notices) runs by policy
-  auto_acknowledge: true
+  auto_acknowledge: false         # true: a templated "we've received your request" goes out with nobody reading it first
   # team_name: Your Company Support
   followups_require_approval: true
   first_followup_hours: 24
