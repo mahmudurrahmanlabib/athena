@@ -64,6 +64,8 @@ change settings or behavior, and its entry says how.
 
 ### Changed
 
+- **Add an agent** offers Antigravity (`agy acp`) in place of Gemini CLI, which Google has moved to it. An agent already
+  set up with `AGENT_GEMINI_COMMAND` keeps working.
 - The Python package, the command, the systemd service and the install script's paths are all named `agentwebui`:
   run `agentwebui` (and `agentwebui backup`), and the install script uses `/opt/agentwebui`, `/etc/agentwebui` and
   `/var/lib/agentwebui`. Browser settings, sign-ins and `.env` settings are unchanged. Docker setups need nothing: the
