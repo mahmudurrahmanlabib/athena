@@ -177,8 +177,8 @@ export const Attention = () => html`<span class="pill warn" title="Needs attenti
 export const Level = ({ level }) => html`<span class=${cx('pill', level >= 5 ? 'bad' : level >= 4 ? 'warn' : 'ac')}
   title=${`Needs a reviewer cleared for L${level}`}>L${level}</span>`;
 export function Confidence({ value }) {
-  if (value == null) return null;
-  const pct = Math.round(Number(value) * 100);
+  if (typeof value !== 'number' || !(value >= 0 && value <= 1)) return null; // no usable number: a model may send 82 or "high"
+  const pct = Math.round(value * 100);
   return html`<span class=${cx('pill', pct >= 80 ? 'ok' : pct >= 50 ? 'warn' : 'bad')} title="Athena’s confidence in this draft">${pct}% confident</span>`;
 }
 
@@ -302,7 +302,7 @@ export const LevelWords = ({ level, words }) => html`<span class="ath-level"><sp
 
 // One evidence item: a plain line (a web address is its own link), or an external agent's {claim, source, link, checked}.
 const evidenceItem = (e) => (e && typeof e === 'object' && !Array.isArray(e) && 'claim' in e
-  ? { text: show(e.claim), url: webUrl(e.link), source: e.source || null, checked: typeof e.checked === 'boolean' ? e.checked : null }
+  ? { text: show(e.claim), url: webUrl(e.link), source: e.source ? show(e.source) : null, checked: typeof e.checked === 'boolean' ? e.checked : null }
   : { text: show(e), url: webUrl(e), source: null, checked: null });
 
 // A link's words are its own host and path: the claim beside it is a model's and could name another site. An address

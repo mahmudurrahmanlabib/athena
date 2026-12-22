@@ -66,6 +66,7 @@ TEACH_ACTION = "athena_teach"  # the Teach Athena button: "<saved answer>" or "<
 TEACH_NS = "chat_answers"  # kv: answers the button can propose, scrubbed, kept TEACH_KEEP
 TEACH_KEEP = timedelta(days=30)
 ASK_COST_PER_DAY = 2.00  # US dollars per person (ask_cost_per_day_usd, features.slack_ask_budget)
+MAX_NOTE = 2000  # characters of the reviewer note on a card: what comes after it has to fit too
 BUTTON_TEXT = 2800  # Slack shows this much text above a button; a longer answer gets its button in a message of its own
 SMALL_TALK = "Hi! Ask me about a case or a product, or try `status`, `inbox` or `approvals`."
 ON_THE_CARD = ("I can't approve or reject from a message. Press **Approve** or **Reject** on the draft's card, so what goes out is "
@@ -409,9 +410,9 @@ class ChatBot(Connector):
     def card_text(self, draft: dict[str, Any]) -> tuple[str, str]:
         """(summary, body) of an approval card, made safe for a team channel."""
         summary = (f"**{self.escape(self.headline(draft))}**\n"
-                   f"Case: {self.escape(private(draft.get('case_title') or draft.get('case_id') or '-'))}\n"
+                   f"Case: {self.escape(evidence.clip(private(draft.get('case_title') or draft.get('case_id') or '-'), 300))}\n"
                    f"{self.escape(sure) + chr(10) if (sure := evidence.confidence_line(draft)) else ''}"
-                   f"Reviewer note: {self.escape(private(draft.get('internal_summary') or '-'))}")
+                   f"Reviewer note: {self.escape(evidence.clip(private(draft.get('internal_summary') or '-'), MAX_NOTE))}")
         from .. import verification  # it imports the dispatcher, which imports the connectors
 
         if checked := verification.card_line(draft.get("verification")):  # the claim check (features.draft_verification)
@@ -436,7 +437,7 @@ class ChatBot(Connector):
     def evidence_block(self, draft: dict[str, Any], limit: int) -> tuple[str, str] | None:
         """(title, lines) of the strongest evidence, ready to post as it is: after the reply, above the buttons."""
         shown = evidence.lines(draft.get("evidence"), hide=private, limit=limit, plain=self.plain, link=self.web_link)
-        return (f"Evidence ({len(evidence.rows(draft.get('evidence')))})", "\n".join(shown)) if shown else None
+        return (f"Evidence ({evidence.count(draft.get('evidence'))})", "\n".join(shown)) if shown else None
 
     async def decision(self, user: str, verb: str, draft_id: str, revision: int, note: str = "",
                        content_hash: str = "") -> tuple[bool, str]:

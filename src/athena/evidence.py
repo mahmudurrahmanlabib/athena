@@ -16,7 +16,7 @@ import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, unquote_plus, urlsplit
 
 from .investigations import evidence_view, is_web_link
 
@@ -27,6 +27,8 @@ MAX_LINK = 500  # a longer address stays in the console: cut, it would lead some
 MAX_LABEL = 60
 _MORE = 70  # room kept for the "and N more" line
 
+# Characters that show nothing but aren't in the "format" category: fillers, variation selectors, blank braille.
+_UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]")
 _JOINERS = re.compile(r"(?<=[\x00-\x7f])[\u200c\u200d]+|[\u200c\u200d]+(?=[\x00-\x7f])")
 _ADDRESS = re.compile(r"https?://\S+", re.I)
 _OTHER_SCHEME = re.compile(r"(?i)\b(?!https?:)([a-z][a-z0-9+.-]*:)(?=//)")
@@ -53,11 +55,28 @@ def clean(text: Any) -> str:
     """One line without control, invisible or text-reversing characters. The joiners Bengali and Persian need stay."""
     kept = "".join(" " if (kind := unicodedata.category(c)) == "Cc" else "" if kind == "Cs" or (kind == "Cf" and c not in "\u200c\u200d") else c
                    for c in str(text or ""))
-    return " ".join(_JOINERS.sub("", kept).split())
+    return " ".join(_JOINERS.sub("", _UNSEEN.sub("", kept)).split())
+
+
+def _folded(text: Any) -> str:
+    """clean() for text that leaves the console, with look-alike forms (＠, １) made plain and marks stacked on ASCII dropped:
+    both would keep an address readable to people and unseen by `hide`."""
+    out = ""
+    for c in clean(unicodedata.normalize("NFKC", clean(text))):
+        if not (out and out[-1].isascii() and unicodedata.category(c) in ("Mn", "Me")):
+            out += c
+    return out
 
 
 def clip(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+    """At most `limit` characters. A web address is never cut: https://evil.com.good.example would become https://evil.com."""
+    if len(text) <= limit:
+        return text
+    kept = text[:limit - 1]
+    start = kept.rfind(" ") + 1
+    if start and "." in text[start:].split(" ", 1)[0]:
+        kept = kept[:start]
+    return kept.rstrip() + "…"
 
 
 def web_link(url: Any, hide: Hide = as_is) -> tuple[str, str] | None:
@@ -73,13 +92,16 @@ def web_link(url: Any, hide: Hide = as_is) -> tuple[str, str] | None:
         return None
     if "@" in parts.netloc or not _HOST.fullmatch(host):  # https://bank.example@evil.example leads to evil.example
         return None
-    once = unquote(url)
-    if any(hide(x) != x for x in (url, once, unquote(once))):
+    readings = {url}
+    for _ in range(3):  # encoded more than once, and "+" is a space in a query
+        readings |= {decode(x) for x in readings for decode in (unquote, unquote_plus)}
+    if any(hide(seen) != seen for seen in map(_folded, readings)):
         return None
     site = host + (f":{port}" if port is not None else "")
     path = quote(parts.path, safe="/%:;,=+$&!'~*")
     rest = "".join(mark + quote(part, safe="/%:;,=+$&!'~*?") for mark, part in (("?", parts.query), ("#", parts.fragment)) if part)
-    return f"{parts.scheme}://{site}{path}{rest}", clip((site + path).rstrip("/"), MAX_LABEL)
+    words = (site + path).rstrip("/")
+    return f"{parts.scheme}://{site}{path}{rest}", words if len(words) <= MAX_LABEL else words[:MAX_LABEL - 1] + "…"
 
 
 @dataclass(frozen=True)
@@ -94,11 +116,16 @@ class Shown:
 
 
 def _outside(text: Any, hide: Hide, limit: int) -> str:
-    """Text for a chat or a note. Contact details go before it is cut, so half an address can't slip through."""
+    """Text for a chat or a note. Contact details go before it is cut, so half an address can't slip through. A chat app
+    makes its own link of an address in it, so the address follows web_link()'s rules too."""
     def address(m: re.Match[str]) -> str:
-        return m.group(0) if web_link(m.group(0).rstrip(".,;:!?)]'*_~"), hide) else _LEFT_OUT
+        given = m.group(0).rstrip(".,;:!?)]'*_~")
+        link = web_link(given, hide)
+        if link is None:
+            return _LEFT_OUT
+        return m.group(0) if (urlsplit(given).hostname or "").isascii() else link[0] + m.group(0)[len(given):]
 
-    said = _OTHER_SCHEME.sub("\\1\u200b", _ADDRESS.sub(address, hide(clean(text))))
+    said = _OTHER_SCHEME.sub("\\1\u200b", hide(_ADDRESS.sub(address, _folded(text))))
     return clip(said, limit).replace("@", "@\u200b")
 
 
@@ -107,17 +134,21 @@ def rows(evidence: Any) -> list[Shown]:
     return [r for r in (_row(e, as_is, console=True) for e in as_list(evidence)) if r is not None]
 
 
+def count(evidence: Any) -> int:
+    """How many items there are to show, on every surface."""
+    return len(rows(evidence))
+
+
 def _row(item: Any, hide: Hide, *, console: bool = False) -> Shown | None:
     view = evidence_view(item)
     link = web_link(view["url"], hide)
     given = view["url"] or (item.get("link") if isinstance(item, dict) and "claim" in item else None)
     text, source = view["text"], view["source"]
-    if link and view["url"] == view["text"]:
-        text = ""  # the line is only an address
+    if view["url"] == view["text"] and (link or not console):
+        text = ""  # the line is only an address: shown as the link, or as "link left out"
     claim, source = (clean(text), clean(source)) if console else (_outside(text, hide, MAX_CLAIM), _outside(source, hide, MAX_SOURCE))
-    if not (claim or source or link):
-        return None
-    return Shown(claim, source, link, view["checked"], left_out=bool(given) and link is None)
+    left_out = bool(given) and link is None
+    return Shown(claim, source, link, view["checked"], left_out) if claim or source or link or left_out else None
 
 
 def _strength(row: Shown) -> int:
@@ -140,7 +171,8 @@ def lines(evidence: Any, *, hide: Hide, limit: int, plain: Callable[[str], str] 
         text = bullet + state + plain(row.claim)
         if row.source:
             text += f" (source: {plain(row.source)})" if row.claim else f"source: {plain(row.source)}"
-        full = text + (f"{' · ' if row.claim or row.source else ''}{link(*row.link)}" if row.link else " · link left out" if row.left_out else "")
+        address = link(*row.link) if row.link else "link left out" if row.left_out else ""
+        full = text + (" · " if address and (row.claim or row.source) else "") + address
         if size(full) + 1 > left and row.link and (row.claim or row.source):
             full = f"{text} · link in the console"
         if size(full) + 1 > left:
@@ -151,7 +183,7 @@ def lines(evidence: Any, *, hide: Hide, limit: int, plain: Callable[[str], str] 
         unchecked = sum(r.checked is False for r in rest)
         out.append(f"…and {len(rest)} more in the console" + (f" ({unchecked} not checked)" if unchecked else "")
                    if out else f"{len(rest)} item{'s' if len(rest) != 1 else ''}: see the console")
-    return out
+    return out if sum(size(x) + 1 for x in out) <= limit + 1 else []
 
 
 def percent(confidence: Any) -> str | None:
@@ -163,9 +195,12 @@ def percent(confidence: Any) -> str | None:
 
 def confidence_line(draft: Mapping[str, Any]) -> str:
     """How sure the writer is, in words, for a described draft; empty when the draft has neither confidence nor evidence."""
-    sure, given = percent(draft.get("confidence")), as_list(draft.get("evidence"))
+    sure, given = percent(draft.get("confidence")), count(draft.get("evidence"))
     if sure is None:
         return "Confidence: not given" if given else ""
-    before = percent((draft.get("verification") or {}).get("capped_from"))
-    line = f"Confidence: {sure} " + (f"(lowered from {before} by the claim check)" if before else "(the writer's own estimate)")
+    check = draft.get("verification") or {}
+    before = percent(check.get("capped_from"))
+    whose = (f"lowered from {before} by the claim check" if before else
+             "set by the claim check; the writer gave none" if check.get("capped") else "the writer's own estimate")
+    line = f"Confidence: {sure} ({whose})"
     return line if given else f"{line}. No evidence was given."

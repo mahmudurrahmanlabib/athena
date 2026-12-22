@@ -15,6 +15,7 @@ from athena.connectors.chat_bot import private
 from athena.connectors.mattermost import Mattermost
 from athena.connectors.slack import Slack
 from athena.connectors.telegram import Telegram, units, web_address
+from athena.db import Draft
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -247,3 +248,92 @@ async def test_the_web_card_shows_the_same_evidence_and_names_each_links_site(de
     assert 'The official docs <a href="https://evil.example/e" target="_blank" rel="noopener noreferrer">evil.example/e</a>' in text
     assert 'href="https://good.example@' not in text and "&lt;b&gt;last" in text
     assert text.index("<textarea") < text.index("Evidence (7)") < text.index(">Approve r1")
+
+
+# ----- found in review ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("link", ["https://crm.example.com/s?q=%2B880+1712-345678", "https://crm.example.com/s?q=(555)+123-4567",
+                                  "https://crm.example.com/s?q=%252B880%2B1712-345678", "https://crm.example.com/?q=priya@\u034fexample.com",
+                                  "https://crm.example.com/?q=priya%40%CD%8Fexample.com", "https://crm.example.com/?q=priya%EF%BC%A0example.com"])
+async def test_a_link_with_contact_details_written_another_way_is_left_out(desk, link):
+    for app, shown in (await cards(desk, draft(desk, [{"claim": "CRM lookup", "link": link}]))).items():
+        assert shown.count("link left out") == 1 and "crm.example.com" not in shown, app
+
+
+@pytest.mark.parametrize("odd", ["priya@\u034fexample.com", "priya@\ufe0fexample.com", "priya\uff20example.com", "priya@e\u0332xample.com",
+                                 "priya@\u3164example.com", "+880 1712\u034f-345678", "sk-ant-\u034f12345678901234567890"])
+async def test_characters_that_split_an_address_only_for_the_computer_do_not_save_it(desk, odd):
+    for app, shown in (await cards(desk, draft(desk, [f"See {odd} now", {"claim": "x", "source": odd}]))).items():
+        assert not any(part in shown for part in ("priya", "xample.com now", "xample.com)", "345678")), (app, ascii(shown))
+
+
+async def test_an_address_inside_a_claim_shows_its_real_site_and_is_never_cut(desk):
+    long = "a" * 202 + " https://evil.example.com.trusted.example/ok"
+    for app, shown in (await cards(desk, draft(desk, ["Check https://p\u0430ypal.com/login.", long, long.replace("https://", "")]))).items():
+        assert "https://xn--pypal-4ve.com/login" in shown and "p\u0430ypal" not in shown, app
+        assert "evil" not in shown, app
+
+
+def test_bengali_and_plain_words_come_through_unchanged():
+    words = "গ্রাহক ২.৩.০ চালাচ্ছেন, café à la carte"
+    assert evidence.lines([words], hide=private, limit=500) == ["• " + words]
+
+
+async def test_a_full_telegram_card_keeps_its_evidence_and_its_links_whole(desk):
+    for body in range(2300, 2520, 7):
+        d = draft(desk, ["a"] * 5, body="b" * body, note="n" * 300, case_title="t" * 400, model="m" * 900,
+                  case_link={"url": "https://desk.example.com/1", "title": "Open", "label": "#1"})
+        bot, sent = Telegram("tg", {"bot_token": "1:fake", "team_chat_ids": [-1]}, desk.ctx), []
+
+        async def call(method: str, _sent: list[Any] = sent, **payload: Any) -> None:
+            _sent.append(payload)
+
+        bot._call = call  # type: ignore[method-assign]
+        await bot.notify("x" * 900, draft=d, kind="approval")
+        text = sent[0]["text"]
+        assert text.endswith(f"{d['console_url']}\nOpen #1: https://desk.example.com/1") and "Evidence (5):" in text
+
+
+def test_a_long_note_cannot_push_the_reply_off_a_mattermost_card(desk):
+    d = draft(desk, ["a"], note="[]" * 2000)
+    text = mattermost(desk, d)["text"]
+    assert "please update to 2.3.1" in text and text.endswith(f"[Edit in console]({d['console_url']})") and len(text) <= 7000
+
+
+@pytest.mark.parametrize("url", ["https://athena_prod.example.com/", "https://-bad.example.com/", "https://bad.co-/", "https://athena.example.com../",
+                                 "https://224.0.0.1/"])
+def test_a_host_telegram_would_refuse_gets_no_edit_button(url):
+    assert not web_address(url) and web_address("https://athena.example.com./")
+
+
+async def test_a_telegram_card_without_a_body_or_console_link_still_arrives(desk):
+    sent = await telegram(desk, draft(desk, ["a"]) | {"body": None, "console_url": None})
+    assert len(sent["reply_markup"]["inline_keyboard"]) == 1 and "None" not in sent["text"]
+
+
+async def test_evidence_stored_as_one_line_or_one_item_is_read_whole_everywhere(desk):
+    case_id = (await desk.ingest(message_event())).case_id
+    for stored in ("kb_0123456789ab: Clear the cache", {"claim": "kb_0123456789ab: Clear the cache"}):
+        d = desk.dispatcher.create_draft(kind="reply", body="Hello", case_id=case_id, evidence=[], confidence=0.8)
+        with desk.db.session() as s:
+            s.get(Draft, d.id).evidence = stored  # as an older version could store it
+        with TestClient(create_app(desk, run_loop=False)) as c:
+            rows = c.get("/api/approvals", auth=("lead", "lead-token")).json()["drafts"]
+        [row] = [r for r in rows if r["id"] == d.id]
+        assert [e["text"] for e in row["sources"]["evidence"]] == ["kb_0123456789ab: Clear the cache"]
+        assert [k["id"] for k in row["sources"]["knowledge"]] == ["kb_0123456789ab"]
+
+
+def test_confidence_says_whose_number_it_is_and_ignores_blank_evidence():
+    assert evidence.confidence_line({"confidence": 0.5, "evidence": ["a"], "verification": {"capped_from": None, "capped": True}}) == \
+        "Confidence: 50% (set by the claim check; the writer gave none)"
+    assert evidence.confidence_line({"confidence": 0.82, "evidence": ["", {"claim": " "}]}).endswith("No evidence was given.")
+    assert evidence.confidence_line({"confidence": None, "evidence": [""]}) == ""
+
+
+async def test_the_number_in_the_title_counts_a_link_that_was_left_out_and_says_so_once(desk):
+    d = draft(desk, [{"claim": "", "link": "https://crm.example.com/?q=priya@example.com"}, "https://crm.example.com/?q=priya%40example.com", "Fixed"])
+    for app, shown in (await cards(desk, d)).items():
+        assert shown.count("• ") == 3 and shown.count("• link left out") == shown.count("left out") == 2, (app, shown)
+    assert "Evidence (3)" in slack(desk, d)[2]["text"]["text"]

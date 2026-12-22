@@ -19,6 +19,7 @@ log = logging.getLogger("athena.telegram")
 
 MAX_TEXT = 4000  # Telegram's limit is 4096, counted as units() does
 MAX_REPLY = 2500
+_DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
 _LOCAL = (".local", ".localhost", ".localdomain", ".internal", ".lan", ".home.arpa", ".test", ".invalid")
 
 
@@ -27,16 +28,22 @@ def web_address(url: str) -> bool:
     for a local one (http://localhost:8080) or a broken one."""
     try:
         parts = urlsplit(url or "")
-        host = (parts.hostname or "").rstrip(".")
+        host = (parts.hostname or "").removesuffix(".")
         port = parts.port
     except ValueError:
         return False
     if parts.scheme not in ("http", "https") or "@" in parts.netloc or port == 0 or not url.isprintable() or " " in url:
         return False
     try:
-        return ipaddress.ip_address(host).is_global
+        ip = ipaddress.ip_address(host)
+        return ip.is_global and not ip.is_multicast
     except ValueError:
-        return re.fullmatch(r"(?:[\w-]+\.)+[^\W\d][\w-]+", host) is not None and not host.endswith(_LOCAL)
+        pass
+    try:
+        host = host.encode("idna").decode()
+    except ValueError:
+        return False
+    return _DOMAIN.fullmatch(host) is not None and not host.endswith(_LOCAL)
 
 
 def units(text: str) -> int:
@@ -52,30 +59,33 @@ def cut(text: str, limit: int) -> str:
 
 
 def card_text(text: str, draft: dict[str, Any]) -> str:
-    """An approval card in one message. The headline, confidence, links and reply have their room first. The evidence and
-    the reviewer note share what is left, so neither can push the reply off the card."""
+    """An approval card in one message. The headline, confidence, links and reply have their room first, less a line each for
+    the evidence and the reviewer note, which share what is left: neither can push the reply or the links off the card."""
     from .. import verification
     from .chat_bot import private
 
     title = cut(private(str(draft.get("case_title") or draft.get("case_id") or "-")), 300)
     sure = evidence.confidence_line(draft)
     top = f"{cut(text, 600)}\n\nCase: {title}" + (f"\n{sure}" if sure else "")
-    links = str(draft["console_url"])
+    links = str(draft.get("console_url") or "")
     if (link := draft.get("case_link")) and str(link.get("url") or "").startswith("http"):  # round 10
-        links += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
+        more = f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
+        links += more if units(more) <= 400 else ""  # cut, it would lead somewhere else
     checked = verification.card_line(draft.get("verification"))  # the claim check (features.draft_verification)
     about = [private(checked)] if checked else []
     about += [f"Written by: {draft['model']}"] if draft.get("model") else []  # features.model_routing
     about += [str(draft["judgments"])] if draft.get("judgments") else []  # features.jev_supervisor
     extra = cut("".join(f"\n{x}" for x in about), 500)
-    body = cut(private(draft["body"]), MAX_REPLY)
+    found = evidence.count(draft.get("evidence"))
+    room = MAX_TEXT - units(f"{top}\nReviewer note: {extra}\n\n---\n\n---\n{links}") - (170 if found else 60)
+    body = cut(private(str(draft.get("body") or "")), max(min(MAX_REPLY, room), 0))
     note = private(str(draft.get("internal_summary") or "-"))
     frame = f"{top}\nReviewer note: {extra}\n\n---\n{body}\n---\n{links}"
     left = MAX_TEXT - units(frame)
     shown = evidence.lines(draft.get("evidence"), hide=private, limit=max(min(900, left - min(units(note), left // 2) - 30), 0), size=units)
-    found = f"Evidence ({len(evidence.rows(draft.get('evidence')))}):\n" + "\n".join(shown) + "\n\n" if shown else ""
-    note = cut(note, max(left - units(found), 1))
-    return f"{top}\nReviewer note: {note}{extra}\n\n---\n{body}\n---\n{found}{links}"
+    listed = f"Evidence ({found}):\n" + "\n".join(shown) + "\n\n" if shown else ""
+    note = cut(note, max(left - units(listed), 1))
+    return f"{top}\nReviewer note: {note}{extra}\n\n---\n{body}\n---\n{listed}{links}"
 
 
 @register
@@ -131,7 +141,7 @@ class Telegram(Connector):
                 {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"},
                 {"text": "✖️ Reject", "callback_data": f"r:{key}"},
             ]]}
-            if web_address(draft["console_url"]):  # as on Slack's card: editing happens in the console
+            if web_address(str(draft.get("console_url") or "")):  # as on Slack's card: editing happens in the console
                 markup["inline_keyboard"].append([{"text": "✏️ Edit in console", "url": draft["console_url"]}])
         elif case and (link := case.get("link")) and str(link.get("url") or "").startswith("http"):  # round 10
             text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
