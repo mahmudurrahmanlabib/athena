@@ -47,7 +47,7 @@ SOURCES: dict[str, dict[str, str]] = {
 # Rows about the customer or their conversation: deleted with the case (or the customer).
 DELETE = ("messages", "events", "drafts", "approvals", "outbound", "scheduled_jobs", "dev_issues", "agent_runs", "auto_sends",
           "csat_responses", "review_invites", "case_flags", "webhook_deliveries", "post_queue", "knowledge",
-          "pages")
+          "pages", "queued_actions")
 # Rows that point at a case but aren't about the customer: they lose the link instead of being deleted. Draft edits are
 # scrubbed of personal data when stored and are the team's learning signal. Model calls keep their cost for the team's spend.
 UNLINK_ONLY = ("releases", "vuln_items", "product_proposals", "draft_edits", "eval_cases", "model_calls")

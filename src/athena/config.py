@@ -285,8 +285,8 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "code_search": ("setting:code.checkouts",),
     "jev": ("jev_key",),
     "pager": ("pager_ladder",),
-    "eval_cases": (),
     "off_hours": (),
+    "eval_cases": (),
     "model_routing": ("team_ai", "setting:routing"),
     "model_ledger": (),
 }

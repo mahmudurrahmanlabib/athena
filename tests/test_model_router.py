@@ -29,7 +29,7 @@ PRODUCTS = ["FlyWP", "FlyCommerce", "Klasio"]
 def build(tmp_path, *, routing: bool = True, flag: bool = True, scripts: dict[str, list[Any]] | None = None,
           **overrides: Any) -> tuple[Athena, dict[str, FakeClient]]:
     """An install with the main model (`default`), `sonnet` and `opus`, each on its own fake client."""
-    cfg = make_config(tmp_path, models=[SONNET, OPUS], features={"model_routing": flag, **overrides.pop("features", {})},
+    cfg = make_config(tmp_path, models=overrides.pop("models", [SONNET, OPUS]), features={"model_routing": flag, **overrides.pop("features", {})},
                       routing=RoutingConfig() if routing else None, **overrides)
     scripts = scripts or {}
     clients = {mid: FakeClient(scripts.get(mid, [])) for mid in ("default", "sonnet", "opus")}
