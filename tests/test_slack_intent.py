@@ -381,3 +381,24 @@ async def test_mattermost_teaches_in_the_answers_thread(tmp_path, monkeypatch):
     await bot.on_action(user="mmlead", action_id=TEACH_ACTION, value=key, channel="chsupport", message_id="reply9", thread=None, trigger=None)
     assert [k.source for k in entries(athena)] == ["chat:mattermost"]
     assert "proposed this as knowledge" in posts[-1][0] and posts[-1][1] == "root1"  # a reply can't be a thread's root there
+
+
+async def test_an_internal_entry_in_a_channel_is_shown_to_the_asker_only(tmp_path, monkeypatch):
+    athena, bot, fake = build(tmp_path, monkeypatch, intent="question")
+    learn(athena, visibility="internal", answer="INTERNAL: use the break-glass account on web-3.")
+    await send(bot, mention(QUESTION, thread=None))
+    said = [(m, b.get("user")) for m, b in fake.calls if "break-glass" in str(b.get("text"))]
+    assert said == [("chat.postEphemeral", "ULEAD")]
+
+
+async def test_teach_leaves_out_the_customers_an_answer_names(tmp_path, monkeypatch):
+    from athena.db import Customer
+
+    athena, bot, fake = build(tmp_path, monkeypatch, intent="question", script=[response(text_block(
+        "Jane Doe runs PHP 7.4 on the staging site. Jane asked twice how to move it to PHP 8.3 from Settings."))])
+    with athena.db.session() as s:
+        s.add(Customer(org_id=athena.config.organization_id, name="Jane Doe", email="jane@example.com"))
+    await send(bot, mention("what did Jane Doe ask us last week?", thread=None))
+    await click(bot, "ULEAD", TEACH_ACTION, teach_value(fake))
+    [k] = entries(athena)
+    assert "Jane" not in k.title + k.body and "Doe" not in k.title + k.body and "PHP 8.3" in k.body

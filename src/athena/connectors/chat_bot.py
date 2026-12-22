@@ -624,7 +624,7 @@ class ChatBot(Connector):
     async def answer_from_knowledge(self, msg: ChatMessage, who: Any, asker: str, case_id: str | None, reply_in: str | None) -> bool:
         """features.slack_knowledge_first: a verified entry answers the question, word for word and named as such. Only of
         products the asker may see (the thread's case's product when it has one), never one customer's own entry, and
-        internal entries only for people Athena knows. False when none does."""
+        internal entries only for people Athena knows, and in a channel only they see it. False when none does."""
         from ..knowledge import best_verified_answer
         from ..scope import scope_for
 
@@ -645,7 +645,11 @@ class ChatBot(Connector):
         self.ctx.db.audit(self.ctx.config.organization_id, asker, "ask.answered_from_kb", case_id, knowledge_id=hit["id"], score=hit["score"],
                           via=self.surface)
         shown = text if msg.dm and who is not None else private(text)
-        await self.post(msg.channel, self.markup(self.escape(shown)[:12000]), thread=reply_in)
+        shown = self.markup(self.escape(shown)[:12000])
+        if hit.get("visibility") == "internal" and not msg.dm:  # the channel may hold guests and people without this product
+            await self.ephemeral(msg.channel, msg.user, shown, thread=reply_in)
+        else:
+            await self.post(msg.channel, shown, thread=reply_in)
         return True
 
     def _case_product(self, case_id: str | None, scope: Any) -> str | None:

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 
 from . import ledger, model_health, product_voice
-from .db import AgentRun, Case, Database, Draft, Knowledge, Outbound, now
+from .db import AgentRun, Case, Database, Draft, Knowledge, Message, Outbound, now
 from .knowledge import qa_parts
 from .policy import Level
 from .providers import BrainUnavailable, NullListener, Provider, RunRequest, RunResult, make_provider
@@ -103,6 +103,7 @@ class KnowledgeAnswers:
         snapshot = case_snapshot(self.athena, case_id, messages=8)
         if (snapshot["case"]["meta"] or {}).get("awaiting_approval"):
             return None  # someone may be reading that draft: the full run weighs what is new against it
+        newest = self._newest(case_id)
         ctx = ToolContext(origin="proactive", case_id=case_id, extra={"purpose": "adapt"})
         model_id = self.athena._route(ctx, "adapt", case_id) or self.athena._proactive_model()
         try:
@@ -120,6 +121,9 @@ class KnowledgeAnswers:
         if self.athena.knowledge.internal_quote(text) is not None or self._entry(case_id, knowledge_id) is None:
             self._note(case_id, knowledge_id, "the text or the entry can't be used")
             return None
+        if self._moved_on(case_id, newest):  # it took up to TIMEOUT: a person may have answered or closed it meanwhile
+            self._note(case_id, knowledge_id, "the case changed while the answer was being adapted")
+            return RunResult(text="The case changed while an answer was being adapted, so none was drafted.", stop_reason="end_turn", messages=[])
         draft = self.athena.dispatcher.create_draft(
             kind="reply", body=text, case_id=case_id, required_level=Level.CUSTOMER,
             internal_summary=f"Adapted from verified knowledge {entry.id}: {entry.title[:200]}",
@@ -128,6 +132,21 @@ class KnowledgeAnswers:
         await self.athena.dispatcher.submit(draft)
         result.text = f"Drafted from verified knowledge {entry.id} ({entry.title[:200]}). It waits for approval."
         return result
+
+    def _newest(self, case_id: str) -> str | None:
+        """The case's latest message a customer or the team wrote to the other."""
+        with self.db.session() as s:
+            return s.scalars(select(Message.id).where(Message.case_id == case_id, Message.direction != "internal")
+                             .order_by(Message.created_at.desc(), Message.id.desc()).limit(1)).first()
+
+    def _moved_on(self, case_id: str, newest: str | None) -> bool:
+        """Closed, answered, written to again or drafted on by someone since `newest`. A new customer message has flagged
+        the case again by itself, so it is worked anew."""
+        with self.db.session() as s:
+            case = s.get(Case, case_id)
+            if case is None or case.status in ("resolved", "closed") or (case.meta or {}).get("awaiting_approval"):
+                return True
+        return self._newest(case_id) != newest
 
     def _note(self, case_id: str, knowledge_id: str, why: str) -> None:
         self.db.audit(self.athena.config.organization_id, "athena", "knowledge.not_used", case_id, knowledge_id=knowledge_id, reason=why)
