@@ -104,6 +104,50 @@ def test_n8n_page_saves_the_mode_and_keeps_secrets_masked(athena):
         assert r.headers["location"].startswith("/settings/services/kuma") and athena.services.get("uptime_kuma")["password"] == KUMA_PASSWORD
 
 
+@pytest.mark.parametrize(("slug", "name", "secrets"), [
+    ("n8n", "n8n", {"api_key": N8N_KEY}),
+    ("kuma", "uptime_kuma", {"password": KUMA_PASSWORD, "api_key": "uk1_0123456789abcdef"}),
+])
+def test_a_lead_cannot_point_a_service_elsewhere_while_it_keeps_the_admins_key(athena, slug, name, secrets):
+    """The stored key goes wherever the address points, so a Lead moves a service only with new keys for it."""
+    here, there = "https://service.example.com", "https://attacker.example"
+    athena.services.save(name, by="cto", admin=True, mode="existing", url=here, values=secrets)
+    before = athena.services.get(name)
+    masked = athena.services.row(name)["secrets"]
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        token = token_of(c.get(f"/settings/services/{slug}", auth=LEAD).text)
+
+        def form(**fields: str):
+            r = c.post(f"/settings/services/{slug}", data={"token": token, **fields}, auth=LEAD, follow_redirects=False)
+            return r.headers["location"]
+
+        for fields in ({"mode": "existing", "url": there, **{f"set_{k}": v for k, v in masked.items()}},
+                       {"mode": "existing", "url": there}, {"mode": "bundled"}, {"mode": "off"}):
+            assert "error=Only%20Admins" in form(**fields), fields
+        for payload in ({"mode": "existing", "url": there, "settings": masked}, {"mode": "bundled", "url": there},
+                        {"mode": "off", "url": there}):
+            r = c.put(f"/api/services/{slug}", json=payload, auth=LEAD, headers={"x-csrf-token": token})
+            assert r.status_code == 422 and "Enter a new" in r.json()["detail"], payload
+        if len(secrets) > 1:  # one new key doesn't let the other one go along
+            assert "error=Only%20Admins" in form(mode="existing", url=there, set_api_key="uk1_a-new-key")
+        assert athena.services.get(name) == before
+
+        assert "done=saved" in form(mode="existing", url=here + "/", **{f"set_{k}": v for k, v in masked.items()})  # nothing moved
+        assert athena.services.get(name) == before
+        assert "done=saved" in form(mode="existing", url=there, **{f"set_{k}": f"new-{k}-value" for k in secrets})
+        assert athena.services.get(name)["url"] == there
+        r = c.post(f"/settings/services/{slug}", data={"token": token_of(c.get(f"/settings/services/{slug}", auth=ADMIN).text),
+                                                       "mode": "existing", "url": here}, auth=ADMIN, follow_redirects=False)
+        assert "done=saved" in r.headers["location"]  # an Admin still moves it with the key it has
+        assert athena.services.get(name)["url"] == here
+
+
+def test_a_lead_sets_up_a_service_that_has_no_stored_key(athena):
+    athena.services.save("n8n", by="lead", mode="existing", url="https://one.example.com")
+    assert athena.services.save("n8n", by="lead", mode="existing", url="https://two.example.com")["url"] == "https://two.example.com"
+    assert athena.services.save("n8n", by="lead", mode="bundled", values={"api_key": N8N_KEY})["connected"]
+
+
 def test_n8n_connection_test_lists_webhook_workflows_and_offers_them_as_tools(athena, monkeypatch):
     athena.services.save("n8n", by="cto", mode="existing", url="https://n8n.example.com", values={"api_key": N8N_KEY})
     transport = httpx.MockTransport(n8n_server)
