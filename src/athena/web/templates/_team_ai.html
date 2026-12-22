@@ -50,9 +50,19 @@
     <summary>{{ ui.icon('user', 15) }}Which AI people may connect themselves{{ ui.icon('chevron-down', 14) }}</summary>
     <form method="post" action="/setup/model" class="personal-form">
       <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="personal_posted" value="1">
-      {% for c in personal %}<label class="check">{{ ui.brand_tile(c.brands[0], 24) }}<input type="checkbox" name="personal__{{ c.id }}" value="1"{% if c.on %} checked{% endif %}>{{ c.name }}</label>{% endfor %}
+      {% for c in personal %}
+      <div class="personal-row">{{ ui.brand_tile(c.brands[0], 24) }}<label for="f-personal-{{ c.id }}">{{ c.name }}</label>
+        <span class="meta" id="f-personal-{{ c.id }}-n">{{ c.people }} {{ 'person' if c.people == 1 else 'people' }} connected</span>
+        <select id="f-personal-{{ c.id }}" name="personal__{{ c.id }}" aria-describedby="f-personal-{{ c.id }}-n personal-help">
+          {% for v, words in (('on', 'Shown'), ('hidden', 'Hidden'), ('off', 'Off')) %}<option value="{{ v }}"{% if c.choice == v %} selected{% endif %}>{{ words }}</option>{% endfor %}
+        </select></div>
+      {% endfor %}
+      <ul class="note personal-help" id="personal-help">
+        <li><b>Shown</b>: people can connect it.</li>
+        <li><b>Hidden</b>: nobody sees it in their lists, menus or setup steps. Accounts already connected keep working.</li>
+        <li><b>Off</b>: people can’t connect it, and accounts already connected stop being used until you turn it back on.</li>
+      </ul>
       <button class="sm">Save</button>
     </form>
-    <p class="note mb-0">On by default. Turning one off stops people connecting it, and connections already made stop being used.</p>
   </details>
 </section>

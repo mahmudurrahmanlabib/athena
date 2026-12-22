@@ -114,16 +114,18 @@ export const CHAT_DEFAULTS = {
   enterToSend: true, instructions: '', startPage: 'new', temperature: null, maxTokens: null,
   voiceLang: '', voiceName: '', autoRead: false, rate: 1,
   notifyFinish: true, notifyFail: true, notifyWaiting: true, inApp: true,
-  hiddenModels: {},
+  hiddenModels: {}, hiddenProviders: {},
 };
 
 // The default instructions are the person's own words: with per-person sign-in (a user id) each person on this browser
-// has their own, so the next person to sign in here never gets the last one's. The rest is how this browser behaves.
+// has their own, so the next person to sign in here never gets the last one's. The same for the providers they hid
+// (hidden.js). The rest is how this browser behaves.
 const instructionsKey = (userId) => `instructions:${userId}`;
+const hiddenKey = (userId) => `hiddenProviders:${userId}`;
 
 export function loadChatPrefs(userId = store.get().athenaUser?.id) {
   const prefs = { ...CHAT_DEFAULTS, ...local.get('chat', {}) };
-  if (userId) prefs.instructions = local.get(instructionsKey(userId), '');
+  if (userId) Object.assign(prefs, { instructions: local.get(instructionsKey(userId), ''), hiddenProviders: local.get(hiddenKey(userId), {}) });
   return prefs;
 }
 
@@ -131,8 +133,9 @@ export function setChatPrefs(patch) {
   const next = { ...store.get().chatPrefs, ...patch };
   const userId = store.get().athenaUser?.id;
   if (userId) {
-    const { instructions, ...browser } = next;
+    const { instructions, hiddenProviders, ...browser } = next;
     local.set(instructionsKey(userId), instructions || '');
+    local.set(hiddenKey(userId), hiddenProviders || {});
     local.set('chat', browser);
   } else {
     local.set('chat', next);

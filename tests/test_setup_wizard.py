@@ -209,7 +209,8 @@ def test_team_ai_lives_in_background_and_the_old_step_goes_there(bg_admin):
     assert sorted(("OpenRouter", "Local or compatible", "Anthropic API", "No team AI"), key=grid.index) == [
         "OpenRouter", "Local or compatible", "Anthropic API", "No team AI"]
     assert 'value="claude-code"' not in grid and 'value="codex"' not in grid  # each person's own, never the team's
-    assert 'name="personal__claude-code" value="1" checked' in page and "Org key + budget" in page
+    choice = page[page.index('name="personal__claude-code"'):]
+    assert '<option value="on" selected' in choice[:choice.index("</select>")] and "Org key + budget" in page
     assert 'list="known-anthropic"' in page and 'name="api_key__anthropic"' in page and 'name="base_url"' in page
     r = bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "provider": "openrouter",
                                             "api_key__openrouter": "sk-or-v1-0123456789abcdef"}, follow_redirects=False)
@@ -223,8 +224,11 @@ def test_team_ai_lives_in_background_and_the_old_step_goes_there(bg_admin):
     assert "error=" in r.headers["location"] and athena.config.model.provider == "none"
     from athena import ai_connections
 
-    bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "personal_posted": "1", "personal__codex": "1"})
-    assert ai_connections.allowed(athena.db) == ["codex"]
+    bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "personal_posted": "1", "personal__claude-code": "off",
+                                        "personal__codex": "on", "personal__antigravity": "hidden"})
+    assert ai_connections.allowed(athena.db) == ["codex", "antigravity"] and ai_connections.listed(athena.db) == ["codex"]
+    r = bg_admin.post("/setup/model", data={"token": bg_admin.csrf, "personal_posted": "1", "personal__codex": "maybe"}, follow_redirects=False)
+    assert "error=" in r.headers["location"] and ai_connections.listed(athena.db) == ["codex"]
 
 
 def test_without_background_work_the_team_model_is_in_configuration(admin):

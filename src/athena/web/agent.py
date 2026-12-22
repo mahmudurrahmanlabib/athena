@@ -97,9 +97,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         from .. import ai_connections, freescout_people
 
         for step in steps:  # Connect your AI is done when one of their own AI is connected (wherever they did it),
-            if step["key"] == "claude" and ai_connections.allowed(athena.db):  # and open until then unless skipped
+            if step["key"] == "claude":  # and open until then, unless skipped or no AI is offered to connect
                 own = ai_connections.connected(athena.db, p.id)
-                step["state"] = "done" if own else ("skipped" if step["state"] == "skipped" else "")
+                offered = ai_connections.listed(athena.db, p.id)
+                step["state"] = "done" if own else ("skipped" if step["state"] == "skipped" or not offered else "")
             if step["key"] == "freescout":  # the same for their own FreeScout (round 5)
                 own = freescout_people.get(athena, p.id) is not None
                 step["state"] = "done" if own else ("skipped" if step["state"] == "skipped" else "")

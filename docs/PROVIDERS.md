@@ -30,6 +30,12 @@ Each person connects their own Claude Code (with their Claude Pro or Max plan) o
 
 **Which ones people may connect** is an Admin's choice (Settings → Background → Team AI, under "Which AI people may connect themselves"; `ai_connections.set_allowed`). Both are allowed by default. Turning one off stops every connection to it from being used at once (chats fall back to the team's AI); people can still disconnect what they had.
 
+**Hiding one nobody uses.** Hiding only takes a provider out of lists (*Your AI*, the chat app's model menu) and out of "not set up" reminders. Nothing is disconnected, no key is deleted, and chats that use it keep working.
+
+- **For everyone**: an Admin picks **Hidden** in the same place. **Off** is the stronger choice: it also stops the connections people have.
+- **For yourself**: **Hide** on the card in *Your AI*. It moves to **Hidden** at the bottom of the same page, with **Show again**. What an Admin hid, only an Admin can show again.
+- **The chat app's own model providers and agents** (from `.env`): **Hide** in Settings → Providers and agents, for you, in this browser. To take one away for everyone, comment out its lines in `.env`.
+
 **Connecting:**
 
 - **Claude Code.** On their own computer the person runs `claude setup-token` (it needs Claude Code there and a Claude Pro or Max plan), signs in, and pastes the long-lived token it prints (it starts with `sk-ant-oat`). Athena checks it with a one-line `claude -p` run.
@@ -78,8 +84,8 @@ Antigravity (Google's `agy` CLI) is a third AI a person can connect, with their 
 
 <details><summary>For developers: the API</summary>
 
-- `GET /api/me/ai`: allowed, each connection's state in words, `connected`, `use`, the team's AI. Never a secret. (The chat app's bridge allows this one GET.)
-- `POST /api/me/ai/claude {token}`, `POST /api/me/ai/codex/key {key}`, `POST|GET /api/me/ai/codex/device`, `POST /api/me/ai/codex/cancel`, `POST|GET /api/me/ai/antigravity/login`, `POST /api/me/ai/antigravity/code {code}`, `POST /api/me/ai/antigravity/cancel`, `POST /api/me/ai/{claude-code|codex|antigravity}/test`, `POST /api/me/ai/{claude-code|codex}/disconnect`, `POST /api/me/ai/use {use}`: JSON bodies only (a cross-site form can't send one), the signed-in person's own connections only.
+- `GET /api/me/ai`: allowed, `listed` (allowed and not hidden), each connection's state in words, `connected`, `use`, the team's AI. Never a secret. (The chat app's bridge allows this one GET.)
+- `POST /api/me/ai/claude {token}`, `POST /api/me/ai/codex/key {key}`, `POST|GET /api/me/ai/codex/device`, `POST /api/me/ai/codex/cancel`, `POST|GET /api/me/ai/antigravity/login`, `POST /api/me/ai/antigravity/code {code}`, `POST /api/me/ai/antigravity/cancel`, `POST /api/me/ai/{claude-code|codex|antigravity}/test`, `POST /api/me/ai/{claude-code|codex}/disconnect`, `POST /api/me/ai/{claude-code|codex|antigravity}/hide` and `/show`, `POST /api/me/ai/use {use}`: JSON bodies only (a cross-site form can't send one), the signed-in person's own connections only.
 - The console page posts forms with the CSRF token to the same actions under `/account/ai/…`.
 - Code: `src/athena/ai_connections.py` (connect, test, disconnect, `status_for`, `preferred`, `run_env`, `for_chat`), `src/athena/web/personal_ai.py`, `templates/_ai_cards.html`.
 

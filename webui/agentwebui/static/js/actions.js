@@ -2,6 +2,7 @@
 import { api, readEvents, store, local, navigate, toast, ApiError, readBase64, saveFile, initialState } from './lib.js';
 import { logoUrl } from './brand.js';
 import { loadChatPrefs } from './prefs.js';
+import { leavesPicker } from './hidden.js';
 import { forget as forgetPeople } from './athena-share.js';
 import { forgetLoaded } from './athena-home.js';
 
@@ -94,11 +95,12 @@ export async function loadProjects() {
 
 export function targets(config = store.get().config) {
   if (!config) return [];
-  const hidden = store.get().chatPrefs?.hiddenModels || {};
+  const { hiddenModels: hidden = {}, hiddenProviders } = store.get().chatPrefs || {};
+  const saved = local.get('defaultTarget', null); // a default that is hidden stays the default until another is picked
   return [
     ...config.agents.map((a) => ({ value: `agent:${a.id}`, kind: 'agent', name: a.name, agent: a })),
     ...config.models.filter((m) => !hidden[`model:${m.id}`]).map((m) => ({ value: `model:${m.id}`, kind: 'model', name: m.model, model: m })),
-  ];
+  ].filter((t) => !leavesPicker(hiddenProviders, t.value, t.model?.provider, saved));
 }
 
 export function describeTarget(value, config = store.get().config) {

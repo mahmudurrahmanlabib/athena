@@ -444,7 +444,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         chosen = asked if asked in TEAM_PROVIDERS else (
             (running.provider if running.provider in TEAM_PROVIDERS else "") if configured
             else ("none" if setup.state().get("model") else ""))  # nothing picked: saving keeps what athena.yaml says
-        personal_on = set(ai_connections.allowed(athena.db))
+        personal = ai_connections.team_choices(athena.db)
         env = layer.environ()
         cards = []
         for card in PROVIDER_CARDS:
@@ -457,7 +457,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             cards.append({**card, "default_name": provider_default(pid), "has_key": has_key, "known": known,
                           "model_name": running.name if running.provider == pid and running.name else "",
                           "base_url": running.base_url if running.provider == pid and running.base_url else "",
-                          "on": pid in personal_on if card.get("personal") else pid == chosen})
+                          **personal.get(pid, {}), "on": pid == chosen})
         legacy = running.provider if configured and running.provider not in TEAM_PROVIDERS else ""
         return {"ta_cards": cards, "ta_chosen": chosen, "ta_legacy": legacy, "ta_dashboard_on": layer.enabled(),
                 "ta_yaml_model": "model" in layer.read_base(), "ta_test": setup.model_test(), "ta_brain": athena.brain}
@@ -479,10 +479,13 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         data = await form(request, p)
         provider = data.get("provider", "")
         layer = athena.config_layer
-        if data.get("personal_posted"):  # which AI each person may connect with their own account
-            ai_connections.set_allowed(athena.db, [c["id"] for c in PROVIDER_CARDS if c.get("personal") and data.get(f"personal__{c['id']}")],
-                                       by=p.id, org_id=athena.config.organization_id)
         back = "/settings/background" if athena.background is not None else "/settings/config"
+        if data.get("personal_posted"):  # which AI each person may connect with their own account, and which lists show
+            try:
+                ai_connections.set_team_choices(athena.db, {x: data[f"personal__{x}"] for x in ai_connections.PERSONAL
+                                                            if f"personal__{x}" in data}, by=p.id, org_id=athena.config.organization_id)
+            except ValueError as e:
+                return go(back, str(e))
         if provider and provider not in TEAM_PROVIDERS:
             return go(back, "Claude Code and Codex are each person's own: people connect them in Connect your AI")
         try:

@@ -548,3 +548,103 @@ def test_the_cli_is_found_where_the_admin_put_it(athena, monkeypatch, clis):
     entry = asyncio.run(ai.connect_claude(athena, athena.ids["sam"], SAM_TOKEN))
     assert entry["state"] == "problem" and "isn't installed on the Athena server" in entry["detail"]
     assert not entry["installed"] and os.environ["ATHENA_CLAUDE_CLI"] == "/nonexistent/claude"
+
+
+# ----- hiding AI nobody uses (#40): lists only, never a connection --------------------------------------------------------
+
+
+def my_ai_step(client: TestClient) -> str:
+    return next(s for s in client.get("/api/me/morning").json()["my_setup"]["steps"] if s["key"] == "claude")["state"]
+
+
+def test_hiding_an_ai_takes_it_off_my_lists_only_and_never_disconnects_it(athena):
+    sam, priya = athena.ids["sam"], athena.ids["priya"]
+    asyncio.run(ai.connect_claude(athena, sam, SAM_TOKEN))
+    secret = ai.get(athena.db, sam, "claude-code").secret
+    client = signed_in(athena, "sam@example.com")
+    t = csrf(client)
+    ai.set_allowed(athena.db, ai.PERSONAL, by="test", org_id="test")
+    for provider in ("claude-code", "antigravity"):
+        r = client.post(f"/account/ai/{provider}/hide", data={"token": t}, follow_redirects=False)
+        assert r.headers["location"] == f"/account/ai?done={provider}-hidden#ai-hidden"
+    page = client.get("/account/ai").text
+    cards, fold = page[:page.index('id="ai-hidden"')], page[page.index('id="ai-hidden"'):]
+    assert 'id="ai-codex"' in cards and 'id="ai-claude-code"' not in cards and 'id="ai-antigravity"' not in cards
+    assert 'action="/account/ai/claude-code/show"' in fold and 'action="/account/ai/antigravity/show"' in fold
+    assert 'name="use" value="claude-code" checked' in page  # what my chats use stays a choice while it is hidden
+    mine = client.get("/api/me/ai").json()
+    assert mine["listed"] == ["codex"] and mine["connected"] == ["claude-code"] and mine["use"] == "claude-code"
+    assert ai.get(athena.db, sam, "claude-code").secret == secret and ai.own_model(athena, sam) == "personal:claude-code"
+    assert ai.hidden(athena.db, priya) == {} and ai.listed(athena.db, priya) == ai.allowed(athena.db)  # mine alone
+    client.post("/account/ai/claude-code/show", data={"token": t})
+    assert ai.hidden(athena.db, sam) == {"antigravity": "you"}
+    client.__exit__(None, None, None)
+    with athena.db.session() as s:
+        actions = [e.action for e in s.scalars(select(AuditEvent))]
+    assert actions.count("ai.hidden") == 2 and actions.count("ai.shown") == 1
+
+
+@pytest.fixture
+def team(tmp_path, athena) -> Athena:
+    """The same install with Settings → Background, where an Admin chooses for everyone."""
+    b = Athena(make_config(tmp_path, features={"accounts": True, "connector_store": True, "background_work": True, "setup_ui": True}), client=FakeClient([]))
+    b.accounts.hasher = FAST  # type: ignore[union-attr]
+    b.ids = athena.ids  # type: ignore[attr-defined]
+    return b
+
+
+def test_what_an_admin_hides_is_hidden_for_everyone_and_only_an_admin_shows_it_again(team):
+    athena = team
+    sam = athena.ids["sam"]
+    asyncio.run(ai.connect_claude(athena, sam, SAM_TOKEN))
+    alex = signed_in(athena, "alex@example.com")
+    r = alex.post("/setup/model", data={"token": csrf(alex), "personal_posted": "1", "personal__claude-code": "hidden"},
+                  follow_redirects=False)
+    assert r.status_code == 303 and "error=" not in r.headers["location"]
+    assert ai.team_choices(athena.db)["claude-code"] == {"choice": "hidden", "people": 1}
+    alex.__exit__(None, None, None)
+    client = signed_in(athena, "sam@example.com")
+    mine = client.get("/api/me/ai").json()
+    assert "claude-code" in mine["allowed"] and "claude-code" not in mine["listed"]
+    assert mine["connected"] == ["claude-code"] and mine["use"] == "claude-code"  # still works, still theirs
+    r = client.post("/account/ai/claude-code/show", data={"token": csrf(client)}, follow_redirects=False)
+    assert "error=An%20Admin%20hid%20Claude%20Code" in r.headers["location"]
+    assert client.post("/api/me/ai/claude-code/show", json={}).status_code == 422
+    fold = client.get("/account/ai").text.split('id="ai-hidden"', 1)[1]
+    assert "/account/ai/claude-code/show" not in fold and "/account/ai/claude-code/disconnect" in fold
+    client.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("role", ["engineer", "viewer"])
+def test_without_the_settings_permission_nobody_chooses_which_ai_the_team_sees(team, role):
+    athena = team
+    if role == "viewer":
+        athena.accounts.create(email="vic@example.com", role=role, by="test", password=PASSWORD, must_change=False)
+    client = signed_in(athena, "vic@example.com" if role == "viewer" else "sam@example.com")
+    assert "/setup/brain" not in client.get("/account/ai").text
+    r = client.post("/setup/model", data={"token": csrf(client), "personal_posted": "1", "personal__codex": "off"},
+                    follow_redirects=False)
+    assert r.status_code == 403 and ai.listed(athena.db) == ai.allowed(athena.db) and "codex" in ai.allowed(athena.db)
+    client.__exit__(None, None, None)
+
+
+def test_hidden_ai_does_not_count_as_not_set_up(athena):
+    ai.set_allowed(athena.db, ai.PERSONAL, by="test", org_id="test")
+    client = signed_in(athena, "sam@example.com")
+    assert my_ai_step(client) == ""
+    for provider in ai.PERSONAL:
+        assert client.post(f"/api/me/ai/{provider}/hide", json={}).status_code == 200
+    assert client.get("/api/me/ai").json()["listed"] == [] and my_ai_step(client) == "skipped"
+    page = client.get("/account/ai").text
+    assert page.count("/show\"") == len(ai.PERSONAL)
+    assert client.post("/api/me/ai/codex/show", json={}).json()["listed"] == ["codex"] and my_ai_step(client) == ""
+    client.__exit__(None, None, None)
+
+
+def test_hiding_needs_the_csrf_token_and_a_known_ai(athena):
+    client = signed_in(athena, "sam@example.com")
+    assert client.post("/account/ai/codex/hide", data={"token": "forged"}, follow_redirects=False).status_code == 403
+    assert client.post("/api/me/ai/codex/hide", data={}).status_code == 415
+    assert client.post("/api/me/ai/gemini/hide", json={}).status_code == 404
+    assert ai.hidden(athena.db, athena.ids["sam"]) == {}
+    client.__exit__(None, None, None)
