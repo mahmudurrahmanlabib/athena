@@ -101,6 +101,16 @@
   </div>
 
   <aside class="ag-aside">
+    {% if m.overnight %}
+    <section class="card ag-card" aria-labelledby="night-h">
+      <div class="ag-card-head"><div><h2 id="night-h">While nobody was on shift</h2><span class="meta">{{ since_label }}</span></div></div>
+      <ul class="list">
+        {% for n, words in [(m.overnight.waiting, 'waiting for you'), (m.overnight.handled, 'handled automatically (L1-L2)'), (m.overnight.holding, 'holding replies sent'), (m.overnight.pages, 'pages sent')] %}
+        <li class="row"><span class="row-main"><span class="row-title">{{ n }} {{ words }}</span></span></li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
     <section class="card ag-card" aria-labelledby="did-h">
       <div class="ag-card-head"><div><h2 id="did-h">Athena already did</h2><span class="meta">{{ since_label }}</span></div></div>
       {% if m.already_done %}

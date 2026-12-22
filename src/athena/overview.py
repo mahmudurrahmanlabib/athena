@@ -32,7 +32,8 @@ if TYPE_CHECKING:
 OVERVIEW_ROLES = SEE_ALL_ROLES  # the roles that see every product (a live view of Settings → Roles & permissions)
 LEVEL_WORDS = {0: "Runs on its own", 1: "Runs on its own", 2: "Runs by policy", 3: "Needs one approval",
                4: "Needs an L4 reviewer", 5: "Needs two people"}
-KIND_WORDS = {"reply": "Reply", "followup": "Follow-up", "ack": "Acknowledgment", "community_reply": "Community reply",
+KIND_WORDS = {"reply": "Reply", "followup": "Follow-up", "ack": "Acknowledgment", "holding": "Holding reply",
+              "community_reply": "Community reply",
               "dev_issue": "File an issue", "action": "Action", "notice": "Customer notice", "no_reply": "No reply needed"}
 # Hats (the "ten hats" of the PRD) and how each is counted today. Only hats with work show.
 HATS = (("triage", "Triage"), ("care", "Customer care"), ("investigation", "Investigation"), ("dev", "Dev liaison"),

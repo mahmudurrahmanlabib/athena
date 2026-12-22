@@ -161,7 +161,7 @@ class Turn:
     draft: bool = False  # a reply someone is still writing (FreeScout keeps it as a draft thread)
 
 
-HOLDING_KINDS = ("ack",)  # what Athena sends to hold a customer, not to answer them (D11)
+HOLDING_KINDS = ("ack", "holding")  # what Athena sends to hold a customer, not to answer them (D11)
 
 
 def holding_ids(db: Any, source: str, thread_ref: str) -> set[str]:

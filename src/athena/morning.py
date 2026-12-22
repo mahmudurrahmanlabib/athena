@@ -58,7 +58,7 @@ LONG_DRAFT = 1200
 KNOWLEDGE_CAP = 5  # entries counted towards the knowledge estimate
 MAX_ITEMS = 30
 AWAY_FALLBACK = timedelta(hours=16)
-REPLY_KINDS = {"reply": "reply", "info_request": "question", "followup": "follow-up", "ack": "acknowledgement",
+REPLY_KINDS = {"reply": "reply", "info_request": "question", "followup": "follow-up", "ack": "acknowledgement", "holding": "holding reply",
                "resolution": "resolution note", "community_reply": "public reply"}
 KIND_RANK = {"incident": 0, "draft": 1, "case": 2, "approval": 2, "release": 3, "vuln": 3, "knowledge": 4}
 
@@ -588,7 +588,9 @@ def my_projects(athena: Athena, principal: Principal, items: list[Item] | None =
 
 
 def morning(athena: Athena, principal: Principal, *, at: datetime | None = None, project_id: str | None = None) -> dict[str, Any]:
-    """C1: the person's day. `project_id` narrows needs_you and already_done to one of their projects."""
+    """C1: the person's day. "overnight": what ran, was held and waits since their last shift (offhours.py), or None. `project_id` narrows needs_you and already_done to one of their projects."""
+    from .scope import scope_for
+
     at = _naive(_aware(at or now()))
     user, profile = profile_of(athena, principal)
     local = _aware(at).astimezone(profile.zone())
@@ -613,6 +615,7 @@ def morning(athena: Athena, principal: Principal, *, at: datetime | None = None,
         "est_minutes": sum(it.est_minutes for it in items),
         "already_done": already_done(athena, principal, since, project_id=project_id), "since": _iso(since),
         "since_label": since_label(profile, end, at),
+        "overnight": athena.offhours.overnight(since, scope_for(principal), project_id),  # features.off_hours
         "meetings": [{**mt, **_local_times(mt, profile)} for mt in meetings(athena, principal.id)],
         "auto_send": auto_send_state(athena, profile, products),
         "quests": todays,
