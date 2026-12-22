@@ -186,8 +186,9 @@ GET /api/cases/{id}/trace, the case page:
   approval, send, mark), `agent_runs` with their calls folded in, and the ledger rows outside a run (Jev). Route is read
   from Jev's sort and from assignments, the gate from the level a draft was created at. Same sign-in and product scope as
   `GET /api/cases/{id}`.
-- **Spend.** `ledger.spend(db, since=..., by="day" | "model" | "purpose" | "provider" | "product")` totals calls for
+- **Spend.** `ledger.spend(db, since=..., by="day" | "model" | "purpose" | "provider" | "product" | "asker")` totals calls for
   metrics; `ledger.case_cost(db, case_id)` totals one case. Retention unlinks a purged case's rows, so the spend stays.
+  A chat's rows also name who asked (`asker`); `ledger.asker_cost(db, asker)` is what they have cost today.
 
 ## The agent loop
 

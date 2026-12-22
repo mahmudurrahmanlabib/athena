@@ -119,6 +119,10 @@ def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_wai
         "model_routing": ["the team's AI", "named models for drafts and heavy work (routing: in athena.yaml, with both under models:)"],
         "jev_supervisor": ["a Jev key (jev.api_key_env, OPENROUTER_API_KEY by default, in .env)"],
         "knowledge_answers": ["the team's AI", "knowledge for at least one product"],
+        "slack_intent": ["a Slack or Mattermost bot connection"],
+        "slack_knowledge_first": ["a Slack or Mattermost bot connection", "knowledge for at least one product"],
+        "slack_teach": ["a Slack or Mattermost bot connection"],
+        "slack_ask_budget": ["a Slack or Mattermost bot connection"],
     }
     assert readiness_of(athena)["owner_sla"] == {"ready": True, "waiting_for": []}  # nothing to wait for
     off = build(tmp_path / "off", monkeypatch, features={"review_prompts": True})

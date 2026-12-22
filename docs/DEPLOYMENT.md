@@ -230,6 +230,7 @@ scrape_configs:
 | `athena_drafts_approved_unedited_ratio` | | the share of the two |
 | `athena_drafts_rejected_24h` | `reason` | rejects, grouped from the reviewer's note by keywords |
 | `athena_draft_quality_score`, `athena_drafts_scored_24h` | `component` | average quality, and how many drafts it covers |
+| `athena_cases_answered_24h` | `source` | cases sent an answer: `knowledge` (a verified entry was adapted) or `run` |
 | `athena_holding_replies_24h`, `athena_auto_actions_24h` | `product` (replies) | what Athena did on her own off hours |
 | `athena_pages_24h`, `athena_pages_open`, `athena_page_ack_seconds` | `status`, `stat` | pages, and the time to acknowledge |
 | `athena_queue_items`, `athena_queue_oldest_age_seconds` | `product` | what waits for the next shift, and since when |

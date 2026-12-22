@@ -237,6 +237,10 @@ FEATURES: dict[str, str] = {
     "observability": "GET /metrics for Prometheus (behind its own token), more numbers and per-draft quality scores in /api/metrics, and alerts to the product's alert channel: cost over budget, Jev down, queue late, page not acknowledged (observability.py)",
     "knowledge_candidates": "Sent answers, reviewers' factual corrections, tickets solved with evidence and community answers are proposed as knowledge, scrubbed of personal data, for a person to verify (knowledge_candidates.py)",
     "knowledge_answers": "When Jev's triage is on and a verified entry answers the customer's message, the draft model adapts it instead of a full run; the draft waits for approval like any other (knowledge_answers.py)",
+    "slack_intent": "Slack and Mattermost: Jev reads what a DM or @mention wants before any AI run. A command runs at once, a hello gets a hello, and an approval is pointed at the card's buttons; only questions go on (chat_intent.py)",
+    "slack_knowledge_first": "Slack and Mattermost: a question a verified knowledge entry answers gets that entry, named as such; the AI runs only when none does",
+    "slack_teach": "Slack and Mattermost: a Teach Athena button under Athena's answers proposes the answer as internal knowledge, for a person to verify",
+    "slack_ask_budget": "Slack and Mattermost: each person's asks are also bounded by what they cost in a day (the connector's ask_cost_per_day_usd, 2.00 by default), read from the model-call ledger",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -297,6 +301,10 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "observability": (),
     "knowledge_candidates": (),
     "knowledge_answers": ("feature:jev", "team_ai", "knowledge"),
+    "slack_intent": ("connector:slack|connector:mattermost", "feature:jev"),
+    "slack_knowledge_first": ("connector:slack|connector:mattermost", "knowledge"),
+    "slack_teach": ("connector:slack|connector:mattermost",),
+    "slack_ask_budget": ("connector:slack|connector:mattermost", "feature:model_ledger"),
 }
 
 

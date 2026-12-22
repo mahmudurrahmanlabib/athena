@@ -515,8 +515,13 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 - A thread per case for every notice, draft and alert about it.
 - Approval cards with Approve, Reject (with a reason) and Edit in console. They go through the same dispatcher checks as the console.
 - @Athena and DMs are answered with the thread and its case as context. L3+ tool calls become drafts.
-- `/athena inbox | approvals | case <id> | briefing | status`.
+- `/athena inbox | approvals | case <id> | briefing | status`. With alone mode on, `status` says for each product you work who is on shift or since when Athena is alone, and how many actions wait in its queue, by level.
 - Chat users map to reviewers by Slack user id or email.
+- **Intent first** (flag `slack_intent`, needs `jev`). Jev reads each DM and @mention before any AI run. "Show me the inbox" runs `/athena inbox` as that person, "thanks!" gets a short reply, and only questions go on. "Approve it" approves nothing: Athena shows the case's card again, and the click on it is checked for the person, their level, the revision and the text, as always. When Jev isn't sure or can't be reached, the message is answered as a question.
+- **Knowledge first** (flag `slack_knowledge_first`). When a verified entry answers the question, that entry is the answer, named as verified knowledge with its id, and no AI runs. Only entries of products the asker may see (in a case's thread, that case's product), and never an entry that belongs to one customer. The same matching as [customers' answers](PRODUCTS.md#knowledge-learned-from-support-work).
+- **Teach Athena** (flag `slack_teach`). A button under an AI answer proposes the question and answer as internal knowledge, scrubbed of contact details. Anyone who works cases may press it; nothing uses the entry until someone verifies it on the Knowledge page. The button works for 30 days.
+- **Rejects and edits teach too.** A reason typed in the Reject window, and an edit in the console, become eval cases (flag `eval_cases`).
+- **Cost per person** (flag `slack_ask_budget`, needs `model_ledger`). Beside `ask_limit_per_hour`, a person's asks stop for the day (UTC) once they have cost `ask_cost_per_day_usd` (default 2.00). An ask that starts under the limit finishes. Models with no known price, such as the Claude Code and Codex plans, count as nothing, so only the hourly limit bounds those.
 
 **Each person's own Slack** (behind `features.slack_people`, with the Slack bot's Client ID and secret; see [CONNECTORS.md](CONNECTORS.md#each-persons-own-slack-featuresslack_people)): a person connects their Slack account on Your accounts, and their own chat in the chat app searches, reads and posts in Slack as them. Every post waits for their confirmation on a card; team bot threads and background work never get these tools.
 

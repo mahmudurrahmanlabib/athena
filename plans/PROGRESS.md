@@ -147,19 +147,22 @@ known macOS failure; JS 34; ruff (src, tests, webui) clean. Also merged: r11/cla
 
 # Sprint 8-11 Dec 2026 (athena-target.html, Project 9)
 
-Labib's tasks, each its own PR on `r11/integration` (retarget to `main` once #93 merges). Imon's tasks (B, D, E, G, I,
-P, L, M, O) are tracked on the board.
+Merged to `main` on 15 Dec: A, C, F, J, S. The rest was finished on 22 Dec as one chain of PRs, each on top of the one
+before it, so they merge in this order. Every new behaviour is behind a flag that is off by default. Nothing here is deployed.
 
-| Task | Issue | PR | State |
-|---|---|---|---|
-| A Jev client on OpenRouter | #94 | #147 | ready for review |
-| C Mark-only close, a person closes | #96 | #148 | ready for review |
-| J L5 call and pager | #99 | #149 | ready for review; manual test page not run |
-| S Crisp: Hugo answers first | #111 | #150 | ready for review; Hugo's payload shape unverified on a live Crisp |
-| F Jev sorts, code routes | #100 | #151 | stacked on #147 and #148; fixture answers, no live Jev run |
-| N Eval cases and replay | #109 | #152 | ready for review; `--change rule` waits for F |
-| Q weDevs config for three products | #112 | #153 (draft) | config and docs; server onboarding and readiness are the owner's |
-| R n8n workflows as L4 tools per product | #105 | #155 | ready for review; shift-start "Run refund" card is I's |
-| T E2E ladder, `athena readiness --product` | #113 | #154 (draft) | grows as E, H, I, K, P land |
-| H, K | #102, #106 | not started | built on E's alone mode and queue (#98) and I's shift cards (#103), which have no PR yet |
+| Task | Issue | State |
+|---|---|---|
+| N Eval cases and replay | #109 | PR #152 |
+| R n8n workflows as L4 tools per product | #105 | PR #155; what waits overnight is in the off-hours PR |
+| Q weDevs config for three products | #112 | PR #153: config and docs. Onboarding and readiness on the server are the owner's |
+| T E2E ladder, `athena readiness --product` | #113 | PR #154; the overnight ladder is in the off-hours PR. Green on the server after a deploy |
+| E, B, D Alone mode, model routing, model-call ledger | #98, #95, #97 | one PR |
+| P, I, H, K Off hours: L0-L2 run, queue and cards, holding reply, callback | #104, #103, #102, #106 | one PR: they share the queue and the draft hooks |
+| G Supervisor judgments from Jev | #101 | own PR |
+| M Metrics, quality scores, alerts | #108 | own PR |
+| L Knowledge as trained data | #107 | own PR |
+| O Slack bot: intent, knowledge first, cost per asker | #110 | own PR |
+
+Not proven yet: Jev, Slack, Crisp, n8n and the models were faked in every test. Follow the rollout order in
+`deploy/wedevs.md`. FreeScout through `freescout_mcp` only saves drafts, so its customers get no holding reply (#55).
 

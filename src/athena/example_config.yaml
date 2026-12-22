@@ -187,6 +187,7 @@ connectors:
     #   - {product: hosting, channel: "#hosting-support"}
     #   - {severity: [sev1, sev2], channel: "#support-urgent"}
     # ask_limit_per_hour: 20             # @Athena questions per person
+    # ask_cost_per_day_usd: 2.00         # and what they may cost per person per day (features.slack_ask_budget)
 
   # A Mattermost bot account (docs/CONNECTORS.md#mattermost-bot). Needs features: {mattermost_bot: true}.
   - type: mattermost
@@ -311,6 +312,10 @@ connectors:
 #   observability: true    # GET /metrics for Prometheus, quality scores in /api/metrics, alerts to the product's channel (see observability: below)
 #   knowledge_candidates: true  # sent answers, factual edits and solved tickets proposed as knowledge; a person verifies each one
 #   knowledge_answers: true  # with jev_triage: on, a verified answer is adapted for the customer instead of a full run (still approved by a person)
+#   slack_intent: true     # Slack/Mattermost: Jev reads intent first; commands run at once, approvals stay on the buttons
+#   slack_knowledge_first: true  # Slack/Mattermost: a verified knowledge entry answers before any AI run
+#   slack_teach: true      # Slack/Mattermost: "Teach Athena" under an answer proposes it as knowledge
+#   slack_ask_budget: true  # Slack/Mattermost: bound each person's asks by cost per day too (ask_cost_per_day_usd; needs model_ledger)
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.

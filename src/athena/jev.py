@@ -135,9 +135,9 @@ class Jev:
     # ----- asking ---------------------------------------------------------------------
 
     async def ask(self, questions: dict[str, dict[str, Any]], state: Any, *, purpose: str = "",
-                  case_id: str | None = None) -> dict[str, Answer] | None:
+                  case_id: str | None = None, asker: str | None = None) -> dict[str, Answer] | None:
         """Ask several questions over one state in one request (the state is read and paid for once). Returns every
-        answer keyed by question id, or None when Jev can't answer them all."""
+        answer keyed by question id, or None when Jev can't answer them all. `asker`: who asked, for the ledger."""
         if not questions or self.unavailable_reason() is not None:
             return None
         request = {"model": self.cfg.model, "state": state, "questions": questions}
@@ -162,7 +162,7 @@ class Jev:
             self._spend(cost)
         self._note(error)
         call = {"provider": self.cfg.endpoint, "model": self.cfg.model, "purpose": purpose, "question_ids": sorted(questions),
-                "case_id": case_id, "latency_ms": latency_ms, "cost_usd": round(cost, 8), "input_tokens": tokens,
+                "case_id": case_id, "asker": asker, "latency_ms": latency_ms, "cost_usd": round(cost, 8), "input_tokens": tokens,
                 "ok": answers is not None, "error": error}
         for hook in [*ledger_hooks, *self.hooks]:
             try:

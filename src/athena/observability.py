@@ -89,6 +89,7 @@ METRICS: dict[str, str] = {
     "athena_drafts_rejected_24h": "Drafts a person rejected in the last 24 h, by the kind of reason they gave.",
     "athena_draft_quality_score": "Average quality score of the drafts written in the last 24 h, 0 to 1, by component.",
     "athena_drafts_scored_24h": "How many drafts each quality average is made of.",
+    "athena_cases_answered_24h": "Cases sent an answer in the last 24 h, by where it came from (knowledge: a verified entry was adapted).",
     "athena_holding_replies_24h": "Holding replies sent to customers in the last 24 h, by product.",
     "athena_auto_actions_24h": "Actions Athena took on her own off hours in the last 24 h.",
     "athena_pages_24h": "Pages started in the last 24 h by where they stand now.",
@@ -229,6 +230,14 @@ def _rejects(p: Period) -> dict[str, int]:
     return {name: found[name] for name in REASONS}
 
 
+def _knowledge(p: Period) -> dict[str, Any]:
+    """The share of answered cases that a verified knowledge entry answered (features.knowledge_answers)."""
+    from .knowledge_answers import answered_from_kb
+
+    found = answered_from_kb(p.athena.db, since=p.since, narrow=lambda stmt: p.only(stmt, Draft.case_id))
+    return {k: found[k] for k in ("answered", "from_kb", "share")}
+
+
 def _holding(p: Period) -> dict[str, Any]:
     stmt = p.only(select(Case.product_id, func.count()).select_from(Outbound).join(Draft, Draft.id == Outbound.draft_id)
                   .outerjoin(Case, Case.id == Draft.case_id)
@@ -333,7 +342,7 @@ def draft_quality(p: Period) -> dict[str, Any]:
 
 SECTIONS: dict[str, Callable[[Period], Any]] = {
     "cases": _cases, "jev": _jev, "cost": _cost, "approvals": _approvals, "reject_reasons": _rejects, "quality": draft_quality,
-    "holding_replies": _holding, "automatic_actions": _auto, "pages": _pages, "queue": _queue,
+    "knowledge": _knowledge, "holding_replies": _holding, "automatic_actions": _auto, "pages": _pages, "queue": _queue,
 }
 
 
@@ -428,6 +437,9 @@ def prometheus(athena: Athena, at: datetime | None = None) -> str:
         for component in SCORES:
             put("athena_draft_quality_score", quality["average"][component], component=component)
             put("athena_drafts_scored_24h", quality["scored"][component], component=component)
+    if (kb := snap["knowledge"]) is not None:
+        put("athena_cases_answered_24h", kb["from_kb"], source="knowledge")
+        put("athena_cases_answered_24h", kb["answered"] - kb["from_kb"], source="run")
     if (holding := snap["holding_replies"]) is not None:
         for name in names:
             put("athena_holding_replies_24h", 0, product=name)
