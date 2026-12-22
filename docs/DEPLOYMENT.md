@@ -271,6 +271,49 @@ Athena can't tell you that she is down. Watch `/healthz` from outside, for examp
 
 Athena itself is a single Python process that idles at under 150 MB of RAM. Model calls are the cost driver. Every run is logged in `agent_runs` with token counts, and `/api/metrics` sums them. To spend less, lower `model.effort` for routine work, raise `proactive.interval_seconds`, or switch `model.name` or `model.provider` ([PROVIDERS.md](PROVIDERS.md)).
 
+## File storage
+
+Athena keeps the original file of each Knowledge upload, so the people who may open the entry can download it. By
+default the files are in `storage/` in the data folder, and there is nothing to set up. They can go to an S3-compatible
+bucket instead (AWS S3, Cloudflare R2, MinIO, Backblaze B2, DigitalOcean Spaces): **Settings → Storage**, Admins only.
+
+- **Test connection** writes a tiny file, reads it back, checks that a request without credentials is refused, and
+  deletes it. Saving runs the same test, so a bucket that doesn't work, or that anyone can read, is never saved.
+- **Credentials**: an access key (saved encrypted with the server's secret key, covered by `athena secret-key --rotate`),
+  or the server's own identity: an IAM role, IRSA, workload identity or `AWS_*` variables. Either needs to read, write,
+  list and delete objects under the folder you chose.
+- **Encryption at rest** is SSE-S3 where the provider has it, or SSE-KMS with your own key.
+- The endpoint must be a public https address. A MinIO on your own network needs `diagnostics_allow_private_targets: true`
+  in `athena.yaml`, which also allows http there.
+- Files are downloaded through Athena, which checks the person's access to the entry each time. Nobody gets a link into
+  the bucket.
+- The secret key file and the live database never go to the bucket.
+
+The same settings can live in `athena.yaml` (`storage:`, see the example file); what an Admin saves on the page wins.
+The Docker image has the S3 client; on bare metal run `pip install ".[s3]"` in Athena's folder. Health shows the storage in use and
+whether it answers.
+
+### Move files between this server and a bucket
+
+Changing the setting affects new uploads only; older files keep working where they are. To move them, run this where
+Athena runs (in Docker, `docker compose exec athena athena ...`):
+
+```bash
+athena storage test               # does the storage in use answer?
+athena storage migrate --to s3    # copy to the bucket set in Settings → Storage
+athena storage migrate --to local # copy back to this server
+```
+
+Every copy is read back and checked before Athena uses it. The old copies stay until you add `--remove-source`. It is
+safe to run again: it takes only what is still in the other place.
+
+**To go back to local:** choose "This server" in Settings → Storage and save, then run
+`athena storage migrate --to local --remove-source`. Do it in that order, so no new upload lands in the bucket meanwhile.
+Keep the bucket's credentials until it says every file moved.
+
+If the bucket has versioning on, it keeps earlier versions of files Athena deletes, including those of a customer whose
+data was deleted. Add a lifecycle rule that removes old versions after the days your privacy policy allows.
+
 ## Backups
 
 Everything that can't be rebuilt from the repository:

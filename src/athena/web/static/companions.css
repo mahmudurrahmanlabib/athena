@@ -173,3 +173,9 @@ html[data-theme="light"] .cb-hero .brand-tile { box-shadow: 0 12px 28px -16px rg
 .ov-replies { flex: 1 1 320px; margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
 .ov-replies th, .ov-replies td { padding: 6px 10px; text-align: left; white-space: nowrap; }
 .ov-replies td { color: var(--tx-2); }
+
+/* ----- Settings → Storage: the bucket's fields only while a bucket is picked, the keys only while keys are ----- */
+.st-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.st-form:has(input[name="backend"][value="local"]:checked) .st-bucket { display: none; }
+.st-form:has(input[name="identity"][value="server"]:checked) .st-keys { display: none; }
+.st-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }

@@ -433,3 +433,16 @@ mcp_servers: []
 #    url: https://mcp.acme.internal/actions
 #    headers: {Authorization: "Bearer ${HOSTING_MCP_TOKEN}"}
 #    level: 4                     # restarts and config changes: explicit privileged approval
+
+# Where original uploads are kept (and backups sent to a bucket): this server's data folder, or an S3-compatible bucket
+# (AWS S3, Cloudflare R2, MinIO, Backblaze B2, DigitalOcean Spaces). Easier in Settings → Storage, which wins over this
+# once saved. Needs `pip install ".[s3]"`; the Docker image has it. docs/DEPLOYMENT.md, "File storage".
+# storage:
+#   backend: s3                              # local (default) | s3
+#   s3:
+#     endpoint: https://<account>.r2.cloudflarestorage.com   # leave out for AWS S3
+#     region: auto
+#     bucket: athena-data
+#     prefix: athena/                        # optional folder in the bucket
+#     access_key_id: ${S3_ACCESS_KEY_ID}     # leave both out to use the server's own identity (IAM role, workload identity)
+#     secret_access_key: ${S3_SECRET_ACCESS_KEY}

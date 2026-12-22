@@ -655,6 +655,28 @@ class CodeConfig(BaseModel):
     timeout_seconds: float = Field(15, gt=0, le=120)  # a search slower than this stops with what it found
 
 
+class S3Config(BaseModel):
+    """An S3-compatible bucket: AWS S3, Cloudflare R2, MinIO, Backblaze B2, DigitalOcean Spaces."""
+
+    model_config = ConfigDict(extra="forbid")
+    endpoint: str = ""  # https://<account>.r2.cloudflarestorage.com; empty = AWS S3
+    region: str = ""  # e.g. eu-central-1; auto for R2
+    bucket: str = ""
+    prefix: str = ""  # a folder in the bucket, when other things live there too
+    access_key_id: str = ""  # both keys empty = the server's own identity (IAM role, IRSA, workload identity, AWS_* variables)
+    secret_access_key: str = ""
+    encryption: Literal["auto", "sse-kms"] = "auto"  # auto = SSE-S3 where the provider has it
+    kms_key_id: str = ""
+
+
+class StorageConfig(BaseModel):
+    """Where original uploads (and backups sent to the bucket) are kept. Settings → Storage wins over this once saved."""
+
+    model_config = ConfigDict(extra="forbid")
+    backend: Literal["local", "s3"] = "local"
+    s3: S3Config = Field(default_factory=S3Config)
+
+
 class Config(BaseModel):
     organization_id: str = "default"
     organization_name: str = ""  # the company Athena works for; empty = Athena names no company
@@ -693,6 +715,7 @@ class Config(BaseModel):
     automation: AutomationConfig = Field(default_factory=AutomationConfig)  # n8n workflows per product (features.n8n_tools)
     off_hours: OffHoursConfig = Field(default_factory=OffHoursConfig)  # features.off_hours: alone mode (coverage.py)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)  # features.observability: metrics and alerts
+    storage: StorageConfig = Field(default_factory=StorageConfig)  # original uploads: this server or a bucket (storage.py)
     # Model prices for the ledger (features.model_ledger), by model id: they win over Athena's own table (ledger.PRICES)
     prices: dict[str, ModelPrice] = Field(default_factory=dict)
 
@@ -768,8 +791,9 @@ DASHBOARD_KEY = "_dashboard"  # the override's own settings: {enabled: true|fals
 REMOVE_KEY = "_remove"  # in an override's connectors or mcp_servers: {name: x, _remove: true} drops x
 KEYED_LISTS = {"connectors": "name", "mcp_servers": "name"}  # merged item by item; every other list replaces
 # Settings only athena.yaml may hold: the console's override never changes them. `code` names folders on the server
-# that the model may read, so only whoever runs the install chooses them.
-YAML_ONLY = frozenset({"code"})
+# that the model may read, so only whoever runs the install chooses them. `storage` says where files go: in the console
+# it has its own page for Admins (Settings → Storage), never Configuration, which Leads can edit.
+YAML_ONLY = frozenset({"code", "storage"})
 FILE_ENV: set[str] = set()  # variables load_env took from a .env file (a restart reads those files again)
 
 

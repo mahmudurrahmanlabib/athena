@@ -123,6 +123,9 @@ def cmd_secret_key(args: argparse.Namespace) -> None:
 
         others = Setup(db, cfg, box).rotate_key()  # the setup wizard's model key and MCP server headers
         endpoints = rotate_endpoint_secrets(db, box)
+        from .storage import StorageService
+
+        others += StorageService(db, cfg, lambda: box).rotate_key()  # the bucket's access keys (Settings → Storage)
         print(f"Re-encrypted {connectors} connectors, {endpoints} webhook endpoints, {seeds} 2FA seeds and {others} setup secrets with the first key. "
               "You can drop the old key now.")
         return

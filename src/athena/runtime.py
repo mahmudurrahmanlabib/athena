@@ -80,6 +80,7 @@ from .riskflags import RiskFlags
 from .secretbox import SecretBox
 from .setup import Setup
 from .sources import Sources
+from .storage import StorageService
 from .supervisor import Supervisor
 from .team import TeamDesk
 from .techwatch.runner import TechWatch
@@ -230,6 +231,7 @@ class Athena:
         self.callback = Callback(self)  # a customer writes again while their case is held or queued
         self.dispatcher.on_review.append(self.offhours.on_review)
         self.pager.alone = self.alone.for_pager  # pager.page_l5 "alone" pages only while nobody covers the product
+        self.storage = StorageService(self.db, config, lambda: self.secret_box)  # original uploads: this server or a bucket
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -404,6 +406,7 @@ class Athena:
         ok, shift = await self._step("shift_start", self.offhours.tick)  # settle the queue; cards for products covered now
         if ok and shift is not None:
             stats["shift_start"] = shift
+        await self._step("storage", self.storage.tick)  # a bucket's hourly check, on its own thread
         await self._step("daily_briefing", self._maybe_daily_briefing)
         ok, digest = await self._step("weekly_digest", lambda: adoption.tick(self))  # features.weekly_digest, Mondays
         if ok and digest is not None:

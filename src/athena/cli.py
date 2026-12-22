@@ -428,6 +428,41 @@ def cmd_backup(args: argparse.Namespace) -> None:
         print(path)
 
 
+def _storage(args: argparse.Namespace) -> Any:
+    from .db import Database
+    from .secretbox import SecretBox
+    from .storage import StorageService
+
+    cfg = load_config(args.config)
+    db = Database(cfg.db_url)
+    db.create_all()
+    return StorageService(db, cfg, lambda: SecretBox.from_env(cfg.data_dir))
+
+
+def cmd_storage_test(args: argparse.Namespace) -> None:
+    from .storage import BACKENDS, StorageError
+
+    try:
+        got = _storage(args).test()
+    except StorageError as e:
+        sys.exit(f"storage test failed: {e}")
+    print(f"{BACKENDS[got['backend']]}: works ({got['ms']} ms"
+          + (f", encrypted with {got['encryption']}, bucket versioning {'on' if got['versioning'] else 'off'}" if got["encryption"] else "") + ")")
+
+
+def cmd_storage_migrate(args: argparse.Namespace) -> None:
+    """Copy managed files between this server and the bucket. Safe to run again: it only takes what isn't there yet."""
+    from .storage import StorageError
+
+    try:
+        got = _storage(args).migrate(args.to, remove_source=args.remove_source, say=lambda m: print(m, file=sys.stderr))
+    except StorageError as e:
+        sys.exit(f"storage migrate failed: {e}")
+    print(f"Moved {got['moved']} file{'' if got['moved'] == 1 else 's'} to {args.to}, each checked against its checksum.")
+    if got["failed"]:
+        sys.exit(f"{got['failed']} couldn't be moved and stay where they were. Run it again once that is fixed.")
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
 
     cfg = load_config(args.config)
@@ -706,6 +741,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--keep", type=int, default=14, help="how many copies to keep in that folder (default 14)")
     p.add_argument("--verify", action="store_true", help="check the copy opens and passes SQLite's integrity check")
     p.set_defaults(fn=cmd_backup)
+
+    p = sub.add_parser("storage", help="where uploaded files are kept: test it, or move them (Settings → Storage)")
+    st = p.add_subparsers(dest="storage_command", required=True)
+    k = st.add_parser("test", help="write, read back and delete a tiny file in the storage in use")
+    k.set_defaults(fn=cmd_storage_test)
+    k = st.add_parser("migrate", help="copy Athena's files to the other storage, checking every copy")
+    k.add_argument("--to", choices=("local", "s3"), required=True)
+    k.add_argument("--remove-source", action="store_true", help="delete each file from the old storage once its copy is checked")
+    k.set_defaults(fn=cmd_storage_migrate)
 
     p = sub.add_parser("doctor", help="check configuration, credentials, connectors")
     p.set_defaults(fn=cmd_doctor)

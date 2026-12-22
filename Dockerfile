@@ -17,7 +17,7 @@ RUN if [ -n "$AGENTS" ]; then \
     fi
 
 WORKDIR /app
-# The exact, hash-checked versions from requirements.lock (base, postgres and dev extras), then Athena itself.
+# The exact, hash-checked versions from requirements.lock (base, postgres, s3 and dev extras), then Athena itself.
 COPY requirements.lock ./
 RUN pip install --require-hashes -r requirements.lock
 COPY pyproject.toml README.md ./

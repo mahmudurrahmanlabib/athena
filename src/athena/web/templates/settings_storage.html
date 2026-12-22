@@ -1,0 +1,76 @@
+{% extends "settings_layout.html" %}{% set tab = 'storage' %}
+{% import "_ui.html" as ui %}
+{#- Settings → Storage (Admins). web/storage.py, athena/storage.py. The bucket's fields show only while "bucket" is
+    picked, with CSS :has() (companions.css: .st-form), so the page needs no script. -#}
+{% block title %}Storage{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
+{% block content %}
+{%- set s3 = v.s3 %}
+{{ ui.page_head("Storage", "Where Athena keeps the original files people upload to Knowledge, and where backups can go. This server is fine for most teams.") }}
+{% if problem %}{{ ui.callout(problem, 'bad', role='alert') }}{% elif saved %}{{ ui.callout(saved, 'ok', role='status') }}{% endif %}
+{% if tested %}{{ ui.callout('It works. Athena wrote a tiny file, read it back and deleted it in ' ~ tested.ms ~ ' ms.' ~ (' A request with no credentials was refused, so the bucket is private. Encryption: ' ~ tested.encryption ~ '. Bucket versioning is ' ~ ('on' if tested.versioning else 'off') ~ '.' if tested.backend == 's3' else '') ~ ' Nothing is saved yet.', 'ok', role='status') }}{% endif %}
+{% if st.problem %}{{ ui.callout(st.problem[:1]|upper ~ st.problem[1:] ~ '. Enter both keys again.', 'bad', title="The bucket can't be used") }}{% endif %}
+
+<section class="section">
+  {{ ui.section_head("Now") }}
+  <div class="list">
+    {%- set ok = not st.problem and (not last or last.backend != st.backend or last.ok) %}
+    <div class="row">{{ ui.tile('folder' if st.backend == 'local' else 'server') }}
+      <span class="row-main"><span class="row-title">{{ backends[st.backend] }}</span>
+        <span class="row-meta">{% if st.backend == 'local' %}{{ folder }}{% else %}{{ st.s3.bucket }}{% if st.s3.prefix %}/{{ st.s3.prefix }}{% endif %} · {{ st.s3.endpoint or 'AWS S3' }}{% endif %} · set in {{ 'this page' if st.source == 'console' else 'athena.yaml' }}</span></span>
+      <span class="row-end">{{ ui.pill('In use' if ok else 'Not reachable', 'ok' if ok else 'bad', dot=true) }}</span></div>
+    <div class="row">{{ ui.tile('file-text') }}<span class="row-main"><span class="row-title">Original files</span><span class="row-meta">{{ counts.local }} on this server · {{ counts.s3 }} in the bucket</span></span></div>
+  </div>
+  {% if not ok and last and last.detail %}<p class="section-foot">Last check: {{ last.detail }}.</p>{% endif %}
+  {% set elsewhere = counts.s3 if st.backend == 'local' else counts.local %}
+  {% if elsewhere %}<p class="section-foot">{{ elsewhere }} older file{{ ' is' if elsewhere == 1 else 's are' }} still in the other place and keep{{ 's' if elsewhere == 1 }} working from there. To move {{ 'it' if elsewhere == 1 else 'them' }}, run <code>athena storage migrate --to {{ st.backend }}</code> on the server.</p>{% endif %}
+</section>
+
+<section class="section">
+  {{ ui.section_head("Change it") }}
+  <form method="post" action="/settings/storage" class="card stack st-form" autocomplete="off">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="choices cols" role="radiogroup" aria-label="Where files are kept">
+      {{ ui.choice('backend', 'local', 'This server', 'In Athena’s data folder. Nothing to set up.', checked=v.backend != 's3') }}
+      {{ ui.choice('backend', 's3', 'S3-compatible bucket', 'AWS S3, Cloudflare R2, MinIO, Backblaze B2 or DigitalOcean Spaces.', checked=v.backend == 's3') }}
+    </div>
+    <fieldset class="stack st-bucket">
+      <legend class="sr-only">Bucket</legend>
+      <div class="st-two">
+        {{ ui.field("Bucket", "bucket", s3.bucket, placeholder="athena-data", autocomplete="off") }}
+        {{ ui.field("Region", "region", s3.region, placeholder="eu-central-1", hint="Use auto for Cloudflare R2.", autocomplete="off") }}
+      </div>
+      {{ ui.field("Endpoint", "endpoint", s3.endpoint, placeholder="https://<account>.r2.cloudflarestorage.com", hint="Leave empty for AWS S3. " ~ ("Private addresses are allowed on this server." if private_ok else "It must be a public https address (diagnostics_allow_private_targets in athena.yaml allows a private one).")) }}
+      {{ ui.field("Folder in the bucket", "prefix", s3.prefix, placeholder="athena/", hint="Optional. Use one when the bucket holds other things too.") }}
+      <div class="choices cols" role="radiogroup" aria-label="How Athena signs in to the bucket">
+        {{ ui.choice('identity', 'keys', 'Access key', 'Saved encrypted with this server’s secret key.', checked=v.identity != 'server') }}
+        {{ ui.choice('identity', 'server', 'The server’s own identity', 'An IAM role, workload identity or AWS_* variables. No key to keep.', checked=v.identity == 'server') }}
+      </div>
+      <div class="st-two st-keys">
+        {{ ui.field("Access key ID", "access_key_id", "", placeholder=s3.access_key_id or "", hint="Leave empty to keep the saved one." if s3.access_key_id else none, autocomplete="off") }}
+        {{ ui.field("Secret access key", "secret_access_key", "", type="password", placeholder=s3.secret_access_key or "", hint="Leave empty to keep the saved one." if s3.secret_access_key else none, autocomplete="new-password") }}
+      </div>
+      <details class="fold"{% if s3.encryption == 'sse-kms' %} open{% endif %}><summary>{{ ui.icon('lock', 16) }}<span>Encryption at rest</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+        <div class="fold-body stack">
+          <div class="field"><label class="field-label" for="f-encryption">Encryption</label>
+            <select id="f-encryption" name="encryption"><option value="auto">The provider’s keys (SSE-S3)</option><option value="sse-kms"{% if s3.encryption == 'sse-kms' %} selected{% endif %}>Your own KMS key (SSE-KMS)</option></select></div>
+          {{ ui.field("KMS key ID", "kms_key_id", s3.kms_key_id, hint="Only for SSE-KMS.") }}
+        </div></details>
+      <p class="note mb-0">Keep the bucket private: Athena checks, and refuses one that anyone can read. The key needs to read, write, list and delete objects in it.</p>
+      {% if counts.s3 %}<label class="check"><input type="checkbox" name="moved"> <span>I’m changing the bucket and already copied its {{ counts.s3 }} file{{ 's' if counts.s3 != 1 }} to the new one myself</span></label>{% endif %}
+    </fieldset>
+    <div class="cluster">
+      <button class="primary">Save</button>
+      <button formaction="/settings/storage/test">{{ ui.icon('refresh', 16) }}Test connection</button>
+    </div>
+  </form>
+  {% if st.source == 'console' %}
+  <form method="post" action="/settings/storage/reset" class="cluster"><input type="hidden" name="token" value="{{ csrf }}">
+    <button class="ghost">Use athena.yaml again</button><span class="note">Forgets what was saved here, with the bucket’s keys.</span></form>
+  {% endif %}
+</section>
+
+{% call ui.dev_details() %}
+<p class="note">JSON: <code>GET /api/storage</code>, <code>PUT /api/storage</code>, <code>POST /api/storage/test</code>. Command line: <code>athena storage test</code>, <code>athena storage migrate --to s3|local</code>. In athena.yaml it is <code>storage:</code>; what is saved here wins. The secret key file and the database are never put in the bucket.</p>
+{% endcall %}
+{% endblock %}

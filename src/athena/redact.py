@@ -77,7 +77,13 @@ def forget_known(value: str) -> str:
 _URL_SECRET = re.compile(r"(/webhooks/in/[^\s?\"'#]*\?(?:[^\s\"'#&]*&)*?(?:token|key)=)[^&\s\"'#]+", re.IGNORECASE)
 
 
+# A signed link to one file in a bucket opens it for whoever holds the link, so its signature is a secret too.
+_SIGNED_URL = re.compile(r"((?:X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential)=)[^&\s\"'#]+", re.IGNORECASE)
+
+
 def forget_url_secrets(value: str) -> str:
+    if value and "x-amz-" in value.lower():
+        value = _SIGNED_URL.sub(r"\1[REDACTED SECRET]", value)
     return _URL_SECRET.sub(r"\1[REDACTED SECRET]", value) if value and "/webhooks/in/" in value else value
 
 
