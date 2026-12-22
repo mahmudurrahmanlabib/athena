@@ -61,8 +61,8 @@ class Pager:
         self.config = athena.config
         self.transport = transport  # tests: httpx.MockTransport
         self.clock = clock
-        # Alone mode (sprint task E) answers "is nobody on shift for this product?"; None until it exists, and then
-        # pager.page_l5 "alone" pages nobody.
+        # Alone mode (coverage.py, wired by the runtime) answers "is nobody on shift for this product?"; None while
+        # features.off_hours is off, and then pager.page_l5 "alone" pages nobody.
         self.alone: Callable[[str | None], bool | None] = lambda product_id: None
 
     @property

@@ -769,7 +769,7 @@ class Dispatcher:
                 case = s.get(Case, d.case_id)
                 title = case.title if case else ""
                 link = self.connectors.case_link(case) if case else None  # round 10: the ticket where it lives
-        return {
+        out: dict[str, Any] = {
             "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "status": d.status,
             "level": d.required_level, "case_id": d.case_id, "case_title": title, "subject": d.subject, "body": d.body,
             "connector": d.connector, "destination": d.destination, "created_at": d.created_at.isoformat() + "Z" if d.created_at else None,
@@ -778,6 +778,10 @@ class Dispatcher:
             "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
             "verification": verification.view(d),  # the claim check of this revision, if one ran (verification.py)
         }
+        written = ((d.meta or {}).get("model") or {}).get("label")
+        if written:  # the named model that wrote it ("Sonnet 5.5"), when the run was routed (model_router.py)
+            out["model"] = written
+        return out
 
     def _headline(self, d: Draft) -> str:
         where = f" on {d.case_id}" if d.case_id else ""

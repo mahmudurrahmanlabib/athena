@@ -6,6 +6,8 @@
     <span class="chip">L{{ d.required_level }}</span>
     <span class="chip">{{ d.status }}</span>
     {% set handed = (d.meta or {}).get('investigation') %}
+    {% set written = ((d.meta or {}).get('model') or {}).get('label') %}
+    {% if written %}<span class="chip" title="The model that wrote this draft">{{ written }}</span>{% endif %}
     {% if handed %}<span class="chip warn" title="Written by a teammate's own agent outside Athena. Read it as you would a stranger's work.">External agent</span>{% endif %}
     {% if d.case_id %}{% set link = (case_links or {}).get(d.case_id) %}{% if link %}<a class="chip chip-ext" href="{{ link.url }}" target="_blank" rel="noopener" title="{{ link.title }}">{{ link.label }} ↗</a>{% endif %}<a href="/cases/{{ d.case_id }}">{{ d.case_id }}</a>{% endif %}
     <span class="note">by {{ d.created_by }} · {{ d.created_at.strftime('%Y-%m-%d %H:%M') }} UTC{% if d.confidence is not none %} · confidence {{ '%.0f' % (d.confidence * 100) }}%{% endif %}</span>

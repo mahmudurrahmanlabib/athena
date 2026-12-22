@@ -15,6 +15,13 @@
     </div>
     <span class="ov-duty {{ {'on': '', 'waiting': 'warn', 'late': 'bad'}[o.duty.state] }}" role="status"><span class="dot" aria-hidden="true"></span>{{ o.duty.label }}</span>
   </div>
+  {%- if o.coverage %}
+  <div class="ov-coverage" aria-label="Who is on shift">
+    {%- for c in o.coverage %}
+    <span class="ov-duty{% if c.alone %} warn{% endif %}" data-alone="{{ 'yes' if c.alone else 'no' }}"><span class="dot" aria-hidden="true"></span>{{ c.label }}</span>
+    {%- endfor %}
+  </div>
+  {%- endif %}
 
   <section class="ov-stats" aria-label="Today">
     <div class="stat"><span class="tile accent">{{ ui.icon('inbox', 18) }}</span><span>Cases taken in</span><b>{{ st.cases_in }}</b><span class="stat-sub">today</span></div>

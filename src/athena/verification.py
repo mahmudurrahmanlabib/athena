@@ -39,13 +39,14 @@ import json
 import logging
 import re
 import secrets
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from . import ai_connections, model_health
+from . import ai_connections, ledger, model_health
 from .db import AgentRun, Case, Draft, Message, now
 from .dispatch import ANSWER_KINDS
 from .investigations import evidence_view
@@ -392,8 +393,10 @@ class Verifier:
         result = RunResult(text="", stop_reason="end_turn", messages=[])
         req = RunRequest(task=redact(task), ctx=ToolContext(origin=ORIGIN, case_id=case_id, actor="verifier", run_id=run.id,
                                                     extra={"draft_id": draft_id}),
-                         history=[], listener=NullListener(), permission=None, cancel=None, extra_tools=None, env=checker.env)
+                         history=[], listener=NullListener(), permission=None, cancel=None, extra_tools=None, env=checker.env,
+                         ledger=ledger.ledger_for(db, self.athena.config))
         reason, error = "", ""
+        started = time.monotonic()
         try:
             await asyncio.wait_for(provider.run(req, result), timeout=self.athena.config.verification.timeout_seconds)
             if result.stop_reason != "end_turn":
@@ -419,6 +422,10 @@ class Verifier:
             reason, error = "error", f"{type(e).__name__}: {e}"[:500]
             log.warning("draft %s not verified: %s", draft_id, error)
         self._finish(run.id, result, error)
+        if not provider.ledgers_calls:  # a CLI checker: the whole check is one ledger row (Brain._note_run does the same)
+            outcome = "ok" if reason in ("", "malformed", "tool") else "error"
+            provider.note_call(req, started=started, input_tokens=result.input_tokens, output_tokens=result.output_tokens,
+                               outcome=outcome, cost_usd=0.0 if checker.account else None)
         if not checker.account and reason in ("", "malformed", "tool"):  # it answered: the team model works
             model_health.note_run(db, provider.describe(), None)
         return result.text, label, reason, by

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import ai_connections as personal_ai
-from . import model_health
+from . import ledger, model_health
 from .db import AgentRun, now
 from .providers import BrainUnavailable, Listener, NullListener, Provider, RunRequest, RunResult, make_provider
 from .redact import redact
@@ -169,21 +170,33 @@ class Brain:
         ctx.run_id = run.id
         req = RunRequest(task=clean, ctx=ctx, history=list(history or []), listener=listener or NullListener(),
                          permission=permission if provider.supports_permission else None,
-                         cancel=cancel, extra_tools=extra_tools, env=run_env)
+                         cancel=cancel, extra_tools=extra_tools, env=run_env, ledger=ledger.ledger_for(self.db, self.config))
+        started = time.monotonic()
         try:
             await provider.run(req, result)
         except BrainUnavailable as e:
             self._finish(run, result, error=f"{type(e).__name__}: {e}"[:500])
+            self._note_run(provider, req, result, started, "error")
             if not own:  # the team's model can't be reached: /healthz and the console say so (model_health.py)
                 model_health.note_run(self.db, provider.describe(), str(e))
             raise
         except BaseException as e:
             self._finish(run, result, error=f"{type(e).__name__}: {e}"[:500])
+            self._note_run(provider, req, result, started, "cancelled" if isinstance(e, asyncio.CancelledError) else "error")
             raise
         self._finish(run, result)
+        self._note_run(provider, req, result, started, "cancelled" if result.stop_reason == "cancelled" else "ok")
         if not own:
             model_health.note_run(self.db, provider.describe(), None)
         return result
+
+    def _note_run(self, provider: Provider, req: RunRequest, result: RunResult, started: float, outcome: str) -> None:
+        """A CLI model (Claude Code, Codex, Antigravity) can't show Athena its calls: the whole run is one ledger row,
+        unpriced (the CLI's own sign-in pays for it). API providers wrote their own rows per call."""
+        if req.ledger is None or provider.ledgers_calls or provider.name == "none":
+            return
+        provider.note_call(req, started=started, input_tokens=result.input_tokens, output_tokens=result.output_tokens,
+                           outcome=outcome, cost_usd=0.0 if getattr(provider, "personal", False) else None)
 
     def _finish(self, run: AgentRun, result: RunResult, error: str = "") -> None:
         with self.db.session() as s:

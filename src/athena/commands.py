@@ -23,6 +23,7 @@ COMMANDS = [
     ("work", "Have Athena work a case now", "case_id"),
     ("tick", "Run one proactive cycle (poll, supervise, work)", None),
     ("briefing", "Today's briefing from operational records", None),
+    ("status", "Whether Athena is on duty, and who is on shift for each product", None),
 ]
 SURFACES = {"acp": "ACP", "cli": "the terminal", "web": "the web chat", "slack": "Slack", "mattermost": "Mattermost"}
 TEAM_CHAT = ("slack", "mattermost")  # approvals there are buttons on the card, not /approve
@@ -31,6 +32,19 @@ CHANGES = ("approve", "reject", "work", "tick")  # what a Viewer (anyone read-on
 # (the dispatcher checks the level too); working a case and a proactive cycle, working cases.
 NEEDS = {"approve": "approve", "reject": "approve", "work": "work_cases", "tick": "work_cases"}
 NEEDS_WORDS = {"approve": "approve customer replies", "work_cases": "work cases"}
+
+
+def status_text(athena: Any, who: Any) -> str:
+    """/status: the supervisor's heartbeat and, with alone mode on, who is on shift for each product this person sees."""
+    from .overview import coverage_rows, duty
+
+    lines = [duty(athena)["label"] + "."]
+    rows = coverage_rows(athena, who) if who is not None else None
+    if rows is None:
+        lines.append("Alone mode is off (features.off_hours).")
+    else:
+        lines += [f"- {r['label']}" for r in rows] or ["- No products you work."]
+    return "\n".join(lines)
 
 
 async def run_command(athena: Any, text: str, listener: Listener, *, via: str, operator: Any | None = None) -> str:
@@ -99,6 +113,8 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
             await say(f"Cycle complete: {stats}")
         elif name == "briefing":
             await say(daily_briefing(athena, scope=scope))
+        elif name == "status":
+            await say(status_text(athena, who))
         else:
             await say("Commands: " + ", ".join(f"/{n}" for n, _, _ in COMMANDS))
     except (DispatchError, ValueError, IndexError) as e:

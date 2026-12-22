@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar
 
@@ -77,12 +78,17 @@ class RunRequest:
     extra_tools: list[Tool] | None
     # A person's own AI (ai_connections.run_env): their sign-in for this one run; None removes a server variable.
     env: dict[str, str | None] | None = None
+    # The model-call ledger (ledger.ledger_for): an API provider calls it once per request to the model. None: not kept.
+    ledger: Callable[..., Any] | None = None
 
 
 class Provider:
     name: ClassVar[str] = ""
     # In-process loops can ask an interactive operator (ACP) before gated tools; CLI providers queue drafts.
     supports_permission: ClassVar[bool] = True
+    # Writes one ledger row per request to the model itself (note_call). A provider that can't see its calls (the CLIs)
+    # gets one row per run from Brain.run instead.
+    ledgers_calls: ClassVar[bool] = False
 
     def __init__(self, config: Config, toolbox: Toolbox, system_prompt: str):
         self.config = config
@@ -143,6 +149,27 @@ class Provider:
         return []
 
     # ----- shared helpers -------------------------------------------------------------
+
+    def note_call(self, req: RunRequest, *, started: float, model: str | None = None, input_tokens: int = 0,
+                  output_tokens: int = 0, cache_read_tokens: int = 0, cache_write_tokens: int = 0,
+                  cost_usd: float | None = None, outcome: str = "ok") -> None:
+        """One request to the model, in the ledger (when the run keeps one). `input_tokens` counts every input token;
+        without a cost from the reply, the price table prices them (ledger.cost_of)."""
+        if req.ledger is None:
+            return
+        from .. import ledger
+
+        name = model or self.model or ""
+        if cost_usd is None and (input_tokens or output_tokens):
+            cost_usd = ledger.cost_of(self.config, name, input_tokens=input_tokens, output_tokens=output_tokens,
+                                      cache_read_tokens=cache_read_tokens, cache_write_tokens=cache_write_tokens)
+        try:
+            req.ledger(case_id=req.ctx.case_id, run_id=req.ctx.run_id, provider=self.name, model=name,
+                       purpose=ledger.purpose_for(req.ctx), input_tokens=input_tokens, output_tokens=output_tokens,
+                       cache_read_tokens=cache_read_tokens, cost_usd=cost_usd,
+                       latency_ms=int((time.monotonic() - started) * 1000), outcome=outcome)
+        except Exception:  # noqa: BLE001 - the ledger never costs a run
+            logging.getLogger("athena.ledger").exception("the model-call ledger failed on a %s call", self.name)
 
     def lookup(self, name: str, extra: list[Tool] | None) -> Tool | None:
         return self.toolbox.tools.get(name) or next((t for t in extra or [] if t.name == name), None)

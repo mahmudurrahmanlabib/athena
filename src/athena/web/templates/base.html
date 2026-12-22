@@ -99,6 +99,8 @@
         <div class="ask-pop" id="shell-ask-list" role="listbox" aria-label="Ask Athena" hidden></div>
       </form>
       <div class="topbar-end">
+        {%- set alone = alone_line(request, me) if alone_line is defined else none %}
+        {%- if alone %}<a class="alone-pill" href="/" title="{{ alone.title }}" role="status">{{ ui.icon('moon', 14) }}{{ alone.label }}</a>{% endif %}
         {% include "_notifications_menu.html" ignore missing %}
         <details class="mobile-menu">
           <summary class="btn icon" aria-label="Menu">{{ ui.icon('menu', 20) }}</summary>

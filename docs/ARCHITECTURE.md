@@ -87,7 +87,7 @@ Types: `case.message.received`, `voice.call.completed`, `monitor.alert`, `commun
 
 ## Data model
 
-`customers`, `cases`, `messages`, `events`, `audit_events`, `drafts`, `approvals`, `outbound`, `scheduled_jobs`, `incidents`, `incident_resources`, `dev_issues`, `knowledge` (+ `knowledge_fts` on SQLite), `agent_runs`, `kv`, `products`, `team_members`, `quest_log`, `schema_migrations`.
+`customers`, `cases`, `messages`, `events`, `audit_events`, `drafts`, `approvals`, `outbound`, `scheduled_jobs`, `incidents`, `incident_resources`, `dev_issues`, `knowledge` (+ `knowledge_fts` on SQLite), `agent_runs`, `model_calls`, `kv`, `products`, `team_members`, `quest_log`, `schema_migrations`.
 
 All tables are org-scoped where it matters. Knowledge is additionally scoped per customer: an entry with `customer_id` is only ever returned for that customer's cases.
 
@@ -134,6 +134,37 @@ the operator ships the change; nothing is applied by Athena
 
 Eval cases live in the database, not in files: they hold customer text, so retention unlinks them from a purged case
 like draft edits. `--change rule=...` (routing) comes once task F stores Jev's raw answers to replay against.
+
+## Trace and cost
+
+Every model call is one row in `model_calls`, and each case shows its timeline and what it cost (`ledger.py`,
+`trace.py`, sprint task D, `features: {model_ledger: true}`; off, nothing is written and no trace is shown).
+
+```
+Anthropic provider ──── one row per request: tokens (cache reads apart), cost from the price table ──┐
+OpenRouter / OpenAI ─── one row per completion: OpenRouter's own usage.cost, else the price table ──┤
+Claude Code / Codex ─── one row per run (the CLI hides its calls), tokens only ──────────────────────┼─► model_calls
+Jev ─────────────────── one row per ask, purpose jev, "<caller's purpose>:<question ids>" ──────────┘   case, run,
+                                                                                                         purpose, cost
+GET /api/cases/{id}/trace, the case page:
+  event in ─► sort (jev.triage) ─► route ─► draft (runs) ─► check ─► gate (level) ─► approval ─► send ─► mark
+  each step with its model calls' cost; the total is every row on the case
+```
+
+- **Who writes.** Brain.run, the draft checker and `athena eval replay` give each run a ledger (`RunRequest.ledger`); the
+  provider writes one row per request with the run's `case_id` and `run_id`. The purpose comes from the run's origin
+  (`proactive` and `draft` are `draft`, `verify` is `check`, chats are `ask`), or from `ctx.extra["purpose"]` when the
+  caller says (`holding`, `triage`). Other code calls `ledger.record_model_call(athena, *, provider, model, purpose, ...)`;
+  it never raises.
+- **Prices.** OpenRouter's reply carries the call's cost. Otherwise `ledger.PRICES` (Anthropic's list prices, per
+  million tokens: input, output, cache read; a cache write is 1.25 times input), overridden per model by `prices:` in
+  athena.yaml. A model with no price is recorded with its tokens and a null cost, and the trace counts it as unpriced.
+- **The trace** is built from tables Athena already keeps: `events` (in), the audit log (sort, route, draft, check, gate,
+  approval, send, mark), `agent_runs` with their calls folded in, and the ledger rows outside a run (Jev). Route is read
+  from Jev's sort and from assignments, the gate from the level a draft was created at. Same sign-in and product scope as
+  `GET /api/cases/{id}`.
+- **Spend.** `ledger.spend(db, since=..., by="day" | "model" | "purpose" | "provider" | "product")` totals calls for
+  metrics; `ledger.case_cost(db, case_id)` totals one case. Retention unlinks a purged case's rows, so the spend stays.
 
 ## The agent loop
 
