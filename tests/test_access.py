@@ -502,6 +502,45 @@ def test_the_cases_own_tools_cannot_reach_past_the_case_without_chat_tools(world
     assert not call("update_case", {"product": "Dokan"}, "ada").is_error
 
 
+def test_work_files_only_in_the_cases_own_repo_when_the_first_connector_is_another_products(world):
+    from athena.connectors.github import GitHub
+    from athena.db_sources import ProductSource
+
+    athena, cases, products, _ = world
+    case = cases["klasio"]
+    with athena.db.session() as s:
+        s.add(ProductSource(product_id=products["klasio"], kind="github_repo", url="https://github.com/Acme/Klasio"))
+        s.add(ProductSource(product_id=products["dokan"], kind="github_repo", url="https://github.com/acme/dokan"))
+    for name, repo in (("dokan-github", "acme/dokan"), ("klasio-github", "acme/klasio"), ("no-repo", None)):
+        athena.connectors.add(GitHub(name, {"token": "fake-token", **({"repo": repo} if repo else {})}, athena.ctx))
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+
+    def file(who: str, **given: str):
+        ctx = ToolContext(origin="web", operator=who, case_id=case, extra={"work": True})
+        issue = {"title": "Bug", "body": "It fails.", "case_id": case, **given}
+        return asyncio.run(athena.toolbox.call("escalate_to_engineering", issue, ctx))
+
+    for given in ({}, {"repo": "acme/dokan"}, {"connector": "dokan-github"}, {"connector": "dokan-github", "repo": "acme/dokan"},
+                  {"connector": "klasio-github", "repo": "acme/dokan"}, {"connector": "no-repo"},
+                  {"connector": "no-repo", "repo": "acme/dokan"}):
+        out = file("kim", **given)
+        assert out.is_error and "Acme/Klasio needs chat tools" in out.content, (given, out.content)  # and it names where to file
+    for given in ({"connector": "klasio-github"}, {"repo": "Acme/Klasio"}):  # GitHub doesn't tell Acme/Klasio from acme/klasio
+        assert not file("kim", **given).is_error, given
+    assert not file("ada").is_error  # an Admin's /work is as before
+
+
+def test_a_github_connector_with_no_repo_is_a_tool_error_in_work_not_a_crash(world):
+    from athena.connectors.github import GitHub
+
+    athena, cases, _, _ = world
+    athena.connectors.add(GitHub("github", {"token": "fake-token"}, athena.ctx))
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    ctx = ToolContext(origin="web", operator="kim", case_id=cases["klasio"], extra={"work": True})
+    given = {"case_id": cases["klasio"], "title": "Bug", "body": "It fails.", "repo": "acme/dokan"}
+    assert asyncio.run(athena.toolbox.call("escalate_to_engineering", given, ctx)).is_error
+
+
 def test_a_case_with_no_product_gets_one_in_work_only_from_the_persons_products(world):
     athena, cases, products, _ = world
     case = cases["klasio"]

@@ -217,7 +217,8 @@ def _chat_refusal(athena: Athena, ctx: ToolContext, tool: Tool, tool_input: dict
                     "you can read, and tell them to make the change in the Athena tab or ask an Admin.")
         past = _past_the_case(athena, ctx, name, tool_input)
         if past:
-            return f"{past} needs chat tools, which {p.role.capitalize()}s don't have here. Leave it out, or tell them to ask an Admin."
+            return (f"{past} needs chat tools, which {p.role.capitalize()}s don't have here. Do it without that, or tell them "
+                    "to ask an Admin.")
     if case and permissions.lacks(p, "work_cases"):
         return (f"{p.role.capitalize()}s don't work cases here, so {name} can't run for them. Answer from what you can "
                 f"read, and tell them {permissions.holders_words('work_cases').replace(' and ', ' or ')} can do it.")
@@ -247,14 +248,19 @@ def _past_the_case(athena: Athena, ctx: ToolContext, name: str, i: dict[str, Any
         if product_id is None or tool_scope(athena, ctx).allows(product_id):
             return None
         return "Moving the case to a product they don't work on"
-    trackers = [c for c in athena.connectors.all() if c.type == "github"]
-    own = _product_repos(athena, case.product_id) if case.product_id else set()
-    chosen = next((c for c in trackers if c.name == i["connector"]), None) if i.get("connector") else next(iter(trackers), None)
-    if i.get("connector") and (chosen is None or (chosen is not trackers[0] and chosen.repo not in own)):
-        return "Filing with a connector that isn't the case's"
-    if i.get("repo") and i["repo"] not in own and (chosen is None or i["repo"] != chosen.repo):
-        return "Filing in a repo that isn't the case's"
-    return None
+    # Compared in lower case, as GitHub does. A connector may have no repo set: the tool says so, this must not raise.
+    trackers = {c.name: str(c.setting("repo") or "").lower() for c in athena.connectors.all() if c.type == "github"}
+    named = sorted(_product_repos(athena, case.product_id)) if case.product_id else []
+    own = {r.lower() for r in named}
+    first = next(iter(trackers), None)  # where the tool files when no connector is named
+    chosen = i.get("connector") or first
+    files_in = trackers.get(chosen, "") if chosen else ""
+    target = str(i.get("repo") or files_in).lower()
+    if (chosen == first or files_in in own) and (target in own or target == files_in):
+        # The first connector's repo is everyone's, unless it is another product's and this case's product has its own.
+        if target in own or not own or target not in {r.lower() for r in _product_repos(athena)}:
+            return None
+    return f"Filing anywhere but {' or '.join(named)}" if named else "Filing in a repo that isn't the case's"
 
 
 def _validate(sch: dict[str, Any], data: Any) -> str | None:
