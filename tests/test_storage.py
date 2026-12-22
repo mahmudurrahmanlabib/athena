@@ -20,6 +20,7 @@ from athena.config import S3Config, StorageConfig
 from athena.db import AuditEvent, Customer, Knowledge
 from athena.db_storage import StoredFile
 from athena.runtime import Athena
+from athena.secretbox import SecretBox
 from athena.sources import SourceError
 from athena.storage import LocalStorage, MissingFile, S3Storage, StorageError, check_key, clean_s3, org_folder
 from athena.web.app import create_app
@@ -274,6 +275,19 @@ def test_a_public_bucket_is_refused(athena, s3):
     assert s3.objects == {}
 
 
+@pytest.mark.parametrize("status", [206, 301, 307, 429])
+def test_a_bucket_that_does_not_clearly_refuse_strangers_is_refused(s3, status):
+    s3.strangers = status  # a redirect may lead to a public copy
+    with pytest.raises(StorageError, match="without credentials"):
+        S3Storage(S3Config(**s3.settings()), allow_private=True).check()
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404])
+def test_every_way_a_provider_refuses_strangers_is_fine(s3, status):
+    s3.strangers = status  # some answer 400 to a request that isn't signed
+    assert S3Storage(S3Config(**s3.settings()), allow_private=True).check()
+
+
 def test_a_provider_without_sse_s3_still_works(s3):
     s3.no_sse = True
     store = S3Storage(S3Config(**s3.settings()), allow_private=True)
@@ -434,6 +448,21 @@ async def test_the_bucket_cannot_change_under_files_that_are_still_in_it(athena,
     athena.storage.save({"backend": "local"}, by="ada")  # back to this server: the old file still opens from the bucket
     entry = await _upload(athena, name="new.md", data=b"# New\n\nHere.")
     assert athena.storage.original(entry.id).backend == "local" and athena.storage.counts() == {"local": 1, "s3": 1}
+    assert athena.storage.read(_files(athena)[0]) == DOC
+
+
+async def test_the_bucket_stays_known_when_its_credentials_cannot_be_read(athena, s3):
+    s3.buckets["second"] = {}
+    _use(athena, s3)
+    await _upload(athena)
+    athena.storage._box = lambda: SecretBox(["z" * 40])  # another server key
+    with pytest.raises(StorageError, match="can't be read"):
+        athena.storage.settings()
+    with pytest.raises(StorageError, match="still in the current bucket"):
+        _use(athena, s3, bucket="second")
+    athena.storage.save({"backend": "local"}, by="ada")
+    assert athena.storage.settings().s3.bucket == "athena-data"  # the file in it isn't forgotten
+    _use(athena, s3)  # the same bucket, with both keys typed again
     assert athena.storage.read(_files(athena)[0]) == DOC
 
 

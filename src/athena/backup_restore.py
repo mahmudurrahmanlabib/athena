@@ -30,14 +30,14 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import migrations, postgres_tools, running
 from .backup import BackupError
-from .backup_archive import CHUNK, KEY_ENV, NAME, TRUSTED, belongs, is_encrypted, runtime_files, unpack
+from .backup_archive import CHUNK, KEY_ENV, NAME, TRUSTED, belongs, is_encrypted, our_tables, runtime_files, unpack
 from .backups import DEAD_AFTER, NS, BackupService, iso, key_check
-from .config import _ENV_PATTERN, Config, override_location
-from .db import Base, Database, now
+from .config import _ENV_PATTERN, Config, S3Config, override_location
+from .db import Database, now
 from .db_accounts import UserSession
 from .db_autosend import AutoSend
 from .db_backups import Backup
-from .secretbox import ENV_KEY, SecretBox
+from .secretbox import ENV_KEY, SecretBox, SecretBoxError
 from .storage import StorageError, StorageService, org_folder, sha256_of
 
 log = logging.getLogger("athena.backups")
@@ -57,6 +57,8 @@ def restore(config: Config, config_file: Path, wanted: str, *, force: bool = Fal
         if not force:
             raise BackupError(f"{e}. (--force restores anyway: what the running Athena writes meanwhile is lost)") from None
         say(f"Warning: {e}. Going on because of --force.")
+    except OSError as e:
+        raise BackupError(f"{data / running.NAME} can't be locked ({e.strerror}), so it isn't clear whether Athena runs") from None
     db = Database(config.db_url)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     if (data / f"before-restore-{stamp}").exists():  # two in one second
@@ -137,11 +139,25 @@ def _find(config: Config, db: Database, wanted: str, work: Path) -> Path:
         return path.resolve()
     if not NAME.fullmatch(wanted):
         raise BackupError(f"there is no backup at {wanted}")
-    storage = StorageService(db, config, lambda: SecretBox.from_env(config.data_dir))
+
+    def box() -> SecretBox:  # from_env() makes a key when there is none, and looking must not change anything
+        if not os.environ.get(ENV_KEY, "").strip() and not (Path(config.data_dir).expanduser() / "secret.key").is_file():
+            raise SecretBoxError(f"neither {ENV_KEY} nor secret.key is here")
+        return SecretBox.from_env(config.data_dir)
+
+    def saved() -> S3Config:
+        try:
+            return storage.settings().s3
+        except StorageError:
+            if config.storage.s3.bucket:
+                return config.storage.s3
+            raise
+
+    storage = StorageService(db, config, box)
     try:
-        if (local := BackupService(db, config, lambda: SecretBox.from_env(config.data_dir), storage).local.path(wanted)).is_file():
+        if (local := BackupService(db, config, box, storage).local.path(wanted)).is_file():
             return local
-        bucket = storage.open_s3(_ask(db, lambda: storage.settings().s3, config.storage.s3))  # a new install only has athena.yaml's
+        bucket = storage.open_s3(_ask(db, saved, config.storage.s3))  # a new install only has athena.yaml's
         target = work / wanted
         with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             for chunk in bucket.get(f"{org_folder(config.organization_id)}/backups/{wanted}"):
@@ -199,11 +215,22 @@ class _Swap:
         target.chmod(0o600)
         _own(target, self.data)
 
-    def back(self) -> None:
+    def back(self) -> list[str]:
+        """One file that can't go back must not keep the others from it. Returns what is still in the wrong place."""
+        stuck = []
         for path in self._placed:
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except NotADirectoryError:  # it was never placed: a file is where its folder should be
+                pass
+            except OSError as e:
+                stuck.append(f"{path} ({e.strerror})")
         for kept, path in reversed(self._moved):
-            shutil.move(kept, path)
+            try:
+                shutil.move(kept, path)
+            except OSError as e:
+                stuck.append(f"{path} ({e.strerror})")
+        return stuck
 
 
 def _own(path: Path, data: Path) -> None:
@@ -211,6 +238,16 @@ def _own(path: Path, data: Path) -> None:
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         owner = data.stat()
         os.chown(path, owner.st_uid, owner.st_gid)
+
+
+def _athena_may_write(folder: Path, data: Path) -> bool:
+    """Root may write anywhere, so it asks for the user Athena runs as: the owner of the data folder."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return True
+    owner, there = data.stat(), folder.stat()
+    if owner.st_uid in (0, there.st_uid):
+        return owner.st_uid == 0 or bool(there.st_mode & 0o200)
+    return bool(there.st_mode & (0o020 if owner.st_gid == there.st_gid else 0o002))
 
 
 def _folder(folder: Path, data: Path) -> None:
@@ -254,13 +291,16 @@ def _swap(config: Config, config_file: Path, db: Database, manifest: dict[str, A
             target = Path(str(make_url(db.url).database)).expanduser().resolve()
             for end in ("-wal", "-shm", "-journal"):
                 target.with_name(target.name + end).unlink(missing_ok=True)
-        swap.back()
+        stuck = swap.back()
         if undo_db is not None:
             try:
                 undo_db()
             except BackupError as again:
                 raise BackupError(f"the restore stopped ({e}), and putting the database back failed too ({again}). "
                                   f"The database as it was is in {aside / 'database/athena.dump'}") from e
+        if stuck:
+            raise BackupError(f"the restore stopped ({e}), and these couldn't be put back: {', '.join(stuck[:5])}. "
+                              f"What was there is in {aside}: move it back by hand") from e
         if isinstance(e, BackupError):
             raise BackupError(f"{e}. Everything is as it was before") from None
         if isinstance(e, Exception):
@@ -270,10 +310,9 @@ def _swap(config: Config, config_file: Path, db: Database, manifest: dict[str, A
 
 
 def _swap_postgres(db: Database, dump: Path, work: Path, aside: Path) -> Callable[[], None]:
-    ours = set(Base.metadata.tables) | migrations.owned_tables()
     before = aside / "database/athena.dump"
     _folder(before.parent, aside.parent)
-    replaced = ours | postgres_tools.tables_in(dump, db.url)
+    replaced = our_tables() | postgres_tools.tables_in(dump, db.url)
     there = replaced & set(inspect(db.engine).get_table_names())
     db.engine.dispose()
     if there:  # only what the restore replaces: somebody else's tables stay where they are, also in an undo
@@ -328,6 +367,8 @@ def _put_config(config: Config, config_file: Path, files: Path, swap: _Swap, say
             except OSError as e:
                 raise BackupError(f"athena.yaml couldn't be replaced: {e.strerror}") from e
     override = override_location(config_file if config_file.exists() else None, current)
+    if not os.environ.get("ATHENA_OVERRIDE") and not override.exists() and not _athena_may_write(override.parent, swap.data):
+        override = swap.data / override.name  # where Athena itself will look and save
     new, trusted = files / "athena.override.yaml", files / ("athena.override.yaml" + TRUSTED)
     if new.is_file() and elsewhere(_settings(new), base):
         return keep_for_a_person(new, "athena.override.yaml", "it names another data folder or database")

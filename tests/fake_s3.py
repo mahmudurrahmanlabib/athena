@@ -20,6 +20,7 @@ class FakeS3:
     def __init__(self) -> None:
         self.buckets: dict[str, dict[str, bytes]] = {"athena-data": {}}
         self.public = False  # answers strangers, like a bucket with public access on
+        self.strangers = 403  # what a request without credentials gets
         self.no_sse = False  # refuses the SSE-S3 header, like some providers
         self.full = False  # refuses writes
         self.down = False  # refuses everything
@@ -58,7 +59,7 @@ class FakeS3:
                     return self.refuse(403, "AccessDenied")
                 signed = "Authorization" in self.headers or "X-Amz-Signature" in q
                 if not signed and not fake.public:
-                    return self.refuse(403, "AccessDenied")
+                    return self.refuse(fake.strangers, "AccessDenied")
                 if "location" in q:
                     return self.answer(200, f"<LocationConstraint {NS}></LocationConstraint>".encode(), Content_Type="application/xml")
                 store = fake.buckets.get(bucket)

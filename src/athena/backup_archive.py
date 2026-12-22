@@ -33,13 +33,13 @@ from typing import Any, BinaryIO
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.engine import make_url
 
-from . import __version__, postgres_tools
+from . import __version__, migrations, postgres_tools
 from .backup import BackupError, backup_sqlite, verify
 from .config import Config, override_location
-from .db import Database, SchemaMigration, now
+from .db import Base, Database, SchemaMigration, now
 from .redact import remember
 
 FORMAT = 1
@@ -50,7 +50,7 @@ NAME = re.compile(r"athena-backup-(\d{8}T\d{6}Z)-[0-9a-f]{6}\.tar\.gz(\.enc)?")
 TRUSTED = ".trusted.json"  # beside the override: which secrets are an Admin's (hashes only)
 CONFIG_FILES = ("athena.yaml", "athena.override.yaml", "athena.override.yaml" + TRUSTED)
 _MEMBERS = re.compile(r"(?:database/athena\.(?:db|dump)|config/(?:" + "|".join(re.escape(n) for n in CONFIG_FILES) + r")|data/.+|manifest\.json)")
-_NOT_TOP = re.compile(r"ai|chat-ui|backups|before-restore-.*")  # folders right in the data folder
+_NOT_TOP = re.compile(r"ai|chat-ui|backups|before-restore-.*", re.IGNORECASE)  # right in the data folder. macOS takes AI for ai
 _NOT_ANYWHERE = re.compile(r"\..*|secret\.key.*|.*\.env|.*\.db(?:-wal|-shm|-journal)?|athena\.running|athena(?:\.override)?\.yaml.*|athena-backup-.*",
                            re.IGNORECASE)
 
@@ -170,6 +170,10 @@ def _server_keys(config: Config) -> list[bytes]:
     return [k.strip().encode() for k in raw if len(k.strip()) >= MIN_KEY]
 
 
+def our_tables() -> set[str]:
+    return set(Base.metadata.tables) | migrations.owned_tables()
+
+
 def runtime_files(config: Config, leave_out: set[Path]) -> Iterator[tuple[str, Path]]:
     root = Path(config.data_dir).expanduser().resolve()
     for folder, dirs, files in os.walk(root):  # links are not followed, and linked files are left out below
@@ -208,7 +212,7 @@ def write_archive(config: Config, db: Database, target: Path, work: Path, *, enc
         leave_out = {*leave_out, Path(source).resolve()}
     else:
         snapshot, kind = work / "athena.dump", "postgres"
-        postgres_tools.dump(db.url, snapshot)
+        postgres_tools.dump(db.url, snapshot, our_tables() & set(inspect(db.engine).get_table_names()))
     with db.session() as s:
         applied = sorted(s.scalars(select(SchemaMigration.id)))
     server_keys = _server_keys(config)
@@ -265,6 +269,7 @@ def write_archive(config: Config, db: Database, target: Path, work: Path, *, enc
 
 _MANIFEST_MAX = 256 * 1024 * 1024
 _FILES_MAX = 1_000_000
+_AFTER_MAX = 1024 * 1024  # tar pads its end with a few empty blocks
 _SPARE = 64 * 1024 * 1024  # what unpacking always leaves free on the disk
 
 
@@ -323,8 +328,11 @@ def unpack(archive: Path, into: Path | None = None) -> dict[str, Any]:
                                 digest.update(chunk)
                                 size += len(chunk)
                         found[name] = (digest.hexdigest(), size)
-                while gz.read(CHUNK):  # to the end, so gzip checks its own checksum too
-                    pass
+                after = 0
+                while chunk := gz.read(CHUNK):  # to the end, so gzip checks its own checksum too
+                    after += len(chunk)
+                    if after > _AFTER_MAX:
+                        raise BackupError("the archive goes on after its end, so Athena didn't make it")
     except (tarfile.TarError, zlib.error, EOFError, gzip.BadGzipFile, ValueError) as e:
         raise BackupError(f"the archive can't be read: it is damaged, cut off or not a backup ({type(e).__name__})") from e
     except OSError as e:

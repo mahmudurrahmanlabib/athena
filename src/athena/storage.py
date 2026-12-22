@@ -448,6 +448,9 @@ class S3Storage(Storage):
             stranger = self._call(lambda: _http_client(self.allow_private).request("GET", signed.split("?", 1)[0], redirect=False))
             if stranger.status == 200:
                 raise StorageError("this bucket is public: anyone can read what is in it. Turn public access off, then try again")
+            if stranger.status not in (400, 401, 403, 404):  # a redirect may lead to a public copy, and a busy server says nothing
+                raise StorageError(f"the bucket didn't clearly refuse a request without credentials (it answered {stranger.status}), so "
+                                   "it may be public")
         finally:
             self._call(lambda: self.client.remove_object(bucket_name=self.cfg.bucket, object_name=name))
         self._private = True
@@ -530,6 +533,15 @@ class StorageService:
         remember(keys.get("secret_access_key"))
         return StorageConfig(backend=saved["backend"], s3=S3Config(**{**(saved.get("s3") or {}), **keys}))
 
+    def _known(self) -> StorageConfig:
+        """The settings, or all but the credentials when those can't be read (another server key): both keys must be typed
+        again, but which bucket holds the files is still known."""
+        try:
+            return self.settings()
+        except StorageError:
+            saved = self.db.kv_get(NS, "settings") or {}
+            return StorageConfig(backend=saved.get("backend", "local"), s3=S3Config(**(saved.get("s3") or {})))
+
     def source(self) -> str:
         return "console" if self.db.kv_get(NS, "settings") else "athena.yaml"
 
@@ -538,8 +550,7 @@ class StorageService:
         try:
             cfg, problem = self.settings(), ""
         except StorageError as e:
-            saved = self.db.kv_get(NS, "settings") or {}
-            cfg, problem = StorageConfig(backend=saved.get("backend", "local"), s3=S3Config(**(saved.get("s3") or {}))), str(e)
+            cfg, problem = self._known(), str(e)
         s3 = cfg.s3.model_dump()
         for k in ("access_key_id", "secret_access_key"):
             s3[k] = mask(s3[k])
@@ -552,10 +563,7 @@ class StorageService:
         backend = str(values.get("backend") or "local")
         if backend not in BACKENDS:
             raise StorageError("storage is local or s3")
-        try:
-            current = self.settings()
-        except StorageError:  # its keys can't be read (another server key): every key must be typed again
-            current = StorageConfig()
+        current = self._known()
         s3 = dict(values.get("s3") or {})
         if backend == "local" and not str(s3.get("bucket") or "").strip():
             return StorageConfig(backend="local", s3=current.s3)  # still known, so files left in the bucket can be read
@@ -568,10 +576,7 @@ class StorageService:
         """Save the settings. A bucket is only saved after a round trip to it worked. Changing the bucket while files are
         still in the old one is refused, unless the person says they moved them (`moved`)."""
         cfg = self.propose(values)
-        try:
-            old = self.settings()
-        except StorageError:
-            old = StorageConfig()
+        old = self._known()
         place = ("endpoint", "bucket", "prefix")
         if any(getattr(old.s3, k) != getattr(cfg.s3, k) for k in place) and (n := self.in_bucket()) and not moved:
             raise StorageError(f"{n} file{'s are' if n != 1 else ' is'} still in the current bucket. Bring them home first with "

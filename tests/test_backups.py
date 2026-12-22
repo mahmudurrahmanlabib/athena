@@ -4,6 +4,7 @@ round trips against MinIO and PostgreSQL 16 (test_backups_servers.py)."""
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
@@ -162,7 +163,7 @@ def test_an_encrypted_backup_opens_only_with_its_own_key(athena, monkeypatch, tm
 
 
 @pytest.mark.parametrize("rel", ["../x", "a/../b", "/etc/passwd", "secret.key", "a/secret.key", "ai/x", "chat-ui/x", "backups/x", "athena.db-wal",
-                                 "x/.ssh", "before-restore-1/x", "athena.running", "athena.yaml", "a\\b", "SECRET.KEY"])
+                                 "x/.ssh", "before-restore-1/x", "athena.running", "athena.yaml", "a\\b", "SECRET.KEY", "AI/x", "Chat-UI/x"])
 def test_files_that_never_go_in_never_come_out_either(rel):
     assert not belongs(rel)
 
@@ -560,6 +561,74 @@ def test_a_link_where_a_restored_file_goes_is_back_after_an_undo(athena, home, m
     assert picture.is_symlink() and picture.read_bytes() == b"another disk"
 
 
+def test_a_folder_that_is_now_a_link_to_a_file_does_not_stop_the_undo(athena, home):
+    data = home / "data"
+    (data / "avatars").mkdir()
+    (data / "avatars" / "a.png").write_bytes(b"old")
+    row = _make(athena)
+    shutil.rmtree(data / "avatars")
+    (data / "avatars").symlink_to(home / "athena.yaml")
+    (data / "note.txt").write_text("live")
+    _stop(athena)
+    with pytest.raises(BackupError, match="Everything is as it was before"):
+        _restore(home, row.name)
+    assert (data / "note.txt").read_text() == "live" and (data / "avatars").is_symlink()
+
+
+def test_what_cannot_be_put_back_is_said_and_the_rest_still_goes_back(athena, home, monkeypatch):
+    data = home / "data"
+    for name in ("a.txt", "b.txt"):
+        (data / name).write_text("live")
+    row = _make(athena)
+    _stop(athena)
+    real = shutil.move
+
+    def move(source, target):
+        if "before-restore-" in str(source) and str(source).endswith("b.txt"):
+            raise PermissionError(13, "Permission denied")
+        return real(source, target)
+
+    monkeypatch.setattr(shutil, "move", move)
+    monkeypatch.setattr("athena.db.Database.create_all", lambda self: (_ for _ in ()).throw(RuntimeError("a migration broke")))
+    with pytest.raises(BackupError, match=r"b\.txt.*before-restore-"):
+        _restore(home, row.name)
+    assert (data / "a.txt").read_text() == "live" and (data / "athena.db").is_file()
+
+
+def test_looking_for_a_backup_never_makes_a_server_key(in_bucket, home, monkeypatch):
+    in_bucket.backups.save({"every": "daily", "destination": "s3"}, by="test")
+    _stop(in_bucket)
+    monkeypatch.delenv("ATHENA_SECRET_KEY")
+    with pytest.raises(BackupError, match="couldn't be read from the bucket"):
+        _restore(home, new_name(False))
+    assert not (home / "data" / "secret.key").exists()
+
+
+def test_as_root_the_consoles_settings_go_where_athenas_own_user_can_write(athena, home, monkeypatch):
+    (home / "athena.override.yaml").write_text("organization_name: Changed\n")
+    row = _make(athena)
+    _stop(athena)
+    (home / "athena.override.yaml").unlink()
+    access = os.access
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "access", lambda path, mode, **kw: True)  # root may write anywhere
+    home.chmod(0o555)
+    try:
+        _restore(home, row.name)
+    finally:
+        home.chmod(0o755)
+    monkeypatch.setattr(os, "access", access)
+    assert "Changed" in (home / "data" / "athena.override.yaml").read_text() and not (home / "athena.override.yaml").exists()
+
+
+def test_an_archive_with_more_after_its_end_is_refused(athena, home, tmp_path):
+    archive = _archive(athena, _make(athena))
+    bomb = tmp_path / new_name(False)
+    bomb.write_bytes(gzip.compress(gzip.decompress(archive.read_bytes()) + bytes(3 * 1024 * 1024)))
+    with pytest.raises(BackupError, match="after its end"):
+        unpack(bomb)
+
+
 def test_the_page_opens_after_a_restore_and_after_a_backup_that_was_cut_short(athena, home):
     row = _make(athena)
     _stop(athena)
@@ -634,6 +703,15 @@ def test_a_restore_as_root_leaves_a_lock_athena_can_still_open(tmp_path, monkeyp
     assert given == [(tmp_path.stat().st_uid, tmp_path.stat().st_gid)]
 
 
+def test_a_lock_that_cannot_be_opened_stops_a_restore_in_plain_words(athena, home):
+    row = _make(athena)
+    _stop(athena)
+    (home / "data" / "athena.running").unlink(missing_ok=True)
+    (home / "data" / "athena.running").symlink_to(home / "elsewhere")
+    with pytest.raises(BackupError, match="athena.running"):
+        _restore(home, row.name)
+
+
 def test_every_command_that_opens_the_database_holds_the_data_folder(athena, home, monkeypatch):
     import uvicorn
 
@@ -652,7 +730,7 @@ def test_every_command_that_opens_the_database_holds_the_data_folder(athena, hom
     while running._held:
         running._held.pop().close()
     restoring = running.alone(home / "data")
-    for command in (["storage", "test"], ["users", "list"]):
+    for command in (["storage", "test"], ["users", "list"], ["backup", "--out", str(home / "copies")], ["init", "--force"]):
         with pytest.raises(SystemExit, match="being restored"):
             cli.main([*where, *command])
     restoring.close()

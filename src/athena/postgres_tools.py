@@ -52,17 +52,17 @@ def run(program: str, args: list[str], db_url: str, *, output: Path | None = Non
     return "" if output else done.stdout.decode("utf-8", "replace")
 
 
-def dump(db_url: str, target: Path) -> None:
-    """A consistent copy of the whole database, checked: pg_restore must be able to read its table of contents."""
-    run("pg_dump", ["--format=custom", "--no-owner", "--no-privileges", f"--file={target}"], db_url)
-    target.chmod(0o600)
-    if " TABLE public cases " not in run("pg_restore", ["--list", str(target)], db_url):
+def dump(db_url: str, target: Path, tables: set[str]) -> None:
+    """A consistent copy of Athena's tables, checked: pg_restore must be able to read its table of contents. Anything else in
+    the database is left out, or a restore would put somebody else's old rows back too."""
+    dump_tables(db_url, target, tables)
+    if "cases" not in tables_in(target, db_url):
         raise BackupError("pg_dump's copy has no cases table, so it isn't Athena's database")
 
 
 def dump_tables(db_url: str, target: Path, tables: set[str]) -> None:
-    """A copy of only these tables."""
-    run("pg_dump", ["--format=custom", "--no-owner", "--no-privileges", *(f"--table=public.{_quoted(t)}" for t in sorted(tables)),
+    """A copy of only these tables, and pgvector, which their columns may need."""
+    run("pg_dump", ["--format=custom", "--no-owner", "--no-privileges", "--extension=vector", *(f"--table=public.{_quoted(t)}" for t in sorted(tables)),
                     f"--file={target}"], db_url)
     target.chmod(0o600)
 

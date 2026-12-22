@@ -80,10 +80,12 @@ def _clear_stale_run_folders(athena: Any) -> threading.Thread:
 
 def _init(target: Path) -> None:
     """Writes athena.yaml with its database beside it, plus a .env of fresh tokens if there isn't one."""
+    from . import running
     from .runtime import Athena
 
     home = target.parent.resolve()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _in_use(os.environ.get("ATHENA_DATA_DIR") or str(home / "data"), running.announce)
     target.write_text(EXAMPLE.read_text().replace("data_dir: ./data", f"data_dir: {home / 'data'}", 1))
     env = home / ".env"
     if not env.exists():
@@ -415,6 +417,7 @@ def cmd_backup(args: argparse.Namespace) -> None:
 
     from sqlalchemy.engine import make_url
 
+    from . import running
     from .backup import BackupError, backup_sqlite, copy_private, prune, verify
 
     cfg = load_config(args.config)
@@ -424,6 +427,7 @@ def cmd_backup(args: argparse.Namespace) -> None:
                  "with pg_dump (docs/DEPLOYMENT.md, Backups).")
     if args.keep < 1:
         sys.exit("--keep must be 1 or more")
+    _in_use(cfg.data_dir, running.announce)  # not in the middle of a restore: the copy would be half of each
     out = Path(args.out) if args.out else Path(args.config).resolve().parent / "backups"
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())

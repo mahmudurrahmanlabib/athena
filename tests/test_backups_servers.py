@@ -158,12 +158,31 @@ def test_a_failed_postgres_restore_leaves_exactly_the_tables_there_were(tmp_path
 
 
 @needs_postgres
+def test_somebody_elses_tables_are_not_in_a_backup_and_stay_after_a_restore(tmp_path, new_database):
+    cfg = _home(tmp_path / "one", new_database())
+    athena = _start(cfg)
+    with athena.db.engine.begin() as c:
+        for line in ('CREATE TABLE "Not Athenas" (id int)', 'INSERT INTO "Not Athenas" VALUES (1)', "CREATE SCHEMA other",
+                     "CREATE TABLE other.things (id int)", "CREATE TYPE mood AS ENUM ('ok')", 'CREATE VIEW theirs AS SELECT * FROM "Not Athenas"'):
+            c.execute(text(line))
+    archive = str(athena.backups.local.root / _make(athena).name)
+    with athena.db.engine.begin() as c:
+        c.execute(text('UPDATE "Not Athenas" SET id = 2'))
+    athena.db.engine.dispose()
+    restore(load_config(cfg), cfg, archive, say=lambda _: None)
+    again = _start(cfg)
+    with again.db.engine.connect() as c:
+        assert c.execute(text("SELECT id FROM theirs")).scalars().all() == [2]
+    again.db.engine.dispose()
+
+
+@needs_postgres
 def test_the_database_password_is_never_shown(tmp_path, new_database):
     url = make_url(new_database()).set(password="a-fake-password", port=1).render_as_string(hide_password=False)
     from athena import postgres_tools
 
     with pytest.raises(BackupError) as e:
-        postgres_tools.dump(url, tmp_path / "x")
+        postgres_tools.dump(url, tmp_path / "x", {"cases"})
     assert "a-fake-password" not in str(e.value)
 
 

@@ -426,7 +426,8 @@ sudo docker compose up -d
 sudo docker compose exec athena athena doctor
 ```
 
-With PostgreSQL, leave the `db` service running. To restore a file from outside the volume, add
+With PostgreSQL, leave the `db` service running. Only Athena's own tables are in a backup and replaced by a restore: anything else in
+that database stays as it is and needs its own backup. To restore a file from outside the volume, add
 `-v /path/to/folder:/restore:ro` to `run` and name `/restore/<file>`. It must be readable by uid 10001.
 
 **Onto a new server:** install Athena as usual, put the original `.env` back first, then restore. If the backup is in a
