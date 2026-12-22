@@ -149,6 +149,7 @@ a.side-link { display: flex; align-items: center; gap: 12px; font-size: 14px; li
 .many .check { font-size: 14px; }
 .many h3#default { margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--sep); scroll-margin-top: 16px; }
 .level-link { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px; border-radius: 8px; color: var(--tx-3); font-size: 13px; text-decoration: none; }
+.level-link-text { text-decoration: underline; text-underline-offset: 3px; }
 .level-link:hover { background: var(--glass-3); color: var(--tx); }
 .lowered > summary { cursor: pointer; font-weight: 600; }
 .lowered ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }

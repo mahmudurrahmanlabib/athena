@@ -46,8 +46,8 @@
     </div>
   </form>
   <form id="team-ai-test" method="post" action="/setup/brain/test" hidden><input type="hidden" name="token" value="{{ csrf }}"></form>
-  <details class="personal-policy">
-    <summary>{{ ui.icon('user', 15) }}Which AI people may connect themselves{{ ui.icon('chevron-down', 14) }}</summary>
+  <details class="personal-policy" id="people-ai"{% if request.query_params.get('open') == 'people-ai' %} open{% endif %}>
+    <summary>{{ ui.icon('user', 15) }}Which AI people see and may connect{{ ui.icon('chevron-down', 14) }}</summary>
     <form method="post" action="/setup/model" class="personal-form">
       <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="personal_posted" value="1">
       {% for c in personal %}

@@ -58,5 +58,9 @@
     matches.textContent = !match ? hint : n ? n + ' of ' + rows.length + ' tools match, and only they show below. ' + hint : 'No tool matches. Use a word from the name, or * for any ending: list_*';
   }
   filter.addEventListener('input', narrow);
+  /* Enter previews a change. With none picked, the name is only a filter, and it has already done its work. */
+  filter.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !section.querySelector('select[name="bulk_to"]').value) e.preventDefault();
+  });
   if (filter.value) narrow();  /* the browser kept what was typed */
 })();

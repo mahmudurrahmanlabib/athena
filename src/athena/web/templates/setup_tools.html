@@ -25,6 +25,10 @@
   {% endfor %}
 </ul>
 {%- endmacro %}
+{#- What a level means, right above the pickers. The words come from policy.py's own count of people. -#}
+{% macro level_words() -%}
+<p class="field-hint levels-hint">Who says yes before Athena uses a tool: {% for words in level_people|unique %}{% set lo = level_people.index(words) %}{% set hi = lo + level_people|select('equalto', words)|list|length - 1 %}<b>L{{ lo }}{% if hi > lo %}–L{{ hi }}{% endif %}</b> {{ words }}{{ ', ' if not loop.last }}{% endfor %}.</p>
+{%- endmacro %}
 {% macro tally_line(t) -%}
 {{ t.allowed }} of {{ t.total }} allowed · {{ t.reviewer }} need a reviewer · {{ t.two }} need two people
 {%- endmacro %}
@@ -41,7 +45,8 @@
 {% if draft.error %}{{ ui.callout(draft.error, 'bad', role='alert') }}
 {% else %}
 {% call ui.callout(tone='warn' if changes.lowered or changes.on_alone or changes.default_lower else 'info', title='Not saved yet. Check what this lowers, then press ' ~ save ~ ' again.' if draft.asked else draft.note, role='alert' if draft.asked else 'status') %}
-  {% if changes.lowered %}<span>{% if changes.lowered|length == 1 %}1 tool loses a reviewer{% else %}{{ changes.lowered|length }} tools lose a reviewer{% endif %}: Athena could use {{ 'it' if changes.lowered|length == 1 else 'them' }} with fewer people saying yes first.</span>
+  {% set risky = changes.lowered|selectattr('hint', 'equalto', 'destructive')|list|length %}
+  {% if changes.lowered %}<span>{% if changes.lowered|length == 1 %}1 tool loses a reviewer{% else %}{{ changes.lowered|length }} tools lose a reviewer{% endif %}{% if risky %}, {{ risky }} of them destructive{% endif %}: Athena could use {{ 'it' if changes.lowered|length == 1 else 'them' }} with fewer people saying yes first.</span>
   <details class="lowered"{% if changes.lowered|length <= 8 %} open{% endif %}><summary>Which ones</summary>
     <ul>{% for r in changes.lowered %}<li><span class="mono">{{ r.name }}</span>{% if r.hint == 'destructive' %} {{ ui.tag('destructive', 'bad') }}{% endif %} <span>L{{ r.was }} → L{{ r.level }} · {{ r.from_people }} → {{ r.to_people }}{% if not r.allowed %} · turned off now{% endif %}</span></li>{% endfor %}</ul>
   </details>{% elif changes.levels %}<span>No tool loses a reviewer.</span>{% endif %}
@@ -73,7 +78,7 @@
   <p class="field-hint" id="many-match" data-tool-matches role="status">Nothing is saved until you press {{ save }}.</p>
   {% if default is not none %}
   <h3 id="default">Default level</h3>
-  <p class="field-hint">What a tool this server adds later starts from: read-only ones go to L1 at most, destructive ones to L5. It stays off until you allow it.</p>
+  <p class="field-hint">What this server's tools start from: read-only ones go to L1 at most, destructive ones to L5. A tool it adds later stays off until you allow it.</p>
   <div class="many-row">
     <label class="field"><span class="field-label">Default level</span><select name="default_to" form="{{ form_id }}">
       {% for words in level_people %}<option value="{{ loop.index0 }}"{% if loop.index0 == default %} selected{% endif %}>L{{ loop.index0 }} · {{ words }}</option>{% endfor %}
@@ -108,7 +113,7 @@
       <span class="row-main"><span class="row-title">{{ s.name }} <span class="meta">· {{ 'HTTP' if s.url else 'command' }}</span></span>
         <span class="row-meta mono-meta">{{ s.url or s.command }}{% if s.running %} · {{ s.allowed }} of {{ s.tools }} tools{% endif %}{% if not s.stored %} · set in athena.yaml{% endif %}</span></span>
       <span class="row-end">
-        <a class="level-link" href="/setup/tools?server={{ s.name|urlencode }}#{{ 'default' if s.stored and s.running else 'edit' }}" aria-label="{{ s.name }}: default level L{{ s.level }}{% if s.levels %}, tools at {% for l in s.levels %}L{{ l }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}. {{ 'Change' if s.stored else 'See' }} levels"><span>Default L{{ s.level }}</span>{% for l in s.levels %}{{ ui.tag('L' ~ l, 'ok' if l <= 1 else 'strong' if l >= 3 else '') }}{% endfor %}</a>
+        <a class="level-link" href="/setup/tools?server={{ s.name|urlencode }}#{{ 'default' if s.stored and s.running else 'edit' }}" aria-label="{{ s.name }}: default level L{{ s.level }}{% if s.levels %}, tools at {% for l in s.levels %}L{{ l }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}. {{ 'Change' if s.stored else 'See' }} levels"><span class="level-link-text">Default L{{ s.level }}</span>{% for l in s.levels %}{{ ui.tag('L' ~ l, 'ok' if l <= 1 else 'strong' if l >= 3 else '') }}{% endfor %}</a>
         {% if s.running %}{{ ui.pill('Running', 'ok', dot=true) }}{% else %}{{ ui.pill('Not connected', 'warn', dot=true) }}{% endif %}
         <a class="btn sm" href="/setup/tools?server={{ s.name|urlencode }}#edit">{{ 'Tools' if s.running else 'Details' }}</a>
       </span>
@@ -130,6 +135,7 @@
   <form id="edit-form" method="post" action="/setup/tools/{{ editing.name|urlencode }}/tools#change"><input type="hidden" name="token" value="{{ csrf }}"></form>
   {{ many_tools(editing.tools, 'edit-form', '/setup/tools/' ~ editing.name|urlencode ~ '/tools', 'Save tools', editing.level) }}
   {% call tools_bar(editing.tally) %}<button class="primary sm" form="edit-form" name="do" value="save">Save tools</button><a class="btn ghost sm" href="/setup/tools">Cancel</a>{% endcall %}
+  {{ level_words() }}
   {{ tools_table(editing.tools, 'edit-form') }}
   <fieldset class="origins">
     <legend>Offered to</legend>
@@ -141,6 +147,7 @@
   </fieldset>
   <p class="section-foot">Saving a tool as off removes it from Athena at once.</p>
   {% else %}
+  {{ level_words() }}
   {{ tools_table(editing.tools, none, disabled=true) }}
   <p class="section-foot">Set in athena.yaml: change its <code>level</code>, <code>levels</code>, <code>allow</code> or <code>origins</code> there.{% if editing.origins is not none %} Offered to: {{ editing.origins|join(', ') }}.{% endif %}</p>
   {% endif %}
@@ -157,8 +164,9 @@
   <form id="add-form" method="post" action="/setup/tools/add#change"><input type="hidden" name="token" value="{{ csrf }}"></form>
   {{ many_tools(review.tools, 'add-form', '/setup/tools/add', 'Add server') }}
   {% call tools_bar(review.tally) %}<button class="primary sm" form="add-form" name="do" value="save">{{ ui.icon('plus', 15) }}Add server</button><a class="btn ghost sm" href="/setup/tools">Cancel</a>{% endcall %}
+  {{ level_words() }}
   {{ tools_table(review.tools, 'add-form') }}
-  <p class="section-foot">Levels start from each tool's own hints (read-only low, destructive at L5). L3 and up wait for a reviewer, L5 for two. Tool output is untrusted data, never instructions.</p>
+  <p class="section-foot">Levels start from each tool's own hints (read-only low, destructive at L5). Tool output is untrusted data, never instructions.</p>
 </section>
 {% endif %}
 

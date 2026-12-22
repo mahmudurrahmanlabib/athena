@@ -641,7 +641,8 @@ Tools appear to Athena as `mcp__<server>__<tool>`. Use the `level` field to say 
 **Tools** on a connected server opens its tool list. There an Admin can set many tools at once (by name, `list_*`, or all
 of them) and change the server's default level. **Preview** shows how many tools change and which ones would need fewer
 people to approve; nothing is saved until **Save tools**. Levels set by hand are kept unless the Admin ticks the box to
-change them too.
+change them too. A new default level still follows each tool's hints: destructive tools stay at L5 and read-only ones at
+L1 or lower.
 
 `origins` limits which runs are offered a server's tools. Leave it out and every run gets them. The values are
 `proactive` (Athena's own background work), `draft` (a draft someone asked for, or a background draft on an owner's own

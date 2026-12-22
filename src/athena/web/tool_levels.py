@@ -71,7 +71,12 @@ class Draft:
 
     # ----- changing many --------------------------------------------------------------------------
 
-    def set_many(self, to: str, *, names: str = "", by_hand_too: bool = False) -> None:
+    def _from_hints(self, row: dict[str, Any]) -> int:
+        """Where a tool starts under this form's default level (mcp_store.suggested_level): one that deletes things
+        needs two people whatever the default is."""
+        return 5 if row["hint"] == "destructive" else min(self.new_default, 1) if row["hint"] == "read-only" else self.new_default
+
+    def set_many(self, to: str, *, names: str = "", by_hand_too: bool = False, where: str = "") -> None:
         """One change to every tool whose name matches: a level (0-5), its own `hints`, or `on` / `off`."""
         match = matcher(names)
         rows = [r for r in self.rows if match(r["name"])]
@@ -93,12 +98,12 @@ class Draft:
         for r in rows:
             if r["by_hand"] and not by_hand_too:
                 continue
-            want = r["suggested"] if to == "hints" else int(to)
+            want = self._from_hints(r) if to == "hints" else int(to)
             level = guarded(self.url, r["name"], want)
             held += level != want
             moved += level != r["level"]
             r.update(level=level, by_hand=False, bulk=True)
-        where = "the level its own hints suggest" if to == "hints" else f"L{to}"
+        where = where or ("the level its own hints suggest" if to == "hints" else f"L{to}")
         said = [f"{_tools(moved)} set to {where}, not saved yet." if moved else f"No tool's level changes: they are at {where} already."]
         if kept:
             said.append(f"Kept {kept} level{'' if kept == 1 else 's'} set by hand.")
@@ -110,8 +115,9 @@ class Draft:
         self.note = " ".join([self.note, *words]).strip()
 
     def set_default(self, level: str, apply_to: str) -> None:
-        """The level tools the server adds later start at, and which of today's tools take it too: `kept` leaves the ones
-        set by hand, `all` changes every one, `later` changes none."""
+        """The level tools the server adds later start at, and which of today's tools start from it again: `kept` leaves
+        the ones set by hand, `all` changes every one, `later` changes none. Their hints still count, so a lower default
+        never takes the two people from a destructive tool; `set_many` with a level does that, on purpose."""
         if _level(level, None) is None or apply_to not in ("kept", "all", "later"):
             self.error = "Choose a default level, and which tools it applies to."
             return
@@ -121,7 +127,7 @@ class Draft:
         else:
             self.note = f"The default level stays L{self.default}."
         if apply_to != "later":
-            self.set_many(level, by_hand_too=apply_to == "all")
+            self.set_many("hints", by_hand_too=apply_to == "all", where=f"L{level}, or to what their own hints say")
 
     # ----- what saving would do -------------------------------------------------------------------
 

@@ -223,9 +223,10 @@ def test_the_default_level_applies_to_the_tools_not_set_by_hand(hosting):
     assert "5 tools not set by hand" in page and "All 6, by hand too" in page and "Default L3" in page
     form = {**table(hosting, saved(hosting)), "do": "default", "default_to": "4", "default_for": "kept", "new_default": "3"}
     page = hosting.post(URL, data=form).text
-    assert "Default level L3 → L4. 5 tools set to L4, not saved yet." in page and "Kept 1 level set by hand." in page and saved(hosting)["level"] == 3
+    assert "Default level L3 → L4. 2 tools set to L4, or to what their own hints say, not saved yet." in page and "Kept 1 level set by hand." in page and saved(hosting)["level"] == 3
     assert hosting.post(URL, data=follow(hosting, page, form), follow_redirects=False).status_code == 303
-    assert saved(hosting)["level"] == 4 and saved(hosting)["levels"] == {**dict.fromkeys(saved(hosting)["levels"], 4), "update_site": 2}
+    assert saved(hosting)["level"] == 4 and saved(hosting)["levels"] == {
+        "list_sites": 1, "list_users": 1, "update_site": 2, "update_user": 4, "update_plan": 4, "delete_site": 5}
     assert last_audit(hosting, "mcp.tools_changed")["default_level"] == [3, 4]
     assert "Default L4" in hosting.get("/setup/tools").text
 
@@ -240,7 +241,28 @@ def test_the_default_level_can_be_for_every_tool_or_only_later_ones(hosting):
     assert saved(hosting)["level"] == 1 and saved(hosting)["levels"] == before
     form = {**table(hosting, saved(hosting)), "do": "default", "default_to": "4", "default_for": "all", "new_default": "1"}
     hosting.post(URL, data=follow(hosting, hosting.post(URL, data=form).text, form))
-    assert set(saved(hosting)["levels"].values()) == {4} and saved(hosting)["by_hand"] == []
+    assert saved(hosting)["levels"] == {"list_sites": 1, "list_users": 1, "update_site": 4, "update_user": 4, "update_plan": 4, "delete_site": 5}
+    assert saved(hosting)["by_hand"] == []
+
+
+@pytest.mark.parametrize("which", ["kept", "all"])
+def test_a_lower_default_level_never_takes_the_reviewers_from_a_destructive_tool(hosting, which):
+    form = {**table(hosting, saved(hosting)), "do": "default", "default_to": "1", "default_for": which, "new_default": "3"}
+    page = hosting.post(URL, data=form).text
+    assert "3 tools lose a reviewer:" in page and "destructive:" not in page
+    hosting.post(URL, data=follow(hosting, page, form))
+    assert saved(hosting)["levels"] == {**dict.fromkeys(saved(hosting)["levels"], 1), "delete_site": 5}
+
+
+def test_a_preview_counts_the_destructive_tools_that_lose_a_reviewer(hosting):
+    page = hosting.post(URL, data={**table(hosting, saved(hosting)), "do": "bulk", "bulk_to": "1"}).text
+    assert "4 tools lose a reviewer, 1 of them destructive:" in page
+
+
+def test_the_page_says_what_each_level_means_above_the_tools(hosting):
+    page = hosting.get("/setup/tools?server=hosting").text
+    words = page.index("Who says yes before Athena uses a tool: <b>L0–L2</b> no reviewer")
+    assert words < page.index('data-tool="list_sites"') and "<b>L5</b> two people." in page[words:words + 400]
 
 
 def test_save_with_a_new_default_level_picked_shows_it_first(hosting):

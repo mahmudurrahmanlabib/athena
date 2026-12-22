@@ -621,7 +621,7 @@ def test_without_the_settings_permission_nobody_chooses_which_ai_the_team_sees(t
     if role == "viewer":
         athena.accounts.create(email="vic@example.com", role=role, by="test", password=PASSWORD, must_change=False)
     client = signed_in(athena, "vic@example.com" if role == "viewer" else "sam@example.com")
-    assert "/setup/brain" not in client.get("/account/ai").text
+    assert "open=people-ai" not in client.get("/account/ai").text
     r = client.post("/setup/model", data={"token": csrf(client), "personal_posted": "1", "personal__codex": "off"},
                     follow_redirects=False)
     assert r.status_code == 403 and ai.listed(athena.db) == ai.allowed(athena.db) and "codex" in ai.allowed(athena.db)
