@@ -23,7 +23,7 @@ from . import jev as J
 INTENTS = {
     "question": "They want to know or work something out, or ask Athena to look into, write or draft something.",
     "command": "They want one of Athena's lists shown: the inbox, the waiting approvals, one case's record, today's briefing, "
-               "or who is on shift.",
+               "who is on shift, or which monitored sites are up or down.",
     "approval": "They tell Athena to approve, send, reject or cancel a draft or an action that waits for a person.",
     "chit_chat": "A greeting, a thank-you or small talk that asks for nothing and answers nothing Athena asked.",
 }
@@ -33,6 +33,7 @@ COMMANDS = {  # the read-only commands of chat_bot.SLASH_COMMANDS
     "case": "One case's record, by its id.",
     "briefing": "Today's briefing.",
     "status": "Whether Athena is on duty and who is on shift.",
+    "monitor": "Which sites or servers are up or down right now, from the uptime monitor.",
     "other": "None of these lists.",
 }
 _CASE_ID = re.compile(r"\bcase_[0-9a-f]{6,}\b")
