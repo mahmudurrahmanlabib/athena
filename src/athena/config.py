@@ -235,6 +235,8 @@ FEATURES: dict[str, str] = {
     "model_ledger": "The model-call ledger: every model call (Claude, OpenRouter, OpenAI-compatible, Jev) is recorded with its tokens, cost and purpose, and each case shows its trace and total cost (ledger.py, trace.py)",
     "jev_supervisor": "Supervisor judgments from Jev (jev_supervisor.py): is the customer chasing, did the fix work, is a follow-up useful, who is a stalled case waiting on, is it ready to close; shown on the case and chat cards. Code decides; a person closes. Needs jev",
     "observability": "GET /metrics for Prometheus (behind its own token), more numbers and per-draft quality scores in /api/metrics, and alerts to the product's alert channel: cost over budget, Jev down, queue late, page not acknowledged (observability.py)",
+    "knowledge_candidates": "Sent answers, reviewers' factual corrections, tickets solved with evidence and community answers are proposed as knowledge, scrubbed of personal data, for a person to verify (knowledge_candidates.py)",
+    "knowledge_answers": "When Jev's triage is on and a verified entry answers the customer's message, the draft model adapts it instead of a full run; the draft waits for approval like any other (knowledge_answers.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -293,6 +295,8 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "model_ledger": (),
     "jev_supervisor": ("feature:jev", "jev_key"),
     "observability": (),
+    "knowledge_candidates": (),
+    "knowledge_answers": ("feature:jev", "team_ai", "knowledge"),
 }
 
 

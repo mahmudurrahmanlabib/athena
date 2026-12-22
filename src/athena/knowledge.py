@@ -19,7 +19,7 @@ import unicodedata
 from collections.abc import Collection
 from typing import Any
 
-from sqlalchemy import column, false, or_, select, table, text
+from sqlalchemy import column, false, func, or_, select, table, text
 
 from .db import Database, Knowledge, Product, now
 from .db_everyday import KnowledgeVersion
@@ -119,10 +119,129 @@ def product_clause(product_id: str | None = None, products: Collection[str] | No
     return Knowledge.product_id.is_not(None)
 
 
-def best_verified_answer(athena: Any, text: str, *, product: str | None = None) -> dict[str, Any] | None:
-    """The verified knowledge entry that answers `text`, or None. Task L (#108) owns the matcher; until it lands this
-    finds no match, so Jev triage (jev_triage.py) never takes the knowledge route."""
-    return None
+# ----- questions and answers (sprint task L, #107) ------------------------------------------------------------------------
+# An entry learned from a case holds a question and its answer in its body (qa_body). The question is kept on one line, so
+# a customer's own words can never open the answer part.
+_Q, _A, _NOTE = "Question:\n", "\n\nAnswer:\n", "\n\nNote for the reviewer:\n"
+# How alike a message and an entry's question must be (question_score, 0 to 1) before the entry counts as its answer.
+# High on purpose: a miss costs one Brain run, a wrong match costs a reviewer's trust.
+MATCH = 0.75
+MIN_SHARED = 2  # and at least this many telling words in common
+MAX_ANSWER = 8000  # a longer entry is a document to read, not an answer to adapt
+_FILLER = frozenset("""
+about all also am any anyone been being best cheers did dear email everyone good greetings had has have having help here im
+ive just know like make morning afternoon evening name need one phone regards some team tell there trying up us use using
+very want wanted wants way
+""".split()) | _STOPWORDS - {"not"}
+_NEGATIVE = frozenset({"not", "no", "never", "without", "none"})
+_OPPOSITES = (("enable", "disable"), ("add", "remove"), ("add", "delete"), ("create", "delete"), ("install", "uninstall"),
+              ("activate", "deactivate"), ("connect", "disconnect"), ("start", "stop"), ("upgrade", "downgrade"), ("import", "export"),
+              ("subscribe", "unsubscribe"), ("lock", "unlock"), ("allow", "block"), ("increase", "decrease"), ("public", "private"),
+              ("before", "after"), ("backup", "restore"))
+
+
+def qa_body(question: str, answer: str, note: str = "") -> str:
+    """The body of an entry that answers one question. `note` is for the person who verifies it; it is never used."""
+    body = _Q + " ".join(question.split()) + _A + answer.strip()
+    return body + (_NOTE + note.strip() if note.strip() else "")
+
+
+def qa_parts(body: str) -> tuple[str, str] | None:
+    """(question, answer) of an entry made with qa_body, without the reviewer's note, or None for any other entry."""
+    if not body.startswith(_Q) or _A not in body:
+        return None
+    question, _, rest = body[len(_Q):].partition(_A)
+    answer, noted, _ = rest.rpartition(_NOTE)
+    return question.strip(), (answer if noted else rest).strip()
+
+
+def _stem(word: str) -> str:
+    """Enough of a stem to match "domains" with "domain" and "failed" with "failing". English only."""
+    if not word.isascii() or not word.isalpha() or len(word) < 4:
+        return word
+    for end in ("ing", "ed"):
+        if word.endswith(end) and len(word) - len(end) >= 3:
+            word = word[:-len(end)]
+            break
+    else:
+        if word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+    return word[:-1] if word.endswith("e") and len(word) > 3 else word
+
+
+_OPPOSITE_STEMS = tuple((_stem(a), _stem(b)) for a, b in _OPPOSITES)
+
+
+def question_terms(text_: str) -> set[str]:
+    """The telling words of a question, stemmed: no greetings, no filler, no [name] or [email] marks."""
+    text_ = re.sub(r"\[[^\]\n]{1,40}\]", " ", text_.lower())
+    text_ = re.sub(r"n['’]t\b", " not", text_.replace("cannot", "can not"))
+    chars = "".join(c if unicodedata.category(c)[0] in "LNM" else " " for c in text_)
+    return {_stem(w) for w in chars.split() if (len(w) >= 2 or w.isdigit()) and w not in _FILLER}
+
+
+def question_score(asked: str, known: str) -> float:
+    """How much two questions ask the same thing, 0 to 1: the share of their telling words they have in common. 0 when
+    one says the opposite of the other (add and remove, works and does not work) or they name different numbers (a
+    version, an error code)."""
+    a, b = question_terms(asked), question_terms(known)
+    if len(a & b) < MIN_SHARED or bool(a & _NEGATIVE) != bool(b & _NEGATIVE):
+        return 0.0
+    if {w for w in a if any(c.isdigit() for c in w)} != {w for w in b if any(c.isdigit() for c in w)}:
+        return 0.0
+    for x, y in _OPPOSITE_STEMS:
+        if (x in a - b and y in b - a) or (y in a - b and x in b - a):
+            return 0.0
+    return len(a & b) / len(a | b)
+
+
+def best_verified_answer(athena: Any, text: str, *, product: str | None = None, products: Collection[str] | None = None,
+                         customer_id: str | None = None, audience: str = "customer") -> dict[str, Any] | None:
+    """The verified knowledge entry that answers `text`, or None. The entry as search() returns it, plus `question`,
+    `answer` (the whole text) and `score`.
+
+    Only entries a person or an official source verified count: a proposal, or an entry waiting for another look, is
+    never returned. `product` (an id, slug or name) keeps to that product's entries. Without one, `products` (ids: what
+    the asker may see) is searched, and entries of two products that both match answer nothing. With neither, there is
+    an answer only while there is a single product. `customer_id`: that customer's own entries count too; without it no
+    customer's do. audience="team" also returns internal entries, which are never for a customer."""
+    known = athena.products.all()
+    if product:
+        found = athena.products.get(product) or athena.products.resolve(product)
+        ids = {found.id} if found is not None else set()
+    elif products is not None:
+        ids = {p.id for p in known} & set(products)
+    else:
+        ids = {known[0].id} if len(known) == 1 else set()
+    if not ids or not text.strip():
+        return None
+    where = [Knowledge.org_id == athena.config.organization_id, Knowledge.status == "verified", product_clause(products=ids)]
+    if customer_id:
+        where.append(or_(Knowledge.customer_id.is_(None), Knowledge.customer_id == customer_id))
+    else:
+        where.append(Knowledge.customer_id.is_(None))
+    if audience != "team":
+        where.append(or_(Knowledge.visibility.is_(None), Knowledge.visibility != "internal"))
+    head = func.substr(Knowledge.body, 1, 5000)  # enough for the question; whole documents stay in the database
+    with athena.db.session() as s:
+        hits: list[tuple[float, Any, str]] = []
+        for entry_id, title, start, product_id, updated in s.execute(
+                select(Knowledge.id, Knowledge.title, head, Knowledge.product_id, Knowledge.updated_at)
+                .where(*where, func.length(Knowledge.body) <= MAX_ANSWER)):
+            question = start[len(_Q):].partition(_A)[0] if start.startswith(_Q) else title
+            score = question_score(text, question)
+            if score >= MATCH:
+                hits.append((score, updated, f"{entry_id} {product_id}"))
+        if not hits or len({ref.split()[1] for _, _, ref in hits}) > 1:
+            return None  # nothing, or two products answer it and nobody said which one it is about
+        score, _, ref = max(hits)
+        entry = s.get(Knowledge, ref.split()[0])
+        if entry is None or entry.status != "verified":
+            return None
+        question, answer = qa_parts(entry.body) or (entry.title, entry.body.strip())
+        if not answer:
+            return None
+        return {**_as_citation(entry, product_names(s, [entry])), "question": question, "answer": answer, "score": round(score, 3)}
 
 
 class KnowledgeStore:
@@ -305,7 +424,8 @@ class KnowledgeStore:
             stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.visibility == "internal",
                                            Knowledge.status.in_(("verified", "proposed", "needs_review")))
             for entry in s.scalars(stmt):
-                entry_pieces = _pieces(entry.body)
+                learned = qa_parts(entry.body)  # its question is a customer's words: repeating those quotes nothing of ours
+                entry_pieces = _pieces(learned[1] if learned else entry.body)
                 shared = links & {value for kind, value in entry_pieces if kind == "u"}
                 grams = _grams(_draft_words(pieces, shared)) if shared else everything
                 if any(g in grams for run in _entry_runs(entry_pieces) for g in _grams(run)):

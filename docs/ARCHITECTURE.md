@@ -48,7 +48,8 @@ new customer message ──► Jev (one request): spam? no reply needed? which p
    ├─ security or data risk not ruled out (p >= 0.3) ────────► Brain (deep when the risk is likely)
    ├─ spam (p > 0.7) ─────────────────────────────────────────► mark spam      ┐ no Brain run; a person
    ├─ no reply needed (p > 0.7) ──────────────────────────────► mark no_reply  ┘ closes (closing.py)
-   ├─ a verified knowledge answer (knowledge.best_verified_answer, task L) ──► Brain drafts from that entry
+   ├─ a verified knowledge answer (knowledge.best_verified_answer, features.knowledge_answers)
+   │      ──► the draft model adapts that entry in one call (knowledge_answers.py); no fit or a failure: Brain
    └─ anything else ──────────────────────────────────────────► Brain via the model router (task B);
                                                                  deep for sev1, an L4/L5 action, or a deep look
 ```

@@ -84,6 +84,14 @@ def classify(original: str, final: str, saved_replies: list[str] | tuple[str, ..
     return tags
 
 
+def corrected_facts(original: str, final: str) -> tuple[list[str], list[str]]:
+    """(sentences with a number, version or link that a reviewer took out, those they put in)."""
+    before = [x.strip() for x in _SENTENCE.split(original) if x.strip()]
+    after = [x.strip() for x in _SENTENCE.split(final) if x.strip()]
+    return ([x for x in before if x not in after and _NUMBERISH.search(x)],
+            [x for x in after if x not in before and _NUMBERISH.search(x)])
+
+
 def changed_spans(original: str, final: str) -> tuple[set[str], set[str]]:
     """(phrases a reviewer added, phrases they removed): whole word runs from a word-level diff, 2-10 words long."""
     def tokens(text: str) -> list[str]:
@@ -157,7 +165,7 @@ class Learning:
         with self.db.session() as s:
             s.add(edit)
         self.db.audit(self.org_id, draft.created_by, "draft.edit_learned", draft.case_id, draft_id=draft.id, tags=tags)
-        if "factual" in tags:
+        if "factual" in tags and not self.athena.candidates.takes(draft):  # features.knowledge_candidates proposes the whole answer
             self._correction(edit, case)
         return edit
 
@@ -170,10 +178,7 @@ class Learning:
 
     def _correction(self, edit: DraftEdit, case: Case | None) -> None:
         """A reviewer fixed a fact: propose the corrected fact, sourced from the case."""
-        before = {x.strip() for x in _SENTENCE.split(edit.original) if x.strip()}
-        after = [x.strip() for x in _SENTENCE.split(edit.final) if x.strip()]
-        added = [x for x in after if x not in before and _NUMBERISH.search(x)]
-        removed = [x for x in before if x not in set(after) and _NUMBERISH.search(x)]
+        removed, added = corrected_facts(edit.original, edit.final)
         if not added or not edit.product_id:
             return  # knowledge is per product: a case with no product has nowhere to put the correction
         body = "A reviewer corrected Athena's draft.\n\nAthena wrote:\n" + "\n".join(f"- {x}" for x in removed[:5]) + \

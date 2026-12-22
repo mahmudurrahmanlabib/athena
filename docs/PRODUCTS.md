@@ -92,6 +92,31 @@ Behind `features: {knowledge_repo: true}` (off by default). Knowledge can also g
 - **Access.** The team's GitHub connection needs Contents and Pull requests, read and write, on that repository.
 - **Only private repositories,** unless an Admin ticks **This repository is public; save there anyway** in the source's settings (`settings.store_public`). A source that reads a branch other than the repository's default branch can't save: pull requests go to the default branch, so it would never read what was merged. The row says so.
 
+### Knowledge learned from support work
+
+With `features: {knowledge_candidates: true}`, what the team approves becomes proposed knowledge (`knowledge_candidates.py`):
+
+| What happened | Proposed as |
+|---|---|
+| A reply or a community answer (AppSumo, WordPress.org) was approved and sent | `answer`: the customer's question and the answer |
+| A reviewer changed a number, a version or a link before sending it | `correction`, with what changed as a note for whoever verifies it. It takes the place of the correction `edit_learning` proposes. A change of style stays in the product's style profile |
+| A ticket was resolved with evidence | `solved`. A resolution the customer was sent is public; one only recorded on the case is internal |
+
+- **A person verifies each one** on the Knowledge page, like any proposal. Until then nothing answers from it.
+- **Scrubbed.** Secrets, emails, phone numbers, IP addresses and the customer's name are taken out first. Read an entry before you verify it: a site's address or a detail only that customer has can still be in it.
+- **Each entry stays where it belongs.** It goes to the case's product (a case with no product proposes nothing). When the customer has entries of their own, the proposal is theirs too, and is never found for anyone else.
+- **No repeats.** The same question with nearly the same answer is proposed once, even after a rejection.
+
+With `features: {knowledge_answers: true}` and `jev_triage: on`, a verified answer is reused (`knowledge_answers.py`). When Jev
+has ruled out spam and a security or data risk, `knowledge.best_verified_answer()` looks for a verified, public entry of
+the case's product whose question matches the customer's (at least 75% of the telling words in common, no opposite
+such as add and remove, the same numbers). The draft model then adapts that one entry in a single call with no tools,
+instead of a full run. If it says the entry doesn't fit, or anything fails, the full run happens as before. The draft
+names the entry as its evidence and **waits for a person like every other draft**; auto-send never takes it.
+
+`knowledge_answers.answered_from_kb(db, since=...)` gives the share of answered cases that were answered this way, overall
+and per product.
+
 ## Keeping knowledge current
 
 The proactive loop re-syncs each source on its schedule: `hourly`, `nightly` (the default, 24 hours after the last sync), or `weekly`. A `manual` source syncs only when asked. Syncs run in the background, so the loop never waits on a crawl. A source left `syncing` for two hours, for example after a crash, is retried.
