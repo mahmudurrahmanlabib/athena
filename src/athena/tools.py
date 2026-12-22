@@ -667,21 +667,20 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         repo = i.get("repo") or None
         if repo and repo not in _known_repos(athena, connector):  # a customer's message can't send an issue to any repo
             raise ValueError(f"{repo} isn't one of the repos Athena files in; leave repo out to use the connector's")
-        if (filed := athena.offhours.same_issue(i["case_id"], i["title"])) is not None:
-            return athena.offhours.link_issue(i["case_id"], filed, actor=ctx.actor)
-        title, body = i["title"], i["body"]
-        if athena.offhours.alone_on(i["case_id"]):  # it may be filed with no person reading it: no contact details or keys
-            from .connectors.chat_bot import private
-
-            title, body = private(title), private(body)
-        body += f"\n\nAthena case: {i['case_id']}" if athena.offhours.on and i["case_id"] not in body else ""
-        # A person approves before anything is filed (L3; L2 while nobody is on shift, offhours.py): a background run reads customer text, which can ask for an issue.
-        draft = athena.dispatcher.create_draft(
-            kind="dev_issue", body=body, subject=title, case_id=i["case_id"], connector=connector,
-            destination=repo, required_level=Level.CUSTOMER, created_by=ctx.actor,
-            internal_summary="Engineering escalation", meta={"labels": i.get("labels") or [], **written_by(ctx)},
-        )
-        draft = await athena.dispatcher.submit(draft)
+        async with athena.offhours.filing(i["case_id"]):
+            if (filed := athena.offhours.same_issue(i["case_id"], i["title"])) is not None:
+                return athena.offhours.link_issue(i["case_id"], filed, actor=ctx.actor)
+            title, body = i["title"], i["body"]
+            if athena.offhours.alone_on(i["case_id"]):  # it may be filed with no person reading it: no name, contact details, IP address or key
+                title, body = (athena.offhours.scrub(i["case_id"], text) for text in (title, body))
+            body += f"\n\nAthena case: {i['case_id']}" if athena.offhours.on and i["case_id"] not in body else ""
+            # A person approves before anything is filed (L3; L2 while nobody is on shift, offhours.py): a background run reads customer text, which can ask for an issue.
+            draft = athena.dispatcher.create_draft(
+                kind="dev_issue", body=body, subject=title, case_id=i["case_id"], connector=connector,
+                destination=repo, required_level=Level.CUSTOMER, created_by=ctx.actor,
+                internal_summary="Engineering escalation", meta={"labels": i.get("labels") or [], **written_by(ctx)},
+            )
+            draft = await athena.dispatcher.submit(draft)
         return f"Escalation draft {draft.id} is {draft.status}."
 
     async def update_incident(i: dict[str, Any], ctx: ToolContext) -> Any:

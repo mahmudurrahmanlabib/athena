@@ -105,6 +105,10 @@ class Issues:
         return names
 
     async def draft_issue(self, i: dict[str, Any], ctx: ToolContext) -> Draft:
+        async with self.athena.offhours.filing(i.get("case_id")):  # one bug, two cases at once: the second sees the first's issue
+            return await self._draft_issue(i, ctx)
+
+    async def _draft_issue(self, i: dict[str, Any], ctx: ToolContext) -> Draft:
         with self.db.session() as s:
             case = s.get(Case, i["case_id"])
         if case is None:
@@ -140,6 +144,9 @@ class Issues:
         body += "\n\n## Possible duplicates\n\n" + ("\n".join(f"- {d['url']}: {clean(d['title'])} ({d['state']})" for d in duplicates)
                                                    or dup_note or "None found.")
         body += "\n\n## Support cases\n\n" + "\n".join(f"- {base}/cases/{cid}" for cid in linked)
+        # Nobody is on shift, so this one may be filed unread (offhours.py). Not when it may be filed already: a person decides.
+        known = self.athena.offhours.files_alone(case.id) and (
+            bool(duplicates or dup_note) or self.athena.offhours.same_issue(case.id, title) is not None)
         labels = [str(x)[:50] for x in i.get("labels") or []][:8]
         assignees = [str(i["assignee"]).lstrip("@")] if i.get("assignee") else []
         draft = self.athena.dispatcher.create_draft(
@@ -147,7 +154,8 @@ class Issues:
             required_level=self.level_for(case), action={"file_as": "athena"}, created_by=ctx.actor,
             internal_summary=f"Engineering issue for {repo}. File it as yourself, as Athena, or link an existing issue."
                              + (f" Possible duplicates: {len(duplicates)}." if duplicates else ""),
-            meta={"labels": labels, "assignees": assignees, "duplicates": duplicates, "linked_cases": linked, "issue": True},
+            meta={"labels": labels, "assignees": assignees, "duplicates": duplicates, "linked_cases": linked, "issue": True,
+                  **({"needs_person": True} if known else {})},
         )
         return await self.athena.dispatcher.submit(draft)
 

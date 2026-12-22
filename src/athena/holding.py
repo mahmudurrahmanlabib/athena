@@ -22,6 +22,7 @@ import asyncio
 import logging
 import re
 import time
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -29,7 +30,7 @@ from sqlalchemy import select
 from . import closing, ledger, product_voice
 from . import jev as J
 from .db import AgentRun, Case, Customer, Draft, Message, Outbound, now
-from .dispatch import DispatchError
+from .dispatch import DispatchError, on_hold
 from .followups import AUTOMATED, CATEGORIES, PERSON
 from .helpdesk import team_answered
 from .policy import Level
@@ -48,6 +49,7 @@ META = "holding"  # case.meta: {"wait", "at", "status": writing | sent | ack | n
 ORIGIN = "holding"
 MAX_CHARS = 1200
 TIMEOUT = 90.0
+STALE = timedelta(minutes=10)  # a claim still "writing" after this was cut off by a restart: it may be taken again
 
 SYSTEM = """You write one short holding reply for a customer support team while nobody on the team is at work.
 
@@ -160,6 +162,8 @@ class HoldingReplies:
             assert case is not None
             wait = (case.last_inbound_at or case.created_at).isoformat()
             had = (case.meta or {}).get(META)
+            if had and had.get("status") == "writing" and str(had.get("at") or "") < (now() - STALE).isoformat():
+                had = None  # nothing was sent: guard() still refuses a second one if it was
             if had and (self.config.off_hours.one_holding_per_case or had.get("wait") == wait):
                 return "it had its holding reply"
             case.meta = {**(case.meta or {}), META: {"wait": wait, "at": now().isoformat(timespec="seconds") + "Z", "status": "writing"}}
@@ -215,8 +219,16 @@ class HoldingReplies:
             had = s.scalars(select(Draft.id).where(Draft.case_id == case_id, Draft.kind == "ack", Draft.status == "sent")).first()
         if had:
             return "ack", had  # the customer has the fixed text already: the same words twice help nobody
-        draft = await self.athena.dispatcher.acknowledge(case_id)
-        return ("ack", draft.id) if draft is not None and draft.status == "sent" else ("none", None)
+            if (why := self._refusal(s, s.get(Case, case_id))) is not None or not self.athena.offhours.alone_on(case_id):
+                log.info("no acknowledgment for %s: %s", case_id, why or "someone is on shift now")
+                return "none", None
+        draft = await self.athena.dispatcher.acknowledge(case_id, stage="held")  # guard() and the helpdesk are asked again
+        if draft is None or draft.status == "sent":
+            return ("ack", draft.id) if draft is not None else ("none", None)
+        if not self.config_needs_person(draft):
+            self.athena.dispatcher.withdraw(draft.id, actor="athena", code="not_sent", via="holding",
+                                            reason="it could not be sent while nobody was on shift")
+        return "none", None
 
     async def _write_checked(self, case_id: str) -> tuple[str | None, list[dict[str, Any]], str]:
         """(the text that passed or None, what each try got wrong, why there is none). A try that passed has its score, 0 to 1:
@@ -308,17 +320,19 @@ class HoldingReplies:
     # ----- right before it is sent --------------------------------------------------------------
 
     def guard(self, draft: Draft) -> None:
-        """dispatcher.send_guards: refuse a holding reply that wasn't checked, is no longer wanted, or is a second one."""
-        if draft.kind != KIND:
+        """dispatcher.send_guards: refuse a holding reply that wasn't checked, is no longer wanted, or is a second one.
+        The acknowledgment sent in its place has fixed words, and the same limits on when."""
+        if not on_hold(draft):
             return
-        if not ((draft.meta or {}).get("holding_check") or {}).get("passed") or draft.meta.get("edited_from"):
+        checked = bool(((draft.meta or {}).get("holding_check") or {}).get("passed")) and not (draft.meta or {}).get("edited_from")
+        if draft.kind == KIND and not checked:
             raise DispatchError("a holding reply goes out only after its check passed")
         if not self.athena.offhours.alone_on(draft.case_id):
             raise DispatchError("someone is on shift for this product: answer the customer instead of holding them")
         with self.db.session() as s:
             if (why := self._refusal(s, s.get(Case, draft.case_id))) is not None:
                 raise DispatchError(f"no holding reply: {why}")
-            if self.config.off_hours.one_holding_per_case and s.scalars(
+            if draft.kind == KIND and self.config.off_hours.one_holding_per_case and s.scalars(
                     select(Outbound.id).join(Draft, Draft.id == Outbound.draft_id).where(
                         Draft.case_id == draft.case_id, Draft.kind == KIND, Draft.id != draft.id,
                         Outbound.status.in_(("sent", "sending", "unknown")))).first():

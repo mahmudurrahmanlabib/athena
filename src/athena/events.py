@@ -68,6 +68,16 @@ OPEN_STATUSES = ("new", "triaged", "investigating", "awaiting_customer", "escala
 CUSTOMER_FACING_KINDS = ("reply", "info_request", "followup", "resolution", "community_reply", "survey", "review_invite", "no_reply")
 
 
+UNJUDGED = "unjudged"  # case.meta: [{"id", "at"}], customer messages the callback (callback.py) has not judged yet
+SET_ASIDE = "set_aside_by"  # draft.meta: the customer message that took this draft out of review
+MAX_UNJUDGED = 20
+
+
+def note_unjudged(case: Case, message_id: str) -> None:
+    waiting = list((case.meta or {}).get(UNJUDGED) or [])[-(MAX_UNJUDGED - 1):]
+    case.meta = {**(case.meta or {}), UNJUDGED: [*waiting, {"id": message_id, "at": now().isoformat()}]}
+
+
 def normalize_signature(text: str) -> str:
     """Collapse per-resource noise (hosts, ids, numbers) so one root cause correlates across sites."""
     text = text.lower()
@@ -286,8 +296,12 @@ class Intake:
                         case.product_id, case.product = product.id, product.name or case.product
             # Round 10: the helpdesk's own time for the message when it gives one, so replies sort around it truly.
             written = min(parse_time(p.get("at")) or now(), now())
-            s.add(Message(case_id=case.id, direction="inbound", author=(customer.name or customer.email) if customer else "customer",
-                          body=body, connector=ev.source, external_id=message_key, created_at=written))
+            wrote = Message(case_id=case.id, direction="inbound", author=(customer.name or customer.email) if customer else "customer",
+                            body=body, connector=ev.source, external_id=message_key, created_at=written)
+            s.add(wrote)
+            s.flush()
+            if not created and self.config.feature("off_hours") and self.config.off_hours.enabled:
+                note_unjudged(case, wrote.id)  # callback.py judges every message since the last judgment, never only the newest
             if held is not None:
                 s.add(Message(case_id=case.id, direction="internal", author="athena",
                               body=f"The customer wrote from a different address: {held[0]}. Replies still go to {held[1]}. "
@@ -315,6 +329,7 @@ class Intake:
                         job.status = "cancelled"
                 for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
                     d.status = "superseded"
+                    d.meta = {**(d.meta or {}), SET_ASIDE: wrote.id}  # by the customer, not by a teammate's answer (callback.py)
                 if reopened and case.kind == "customer" and jev_supervisor.enabled(self.config):
                     # The next tick asks Jev whether this says the fix worked (supervisor.py), so intake never waits for it.
                     s.add(ScheduledJob(kind=jev_supervisor.JUDGE_REPLY, case_id=case_id, due_at=now(), payload={},

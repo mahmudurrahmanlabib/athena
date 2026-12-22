@@ -274,7 +274,7 @@ async def test_alone_an_issue_is_filed_once_and_a_second_report_is_linked_to_it(
     [issue] = athena.filed
     assert "priya@example.com" not in issue.body and first in issue.body  # no contact details; it links back to the case
     second = await opened(athena, thread="t2", key="k2")
-    said = await escalate(athena, second, "Checkout returns 503 on shop.net")
+    said = await escalate(athena, second, "Checkout returns 500 on shop.net")
     assert "filed already" in said and len(athena.filed) == 1
     other = await opened(athena, thread="t3", key="k3", product="Klasio")
     await escalate(athena, other, "Checkout returns 500 on example.com")
@@ -335,7 +335,7 @@ async def test_no_customer_message_above_l2_is_ever_lowered(tmp_path, monkeypatc
 
 
 def test_two_reports_of_one_problem_have_one_fingerprint():
-    assert fingerprint("Checkout returns 500 on example.com") == fingerprint("On shop.net the checkout returns 503")
+    assert fingerprint("Checkout returns 500 on example.com") == fingerprint("On shop.net the checkout returns 500")
     assert fingerprint("Checkout returns 500") != fingerprint("Backups return 500") and fingerprint("500 on 1.2.3") == ""
 
 

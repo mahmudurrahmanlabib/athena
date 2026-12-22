@@ -16,17 +16,20 @@ With the flag off, every function here answers "nothing to do".
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
-from datetime import datetime
+import re
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 
 from . import coverage, queue
-from .db import AuditEvent, Case, DevIssue, Draft, Message
+from .db import AuditEvent, Case, DevIssue, Draft, Message, Product, now
 from .db_pager import Page
 from .db_queue import QueuedAction
-from .events import normalize_signature
+from .events import UNJUDGED
 from .policy import Level
 
 if TYPE_CHECKING:
@@ -41,14 +44,22 @@ AUTO_DONE = ("auto.done", "dev_issue.linked", "dispatch.sent")  # audit entries 
 AUTO_KINDS = ("ack", "dev_issue", "holding")
 CHASING = 10  # queue priority a chasing customer adds (callback.py)
 MAX_CARDS = 10  # cards per product and tick: a long night doesn't flood the channel (the rest follow, a tick apart)
-_COMMON = frozenset("a an and are as at after be been by can cannot for from has have in is it its not of on or our that "
+_COMMON = frozenset("a an and are as at after be been by can for from has have in is it its not of on or our that "
                     "the their this to was were when with".split())
 
 
+_NOISE = re.compile(r"https?://\S+|\b[\w.-]+\.(?:com|net|org|io|dev|app|site|cloud|co)\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|"
+                    r"\b(?=[0-9a-f]*\d)[0-9a-f]{8,}\b|#\d+|\b\d{5,}\b", re.IGNORECASE)
+_NOT = re.compile(r"\b(?:cannot|can['’]?t|(?:is|are|do|does|did|was|were|has|have|wo|would|could|should)n['’]?t|never|no|without)\b", re.IGNORECASE)
+
+
 def fingerprint(title: str) -> str:
-    """The words that say what an issue is about, without ids, hosts, numbers or order: two reports of one problem match."""
-    words = {w.strip(".,:;!?()[]'\"`") for w in normalize_signature(title or "").split()}
-    return " ".join(sorted(w for w in words if len(w) > 1 and w not in _COMMON and not w.startswith("<")))
+    """The words that say what an issue is about, without ids, hosts or order: two reports of one problem match. A
+    status code, a version and a "not" stay: 404 and 500, PHP 8.1 and 8.4, "can" and "can't" are different problems."""
+    text = _NOT.sub(" not ", _NOISE.sub(" ", (title or "").lower()))
+    words = {w.strip(".,:;!?()[]'\"`") for w in text.split()}
+    words = {w for w in words if (len(w) > 1 or w.isdigit()) and (w == "not" or w not in _COMMON)}
+    return " ".join(sorted(words)) if any(w.isalpha() and w != "not" for w in words) else ""
 
 
 def handled(org: str, since: datetime) -> list[Any]:
@@ -63,6 +74,7 @@ class OffHours:
         self.athena = athena
         self.db = athena.db
         self.config = athena.config
+        self._filing: dict[str, asyncio.Lock] = {}
 
     @property
     def on(self) -> bool:
@@ -98,11 +110,17 @@ class OffHours:
         return level
 
     def _set_by_lead(self, action: str, product_id: str | None) -> bool:
+        """A lead chose this level: in Autonomy levels, or, for issues, how the product files them (issues.py)."""
         from .db_automation import ProductActionLevel
 
-        if not product_id or not self.athena.levels.enabled:
+        if not product_id:
             return False
         with self.db.session() as s:
+            product = s.get(Product, product_id)
+            if action == "draft:dev_issue" and product is not None and (product.settings or {}).get("issue_level"):
+                return True
+            if not self.athena.levels.enabled:
+                return False
             return s.scalars(select(ProductActionLevel.id).where(ProductActionLevel.product_id == product_id,
                                                                  ProductActionLevel.action == action)).first() is not None
 
@@ -121,6 +139,25 @@ class OffHours:
         if tool.name.startswith("draft_") or not self.alone_on(case_id):
             return  # a draft isn't the action; its own entry says what became of it
         self.db.audit(self.config.organization_id, AUTO, "auto.done", case_id, tool=tool.name, level=int(level))
+
+    def filing(self, case_id: str | None) -> asyncio.Lock:
+        """Held from the duplicate check until the issue is filed, per product: two cases escalated at once file one."""
+        with self.db.session() as s:
+            case = s.get(Case, case_id) if case_id else None
+            key = (case.product_id if case is not None else None) or "*"
+        return self._filing.setdefault(key, asyncio.Lock())
+
+    def scrub(self, case_id: str, text: str) -> str:
+        """Text for an issue nobody reads first: without secrets, contact details, IP addresses or the customer's name."""
+        _, names, _ = self.athena.evals.state(case_id, None)
+        return self.athena.evals.scrub(text, names)
+
+    def files_alone(self, case_id: str) -> bool:
+        """An issue on this case would be filed with no person reading it, and no lead asked for that."""
+        with self.db.session() as s:
+            case = s.get(Case, case_id)
+            product_id = case.product_id if case is not None else None
+        return self.alone_on(case_id) and not self._set_by_lead("draft:dev_issue", product_id)
 
     def same_issue(self, case_id: str, title: str) -> DevIssue | None:
         """An open engineering issue on another case of this product about the same problem, so one bug is filed once."""
@@ -161,7 +198,10 @@ class OffHours:
             return False
         paged = level >= int(self.cfg.page_level)
         tool = (draft.action or {}).get("tool")
-        queue.add(self.athena, case_id=draft.case_id, kind=f"action:{tool}"[:40] if tool else "reply", level=level,
+        kind = f"action:{tool}"[:40] if tool else draft.kind  # one row per thing that waits: a question never hides the answer
+        if not tool and draft.thread_key != f"{draft.case_id}:{draft.kind}":
+            kind = f"{kind[:32]}:{hashlib.sha256(draft.thread_key.encode()).hexdigest()[:6]}"
+        queue.add(self.athena, case_id=draft.case_id, kind=kind, level=level,
                   draft_id=draft.id, reason=("an L5 action: a person was called" if paged and self.athena.pager.enabled
                                              else f"{tool or draft.kind} is L{level} and nobody is on shift"))
         if level in self.cfg.stall_levels:
@@ -173,8 +213,7 @@ class OffHours:
         n = 0
         for row in queue.pending(self.athena):
             state, note = self._outcome(row)
-            if state:
-                queue.mark(self.athena, row.id, state, by="athena", note=note)
+            if state and queue.settle(self.athena, row.id, state, by="athena", note=note):
                 n += 1
         return n
 
@@ -183,6 +222,8 @@ class OffHours:
             case = s.get(Case, row.case_id) if row.case_id else None
             if row.case_id and (case is None or case.status == "closed"):
                 return "withdrawn", "the case is closed"
+            if case is not None and case.product_id and case.product_id != row.product_id:
+                s.get(QueuedAction, row.id).product_id = case.product_id  # the case moved: its new team's shift sees it
             d = s.get(Draft, row.draft_id) if row.draft_id else None
             if row.draft_id is None or (d is not None and d.status in ("pending", "failed")):
                 return None, ""
@@ -192,6 +233,9 @@ class OffHours:
                 return "done", f"the draft was {d.status}"
             newer = s.scalars(select(Draft.id).where(Draft.thread_key == d.thread_key, Draft.status == "pending")
                               .order_by(Draft.revision.desc())).first()
+            if newer is None and case is not None and any(str(m.get("at") or "") > (now() - timedelta(minutes=10)).isoformat()
+                                                          for m in (case.meta or {}).get(UNJUDGED) or []):
+                return None, ""  # the customer wrote just now, and callback.py is deciding whether the draft still fits
             if newer is None:
                 return "withdrawn", "its draft was withdrawn"
             s.get(QueuedAction, row.id).draft_id = newer  # edited or written again: the row follows the newest revision
@@ -204,6 +248,7 @@ class OffHours:
         if not self.on:
             return None
         settled, shown = self.settle(), 0
+        await self._hold_again()
         waiting: dict[str | None, list[QueuedAction]] = {}
         for row in queue.pending(self.athena, states=("pending",)):
             waiting.setdefault(row.product_id, []).append(row)
@@ -219,6 +264,18 @@ class OffHours:
                 await self._card(case_rows)
                 shown += 1
         return {"settled": settled, "cards": shown}
+
+    async def _hold_again(self) -> None:
+        """A restart cut a holding reply off while it was being written: write it now, while nobody is on shift still."""
+        from .holding import META, STALE
+
+        old = (now() - STALE).isoformat()
+        for row in queue.pending(self.athena):
+            with self.db.session() as s:
+                case = s.get(Case, row.case_id) if row.case_id else None
+                had = ((case.meta or {}).get(META) or {}) if case is not None else {}
+            if had.get("status") == "writing" and str(had.get("at") or "") < old:
+                await self.athena.holding.hold(row.case_id, level=row.level, draft_id=row.draft_id)
 
     async def _card(self, rows: list[QueuedAction]) -> None:
         """One case's card: what the customer wrote and was told, then each waiting draft with its Approve and Reject."""

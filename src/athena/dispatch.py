@@ -107,6 +107,11 @@ def content_hash(*, body: str, subject: str | None, connector: str | None, desti
 NO_CHANNEL = "this case came from a webhook and has no reply channel, so nothing can be sent to the customer from it"
 
 
+def on_hold(draft: Draft) -> bool:
+    """What goes to a customer by itself while nobody is on shift: the holding reply, or the acknowledgment in its place."""
+    return draft.kind == "holding" or (draft.kind == "ack" and (draft.meta or {}).get("stage") == "held")
+
+
 class Dispatcher:
     def __init__(self, db: Database, config: Config, policy: Policy, connectors: ConnectorSet,
                  identity: IdentityProvider | None = None):
@@ -157,6 +162,8 @@ class Dispatcher:
                 raise DispatchError(f"unknown case {case_id}")
             if self.level_for is not None and case is not None:
                 required_level = self.level_for(kind, case.product_id, int(required_level))
+                if (meta or {}).get("needs_person"):  # whoever drafted it knows why a person must look (issues.py)
+                    required_level = max(int(required_level), int(Level.CUSTOMER))
             if case is not None and (kind in CUSTOMER_KINDS or kind in AFTER_CLOSE_KINDS):
                 connector = connector or case.connector
                 destination = destination or (case.meta or {}).get("destination") or (
@@ -189,7 +196,7 @@ class Dispatcher:
         if not self.policy.needs_human(draft.required_level):
             try:
                 actor = (self.auto_actor(draft) if self.auto_actor is not None else None) or "policy"
-                await self.execute(draft.id, actor=actor, strict_helpdesk_check=draft.kind == "holding")
+                await self.execute(draft.id, actor=actor, strict_helpdesk_check=on_hold(draft))
             except DispatchError as e:
                 log.warning("auto-dispatch of %s failed: %s", draft.id, e)
         else:
@@ -272,7 +279,8 @@ class Dispatcher:
 
     async def acknowledge(self, case_id: str, *, stage: str = "new", act_as: str | None = None) -> Draft | None:
         """A templated acknowledgment (L2). `stage`: "new" (a case just opened, the old way), "late" (round 10, D11: the
-        ticket reached its target and nobody has replied) or "still" (overdue: the short "still working on it" reply).
+        ticket reached its target and nobody has replied) or "still" (overdue: the short "still working on it" reply) or
+        "held" (nobody is on shift and no holding reply passed its check: holding.py guards it like one).
         `act_as`: the person it is sent as (the case owner), when the helpdesk can send as them. Words in a person's name
         wait for a person's approval (L3); only the team-signed acknowledgment goes out on its own."""
         with self.db.session() as s:
@@ -515,7 +523,7 @@ class Dispatcher:
         raise instead of letting the send go ahead (auto-send, where no person is looking)."""
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
-            if d is None or d.kind not in (*ANSWER_KINDS, "holding") or not d.case_id:
+            if d is None or not (d.kind in ANSWER_KINDS or on_hold(d)) or not d.case_id:
                 return None
             case = s.get(Case, d.case_id)
             if case is None or not has_reply_channel(case.thread_ref, case.meta):
@@ -527,6 +535,8 @@ class Dispatcher:
                 Draft.case_id == case.id, Outbound.provider_ref.is_not(None)))}
         conn = self.connectors.get(connector_name) if connector_name else None
         check = getattr(conn, "answered_since", None)
+        if check is None and strict:  # a live chat: a person who approves may send beside a teammate, Athena alone may not
+            check = getattr(conn, "replied_since", None)
         if not thread_ref or check is None:
             return None
         try:
