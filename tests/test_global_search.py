@@ -60,9 +60,12 @@ class World:
             athena.access.set_products(team.id, [self.products[slug]], by="ada")
             self.teams[slug] = team.id
         self.cases = {
-            "klasio": self.ingest(message_event("Zebra quiz broke", thread="t1", key="m1", product="Klasio", customer={"name": "Priya", "email": "priya@example.com"})),
-            "dokan": self.ingest(message_event("Zebra vendor page", thread="t2", key="m2", product="Dokan", customer={"name": "Omar", "email": "omar@example.com"})),
-            "untriaged": self.ingest(message_event("Zebra is off", thread="t3", key="m3", customer={"name": "Noor", "email": "noor@example.com"})),
+            "klasio": self.ingest(message_event("Zebra quiz broke", thread="t1", key="m1", product="Klasio",
+                                                 customer={"name": "Priya", "email": "priya@example.com"})),
+            "dokan": self.ingest(message_event("Zebra vendor page", thread="t2", key="m2", product="Dokan",
+                                                customer={"name": "Omar", "email": "omar@example.com"})),
+            "untriaged": self.ingest(message_event("Zebra is off", thread="t3", key="m3",
+                                                    customer={"name": "Noor", "email": "noor@example.com"})),
             "personal": self.ingest(InboundEvent(event_type="case.message.received", source="mybox", idempotency_key="m4", payload={
                 "thread_ref": "t4", "subject": "Zebra of mine", "body": "hello", "product": "Dokan",
                 "customer": {"email": "private@example.com", "name": "Pat Private"}})),
@@ -259,7 +262,8 @@ def test_more_and_paging_count_only_what_the_person_may_open(world):
         for n in range(30):
             s.add(Case(id=f"case_zd{n:02}", org_id="test", title=f"Zebra dokan {n}", product_id=world.products["dokan"], product="Dokan"))
         for n in range(6):
-            s.add(Case(id=f"case_zk{n:02}", org_id="test", title=f"Zebra klasio {n}", product_id=world.products["klasio"], product="Klasio"))
+            s.add(Case(id=f"case_zk{n:02}", org_id="test", title=f"Zebra klasio {n}",
+                       product_id=world.products["klasio"], product="Klasio"))
         s.commit()
 
     def cases(who: str, **options) -> dict:
@@ -330,7 +334,8 @@ def test_the_index_follows_every_change_including_bulk_ones(world):
 
 
 def test_text_that_looks_like_a_search_operator_is_only_text(world):
-    for query in ('zebra"', '"zebra" OR', "zebra*", "zebra' & !", "title:zebra", "NEAR(zebra", "zebra \\", "zebra -quiz", "%", "((((", "ze\x00bra"):
+    for query in ('zebra"', '"zebra" OR', "zebra*", "zebra' & !", "title:zebra",
+                  "NEAR(zebra", "zebra \\", "zebra -quiz", "%", "((((", "ze\x00bra"):
         assert isinstance(world.search("ada", query)["groups"], list), query
     assert world.found("ada", 'zebra" quiz')["case"] == {"klasio"}
     assert world.found("ada", "quiz OR vendor") == NOTHING  # every word must be there
@@ -423,7 +428,8 @@ def test_close_knowledge_is_offered_when_nothing_has_every_word(world):
 
 def test_hybrid_search_ranks_knowledge_but_never_widens_it(world, monkeypatch):
     async def ranked(query, **options):
-        return [{"id": world.id("knowledge", n), "matched_by": "both"} for n in ("dokan", "klasio-omar", "unplaced", "klasio-priya", "klasio")]
+        return [{"id": world.id("knowledge", n), "matched_by": "both"}
+                for n in ("dokan", "klasio-omar", "unplaced", "klasio-priya", "klasio")]
 
     monkeypatch.setattr(type(world.athena.hybrid), "enabled", property(lambda self: True))
     monkeypatch.setattr(world.athena.hybrid, "search", ranked)
@@ -471,7 +477,8 @@ def test_a_search_uses_the_index(world):
     person = world.athena.identity.get("kim")
     with world.athena.db.session() as s:
         find = search_mod._Search(world.athena, person, scope_for(person), "zebra", search_mod.parse("zebra"), s, 5, 0)
-        sql = str(find.docs(find.terms[0], ("case",), SearchDoc.parent).compile(world.athena.db.engine, compile_kwargs={"literal_binds": True}))
+        sql = str(find.docs(find.terms[0], ("case",), SearchDoc.parent).compile(
+            world.athena.db.engine, compile_kwargs={"literal_binds": True}))
         plan = " ".join(str(r[3]) for r in s.execute(text("EXPLAIN QUERY PLAN " + sql.replace(":", "\\:"))))
     assert "search_fts VIRTUAL TABLE INDEX" in plan and "SCAN search_docs" not in plan
 

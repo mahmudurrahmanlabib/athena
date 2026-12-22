@@ -337,7 +337,8 @@ class _Search:
 
     def knowledge(self) -> dict[str, Any]:
         allowed = self.knowledge_allowed()
-        ids = self.ranked(select(Knowledge.id).where(allowed, *[Knowledge.id.in_(self.docs(t, ("knowledge",), _D.ref)) for t in self.terms]),
+        matching = [Knowledge.id.in_(self.docs(t, ("knowledge",), _D.ref)) for t in self.terms]
+        ids = self.ranked(select(Knowledge.id).where(allowed, *matching),
                           case((Knowledge.id == self.query.lower(), 0), else_=1), self.in_title("knowledge", _D.ref, Knowledge.id),
                           case((Knowledge.status == "verified", 0), else_=1), Knowledge.updated_at.desc(), Knowledge.id)
         exact = set(ids)
@@ -353,7 +354,8 @@ class _Search:
                 found = Fields(shown(k.title) or "Untitled", [("", shown(shown_body(k.body)))]).match(self.terms, every=k.id in exact)
                 yield found and self.result("knowledge", k.id, found, url=f"/knowledge?entry={quote(k.id)}#e-{quote(k.id)}",
                                             status=k.status, product=self.product_names.get(k.product_id or "", "") or "No product",
-                                            who="Internal" if k.visibility == "internal" else "", related=k.id not in exact, at=k.updated_at)
+                                            who="Internal" if k.visibility == "internal" else "",
+                                            related=k.id not in exact, at=k.updated_at)
 
         return self.page([*ids, *related], load)
 
