@@ -2,8 +2,8 @@
 build has. Every external service is a fake: the model is a scripted FakeClient, the helpdesk is the fake channel,
 refunds and credential rotation are test tools that only record their call.
 
-Steps whose PR isn't merged yet are marked where they go (Jev triage #100, alone mode #98, the pager #99, the
-mark-only close #96), so this test grows with the sprint instead of pretending they exist.
+The same ladder while nobody is on shift (alone mode, the holding reply, the callback, the queue) is in
+tests/test_offhours_channels.py.
 """
 
 from __future__ import annotations
