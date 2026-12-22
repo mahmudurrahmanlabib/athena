@@ -12,6 +12,7 @@
   - Chatwoot: `X-Chatwoot-Signature` with a 5-minute timestamp window, when configured.
   - Monitoring and manual intake: bearer tokens.
   - FreeScout: shared header.
+- **The Discord bot takes no webhooks.** Clicks arrive on a TLS connection the bot opens to Discord with its own token, so there is no request to forge or replay from outside. The clicker's Discord user id maps to a reviewer, then goes through the same `Dispatcher` checks. The bot token is only ever sent to discord.com: no setting changes that address. Everything it posts pings nobody.
 - **Console forms** are behind HTTP Basic auth (per-reviewer tokens) and carry CSRF tokens.
 - **Diagnostics** are read-only and refuse private, loopback, and link-local targets (SSRF guard) unless `diagnostics_allow_private_targets` is set.
 - **CLI model providers** (`claude-code`, `codex`) get only Athena's MCP server, which applies the same gate.

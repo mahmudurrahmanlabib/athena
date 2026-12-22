@@ -236,6 +236,10 @@ class ChatBot(Connector):
     def channel(self) -> str:
         return str(self.setting("channel", required=True))
 
+    def page_channel(self, wanted: str | None) -> str | None:
+        """Where a page is announced: the product's own channel, else this bot's. None: this bot has nowhere for it."""
+        return wanted or str(self.setting("alert_channel") or self.channel)
+
     def route(self, case: dict[str, Any] | None, kind: str | None) -> str:
         """The channel a notice goes to: the first matching route, else the case's project channel, else `channel`.
         Notices about no case go to `alert_channel` if set. A case whose route changes (triage set its product) gets

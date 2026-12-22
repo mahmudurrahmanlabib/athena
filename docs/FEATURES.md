@@ -528,6 +528,8 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 
 **Mattermost bot** (`type: mattermost`, behind `features.mattermost_bot`; see [CONNECTORS.md](CONNECTORS.md#mattermost-bot)): the same, on a Mattermost bot account.
 
+**Discord bot** (`type: discord`, behind `features.discord_bot`; see [CONNECTORS.md](CONNECTORS.md#discord-bot)): customers' questions in the channels you choose become cases, your team approves on cards with buttons, and the approved answer goes in a thread on the question. Athena never answers there by itself.
+
 ## Connectors
 
 | Connector | In | Out | Tools |
@@ -540,6 +542,7 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 | Telegram | approval buttons, optional customer chat | team alerts, chat replies | |
 | Slack bot (`slack_bot`) | approval buttons, @Athena, DMs, `/athena` (signed) | case threads, approval cards, answers | |
 | Mattermost bot (`mattermost_bot`) | WebSocket mentions and DMs, buttons, dialogs, `/athena` (tokens) | case threads, approval cards, answers | |
+| Discord bot (`discord_bot`) | polling of chosen channels, forums and threads; approval buttons | replies in threads, approval cards, notices | |
 | GitHub | releases, issue and PR webhooks (signed) | issues | search issues, read issue, list releases |
 | Monitoring | Uptime Kuma, Alertmanager, JSON (token) | | |
 | Web watch | page diffs | | |

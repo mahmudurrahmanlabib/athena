@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Discord: customers' questions become cases, answers go in their thread (#63)
+
+- **A Discord bot connector** (`type: discord`, behind `features: {discord_bot: true}`, off by default) reads only the channels, forums and threads you choose. It asks for new messages and remembers where it got to, so a restart or an edited message never makes a second case. Bots, webhooks and your own team are skipped.
+- **Approval cards** with Approve, Reject (with a reason) and Edit in console, in a team channel of their own. Clicks arrive on a connection the bot opens, so no public address is needed. Everyone's role, level and products apply as in the console.
+- **Answers go once, in the conversation's own thread**, only after a person approved. There is no automatic acknowledgment. When Discord doesn't confirm a message, a person decides whether to send again.
+- **People have a Discord user id** (migration `1302_discord_people`, `discord_user_id` in athena.yaml). Admins set anyone's; a Lead can't set an Admin's. Unmapped people are refused.
+- **Settings → Connections → Discord** has the steps, the exact permissions, a channel picker and a test that says what to fix. Notice-only webhooks work as before.
+- Text fields on the Connections pages no longer shrink to nothing on phones.
+
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 
 Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.

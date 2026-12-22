@@ -77,8 +77,14 @@ def forget_known(value: str) -> str:
 _URL_SECRET = re.compile(r"(/webhooks/in/[^\s?\"'#]*\?(?:[^\s\"'#&]*&)*?(?:token|key)=)[^&\s\"'#]+", re.IGNORECASE)
 
 
+# The address that answers a Discord click carries that click's own token (connectors/discord.py), and httpx logs addresses.
+_CLICK_SECRET = re.compile(r"(discord\.com/api/v\d+/(?:interactions|webhooks)/\d+/)[\w.-]+")
+
+
 def forget_url_secrets(value: str) -> str:
-    return _URL_SECRET.sub(r"\1[REDACTED SECRET]", value) if value and "/webhooks/in/" in value else value
+    if value and "/webhooks/in/" in value:
+        value = _URL_SECRET.sub(r"\1[REDACTED SECRET]", value)
+    return _CLICK_SECRET.sub(r"\1[REDACTED SECRET]", value) if value and "discord.com/api/v" in value else value
 
 
 _factory_installed = False

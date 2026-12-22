@@ -249,6 +249,9 @@
       </div>
       <div class="field-row">
         {{ ui.field('Telegram id', 'telegram_id', u.telegram_id or '', id='pp-tg', attrs='inputmode="numeric"') }}
+        {{ ui.field('Discord user id', 'discord_user_id', u.discord_user_id or '', id='pp-dc', attrs='inputmode="numeric"', placeholder='17 to 20 digits') }}
+      </div>
+      <div class="field-row">
         {{ ui.field('GitHub login', 'github_login', u.github_login or '', id='pp-gh') }}
       </div>
       <div class="actions"><button class="primary sm">Save</button><span class="meta">Chat ids let Athena recognise {{ first }} in team chat.</span></div>

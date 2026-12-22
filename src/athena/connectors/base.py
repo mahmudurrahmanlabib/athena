@@ -195,7 +195,8 @@ REGISTRY: dict[str, type[Connector]] = {}
 
 
 # How the tools a conversation lives in are named on screen (case links).
-BRANDS = {"freescout": "FreeScout", "freescout_mcp": "FreeScout", "crisp": "Crisp", "chatwoot": "Chatwoot"}
+BRANDS = {"freescout": "FreeScout", "freescout_mcp": "FreeScout", "crisp": "Crisp", "chatwoot": "Chatwoot",
+          "discord": "Discord"}
 
 
 def register(cls: type[Connector]) -> type[Connector]:
