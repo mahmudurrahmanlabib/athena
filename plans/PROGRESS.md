@@ -166,3 +166,5 @@ before it, so they merge in this order. Every new behaviour is behind a flag tha
 Not proven yet: Jev, Slack, Crisp, n8n and the models were faked in every test. Follow the rollout order in
 `deploy/wedevs.md`. FreeScout through `freescout_mcp` only saves drafts, so its customers get no holding reply (#55).
 
+Review of the chain: the findings are fixed in one more PR on top (`sprint/review-fixes`), to merge right after the last one.
+Not built: `athena eval replay --change rule=...` (#109), which needs Jev's raw answers stored first.
