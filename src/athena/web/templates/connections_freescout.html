@@ -97,13 +97,17 @@
   <form method="post" action="/settings/connections/freescout" class="card form">
     <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="mode" value="mcp">
     <section class="cx-section"><h2>freescout-mcp</h2>
-      <p>When your FreeScout can't use the API module, freescout-mcp works the inbox as one support agent. It has no send tool, so every approved reply is saved as a FreeScout reply draft that agent sends. Athena checks for new messages on a schedule; there is no webhook.</p>
+      <p>When your FreeScout can't use the API module, freescout-mcp works the inbox as one support agent. An approved reply is saved as a FreeScout reply draft that agent sends, unless you let Athena send it below. Athena checks for new messages on a schedule; there is no webhook.</p>
+      {% if delivery_mode %}<p><b>Now:</b> {{ delivery_mode }}</p>{% endif %}
       <div class="form-rows">
         <label class="frow" for="f-mcp-url"><span class="frow-label">Server address</span><input type="text" id="f-mcp-url" name="url" value="{{ s.get('url', '') }}" placeholder="http://freescout-mcp:8787/mcp" inputmode="url"{% if read_only %} disabled{% endif %}></label>
         <label class="frow" for="f-bearer"><span class="frow-label">Access token</span><input type="password" id="f-bearer" name="bearer" autocomplete="off" placeholder="{{ 'Saved (••••)' if sec.get('headers') else 'Optional' }}"{% if read_only %} disabled{% endif %}></label>
         <label class="frow" for="f-mcp-mailbox"><span class="frow-label">Mailbox id</span><input type="text" id="f-mcp-mailbox" name="mailbox_id" value="{{ s.get('mailbox_id', '') }}" inputmode="numeric" placeholder="Empty: every mailbox the agent sees"{% if read_only %} disabled{% endif %}></label>
         <label class="frow" for="f-mcp-assignees"><span class="frow-label">Only tickets assigned to</span><input type="text" id="f-mcp-assignees" name="assignees" value="{{ (s.get('assignees') or [])|join(', ') }}" placeholder="Empty: everyone's. FreeScout user ids, -1 for unassigned"{% if read_only %} disabled{% endif %}></label>
       </div>
+      <input type="hidden" name="switches" value="1">
+      <label class="toggle"><input type="checkbox" role="switch" name="send_replies" value="on"{% if s.get('send_replies') in (true, 'true', 'on', 'yes', '1', 1) %} checked{% endif %}{% if read_only %} disabled{% endif %}><span class="toggle-track" aria-hidden="true"></span><span class="toggle-text"><span>Send approved replies to the customer</span><small>Off: they are saved as FreeScout drafts. On: approving one emails it, when freescout-mcp runs with <code>FREESCOUT_REPLY_ENABLED</code>; otherwise it is still saved as a draft. Nothing needs less approval than before.</small></span></label>
+      <label class="toggle"><input type="checkbox" role="switch" name="ticket_actions" value="on"{% if s.get('ticket_actions') in (true, 'true', 'on', 'yes', '1', 1) %} checked{% endif %}{% if read_only %} disabled{% endif %}><span class="toggle-track" aria-hidden="true"></span><span class="toggle-text"><span>Let Athena propose ticket changes</span><small>Tags, active or pending, and closing. Each one waits for a person's approval.</small></span></label>
       {% if not read_only %}<div class="cluster"><button class="primary">{{ 'Save and test' if conn else 'Connect freescout-mcp' }}</button></div>{% endif %}
     </section>
   </form>
@@ -127,7 +131,7 @@
     </div>
   </div></div>
   {% call ui.dev_details() %}
-  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'freescout' if mode == 'api' else 'freescout_mcp' }}</code>. Settings: <code>url</code>, <code>user_id</code>, <code>mailbox_products</code> (mailbox id → product), <code>bring_in</code> (the mailbox ids pulled; without it the mapped ones, or every mailbox while none is mapped), <code>mailbox_id</code> (one mailbox only), <code>assignees</code> (the user ids whose tickets come in, <code>-1</code> for unassigned), <code>send_mailboxes</code> (the mailbox ids replies may go to), <code>sending</code> (<code>off</code>: nothing is sent), <code>unmapped_sender</code> (<code>fallback</code> or <code>refuse</code>), <code>allow_http</code> (Admins only, in athena.yaml or the API: a FreeScout reached over plain http); secrets <code>api_key</code>, <code>webhook_secret</code> (sent as the <code>X-Athena-Secret</code> header).</span>
+  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'freescout' if mode == 'api' else 'freescout_mcp' }}</code>. Settings: <code>url</code>, <code>user_id</code>, <code>mailbox_products</code> (mailbox id → product), <code>bring_in</code> (the mailbox ids pulled; without it the mapped ones, or every mailbox while none is mapped), <code>mailbox_id</code> (one mailbox only), <code>assignees</code> (the user ids whose tickets come in, <code>-1</code> for unassigned), <code>send_mailboxes</code> (the mailbox ids replies may go to), <code>sending</code> (<code>off</code>: nothing is sent), <code>unmapped_sender</code> (<code>fallback</code> or <code>refuse</code>), <code>send_replies</code> and <code>ticket_actions</code> (freescout-mcp only, both off by default), <code>allow_http</code> (Admins only, in athena.yaml or the API: a FreeScout reached over plain http); secrets <code>api_key</code>, <code>webhook_secret</code> (sent as the <code>X-Athena-Secret</code> header).</span>
   {% endcall %}
 </aside>
 </div>

@@ -7,7 +7,7 @@ import json
 import os
 
 from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
 
 server = MCPServer("freescout")
 OFFERED = set(filter(None, os.environ.get("FAKE_TOOLS", "").split(",")))
@@ -50,8 +50,13 @@ def _add(conversation_id: int, type: str, body: str, **more) -> int:
     return thread_id
 
 
+def failed(text: str) -> CallToolResult:
+    """A tool error in freescout-mcp's own words: the SDK's ToolError would put "Error executing tool" in front."""
+    return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+
+
 def _offered(name: str):
-    return server.tool() if name in OFFERED else (lambda f: f)
+    return server.tool(structured_output=False) if name in OFFERED else (lambda f: f)
 
 
 @server.tool()
@@ -76,11 +81,11 @@ def list_conversations(mailbox_id: int, folder: str = "unassigned", page: int = 
                        "has_next_page": page * PER_PAGE < len(found)})
 
 
-@server.tool()
-def get_conversation(id: int, max_threads: int = 50, max_body_chars: int = 20000) -> str:
+@server.tool(structured_output=False)
+def get_conversation(id: int, max_threads: int = 50, max_body_chars: int = 20000) -> CallToolResult | str:
     _counted("get_conversation")
     if id in STATE["broken"]:
-        raise ToolError("FreeScoutError: unexpected page")
+        return failed("FreeScoutError: unexpected page")
     c = CONVERSATIONS[id]
     threads = [{**t, "body": t["body"][:max_body_chars]} for t in c["threads"][-max_threads:]]
     owner = c.get("assignee_id") or -1
@@ -103,33 +108,33 @@ def save_draft(conversation_id: int, body: str) -> str:
 
 
 @_offered("send_reply")
-def send_reply(conversation_id: int, body: str, status: str = "") -> str:
+def send_reply(conversation_id: int, body: str, status: str = "") -> CallToolResult | str:
     _counted("send_reply")
     mode = STATE["reply"]
     if mode == "refused":
-        raise ToolError(f"FreeScoutError: Refusing to reply on conversation {conversation_id}: the mailbox is not allowed. Nothing was sent.")
+        return failed(f"FreeScoutError: Refusing to reply on conversation {conversation_id}: the mailbox is not allowed. Nothing was sent.")
     if mode == "signed_out":
-        raise ToolError("AuthError: FreeScout session expired")
+        return failed("AuthError: FreeScout session expired")
     if mode in ("ok", "possibly_sent", "danger", "crash", "garbled", "error"):
         thread_id = _add(conversation_id, "message", body, author={"kind": "user", "id": ME, "name": USERS[ME]})
     if mode == "possibly_sent":
-        raise ToolError("FreeScoutError: POSSIBLY SENT: the connection dropped after the reply was posted. Check the conversation.")
+        return failed("FreeScoutError: POSSIBLY SENT: the connection dropped after the reply was posted. Check the conversation.")
     if mode == "danger":
-        raise ToolError("FreeScoutError: DANGER: after send_reply the page changed. The reply was probably sent: do NOT retry.")
+        return failed("FreeScoutError: DANGER: after send_reply the page changed. The reply was probably sent: do NOT retry.")
     if mode == "crash":
         os._exit(1)
     if mode == "error":
-        raise ToolError("Error: fetch failed")
+        return failed("Error: fetch failed")
     if mode == "garbled":
         return "Service unavailable"
     return json.dumps({"reply": {"conversation_id": conversation_id, "thread_id": thread_id, "sent_to": "priya@example.com", "body": body}})
 
 
 @_offered("add_note")
-def add_note(conversation_id: int, body: str) -> str:
+def add_note(conversation_id: int, body: str) -> CallToolResult | str:
     _counted("add_note")
     if STATE["note"] != "ok":
-        raise ToolError("PermissionError: this account may not add notes")
+        return failed("PermissionError: this account may not add notes")
     return json.dumps({"note": {"conversation_id": conversation_id, "thread_id": _add(conversation_id, "note", body)}})
 
 

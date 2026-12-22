@@ -66,8 +66,13 @@ them in their chats (docs/CONNECTORS.md). That goes through one shared freescout
 4. Map each mailbox to its project on the same page (the API connector's "Which project each mailbox is for"). People
    then connect in Your accounts, or in their first-day setup.
 
-Leave `FREESCOUT_REPLY_ENABLED` unset: then freescout-mcp has no tool that emails a customer, and Athena never asks for
-one either way. Customer replies are approved in Athena and delivered by the API connector, as before.
+Leave `FREESCOUT_REPLY_ENABLED` unset on this server: then it has no tool that emails a customer, and Athena never asks for
+one on a person's behalf either way. Customer replies are approved in Athena and delivered by the API connector, as before.
+
+If the team's inbox itself comes in through freescout-mcp (a `freescout_mcp` connector) and approved replies should be sent, not
+saved as drafts, run a separate freescout-mcp for it with `FREESCOUT_REPLY_ENABLED=1` and `FREESCOUT_REPLY_MAILBOXES` (the
+mailbox ids it may reply in), and set `send_replies: true` on the connector. See "Sending through freescout-mcp" in
+[CONNECTORS.md](CONNECTORS.md).
 
 Images for amd64 and arm64 are built by `.github/workflows/images.yml` and pushed to GHCR on version tags (`v*`): `athena` from the `Dockerfile`, and `athena-webui` from `deploy/agentwebui/Dockerfile` with `webui/`.
 

@@ -16,6 +16,13 @@
 
 - **`assignees: [-1, 12]`** on a `freescout` or `freescout_mcp` connector (also on its page in Settings → Connections) brings in only conversations assigned to these FreeScout user ids, `-1` for unassigned. Without it nothing changes. A ticket that goes to someone else keeps its case, shows the new assignee and is then left alone until it returns.
 
+### FreeScout through freescout-mcp: approved replies can be sent (issue #55)
+
+- **`send_replies: true`** on a `freescout_mcp` connector (a switch in Settings → Connections, off by default) emails an approved reply with freescout-mcp's `send_reply` instead of saving a draft. The server must offer that tool: `FREESCOUT_REPLY_ENABLED=1`, and `FREESCOUT_REPLY_MAILBOXES` for the mailboxes it may reply in. Approvals are unchanged. Messages your levels already let out on their own (follow-ups without approval, holding replies) then reach the customer too; automatic acknowledgments only with `policy.auto_acknowledge: true`.
+- **Never twice.** A send freescout-mcp can't confirm (`POSSIBLY SENT:`, a lost connection) ends as `unknown`, the team is told, and that draft is never sent again. A refused send goes back to review.
+- **Athena's assessment as a note.** After a sent reply, its summary, confidence and evidence are added as an internal note. A failed note is audited and doesn't fail the reply.
+- **`ticket_actions: true`** (off by default) lets Athena propose tags, active or pending, and closing. Each waits for a person's approval (L3).
+
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 
 Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.

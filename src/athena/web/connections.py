@@ -648,12 +648,14 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         test_details = ((current or {}).get("test") or {}).get("details") or {}
         mailboxes = found.get("mailboxes") or test_details.get("mailboxes") or {}
         teams = athena.access.teams() if athena.access is not None else []
+        live = athena.connectors.get(name) if mode == "mcp" else None
         from ..freescout_people import team_view  # round 5: People's own FreeScout access (the team's freescout-mcp)
 
         return kind_page(request, p, "connections_freescout.html", "freescout", mode=mode, conn=current, cname=name,
                          read_only=read_only, mailboxes=mailboxes, fs_users=found.get("users") or [], teams=teams,
                          products=products(), revealed=revealed, people_access=team_view(athena),
                          people_done=request.query_params.get("done", ""),
+                         delivery_mode=live.delivery_mode() if live is not None and hasattr(live, "delivery_mode") else "",
                          boxes=mailbox_rows(name, (current or {}).get("settings") or {}, mailboxes) if mode == "api" else None)
 
     def mailbox_rows(name: str, settings: dict[str, Any], mailboxes: dict[str, Any]) -> dict[str, Any]:
@@ -767,6 +769,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 settings["mailbox_id"] = int(str(data["mailbox_id"]).strip())
             if str(data.get("bearer") or "").strip():
                 settings["headers"] = {"Authorization": f"Bearer {str(data['bearer']).strip()}"}
+            if data.get("switches") == "1":  # the form was shown with its switches: one that isn't ticked is off
+                settings.update({k: data.get(k) == "on" for k in ("send_replies", "ticket_actions") if current is not None or data.get(k) == "on"})
             remove = None
             if "assignees" in data:
                 settings["assignees"] = [x.strip() for x in str(data["assignees"]).split(",") if x.strip()]

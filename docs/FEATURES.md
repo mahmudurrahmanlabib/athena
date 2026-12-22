@@ -260,7 +260,8 @@ alone, `queue.py` keeps what waits, and `offhours.py`, `holding.py` and `callbac
   The writer has no tools. Code and Jev check that it promises nothing, gives no time, claims no fix and asks for
   nothing. A failed check gets one rewrite; a second failure, or Jev being unavailable, sends the fixed L2
   acknowledgment instead (not twice). Unchecked text is never sent. The customer still counts as waiting. A
-  channel that only saves drafts (FreeScout through `freescout_mcp`) gets none: it would not reach the customer.
+  channel that only saves drafts (FreeScout through `freescout_mcp` without `send_replies`) gets none: it would not
+  reach the customer.
 - **Shift start** (#103). When someone comes on shift, each waiting case is one card: what the customer wrote, the
   holding reply they got and a Close button, then every waiting draft with its Approve and Reject (an n8n workflow says
   what it runs: "Run refund"). L5 first, then L4, then L3 by waiting
@@ -533,7 +534,7 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 | Connector | In | Out | Tools |
 |---|---|---|---|
 | FreeScout | polling + webhooks | thread replies | read conversation |
-| FreeScout via freescout-mcp | polling | reply drafts for an agent to send | read conversation |
+| FreeScout via freescout-mcp | polling | reply drafts for an agent to send, or thread replies with `send_replies` | read conversation; with `ticket_actions`: tag, status, close (L3) |
 | Crisp | webhooks (signed), plus a catch-up poll (`crisp_history`) | operator chat messages | read conversation, add private note (`crisp_history`) |
 | Chatwoot | webhooks (signed) | agent messages on any Chatwoot channel | read conversation |
 | Email | IMAP | SMTP, threaded | |

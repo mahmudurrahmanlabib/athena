@@ -22,6 +22,7 @@ from sqlalchemy import select
 from ..config import McpServerConfig
 from ..db import Case, Draft, Outbound
 from ..events import InboundEvent
+from ..redact import forget_known, redact
 from ..tooling import Tool, ToolContext, schema
 from .base import Connector, Delivery, DeliveryUnknown, SendRefused, register
 from .mcp import McpConnection
@@ -43,6 +44,13 @@ USERS_EVERY = 86400  # seconds between two reads of FreeScout's user list (who r
 MCP_MAX_PAGES = 10  # freescout_mcp: list pages per folder per poll, 50 conversations each (setting max_pages)
 MCP_FULL_READ_EVERY = 3600  # seconds between two reads of every page of a folder, unchanged or not
 MCP_ROWS_KEEP = 20000  # list rows remembered, to see which conversations changed
+MCP_MAX_BODY = 50000  # characters send_reply takes
+NOTE_EVIDENCE, NOTE_MAX = 10, 5000  # evidence lines and characters in the note under a sent reply
+MCP_SEND_TIMEOUT = 120  # seconds to wait for send_reply's answer
+# How freescout-mcp starts an answer that proves nothing was sent, and what one says when the reply may be out anyway
+# (operations.ts sendReply). An answer that starts any other way proves nothing.
+_MCP_REFUSALS = ("AuthError:", "PermissionError:", "FreeScoutError:")
+_MCP_MAYBE_SENT = ("POSSIBLY SENT:", "DANGER:", "do NOT retry", "Do NOT retry")
 STATE_KEEP = 5000  # conversations whose last reported status is remembered (cursor conv_state)
 OPEN_STATUS = "active"
 ALL_STATUSES = "active,pending,closed"  # FreeScout's status filter takes several, comma separated
@@ -990,6 +998,24 @@ def with_owner(conv: dict[str, Any]) -> dict[str, Any]:
     return {**conv, "assignee": {"id": owner, "name": name or None}}
 
 
+def _short(e: BaseException) -> str:
+    return forget_known(str(e) or type(e).__name__)[:300]
+
+
+def assessment_note(assessment: Mapping[str, Any]) -> str:
+    """What Athena thought when it wrote a reply, as an internal note; empty when it left nothing worth a note."""
+    summary, confidence = str(assessment.get("summary") or "").strip(), assessment.get("confidence")
+    evidence = [str(e).strip() for e in assessment.get("evidence") or [] if str(e).strip()][:NOTE_EVIDENCE]
+    if not summary and not evidence:
+        return ""
+    lines = ["Athena's assessment of the reply above", summary]
+    if isinstance(confidence, (int, float)):
+        lines.append(f"Confidence: {confidence:.0%}")
+    if evidence:
+        lines += ["Evidence:", *(f"- {' '.join(e.split())[:300]}" for e in evidence)]
+    return redact("\n".join(line for line in lines if line))[:NOTE_MAX]
+
+
 @dataclass
 class _McpPoll:
     """What one poll of freescout-mcp has read so far."""
@@ -1010,14 +1036,15 @@ class _McpPoll:
 class FreeScoutMcp(Connector):
     """FreeScout through freescout-mcp (https://github.com/ma-04/freescout-mcp), for accounts without the API module.
 
-    freescout-mcp works as a human agent's browser session and has no tool that sends a reply, so approved
-    replies are saved as FreeScout reply drafts for that agent to send. There is no webhook: intake is polling.
+    freescout-mcp works as a human agent's browser session. An approved reply is saved as a FreeScout reply draft for that
+    agent to send, unless the setting `send_replies` is on and the server offers its send_reply tool (it does when it runs
+    with FREESCOUT_REPLY_ENABLED): then Athena emails it to the customer. There is no webhook: intake is polling.
     """
 
     type = "freescout_mcp"
     capabilities = frozenset({"intake", "deliver", "tools"})
-    reaches_customer = False  # save_draft: a person sends it from FreeScout
-    adds_signature = True  # the agent sends the saved draft from FreeScout, which signs it
+    adds_signature = True  # FreeScout signs every reply, sent by Athena or by the agent from the saved draft
+    resends_unknown = False  # send_reply has no duplicate check that a lost answer could be settled with
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
@@ -1039,6 +1066,32 @@ class FreeScoutMcp(Connector):
 
     def link_label(self, thread_ref: str, number: str | None = None) -> str:
         return f"#{number}" if number else "FreeScout"
+
+    @property
+    def sending_on(self) -> bool:
+        """The operator lets Athena send approved replies (setting `send_replies`, off by default)."""
+        return _on(self.setting("send_replies"))
+
+    def offers(self, tool: str) -> bool:
+        """Whether the freescout-mcp that is connected now has this tool."""
+        return self._conn is not None and any(t.name == tool for t in self._conn.tools)
+
+    @property
+    def reaches_customer(self) -> bool:  # type: ignore[override]
+        return self.sending_on and self.offers("send_reply")
+
+    @property
+    def must_confirm_unanswered(self) -> bool:  # type: ignore[override]
+        return self.sending_on
+
+    def delivery_mode(self) -> str:
+        """What happens to an approved reply right now, in words for the setup page and Test connection."""
+        if not self.sending_on:
+            return "Approved replies are saved as FreeScout drafts."
+        if self.reaches_customer:
+            return "Approved replies are sent to the customer."
+        return ("Sending is on, but this freescout-mcp has no send_reply tool (FREESCOUT_REPLY_ENABLED isn't set there), so approved "
+                "replies are saved as FreeScout drafts.")
 
     async def stop(self) -> None:
         if self._conn is not None:
@@ -1066,6 +1119,17 @@ class FreeScoutMcp(Connector):
                 await conn.close()
             raise
         return json.loads(text)
+
+    async def _look(self, thread_ref: str) -> dict[str, Any]:
+        """The conversation as it is now, without its texts. Reading twice is harmless, so a session that had died since
+        the last call gets a second try."""
+        wanted = {"id": int(thread_ref), "max_body_chars": 1}
+        try:
+            return await self.call("get_conversation", wanted)
+        except RuntimeError:
+            raise  # freescout-mcp answered: asking again changes nothing
+        except Exception:  # noqa: BLE001 - call() dropped the dead session, so this one opens a new one
+            return await self.call("get_conversation", wanted)
 
     async def poll(self) -> list[InboundEvent]:
         wanted = included_mailboxes(self.settings)
@@ -1228,9 +1292,9 @@ class FreeScoutMcp(Connector):
         return live_state(conv, mcp_turns(conv, holding_ids(self.ctx.db, self.name, str(thread_ref))) if conv else [])
 
     async def answered_since(self, thread_ref: str, created: datetime, own: set[str]) -> str | None:
-        """Right before Athena saves its reply as a draft (dispatch.py): has a teammate replied after the customer's
-        last message? Returns who, or None."""
-        conv = await self.call("get_conversation", {"id": int(thread_ref), "max_body_chars": 1})
+        """Right before Athena sends its reply or saves it as a draft (dispatch.py): has a teammate replied after the
+        customer's last message? Returns who, or None."""
+        conv = await self._look(thread_ref)
         by = answered_after_customer(mcp_turns(conv or {}), own)
         return None if by is None else str(by.get("name") or "a teammate")
 
@@ -1256,8 +1320,90 @@ class FreeScoutMcp(Connector):
     async def deliver(self, d: Delivery) -> str:
         if not d.thread_ref:
             raise ValueError("no FreeScout conversation to draft a reply on")
+        if self.sending_on:
+            try:  # also finds a session that died or signed out while nothing is on its way yet
+                await self._look(d.thread_ref)
+                conn = await self._connect()
+            except Exception as e:  # noqa: BLE001 - whatever it was, nothing was sent
+                raise SendRefused(f"freescout-mcp couldn't open the conversation, so nothing was sent ({_short(e)})") from e
+            if self.reaches_customer:
+                return await self._send(conn, d)
         out = await self.call("save_draft", {"conversation_id": int(d.thread_ref), "body": d.body})
         return str(out["draft"]["thread_id"])
+
+    async def _send(self, conn: McpConnection, d: Delivery) -> str:
+        """Email the approved reply with send_reply, once. Only an answer that proves nothing was sent puts the draft back
+        in review; anything else that isn't a sent reply (a lost connection, no answer in time, an unreadable one) is
+        "may have been sent", which nobody and nothing sends again."""
+        if d.kind == "ack" and not d.meta.get("approved_by") and not self.ctx.config.policy.auto_acknowledge:
+            raise SendRefused("automatic acknowledgments are off (policy.auto_acknowledge)")
+        body = f"<div>{as_html(d.body)}</div>"  # HTML, so freescout-mcp never reads a customer's quoted markup as ours
+        if len(body) > MCP_MAX_BODY:
+            raise SendRefused(f"the reply is too long for freescout-mcp ({len(body)} characters, {MCP_MAX_BODY} at most)")
+        wanted = {"conversation_id": int(d.thread_ref or 0), "body": body}
+        if d.kind == "info_request":
+            wanted["status"] = "pending"  # as over the API: the next word is the customer's. Otherwise the status stays
+        try:
+            text = await asyncio.wait_for(conn.call("send_reply", wanted), MCP_SEND_TIMEOUT)
+        except RuntimeError as e:
+            if str(e).startswith(_MCP_REFUSALS) and not any(mark in str(e) for mark in _MCP_MAYBE_SENT):
+                raise SendRefused(f"freescout-mcp didn't send it: {_short(e)}") from e
+            raise DeliveryUnknown(_short(e)) from e
+        except Exception as e:
+            if self._conn is conn:  # no way to know what this session still does: the next call starts a fresh one
+                self._conn = None
+                await conn.close()
+            raise DeliveryUnknown(f"freescout-mcp gave no answer after the reply was handed over ({_short(e)})") from e
+        try:
+            reply = json.loads(text)["reply"]
+            ref = str(int(reply["thread_id"]))
+        except (ValueError, KeyError, TypeError) as e:
+            raise DeliveryUnknown(f"freescout-mcp gave an answer Athena can't read: {text[:200]}") from e
+        d.meta["emailed"] = True
+        if reply.get("warning"):
+            d.meta["send_warning"] = str(reply["warning"])[:500]
+        return ref
+
+    async def after_sent(self, d: Delivery) -> str | None:
+        """Athena's assessment as an internal note under the reply it sent, so the team reads in FreeScout why it said so.
+        A reply saved as a draft gets none: the agent may still change it."""
+        note = assessment_note(d.meta.get("assessment") or {}) if d.meta.get("emailed") and d.kind not in ("ack", "holding") else ""
+        if not note:
+            return None
+        if not self.offers("add_note"):
+            raise RuntimeError("this freescout-mcp has no add_note tool")
+        out = await asyncio.wait_for(self.call("add_note", {"conversation_id": int(d.thread_ref or 0),
+                                                            "body": f"<div>{as_html(note)}</div>"}), MCP_SEND_TIMEOUT)
+        return str(out["note"]["thread_id"])
+
+    def _ticket_tools(self) -> list[Tool]:
+        """Changes to the ticket itself (setting `ticket_actions`): never run without a person's approval (L3)."""
+        def tool(remote: str, description: str, extra: dict[str, Any], say: Any) -> Tool:
+            def check(i: dict[str, Any], ctx: ToolContext) -> str:
+                self.require_held(i.get("conversation_id"), ctx)
+                if self._conn is not None and not self.offers(remote):
+                    raise ValueError(f"this freescout-mcp has no {remote} tool; a person can do it in FreeScout")
+                return say(i)
+
+            async def run(i: dict[str, Any], ctx: ToolContext) -> Any:
+                await self._connect()
+                done = check(i, ctx)
+                await self.call(remote, {**i, "conversation_id": int(i["conversation_id"])})
+                return {"done": done}
+
+            return Tool(f"{self.name}_{remote}", description,
+                        schema({"conversation_id": {"type": "string"}, **extra}, ["conversation_id", *extra]), run, 3, "edit", preview=check)
+
+        return [
+            tool("add_tag", "Add tags to a FreeScout conversation. Tags it already has stay.",
+                 {"tags": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+                 lambda i: f"Add {', '.join(map(str, i['tags']))} to FreeScout conversation {i['conversation_id']}"),
+            tool("set_status", "Set a FreeScout conversation to active or pending.",
+                 {"status": {"type": "string", "enum": ["active", "pending"]}},
+                 lambda i: f"Set FreeScout conversation {i['conversation_id']} to {i['status']}"),
+            tool("close_conversation", "Close a FreeScout conversation. Nothing is sent to the customer.", {},
+                 lambda i: f"Close FreeScout conversation {i['conversation_id']}"),
+        ]
 
     def tools(self) -> list[Tool]:
         async def get_conversation(i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -1269,5 +1415,6 @@ class FreeScoutMcp(Connector):
                                  "body": _text(_SCRIPTS.sub("", t.get("body") or ""))[:3000]}
                                 for t in c.get("threads", [])]}
 
-        return [Tool(f"{self.name}_get_conversation", "Read a full FreeScout conversation thread.",
-                     schema({"conversation_id": {"type": "string"}}, ["conversation_id"]), get_conversation, 0, "read")]
+        read = Tool(f"{self.name}_get_conversation", "Read a full FreeScout conversation thread.",
+                    schema({"conversation_id": {"type": "string"}}, ["conversation_id"]), get_conversation, 0, "read")
+        return [read, *(self._ticket_tools() if _on(self.setting("ticket_actions")) else [])]
