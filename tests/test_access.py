@@ -420,6 +420,58 @@ def test_work_writes_follow_the_persons_role_not_their_products_and_every_person
     assert asked == {(cases["klasio"], "kim"), (cases["dokan"], "lou")}
 
 
+def test_naming_the_worked_case_does_not_let_work_skip_the_chat_tools_right(world):
+    """Which tools are the case's own is decided by the tool, never by a `case_id` the model adds (a customer's text can
+    ask for one): the team channel, the knowledge base, connected servers and look-alikes stay refused in kim's /work."""
+    from athena.tooling import Tool
+
+    athena, cases, _, _ = world
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    ran: list[str] = []
+
+    def outside(name: str, source: str) -> Tool:
+        async def handler(i: dict, ctx: ToolContext) -> str:
+            ran.append(name)
+            return "done"
+        return Tool(name, "x", {"type": "object", "properties": {"order": {"type": "string"}}}, handler, 1, "edit", source=source)
+
+    for name, source in (("shop__refund", "mcp:shop"), ("desk_close", "connector:desk"), ("n8n_refund", "n8n")):
+        athena.toolbox.register(outside(name, source))
+    # A connected tool that took a built-in's name is still not the case's own.
+    del athena.toolbox.tools["add_note"]
+    athena.toolbox.register(outside("add_note", "mcp:shop"))
+    case = cases["klasio"]
+    work = ToolContext(origin="web", operator="kim", case_id=case, extra={"work": True})
+    for name, given in (("notify_team", {"message": "hello"}), ("propose_knowledge", {"title": "t", "body": "b"}),
+                        ("shop__refund", {"order": "7"}), ("desk_close", {"order": "7"}), ("n8n_refund", {"order": "7"}),
+                        ("add_note", {"order": "7"})):
+        out = asyncio.run(athena.toolbox.call(name, {**given, "case_id": case}, work))
+        assert out.is_error and "don't make changes from chat" in out.content, name
+    assert ran == []
+
+
+def test_the_cases_own_tools_run_in_work_only_on_the_worked_case(world):
+    athena, cases, _, _ = world
+    athena.permissions.save({"lead": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    work = ToolContext(origin="web", operator="lou", case_id=cases["klasio"], extra={"work": True})
+    for name, given in (("update_case", {"summary": "s"}), ("add_note", {"note": "n"}), ("draft_reply", {"body": "Hi."}),
+                        ("schedule_reminder", {"hours": 1, "text": "t"}), ("link_dev_issue", {"url": "https://example.com/1"})):
+        assert not asyncio.run(athena.toolbox.call(name, {**given, "case_id": cases["klasio"]}, work)).is_error, name
+        other = asyncio.run(athena.toolbox.call(name, {**given, "case_id": cases["dokan"]}, work))  # lou sees it, but isn't working it
+        assert other.is_error and "don't make changes from chat" in other.content, name
+
+
+def test_every_tool_that_is_the_cases_own_requires_a_case_and_is_built_in(tmp_path):
+    from athena.config import FEATURES
+    from athena.tools import CASE_TOOLS
+
+    athena = Athena(make_config(tmp_path, features={"no_reply_needed": True}), client=FakeClient([]))
+    assert "no_reply_needed" in FEATURES
+    for name in CASE_TOOLS:
+        tool = athena.toolbox.tools[name]
+        assert tool.source == "athena" and "case_id" in tool.input_schema["required"], name
+
+
 def test_work_runs_only_the_cases_own_tools_on_the_right_to_work_cases_and_the_rest_still_need_chat_tools(world):
     """kim (an Engineer who sees Klasio) has no "chat tools that change things": her /work still notes the case, but an
     incident in another product, the team channel and the knowledge base stay as her chat leaves them."""
