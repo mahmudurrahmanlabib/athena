@@ -42,7 +42,7 @@ PACE = 0.25  # seconds between two requests to FreeScout (setting pace_seconds)
 NAMES_EVERY = 600  # seconds between two reads of the mailbox list
 USERS_EVERY = 86400  # seconds between two reads of FreeScout's user list (who replied, round 10)
 MCP_MAX_PAGES = 10  # freescout_mcp: list pages per folder per poll, 50 conversations each (setting max_pages)
-MCP_LEAST_PAGES = 3  # the top of the list, one page read before, and one further on: less would never get to the end
+MCP_LEAST_PAGES = 4  # two at the top (news, then none), one read before and one further on: less never gets to the end
 MCP_FULL_READ_EVERY = 3600  # seconds between two reads of every page of a folder, unchanged or not
 MCP_MIN_BODY = 200  # the shortest cut of a message's text freescout-mcp accepts, for reads that need no texts
 MCP_ROWS_KEEP = 20000  # list rows remembered, to see which conversations changed
@@ -1030,7 +1030,8 @@ class _McpPoll:
     events: list[InboundEvent] = field(default_factory=list)
     found: dict[str, tuple[str, str]] = field(default_factory=dict)  # conversation id -> (mailbox id, name), for record()
     listed: dict[str, set[str]] = field(default_factory=dict)  # conversation id -> the folders this poll saw it in
-    done: dict[str, tuple[str, str]] = field(default_factory=dict)  # conversation id -> (row, owner) when this poll read it
+    # conversation id -> its list row, its owner's name and whether that is the signed-in agent, when this poll read it
+    done: dict[str, tuple[str, str, bool]] = field(default_factory=dict)
     read: int = 0
     failed: RuntimeError | None = None
 
@@ -1210,15 +1211,16 @@ class FreeScoutMcp(Connector):
                 continue
             changed = True
             # One conversation can be listed in two folders ("mine" and "assigned"), or move down a page while this poll
-            # reads: once is enough, unless it changed in between.
+            # reads: once is enough, unless it changed or went to someone else in between.
             read = run.done.get(cid)
-            if read is None or read[0] != state or (not owner.startswith("?") and owner != read[1]):
+            same_owner = read is not None and (read[2] if folder == "mine" else owner.startswith("?") or owner == read[1])
+            if read is None or read[0] != state or not same_owner:
                 # Each conversation opened is a page load on FreeScout, so only an active one with news is, and someone
                 # else's only to put its new owner on the case Athena has.
                 others = wanted is not None and await self._is_listed(owner, wanted) is False
                 if row.get("status") == OPEN_STATUS and not (others and (cid not in run.known or run.left.get(cid) == owner)):
                     try:
-                        run.done[cid] = (state, await self._read_new(run, box, cid, owner, others))
+                        run.done[cid] = (state, *await self._read_new(run, box, cid, owner, others))
                     except RuntimeError as e:
                         if str(e).startswith("AuthError"):
                             raise  # signed out: every other one would fail too
@@ -1226,7 +1228,9 @@ class FreeScoutMcp(Connector):
                         run.failed, opened = e, False
                         continue
             # What it looked like in a folder it has left is forgotten, so coming back there is news.
-            run.rows[cid] = {**{f: m for f, m in marks.items() if f in run.listed[cid]}, folder: mark}
+            # An unassigned one has just left the folders of assigned ones, or the other way around.
+            run.rows[cid] = {**{f: m for f, m in marks.items() if f in run.listed[cid] and "unassigned" not in (f, folder)},
+                             folder: mark}
         return changed, opened
 
     async def _is_listed(self, owner: str, wanted: frozenset[int]) -> bool | None:
@@ -1256,11 +1260,15 @@ class FreeScoutMcp(Connector):
         unnamed = wanted - {UNASSIGNED} - set().union(*people.values())  # on the list, but we don't know their names
         return None if not ids or ids & wanted or unnamed else False
 
-    async def _read_new(self, run: _McpPoll, box: tuple[str, str], cid: str, owner: str = "", others: bool = False) -> str:
+    async def _read_new(self, run: _McpPoll, box: tuple[str, str], cid: str, owner: str = "",
+                        others: bool = False) -> tuple[str, bool]:
         """Everything new in one conversation: customer messages, the team's replies (without text) and its status. Someone
         else's (setting `assignees`) brings only one status report, when Athena has its case; `seen` then stays where it
-        is, so what is written meanwhile comes in if the conversation returns to someone on the list. Returns its owner's name."""
-        conv = with_owner(await self.call("get_conversation", {"id": int(cid)}))
+        is, so what is written meanwhile comes in if the conversation returns to someone on the list. Returns its owner's
+        name, and whether that is the signed-in agent."""
+        conv = await self.call("get_conversation", {"id": int(cid)})
+        mine = re.search(r"(^|\()you\)?$", str(conv.get("assignee") or "")) is not None  # "Mina Cole (you)", or only "you"
+        conv = with_owner(conv)
         run.read += 1
         wanted, now_with = included_assignees(self.settings), conv.get("assignee_id")
         who = conv.get("assignee")
@@ -1271,7 +1279,7 @@ class FreeScoutMcp(Connector):
                 if (status := status_event(self.name, {**conv, "id": cid}, turns, run.reported)) is not None:
                     run.events.append(status)
                 run.left[cid] = whose
-            return whose
+            return whose, mine
         run.left.pop(cid, None)
         after = run.seen.get(cid, 0)
         turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, cid))
@@ -1281,7 +1289,7 @@ class FreeScoutMcp(Connector):
             run.events.append(status)
         if ids := [t["thread_id"] for t in conv.get("threads", []) if t.get("thread_id")]:
             run.seen[cid] = max(ids)
-        return whose
+        return whose, mine
 
     async def read_conversation(self, thread_ref: str) -> dict[str, Any] | None:
         """One conversation with its threads, for `athena sync helpdesk` (helpdesk_sync.py)."""

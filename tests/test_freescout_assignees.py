@@ -207,6 +207,34 @@ async def test_mcp_a_ticket_that_goes_and_comes_back_is_reported_both_times(mcp)
     assert [e.payload["assignee"] for e in await conn.poll()] == [None]
 
 
+@pytest.mark.parametrize("wanted, first, start", [([11], "unassigned", None), ([], "assigned", 12), ([], "unassigned", None)])
+async def test_mcp_a_ticket_that_becomes_ours_while_the_poll_reads_is_reported(mcp, monkeypatch, wanted, first, start):
+    athena, conn = mcp
+    conn.settings.update(assignees=[], folders=["unassigned", "mine", "assigned"])
+    await athena.poll_connectors(force=True)
+    conn.settings.update(assignees=wanted, folders=[first, "mine"])
+    away = json.dumps({"assignee_id": start, "folder": first})
+    await conn.call("change", {"conversation_id": 7, "fields": away})
+    await conn.call("teammate_replies", {"conversation_id": 7, "body": "One moment"})
+    real, moved = conn.call, []
+
+    async def call(tool: str, arguments: dict[str, Any]) -> Any:
+        if tool == "list_conversations" and arguments["folder"] == "mine" and not moved:
+            moved.append(await real("change", {"conversation_id": 7, "fields": '{"assignee_id": 11, "folder": "mine"}'}))
+        return await real(tool, arguments)
+
+    def owners(events: list[Any]) -> list[Any]:
+        return [(e.payload["assignee"] or {}).get("name") for e in events
+                if e.event_type == "case.status.changed" and e.payload["thread_ref"] == "7"]
+
+    monkeypatch.setattr(conn, "call", call)
+    assert owners(await conn.poll())[-1:] == ["Mina Cole"]
+    assert owners(await conn.poll()) == []
+    if first == "unassigned":
+        await real("change", {"conversation_id": 7, "fields": away})  # and back, without a new message
+        assert owners(await conn.poll()) == [None]
+
+
 # ----- the settings page ----------------------------------------------------------------------------------------------
 
 

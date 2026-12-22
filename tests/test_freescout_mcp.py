@@ -90,27 +90,27 @@ async def test_a_page_of_closed_conversations_does_not_hide_the_next_page(helpde
 
 @pytest.fixture
 async def short_polls(athena):
-    """A connector that reads three list pages per folder and poll, over the unassigned folder only."""
-    conn = ConnectorSet([helpdesk_config(max_pages=3, folders=["unassigned"])], athena.ctx).get("helpdesk")
+    """A connector that reads four list pages per folder and poll, over the unassigned folder only."""
+    conn = ConnectorSet([helpdesk_config(max_pages=4, folders=["unassigned"])], athena.ctx).get("helpdesk")
     yield conn
     await conn.stop()
 
 
 async def test_a_poll_that_runs_out_of_pages_says_so_and_the_next_one_goes_on(short_polls, caplog):
-    await short_polls.call("fill", {"first": 100, "count": 249})
+    await short_polls.call("fill", {"first": 100, "count": 349})
     first = arrived(await short_polls.poll())
-    assert len(first) == 150 and await pages(short_polls) == [1, 2, 3]
-    assert "max_pages" in caplog.text and "page 4" in caplog.text
+    assert len(first) == 200 and await pages(short_polls) == [1, 2, 3, 4]
+    assert "max_pages" in caplog.text and "page 5" in caplog.text
     second = arrived(await short_polls.poll())
-    assert await pages(short_polls) == [1, 3, 4] and len(second) == 50  # page 3 again: tickets that left moved the rest up
+    assert await pages(short_polls) == [1, 4, 5, 6] and len(second) == 100  # page 4 again: tickets that left moved the rest up
     third = arrived(await short_polls.poll())
-    assert await pages(short_polls) == [1, 4, 5]
-    assert first | second | third == {"7", *map(str, range(100, 349))}
+    assert await pages(short_polls) == [1, 6, 7, 8]
+    assert first | second | third == {"7", *map(str, range(100, 449))}
 
 
 async def test_news_at_the_top_of_a_long_folder_does_not_hold_up_the_rest_of_it(short_polls):
-    await short_polls.call("fill", {"first": 100, "count": 349})
-    busy = (440, 390, 340)  # one on each of the first three pages, kept in its place
+    await short_polls.call("fill", {"first": 100, "count": 449})
+    busy = (540, 490, 440, 390)  # one on each of the first four pages, kept in its place
     for cid in busy:
         await short_polls.call("change", {"conversation_id": cid, "fields": f'{{"moved": {cid * 10}}}'})
     found = arrived(await short_polls.poll())
@@ -118,19 +118,32 @@ async def test_news_at_the_top_of_a_long_folder_does_not_hold_up_the_rest_of_it(
         for cid in busy:
             await short_polls.call("customer_writes", {"conversation_id": cid, "body": "Any news?"})
         found |= arrived(await short_polls.poll())
-    assert found == {"7", *map(str, range(100, 449))}
+    assert found == {"7", *map(str, range(100, 549))}
 
 
 async def test_a_rush_of_new_tickets_while_a_long_folder_is_read_hides_none(short_polls):
     await short_polls.call("fill", {"first": 100, "count": 299})
     found = arrived(await short_polls.poll())
-    await short_polls.call("fill", {"first": 1000, "count": 120})  # more than the pages left for the top of the list
+    await short_polls.call("fill", {"first": 1000, "count": 170})  # more than the pages left for the top of the list
     for _ in range(12):
         found |= arrived(await short_polls.poll())
-    assert found == {"7", *map(str, range(100, 399)), *map(str, range(1000, 1120))}
+    assert found == {"7", *map(str, range(100, 399)), *map(str, range(1000, 1170))}
 
 
-@pytest.mark.parametrize("max_pages", [0, 1, 2])
+async def test_one_reply_at_the_top_of_a_long_folder_does_not_start_its_reading_over(athena):
+    conn = ConnectorSet([helpdesk_config(max_pages=1, folders=["unassigned"])], athena.ctx).get("helpdesk")  # the least
+    try:
+        await conn.call("fill", {"first": 100, "count": 249})
+        for _ in range(6):
+            await conn.call("customer_writes", {"conversation_id": 340, "body": "Any news?"})
+            await conn.poll()
+        await pages(conn)
+        assert await conn.poll() == [] and await pages(conn) == [1]
+    finally:
+        await conn.stop()
+
+
+@pytest.mark.parametrize("max_pages", [0, 1, 3])
 async def test_too_low_a_max_pages_still_reaches_the_end_of_a_long_folder(athena, max_pages):
     conn = ConnectorSet([helpdesk_config(max_pages=max_pages, folders=["unassigned"])], athena.ctx).get("helpdesk")
     try:
