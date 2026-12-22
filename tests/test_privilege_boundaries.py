@@ -1898,3 +1898,42 @@ def test_an_account_gone_while_its_form_arrives_changes_no_team(home, leaves_whi
     assert r.status_code == 403
     assert [t.name for t in athena.access.teams()] == ["Desk"]
     assert athena.connector_store.get("mm").record.shared_with_team_id is None
+
+
+def test_a_lead_cannot_send_the_teams_freescout_token_or_peoples_sign_ins_to_another_address(home, monkeypatch):
+    """Saving the team's freescout-mcp tests it at once, with the kept token, and people's own sign-ins go there too."""
+    from athena import freescout_people as fsp
+
+    asked: list[str] = []
+
+    async def test_server(athena, *, by):
+        asked.append(fsp.server(athena).url)
+        return {"ok": True}
+
+    monkeypatch.setattr(fsp, "test_server", test_server)
+    monkeypatch.delenv(fsp.ENV_URL, raising=False)
+    monkeypatch.delenv(fsp.ENV_TOKEN, raising=False)
+    ours, theirs, path = "https://fs.example.com/mcp", "https://lee.example.net/mcp", "/settings/connections/freescout/people"
+    athena = configured(home)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    try:
+        token = token_of(lead)
+
+        def save(url: str, key: str = "") -> str:
+            r = lead.post(path, data={"token": token, "url": url, "mcp_token": key}, follow_redirects=False)
+            return r.headers["location"]
+
+        assert "error=" in save(theirs, "l" * 40) and not fsp.server(athena).url  # the first address is an Admin's too
+        fsp.save_server(athena, url=ours, token="a" * 40, by=CLI)
+        for key in ("", "l" * 40):
+            assert "error=" in save(theirs, key)
+            assert (fsp.server(athena).url, fsp.server(athena).token) == (ours, "a" * 40)
+        assert asked == []
+        assert "people-saved" in save(ours, "b" * 40)  # a new token for the same address is a Lead's to save
+        assert (fsp.server(athena).token, asked) == ("b" * 40, [ours])
+        fsp.clear_server(athena, by=CLI)
+        monkeypatch.setenv(fsp.ENV_URL, ours)
+        monkeypatch.setenv(fsp.ENV_TOKEN, "e" * 40)
+        assert "error=" in save(theirs) and asked == [ours]  # the operator's own token, from .env
+    finally:
+        lead.__exit__(None, None, None)

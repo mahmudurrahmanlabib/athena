@@ -224,7 +224,7 @@ def athena(tmp_path, monkeypatch, fake) -> Athena:
 
 
 def team_on(athena: Athena) -> None:
-    fsp.save_server(athena, url=URL, token=TOKEN, by="test")
+    fsp.save_server(athena, url=URL, token=TOKEN, by=CLI)
 
 
 def principal(athena: Athena, who: str) -> Any:
@@ -256,9 +256,9 @@ def csrf(client: TestClient, path: str = "/account/ai") -> str:
 async def test_the_team_server_is_saved_with_its_token_encrypted_and_tested_without_anyones_freescout(athena, fake, tmp_path):
     assert not fsp.available(athena)
     with pytest.raises(fsp.ConnectError, match="at least 32"):
-        fsp.save_server(athena, url=URL, token="short", by="alex")
+        fsp.save_server(athena, url=URL, token="short", by=CLI)
     with pytest.raises(fsp.ConnectError, match="http"):
-        fsp.save_server(athena, url="freescout-mcp:8787", token=TOKEN, by="alex")
+        fsp.save_server(athena, url="freescout-mcp:8787", token=TOKEN, by=CLI)
     team_on(athena)
     stored = athena.db.kv_get(fsp.NS, "server")
     assert stored["url"] == URL and stored["token"].startswith("f1:") and TOKEN not in json.dumps(stored)
@@ -267,7 +267,7 @@ async def test_the_team_server_is_saved_with_its_token_encrypted_and_tested_with
     result = await fsp.test_server(athena, by="alex")
     assert result["ok"] and result["version"] == "0.1.0" and "accepted the access token" in result["words"]
     assert [r for r in fake.requests if "x-freescout-user" in r or "x-freescout-cookie" in r] == []  # nobody's FreeScout
-    fsp.save_server(athena, url=URL, token="", by="alex")  # an empty token keeps the saved one
+    fsp.save_server(athena, url=URL, token="", by=CLI)  # an empty token keeps the saved one
     assert fsp.server(athena).token == TOKEN
     athena.db.kv_set(fsp.NS, "server", {**athena.db.kv_get(fsp.NS, "server"), "token": athena.secret_box.encrypt("w" * 40)})
     bad = await fsp.test_server(athena, by="alex")

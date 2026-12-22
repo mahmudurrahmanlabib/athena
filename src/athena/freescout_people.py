@@ -47,6 +47,7 @@ from . import permissions
 from .config import McpServerConfig
 from .connectors.mcp import McpConnection
 from .db import Base, now
+from .identity import is_admin
 from .timefmt import ago as _ago
 from .tooling import Tool, ToolContext, schema
 
@@ -149,8 +150,14 @@ def check_url(url: str) -> str:
 
 
 def save_server(athena: Athena, *, url: str, token: str = "", by: str) -> Server:
-    """An Admin's freescout-mcp address and access token (MCP_TOKEN). An empty token keeps the saved one."""
+    """The team's freescout-mcp address and access token (MCP_TOKEN). An empty token keeps the saved one.
+
+    The address is an Admin's: the kept token and everyone's own FreeScout sign-in go to it. Whoever manages
+    connections may save a new token for the same address."""
     url = check_url(url)
+    if url != server(athena).url and not is_admin(athena.identity, by):
+        raise ConnectError("Only an Admin sets or changes the freescout-mcp address: the access token and people's own "
+                           "FreeScout sign-ins go there.")
     token = "".join(str(token or "").split())
     row = dict(athena.db.kv_get(NS, "server") or {})
     if token:
