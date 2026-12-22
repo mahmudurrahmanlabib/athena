@@ -57,6 +57,7 @@ COUNT_WORDS = {
     "reminder": "1 reminder due", "agent_failed": "1 case Athena couldn't finish", "handoff": "1 handoff note",
     "ready_to_close": "1 case ready to close",
 }
+CLOSE_KINDS = ("ready_to_close", "shift_start")  # notices with a Close button
 CLOSE_ACTION = "athena_case_close"  # the Close button on a "Ready to close" notice (closing.py): a person closes
 TEACH_ACTION = "athena_teach"  # the Teach Athena button: "<saved answer>" or "<saved answer>|<products.id>"
 TEACH_NS = "chat_answers"  # kv: answers the button can propose, scrubbed, kept TEACH_KEEP
@@ -325,7 +326,7 @@ class ChatBot(Connector):
         thread = None
         if case is not None:
             channel, thread = await self.case_thread(case, channel)
-        rows = [Row("", [Button("Close", CLOSE_ACTION, case["id"], style="primary")])] if kind == "ready_to_close" and case else None
+        rows = [Row("", [Button("Close", CLOSE_ACTION, case["id"], style="primary")])] if kind in CLOSE_KINDS and case else None
         if draft is None and case and case.get("judgments"):  # features.jev_supervisor; an approval card has its own line
             text += f"\n{case['judgments']}"
         await self.post(channel, self.markup(self.escape(private(text))), thread=thread, draft=draft, rows=rows)

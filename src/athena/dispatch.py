@@ -794,7 +794,22 @@ class Dispatcher:
             out["model"] = written
         if judgments:
             out["judgments"] = judgments
+        if (label := self._run_label(d)) is not None:
+            out["approve_label"] = label
         return out
+
+    def _run_label(self, d: Draft) -> str | None:
+        """What the Approve button of an n8n workflow says ("Run refund"): a person sees that a click runs it."""
+        tool = str((d.action or {}).get("tool") or "")
+        if d.kind != "action" or not tool.startswith("n8n_"):
+            return None
+        name = tool.removeprefix("n8n_")
+        with self.db.session() as s:
+            case = s.get(Case, d.case_id) if d.case_id else None
+            product = s.get(Product, case.product_id) if case is not None and case.product_id else None
+        if product is not None:
+            name = name.removesuffix("_" + product.slug.replace("-", "_"))
+        return f"Run {name.replace('_', ' ')}"[:75]
 
     def _judgments(self, case: Case | None) -> str:
         """What Jev judged about the case, for a card ("Jev: chasing, 0.91"); empty while features.jev_supervisor is off."""

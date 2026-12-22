@@ -123,7 +123,7 @@ class Slack(ChatBot):
         value = approval_key(draft)
         buttons: list[dict[str, Any]] = [
             {"type": "button", "action_id": APPROVE, "style": "primary", "value": value,
-             "text": {"type": "plain_text", "text": "Approve"}},
+             "text": {"type": "plain_text", "text": draft.get("approve_label") or "Approve"}},
             {"type": "button", "action_id": REJECT, "style": "danger", "value": value,
              "text": {"type": "plain_text", "text": "Reject"}},
         ]

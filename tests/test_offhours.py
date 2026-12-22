@@ -11,7 +11,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from athena import coverage, observability, queue
+from athena import coverage, observability, queue, trace
 from athena.config import ConnectorConfig, JevConfig, OffHoursConfig
 from athena.connectors.base import DeliveryUnknown
 from athena.db import AuditEvent, Case, DevIssue, Draft, Outbound, now
@@ -417,6 +417,9 @@ async def test_a_chasing_customer_moves_up_keeps_the_draft_and_gets_no_second_ho
     now_ = athena.dispatcher.get(draft.id)
     assert (now_.status, now_.revision, now_.content_hash) == ("pending", draft.revision, draft.content_hash)
     [row] = queue.pending(athena)
+    whats = [i["what"] for i in trace.build(athena, case_id)["items"]]
+    for step in ("Queued for the next shift", "Holding reply sent (holding=true)", "The customer wrote again: chasing"):
+        assert step in whats, step
     assert row.priority == 10 and "chasing" in row.reason and kinds(athena, case_id) == ["holding"]
     with athena.db.session() as s:
         case = s.get(Case, case_id)

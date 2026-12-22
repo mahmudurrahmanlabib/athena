@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ..db import Case
 from ..events import InboundEvent
 from .base import Connector, Delivery, register
 from .routing import Routes
@@ -49,7 +50,7 @@ class Telegram(Connector):
                      kind: str | None = None) -> None:
         """Every team chat (or the routed one) hears it. A chat that refuses it doesn't stop the others; only when every
         chat refused it does this raise, so the dispatcher keeps the notice and tries again later."""
-        from .chat_bot import private
+        from .chat_bot import CLOSE_KINDS, private
 
         # Like Slack and Mattermost: the team chat sees the case, not the customer's email address or phone number.
         if draft is None and case and case.get("judgments"):  # features.jev_supervisor
@@ -74,11 +75,13 @@ class Telegram(Connector):
 
             key = approval_key(draft)  # a:drf_…:rev:hash16 stays inside Telegram's 64 bytes
             markup = {"inline_keyboard": [[
-                {"text": "✅ Approve", "callback_data": f"a:{key}"},
+                {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"},
                 {"text": "✖️ Reject", "callback_data": f"r:{key}"},
             ]]}
         elif case and (link := case.get("link")) and str(link.get("url") or "").startswith("http"):  # round 10
             text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
+        if markup is None and case and case.get("id") and kind in CLOSE_KINDS:
+            markup = {"inline_keyboard": [[{"text": "Close", "callback_data": f"c:{case['id']}"}]]}
         picked = self.routes.pick(case, kind)
         chats = [int(picked)] if picked else self.team_chats
         failed: dict[int, str] = {}
@@ -133,6 +136,9 @@ class Telegram(Connector):
             log.warning("Telegram couldn't answer button %s: %s", cq.get("id"), e)
         reviewer = self.ctx.identity.find_by_chat("telegram", tg_user) if self.ctx.identity else None
         try:
+            if str(cq.get("data") or "").startswith("c:"):
+                await self._say(cq, await self._close(str(cq["data"])[2:], reviewer))
+                return
             verb, draft_id, rev, *rest = cq.get("data", "").split(":")
             shown = rest[0] if len(rest) == 1 else ""  # a button from before the hash was carried rejects, but can't approve
             if reviewer is None:
@@ -148,7 +154,27 @@ class Telegram(Connector):
         except Exception:
             log.exception("Telegram decision on %s failed", cq.get("data"))
             answer = "Not done: something went wrong. Open the draft in the console."
-        # The result goes back where the button was pressed, as a reply to the card.
+        await self._say(cq, answer)
+
+    async def _close(self, case_id: str, who: Any) -> str:
+        """A person pressed Close: the same checks as in Slack (chat_bot.close_case)."""
+        from .. import closing, permissions
+        from ..scope import scope_for
+
+        if who is None:
+            return "Not done: your Telegram account is not mapped to a reviewer"
+        with self.ctx.db.session() as s:
+            row = s.get(Case, case_id)
+        if row is None or permissions.lacks(who, "work_cases") or not scope_for(who).allows_case(row):
+            return "You can't close that case."
+        try:
+            return await closing.close_by_person(self.ctx.runtime, case_id, who.id, via="telegram")
+        except Exception as e:  # noqa: BLE001 - a helpdesk that refused: it stays open, and they're told why
+            log.warning("Telegram: closing %s failed", case_id, exc_info=True)
+            return f"Not closed: {type(e).__name__}: {e}"
+
+    async def _say(self, cq: dict[str, Any], answer: str) -> None:
+        """The result goes back where the button was pressed, as a reply to the card."""
         message = cq.get("message") or {}
         chat = (message.get("chat") or {}).get("id")
         if chat is None:

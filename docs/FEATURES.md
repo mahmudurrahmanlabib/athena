@@ -262,7 +262,8 @@ alone, `queue.py` keeps what waits, and `offhours.py`, `holding.py` and `callbac
   acknowledgment instead (not twice). Unchecked text is never sent. The customer still counts as waiting. A
   channel that only saves drafts (FreeScout through `freescout_mcp`) gets none: it would not reach the customer.
 - **Shift start** (#103). When someone comes on shift, each waiting case is one card: what the customer wrote, the
-  holding reply they got, then every waiting draft with its Approve and Reject. L5 first, then L4, then L3 by waiting
+  holding reply they got and a Close button, then every waiting draft with its Approve and Reject (an n8n workflow says
+  what it runs: "Run refund"). L5 first, then L4, then L3 by waiting
   time, at most 10 per product and tick. The morning page and the daily briefing count what ran, was held and waits.
 - **The callback** (#106). A held or queued customer writes again, on any channel, and Jev says what the message is.
   *Chasing*: the queued draft stays, moves up, and no second holding reply goes out. *New information*, or no clear
