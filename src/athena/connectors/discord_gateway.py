@@ -36,6 +36,7 @@ FATAL = {
 }
 START_OVER = (1000, 1001, 4003, 4007, 4009)  # closed for good: the old session can't be continued
 FIRST_PAUSE, LONGEST_PAUSE = 1.0, 120.0
+HELLO_WAIT = 30.0  # seconds a new connection has to get going before Athena hangs up and tries again
 STEADY = 60.0  # seconds a connection has to last before the next pause starts small again
 
 
@@ -57,9 +58,11 @@ class Gateway:
     async def run(self) -> None:
         """Connect, and connect again whenever it drops, until the task is cancelled or Discord says never."""
         pause = FIRST_PAUSE
+        self.problem = ""
         try:
             while True:
                 self.state, started = "connecting", asyncio.get_running_loop().time()
+                at_least = 0.0  # the wait Discord asked for, which chance never shortens
                 try:
                     code = await self._once()
                     if code in FATAL:
@@ -74,7 +77,7 @@ class Gateway:
                     log.error("discord clicks stopped: %s", self.problem)
                     return
                 except RateLimited as e:
-                    self.problem, pause = str(e), max(pause, e.retry_after)
+                    self.problem, at_least = str(e), e.retry_after
                 except DiscordError as e:
                     self.problem = str(e)
                 except Exception as e:  # noqa: BLE001 - the network, or an answer that makes no sense: try again. Its text stays out
@@ -83,8 +86,9 @@ class Gateway:
                 self.state = "connecting"
                 if asyncio.get_running_loop().time() - started >= STEADY:
                     pause = FIRST_PAUSE
-                log.info("discord clicks: %s; connecting again in %.0f s", self.problem, pause)
-                await self._sleep(pause * (0.5 + self._jitter() / 2))
+                wait = max(at_least, pause * (0.5 + self._jitter() / 2))
+                log.info("discord clicks: %s; connecting again in %.0f s", self.problem, wait)
+                await self._sleep(wait)
                 pause = min(pause * 2, LONGEST_PAUSE)
         finally:
             self.state = "stopped"
@@ -116,6 +120,7 @@ class Gateway:
         url = await self._address()
         async with self._connect(url, max_size=2**22, ping_interval=None, logger=_quiet) as ws:
             beat: asyncio.Task[Any] | None = None
+            late = asyncio.ensure_future(self._hang_up(ws))
             try:
                 async for raw in ws:
                     msg = json.loads(raw)
@@ -140,12 +145,15 @@ class Gateway:
                         await ws.close(4000)
                     elif op == DISPATCH:
                         self._event(msg.get("t"), data or {})
+                        if self.state == "connected":
+                            late.cancel()
             except ConnectionClosed:
                 pass
             finally:
-                if beat is not None:
-                    beat.cancel()
-                    await asyncio.gather(beat, return_exceptions=True)
+                running = [t for t in (late, beat) if t is not None]
+                for t in running:
+                    t.cancel()
+                await asyncio.gather(*running, return_exceptions=True)
             return getattr(ws, "close_code", None)
 
     async def _sign_in(self, ws: Any) -> None:
@@ -155,6 +163,11 @@ class Gateway:
             return
         await ws.send(json.dumps({"op": IDENTIFY, "d": {"token": token, "intents": 0, "properties": {
             "os": "linux", "browser": "athena", "device": "athena"}}}))
+
+    async def _hang_up(self, ws: Any) -> None:
+        """A line that opened and then said nothing would be waited on for ever."""
+        await self._sleep(HELLO_WAIT)
+        await ws.close(4000)
 
     async def _beat(self, ws: Any, every: float) -> None:
         """Say "still here" as often as Discord asked. No answer to the last one means the line is dead: hang up."""

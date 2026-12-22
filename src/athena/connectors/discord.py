@@ -23,13 +23,16 @@ import asyncio
 import hashlib
 import logging
 import re
-import time
 from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import select
+
+from ..db import Event, now
 from ..events import InboundEvent
+from ..redact import forget_known
 from . import discord_api as dc
 from .base import Delivery, DeliveryUnknown, SendRefused, register
 from .chat_bot import Button, ChatBot, Posted, Row, approval_key
@@ -48,7 +51,8 @@ NOBODY: dict[str, Any] = {"parse": []}  # allowed_mentions: whatever the text sa
 STYLES = {"primary": 1, "danger": 4}
 CLICK, FORM = 3, 5  # interaction types
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
-_LINE_START = re.compile(r"^(\s*)(#{1,3} |-# |>>> )", re.MULTILINE)
+_LINE_START = re.compile(r"^([ \t>]*)(#{1,3} |-# |>>> )", re.MULTILINE)
+LOOK_PAGES = 10  # hundreds of messages to look through for a reply whose send was never confirmed
 
 
 @dataclass(frozen=True)
@@ -110,10 +114,11 @@ class Discord(ChatBot):
     @property
     def listens(self) -> bool:
         """Clicks only happen on cards, and cards only go to a team channel."""
-        return bool(self.setting("bot_token") and (self.channel or self.routes.routes))
+        return bool(self.setting("bot_token") and (self.channel or snowflake(self.setting("alert_channel")) or self.routes.routes))
 
     def listen(self) -> None:
         if self.listens and (self._listener is None or self._listener.done()):
+            self.gateway.state, self.gateway.problem = "connecting", ""  # from now on, not from when the task gets its turn
             self._listener = asyncio.ensure_future(self.gateway.run())
 
     async def start(self) -> None:
@@ -137,6 +142,11 @@ class Discord(ChatBot):
         """A page's channel may name one on another surface (a Slack id): then it goes to this bot's own."""
         return snowflake(wanted) or snowflake(self.setting("alert_channel")) or self.channel or None
 
+    def _route(self, case: dict[str, Any] | None, kind: str | None) -> tuple[str, bool]:
+        """An alerts channel that isn't a Discord id would lose the notice: then it goes to the team's channel."""
+        channel, shared = super()._route(case, kind)
+        return (channel, shared) if snowflake(channel) else (self.channel, True)
+
     def product_alert_channel(self, case: dict[str, Any]) -> str | None:
         return snowflake(super().product_alert_channel(case)) or None
 
@@ -157,11 +167,24 @@ class Discord(ChatBot):
         return self._kinds
 
     async def _for_the_team(self, channel: str) -> None:
-        """Cards and notices show customers' words and Athena's drafts: never post them where customers read."""
-        watched = {w.id for w in self.watched}
+        """Cards and notices show customers' words and Athena's drafts: never post them where customers read. That is a
+        channel Athena reads, a thread in one, and a channel with a single thread in it that Athena reads."""
         if not snowflake(channel):
             raise DiscordError("no team channel is chosen: pick one on the Discord page")
-        if channel in watched or (await self.channel_info(channel))["parent"] in watched:
+        customers = {w.id for w in self.watched}
+        for w in self.watched:
+            if self._known_kinds().get(w.id) in dc.READABLE:
+                continue  # not a thread: nothing to ask
+            try:
+                info = await self.channel_info(w.id)
+            except DiscordError as e:
+                if e.status in (403, 404):
+                    continue  # gone, or the bot isn't let in: nobody writes to Athena there
+                raise
+            if info["type"] in dc.THREADS:
+                customers.add(info["parent"])
+        here = {channel} if channel in customers else {channel, (await self.channel_info(channel))["parent"]}
+        if here & customers:
             raise DiscordError("that is a channel customers write in: team notices need a channel of their own")
 
     def url_for(self, thread_ref: str) -> str | None:
@@ -189,11 +212,37 @@ class Discord(ChatBot):
         return await self.intake.gather()
 
     async def ingested(self, events: list[InboundEvent]) -> None:
+        """What a poll found is stored: remember where it got to. When a message couldn't be stored, the same ones are read
+        again at the next poll, and those stored already aren't taken twice."""
+        keys = [f"{e.source}:{e.idempotency_key}" for e in events]
+        with self.ctx.db.session() as s:
+            stored = sum(len(s.scalars(select(Event.id).where(Event.idempotency_key.in_(keys[i:i + 500]))).all()) for i in range(0, len(keys), 500))
+        if stored < len(set(keys)):
+            self._poll_failed(f"{len(set(keys)) - stored} messages could not be stored; Athena reads them again")
+            return
         self.intake.keep()
+        if events and self.intake.problems:  # some channels were read and others weren't: Health says which
+            self._poll_failed(self.intake.trouble())
+
+    def _poll_failed(self, error: str) -> None:
+        self.ctx.db.kv_set("connector_poll", self.name, {"at": now().isoformat() + "Z", "ok": False, "error": forget_known(error)[:300]})
 
     # ----- replying to the customer -----------------------------------------------------------
 
     async def deliver(self, d: Delivery) -> str:
+        key = f"sent:{d.idempotency_key}"
+        progress = dict(self.cursor(key) or {})
+        try:
+            return await self._deliver(d, key, progress)
+        except SendRefused as e:
+            if not progress.get("ids") and not progress.get("after"):
+                raise
+            # "Refused" would say that nothing was sent and put the draft back to be approved and sent from the start.
+            unsure = DeliveryUnknown if progress.get("after") else DiscordError
+            raise unsure(f"{e}. An earlier try may have put some of this reply in the conversation: read it there first. "
+                               "An edited draft is sent whole") from None
+
+    async def _deliver(self, d: Delivery, key: str, progress: dict[str, Any]) -> str:
         if d.kind not in SENDS:
             raise SendRefused(f"Discord takes replies a person approved, not '{d.kind}'")
         where = self._parts(d.thread_ref)
@@ -207,18 +256,16 @@ class Discord(ChatBot):
             raise SendRefused("the reply is empty")
         if len(parts) > MAX_PARTS:
             raise SendRefused(f"the reply is too long for Discord ({len(parts)} messages, at most {MAX_PARTS}): shorten it")
-        key = f"sent:{d.idempotency_key}"
-        progress = dict(self.cursor(key) or {})
         done = list(progress.get("ids") or [])
         if len(done) >= len(parts):
             return done[-1]
-        thread = await self._thread_for(guild, channel, root)
-        if progress.get("trying"):  # an earlier try ended without an answer: look before sending it again
-            if (landed := await self._landed(thread, parts[len(done)], float(progress["trying"]))) is not None:
+        thread, newest = await self._thread_for(guild, channel, root)
+        if progress.get("after"):  # an earlier try ended without an answer: look before sending it again
+            if (landed := await self._landed(thread, parts[len(done)], str(progress["after"]))) is not None:
                 done.append(landed)
                 self.save_cursor(key, {"ids": done})
         for i in range(len(done), len(parts)):
-            self.save_cursor(key, {"ids": done, "trying": time.time()})
+            self.save_cursor(key, {"ids": done, "after": done[-1] if done else newest})
             nonce = hashlib.sha256(f"{self.name}:{d.idempotency_key}:{i}".encode()).hexdigest()[:24]
             try:
                 sent = await self.api.call("POST", f"/channels/{thread}/messages", json={
@@ -240,17 +287,24 @@ class Discord(ChatBot):
             return ""
         return f"Part {sent + 1} of {of} {last}" + (f"; the {sent} before it went out, and sending again skips them" if sent else "")
 
-    async def _landed(self, thread: str, text: str, tried: float) -> str | None:
-        """The id of our own message with this text, sent since `tried`."""
+    async def _landed(self, thread: str, text: str, after: str) -> str | None:
+        """The id of our own message with this text, written after the thread's newest message when it was tried. An older
+        reply with the same words is before that mark, so it isn't mistaken for this one."""
         me = str((await self.api.call("GET", "/users/@me")).get("id"))
-        since = dc.at_time(tried - 60)
-        for m in await self.api.call("GET", f"/channels/{thread}/messages", params={"after": str(since), "limit": 100}):
-            if str((m.get("author") or {}).get("id")) == me and str(m.get("content") or "").strip() == text.strip():
-                return str(m["id"])
-        return None
+        for _ in range(LOOK_PAGES):
+            page = await self.api.call("GET", f"/channels/{thread}/messages", params={"after": after, "limit": 100})
+            for m in sorted(page, key=lambda m: int(m["id"])):
+                if str((m.get("author") or {}).get("id")) == me and str(m.get("content") or "").strip() == text.strip():
+                    return str(m["id"])
+                after = str(m["id"])
+            if len(page) < 100:
+                return None
+        raise DeliveryUnknown("too much was written in the thread since to tell whether the reply is there: look for it, and answer there "
+                              "by hand if it isn't")
 
-    async def _thread_for(self, guild: str, channel: str, root: str) -> str:
-        """The conversation's own thread, made on the customer's message the first time. Raises before anything is sent."""
+    async def _thread_for(self, guild: str, channel: str, root: str) -> tuple[str, str]:
+        """(the conversation's own thread, its newest message). The thread is made on the customer's message the first
+        time. Raises before anything is sent."""
         try:
             t = await self.api.call("GET", f"/channels/{root}")
         except DiscordError as e:
@@ -261,7 +315,7 @@ class Discord(ChatBot):
                 raise SendRefused("that thread isn't in the channel this case came from")
             if (t.get("thread_metadata") or {}).get("locked"):
                 raise SendRefused("the Discord thread is locked: unlock it to reply there")
-            return root
+            return root, snowflake(t.get("last_message_id")) or root
         try:
             source = await self.api.call("GET", f"/channels/{channel}/messages/{root}")
         except DiscordError as e:
@@ -281,7 +335,7 @@ class Discord(ChatBot):
             await self.api.call("PUT", f"/channels/{thread}/thread-members/{author.get('id')}")
         except DiscordError as e:
             log.info("%s: could not add the customer to their thread: %s", self.name, e)
-        return thread
+        return thread, root
 
     # ----- the team's channel ------------------------------------------------------------------
 
@@ -289,7 +343,8 @@ class Discord(ChatBot):
         """Untrusted text, made inert: no pings, no links that hide where they go, no big headings, hidden text or code
         blocks that swallow the rest of the card, no characters that turn the text around."""
         text = _BIDI.sub("", text).replace("@", "@\u200b").replace("<", "<\u200b").replace("](", "]\u200b(")
-        text = text.replace("\\", "\\\\").replace("`", "\\`").replace("||", "|\u200b|")
+        text = text.replace("\\", "\\\\").replace("`", "\\`")
+        text = re.sub(r"\|(?=\|)", "|\u200b", text)
         return _LINE_START.sub("\\1\u200b\\2", text)
 
     async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
@@ -423,6 +478,11 @@ class Discord(ChatBot):
             return
         # Nothing is done for a click Discord no longer takes an answer to: the person saw it fail, and presses again.
         if not await self._answer(click, {"type": 6}):
+            return
+        try:
+            await self._for_the_team(channel)
+        except DiscordError as e:  # a card from before customers were let in: deciding there would show them the outcome
+            await self.ephemeral(channel, user, f"Not done: {e}. Decide it in the console.")
             return
         if data["type"] == FORM:
             if action == REJECT:

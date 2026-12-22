@@ -158,7 +158,8 @@ class FakeDiscord:
         return [m["content"] for m in self.messages.get(channel, []) if m["author"]["id"] == ME]
 
 
-def build(tmp_path, fake: FakeDiscord | None = None, *, features: dict[str, bool] | None = None, **settings: Any) -> tuple[Athena, Any, FakeDiscord]:
+def build(tmp_path, fake: FakeDiscord | None = None, *, features: dict[str, bool] | None = None, products: list[str] | None = None,
+          **settings: Any) -> tuple[Athena, Any, FakeDiscord]:
     cfg = make_config(
         tmp_path,
         reviewers=[Reviewer(id="lead", name="Lena Lead", max_level=4, token="t", discord_user_id=LEAD),
@@ -166,7 +167,7 @@ def build(tmp_path, fake: FakeDiscord | None = None, *, features: dict[str, bool
         connectors=[ConnectorConfig(type="fake", name="desk"),
                     ConnectorConfig(type="discord", name="discord-bot", **{
                         "bot_token": TOKEN, "channel": TEAM, "channels": [{"id": HELP, "name": "#help"}, FORUM], **settings})],
-        features=features if features is not None else {"discord_bot": True})
+        products=products or [], features=features if features is not None else {"discord_bot": True})
     athena = Athena(cfg, client=FakeClient([]))
     fake = fake or FakeDiscord()
     bot = athena.connectors.get("discord-bot")
@@ -409,6 +410,52 @@ async def test_one_broken_channel_doesnt_stop_the_others(tmp_path):
     assert sorted(c.title for c in cases(athena)) == ["Forum question", "waits"]
 
 
+async def test_helping_someone_else_doesnt_swallow_your_own_question(tmp_path):
+    athena, _, fake, m, priyas = await asked(tmp_path)
+    fake.write(HELP, "Clear your cache, Priya", OMAR, **fake.answer_to(m))
+    fake.write(HELP, "How do I get a refund?", OMAR)
+    fake.write(HELP, "I paid twice", OMAR)
+    await poll(athena)
+    [first, second] = cases(athena)
+    assert first.id == priyas.id and bodies(athena, first.id)[-1].endswith("Clear your cache, Priya")
+    assert bodies(athena, second.id) == ["How do I get a refund?", "I paid twice"]
+
+
+async def test_health_names_a_broken_channel_even_when_another_has_news(tmp_path):
+    athena, _, fake = build(tmp_path)
+    await poll(athena)
+    fake.fail[("GET", f"/channels/{HELP}/messages")] = [fake.no(403, 50001, "Missing Access")]
+    fake.write(fake.thread(FORUM, "Forum question"), "hello")
+    await poll(athena)
+    assert len(cases(athena)) == 1 and last_poll(athena)["ok"] is False and "#help" in last_poll(athena)["error"]
+    await poll(athena)
+    assert last_poll(athena)["ok"] is True
+
+
+async def test_a_message_that_could_not_be_stored_is_read_again(tmp_path, monkeypatch):
+    athena, bot, fake = build(tmp_path)
+    post = fake.thread(FORUM, "Refund?")
+    fake.channels[post]["thread_metadata"] = {"archived": True, "locked": False, "archive_timestamp": "2099-01-01T00:00:00+00:00"}
+    await poll(athena)
+    bot.intake._looked.clear()  # as after a restart: the archived threads are looked at once
+    fake.write(HELP, "First")
+    fake.write(post, "I was charged twice")
+    real = athena.intake._record
+
+    def full(ev: Any, key: str) -> Any:
+        if ev.payload["body"] == "I was charged twice":
+            raise OSError("disk full")
+        return real(ev, key)
+
+    monkeypatch.setattr(athena.intake, "_record", full)
+    await poll(athena)
+    assert [c.title for c in cases(athena)] == ["First"] and "could not be stored" in last_poll(athena)["error"]
+    monkeypatch.setattr(athena.intake, "_record", real)
+    await poll(athena)
+    assert sorted(c.title for c in cases(athena)) == ["First", "Refund?"] and last_poll(athena)["ok"] is True
+    assert bodies(athena, next(c.id for c in cases(athena) if c.title == "First")) == ["First"]
+
+
 def test_what_people_wrote_reads_as_text():
     m = {"content": f"hi <@{PRIYA}> and <@!{OMAR}>", "mentions": [{"id": PRIYA, "username": "priya"}],
          "message_snapshots": [{"message": {"content": "the old message"}}], "sticker_items": [{"name": "wave"}]}
@@ -416,7 +463,7 @@ def test_what_people_wrote_reads_as_text():
 
 
 def test_channel_settings_keep_only_discord_ids():
-    got = watched_channels([HELP, {"id": int(FORUM), "product": "klasio"}, "#help", None, HELP, {"name": "x"}])
+    got = watched_channels([HELP, {"id": int(FORUM), "product": "klasio"}, "#help", None, HELP, {"name": "x"}, "\u0662" * 18])
     assert [(w.id, w.product) for w in got] == [(HELP, ""), (FORUM, "klasio")] and watched_channels("nope") == []
 
 
@@ -452,6 +499,22 @@ async def test_a_long_rate_limit_stops_the_poll_and_asks_nothing_until_it_is_ove
     bot.api._paused.clear()  # a minute later
     await poll(athena)
     assert len(cases(athena)) == 1
+
+
+async def test_a_longer_pause_asked_for_meanwhile_is_kept(tmp_path):
+    _, bot, _ = build(tmp_path)
+    route = bot.api._route("GET", f"/channels/{HELP}/messages")
+    bot.api._pause(route, 1)
+
+    async def sleep(seconds: float) -> None:
+        bot.api._pause("", 60)  # another call was told to wait while this one slept
+
+    bot.api._sleep = sleep
+    with pytest.raises(dc.RateLimited) as e:
+        await bot.api.call("GET", f"/channels/{HELP}/messages", wait=5)
+    assert e.value.retry_after > 50 and bot.api._paused[""] > time.monotonic() + 50
+    bot.api._pause("", 1)  # and a shorter one doesn't cut it
+    assert bot.api._paused[""] > time.monotonic() + 50
 
 
 async def test_an_emptied_bucket_is_left_alone_until_it_refills(tmp_path):
@@ -533,10 +596,9 @@ async def test_an_unknown_outcome_is_not_sent_again_by_itself(tmp_path):
     from athena.connectors.base import Delivery
     with athena.db.session() as s:
         saved = s.scalars(select(Outbound).where(Outbound.draft_id == d.id)).one().idempotency_key
-    fake_now = dc.at_time(time.time() + 1)
-    fake.messages[m["id"]][-1]["id"] = str(fake_now)
+    there = fake.messages[m["id"]][-1]["id"]
     ref = await bot.deliver(Delivery(draft_id=d.id, kind="reply", body=d.body, idempotency_key=saved, thread_ref=case.thread_ref))
-    assert ref == str(fake_now) and len(fake.sent(m["id"])) == 1
+    assert ref == there and len(fake.sent(m["id"])) == 1
 
 
 async def test_a_long_reply_continues_after_the_part_that_went_out(tmp_path):
@@ -551,6 +613,56 @@ async def test_a_long_reply_continues_after_the_part_that_went_out(tmp_path):
         await bot.deliver(d)
     await bot.deliver(d)
     assert len(fake.sent(m["id"])) == 1 and "Step 7" in fake.sent(m["id"])[0] and "Step 0" not in fake.sent(m["id"])[0]
+
+
+async def test_a_reply_that_partly_went_out_is_never_called_unsent(tmp_path):
+    from athena.dispatch import DispatchError
+
+    athena, bot, fake, m, case = await asked(tmp_path)
+    fake.thread(HELP, "t", id=m["id"])
+    d = await drafted(athena, case.id, "\n\n".join(f"Step {i}: " + "word " * 80 for i in range(8)))
+    fake.fail[("POST", f"/channels/{m['id']}/messages")] = [httpx.Response(200, json={"id": fake.new_id()}), fake.no(403, 50013, "Missing Permissions")]
+    with pytest.raises(DispatchError, match="the 1 before it went out"):
+        await approve(athena, d)
+    fake.channels[m["id"]]["thread_metadata"]["locked"] = True
+    with pytest.raises(DispatchError, match="earlier try may have put some of this reply"):
+        await athena.dispatcher.execute(d.id, actor="lead")
+    assert athena.dispatcher.get(d.id).status == "failed"  # not back in review as if nothing had left
+
+
+async def test_a_retry_tells_its_own_message_from_an_older_one_and_looks_past_a_page(tmp_path):
+    from athena.connectors.base import Delivery, DeliveryUnknown
+
+    athena, bot, fake, m, case = await asked(tmp_path)
+    fake.thread(HELP, "t", id=m["id"])
+
+    def reply(key: str) -> Delivery:
+        return Delivery(draft_id=key, kind="reply", body="Please try again.", idempotency_key=key, thread_ref=case.thread_ref)
+
+    first = await bot.deliver(reply("k1"))
+    path = ("POST", f"/channels/{m['id']}/messages")
+    fake.fail[path] = [httpx.ReadTimeout("gone")]  # lost on the way there: the same words from before must not count
+    with pytest.raises(DeliveryUnknown):
+        await bot.deliver(reply("k2"))
+    second = await bot.deliver(reply("k2"))
+    assert second != first and len(fake.sent(m["id"])) == 2
+    for i in range(130):
+        fake.write(m["id"], f"line {i}", after=0.01)
+    fake.fail[path] = [httpx.ReadTimeout("gone")]
+    with pytest.raises(DeliveryUnknown):
+        await bot.deliver(reply("k3"))
+    for i in range(130):
+        fake.write(m["id"], f"more {i}", after=0.01)
+    late = fake.write(m["id"], "Please try again.", ME, bot=True)
+    assert await bot.deliver(reply("k3")) == late["id"] and len(fake.sent(m["id"])) == 3
+    fake.fail[path] = [httpx.ReadTimeout("gone")]
+    with pytest.raises(DeliveryUnknown):
+        await bot.deliver(reply("k4"))
+    for i in range(1000):
+        fake.write(m["id"], f"flood {i}", after=0.01)
+    with pytest.raises(DeliveryUnknown, match="too much was written"):
+        await bot.deliver(reply("k4"))
+    assert len(fake.sent(m["id"])) == 3
 
 
 @pytest.mark.parametrize("why", ["deleted", "locked", "moved", "unwatched", "ack"])
@@ -606,7 +718,53 @@ async def test_untrusted_text_in_a_card_is_inert(tmp_path):
     for bad in ("@everyone", "](https://evil", "<@&1>", "<#2>", "||hidden||", "\u202e"):
         assert bad not in shown
     assert bot.escape("\\`") == "\\\\\\`"  # a backslash in the text can't undo ours
-    assert bot.escape("# Big") != "# Big"
+    for big in ("# Big", "> # Big", "> > ## Big", "-# small"):
+        assert "# " in big and bot.escape(big) != big and "\u200b#" in bot.escape(big).replace("-#", "#")
+    assert "||" not in bot.escape("|||secret|||") and "||" not in bot.escape("|||||")
+
+
+async def test_a_click_inside_the_cases_thread_counts(tmp_path):
+    athena, bot, fake, d, shown, root = await card(tmp_path)
+    bot.on_interaction({**click(LEAD, f"athena_approve|{key(d)}"), "channel_id": shown["channel_id"]})
+    await bot.drain()
+    assert len(fake.sent(root)) == 1 and [p for m, p, _ in fake.calls if m == "PATCH"][0].startswith(f"/channels/{shown['channel_id']}/")
+
+
+async def test_a_card_where_customers_read_by_now_decides_nothing(tmp_path):
+    athena, bot, fake, d, _, root = await card(tmp_path)
+    bot.watched = watched_channels([HELP, TEAM])
+    fields = [{"type": 18, "component": {"type": 4, "custom_id": "reason", "value": "no"}}]
+    bot.on_interaction(click(LEAD, f"athena_approve|{key(d)}"))
+    bot.on_interaction(click(LEAD, f"athena_reject|{key(d)}", kind=5, fields=fields, id="900000000000000002"))
+    await bot.drain()
+    assert fake.sent(root) == [] and athena.dispatcher.get(d.id).status == "pending"
+    told = fake.of("POST", "/click-token")
+    assert len(told) == 2 and all("customers write in" in b["content"] and b["flags"] & 64 for b in told)
+
+
+async def test_a_viewer_and_a_person_without_the_product_cannot_approve(tmp_path):
+    athena, bot, fake = build(tmp_path, features={"discord_bot": True, "accounts": True, "team_scope": True}, products=["Klasio", "Dokan"],
+                              channels=[{"id": HELP, "product": "dokan"}])
+    for user_id, role in ((OMAR, "viewer"), (PRIYA, "engineer")):
+        user, _ = athena.accounts.create(email=f"{role}@example.com", role=role, name=role.title(), by="test")
+        athena.accounts.update(user.id, by="lead", discord_user_id=user_id)
+    ids = {p.slug: p.id for p in athena.products.all()}
+    team = athena.access.create_team("Squad", by="lead")
+    athena.access.set_members(team.id, [athena.identity.find_by_chat("discord", PRIYA).id], by="lead")
+    athena.access.set_products(team.id, [ids["klasio"]], by="lead")
+    await poll(athena)
+    m = fake.write(HELP, "Export fails", "300000000000000009")
+    await poll(athena)
+    d = await drafted(athena, cases(athena)[0].id)
+    for n, who in enumerate((OMAR, PRIYA)):
+        bot.on_interaction(click(who, f"athena_approve|{key(d)}", id=f"90000000000000001{n}"))
+        await bot.drain()
+        assert "Not done" in fake.of("POST", "/click-token")[n]["content"]
+    assert athena.dispatcher.get(d.id).status == "pending" and fake.sent(m["id"]) == []
+    athena.access.set_products(team.id, [ids["dokan"]], by="lead")  # the product was all that stopped the engineer
+    bot.on_interaction(click(PRIYA, f"athena_approve|{key(d)}", id="900000000000000019"))
+    await bot.drain()
+    assert len(fake.sent(m["id"])) == 1
 
 
 async def test_approve_as_the_mapped_person(tmp_path):
@@ -677,6 +835,36 @@ async def test_a_card_never_goes_where_customers_read(tmp_path):
     with pytest.raises(dc.DiscordError, match="customers write in"):
         await bot.post(HELP, "an internal note")
     assert fake.sent(HELP) == []
+
+
+async def test_a_card_never_goes_in_a_channel_with_a_thread_customers_write_in(tmp_path):
+    fake = FakeDiscord()
+    tid = fake.thread(TEAM, "Beta testers")
+    athena, bot, _ = build(tmp_path, fake, channels=[tid])
+    with pytest.raises(dc.DiscordError, match="customers write in"):
+        await bot.post(TEAM, "an internal note")
+    with pytest.raises(dc.DiscordError, match="customers write in"):
+        await bot.post(fake.thread(TEAM, "next to it"), "an internal note")
+    assert fake.sent(TEAM) == [] and "the team channel: that is a channel customers write in" in (await press_test(athena, bot)).summary
+
+
+async def test_a_deleted_watched_channel_doesnt_hold_up_the_cards(tmp_path):
+    fake = FakeDiscord()
+    del fake.channels[FORUM]
+    _, bot, _ = build(tmp_path, fake)
+    await bot.post(TEAM, "an internal note")
+    assert fake.sent(TEAM) == ["an internal note"]
+
+
+async def test_an_alerts_channel_alone_still_gets_its_clicks(tmp_path):
+    athena, bot, fake = build(tmp_path, channel="", alert_channel=ALERTS)
+    assert bot.listens and bot.page_channel(None) == ALERTS
+    fake.channels[ALERTS]["permission_overwrites"] = [{"id": GUILD, "allow": "0", "deny": str(dc.EMBED_LINKS)}]
+    r = await press_test(athena, bot)
+    assert not r.ok and "the alerts channel: allow the bot's role Embed Links" in r.summary
+    bot.settings.update(alert_channel="#alerts", channel=TEAM)
+    assert bot.route(None, "briefing") == TEAM  # a mistyped alerts channel doesn't lose the notice
+    assert "the alerts channel isn't a Discord channel id" in (await press_test(athena, bot)).summary
 
 
 async def test_without_a_team_channel_it_only_reads_and_replies(tmp_path):
@@ -776,6 +964,56 @@ async def test_the_token_is_never_sent_to_another_address():
             Gateway._discords(url)
 
 
+def gateway(api: Any, sockets: list[Any], sleep: Any, jitter: float = 0.0) -> Gateway:
+    return Gateway(api, lambda: TOKEN, lambda d: None, connect=lambda url, **k: sockets.pop(0), sleep=sleep, jitter=lambda: jitter)
+
+
+class Answers:
+    """`/gateway/bot`, one answer after another; an exception is raised."""
+
+    def __init__(self, *answers: Any):
+        self.answers = list(answers)
+
+    async def call(self, *a: Any, **k: Any) -> Any:
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+ADDRESS = {"url": "wss://gateway.discord.gg", "session_start_limit": {"remaining": 5}}
+
+
+async def test_the_wait_discord_asks_for_is_never_cut_short():
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    spent = {**ADDRESS, "session_start_limit": {"remaining": 0, "reset_after": 300000}}
+    gw = gateway(Answers(dc.RateLimited(90), spent, dc.DiscordError("no"), dc.TokenRefused("no")), [], sleep)
+    await gw.run()
+    assert slept == [90, 300, 2.0]  # and what comes after it is an ordinary short pause again
+
+
+async def test_a_line_that_says_nothing_or_stops_answering_is_hung_up():
+    class Silent(Socket):
+        async def __aiter__(self):
+            for f in self.frames:
+                yield json.dumps(f)
+            while self.closed_with is None:
+                await asyncio.sleep(0)
+
+    async def sleep(seconds: float) -> None:
+        await asyncio.sleep(0)
+
+    mute, dead = Silent([]), Silent([HELLO, READY])
+    gw = gateway(Answers(ADDRESS, ADDRESS), [mute, dead, Socket([HELLO], 4004)], sleep)
+    await asyncio.wait_for(gw.run(), 5)
+    assert mute.closed_with == 4000 and mute.sent == []
+    assert dead.closed_with == 4000 and [f["op"] for f in dead.sent].count(1) == 1  # one heartbeat, never answered
+
+
 # ----- the Test button -------------------------------------------------------------------------------
 
 
@@ -806,6 +1044,33 @@ async def test_the_test_button_names_everything_wrong_at_once(tmp_path):
                  "the connection closed"):
         assert part in r.summary
     assert fake.sent(TEAM) == []
+
+
+async def test_the_test_button_waits_for_the_connection_it_opens(tmp_path, monkeypatch):
+    athena, bot, _ = build(tmp_path)
+
+    async def run() -> None:
+        await asyncio.sleep(0.3)
+        bot.gateway.state, bot.gateway.problem = "connected", ""
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(bot.gateway, "run", run)
+    bot.gateway.problem = "the connection closed (4004)"  # from before a new token was saved
+    r = await run_test(bot)
+    assert r.ok, r.summary
+    await bot.stop()
+
+
+async def test_a_forum_needs_no_permission_to_open_threads(tmp_path):
+    from athena.connectors.discord_check import pick_list
+
+    athena, bot, fake = build(tmp_path)
+    no_threads = [{"id": GUILD, "allow": "0", "deny": str(dc.CREATE_PUBLIC_THREADS)}]
+    fake.channels[FORUM]["permission_overwrites"] = no_threads
+    assert (await press_test(athena, bot)).ok
+    fake.channels[HELP]["permission_overwrites"] = no_threads
+    assert "#help: allow the bot's role Create Public Threads" in (await press_test(athena, bot)).summary
+    assert {c["id"]: c["needs"] for c in await pick_list(bot) if c["id"] in (HELP, FORUM)} == {HELP: ["Create Public Threads"], FORUM: []}
 
 
 async def test_the_test_button_warns_about_a_public_team_channel_and_no_server(tmp_path):

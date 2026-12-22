@@ -6,7 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from . import discord_api as dc
-from .discord_api import DiscordError, RateLimited, TokenRefused, missing, permissions_in
+from .discord_api import DiscordError, RateLimited, TokenRefused, missing, permissions_in, snowflake
 from .discord_intake import CONTENT_OFF
 
 if TYPE_CHECKING:
@@ -52,7 +52,7 @@ async def pick_list(conn: Discord) -> list[dict[str, Any]]:
             have = server.mine(c)
             out.append({"id": str(c["id"]), "name": str(c.get("name") or c["id"]), "kind": KINDS[c["type"]], "server": str(g.get("name") or ""),
                         "team": c["type"] == dc.TEXT, "visible": bool(have & dc.VIEW_CHANNEL), "public": server.public(c),
-                        "needs": missing(have, (*dc.READ_PERMISSIONS, *dc.REPLY_PERMISSIONS))})
+                        "needs": missing(have, dc.reading_permissions(c["type"]))})
     return out
 
 
@@ -70,12 +70,12 @@ async def check(conn: Discord, send: bool) -> tuple[bool, str, dict[str, Any]]:
     notes: list[str] = []
     if conn.watched and not int(app.get("flags") or 0) & dc.MESSAGE_CONTENT:
         wrong.append(CONTENT_OFF)
-    if app.get("interactions_endpoint_url") and conn.channel:
+    if app.get("interactions_endpoint_url") and conn.listens:
         wrong.append("Discord sends the buttons' clicks to a web address instead of to Athena: empty Interactions Endpoint URL under "
                      "General Information in the Discord developer portal")
     servers: dict[str, Server] = {}
 
-    async def look(channel: str, label: str, wanted: tuple[int, ...], kinds: tuple[int, ...], choose: str) -> tuple[Server, dict[str, Any]] | None:
+    async def look(channel: str, label: str, wanted: tuple[int, ...] | None, kinds: tuple[int, ...], choose: str) -> tuple[Server, dict[str, Any]] | None:
         try:
             info = await conn.channel_info(channel, fresh=True)
             guild = info["guild"]
@@ -94,29 +94,33 @@ async def check(conn: Discord, send: bool) -> tuple[bool, str, dict[str, Any]]:
         if holder is None:
             wrong.append(f"{label}: the bot can't see it. Give the bot's role View Channels there")
             return None
-        if needs := missing(server.mine(holder), wanted):
+        if needs := missing(server.mine(holder), wanted or dc.reading_permissions(info["type"])):
             wrong.append(f"{label}: allow the bot's role {', '.join(needs)} there (Edit Channel, Permissions)")
         return server, holder
 
     for w in conn.watched:
-        await look(w.id, w.name or f"channel {w.id}", (*dc.READ_PERMISSIONS, *dc.REPLY_PERMISSIONS), (*dc.READABLE, *dc.THREADS),
-                   "a text, announcement or forum channel, or a thread")
-    if conn.setting("channel") and not conn.channel:
-        wrong.append("the team channel isn't a Discord channel id, a number of 17 to 20 digits")
-    elif conn.channel:
-        found = await look(conn.channel, "the team channel", dc.TEAM_PERMISSIONS, (dc.TEXT,), "an ordinary text channel")
+        await look(w.id, w.name or f"channel {w.id}", None, (*dc.READABLE, *dc.THREADS), "a text, announcement or forum channel, or a thread")
+    for key, label in (("channel", "the team channel"), ("alert_channel", "the alerts channel")):
+        channel = snowflake(conn.setting(key))
+        if conn.setting(key) and not channel:
+            wrong.append(f"{label} isn't a Discord channel id, a number of 17 to 20 digits")
+        if not channel or (key == "alert_channel" and channel == conn.channel):
+            continue
+        found = await look(channel, label, dc.TEAM_PERMISSIONS, (dc.TEXT,), "an ordinary text channel")
+        if found is None:
+            continue
         try:
-            await conn._for_the_team(conn.channel)
+            await conn._for_the_team(channel)
         except (RateLimited, TokenRefused):
             raise
         except DiscordError as e:
-            if found is not None:
-                wrong.append(f"the team channel: {e}")
-        if found is not None and found[0].public(found[1]):
-            notes.append("everyone in the server can read the team channel, and cards show what customers wrote: make it private")
+            wrong.append(f"{label}: {e}")
+        if found[0].public(found[1]):
+            notes.append(f"everyone in the server can read {label}, and it shows what customers wrote: make it private")
+    if conn.listens:
         conn.listen()  # the saved token works now, whatever Discord said to it before
         for _ in range(20):
-            if conn.gateway.state != "connecting" or conn.gateway.problem:
+            if conn.gateway.state != "connecting":  # an earlier problem stays shown while it connects again
                 break
             await asyncio.sleep(0.25)
         if conn.gateway.state != "connected":

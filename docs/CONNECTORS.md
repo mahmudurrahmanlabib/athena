@@ -356,13 +356,13 @@ webhook (`type: chat_webhook`, `style: discord`) stays available for one-way not
    | Read Message History | read the questions |
    | Send Messages | post cards in the team channel |
    | Embed Links | show the draft on a card |
-   | Create Public Threads | open the thread an answer goes in |
+   | Create Public Threads | open the thread an answer goes in (not needed in a forum or a thread) |
    | Send Messages in Threads | write the answer there |
 
    For a private channel, also add the bot's role to that channel.
 3. Tick the channels and forums Athena reads, with a product each. A single thread is added by its link.
 4. Choose the team channel for approval cards and alerts. Cards show what customers wrote, so use a private channel only
-   your team reads. Athena refuses to post them in a channel it reads. Leave it empty to approve in the console or
+   your team reads. Athena refuses to post them in a channel it reads, or one with a thread it reads. Leave it empty to approve in the console or
    another chat.
 5. Say who is who: each person's Discord user id (User Settings → Advanced → Developer Mode, then right-click the person
    → **Copy User ID**), on the same page, on People, or as `discord_user_id` in athena.yaml. Discord doesn't give bots
@@ -387,7 +387,8 @@ connectors:
   across a restart, and an edited message is never a second case. Changes to a message Athena has read are not picked up.
 - A channel is read from the moment it is chosen. Older messages are left alone.
 - **One conversation** is a thread, a forum post, or a message in a channel with what its author adds in the next ten
-  minutes and every Discord reply to those.
+  minutes and every Discord reply to those. Someone who replies in another person's conversation and then asks their own
+  question gets a case of their own.
 - Messages from bots (Athena too), webhooks and people mapped to an Athena account are skipped. Attachments are named in
   the case, not downloaded.
 - Private threads are read only when you add one by its link and invite the bot to it.

@@ -42,8 +42,7 @@ PERMISSION_NAMES = {VIEW_CHANNEL: "View Channels", SEND_MESSAGES: "Send Messages
                     SEND_MESSAGES_IN_THREADS: "Send Messages in Threads"}
 INVITE_PERMISSIONS = sum(PERMISSION_NAMES)
 READ_PERMISSIONS = (VIEW_CHANNEL, READ_MESSAGE_HISTORY)
-REPLY_PERMISSIONS = (CREATE_PUBLIC_THREADS, SEND_MESSAGES_IN_THREADS)
-TEAM_PERMISSIONS = (VIEW_CHANNEL, SEND_MESSAGES, EMBED_LINKS, READ_MESSAGE_HISTORY, *REPLY_PERMISSIONS)
+TEAM_PERMISSIONS = (VIEW_CHANNEL, SEND_MESSAGES, EMBED_LINKS, READ_MESSAGE_HISTORY, CREATE_PUBLIC_THREADS, SEND_MESSAGES_IN_THREADS)
 
 # The application flags that say the Message Content Intent is on (the second one: an app in fewer than 100 servers)
 MESSAGE_CONTENT = (1 << 18) | (1 << 19)
@@ -66,7 +65,7 @@ POLL_WAIT = 5.0  # seconds a poll sits out a rate limit before leaving the rest 
 SEND_WAIT = 10.0  # seconds a reply or a team post waits
 TRIES = 3
 _TOKEN = re.compile(r"[\w.-]+")
-_ID = re.compile(r"\d{17,20}")
+_ID = re.compile(r"[0-9]{17,20}")
 
 
 class DiscordError(Exception):
@@ -138,17 +137,23 @@ class Api:
 
     async def _wait(self, route: str, patience: float) -> float:
         """Sit out what Discord asked for, or raise when it is longer than this call may take."""
-        clock = time.monotonic()
-        self._paused = {k: t for k, t in self._paused.items() if t > clock}
-        due = max(self._paused.get(route, 0.0), self._paused.get("", 0.0)) - clock
-        if due <= 0:
-            return patience
-        if due > patience:
-            raise RateLimited(due)
-        await self._sleep(due)
-        self._paused.pop(route, None)
-        self._paused.pop("", None)
-        return patience - due
+        while True:
+            clock = time.monotonic()
+            self._paused = {k: t for k, t in self._paused.items() if t > clock}
+            waited = {k: self._paused[k] for k in (route, "") if k in self._paused}
+            if not waited:
+                return patience
+            due = max(waited.values()) - clock
+            if due > patience:
+                raise RateLimited(due)
+            await self._sleep(due)
+            patience -= due
+            for k, t in waited.items():  # only what was sat out: another call may have been told to wait longer meanwhile
+                if self._paused.get(k) == t:
+                    del self._paused[k]
+
+    def _pause(self, route: str, seconds: float) -> None:
+        self._paused[route] = max(self._paused.get(route, 0.0), time.monotonic() + seconds)
 
     async def call(self, method: str, path: str, *, json: Any = None, params: dict[str, Any] | None = None, auth: bool = True,
                    wait: float = SEND_WAIT, again: bool = False) -> Any:
@@ -191,10 +196,10 @@ class Api:
             body = body if isinstance(body, dict) else {}
             pause = max(number(body.get("retry_after")), number(r.headers.get("Retry-After")), 0.5)
             everything = bool(body.get("global")) or "X-RateLimit-Global" in r.headers
-            self._paused["" if everything else route] = time.monotonic() + pause
+            self._pause("" if everything else route, pause)
             return pause
         if r.headers.get("X-RateLimit-Remaining") == "0":
-            self._paused[route] = time.monotonic() + number(r.headers.get("X-RateLimit-Reset-After"))
+            self._pause(route, number(r.headers.get("X-RateLimit-Reset-After")))
         return 0.0
 
     def _read(self, r: httpx.Response, auth: bool) -> Any:
@@ -239,6 +244,13 @@ def permissions_in(guild_id: str, me: str, my_roles: list[str], roles: list[dict
     allow, deny = overwrites.get(me, (0, 0))
     allowed = allowed & ~deny | allow
     return allowed if allowed & VIEW_CHANNEL else 0
+
+
+def reading_permissions(kind: Any) -> tuple[int, ...]:
+    """What the bot needs in a channel it reads and answers in. Only an ordinary channel needs a thread opened: a forum
+    post or a chosen thread is one already."""
+    opens = (CREATE_PUBLIC_THREADS,) if kind in (TEXT, ANNOUNCEMENT) else ()
+    return (*READ_PERMISSIONS, *opens, SEND_MESSAGES_IN_THREADS)
 
 
 def missing(have: int, wanted: tuple[int, ...]) -> list[str]:

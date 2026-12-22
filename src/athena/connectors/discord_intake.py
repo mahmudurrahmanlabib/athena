@@ -54,7 +54,7 @@ KEEP_CURSORS = 30 * 86400.0  # a thread quiet for this long is read from the cha
 USER_MESSAGE, REPLY = 0, 19  # the message types a person writes; the others are Discord's own notices
 CONTENT_OFF = ("Discord hides what people write from this bot: turn on Message Content Intent under Bot in the Discord "
                "developer portal, then save. No message was skipped.")
-_MENTION = re.compile(r"<@!?(\d+)>")
+_MENTION = re.compile(r"<@!?([0-9]+)>")
 
 
 class ContentHidden(DiscordError):
@@ -98,6 +98,7 @@ class Intake:
         self._next: dict[str, Any] | None = None
         self._empty: dict[str, tuple[str, float]] = {}  # thread -> (its last message id, when it came back empty)
         self._looked: set[str] = set()  # channels whose archived threads were looked at since Athena started
+        self._looking: set[str] = set()  # the same, for this poll: counts once what it found is stored
         self._content_ok = False  # asked once a poll: someone may turn the intent off later
         self.problems: dict[str, str] = {}  # channel id -> what went wrong in the last poll
 
@@ -116,12 +117,18 @@ class Intake:
         if self._next is not None:
             self.conn.save_cursor("intake", self._next)
             self._next = None
+            self._looked |= self._looking
+
+    def trouble(self) -> str:
+        """What went wrong in the last poll, channel by channel, or ""."""
+        names = {w.id: w.name or w.id for w in self.conn.watched}
+        return "; ".join(f"{names.get(k, k)}: {v}" for k, v in self.problems.items())[:280]
 
     # ----- one poll ------------------------------------------------------------------------
 
     async def gather(self) -> list[InboundEvent]:
         state = self._next = self._load()
-        self.problems, self._content_ok = {}, False
+        self.problems, self._content_ok, self._looking = {}, False, set()
         found: list[tuple[int, InboundEvent]] = []
         batch: dict[str, tuple[str, str]] = {}  # message id -> (conversation, who started it), for what isn't a case yet
         active: dict[str, list[dict[str, Any]]] = {}  # server -> its open threads
@@ -141,8 +148,7 @@ class Intake:
             self.keep()  # what was read holds nothing for a case, so nothing is lost by moving past it
             if isinstance(stopped, RateLimited):
                 raise stopped
-            names = {w.id: w.name or w.id for w in self.conn.watched}
-            raise DiscordError("; ".join(f"{names[k]}: {v}" for k, v in self.problems.items())[:280])
+            raise DiscordError(self.trouble())
         return events
 
     async def _channel(self, w: Any, state: dict[str, Any], found: list[tuple[int, InboundEvent]], batch: dict[str, tuple[str, str]],
@@ -198,7 +204,7 @@ class Intake:
             if not got:
                 self._empty[tid] = (last, time.monotonic())
         if sweep is not None:
-            self._looked.add(w.id)
+            self._looking.add(w.id)
             if whole:
                 state["swept"] = sweep
                 old_mark = at_time(sweep - KEEP_CURSORS)
@@ -276,7 +282,10 @@ class Intake:
             return own
         if not asked:
             ref = recent[author][0] if author in recent else own
-        recent[author] = [ref, at]
+        root = ref.rsplit("/", 1)[1]
+        starter = author if ref == own else batch[root][1] if root in batch else self._started_by(ref)
+        if starter in (None, author):  # helping in someone else's conversation doesn't make their next question part of it
+            recent[author] = [ref, at]
         state["recent"] = recent
         return ref
 
