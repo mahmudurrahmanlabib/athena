@@ -104,8 +104,8 @@ def test_an_inbox_attached_to_a_project_tags_its_new_cases(tmp_path, monkeypatch
     athena = _world(tmp_path, monkeypatch, everything=True)  # the connector store is behind a feature
     klasio = athena.products.resolve("Klasio")
     athena.connector_store.create(type="chat_webhook", name="klasio-desk", settings={"url": "https://hooks.example/T/B/xyz123456"},
-                                  by="test")
-    athena.connector_store.update("klasio-desk", product_id=klasio.id, by="test")
+                                  by=CLI)
+    athena.connector_store.update("klasio-desk", product_id=klasio.id, by=CLI)
     case_id = asyncio.run(athena.ingest(message_event("Where is my invoice?", thread="t9", key="m9", reply_connector="klasio-desk"))).case_id
     untagged = asyncio.run(athena.ingest(message_event("Hello", thread="t10", key="m10"))).case_id
     with athena.db.session() as s:

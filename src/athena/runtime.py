@@ -56,7 +56,7 @@ from .feedback.service import Feedback
 from .github_links import GitHubLinks
 from .holding import HoldingReplies
 from .hybrid import HybridSearch
-from .identity import ConfigIdentityProvider, IdentityProvider, actor_role
+from .identity import ConfigIdentityProvider, IdentityProvider, Operator, actor_role
 from .inbound import InboundEndpoints
 from .issues import Issues
 from .jev import Jev
@@ -134,6 +134,7 @@ class Athena:
         self.config_layer.role_of = lambda by: actor_role(self.identity, by)
         # Roles & permissions (round 9): what Leads, Engineers and Viewers may do, as an Admin set it (permissions.py).
         self.permissions = permissions.PermissionStore(self.db, config.organization_id)
+        self.permissions.role_of = lambda who: actor_role(self.identity, who if isinstance(who, Operator) else getattr(who, "id", None))
         permissions.use(self.permissions if self.accounts is not None else None)
         self.products = ProductStore(self.db)
         self.products.sync(config.products)
@@ -146,6 +147,7 @@ class Athena:
         if config.feature("connector_store"):  # connectors added through the API, with encrypted secrets (PRD R1)
             self.connector_store = ConnectorStore(self.db, config.organization_id, self.secret_box,
                                                   yaml_names={c.name or c.type for c in config.connectors})
+            self.connector_store.role_of = lambda by: actor_role(self.identity, by)
         self.connectors = ConnectorSet(config.connectors + (self.connector_store.configs() if self.connector_store else []), self.ctx)
         self.knowledge = KnowledgeStore(self.db, config.organization_id)
         self.jev = Jev(config, self.db)  # typed judgments; asks nothing until `features: {jev: true}` (jev.py)

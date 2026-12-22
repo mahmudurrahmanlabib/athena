@@ -195,6 +195,8 @@ class Accounts:
         return AccessSettings.model_validate(self.db.kv_get("access", "settings", {}) or {})
 
     def update_settings(self, changes: dict[str, Any], *, by: str) -> AccessSettings:
+        if not isinstance(by, Operator):
+            self.live(by)
         current = self.settings().model_dump()
         unknown = set(changes) - set(current)
         if unknown:

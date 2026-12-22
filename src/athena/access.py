@@ -69,6 +69,7 @@ class Access:
             return s.get(Team, ref) or s.scalars(select(Team).where(Team.slug == _slug(ref))).first()
 
     def create_team(self, name: str, *, by: str) -> Team:
+        self._acting(by)
         slug = _slug(name)
         if not slug:
             raise AccountError("give the team a name")
@@ -82,6 +83,7 @@ class Access:
         return team
 
     def rename_team(self, team_id: str, name: str, *, by: str) -> Team:
+        self._acting(by)
         with self.db.session() as s:
             team = s.get(Team, team_id)
             if team is None:
@@ -91,6 +93,7 @@ class Access:
         return team
 
     def delete_team(self, team_id: str, *, by: str) -> None:
+        self._acting(by)
         if by in self.members(team_id):
             self._no_rise(by, teams=self._team_ids(by) - {team_id})
         with self.db.session() as s:

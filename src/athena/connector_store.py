@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,7 @@ from .config import ADDRESS_FIELDS, INBOUND_ONLY_SETTINGS, ConnectorConfig
 from .connectors.base import REGISTRY
 from .db import Database
 from .db_connectors import ConnectorRecord
+from .identity import GONE_WORDS
 from .redact import remember
 from .secretbox import SecretBox, mask
 
@@ -97,6 +99,12 @@ class ConnectorStore:
         self.org_id = org_id
         self.box = box
         self.yaml_names = yaml_names or set()
+        # The role someone has right now, None once their account is gone; the runtime sets it (identity.actor_role).
+        self.role_of: Callable[[str], str | None] = lambda by: "admin"
+
+    def _acting(self, by: str) -> None:
+        if self.role_of(by) is None:
+            raise AccountError(GONE_WORDS)
 
     def _load(self, r: ConnectorRecord) -> StoredConnector:
         secrets = self.box.decrypt_json(r.secrets) if r.secrets else {}
@@ -120,6 +128,7 @@ class ConnectorStore:
     def create(self, *, type: str, name: str, settings: dict[str, Any], by: str, enabled: bool = True,
                owner_user_id: str | None = None, shared_with_team_id: str | None = None, product_id: str | None = None,
                admin: bool = False) -> StoredConnector:
+        self._acting(by)
         if type not in REGISTRY:
             raise AccountError(f"unknown connector type '{type}'. Known: {', '.join(sorted(REGISTRY))}")
         if not _NAME.match(name or ""):
@@ -146,6 +155,7 @@ class ConnectorStore:
     def update(self, name: str, *, by: str, settings: dict[str, Any] | None = None, enabled: bool | None = None,
                remove: list[str] | None = None, admin: bool = False, **fields: Any) -> StoredConnector:
         """Change settings. A secret sent back masked (`••••…`) or empty keeps its stored value; `remove` drops keys."""
+        self._acting(by)
         current = self.get(name)
         if current is None:
             raise AccountError("no such connector")
@@ -184,6 +194,7 @@ class ConnectorStore:
         return StoredConnector(r, secret)
 
     def delete(self, name: str, *, by: str) -> None:
+        self._acting(by)
         with self.db.session() as s:
             r = s.scalars(select(ConnectorRecord).where(ConnectorRecord.name == name)).first()
             if r is None:

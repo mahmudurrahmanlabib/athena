@@ -37,7 +37,7 @@ from sqlalchemy import false, func, or_, select
 from .. import permissions
 from ..db import Knowledge, Product, now
 from ..db_sources import ProductSource, SourcePage
-from ..identity import Principal, sees_all
+from ..identity import GONE_WORDS, Principal, actor_role, sees_all
 from ..knowledge_repo import FEATURE as REPO_FEATURE
 from ..knowledge_repo import KnowledgeRepo, clean_folder
 from ..policy import Level
@@ -481,6 +481,9 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         form = await request.form()
         check_csrf(p, str(form.get("token") or ""))
         lead(p)
+        role = actor_role(athena.identity, p.id)  # now, not when the request started
+        if role is None:
+            raise HTTPException(403, GONE_WORDS)
         src = athena.sources.get(source_id)
         if src is None or src.product_id not in {x.id for x in visible_products(p)} or not _is_github(src):
             raise HTTPException(404, "no such source")
@@ -489,7 +492,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             exclude = _patterns(str(form.get("exclude") or ""))
             if athena.config.feature(REPO_FEATURE):
                 saving = {"store": bool(form.get("store")), "store_folder": clean_folder(form.get("store_folder"))}
-                if p.role == "admin":  # internal knowledge in a public repository: an Admin's call alone
+                if role == "admin":  # internal knowledge in a public repository: an Admin's call alone
                     saving["store_public"] = bool(form.get("store_public"))
         except ValueError as e:
             return RedirectResponse(back(tab="sources", error=str(e)), status_code=303)

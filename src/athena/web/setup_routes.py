@@ -29,7 +29,7 @@ from ..config import McpServerConfig
 from ..config_layer import PROVIDER_KEY_ENV
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, parse
 from ..db import now
-from ..identity import ROLES, SETUP, Principal, is_admin
+from ..identity import GONE_WORDS, ROLES, SETUP, Principal, actor_role, is_admin
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
 from ..setup import KNOWN_MODELS, STEPS, WIZARD, WIZARD_IDS, announce_token
@@ -224,6 +224,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     async def form(request: Request, p: Principal) -> dict[str, str]:
         data = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
         check_csrf(p, data.pop("token", ""))
+        if actor_role(athena.identity, p.id) is None:  # removed or turned off while the form arrived
+            raise HTTPException(403, GONE_WORDS)
         return data
 
     def link(request: Request, path: str) -> str | None:

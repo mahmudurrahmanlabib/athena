@@ -37,6 +37,7 @@ from pydantic import BaseModel
 from . import config_help
 from .config import (
     _ENV_LINE,
+    _ENV_PATTERN,
     ADDRESS_FIELDS,
     DASHBOARD_KEY,
     FEATURES,
@@ -62,7 +63,7 @@ MISSING: Any = object()
 ENV_PREFIX = "ATHENA_CFG_"
 BACKUPS = ".athena-backups"
 KEEP_BACKUPS = 10
-REF = re.compile(r"\$\{([A-Za-z0-9_]+)(?::-[^}]*)?\}")
+REF = _ENV_PATTERN  # exactly what Athena fills in: another reading of ${...} would miss a variable, or see one that isn't
 # A field holding a secret, by its name (any depth: connector settings, MCP env and headers too).
 SECRET_NAME = re.compile(r"(?i)(^|[_-])(token|secret|password|passwd|private_key|api_key|apikey|cookie|key|authorization)$")
 # Every value under these is a secret, whatever its name (X-Workspace, GITHUB_PAT): MCP servers' and connectors' env
@@ -214,16 +215,42 @@ def provider_key_var(provider: str) -> str:
     return f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY"
 
 
+def is_provider_key_var(var: str) -> bool:
+    from .setup import PROVIDERS  # setup reads the database: not at import time
+
+    return var in {provider_key_var(p) for p in PROVIDERS}
+
+
+def is_setting(segs: list[Seg]) -> bool:
+    """Whether there is such a setting. Athena ignores one there isn't, but a secret saved for it would still take a
+    variable in .env, perhaps one that holds another setting's."""
+    at: Any = Config
+    for seg in segs:
+        at, _ = _unwrap(at)
+        if _is_model(at):
+            if isinstance(seg, Item):
+                return False
+            known = at.model_fields.get(seg)
+            if known is None:
+                return at.model_config.get("extra") == "allow"  # a connector's settings are its own
+            at = known.annotation
+        elif get_origin(at) is list and (isinstance(seg, Item) or seg.isdigit()):
+            at = get_args(at)[0]
+        elif get_origin(at) is dict and not isinstance(seg, Item):
+            at = get_args(at)[1]
+        else:
+            return at is Any or at is dict
+    return True
+
+
 def athena_named_key(path: str, value: Any, tree: Any) -> bool:
     """A key field pointing at the variable Athena itself names for it when someone pastes a key (set_key, the setup
     wizard): nobody chose another secret."""
     segs = parse_path(path)
     if pattern_of(segs) not in KEY_REFS or not isinstance(value, str):
         return False
-    provider = raw_get(tree, ["model", "provider"])
     return value == env_var_for([*segs[:-1], str(segs[-1]).removesuffix("_env")]) or (
-        path == "model.api_key_env" and isinstance(provider, str)
-        and value == provider_key_var(provider))
+        path == "model.api_key_env" and value == provider_key_var(str(resolved(tree, "model.provider"))))
 
 
 def _secret_leaves(node: Any, segs: list[Seg], kind: str | None) -> list[str]:
@@ -363,6 +390,7 @@ PROVIDER_WORDS = "Only an Admin changes the model provider: its key and endpoint
 WORKFLOW_WORDS = "Only Admins declare n8n workflows in the configuration: each sends its secret to its URL"
 REVIEWERS_WORDS = "Only Admins change Reviewers: they are accounts, Admins’ among them"
 SCOPE_WORDS = "Only Admins turn accounts or team scope on or off: who signs in, and who sees which product, rests on them"
+PRIVATE_WORDS = "Only Admins let Athena fetch from private network addresses (diagnostics, watched pages, sources)"
 WEB_WORDS = ("Only Admins change Athena's own address, its chat app's, or who it trusts there (web.*): sign-in links and "
              "sessions rest on them")
 # Single settings only an Admin changes, and what a Lead is told. A new one that says where a key or a sign-in goes, or
@@ -371,6 +399,7 @@ HELD = {
     "database_url": DB_WORDS, "data_dir": DB_WORDS, "reviewers": REVIEWERS_WORDS,
     "features.accounts": SCOPE_WORDS, "features.team_scope": SCOPE_WORDS,
     **{f"web.{name}": WEB_WORDS for name in ("public_url", "host", "port", "chat_url", "cors_origins", "trusted_proxies")},
+    "diagnostics_allow_private_targets": PRIVATE_WORDS,
     "automation.n8n.workflows": WORKFLOW_WORDS,  # each sends its secret to its URL, saved at start as the operator's own
     "model.provider": PROVIDER_WORDS, "model.base_url": PROGRAMS_WORDS, "model.api_key_env": PROGRAMS_WORDS,
     "model.cli_path": PROGRAMS_WORDS, "embeddings.base_url": PROGRAMS_WORDS, "embeddings.api_key_env": PROGRAMS_WORDS,
@@ -445,7 +474,8 @@ def _items(tree: Any, top: str) -> list[dict[str, Any]]:
 
 def choice_refusal(before: Any, after: Any, own_key: Callable[[str, Any], bool]) -> str | None:
     """Why a non-Admin may not leave the model choices like this: one there before keeps its provider, endpoint, key and
-    CLI path, and a new one uses what another choice has, or its provider's own address and key."""
+    CLI path, and a new one uses all four as another choice has them. A provider no Admin chose would send customers'
+    words to another company, or run a program (claude-code, codex) with the server's own login."""
     then, now = model_choices(before), model_choices(after)
     known = [fields for fields, _ in then.values()]
     for mid, (fields, inherited) in now.items():
@@ -456,11 +486,8 @@ def choice_refusal(before: Any, after: Any, own_key: Callable[[str, Any], bool])
                         f == "api_key_env" and own_key(f"models[{mid}].{f}", fields[f])):
                     return PROVIDER_WORDS if f == "provider" else PROGRAMS_WORDS
             continue
-        ends = {f: fields[f] for f in ("provider", "base_url", "api_key_env")}
-        usual = {"provider": fields["provider"], "base_url": None, "api_key_env": PROVIDER_KEY_ENV.get(str(fields["provider"]))}
-        if not ((ends == usual or any(ends.items() <= k.items() for k in known))
-                and ("cli_path" in inherited or fields["cli_path"] in [k["cli_path"] for k in known])):
-            return PROGRAMS_WORDS
+        if fields not in known:
+            return PROVIDER_WORDS if fields["provider"] not in [k["provider"] for k in known] else PROGRAMS_WORDS
     return None
 
 
@@ -1054,19 +1081,24 @@ class ConfigLayer:
     def _externalize(self, over: dict[str, Any], env: dict[str, str | None]) -> int:
         """Literal values of secret fields move to .env; the override keeps ${VAR}."""
         moved = 0
-        users = variable_users(self.read_base(), over)
+        base = self.read_base()
+        users, merged = variable_users(base, over), merge_config(base, over)
 
         def walk(node: Any, segs: list[Seg], top: str | None) -> None:
             nonlocal moved
             if isinstance(node, dict):
-                kind = node.get("type") if top == "connectors" and len(segs) == 2 else None
+                kind = None
+                if top == "connectors" and len(segs) == 2:  # its type may be in athena.yaml alone
+                    item = raw_get(merged, segs)
+                    kind = item.get("type") if isinstance(item, dict) else node.get("type")
                 for k, v in list(node.items()):
                     here = [*segs, str(k)]
                     secret = isinstance(v, str) and v and not has_ref(v) and is_secret_path(here, kind)
                     if secret:
                         var = name = env_var_for(here)
                         n = 1
-                        while var in env or users.get(var, set()) - {tuple(here)}:  # another secret is in it
+                        # Another secret is in it, or waits there for switching the model's provider back.
+                        while var in env or users.get(var, set()) - {tuple(here)} or is_provider_key_var(var):
                             n += 1
                             var = f"{name}_{n}"
                         env[var] = v
@@ -1088,6 +1120,9 @@ class ConfigLayer:
         before each secret had a variable of its own may have two settings on one."""
         base = self.read_base()
         users = variable_users(base, over)
+        provider = resolved(self._as_run(merge_config(base, over)), "model.provider")
+        if role != "admin" and any(is_provider_key_var(var) and var != provider_key_var(str(provider)) for var in env):
+            raise NotAllowed("Only Admins change the key kept for a model provider that isn't in use")
         for var in asked:
             if env.get(var) is None:
                 continue
@@ -1222,6 +1257,8 @@ class ConfigLayer:
         item = raw_get(self.merged_raw(), segs[:2]) if segs[0] == "connectors" else None
         if not is_secret_path(segs, item.get("type") if isinstance(item, dict) else None):
             raise ConfigError(f"{path} isn't a secret")
+        if not is_setting(segs):
+            raise ConfigError(f"no such setting: {path}")
         var = env_var_for(segs)
         over = self.read_override()
         if value is None:  # an older save may have kept it under another name than today's
@@ -1242,9 +1279,10 @@ class ConfigLayer:
             raise ConfigError("enter the key")
         var = env_var_for([*segs[:-1], str(segs[-1]).removesuffix("_env")])
         over = self.read_override()
-        kept = self._take_over_wizard(over) if segs[0] == "model" else {}
+        if segs[0] == "model":
+            self._take_over_wizard(over)  # without its key: this one replaces it
         _set(over, segs, var, self.merged_raw(over=over))
-        self.write(over, {**kept, var: value.strip()}, by=by)
+        self.write(over, {var: value.strip()}, by=by)
         return var
 
     def save_model(self, *, provider: str, name: str = "", base_url: str = "", api_key: str = "", by: str) -> list[str]:

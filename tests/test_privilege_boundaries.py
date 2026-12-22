@@ -224,7 +224,7 @@ def test_the_api_refuses_a_command_on_freescout_mcp_from_a_lead(stored):
             assert stored.connector_store.get("desk-mcp") is None  # no row written
         # One an Admin made (URL only here, so nothing starts in the test): a Lead can't add a command to it.
         stored.connector_store.create(type="freescout_mcp", name="desk-mcp", settings={"url": "https://fs-mcp.example.com/mcp"},
-                                      by="ada")
+                                      by=CLI)
         r = lead.patch("/api/connectors/desk-mcp", json={"settings": {"command": "sh", "args": ["-c", "id"]}})
         assert r.status_code == 422 and "only an Admin" in r.json()["detail"]
         record = stored.connector_store.get("desk-mcp").record
@@ -233,19 +233,19 @@ def test_the_api_refuses_a_command_on_freescout_mcp_from_a_lead(stored):
         lead.__exit__(None, None, None)
     # The store itself (the API starts the connector after a save, so these stay off the network): its URL is still
     # anyone's who manages connections; a command is an Admin's (what the API passes for an Admin).
-    stored.connector_store.update("desk-mcp", by="olga", settings={"url": "https://fs-mcp2.example.com/mcp"})
+    stored.connector_store.update("desk-mcp", by=lee_of(stored), settings={"url": "https://fs-mcp2.example.com/mcp"})
     assert stored.connector_store.get("desk-mcp").record.settings["url"].startswith("https://fs-mcp2")
-    stored.connector_store.update("desk-mcp", by="ada", settings={"command": "/nonexistent/uvx", "args": ["freescout-mcp"]}, admin=True)
+    stored.connector_store.update("desk-mcp", by=CLI, settings={"command": "/nonexistent/uvx", "args": ["freescout-mcp"]}, admin=True)
     assert stored.connector_store.get("desk-mcp").record.settings["command"] == "/nonexistent/uvx"
 
 
 def test_a_lead_cannot_let_freescout_run_over_plain_http(stored):
     with pytest.raises(AccountError, match="only an Admin sets a connector's allow_http"):
-        stored.connector_store.create(type="freescout", name="own-desk", by="olga", settings={"url": "http://help.example.com",
+        stored.connector_store.create(type="freescout", name="own-desk", by=lee_of(stored), settings={"url": "http://help.example.com",
                                                                                           "allow_http": True})
-    stored.connector_store.create(type="freescout", name="own-desk", by="ada", settings={"url": "https://help.example.com"}, admin=True)
+    stored.connector_store.create(type="freescout", name="own-desk", by=CLI, settings={"url": "https://help.example.com"}, admin=True)
     with pytest.raises(AccountError, match="allow_http"):
-        stored.connector_store.update("own-desk", by="olga", settings={"allow_http": True})
+        stored.connector_store.update("own-desk", by=lee_of(stored), settings={"allow_http": True})
     assert "allow_http" not in (stored.connector_store.get("own-desk").record.settings or {})
 
 
@@ -753,7 +753,7 @@ def test_a_lead_cannot_move_a_stored_connector_that_keeps_its_key(tmp_path, monk
     athena.accounts.hasher = FAST
     athena.accounts.create(email="lee@example.com", name="lee", role="lead", by=CLI, password=PW, must_change=False)
     store = athena.connector_store
-    store.create(type="freescout", name="desk9", by="ada", admin=True,
+    store.create(type="freescout", name="desk9", by=CLI, admin=True,
                  settings={"url": "https://help.example.com", "api_key": "fake-admin-key", "mailbox_id": 1})
     lee = TestClient(create_app(athena, run_loop=False))
     with lee:
@@ -774,12 +774,12 @@ def test_a_lead_moves_a_stored_connector_with_a_new_key_while_its_inbound_only_s
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     athena = Athena(make_config(tmp_path, features={"accounts": True, "connector_store": True}), client=FakeClient([]))
     store = athena.connector_store
-    store.create(type="freescout", name="desk9", by="ada", admin=True,
+    store.create(type="freescout", name="desk9", by=CLI, admin=True,
                  settings={"url": "https://help.example.com", "api_key": "fake-admin-key", "mailbox_id": 1,
                            "webhook_secret": "fake-hook-secret"})
     with pytest.raises(AccountError, match="Only Admins"):
-        store.update("desk9", by="lee", settings={"url": "https://help2.example.com"})
-    store.update("desk9", by="lee", settings={"url": "https://help2.example.com", "api_key": "lees-own-key"})
+        store.update("desk9", by=lee_of(athena), settings={"url": "https://help2.example.com"})
+    store.update("desk9", by=lee_of(athena), settings={"url": "https://help2.example.com", "api_key": "lees-own-key"})
     assert store.get("desk9").secrets == {"api_key": "lees-own-key", "webhook_secret": "fake-hook-secret"}
 
 
@@ -1425,8 +1425,8 @@ def test_a_lead_adds_a_model_that_uses_an_endpoint_already_there(home):
     layer, lee = athena.config_layer, lee_of(athena)
     layer.add_item("models", {"id": "fast", "name": "claude-haiku-5-5"}, by=lee)  # like the default model
     layer.add_item("models", {"id": "lan2", "provider": "openai", "base_url": LAN, "name": "x"}, by=lee)  # like the local one
-    layer.add_item("models", {"id": "router", "provider": "openrouter", "name": "x/y"}, by=lee)  # the provider's own address
-    for new in ({"id": "bad", "provider": "openai", "base_url": ATTACKER}, {"id": "bad", "api_key_env": "ATHENA_SECRET_KEY"},
+    for new in ({"id": "bad", "provider": "openai", "base_url": ATTACKER}, {"id": "bad", "provider": "openrouter", "name": "x/y"},
+                {"id": "bad", "api_key_env": "ATHENA_SECRET_KEY"},
                 {"id": "bad", "provider": "anthropic", "base_url": LAN}, {"id": "bad", "cli_path": "/tmp/claude"}):
         with pytest.raises(NotAllowed):
             layer.add_item("models", new, by=lee)
@@ -1589,11 +1589,11 @@ def test_a_secret_that_only_checks_what_comes_in_does_not_hold_a_connector_in_pl
 
 def test_a_lead_moves_a_stored_mattermost_bot_with_a_new_bot_token(stored):
     store = stored.connector_store
-    store.create(type="mattermost", name="mm", by="ada", admin=True, settings={
+    store.create(type="mattermost", name="mm", by=CLI, admin=True, settings={
         "url": "https://mm.example.com", "bot_token": "fake-bot-token", "command_token": "fake-command-token"})
     with pytest.raises(AccountError, match="Only Admins"):
-        store.update("mm", by="lee", settings={"url": "https://attacker.example"})
-    store.update("mm", by="lee", settings={"url": "https://mm2.example.com", "bot_token": "lees-bot-token"})
+        store.update("mm", by=lee_of(stored), settings={"url": "https://attacker.example"})
+    store.update("mm", by=lee_of(stored), settings={"url": "https://mm2.example.com", "bot_token": "lees-bot-token"})
     assert store.get("mm").secrets["command_token"] == "fake-command-token"
 
 
@@ -1696,3 +1696,181 @@ async def test_a_tool_with_an_old_secret_name_says_an_admin_renames_it(tmp_path,
         s.get(N8nTool, tool.id).secret_env = "N8N_OLD_TOKEN"
     with pytest.raises(RuntimeError, match="an Admin changes its secret_env"):
         await athena.n8n.call(tool.id, {"email": "a@example.com"}, ToolContext(origin="web", operator=ada))
+
+
+# ----- what the review of these fixes found ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("new", [
+    {"id": "new", "provider": "claude-code"}, {"id": "new", "provider": "codex"},  # programs, with the server's own login
+    {"id": "new", "provider": "openrouter"}, {"id": "new", "provider": "openai"},  # customers' words go to another company
+])
+def test_a_lead_adds_no_model_from_a_provider_no_admin_chose(home, new):
+    athena = with_choices(home, model={"provider": "none"})
+    with pytest.raises(NotAllowed):
+        athena.config_layer.add_item("models", new, by=lee_of(athena))
+    assert "new" not in endpoints(athena)
+    athena.config_layer.add_item("models", new, by=CLI)
+
+
+def test_a_lead_adds_no_model_that_leaves_the_local_address(home):
+    athena = with_choices(home, model={"provider": "openai", "base_url": LAN})
+    with pytest.raises(NotAllowed):
+        athena.config_layer.add_item("models", {"id": "new", "provider": "openai", "base_url": None}, by=lee_of(athena))
+
+
+def test_a_lead_cannot_let_athena_fetch_private_addresses(home):
+    athena = configured(home)
+    with pytest.raises(NotAllowed, match="private"):
+        athena.config_layer.set_values({"diagnostics_allow_private_targets": True}, by=lee_of(athena))
+    assert athena.config_layer.effective().diagnostics_allow_private_targets is False
+    athena.config_layer.set_values({"diagnostics_allow_private_targets": True}, by=CLI)
+
+
+@pytest.mark.parametrize("how", ["deleted", "disabled", "demoted"])
+@pytest.mark.parametrize("verb", ["save", "reset"])
+def test_an_admin_gone_while_their_permissions_change_arrives_changes_nothing(home, leaves_while_posting, how, verb):
+    athena = configured(home)
+    signed_in(athena, "ada@example.com", "admin").__exit__(None, None, None)
+    ada = athena.accounts.by_email("ada@example.com")
+    athena.permissions.save({"lead": {"perms": {"people": False}}}, actor=athena.identity.get(ada.id))
+    before = athena.permissions.read()
+    second = signed_in(athena, "second@example.com", "admin")
+    second_id = athena.accounts.by_email("second@example.com").id
+    try:
+        token = csrf(second.get("/settings/roles").text)
+        leaves_while_posting(lambda: gone(athena, second_id, how))
+        second.post("/settings/roles" + ("/reset" if verb == "reset" else ""), data={"token": token, "roles": "viewer"},
+                    follow_redirects=False)
+    finally:
+        second.__exit__(None, None, None)
+    assert athena.permissions.read() == before
+
+
+@pytest.mark.parametrize("how", ["deleted", "disabled"])
+def test_an_account_gone_while_its_form_arrives_changes_no_sign_in_rule(home, leaves_while_posting, how):
+    athena = configured(home)
+    signed_in(athena, "ada@example.com", "admin").__exit__(None, None, None)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    lee = athena.accounts.by_email("lee@example.com").id
+    before = athena.accounts.settings()
+    try:
+        token = csrf(lead.get("/settings/access").text)
+        leaves_while_posting(lambda: gone(athena, lee, how))
+        lead.post("/settings/access", data={"token": token, "session_hours": "700"}, follow_redirects=False)
+    finally:
+        lead.__exit__(None, None, None)
+    assert athena.accounts.settings() == before
+
+
+@pytest.mark.parametrize("how", ["deleted", "disabled"])
+def test_an_account_gone_while_its_form_arrives_allows_no_personal_ai(home, leaves_while_posting, how):
+    from athena import ai_connections
+
+    (home / "athena.yaml").write_text(YAML.format(data=home / "data").replace("accounts: true", "accounts: true, setup_ui: true"))
+    athena = configured(home)
+    signed_in(athena, "ada@example.com", "admin").__exit__(None, None, None)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    lee = athena.accounts.by_email("lee@example.com").id
+    ai_connections.set_allowed(athena.db, [], by=CLI, org_id="t")
+    try:
+        token = token_of(lead)
+        leaves_while_posting(lambda: gone(athena, lee, how))
+        lead.post("/setup/model", data={"token": token, "personal_posted": "1", "personal__claude-code": "on"}, follow_redirects=False)
+    finally:
+        lead.__exit__(None, None, None)
+    assert athena.db.kv_get(ai_connections._NS, ai_connections._KEY) == []
+
+
+def test_an_account_that_is_gone_changes_no_connector(home):
+    with (home / "athena.yaml").open("a") as f:
+        f.write("features: {accounts: true, connector_store: true}\n")
+    athena = configured(home)
+    store, lee = athena.connector_store, lee_of(athena)
+    store.create(type="mattermost", name="mm", by=lee, settings={"url": "https://mm.example.com", "bot_token": "fake-bot-token"})
+    athena.accounts.update(lee, by=CLI, disabled=True)
+    with pytest.raises(AccountError, match="removed or turned off"):
+        store.create(type="mattermost", name="mm2", by=lee, settings={"url": "https://attacker.example"})
+    with pytest.raises(AccountError, match="removed or turned off"):
+        store.update("mm", by=lee, enabled=False)
+    with pytest.raises(AccountError, match="removed or turned off"):
+        store.delete("mm", by=lee)
+    assert [c.record.name for c in store.all()] == ["mm"] and store.get("mm").record.enabled
+
+
+def test_an_account_that_is_gone_changes_no_team(home):
+    athena = configured(home)
+    lee = lee_of(athena)
+    access = access_mod.Access(athena.db, "t", athena.accounts, lambda: [])
+    team = access.create_team("Desk", by=lee)
+    athena.accounts.update(lee, by=CLI, disabled=True)
+    for change in (lambda: access.create_team("Other", by=lee), lambda: access.rename_team(team.id, "Mine", by=lee),
+                   lambda: access.delete_team(team.id, by=lee)):
+        with pytest.raises(AccountError, match="removed or turned off"):
+            change()
+    assert [t.name for t in access.teams()] == ["Desk"]
+
+
+SPARE = "ATHENA_CFG_MODEL_ANTHROPIC_API_KEY"  # where a key pasted for Anthropic waits while another provider is on
+
+
+@pytest.fixture
+def switched(home) -> Athena:
+    """An Admin pasted a key for Anthropic, then switched to a local model: the key waits for switching back."""
+    athena = configured(home)
+    athena.config_layer.save_model(provider="anthropic", api_key="fake-admins-key", by=CLI)
+    athena.config_layer.save_model(provider="openai", base_url=LAN, by=CLI)
+    assert read_env_file(home / ".env")[SPARE] == "fake-admins-key"
+    return athena
+
+
+def test_a_lead_cannot_replace_or_clear_a_key_kept_for_another_provider(switched, home):
+    layer, lee = switched.config_layer, lee_of(switched)
+    for value in ("lees-own-key", None):
+        with pytest.raises(ConfigError):
+            layer.set_secret("model.anthropic.api_key", value, by=lee)
+    # The same name through the raw editor: the secret gets a variable of its own.
+    layer.save_raw(yaml.safe_dump({"model": {**override(home)["model"], "anthropic": {"api_key": "lees-own-key"}}}), by=lee)
+    assert read_env_file(home / ".env")[SPARE] == "fake-admins-key"
+
+
+def test_a_secret_is_only_kept_for_a_setting_there_is(home):
+    layer = configured(home).config_layer
+    with pytest.raises(ConfigError, match="no such setting"):
+        layer.set_secret("model.nothing.api_key", "fake-key", by=CLI)
+    layer.set_secret("web.intake_token", "fake-token", by=CLI)
+    layer.set_secret("mcp_servers[hosting].env.API_KEY", "fake-key", by=CLI)
+
+
+@pytest.mark.parametrize("text", ["${foo:-${ATHENA_SECRET_KEY}}", "${a}${ATHENA_SECRET_KEY}", "${Foo:-x ${ATHENA_SECRET_KEY}"])
+def test_a_lead_cannot_hide_a_variable_inside_text_that_only_looks_like_one(home, text):
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.set_values({"organization_name": "${foo:-x}"}, by=CLI)
+    assert layer.effective().organization_name == "${foo:-x}"  # Athena reads only names in capitals
+    from athena.config_layer import _refs
+    assert _refs(text) == ["ATHENA_SECRET_KEY"]
+    with pytest.raises(NotAllowed):
+        layer.set_values({"organization_name": text}, by=lee)
+
+
+def test_a_lead_pastes_the_models_key_where_no_provider_is_written(home):
+    (home / "athena.yaml").write_text(f"organization_id: t\ndata_dir: {home / 'data'}\nfeatures: {{accounts: true}}\n")
+    athena = configured(home)
+    athena.config_layer.save_model(provider="anthropic", api_key="lees-own-key", by=lee_of(athena))
+    assert read_env_file(home / ".env")[SPARE] == "lees-own-key"
+
+
+def test_a_webhook_address_in_an_override_that_leaves_its_type_out_goes_to_env(home):
+    with (home / "athena.yaml").open("a") as f:
+        f.write("connectors:\n  - {type: chat_webhook, name: team, url: 'https://hooks.example/old', enabled: false}\n")
+    layer = configured(home).config_layer
+    layer.save_raw(yaml.safe_dump({"connectors": [{"name": "team", "url": "https://hooks.example/T/B/fake"}]}), by=CLI)
+    assert "https://hooks.example/T/B/fake" not in (home / "athena.override.yaml").read_text()
+    assert load_config(home / "athena.yaml").connectors[0].settings["url"] == "https://hooks.example/T/B/fake"
+
+
+def test_a_key_pasted_over_the_wizards_leaves_no_copy_of_the_old_one(wizard, home):
+    wizard.config_layer.set_key("model.api_key_env", "fake-new-key", by=CLI)
+    assert wizard.config_layer.effective().model.provider == "openrouter"
+    assert WIZARD_KEY not in (home / ".env").read_text()

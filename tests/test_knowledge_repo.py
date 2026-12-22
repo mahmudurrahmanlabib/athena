@@ -498,3 +498,27 @@ def test_a_lead_switches_saving_on_for_an_existing_source_and_only_an_admin_allo
     assert "Also save knowledge" not in lead.get("/knowledge?panel=source").text
     lead.post(f"/knowledge/sources/{src.id}/settings", data={"token": token(lead), "store_folder": "elsewhere"}, follow_redirects=False)
     assert athena.sources.get(src.id).settings["store"] is True and athena.sources.get(src.id).settings["store_folder"] == "kb"
+
+
+@pytest.mark.parametrize("how", ["deleted", "demoted"])
+def test_an_admin_gone_while_their_form_arrives_allows_no_public_repository(console, signed_in, monkeypatch, how):
+    from starlette.requests import Request
+
+    athena, _, src = console
+    accounts = athena.accounts
+    accounts.create(email="second@example.com", name="Second", role="admin", by=CLI, password=GOOD, must_change=False)
+    second = signed_in("second@example.com")
+    data = {"token": token(second), "store": "on", "store_folder": "kb", "store_public": "on"}
+    original = Request.form
+
+    async def form(self, **kw):
+        got = await original(self, **kw)
+        who = accounts.by_email("second@example.com")
+        if who is not None and who.role == "admin":
+            accounts.delete(who.id, by=CLI) if how == "deleted" else accounts.update(who.id, by=CLI, role="lead")
+        return got
+
+    monkeypatch.setattr(Request, "form", form)
+    r = second.post(f"/knowledge/sources/{src.id}/settings", data=data, follow_redirects=False)
+    assert r.status_code == (403 if how == "deleted" else 303)
+    assert "store_public" not in (athena.sources.get(src.id).settings or {})

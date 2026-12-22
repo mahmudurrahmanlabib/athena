@@ -132,7 +132,7 @@ def test_connector_names_resolve_to_types(tmp_path):
 
 def test_connector_store_types_count_too(tmp_path):
     athena = build(tmp_path, accounts=True, connector_store=True)
-    athena.connector_store.create(type="email", name="billing-inbox", settings={"imap_host": "imap.example"}, by="test",
+    athena.connector_store.create(type="email", name="billing-inbox", settings={"imap_host": "imap.example"}, by=CLI,
                                   enabled=False)
     assert connector_types(athena)["billing-inbox"] == "email"
 

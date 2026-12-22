@@ -476,8 +476,8 @@ def test_the_logo_route_refuses_paths_outside_the_logo_folder(tmp_path):
 
 def test_admins_choose_who_works_a_project_its_inboxes_and_what_athena_may_send(tmp_path, monkeypatch):
     athena = with_accounts(tmp_path, monkeypatch, team_scope=True)
-    athena.connector_store.create(type="crisp", name="klasio-chat", settings={"website_id": "w-1"}, by="test")
-    athena.connector_store.create(type="freescout", name="desk-mail", settings={"url": "https://help.acme.com", "mailbox_id": 3}, by="test")
+    athena.connector_store.create(type="crisp", name="klasio-chat", settings={"website_id": "w-1"}, by=CLI)
+    athena.connector_store.create(type="freescout", name="desk-mail", settings={"url": "https://help.acme.com", "mailbox_id": 3}, by=CLI)
     p = athena.products.resolve("klasio")
     sam, nadia = user_id(athena, "sam@example.com"), user_id(athena, "nadia@example.com")
     with TestClient(create_app(athena, run_loop=False)) as c:
@@ -524,7 +524,7 @@ def test_adding_a_product_assigns_people_teams_and_inboxes(tmp_path, monkeypatch
     athena = with_accounts(tmp_path, monkeypatch, team_scope=True)
     athena.brain.provider.mark_unavailable("no key")
     serve(athena, site())
-    athena.connector_store.create(type="crisp", name="mobile-chat", settings={"website_id": "w-2"}, by="test")
+    athena.connector_store.create(type="crisp", name="mobile-chat", settings={"website_id": "w-2"}, by=CLI)
     sam, nadia = user_id(athena, "sam@example.com"), user_id(athena, "nadia@example.com")
     team = athena.access.create_team("Mobile crew", by=CLI)
     athena.access.set_members(team.id, [nadia], by=CLI)

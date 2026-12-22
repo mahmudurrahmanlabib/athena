@@ -284,7 +284,7 @@ def test_test_results_never_echo_secrets(tmp_path, monkeypatch):
     athena = fresh(tmp_path, monkeypatch, connector_store=True)
     from athena import health
 
-    athena.connector_store.create(type="fake", name="leaky", settings={"api_key": "fk_live_supersecret_9999"}, by="ada")
+    athena.connector_store.create(type="fake", name="leaky", settings={"api_key": "fk_live_supersecret_9999"}, by=CLI)
     asyncio.run(athena.reload_connector("leaky"))
 
     async def leaky(conn, send):
