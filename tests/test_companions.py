@@ -129,3 +129,97 @@ def test_without_the_flag_there_are_no_services(tmp_path):
     assert a.services is None and a.kuma is None and "uptime_kuma_add_monitors" not in a.toolbox.tools
     with TestClient(create_app(a, run_loop=False)) as c:
         assert c.get("/api/services", auth=("cto", "cto-token")).status_code == 404
+
+
+# ----- /monitor: Uptime Kuma's status, read-only through /metrics and an API key --------------------------------------
+
+KUMA_KEY = "uk1_kuma-api-key-0123456789"
+METRICS = """# HELP monitor_status Monitor Status (1 = UP, 0= DOWN, 2= PENDING, 3= MAINTENANCE)
+monitor_status{monitor_id="1",monitor_name="FlyWP App",monitor_type="http",monitor_url="https://app.flywp.com",monitor_hostname="null",monitor_port="null"} 1
+monitor_status{monitor_id="2",monitor_name="Klasio Web",monitor_type="http",monitor_url="https://klasio.com",monitor_hostname="null",monitor_port="null"} 0
+monitor_status{monitor_id="3",monitor_name="DB port",monitor_type="port",monitor_url="null",monitor_hostname="db",monitor_port="3306"} 2
+monitor_response_time{monitor_id="1",monitor_name="FlyWP App",monitor_type="http",monitor_url="https://app.flywp.com",monitor_hostname="null",monitor_port="null"} 727
+monitor_response_time{monitor_id="2",monitor_name="Klasio Web",monitor_type="http",monitor_url="https://klasio.com",monitor_hostname="null",monitor_port="null"} NaN
+monitor_uptime_ratio{monitor_id="1",monitor_name="FlyWP App",monitor_type="http",monitor_url="https://app.flywp.com",monitor_hostname="null",monitor_port="null",window="1d"} 0.9958
+monitor_uptime_ratio{monitor_id="1",monitor_name="FlyWP App",monitor_type="http",monitor_url="https://app.flywp.com",monitor_hostname="null",monitor_port="null",window="30d"} 0.999
+monitor_cert_days_remaining{monitor_id="1",monitor_name="FlyWP App",monitor_type="http",monitor_url="https://app.flywp.com",monitor_hostname="null",monitor_port="null"} 88
+monitor_cert_days_remaining{monitor_id="2",monitor_name="Klasio Web",monitor_type="http",monitor_url="https://klasio.com",monitor_hostname="null",monitor_port="null"} 9
+"""
+
+
+def kuma_metrics_transport(seen: list):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        import base64
+
+        if request.headers.get("authorization") != "Basic " + base64.b64encode(f":{KUMA_KEY}".encode()).decode():
+            return httpx.Response(401)
+        return httpx.Response(200, text=METRICS) if request.url.path == "/metrics" else httpx.Response(200, text="ok")
+    return httpx.MockTransport(handler)
+
+
+def test_kuma_metrics_are_parsed_down_first():
+    from athena.companions import format_kuma_status, parse_kuma_metrics
+
+    rows = parse_kuma_metrics(METRICS)
+    assert [(r["name"], r["status"]) for r in rows] == [("Klasio Web", "down"), ("DB port", "pending"), ("FlyWP App", "up")]
+    app = rows[2]
+    assert app["response_ms"] == 727 and app["uptime"] == {"1d": 0.9958, "30d": 0.999} and app["cert_days"] == 88
+    assert rows[0]["response_ms"] is None and rows[1]["url"] == ""
+    text = format_kuma_status(rows)
+    assert text.splitlines()[0] == "**Uptime Kuma** — 1 down · 1 pending · 1 up"
+    assert "🔴 [Klasio Web](https://klasio.com) — **down** · ⚠️ cert 9 d" in text
+    assert "🟢 [FlyWP App](https://app.flywp.com) — **up** · 727 ms · 99.58% 24h · 99.90% 30d" in text
+    assert format_kuma_status(rows, "flywp").count("\n- ") == 1
+    assert format_kuma_status(rows, "nothing") == "No Uptime Kuma monitor matches “nothing”."
+
+
+def test_kuma_status_reads_metrics_with_the_api_key_and_keeps_it_encrypted(athena):
+    athena.services.save("uptime_kuma", by="lead", mode="existing", url="https://kuma.example.com", values={"api_key": KUMA_KEY})
+    assert KUMA_KEY not in json.dumps(athena.db.kv_get("services", "uptime_kuma"))
+    assert athena.services.row("uptime_kuma")["secrets"]["api_key"].startswith("••••")
+    seen: list = []
+    rows = asyncio.run(athena.kuma.status(transport=kuma_metrics_transport(seen)))
+    assert len(rows) == 3 and str(seen[0].url) == "https://kuma.example.com/metrics" and seen[0].method == "GET"
+    athena.services.save("uptime_kuma", by="lead", mode="existing", url="https://kuma.example.com", values={"api_key": "uk1_wrong"})
+    athena.kuma._status_cache = None
+    with pytest.raises(RuntimeError, match="refused the API key"):
+        asyncio.run(athena.kuma.status(transport=kuma_metrics_transport([])))
+
+
+def test_monitor_command_says_what_to_do_until_kuma_has_a_key(athena):
+    from athena.commands import COMMANDS, monitor_report
+
+    assert "monitor" in [n for n, _, _ in COMMANDS]
+    assert "isn't connected" in asyncio.run(monitor_report(athena))
+    athena.services.save("uptime_kuma", by="lead", mode="existing", url="https://kuma.example.com")
+    assert "no API key" in asyncio.run(monitor_report(athena))
+
+
+def test_monitor_command_and_tool_report_kuma(athena, monkeypatch):
+    from athena.commands import run_command
+    from athena.companions import parse_kuma_metrics
+
+    athena.services.save("uptime_kuma", by="lead", mode="existing", url="https://kuma.example.com", values={"api_key": KUMA_KEY})
+
+    async def status(**_):
+        return parse_kuma_metrics(METRICS)
+
+    monkeypatch.setattr(athena.kuma, "status", status)
+
+    class Out:
+        def __init__(self):
+            self.parts = []
+
+        async def text(self, t):
+            self.parts.append(t)
+
+    out = Out()
+    asyncio.run(run_command(athena, "/monitor klasio", out, via="cli"))
+    assert out.parts[0].startswith("**Uptime Kuma** — 1 down (matching “klasio”)") and "FlyWP" not in out.parts[0]
+    tool = athena.toolbox.tools["uptime_kuma_status"]
+    assert tool.level == 0 and tool.kind == "read"
+    got = asyncio.run(tool.handler({"query": ""}, ToolContext(origin="chat")))
+    assert got["down"] == ["Klasio Web"] and len(got["monitors"]) == 3

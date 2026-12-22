@@ -23,7 +23,12 @@ features:
     - command: /athena
       url: https://athena.example.com/webhooks/slack
       description: The inbox, approvals, a case, or today's briefing
-      usage_hint: inbox | approvals | case <id> | briefing | help
+      usage_hint: inbox | approvals | case <id> | briefing | monitor [name] | help
+      should_escape: false
+    - command: /monitor
+      url: https://athena.example.com/webhooks/slack
+      description: Uptime Kuma - what's down and what's up
+      usage_hint: "[name]"
       should_escape: false
 oauth_config:
   redirect_urls:
@@ -36,6 +41,8 @@ oauth_config:
       - im:write            # open DMs
       - channels:history    # a thread's earlier messages as context when someone asks in it
       - channels:read       # list existing channels to pick from in Settings → Connections → Slack, and the test
+      - groups:history      # the same in a private channel Athena is invited to (a watch channel like #night-owl)
+      - groups:read         # list the private channels Athena is in
       - users:read          # who clicked
       - users:read.email    # map people to reviewers by email
       - commands            # /athena

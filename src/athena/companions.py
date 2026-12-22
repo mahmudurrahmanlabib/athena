@@ -4,13 +4,15 @@ Behind `features: {companion_services: true}`. Settings live in the database (kv
 (off | bundled | existing), the URL, plain settings, and secrets encrypted with the server key (secretbox). Secrets are
 shown masked, and sending the masked value back keeps the stored one, as with connectors.
 
-Uptime Kuma: when it is connected, Athena proposes monitors for a product's website, docs and app URLs. A person picks
+Uptime Kuma: with an API key (Kuma → Settings → API Keys), `/monitor` and the L0 tool `uptime_kuma_status` read every
+monitor's status from Kuma's Prometheus `/metrics` (read-only; the key can do nothing else). When it is connected, Athena proposes monitors for a product's website, docs and app URLs. A person picks
 them, and creating them is an L2 action draft through the dispatcher (`uptime_kuma_add_monitors`): policy runs it, or
 a reviewer approves it when the team set L2 to need one. Nothing here talks to Kuma outside that path.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlparse
@@ -30,6 +32,9 @@ if TYPE_CHECKING:
 MODES = ("off", "bundled", "existing")
 MONITOR_KINDS = ("website", "docs", "app", "status")
 KUMA_TOOL = "uptime_kuma_add_monitors"
+KUMA_STATUS_TOOL = "uptime_kuma_status"
+KUMA_STATES = {0: "down", 1: "up", 2: "pending", 3: "maintenance"}  # Kuma's monitor_status values
+KUMA_CACHE_SECONDS = 20  # Kuma allows 60 API-key requests a minute; a busy chat shouldn't use them up
 
 
 @dataclass(frozen=True)
@@ -46,8 +51,10 @@ class ServiceSpec:
 SPECS = {
     "n8n": ServiceSpec("n8n", "n8n", "n8n", "http://n8n:5678", ("api_key",), ("api_key",),
                        "Workflows. Athena receives n8n's events at /api/events; the API key lets Athena call n8n."),
-    "uptime_kuma": ServiceSpec("uptime_kuma", "Uptime Kuma", "uptime-kuma", "http://uptime-kuma:3001", ("username", "password"),
-                               ("password",), "Uptime monitors. Point its webhook notification at /webhooks/monitoring."),
+    "uptime_kuma": ServiceSpec("uptime_kuma", "Uptime Kuma", "uptime-kuma", "http://uptime-kuma:3001",
+                               ("username", "password", "api_key"), ("password", "api_key"),
+                               "Uptime monitors. Point its webhook notification at /webhooks/monitoring. An API key "
+                               "(Kuma → Settings → API Keys) lets /monitor read every monitor's status."),
 }
 
 
@@ -173,6 +180,71 @@ class SocketIOKuma:
             self._sio = None
 
 
+_METRIC = re.compile(r'^(monitor_[a-z_]+)\{(.*)\}\s+(\S+)$')
+_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+
+
+def parse_kuma_metrics(text: str) -> list[dict[str, Any]]:
+    """Kuma's Prometheus /metrics as one row per monitor: id, name, type, url, status (up | down | pending |
+    maintenance), response_ms, uptime {1d, 30d, 365d} as fractions, cert_days. Ordered down first, then by name."""
+    rows: dict[str, dict[str, Any]] = {}
+    for line in text.splitlines():
+        m = _METRIC.match(line.strip())
+        if not m:
+            continue
+        metric, labels, value = m.group(1), dict(_LABEL.findall(m.group(2))), m.group(3)
+        mid = labels.get("monitor_id")
+        if not mid:
+            continue
+        row = rows.setdefault(mid, {"id": mid, "name": labels.get("monitor_name", ""), "type": labels.get("monitor_type", ""),
+                                    "url": "" if labels.get("monitor_url") in (None, "null") else labels["monitor_url"],
+                                    "status": "unknown", "response_ms": None, "uptime": {}, "cert_days": None})
+        try:
+            number = float(value)
+        except ValueError:
+            continue
+        if number != number:  # NaN: Kuma has no value yet
+            continue
+        if metric == "monitor_status":
+            row["status"] = KUMA_STATES.get(int(number), "unknown")
+        elif metric == "monitor_response_time":
+            row["response_ms"] = int(number)
+        elif metric == "monitor_uptime_ratio" and labels.get("window"):
+            row["uptime"][labels["window"]] = number
+        elif metric == "monitor_cert_days_remaining":
+            row["cert_days"] = int(number)
+    order = {"down": 0, "pending": 1, "unknown": 2, "maintenance": 3, "up": 4}
+    return sorted(rows.values(), key=lambda r: (order.get(r["status"], 9), r["name"].lower()))
+
+
+def format_kuma_status(rows: list[dict[str, Any]], query: str = "") -> str:
+    """The /monitor reply: a one-line summary, then one line per monitor (the ones not up first)."""
+    if query:
+        q = query.lower()
+        rows = [r for r in rows if q in r["name"].lower() or q in r["url"].lower()]
+        if not rows:
+            return f"No Uptime Kuma monitor matches “{query}”."
+    counts: dict[str, int] = {}
+    for r in rows:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    icon = {"up": "🟢", "down": "🔴", "pending": "🟡", "maintenance": "🔧", "unknown": "⚪"}
+    head = " · ".join(f"{counts[s]} {s}" for s in ("down", "pending", "maintenance", "unknown", "up") if counts.get(s))
+    lines = [f"**Uptime Kuma** — {head}" + (f" (matching “{query}”)" if query else "")]
+    for r in rows:
+        bits = []
+        if r["response_ms"] is not None and r["status"] == "up":
+            bits.append(f"{r['response_ms']} ms")
+        if "1d" in r["uptime"]:
+            bits.append(f"{r['uptime']['1d'] * 100:.2f}% 24h")
+        if "30d" in r["uptime"]:
+            bits.append(f"{r['uptime']['30d'] * 100:.2f}% 30d")
+        if r["cert_days"] is not None and r["cert_days"] <= 14:
+            bits.append(f"⚠️ cert {r['cert_days']} d")
+        name = f"[{r['name']}]({r['url']})" if r["url"].startswith(("http://", "https://")) else r["name"]
+        lines.append(f"- {icon.get(r['status'], '⚪')} {name} — **{r['status']}**" + (f" · {' · '.join(bits)}" if bits else ""))
+    return "\n".join(lines)
+
+
 def proposed_monitors(db: Database, product: Product) -> list[dict[str, str]]:
     """What Athena would monitor for a product: its website, docs, app and status URLs, without ones already created."""
     made = dict(db.kv_get("kuma_monitors", "by_url", {}) or {})
@@ -195,6 +267,48 @@ class Kuma:
     def connected(self) -> bool:
         cfg = self.services.get("uptime_kuma")
         return cfg["mode"] != "off" and bool(cfg["url"])
+
+    async def status(self, *, transport: Any = None) -> list[dict[str, Any]]:
+        """Every monitor's status from Kuma's /metrics with the API key (read-only), cached for a few seconds.
+        Raises AccountError with what to do when Kuma isn't connected or has no key, RuntimeError when Kuma refuses."""
+        import time
+
+        import httpx
+
+        cfg = self.services.get("uptime_kuma")
+        if cfg["mode"] == "off" or not cfg["url"]:
+            raise AccountError("Uptime Kuma isn't connected. An Admin connects it under Settings → Services → Uptime Kuma.")
+        if not cfg.get("api_key"):
+            raise AccountError("Uptime Kuma has no API key here yet. Create one in Kuma (Settings → API Keys) and add it "
+                               "under Settings → Services → Uptime Kuma.")
+        cached = getattr(self, "_status_cache", None)
+        if cached and cached[0] == cfg["url"] and time.monotonic() - cached[1] < KUMA_CACHE_SECONDS:
+            return cached[2]
+        async with httpx.AsyncClient(timeout=10.0, transport=transport, follow_redirects=False) as http:
+            try:
+                r = await http.get(f"{cfg['url']}/metrics", auth=("", cfg["api_key"]))
+            except httpx.HTTPError as e:
+                raise RuntimeError(f"couldn't reach Uptime Kuma at {cfg['url']} ({type(e).__name__})") from None
+        if r.status_code in (401, 403):
+            raise RuntimeError("Uptime Kuma refused the API key (it may be expired or turned off in Kuma → Settings → API Keys)")
+        if r.status_code != 200:
+            raise RuntimeError(f"Uptime Kuma answered HTTP {r.status_code}")
+        rows = parse_kuma_metrics(r.text)
+        self._status_cache = (cfg["url"], time.monotonic(), rows)
+        return rows
+
+    def status_tool(self) -> Tool:
+        async def run(i: dict[str, Any], ctx: ToolContext) -> Any:
+            rows = await self.status()
+            q = str(i.get("query") or "").strip().lower()
+            if q:
+                rows = [r for r in rows if q in r["name"].lower() or q in r["url"].lower()]
+            return {"monitors": rows, "down": [r["name"] for r in rows if r["status"] == "down"]}
+
+        return Tool(KUMA_STATUS_TOOL, "Read Uptime Kuma: every monitor's status (up, down, pending, maintenance), response "
+                    "time, uptime over 24 hours, 30 and 365 days, and days until its TLS certificate expires. Read-only.",
+                    schema({"query": {"type": "string", "description": "Only monitors whose name or URL contains this."}}, []),
+                    run, level=0, kind="read", source="companions")
 
     async def request(self, product_id: str, urls: list[str], *, by: str) -> Any:
         """A person picked monitors from the proposal: queue them as one L2 action draft and submit it."""
@@ -263,6 +377,7 @@ def wire(athena: Athena) -> None:
         athena.services = Services(athena.db, cfg.organization_id, athena.secret_box)
         athena.kuma = Kuma(athena, athena.services)
         athena.toolbox.register(athena.kuma.tool())
+        athena.toolbox.register(athena.kuma.status_tool())
     if cfg.feature("watched_pages"):
         from .watch import WatchStore
 
@@ -370,6 +485,14 @@ async def check_service(athena: Athena, services: Services, slug: str, *, transp
                         await client.close()
                     except Exception:  # noqa: BLE001
                         pass
+        if name == "uptime_kuma" and cfg.get("api_key") and getattr(athena, "kuma", None) is not None:
+            try:
+                rows = await athena.kuma.status(transport=transport)
+                down = sum(1 for r in rows if r["status"] == "down")
+                steps.append({"ok": True, "text": "API key reads the monitors",
+                              "sub": f"{len(rows)} monitor{'s' if len(rows) != 1 else ''} · {down} down · /monitor works"})
+            except Exception as e:  # noqa: BLE001 - shown on the page, never raised
+                steps.append({"ok": False, "text": "The API key can't read /metrics", "sub": str(e)[:200]})
     row = {"at": now().isoformat() + "Z", "steps": steps, "ok": all(s["ok"] is not False for s in steps),
            "workflows": found, "total": total}
     athena.db.kv_set(TEST_NS, name, row)
