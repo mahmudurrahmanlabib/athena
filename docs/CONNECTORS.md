@@ -507,7 +507,7 @@ automation:
 
 - **Level:** each one is L4 by default (`changes_customer_data: true`). A call never runs by itself. It becomes an
   action draft with the exact input, and it runs only when a person cleared for L4 approves. While nobody is on shift
-  (alone mode, #98), the action waits in that queue for the next shift.
+  (alone mode, #98), the action waits in that queue for the next shift, whose first card for the case has its Approve button.
 - **Product:** a workflow runs only on its product's cases.
 - **Runs once:** the call carries `X-Athena-Idempotency-Key: <draft>:r<revision>`, and a second execute of the same
   approval is refused. Pass the key on to the billing system so a retry can't refund twice.

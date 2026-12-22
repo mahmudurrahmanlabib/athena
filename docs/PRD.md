@@ -209,7 +209,8 @@ Each task has a default level, and the lead can raise or lower it per product (n
 | Triage, link duplicates and incidents, write case summaries | L1 | Yes |
 | Templated acknowledgment with case reference | L2 | Yes |
 | Tag, categorise or add internal notes in FreeScout, Crisp, Chatwoot | L1 | Yes |
-| Open a de-duplicated GitHub issue for a confirmed defect | L2 | Yes |
+| Open a de-duplicated GitHub issue for a confirmed defect | L3; L2 while nobody is on shift (`features.off_hours`) | Only while nobody is on shift |
+| One holding reply per case while nobody is on shift, checked by Jev to promise nothing (`features.off_hours`) | L2 | Yes |
 | Propose knowledge from a resolved case | L1 | Yes (stays proposed) |
 | Individual customer reply, follow-up or marketplace answer | L3 | No, one reviewer |
 | Trigger an n8n workflow that changes customer data (refund, licence) | L4 | No, a reviewer cleared for L4 |
