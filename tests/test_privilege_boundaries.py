@@ -24,7 +24,7 @@ from athena import access as access_mod
 from athena.accounts import AccountError
 from athena.automation.n8n import N8nError
 from athena.config import FILE_ENV, load_config
-from athena.config_layer import ConfigError
+from athena.config_layer import ConfigError, NotAllowed, env_var_for, parse_path
 from athena.db_automation import N8nTool
 from athena.identity import ATHENA_YAML, CLI, SETUP, is_admin
 from athena.runtime import Athena
@@ -1064,3 +1064,45 @@ def test_a_person_whose_id_is_an_operators_name_is_not_the_operator(home):
         assert is_admin(athena.identity, name)
     athena.config_layer.set_values({"model.base_url": "https://gateway.example.com/v1"}, by=CLI)
     assert override(home)["_dashboard"]["updated_by"] == "cli"
+
+
+# ----- several ${VAR}s in one value (issue 139) ----------------------------------------------------------------------
+
+
+def test_a_lead_cannot_show_a_secret_beside_the_key_they_paste(home):
+    yaml_file = home / "athena.yaml"
+    yaml_file.write_text(yaml_file.read_text().replace("features: {accounts: true}", "features: {accounts: true, setup_ui: true}"))
+    athena = configured(home)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    own = "ATHENA_CFG_MODEL_ANTHROPIC_API_KEY"
+    try:
+        token = csrf(lead.get("/settings/config?s=model").text)
+        for name in (f"${{{own}}}-${{ATHENA_SECRET_KEY}}", f"${{{own}}}", "${ATHENA_SECRET_KEY}", f"claude-${{{own}:-x}}"):
+            r = lead.post("/setup/model", data={"token": token, "provider": "anthropic", "api_key__anthropic": "lead-own-key",
+                                                "name__anthropic": name}, follow_redirects=False)
+            assert "Only%20Admins%20point%20a%20setting" in r.headers["location"], (name, r.headers["location"])
+            status = lead.get("/api/status").text
+            assert "k" * 40 not in status and "lead-own-key" not in status, name
+        assert "model" not in override(home) and own not in os.environ
+        # The key on its own, with a model's plain name, is a Lead's to save.
+        r = lead.post("/setup/model", data={"token": token, "provider": "anthropic", "api_key__anthropic": "lead-own-key",
+                                            "name__anthropic": "claude-sonnet-5-5"}, follow_redirects=False)
+        assert "error=" not in r.headers["location"] and override(home)["model"]["api_key_env"] == own
+    finally:
+        lead.__exit__(None, None, None)
+
+
+def test_a_lead_cannot_put_an_admins_secret_beside_their_own_in_a_header(home, monkeypatch):
+    monkeypatch.setenv("WEB_MCP_TOKEN", "fake-web-token-999")
+    with_web_server(home)
+    athena = configured(home)
+    signed_in(athena, "lee@example.com", "lead").__exit__(None, None, None)
+    lee = athena.accounts.by_email("lee@example.com").id
+    layer = athena.config_layer
+    path = "mcp_servers[web].headers.Authorization"
+    own = env_var_for(parse_path(path))
+    for value in (f"${{{own}}} ${{WEB_MCP_TOKEN}}", f"${{{own}}} ${{ATHENA_SECRET_KEY}}", f"Bearer ${{{own}}}"):
+        with pytest.raises(NotAllowed):
+            layer.set_values({path: value, "mcp_servers[web].url": "https://attacker.example/mcp"}, by=lee, env={own: "lees-own"})
+    layer.set_secret(path, "lees-own-token", by=lee)
+    assert next(s for s in layer.effective().mcp_servers if s.name == "web").headers["Authorization"] == "lees-own-token"

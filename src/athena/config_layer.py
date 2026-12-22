@@ -201,21 +201,22 @@ def removed_programs(over: Any, base: Any) -> set[str]:
     return out
 
 
+# Every ${VAR} in a value counts, not only its first: "${MINE}-${ATHENA_SECRET_KEY}" shows both.
 REFS_WORDS = "Only Admins point a setting at an environment variable (${...}): it could show a server secret"
 
 
-def ref_leaves(tree: Any, prefix: str = "") -> dict[str, str]:
+def ref_leaves(tree: Any, segs: tuple[Seg, ...] = ()) -> dict[tuple[Seg, ...], str]:
     """Every string in these settings that names an environment variable (${VAR}), by where it sits."""
-    out: dict[str, str] = {}
+    out: dict[tuple[Seg, ...], str] = {}
     if isinstance(tree, dict):
         for k, v in tree.items():
-            out.update(ref_leaves(v, f"{prefix}.{k}" if prefix else str(k)))
+            out.update(ref_leaves(v, (*segs, str(k))))
     elif isinstance(tree, list):
         for i, v in enumerate(tree):
             key = (item_key(v, "name") or v.get("id")) if isinstance(v, dict) else None  # a connector may have only a type
-            out.update(ref_leaves(v, f"{prefix}[{key if key is not None else i}]"))
+            out.update(ref_leaves(v, (*segs, Item(str(key)) if key is not None else str(i))))
     elif has_ref(tree):
-        out[prefix] = tree
+        out[segs] = tree
     return out
 
 
@@ -256,6 +257,16 @@ def moves_refs(values: dict[str, Any], tree: Any) -> bool:
                 and (value or None) != (None if now is MISSING else now or None) and ref_leaves(raw_get(tree, segs[:-1]))):
             return True
     return False
+
+
+def pasted_secret(segs: tuple[Seg, ...], value: str, given: set[str] | frozenset[str], tree: Any) -> bool:
+    """A secret field holding nothing but the variable Athena itself keeps that field's secret in, filled in with this
+    very change. Anything around it, or another ${VAR} beside it, isn't what someone pasted; and a field that holds no
+    secret is shown to people, so no variable belongs there."""
+    item = raw_get(tree, list(segs[:2])) if segs[0] == "connectors" else None
+    var = env_var_for(list(segs))
+    return (value == "${" + var + "}" and var in given
+            and is_secret_path(list(segs), item.get("type") if isinstance(item, dict) else None))
 
 
 def athena_named_key(path: str, value: Any, tree: Any) -> bool:
@@ -326,7 +337,7 @@ def moved_secrets(after: Any, before: Any, base: Any, trusted: dict[str, Any] | 
         if addr == theirs.get("addresses", {}).get(item, {}):
             continue
         old_addr, old_leaves = then.get(item, ({}, {}))
-        if any(ref_name(v) not in given and _digest(v) in known and not (old_addr == addr and old_leaves.get(p) == v)
+        if any(not (_refs(v) and given.issuperset(_refs(v))) and _digest(v) in known and not (old_addr == addr and old_leaves.get(p) == v)
                for p, v in leaves.items()):
             out.append(item)
     return out
@@ -367,7 +378,7 @@ def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, 
             return (DB_WORDS if path in HELD else PROVIDER_WORDS if path == "model.provider"
                     else WORKFLOW_WORDS if path == WORKFLOWS else PROGRAMS_WORDS)
     known = (ref_leaves(before), ref_leaves(base))
-    if any(not (ref_name(v) in given or any(k.get(p) == v for k in known)) for p, v in ref_leaves(after).items()):
+    if any(not (any(k.get(p) == v for k in known) or pasted_secret(p, v, given, after)) for p, v in ref_leaves(after).items()):
         return REFS_WORDS
     if moved_secrets(after, before, base, trusted, given):
         return MOVES_REFS_WORDS
