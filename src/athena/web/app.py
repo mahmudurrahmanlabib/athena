@@ -27,7 +27,7 @@ from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
 from ..events import InboundEvent
-from ..identity import Principal, read_only, read_only_words
+from ..identity import GONE_WORDS, Principal, actor_role, normalize_role, read_only, read_only_words
 from ..investigations import evidence_view
 from ..knowledge import NO_PRODUCT
 from ..reports import metrics
@@ -150,6 +150,13 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     def check_csrf(r: Reviewer, token: str) -> None:
         if not hmac.compare_digest(csrf(r), token or ""):
             raise HTTPException(403, "bad CSRF token; reload the page")
+        # The form has arrived now. The route decided what this person may do before that, by the role they had then.
+        if auth.on:
+            role = actor_role(athena.identity, r.id)
+            if role is None:
+                raise HTTPException(403, GONE_WORDS)
+            if role != normalize_role(r.role):
+                raise HTTPException(403, "your role changed while this was being sent, so nothing was saved: reload the page")
 
     def intake_auth(request: Request) -> None:
         token = athena.config.web.intake_token

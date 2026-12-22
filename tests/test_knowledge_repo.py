@@ -520,5 +520,6 @@ def test_an_admin_gone_while_their_form_arrives_allows_no_public_repository(cons
 
     monkeypatch.setattr(Request, "form", form)
     r = second.post(f"/knowledge/sources/{src.id}/settings", data=data, follow_redirects=False)
-    assert r.status_code == (403 if how == "deleted" else 303)
-    assert "store_public" not in (athena.sources.get(src.id).settings or {})
+    assert r.status_code == 403
+    settings = athena.sources.get(src.id).settings or {}
+    assert "store_public" not in settings and settings.get("store_folder") != "kb"

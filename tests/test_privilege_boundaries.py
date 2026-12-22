@@ -1747,7 +1747,7 @@ def test_an_admin_gone_while_their_permissions_change_arrives_changes_nothing(ho
     assert athena.permissions.read() == before
 
 
-@pytest.mark.parametrize("how", ["deleted", "disabled"])
+@pytest.mark.parametrize("how", ["deleted", "disabled", "demoted"])
 def test_an_account_gone_while_its_form_arrives_changes_no_sign_in_rule(home, leaves_while_posting, how):
     athena = configured(home)
     signed_in(athena, "ada@example.com", "admin").__exit__(None, None, None)
@@ -1763,7 +1763,7 @@ def test_an_account_gone_while_its_form_arrives_changes_no_sign_in_rule(home, le
     assert athena.accounts.settings() == before
 
 
-@pytest.mark.parametrize("how", ["deleted", "disabled"])
+@pytest.mark.parametrize("how", ["deleted", "disabled", "demoted"])
 def test_an_account_gone_while_its_form_arrives_allows_no_personal_ai(home, leaves_while_posting, how):
     from athena import ai_connections
 
@@ -1874,3 +1874,27 @@ def test_a_key_pasted_over_the_wizards_leaves_no_copy_of_the_old_one(wizard, hom
     wizard.config_layer.set_key("model.api_key_env", "fake-new-key", by=CLI)
     assert wizard.config_layer.effective().model.provider == "openrouter"
     assert WIZARD_KEY not in (home / ".env").read_text()
+
+
+@pytest.mark.parametrize("how", ["deleted", "disabled", "demoted"])
+@pytest.mark.parametrize(("path", "data"), [("/settings/teams", {"name": "Ghosts"}), ("/settings/teams/{team}", {"delete": "1"}),
+                                            ("/settings/teams/connectors/mm", {"team": "{team}"})])
+def test_an_account_gone_while_its_form_arrives_changes_no_team(home, leaves_while_posting, how, path, data):
+    (home / "athena.yaml").write_text(YAML.format(data=home / "data").replace(
+        "accounts: true", "accounts: true, team_scope: true, connector_store: true"))
+    athena = configured(home)
+    signed_in(athena, "ada@example.com", "admin").__exit__(None, None, None)
+    lead = signed_in(athena, "lee@example.com", "lead")
+    lee = athena.accounts.by_email("lee@example.com").id
+    team = athena.access.create_team("Desk", by=CLI)
+    athena.connector_store.create(type="mattermost", name="mm", by=CLI, settings={"url": "https://mm.example.com"})
+    try:
+        token = token_of(lead)
+        leaves_while_posting(lambda: gone(athena, lee, how))
+        r = lead.post(path.format(team=team.id), data={"token": token, **{k: v.format(team=team.id) for k, v in data.items()}},
+                      follow_redirects=False)
+    finally:
+        lead.__exit__(None, None, None)
+    assert r.status_code == 403
+    assert [t.name for t in athena.access.teams()] == ["Desk"]
+    assert athena.connector_store.get("mm").record.shared_with_team_id is None
