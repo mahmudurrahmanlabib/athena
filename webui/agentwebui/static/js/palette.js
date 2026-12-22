@@ -21,7 +21,7 @@ export function Palette({ onClose }) {
     if (needle.length < 2) { setFound(null); return undefined; }
     let live = true;  // an earlier search's answer can come after a later one's
     const timer = setTimeout(() => api('/api/search', { method: 'POST', body: { q: needle } })
-      .then((d) => { if (live) setFound(d); }).catch(() => { if (live) setFound(null); }), 150);
+      .then((d) => { if (live) setFound({ q: needle, chats: d }); }).catch(() => { if (live) setFound(null); }), 150);
     return () => { live = false; clearTimeout(timer); };
   }, [q]);
   const what = config?.athena?.enabled ? 'Search cases, knowledge, chats and settings' : 'Search chats, actions and settings';
@@ -50,9 +50,9 @@ export function Palette({ onClose }) {
     { label: 'Keyboard shortcuts', keys: '?', icon: 'key', run: () => store.set({ overlay: { type: 'shortcuts' } }) },
   ];
   const match = (label) => !n || label.toLowerCase().includes(n);
-  const chatItems = (found || chats.filter((c) => match(c.title || 'New chat')).slice(0, n ? 20 : 6)).map((c) => ({
+  const chatItems = (found?.chats || chats.filter((c) => match(c.title || 'New chat')).slice(0, n ? 20 : 6)).map((c) => ({
     label: c.title || 'New chat', hint: c.snippet ? `  ·  ${c.snippet}` : `  ·  ${dayGroup(c.updated_at)}`, icon: c.kind === 'agent' ? 'agent' : 'chat',
-    id: c.id, run: () => navigate(`#/c/${c.id}`),
+    id: c.id, stale: !!found && found.q !== q.trim(), run: () => navigate(`#/c/${c.id}`),
   }));
   const records = athena.groups.map((g) => ({
     title: g.label,
@@ -72,7 +72,11 @@ export function Palette({ onClose }) {
   // By its key, not its place: Athena's results and chats arrive one after the other and push rows down.
   held.current = holdFirst(held.current, q, flat);
   const hot = Math.max(0, flat.findIndex((it) => it.key === (picked || held.current.key)));
-  const setHot = (i) => setPicked(flat[Math.max(0, Math.min(i, flat.length - 1))]?.key || '');
+  const step = (by) => {  // to the next row found for these words
+    let i = hot + by;
+    while (flat[i]?.stale) i += by;
+    if (flat[i]) setPicked(flat[i].key);
+  };
   useEffect(() => setPicked(''), [q]);
   useEffect(() => { list.current?.querySelector('[data-hot="1"]')?.scrollIntoView({ block: 'nearest' }); }, [hot]);
   const run = (item) => {
@@ -81,8 +85,8 @@ export function Palette({ onClose }) {
     onClose(); item.run();
   };
   const onKey = (e) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); setHot(hot + 1); }
-    if (e.key === 'ArrowUp') { e.preventDefault(); setHot(hot - 1); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); step(1); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); step(-1); }
     if (e.key === 'Enter') {
       e.preventDefault();
       if (flat[hot]) run(flat[hot]);
@@ -105,7 +109,7 @@ export function Palette({ onClose }) {
         ${sections.map((s) => html`<div key=${s.title} role="group" aria-label=${s.title}>
           <div class="pal-title" aria-hidden="true">${s.title}</div>
           ${s.items.map((it) => { index += 1; const i = index; return html`<button key=${it.key} id=${`pal-${i}`} class=${cx('row pal-row', it.meta && 'pal-rec', it.stale && 'pal-stale')} role="option" tabindex="-1" aria-selected=${i === hot}
-            data-hot=${i === hot ? '1' : '0'} style=${i === hot ? 'background: var(--bg-active)' : ''} onMouseEnter=${() => setHot(i)} onClick=${() => run(it)}>
+            data-hot=${i === hot ? '1' : '0'} style=${i === hot ? 'background: var(--bg-active)' : ''} onMouseEnter=${() => !it.stale && setPicked(it.key)} onClick=${() => run(it)}>
             <span class="pal-ico"><${Icon} name=${it.icon} size=${15} /></span>
             ${it.meta ? html`<span class="pal-label"><b><${Marked} pieces=${it.pieces} /></b>
               ${it.snippet?.length > 0 && html`<small>${it.where ? `${it.where}: ` : ''}<${Marked} pieces=${it.snippet} /></small>`}<small class="pal-meta">${it.meta}</small></span>`

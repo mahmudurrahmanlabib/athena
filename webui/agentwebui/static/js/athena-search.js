@@ -31,11 +31,11 @@ export function withMore(groups, type, next) {
   });
 }
 
-// The row Enter opens when none was picked: the one that was first when these words were first shown. Results that arrive
+// The row Enter opens when none was picked: the first one found for these words when they were first shown. Results that arrive
 // later may go above it, but never under someone's finger. `held` is {q, key} from the last time.
 export function holdFirst(held, q, rows) {
   if (held.q === q && rows.some((r) => r.key === held.key)) return held;
-  return { q, key: rows[0] && !rows[0].stale ? rows[0].key : '' };
+  return { q, key: rows.find((r) => !r.stale)?.key || '' };
 }
 
 const NOTHING = { groups: [], state: 'idle', q: '' };

@@ -70,6 +70,20 @@ def hybrid(tmp_path):
     return athena, embedder, entries
 
 
+async def test_another_products_entries_take_no_place_in_global_search(hybrid):
+    athena, embedder, kb = hybrid
+    for i in range(50):
+        athena.knowledge.add(f"Shop password {i}", "password password login", status="verified", product="Shop")
+    while await athena.hybrid.tick():
+        pass
+    with athena.db.session() as s:
+        hosting = s.get(Knowledge, kb["reset"].id).product_id
+    found = await athena.hybrid.by_meaning("password login", products={hosting}, limit=10)
+    assert found[0] == kb["reset"].id and not {kb["shop"].id, kb["private"].id} & set(found)
+    before = embedder.calls
+    assert await athena.hybrid.by_meaning("password login", products=set(), limit=10) == [] and embedder.calls == before
+
+
 async def test_finds_by_meaning_what_full_text_misses(hybrid):
     athena, embedder, kb = hybrid
     assert await athena.hybrid.tick() == 6  # verified and proposed entries, the customer's own one too: filters apply at search
@@ -166,5 +180,7 @@ async def test_pgvector_end_to_end(tmp_path):  # pragma: no cover - needs a data
     await athena.hybrid.tick()
     hits = await athena.hybrid.search("cannot sign in")
     assert hits and hits[0]["id"] == entry.id
+    assert await athena.hybrid.by_meaning("cannot sign in", products={entry.product_id}, limit=3) == [entry.id]
+    assert await athena.hybrid.by_meaning("cannot sign in", products={"prd_other"}, limit=3) == []
     with db.session() as s:
         s.delete(s.get(Knowledge, entry.id))

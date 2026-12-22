@@ -315,7 +315,7 @@ document.addEventListener('change', function (event) {
       g.seen = (g.seen || g.results.length) + next.results.length;
       var have = g.results.map(function (r) { return r.id; });
       g.results = g.results.concat(next.results.filter(function (r) { return have.indexOf(r.id) < 0; }));
-      g.more = next.more; g.loading = false;
+      g.more = next.more; g.loading = false; state = 'done';  // an earlier try may have failed
       paint(); select(hot, true);
       say(next.results.length + ' more');
     }).catch(function (e) {
@@ -328,8 +328,8 @@ document.addEventListener('change', function (event) {
     if (!o || stale(o)) return;
     if (o.more) { more(o.group); return; }
     var here = location.pathname + location.search === o.href.split('#')[0];
+    if (o.ask) { input.value = ''; typed(); }  // also ends a search still under way
     open(false);
-    if (o.ask) input.value = query = '';
     location.href = o.href;
     if (here && !o.ask) location.reload();
   }

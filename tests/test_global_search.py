@@ -345,9 +345,9 @@ def test_text_that_looks_like_a_search_operator_is_only_text(world):
 
 def test_typographic_marks_separate_words(world):
     with world.athena.db.session() as s:
-        s.get(Case, world.cases["klasio"]).summary = "He said “walrus” and don’t foo—bar tiger…"
+        s.get(Case, world.cases["klasio"]).summary = "He said “walrus” and don’t foo—bar tiger… hello\u00a0otter"
         s.commit()
-    for query in ("walrus", "“walrus”", "don’t", "foo—bar", "bar", "tiger…"):
+    for query in ("walrus", "“walrus”", "don’t", "foo—bar", "bar", "tiger…", "otter", "wal-€"):
         assert world.found("ada", query)["case"] == {"klasio"}, query
 
 
@@ -504,6 +504,17 @@ def test_a_close_match_never_confirms_a_guessed_secret(world):
         assert right == wrong, beside
     if world.athena.db.is_sqlite:
         assert world.found("kim", "MySecret99 login")["knowledge"] == {"klasio"}  # close, by "login"
+
+
+def test_a_guessed_secret_is_not_confirmed_among_many_entries_either(world, monkeypatch):
+    """With more entries than the knowledge search ranks at once, a right guess must not lift its entry into the list."""
+    monkeypatch.setattr(search_mod, "CLOSE", 5)
+    kb = world.athena.knowledge
+    for i in range(8):
+        kb.add(f"Login {i}", "login login", status="verified", product="Klasio")
+    kb.add("Box", "The login is password=MySecret99 for the box. " + "It has other text. " * 30, status="verified", product="Klasio")
+    right, wrong = (world.search("kim", f"{guess} login", type="knowledge", limit=20)["groups"] for guess in ("MySecret99", "WrongOne99"))
+    assert right == wrong
 
 
 # ----- the migration --------------------------------------------------------------------------------------------------

@@ -30,7 +30,7 @@ from .db import Case, Customer, DevIssue, Draft, Incident, IncidentResource, Kno
 from .db_search import SearchDoc
 from .hybrid import rrf
 from .identity import Principal, sees_all
-from .knowledge import UNSEARCHABLE, product_clause, question_terms, shown_body
+from .knowledge import UNSEARCHABLE, fts_terms, product_clause, question_terms, shown_body
 from .redact import redact
 from .scope import Scope, scope_for
 
@@ -216,7 +216,7 @@ class _Search:
     s: Any
     limit: int
     offset: int
-    near: list[str] = field(default_factory=list)  # knowledge ids the existing knowledge search ranks, best first
+    near: dict[str, list[str]] = field(default_factory=dict)  # see _near()
 
     @property
     def org(self) -> str:
@@ -240,7 +240,7 @@ class _Search:
             hits = select(literal_column("rowid")).select_from(_FTS).where(
                 literal_column("search_fts").op("MATCH")(("title : " if title else "") + match))
             return stmt.where(_D.id.in_(hits))
-        parts = [p for p in _PUNCTUATION.split(term.raw) if p]
+        parts = [p for p in _PUNCTUATION.split(term.raw) if words(p)]  # a part such as "€" is no word: it would take the ":*"
         asked = func.to_tsquery(literal_column("CAST('pg_catalog.simple' AS regconfig)"),
                                 " <-> ".join(f"'{p}'" for p in parts) + ":*")  # no quote or backslash is left in a part
         # The index's own expression first, also for a title: only that one is indexed.
@@ -364,8 +364,9 @@ class _Search:
         ids = self.named(entries, Knowledge.id) or self.ranked(
             entries.where(*matching), self.in_title("knowledge", _D.ref, Knowledge.id),
             case((Knowledge.status == "verified", 0), else_=1), Knowledge.updated_at.desc(), Knowledge.id)
-        near = set(self.s.scalars(entries.where(Knowledge.id.in_(self.near)))) if self.near else set()
-        close = [i for i in self.near if i in near]
+        ranked = list(dict.fromkeys(i for found in self.near.values() for i in found))
+        near = set(self.s.scalars(entries.where(Knowledge.id.in_(ranked)))) if ranked else set()
+        close = [i for i in ranked if i in near]
         if self.athena.hybrid.enabled:
             exact = set(ids)
             ids = [i for i in rrf([ids, close]) if i in exact]
@@ -386,12 +387,14 @@ class _Search:
 
     def sharing(self, ids: list[str]) -> list[str]:
         """Entries by how many words of the search they show, in any form ("refunds" for "refund"). The knowledge search
-        that found them also reads what is redacted here, so neither its order nor its word for it counts."""
+        that found them also reads what is redacted here, so its order doesn't count, and an entry it found by a word is
+        only kept when it shows that word."""
         asked = question_terms(self.query)
         ranked = []
         for k in self.s.scalars(select(Knowledge).where(Knowledge.id.in_(ids))):
             title = asked & question_terms(shown(k.title))
-            if both := title | asked & question_terms(shown(shown_body(k.body))):
+            both = title | asked & question_terms(shown(shown_body(k.body)))
+            if any(k.id in found and question_terms(word) & both for word, found in self.near.items()):
                 ranked.append((-len(both), -len(title), k.status != "verified", k.id))
         return [r[-1] for r in sorted(ranked)]
 
@@ -435,31 +438,32 @@ class _Search:
 
 
 def _run(athena: Athena, person: Principal, scope: Scope, query: str, terms: list[Term], types: list[str], limit: int,
-         offset: int, near: list[str]) -> list[dict[str, Any]]:
+         offset: int, near: dict[str, list[str]]) -> list[dict[str, Any]]:
     with athena.db.session() as s:
         find = _Search(athena, person, scope, query, terms, s, limit, offset, near)
         return [{"type": t, "label": TYPES[t], **getattr(find, t)()} for t in types]
 
 
-async def _near(athena: Athena, scope: Scope, query: str, terms: list[Term]) -> list[str]:
-    """Knowledge the existing search ranks for these words: by meaning where hybrid search is on, else by word stems
+async def _near(athena: Athena, scope: Scope, query: str, terms: list[Term]) -> dict[str, list[str]]:
+    """Ids the existing knowledge search ranks, best first, under the word that found them: by meaning where hybrid search is on, else by word stems
     ("refunds failing" finds "refund failed"). On PostgreSQL without hybrid search that one reads every entry, so not there.
     An extra: when it fails, the exact matches still come."""
     products = scope.knowledge_products()
     if len(query) < 3:
-        return []
+        return {}
     try:
         if athena.hybrid.enabled:
             if len(terms) < 2:  # one word is a lookup; don't ask the embeddings endpoint about every half-typed one
-                return []
-            return await asyncio.wait_for(athena.hybrid.by_meaning(query, products=products, limit=PAGE * 2), HYBRID_SECONDS)
+                return {}
+            return {"": await asyncio.wait_for(athena.hybrid.by_meaning(query, products=products, limit=PAGE * 2), HYBRID_SECONDS)}
         if not athena.db.is_sqlite:
-            return []
-        return [h["id"] for h in await asyncio.to_thread(athena.knowledge.search, query, products=products, include_proposed=True,
-                                                         limit=CLOSE)]
+            return {}
+        # Each word by itself: in one list, a guessed secret would lift its entry past the limit, and so be confirmed.
+        return await asyncio.to_thread(lambda: {word: [h["id"] for h in athena.knowledge.search(
+            word, products=products, include_proposed=True, limit=CLOSE)] for word in fts_terms(query)[:MAX_TERMS]})
     except Exception as e:  # only the kind of error: its text can hold the words
         log.warning("no close matches: %s", type(e).__name__)
-        return []
+        return {}
 
 
 async def search(athena: Athena, person: Principal, query: str, *, type: str | None = None, limit: int = PAGE,
@@ -475,7 +479,7 @@ async def search(athena: Athena, person: Principal, query: str, *, type: str | N
     limit, offset = max(1, min(limit, MAX_PAGE)), max(0, min(offset, MAX_OFFSET))
     scope = scope_for(person)
     types = [type] if type else list(TYPES)
-    near = await _near(athena, scope, query, terms) if "knowledge" in types else []
+    near = await _near(athena, scope, query, terms) if "knowledge" in types else {}
     groups = await asyncio.to_thread(_run, athena, person, scope, query, terms, types, limit, offset, near)
     groups = [g for g in groups if g["results"]]
     groups.sort(key=lambda g: all(r.get("related") for r in g["results"]))  # only close matches: below every exact one

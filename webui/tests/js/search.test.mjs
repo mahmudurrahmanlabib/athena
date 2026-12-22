@@ -52,6 +52,9 @@ test('results that arrive later never move under Enter', () => {
 
 test('a result for the earlier words is never the one held', () => {
   const held = holdFirst({ q: 'ref', key: 'case-1' }, 'refu', [{ key: 'case-1', stale: true }, { key: 'chat-1' }]);
-  assert.equal(held.key, '');
-  assert.equal(holdFirst(held, 'refu', [{ key: 'case-2' }, { key: 'chat-1' }]).key, 'case-2');
+  assert.equal(held.key, 'chat-1');  // Enter opens it, though dimmed rows stand above
+  assert.equal(holdFirst(held, 'refu', [{ key: 'case-2' }, { key: 'chat-1' }]).key, 'chat-1');
+  const none = holdFirst({ q: 'ref', key: 'case-1' }, 'refu', [{ key: 'case-1', stale: true }]);
+  assert.equal(none.key, '');
+  assert.equal(holdFirst(none, 'refu', [{ key: 'case-2' }]).key, 'case-2');
 });
