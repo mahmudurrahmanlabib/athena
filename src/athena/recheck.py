@@ -101,10 +101,12 @@ def local_verdict(s: Any, d: Draft, case: Case, *, followup_max_age: timedelta |
         return "case_closed", "the case is closed"
     if case.status == "resolved" and d.kind not in KEEP_ON_RESOLVED:
         return "case_resolved", "the case is resolved"
+    # A chasing customer adds nothing the draft misses: their messages up to then don't count against it (callback.py)
+    fits = str((d.meta or {}).get("still_fits_at") or "")
     after = list(s.scalars(select(Message).where(Message.case_id == case.id, Message.created_at > d.created_at,
                                                  Message.direction.in_(("inbound", "outbound"))).order_by(Message.created_at)))
     for m in after:  # internal notes don't count
-        if m.direction == "inbound":
+        if m.direction == "inbound" and m.created_at.isoformat() > fits:
             return "customer_wrote", "the customer wrote after this draft was made"
         if is_team_reply(m):
             return "teammate_replied", f"{m.author or 'a teammate'} replied after this draft was made"
@@ -155,7 +157,7 @@ def live_verdict(d: Draft, state: dict[str, Any], own: set[str]) -> tuple[str, s
         at = parse_time(t.get("at"))
         if at is None or at <= d.created_at:
             continue
-        if t.get("who") == "customer":
+        if t.get("who") == "customer" and at.isoformat() > str((d.meta or {}).get("still_fits_at") or ""):  # callback.py
             return "customer_wrote", "the customer wrote in the helpdesk after this draft was made"
         if t.get("who") == "team" and str(t.get("id")) not in own:
             return "teammate_replied", "a teammate replied in the helpdesk after this draft was made"

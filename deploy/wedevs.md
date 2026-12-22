@@ -73,7 +73,10 @@ In this order, each after its PR is merged and deployed (restart, then `/healthz
 2. `features.pager: true` with the `pager:` block (#99); send one test page per product.
 3. Hugo first on Crisp (#111) once the two extra web hooks are added.
 4. `features.eval_cases: true` (#109).
-5. Off-hours and holding replies per product (#98, #104): shadow for one night first.
+5. `features.off_hours: true` with `off_hours: {holding_reply: false}` (#98, #103, #104) for one night: check who counts
+   as on shift per product, what was queued, and the `athena:auto` entries in the audit log.
+6. `off_hours.holding_reply: true` (#102), once Jev is on. FreeScout through `freescout_mcp` only saves drafts, so its
+   customers get no holding reply; the FreeScout API connector and Crisp do.
 
 ## AppSumo, through n8n
 

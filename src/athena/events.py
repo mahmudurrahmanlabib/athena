@@ -87,6 +87,8 @@ class Intake:
         self.dispatcher = dispatcher
         self.knowledge = knowledge
         self.interceptors: list[Callable[[InboundEvent], Awaitable[IngestResult | None]]] = []
+        # Whether a new case is acknowledged at once even with the SLA clock on (offhours.py: nobody is on shift)
+        self.acknowledge_now: Callable[[str | None], bool] = lambda product_id: False
         self._in_flight: set[str] = set()  # events being handled right now, by idempotency key
 
     async def ingest(self, ev: InboundEvent) -> IngestResult:
@@ -304,7 +306,7 @@ class Intake:
                 case.waiting_since = written
             if p.get("number") not in (None, ""):
                 case.external_number = str(p["number"])[:40]
-            case_id = case.id
+            case_id, product_id = case.id, case.product_id
             if not created and held is None:
                 # The customer spoke; anything scheduled or drafted before now may no longer fit.
                 for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending")):
@@ -319,7 +321,8 @@ class Intake:
         # Round 10 (D11): with the SLA clock on, the acknowledgment waits for the ticket's target (owner_sla.py), and
         # goes only if nobody has replied by then. Without it, as before: right away (once the event is recorded).
         # A managed inbound webhook (scope_bound) never sends: not even the templated ack, whose destination is a thread the sender named
-        if created and acknowledge and self.config.policy.auto_acknowledge and not self.config.feature("owner_sla") and not p.get("scope_bound"):
+        at_once = not self.config.feature("owner_sla") or self.acknowledge_now(product_id)  # alone mode: nobody to answer first
+        if created and acknowledge and self.config.policy.auto_acknowledge and at_once and not p.get("scope_bound"):
             result.then.append(lambda: self.dispatcher.acknowledge(case_id))
         return result
 

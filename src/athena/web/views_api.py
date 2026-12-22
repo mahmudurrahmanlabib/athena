@@ -71,7 +71,8 @@ LIST_LIMIT = 5
 
 
 # A draft's kind as a noun, for sentences ("Athena drafted a follow-up") and the Approvals filter.
-NOUNS = {"reply": ("reply", "Replies"), "followup": ("follow-up", "Follow-ups"), "ack": ("acknowledgment", "Acknowledgments"),
+NOUNS = {"reply": ("reply", "Replies"), "holding": ("holding reply", "Holding replies"),
+         "followup": ("follow-up", "Follow-ups"), "ack": ("acknowledgment", "Acknowledgments"),
          "community_reply": ("community reply", "Community replies"), "dev_issue": ("engineering issue", "Engineering issues"),
          "dev_issue_comment": ("issue comment", "Issue comments"), "action": ("action", "Actions"),
          "notice": ("customer notice", "Customer notices"), "resolution": ("resolution", "Resolutions"),

@@ -151,7 +151,10 @@ class Toolbox:
                 await athena.dispatcher.submit(draft)
                 return ToolOutcome(f"{name} is L{level} and needs human approval. Queued as draft {draft.id}; "
                                    f"it has NOT run. Continue with what you can do now.", queued_draft=draft.id)
-        return await self.run(tool, tool_input, ctx)
+        out = await self.run(tool, tool_input, ctx)
+        if not out.is_error:
+            athena.offhours.note_tool(tool, level, case_id, ctx)  # logged for the next shift while nobody is on one
+        return out
 
     async def run(self, tool: Tool, tool_input: dict[str, Any], ctx: ToolContext) -> ToolOutcome:
         try:
@@ -664,9 +667,17 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         repo = i.get("repo") or None
         if repo and repo not in _known_repos(athena, connector):  # a customer's message can't send an issue to any repo
             raise ValueError(f"{repo} isn't one of the repos Athena files in; leave repo out to use the connector's")
-        # A person approves before anything is filed (L3): a background run reads customer text, which can ask for an issue.
+        if (filed := athena.offhours.same_issue(i["case_id"], i["title"])) is not None:
+            return athena.offhours.link_issue(i["case_id"], filed, actor=ctx.actor)
+        title, body = i["title"], i["body"]
+        if athena.offhours.alone_on(i["case_id"]):  # it may be filed with no person reading it: no contact details or keys
+            from .connectors.chat_bot import private
+
+            title, body = private(title), private(body)
+        body += f"\n\nAthena case: {i['case_id']}" if athena.offhours.on and i["case_id"] not in body else ""
+        # A person approves before anything is filed (L3; L2 while nobody is on shift, offhours.py): a background run reads customer text, which can ask for an issue.
         draft = athena.dispatcher.create_draft(
-            kind="dev_issue", body=i["body"], subject=i["title"], case_id=i["case_id"], connector=connector,
+            kind="dev_issue", body=body, subject=title, case_id=i["case_id"], connector=connector,
             destination=repo, required_level=Level.CUSTOMER, created_by=ctx.actor,
             internal_summary="Engineering escalation", meta={"labels": i.get("labels") or [], **written_by(ctx)},
         )

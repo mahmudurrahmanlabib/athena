@@ -35,6 +35,7 @@ from .automation.levels import ActionLevels
 from .automation.n8n import N8nTools
 from .background import Background
 from .brain import Brain, BrainUnavailable, Listener, RunResult
+from .callback import Callback
 from .chatsetup import ChatSetup
 from .code_tools import CodeTools
 from .companions import wire as wire_companions
@@ -52,6 +53,7 @@ from .evals import EvalCapture
 from .events import InboundEvent, IngestResult, Intake
 from .feedback.service import Feedback
 from .github_links import GitHubLinks
+from .holding import HoldingReplies
 from .hybrid import HybridSearch
 from .identity import ConfigIdentityProvider, IdentityProvider, normalize_role
 from .inbound import InboundEndpoints
@@ -61,6 +63,7 @@ from .jev_triage import JevTriage
 from .knowledge import KnowledgeStore
 from .knowledge_repo import KnowledgeRepo
 from .learning import Learning
+from .offhours import OffHours
 from .onboarding import Onboarding
 from .overview import note_tick
 from .policy import Level, Policy
@@ -156,7 +159,10 @@ class Athena:
         self.inbound: InboundEndpoints | None = InboundEndpoints(self) if config.feature("inbound_webhooks") else None  # issue #78
         self.toolbox = Toolbox(self)
         self.levels = ActionLevels(self)  # per-product action levels; defaults until `features: {product_levels: true}`
-        self.dispatcher.level_for = self.levels.for_draft
+        self.offhours = OffHours(self)  # what runs, stalls and queues while nobody is on shift (features.off_hours)
+        self.dispatcher.level_for = self.offhours.draft_level  # the product's level (levels.for_draft), and alone mode's
+        self.dispatcher.auto_actor = self.offhours.auto_actor
+        self.intake.acknowledge_now = self.offhours.acknowledge_now
         self.dispatcher.action_executor = self.toolbox.execute_approved
         self.recheck = Rechecker(self)  # checking waiting approvals again (recheck.py)
         self.dispatcher.on_sent.append(self._after_sent)
@@ -212,6 +218,10 @@ class Athena:
         self.dispatcher.on_review.append(self.pager.on_review)  # an L5 action waiting for a person pages one
         # Alone mode: is anybody on shift for a product (coverage.py); answers nothing until `features: {off_hours: true}`
         self.alone = AloneMode(self)
+        self.holding = HoldingReplies(self, client)  # one checked holding reply per stalled case (off_hours.holding_reply)
+        self.dispatcher.send_guards.append(self.holding.guard)
+        self.callback = Callback(self)  # a customer writes again while their case is held or queued
+        self.dispatcher.on_review.append(self.offhours.on_review)
         self.pager.alone = self.alone.for_pager  # pager.page_l5 "alone" pages only while nobody covers the product
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
@@ -318,6 +328,8 @@ class Athena:
         if result.deduped or result.failed:
             return
         try:
+            if event.event_type == "case.message.received" and result.case_id and not result.created:
+                await self.callback.on_message(result.case_id)  # after a holding reply, or while a draft is queued
             if event.event_type == "web.changed":
                 self.upkeep.on_web_changed(event.payload.get("url"))  # a docs page a source holds is re-crawled now
             if event.event_type == "release.published":
@@ -382,6 +394,9 @@ class Athena:
         ok, coverage = await self._step("coverage", self.alone.tick)  # coverage.changed when a product goes alone or covered
         if ok and coverage is not None:
             stats["coverage"] = coverage
+        ok, shift = await self._step("shift_start", self.offhours.tick)  # settle the queue; cards for products covered now
+        if ok and shift is not None:
+            stats["shift_start"] = shift
         await self._step("daily_briefing", self._maybe_daily_briefing)
         ok, digest = await self._step("weekly_digest", lambda: adoption.tick(self))  # features.weekly_digest, Mondays
         if ok and digest is not None:

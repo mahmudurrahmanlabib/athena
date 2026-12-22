@@ -232,8 +232,8 @@ Behind `features: {off_hours: true}` (`src/athena/coverage.py`, issue #98). Nobo
 168 hours in a week. In those hours Athena is alone, and the action level decides what she does (the `off_hours:`
 block): L0 to L2 run on their own (`auto_upto_level`), L3 and L4 stall, with one holding reply per case, and wait in a
 queue for the next person on shift (`stall_levels`, `holding_reply`, `one_holding_per_case`), and L5 calls a person
-now (`page_level`, with the pager's `page_l5: alone`). This part knows when Athena is alone and keeps the queue; the
-holding reply, the stall and the shift-start cards build on it.
+now (`page_level`, with the pager's `page_l5: alone`). `coverage.py` knows when Athena is
+alone, `queue.py` keeps what waits, and `offhours.py`, `holding.py` and `callback.py` act on it.
 
 - **Per product.** Athena is alone for a product while nobody who covers it is inside their working hours. Who covers
   it: the people in `off_hours.cover` for its slug when set; else the people assigned to it (directly or by a team) and
@@ -251,6 +251,23 @@ holding reply, the stall and the shift-start cards build on it.
 - **The queue for the next shift** (`queued_actions`, `src/athena/queue.py`): what Athena held while alone, one open
   row per case and kind, each with its level, draft or tool call, priority and reason. People see it highest level
   first (L5, L4, L3), then by priority, then oldest; each row goes pending → shown → done or withdrawn.
+- **L0 to L2 run on their own** (#104). The acknowledgment goes at intake even with the SLA clock on (it still needs
+  `policy.auto_acknowledge`). An engineering issue, L3 while someone is on shift, is filed at L2: contact details and
+  keys are taken out first, and a problem already filed for the same product is linked instead of filed again. A level
+  a lead set for the product wins, and no customer message in the model's words is ever lowered. Each automatic step
+  is in the audit log as `athena:auto`.
+- **One holding reply** (#102). When an L3 or L4 step stalls, the customer gets one short reply in the product's voice.
+  The writer has no tools. Code and Jev check that it promises nothing, gives no time, claims no fix and asks for
+  nothing. A failed check gets one rewrite; a second failure, or Jev being unavailable, sends the fixed L2
+  acknowledgment instead (not twice). Unchecked text is never sent. The customer still counts as waiting. A
+  channel that only saves drafts (FreeScout through `freescout_mcp`) gets none: it would not reach the customer.
+- **Shift start** (#103). When someone comes on shift, each waiting case is one card: what the customer wrote, the
+  holding reply they got, then every waiting draft with its Approve and Reject. L5 first, then L4, then L3 by waiting
+  time, at most 10 per product and tick. The morning page and the daily briefing count what ran, was held and waits.
+- **The callback** (#106). A held or queued customer writes again, on any channel, and Jev says what the message is.
+  *Chasing*: the queued draft stays, moves up, and no second holding reply goes out. *New information*, or no clear
+  answer: the old draft is withdrawn and the case is worked again. *Risk* (security, data, legal): a person is paged
+  now, or the team is told when the pager is off.
 - **Off** (the default, or `off_hours.enabled: false`): every product counts as covered, nothing changes, and the
   pager's `page_l5: alone` pages nobody.
 

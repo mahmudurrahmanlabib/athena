@@ -161,7 +161,7 @@ class Turn:
     draft: bool = False  # a reply someone is still writing (FreeScout keeps it as a draft thread)
 
 
-HOLDING_KINDS = ("ack",)  # what Athena sends to hold a customer, not to answer them (D11)
+HOLDING_KINDS = ("ack", "holding")  # what Athena sends to hold a customer, not to answer them (D11)
 
 
 def holding_ids(db: Any, source: str, thread_ref: str) -> set[str]:
@@ -898,6 +898,7 @@ class FreeScoutMcp(Connector):
 
     type = "freescout_mcp"
     capabilities = frozenset({"intake", "deliver", "tools"})
+    reaches_customer = False  # save_draft: a person sends it from FreeScout
     adds_signature = True  # the agent sends the saved draft from FreeScout, which signs it
 
     def __init__(self, *args: Any, **kwargs: Any):

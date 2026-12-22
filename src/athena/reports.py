@@ -100,6 +100,8 @@ def daily_briefing(athena: Athena, *, scope: Scope | None = None) -> str:
     lines = [f"Athena daily briefing — {now():%Y-%m-%d}"]
     lines.append(f"New cases (24h): {m['new_customer_cases']} · resolved: {m['resolved']} · "
                  f"pending approvals: {m['pending_approvals']} · follow-ups due: {m['followups_due_24h']}")
+    if line := athena.offhours.overnight_line(athena.offhours.overnight(now() - timedelta(days=1), scope)):
+        lines.append(line)
     if m["open_incidents"]:
         lines.append("Open incidents: " + "; ".join(f"{i['id']} {i['title']} ({i['status']})" for i in m["open_incidents"]))
     if urgent:

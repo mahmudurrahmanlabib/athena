@@ -6,6 +6,9 @@ The floor is enforced here, not in the UI:
 - Privileged and restricted actions (L4, L5) can only be raised. A lead can't turn a refund into a one-reviewer L3, or an
   L5 deletion into anything less. L5 means Athena calls a person (connectors/pager.py); that person approves it
   (policy.restricted_reviewers; unset: 1 with features.pager, 2 without it).
+- Two exceptions, only while alone mode is on and nobody is on shift (features.off_hours): a `holding` reply goes out at L2
+  once Jev checked it makes no promise and gives no time (holding.py, one per case), and an engineering issue is filed at
+  L2 (offhours.py). A level a lead set for the product still wins over both.
 - Routine internal work below the approval line can move freely between L0 and L5.
 """
 
@@ -29,6 +32,7 @@ DRAFT_DEFAULTS = {
     "ack": Level.TEMPLATED, "survey": Level.TEMPLATED, "dev_issue": Level.CUSTOMER, "notice": Level.TEMPLATED,
     "reply": Level.CUSTOMER, "info_request": Level.CUSTOMER, "resolution": Level.CUSTOMER, "followup": Level.CUSTOMER,
     "community_reply": Level.CUSTOMER, "review_invite": Level.CUSTOMER, "no_reply": Level.CUSTOMER,
+    "holding": Level.TEMPLATED,
 }
 
 

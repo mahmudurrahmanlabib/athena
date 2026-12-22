@@ -29,10 +29,12 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("athena.dispatch")
 
-CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "community_reply", "survey")
+CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "holding", "community_reply", "survey")
 # Customer messages that answer what the customer is waiting on (round 10, helpdesk.py): sending one ends the wait, and
 # one is never sent once a teammate has answered in the helpdesk. An acknowledgment or a survey answers nothing.
 ANSWER_KINDS = ("reply", "info_request", "resolution", "community_reply")
+# Customer messages that hold the customer without answering them: the wait and its clocks go on (round 10 D11, holding.py).
+HOLDING_KINDS = ("ack", "holding")
 # Customer messages that are meant for a closed case (a review invite goes out when a case closes).
 AFTER_CLOSE_KINDS = ("review_invite",)
 # features.recheck_approvals: a draft withdrawn by a check, a dismissal, a resolve or a close keeps status "superseded"
@@ -64,6 +66,7 @@ NOTICE_KINDS = (
     "ready_to_close",    # follow-ups done, the customer is quiet: a person closes it (closing.py); chat bots add a Close button
     "page",              # an L5 page nobody acknowledged: the whole team is told (connectors/pager.py)
     "eval_report",       # a replay report waiting for a person's approval (evals.py)
+    "shift_start",       # a case that waited while nobody was on shift, shown to whoever comes on (offhours.py)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
 # The team notice outbox (db_notices.py). A channel that failed CIRCUIT_AFTER times in a row isn't tried with every new
@@ -115,6 +118,9 @@ class Dispatcher:
         self.action_executor: Callable[[dict[str, Any], Draft], Awaitable[str]] | None = None
         # (kind, product_id, default level) -> the level a new draft gets (automation.levels: per-product overrides)
         self.level_for: Callable[[str, str | None, int], int] | None = None
+        # Who an automatic send is recorded as (offhours.py: athena:auto while nobody is on shift); None: the policy
+        self.auto_actor: Callable[[Draft], str | None] | None = None
+        self.send_guards: list[Callable[[Draft], None]] = []  # each may raise DispatchError right before a send (holding.py)
         self.on_sent: list[Callable[[Draft], Awaitable[None]]] = []
         self.on_review: list[Callable[[Draft], Awaitable[Any]]] = []  # a draft went to reviewers (autosend.py)
         self.on_reject: list[Callable[[Draft, str, str], Awaitable[Any]]] = []  # (draft, person, reason): evals.py
@@ -181,7 +187,8 @@ class Dispatcher:
         """Auto-execute what policy allows; route the rest to reviewers."""
         if not self.policy.needs_human(draft.required_level):
             try:
-                await self.execute(draft.id, actor="policy")
+                actor = (self.auto_actor(draft) if self.auto_actor is not None else None) or "policy"
+                await self.execute(draft.id, actor=actor, strict_helpdesk_check=draft.kind == "holding")
             except DispatchError as e:
                 log.warning("auto-dispatch of %s failed: %s", draft.id, e)
         else:
@@ -507,7 +514,7 @@ class Dispatcher:
         raise instead of letting the send go ahead (auto-send, where no person is looking)."""
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
-            if d is None or d.kind not in ANSWER_KINDS or not d.case_id:
+            if d is None or d.kind not in (*ANSWER_KINDS, "holding") or not d.case_id:
                 return None
             case = s.get(Case, d.case_id)
             if case is None or not has_reply_channel(case.thread_ref, case.meta):
@@ -567,6 +574,8 @@ class Dispatcher:
                 raise DispatchError(f"draft is {d.status}")
             self._verify_authorization(s, d)
             self._check_channel(s, d)
+            for guard in self.send_guards:
+                guard(d)
             case = s.get(Case, d.case_id) if d.case_id else None
             if case is not None and case.status == "closed" and d.kind in CUSTOMER_KINDS:
                 if d.status == "approved" and self.config.feature("recheck_approvals"):
@@ -641,7 +650,7 @@ class Dispatcher:
                                   author=f"athena ({actor})", body=d.body, connector=d.connector, external_id=o.provider_ref))
                 if kind in CUSTOMER_KINDS:
                     case.last_outbound_at = now()
-                    if kind != "ack" or not self.config.feature("owner_sla"):
+                    if kind not in HOLDING_KINDS or not self.config.feature("owner_sla"):
                         # round 10 (D11): an acknowledgment holds the customer; only an answer is a first response
                         case.first_response_at = case.first_response_at or now()
                     # "Draft waiting" stays while another draft still waits; withdrawing the older ones (below) takes

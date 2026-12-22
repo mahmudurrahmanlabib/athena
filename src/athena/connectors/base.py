@@ -72,6 +72,8 @@ class Connector:
     feature: ClassVar[str | None] = None
     # False for public threads (marketplace Q&A): they get a real answer, never an automatic acknowledgment.
     auto_acknowledge: ClassVar[bool] = True
+    # False: deliver() leaves the text for a person to send (a helpdesk draft), so nothing reaches the customer by itself
+    reaches_customer: ClassVar[bool] = True
     # True where the helpdesk adds its own signature below every reply (FreeScout): drafts for it end with the closing
     # line and no name (product_voice.py). A connector's `adds_signature` setting overrides its kind.
     adds_signature: ClassVar[bool] = False
