@@ -25,16 +25,20 @@ MAX_CLAIM = 220  # characters of one claim on a chat card
 MAX_SOURCE = 80
 MAX_LINK = 500  # a longer address stays in the console: cut, it would lead somewhere else
 MAX_LABEL = 60
+MAX_READ = 3000  # characters of one field: hiding contact details in more than this would hold up the card
 _MORE = 70  # room kept for the "and N more" line
 
 # Characters that show nothing but aren't in the "format" category: fillers, variation selectors, blank braille.
 _UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]")
-_JOINERS = re.compile(r"(?<=[\x00-\x7f])[\u200c\u200d]+|[\u200c\u200d]+(?=[\x00-\x7f])")
+_JOINERS = re.compile(r"(?<=[\x00-\x7f])[\u200c\u200d]+|(?<![\u200c\u200d])[\u200c\u200d]+(?=[\x00-\x7f])")
+_DASHES = re.compile("[\u2010-\u2015\u2212]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 _ADDRESS = re.compile(r"https?://\S+", re.I)
 _OTHER_SCHEME = re.compile(r"(?i)\b(?!https?:)([a-z][a-z0-9+.-]*:)(?=//)")
 _HOST = re.compile(r"[a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_])?\.?")
 _KB_ID = re.compile(r"\bkb_[0-9a-f]+")
 _LEFT_OUT = "[link left out]"
+_TOO_LONG = "(too long to show here)"
 
 Hide = Callable[[str], str]
 
@@ -55,15 +59,17 @@ def clean(text: Any) -> str:
     """One line without control, invisible or text-reversing characters. The joiners Bengali and Persian need stay."""
     kept = "".join(" " if (kind := unicodedata.category(c)) == "Cc" else "" if kind == "Cs" or (kind == "Cf" and c not in "\u200c\u200d") else c
                    for c in str(text or ""))
-    return " ".join(_JOINERS.sub("", _UNSEEN.sub("", kept)).split())
+    line = " ".join(_JOINERS.sub("", _UNSEEN.sub("", kept)).split())
+    return line if line.strip("\u200c\u200d ") else ""
 
 
 def _folded(text: Any) -> str:
-    """clean() for text that leaves the console, with look-alike forms (＠, １) made plain and marks stacked on ASCII dropped:
-    both would keep an address readable to people and unseen by `hide`."""
+    """The text as `hide` should read it: look-alike forms (＠, １, –) made plain, and marks stacked on a letter dropped. All of
+    them keep an address readable to people and unseen by `hide`. It changes meaning too (2³² becomes 232), so it is shown
+    only when it uncovers something to hide."""
     out = ""
-    for c in clean(unicodedata.normalize("NFKC", clean(text))):
-        if not (out and out[-1].isascii() and unicodedata.category(c) in ("Mn", "Me")):
+    for c in clean(_DASHES.sub("-", unicodedata.normalize("NFKC", clean(text)))):
+        if unicodedata.category(c) not in ("Mn", "Me") or not (out and out[-1].isascii() or unicodedata.combining(c) >= 200):
             out += c
     return out
 
@@ -74,8 +80,8 @@ def clip(text: str, limit: int) -> str:
         return text
     kept = text[:limit - 1]
     start = kept.rfind(" ") + 1
-    if start and "." in text[start:].split(" ", 1)[0]:
-        kept = kept[:start]
+    if "." in text[start:].split(" ", 1)[0]:
+        kept = kept[:start] if start else re.sub(r"[!-~]+$", "", kept)  # no space before it: only the address goes
     return kept.rstrip() + "…"
 
 
@@ -95,6 +101,8 @@ def web_link(url: Any, hide: Hide = as_is) -> tuple[str, str] | None:
     readings = {url}
     for _ in range(3):  # encoded more than once, and "+" is a space in a query
         readings |= {decode(x) for x in readings for decode in (unquote, unquote_plus)}
+    readings |= {re.sub(r"(?<=[\d)])\+", " ", x) for x in readings}  # +880+1712-345678: the first "+" is part of the number
+    readings |= {_CONTROL.sub("", x) for x in readings}
     if any(hide(seen) != seen for seen in map(_folded, readings)):
         return None
     site = host + (f":{port}" if port is not None else "")
@@ -125,7 +133,12 @@ def _outside(text: Any, hide: Hide, limit: int) -> str:
             return _LEFT_OUT
         return m.group(0) if (urlsplit(given).hostname or "").isascii() else link[0] + m.group(0)[len(given):]
 
-    said = _OTHER_SCHEME.sub("\\1\u200b", hide(_ADDRESS.sub(address, _folded(text))))
+    said = clean(text)
+    if len(said) > MAX_READ:
+        return _TOO_LONG
+    if hide(folded := _folded(said)) != folded:
+        said = folded
+    said = _OTHER_SCHEME.sub("\\1\u200b", hide(_ADDRESS.sub(address, said)))
     return clip(said, limit).replace("@", "@\u200b")
 
 
@@ -147,7 +160,7 @@ def _row(item: Any, hide: Hide, *, console: bool = False) -> Shown | None:
     if view["url"] == view["text"] and (link or not console):
         text = ""  # the line is only an address: shown as the link, or as "link left out"
     claim, source = (clean(text), clean(source)) if console else (_outside(text, hide, MAX_CLAIM), _outside(source, hide, MAX_SOURCE))
-    left_out = bool(given) and link is None
+    left_out = bool(clean(given)) and link is None
     return Shown(claim, source, link, view["checked"], left_out) if claim or source or link or left_out else None
 
 
@@ -167,6 +180,8 @@ def lines(evidence: Any, *, hide: Hide, limit: int, plain: Callable[[str], str] 
     out: list[str] = []
     left = limit - _MORE
     for row in found[:ON_CARDS]:
+        if row is found[-1]:
+            left += _MORE  # nothing comes after it, so "and N more" needs no room
         state = {True: "Checked: ", False: "Not checked: "}.get(row.checked, "")  # type: ignore[arg-type]
         text = bullet + state + plain(row.claim)
         if row.source:

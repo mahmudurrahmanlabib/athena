@@ -94,7 +94,7 @@ class Mattermost(ChatBot):
         summary, body = self.card_text(draft)
         edit = f"\n\n[Edit in console]({draft['console_url']})" if draft.get("console_url") else ""
         body = body[:4000]
-        room = 7000 - len(body) - len(edit)  # the reply and the way to the console have their room first
+        room = max(6998 - len(body) - len(edit), 1)  # the reply and the way to the console have their room first
         text = f"{summary if len(summary) <= room else summary[:room - 1] + '…'}\n\n{body}{edit}"
         attachment: dict[str, Any] = {"fallback": self.headline(draft), "text": text}
         if found := self.evidence_block(draft, 3000):  # its own field, below the text: long evidence can't cut the reply

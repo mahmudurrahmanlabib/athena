@@ -4,6 +4,7 @@ often a customer's, so it is hidden, escaped and cut like nothing else on the ca
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import pytest
@@ -254,6 +255,8 @@ async def test_the_web_card_shows_the_same_evidence_and_names_each_links_site(de
 
 
 @pytest.mark.parametrize("link", ["https://crm.example.com/s?q=%2B880+1712-345678", "https://crm.example.com/s?q=(555)+123-4567",
+                                  "https://crm.example.com/s?q=+880+1712-345678", "https://crm.example.com/s?q=%2B880%2B1712-345678",
+                                  "https://crm.example.com/s?q=+44+20+7946+0958", "https://crm.example.com/?q=priya%00%40example.com",
                                   "https://crm.example.com/s?q=%252B880%2B1712-345678", "https://crm.example.com/?q=priya@\u034fexample.com",
                                   "https://crm.example.com/?q=priya%40%CD%8Fexample.com", "https://crm.example.com/?q=priya%EF%BC%A0example.com"])
 async def test_a_link_with_contact_details_written_another_way_is_left_out(desk, link):
@@ -262,7 +265,8 @@ async def test_a_link_with_contact_details_written_another_way_is_left_out(desk,
 
 
 @pytest.mark.parametrize("odd", ["priya@\u034fexample.com", "priya@\ufe0fexample.com", "priya\uff20example.com", "priya@e\u0332xample.com",
-                                 "priya@\u3164example.com", "+880 1712\u034f-345678", "sk-ant-\u034f12345678901234567890"])
+                                 "priya@\u3164example.com", "+880 1712\u034f-345678", "sk-ant-\u034f12345678901234567890",
+                                 "priya@e\u0301\u0332xample.com", "+880 1712\u2013345678"])
 async def test_characters_that_split_an_address_only_for_the_computer_do_not_save_it(desk, odd):
     for app, shown in (await cards(desk, draft(desk, [f"See {odd} now", {"claim": "x", "source": odd}]))).items():
         assert not any(part in shown for part in ("priya", "xample.com now", "xample.com)", "345678")), (app, ascii(shown))
@@ -337,3 +341,36 @@ async def test_the_number_in_the_title_counts_a_link_that_was_left_out_and_says_
     for app, shown in (await cards(desk, d)).items():
         assert shown.count("• ") == 3 and shown.count("• link left out") == shown.count("left out") == 2, (app, shown)
     assert "Evidence (3)" in slack(desk, d)[2]["text"]["text"]
+
+
+@pytest.mark.parametrize("words", ["2³² bytes, 10⁻³ s, 1½ hours…", "Guarani g\u0303", "১০–১২ মে"])
+def test_numbers_and_letters_keep_their_meaning_when_there_is_nothing_to_hide(words):
+    assert evidence.lines([words], hide=private, limit=500) == ["• " + words]
+
+
+async def test_an_address_with_no_space_before_it_is_never_cut(desk):
+    host = "https://" + "a" * 62 + ".evil.com.trusted.example"
+    long = "https://" + ".".join(x * 60 for x in "abc") + "." + "x" * 19 + ".evil.com.trusted.example ok"
+    for app, shown in (await cards(desk, draft(desk, [{"claim": "Seen", "source": host}, long, "গ" * 200 + long]))).items():
+        assert "evil" not in shown and "গগগ" in shown, app
+
+
+def test_very_long_evidence_does_not_hold_up_the_card():
+    started = time.monotonic()
+    for text in ("\u200c" * 50_000, "\u200c" * 50_000 + "অ", "a" * 50_000):
+        assert len(evidence.lines([text, "Fixed"], hide=private, limit=900)) <= 2
+    assert time.monotonic() - started < 5  # it took minutes
+    assert evidence.lines(["a" * 50_000], hide=private, limit=900) == ["• (too long to show here)"]
+
+
+def test_a_short_item_is_shown_even_when_little_room_is_left():
+    assert evidence.lines(["a"], hide=private, limit=55) == ["• a"]
+    assert evidence.lines(["a", "b" * 100], hide=private, limit=100) == ["• a", "…and 1 more in the console"]
+
+
+def test_an_item_with_nothing_to_show_is_not_counted():
+    assert evidence.count(["\u200c", {"claim": " ", "link": "  "}, "Fixed"]) == 1
+
+
+def test_a_full_mattermost_card_stays_within_its_limit(desk):
+    assert len(mattermost(desk, draft(desk, ["a"], body="[" * 2000, note="[]" * 2000))["text"]) <= 7000
