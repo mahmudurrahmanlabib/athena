@@ -23,7 +23,7 @@ from athena import permissions
 from athena.accounts import ROLE_MAX_LEVEL, NotAllowed
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent
-from athena.identity import SEE_ALL_ROLES, Principal, read_only, sees_all
+from athena.identity import CLI, SEE_ALL_ROLES, Principal, read_only, sees_all
 from athena.runtime import Athena
 from athena.scope import scope_for
 from athena.tooling import ToolContext
@@ -59,7 +59,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     for email, role, name in (("ada@example.com", "admin", "Ada Lovelace"), ("kim@example.com", "lead", "Kim Park"),
                               ("sam@example.com", "engineer", "Sam Rivera"), ("vic@example.com", "viewer", "Vic Stone"),
                               ("eve@example.com", "engineer", "Eve Moss")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)
         a.accounts.change_password(user.id, temp, PW)
     access_mod.set_user_projects(a.db, "sam", [_pid(a, "klasio")], by="test")
     return a

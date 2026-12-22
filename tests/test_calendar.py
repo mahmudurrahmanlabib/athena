@@ -17,6 +17,7 @@ from athena import calendar as cal
 from athena.connectors.chat_bot import ChatBot
 from athena.db import TeamMember, now
 from athena.db_everyday import CalendarEvent, CalendarSource
+from athena.identity import CLI
 from athena.profile import get_profile, update_profile
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -52,7 +53,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
 
 @pytest.fixture
 def sam(athena):
-    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", name="Sam Rivera", by="test")
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", name="Sam Rivera", by=CLI)
     athena.accounts.change_password(user.id, temp, GOOD)
     return user
 

@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..db import Case, Message, now
 from ..db_automation import N8nTool
-from ..identity import normalize_role
+from ..identity import ATHENA_YAML, GONE_WORDS, actor_role
 from ..policy import Level
 from ..redact import redact
 from ..tooling import Tool, ToolContext
@@ -110,8 +110,11 @@ class N8nTools:
             return s.get(N8nTool, tool_id)
 
     def _not_admin(self, actor: str) -> bool:
-        who = self.athena.identity.get(actor)
-        return who is not None and normalize_role(who.role) != "admin"
+        """Whether `actor` is held to a Lead's rules; an account that is gone changes no tool at all."""
+        role = actor_role(self.athena.identity, actor)
+        if role is None:
+            raise N8nError(GONE_WORDS)
+        return role != "admin"
 
     def _secret_stays(self, fields: dict[str, Any], existing: N8nTool | None) -> None:
         """Anyone but an Admin: a tool's secret is sent to its URL, so only an Admin gives a tool a secret (new, changed,
@@ -124,7 +127,7 @@ class N8nTools:
             raise N8nError(f"url: Only Admins move a workflow tool that sends a secret ({env}): the secret goes with it")
 
     def delete(self, row: N8nTool, *, actor: str) -> None:
-        if row.secret_env and self._not_admin(actor):  # deleting it is half of making it again somewhere else
+        if self._not_admin(actor) and row.secret_env:  # deleting it is half of making it again somewhere else
             raise N8nError(f"Only Admins remove a workflow tool that sends a secret ({row.secret_env})")
         with self.db.session() as s:
             s.delete(s.get(N8nTool, row.id))
@@ -191,7 +194,7 @@ class N8nTools:
                 if existing is not None and self._validate(data, keep_env=existing.secret_env) == _as_dict(existing):
                     names.append(data["name"])
                     continue  # unchanged: no audit row on every start
-                self.save(data, actor="athena.yaml", existing=existing)
+                self.save(data, actor=ATHENA_YAML, existing=existing)
                 names.append(data["name"])
             except N8nError as e:
                 log.warning("automation.n8n.workflows %s: %s", data["name"], e)

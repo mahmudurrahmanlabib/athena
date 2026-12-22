@@ -19,6 +19,7 @@ from athena import access as access_mod
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent
 from athena.db_accounts import User
+from athena.identity import CLI
 from athena.profile import get_profile, update_profile
 from athena.runtime import Athena
 from athena.scope import scope_for
@@ -45,7 +46,7 @@ def _athena(tmp_path, monkeypatch, **features) -> Athena:
     a.accounts.hasher = FAST
     for email, role, name in (("ada@example.com", "admin", "Ada Lovelace"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("tom@example.com", "viewer", "Tom Becker"), ("kim@example.com", "lead", "Kim Park")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)
         a.accounts.change_password(user.id, temp, PW)
     return a
 
@@ -482,7 +483,7 @@ def test_access_page_sets_temporary_password_hours_and_gravatar(athena, ada):
     assert r.status_code == 200
     s = athena.accounts.settings()
     assert s.temp_password_hours == 24 and s.gravatar_lookup is False and s.totp_allowed
-    athena.accounts.create(email="new@example.com", role="viewer", by="ada")
+    athena.accounts.create(email="new@example.com", role="viewer", by=CLI)
     assert "(24 hours)" in ada.post("/settings/users", data={"token": token, "email": "two@example.com", "role": "viewer"}).text
 
 

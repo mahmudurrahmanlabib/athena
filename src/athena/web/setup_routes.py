@@ -29,7 +29,7 @@ from ..config import McpServerConfig
 from ..config_layer import PROVIDER_KEY_ENV
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, parse
 from ..db import now
-from ..identity import ROLES, Principal, normalize_role
+from ..identity import ROLES, SETUP, Principal, normalize_role
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
 from ..setup import KNOWN_MODELS, STEPS, WIZARD, WIZARD_IDS, announce_token
@@ -382,7 +382,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             domains = parse_domains(data.get("allowed_domains", ""))
             if domains and data.get("email", "").strip().lower().rsplit("@", 1)[-1] not in domains:
                 raise AccountError("your own email must use one of the allowed domains")
-            user, _ = accounts.create(email=data.get("email", ""), name=data.get("name", ""), role="admin", by="setup",
+            user, _ = accounts.create(email=data.get("email", ""), name=data.get("name", ""), role="admin", by=SETUP,
                                       password=data.get("password"), source="setup", must_change=False)
             if domains:
                 accounts.update_settings({"allowed_email_domains": domains}, by=user.id)

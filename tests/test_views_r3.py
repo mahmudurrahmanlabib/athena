@@ -19,6 +19,7 @@ from athena.db import AgentRun, Case, Incident, Knowledge, now
 from athena.db_accounts import User
 from athena.db_goals import Goal
 from athena.events import InboundEvent
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -45,7 +46,7 @@ def build(tmp_path: Any, **features: bool) -> Athena:
     athena = Athena(cfg, client=FakeClient([]))
     athena.accounts.hasher = FAST
     for email, role, name, project in PEOPLE:
-        user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, name=name, by=CLI)
         athena.accounts.change_password(user.id, temp, PW)
         if project:
             set_user_projects(athena.db, user.id, [athena.products.resolve(project).id], by="test")

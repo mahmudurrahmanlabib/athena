@@ -29,6 +29,7 @@ from athena.access import set_user_projects
 from athena.agent_setup import step_state
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent, Draft
+from athena.identity import CLI
 from athena.profile import get_profile
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -211,7 +212,7 @@ def athena(tmp_path, monkeypatch, fake) -> Athena:
     ids = {}
     for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("priya@example.com", "engineer", "Priya Shah"), ("eli@example.com", "viewer", "Eli Viewer")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
         ids[name.split()[0].lower()] = user.id
     products = {p.slug: p.id for p in a.products.all()}

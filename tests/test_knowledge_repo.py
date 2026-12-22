@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent, Knowledge, now
 from athena.db_sources import ProductSource, SourcePage
+from athena.identity import CLI
 from athena.knowledge_repo import NS, clean_folder, copy_of, parse, render
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -403,7 +404,7 @@ def console(tmp_path, monkeypatch) -> tuple[Athena, FakeGitHub, ProductSource]:
     athena, gh, src = setup(tmp_path, store=False, flags={"accounts": True})
     athena.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role in (("ada@example.com", "admin"), ("nadia@example.com", "lead"), ("vic@example.com", "viewer")):
-        user, temp = athena.accounts.create(email=email, role=role, name=email.split("@")[0].capitalize(), by="test")
+        user, temp = athena.accounts.create(email=email, role=role, name=email.split("@")[0].capitalize(), by=CLI)
         athena.accounts.change_password(user.id, temp, GOOD)
 
     async def no_sync(source_id: str, *, actor: str = "athena") -> Any:  # saving settings starts a sync; not here

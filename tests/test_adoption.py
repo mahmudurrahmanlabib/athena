@@ -16,6 +16,7 @@ from athena.ai_connections import AIConnection
 from athena.config import BaselineConfig, ConnectorConfig, Reviewer
 from athena.db import AgentRun, Approval, AuditEvent, Case, Draft, now
 from athena.db_accounts import LoginEvent, UserSession
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -131,7 +132,7 @@ def test_an_admin_sees_the_adoption_block_and_an_engineer_does_not(tmp_path, mon
     athena, _, _ = seeded(tmp_path, features={"accounts": True})
     athena.accounts.hasher = FAST
     for email, role in (("ada@example.com", "admin"), ("eli@example.com", "engineer"), ("lou@example.com", "lead")):
-        user, temp = athena.accounts.create(email=email, role=role, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, by=CLI)
         athena.accounts.change_password(user.id, temp, PW)
     seen = {}
     for who in ("ada", "lou", "eli"):

@@ -51,6 +51,7 @@ from .config import (
     override_location,
     read_env_file,
 )
+from .identity import GONE_WORDS
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -688,8 +689,9 @@ class ConfigLayer:
         self.error: str | None = config._override_error
         self._yaml_error: str | None = None
         self._version: tuple[tuple[Any, ...], str] | None = None
-        # Whether a write by this person is held to lead_refusal (anyone but an Admin); set by Athena, which knows people.
-        self.restricted: Callable[[str], bool] | None = None
+        # The role a person acts with right now (identity.actor_role), None for an account that is gone; set by Athena,
+        # which knows people. A layer used on its own (no Athena) has only its caller to answer to.
+        self.role_of: Callable[[str], str | None] = lambda by: "admin"
 
     # ----- reading ---------------------------------------------------------------------------------------------------
 
@@ -812,7 +814,10 @@ class ConfigLayer:
         literal secrets moved from YAML into .env."""
         env = dict(env or {})
         over = copy.deepcopy(over)
-        if self.restricted is not None and self.restricted(by):  # before secrets move to .env: they'd look like new ${VAR}s
+        role = self.role_of(by)
+        if role is None:
+            raise NotAllowed(GONE_WORDS)
+        if role != "admin":  # before secrets move to .env: they'd look like new ${VAR}s
             base, current = self.read_base(), self.read_override()
             # Both merged as if the override were on: what an Admin turns on later is checked now.
             why = ENABLED_WORDS if self.enabled(current) != self.enabled(over) else lead_refusal(
@@ -823,7 +828,7 @@ class ConfigLayer:
         over = _prune(over)
         meta = over.get(DASHBOARD_KEY) if isinstance(over.get(DASHBOARD_KEY), dict) else {}
         meta = {"enabled": meta.get("enabled", True) is not False,
-                "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "updated_by": by}
+                "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "updated_by": str(by)}
         ordered = {DASHBOARD_KEY: meta}
         for name in Config.model_fields:
             if name in over:
@@ -847,7 +852,7 @@ class ConfigLayer:
                   "# beside this file. Turn the whole file off with _dashboard: {enabled: false}.\n")
         body = yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, default_flow_style=False, width=120)
         atomic_write(self.override_file, header + body, 0o600)
-        if self.restricted is None or not self.restricted(by):  # an Admin's (or the operator's) settings are the trusted ones
+        if role == "admin":  # an Admin's (or the operator's) settings are the trusted ones
             atomic_write(self.trusted_file, json.dumps(trust_of(merge_config(self.read_base(), ordered))), 0o600)
         for k, v in env.items():  # this process sees them now; a restart reads the files again
             if v is None:

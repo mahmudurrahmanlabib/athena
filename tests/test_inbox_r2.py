@@ -21,6 +21,7 @@ from athena.db import Case, Draft, Incident, Outbound, ScheduledJob, now
 from athena.db_accounts import User
 from athena.db_autosend import AutoSend
 from athena.events import InboundEvent
+from athena.identity import CLI
 from athena.inbox_stats import LIVE_CHAT, QUERY, TICKET, channel_kind, classify, connector_types, inbox_stats, kind_of, open_cases, type_of
 from athena.runtime import Athena
 from athena.web import charts
@@ -50,7 +51,7 @@ def build(tmp_path: Any, *, accounts: bool = True, **features: bool) -> Athena:
     if accounts:
         athena.accounts.hasher = FAST
         for email, role, name, project in PEOPLE:
-            user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")
+            user, temp = athena.accounts.create(email=email, role=role, name=name, by=CLI)
             athena.accounts.change_password(user.id, temp, PW)
             if project:
                 set_user_projects(athena.db, user.id, [athena.products.resolve(project).id], by="test")
@@ -300,7 +301,7 @@ def seeded(tmp_path: Any, **features: bool) -> Athena:
     with athena.db.session() as s:
         inc = s.scalars(select(Incident)).one()
         s.get(Case, b).incident_id = inc.id
-    user, _ = athena.accounts.create(email="new@example.com", role="engineer", name="Nadia Islam", by="test")
+    user, _ = athena.accounts.create(email="new@example.com", role="engineer", name="Nadia Islam", by=CLI)
     with athena.db.session() as s:
         s.get(User, user.id).temp_password_at = now() - timedelta(hours=60)
     assert a

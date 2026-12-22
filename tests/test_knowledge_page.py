@@ -13,6 +13,7 @@ from sqlalchemy import select
 from athena.db import Knowledge, Product
 from athena.db_everyday import KnowledgeVersion
 from athena.db_sources import ProductSource
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 from athena.web.knowledge import reads_like_instructions
@@ -30,7 +31,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("nadia@example.com", "lead", "Nadia Karim"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("vic@example.com", "viewer", "Vic Viewer")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)
         a.accounts.change_password(user.id, temp, GOOD)
     a.products.sync(["Klasio"])
     return a
@@ -331,7 +332,7 @@ def test_the_list_is_the_picked_products_knowledge(lead, athena, klasio):
 
 
 def test_an_admin_places_unassigned_knowledge_in_a_product(athena, klasio):
-    user, temp = athena.accounts.create(email="ada@example.com", role="admin", name="Ada Admin", by="test")
+    user, temp = athena.accounts.create(email="ada@example.com", role="admin", name="Ada Admin", by=CLI)
     athena.accounts.change_password(user.id, temp, GOOD)
     with athena.db.session() as s:
         old = Knowledge(org_id="test", title="Everyone thing", body="Clear the cache.", status="verified", product="Old name")
