@@ -204,8 +204,8 @@ class Intake:
             if not got:
                 self._empty[tid] = (last, time.monotonic())
         if sweep is not None:
-            self._looking.add(w.id)
             if whole:
+                self._looking.add(w.id)
                 state["swept"] = sweep
                 old_mark = at_time(sweep - KEEP_CURSORS)
                 if old_mark > int(state["baseline"]):  # everything before it was read: its threads need no mark of their own

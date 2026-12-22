@@ -359,6 +359,19 @@ async def test_a_message_in_a_thread_archived_while_athena_was_down_is_still_rea
     assert SWEEP_EVERY < 3600 + 1  # Discord may archive a thread after an hour
 
 
+async def test_a_long_archived_thread_is_finished_at_the_next_poll_after_a_restart(tmp_path):
+    athena, _, fake = build(tmp_path)
+    await poll(athena)
+    post = fake.thread(FORUM, "Refund?")
+    for i in range(620):
+        fake.write(post, f"line {i}", after=0.01)
+    fake.channels[post]["thread_metadata"] = {"archived": True, "locked": False, "archive_timestamp": "2099-01-01T00:00:00+00:00"}
+    again, _, _ = build_same(athena, tmp_path, fake)
+    await poll(again)
+    await poll(again)
+    assert len(bodies(again, cases(again)[0].id)) == 620
+
+
 async def test_only_the_chosen_thread_is_read(tmp_path):
     fake = FakeDiscord()
     tid = fake.thread(HELP, "Beta testers")
@@ -643,6 +656,9 @@ async def test_a_retry_tells_its_own_message_from_an_older_one_and_looks_past_a_
     path = ("POST", f"/channels/{m['id']}/messages")
     fake.fail[path] = [httpx.ReadTimeout("gone")]  # lost on the way there: the same words from before must not count
     with pytest.raises(DeliveryUnknown):
+        await bot.deliver(reply("k2"))
+    fake.fail[("GET", f"/channels/{m['id']}")] = [httpx.ReadTimeout("gone")]  # looking failed too: still not known, not "failed"
+    with pytest.raises(DeliveryUnknown, match="earlier try may have put"):
         await bot.deliver(reply("k2"))
     second = await bot.deliver(reply("k2"))
     assert second != first and len(fake.sent(m["id"])) == 2
@@ -994,6 +1010,18 @@ async def test_the_wait_discord_asks_for_is_never_cut_short():
     gw = gateway(Answers(dc.RateLimited(90), spent, dc.DiscordError("no"), dc.TokenRefused("no")), [], sleep)
     await gw.run()
     assert slept == [90, 300, 2.0]  # and what comes after it is an ordinary short pause again
+
+
+async def test_a_session_that_doesnt_come_back_is_given_up():
+    lost = Socket([HELLO], 1006)  # taken up again, and closed before it was
+    fresh = Socket([HELLO], 4004)
+
+    async def sleep(seconds: float) -> None:
+        await asyncio.sleep(0 if seconds < 20 else 3600)
+
+    gw = gateway(Answers(ADDRESS, ADDRESS), [Socket([HELLO, READY], 1006), lost, fresh], sleep)
+    await asyncio.wait_for(gw.run(), 5)
+    assert lost.sent[0]["op"] == 6 and fresh.sent[0]["op"] == 2
 
 
 async def test_a_line_that_says_nothing_or_stops_answering_is_hung_up():

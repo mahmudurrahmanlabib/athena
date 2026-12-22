@@ -64,6 +64,10 @@ class Watched:
     product: str = ""
 
 
+class PartRefused(DiscordError):
+    """Discord clearly refused one message of a reply. The text says which parts went out before it."""
+
+
 @dataclass
 class Click:
     """The button press being handled: how to answer it, and whether Discord has had its first answer (due in 3 seconds)."""
@@ -234,10 +238,12 @@ class Discord(ChatBot):
         progress = dict(self.cursor(key) or {})
         try:
             return await self._deliver(d, key, progress)
-        except SendRefused as e:
+        except PartRefused:
+            raise  # it says itself what went out
+        except (SendRefused, DiscordError) as e:
             if not progress.get("ids") and not progress.get("after"):
                 raise
-            # "Refused" would say that nothing was sent and put the draft back to be approved and sent from the start.
+            # This try stopped before sending, but an earlier one didn't: "refused" or "failed" would say nothing was sent.
             unsure = DeliveryUnknown if progress.get("after") else DiscordError
             raise unsure(f"{e}. An earlier try may have put some of this reply in the conversation: read it there first. "
                                "An edited draft is sent whole") from None
@@ -276,7 +282,7 @@ class Discord(ChatBot):
                 raise DeliveryUnknown(f"{why}. {self._progress(i, len(parts), 'may or may not be there')}".strip()) from None
             except DiscordError as e:
                 self.save_cursor(key, {"ids": done})  # a clear no: this part was not sent
-                raise DiscordError(f"{e}. {self._progress(i, len(parts), 'was not sent')}".strip(), status=e.status, code=e.code) from None
+                raise PartRefused(f"{e}. {self._progress(i, len(parts), 'was not sent')}".strip(), status=e.status, code=e.code) from None
             done.append(message_id)
             self.save_cursor(key, {"ids": done})
         return done[-1]

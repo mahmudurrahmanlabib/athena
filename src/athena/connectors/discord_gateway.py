@@ -69,7 +69,7 @@ class Gateway:
                         self.problem = FATAL[code]
                         log.error("discord clicks stopped: %s", self.problem)
                         return
-                    if code in START_OVER:
+                    if code in START_OVER or self.state != "connected":  # a session that didn't come back won't next time
                         self._forget()
                     self.problem = f"the connection closed ({code or 'no code'})"
                 except TokenRefused as e:
