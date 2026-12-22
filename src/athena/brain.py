@@ -170,7 +170,7 @@ class Brain:
         ctx.run_id = run.id
         req = RunRequest(task=clean, ctx=ctx, history=list(history or []), listener=listener or NullListener(),
                          permission=permission if provider.supports_permission else None,
-                         cancel=cancel, extra_tools=extra_tools, env=run_env, ledger=ledger.ledger_for(self.db, self.config))
+                         cancel=cancel, extra_tools=extra_tools, env=run_env, ledger=ledger.ledger_for(self.db, self.config, asker=ledger.asker_of(ctx)))
         started = time.monotonic()
         try:
             await provider.run(req, result)

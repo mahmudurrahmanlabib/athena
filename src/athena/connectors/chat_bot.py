@@ -8,6 +8,11 @@
   everyone may see; they never change or approve anything.
 - @Athena and DMs: answered by Athena with the thread (and its case) as context, under the same autonomy gate.
   No permission prompts here, so an L3+ tool call becomes a draft that waits for approval like any other.
+- What a message wants (features.slack_intent, chat_intent.py): Jev reads it first, so a command or a hello costs no AI
+  run. Jev never approves or rejects: those stay on the card's buttons.
+- Knowledge first (features.slack_knowledge_first): a verified entry that answers the question is the answer, and says so.
+- "Teach Athena" (features.slack_teach): a button under an answer proposes it as knowledge; a person verifies it.
+- Limits: ask_limit_per_hour per person and, with features.slack_ask_budget, ask_cost_per_day_usd from the ledger.
 - /athena inbox | approvals | case <id> | briefing | status | help, through commands.py, as the mapped reviewer.
 - Project channels (Slack): a product's `settings.slack_channel` takes its cases' notices to that channel. With
   `shared_counts: true`, a case notice that would land in the shared team channel (no project channel, no route) says
@@ -25,9 +30,13 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, ClassVar
 
-from ..db import Case
+from sqlalchemy import delete
+
+from .. import chat_intent, ledger
+from ..db import KV, Case, new_id, now
 from ..products import ProductStore
 from ..redact import redact
 from .base import Connector
@@ -49,6 +58,15 @@ COUNT_WORDS = {
     "ready_to_close": "1 case ready to close",
 }
 CLOSE_ACTION = "athena_case_close"  # the Close button on a "Ready to close" notice (closing.py): a person closes
+TEACH_ACTION = "athena_teach"  # the Teach Athena button: "<saved answer>" or "<saved answer>|<products.id>"
+TEACH_NS = "chat_answers"  # kv: answers the button can propose, scrubbed, kept TEACH_KEEP
+TEACH_KEEP = timedelta(days=30)
+ASK_COST_PER_DAY = 2.00  # US dollars per person (ask_cost_per_day_usd, features.slack_ask_budget)
+BUTTON_TEXT = 2800  # Slack shows this much text above a button; a longer answer gets its button in a message of its own
+SMALL_TALK = "Hi! Ask me about a case or a product, or try `status`, `inbox` or `approvals`."
+ON_THE_CARD = ("I can't approve or reject from a message. Press **Approve** or **Reject** on the draft's card, so what goes out is "
+               "exactly what you read.")
+_DRAFT_ID = re.compile(r"\bdrf_[0-9a-f]{6,}\b")
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # +880 1712-345678, (555) 123-4567, 555.123.4567, 01712345678. Dates and ids don't match.
@@ -437,6 +455,14 @@ class ChatBot(Connector):
         window.append(time.monotonic())
         return True
 
+    def _over_budget(self, asker: str) -> bool:
+        """features.slack_ask_budget: this person's asks have cost their day's share. Read from the ledger, so with the
+        ledger off only ask_limit_per_hour bounds them."""
+        config = self.ctx.config
+        if not config.feature("slack_ask_budget") or not ledger.enabled(config):
+            return False
+        return ledger.asker_cost(self.ctx.db, asker) >= float(self.setting("ask_cost_per_day_usd", ASK_COST_PER_DAY))
+
     async def on_message(self, msg: ChatMessage) -> None:
         """A DM or a mention. In a DM, "Hello Athena" and its commands come first; anything else is a question."""
         if msg.dm and self.team is not None and await self.team.on_dm(self, msg):
@@ -452,6 +478,9 @@ class ChatBot(Connector):
             return
         if action_id == "athena_page_ack":
             await self.ack_page(user=user, page_id=value, channel=channel, thread=thread)
+            return
+        if action_id == TEACH_ACTION:
+            await self.teach(user=user, value=value, channel=channel, thread=thread)
             return
         if self.team is not None:
             await self.team.on_action(self, user=user, action=action_id, value=value, channel=channel,
@@ -504,6 +533,12 @@ class ChatBot(Connector):
             await self.ephemeral(msg.channel, msg.user, "You've asked me a lot this hour. Try again in a little while.", thread=reply_in)
             return
         who = await self.principal(msg.user)
+        asker = who.id if who is not None else f"{self.surface}:{msg.user}"
+        if self._over_budget(asker):
+            self.ctx.db.audit(self.ctx.config.organization_id, asker, "ask.over_budget", via=self.surface)
+            await self.ephemeral(msg.channel, msg.user, "Your questions have used today's budget. Ask me again tomorrow; "
+                                 "`/athena` commands still work.", thread=reply_in)
+            return
         case_id = self.case_for_thread(msg.channel, msg.thread)
         earlier = []
         if msg.thread or msg.dm:
@@ -511,16 +546,172 @@ class ChatBot(Connector):
                 earlier = [m for m in await self.history(msg.channel, msg.thread) if m[0] != msg.id]
             except Exception:
                 log.warning("%s: could not read the thread", self.name, exc_info=True)
+        if self.ctx.config.feature("slack_intent") and await self.routed(msg, who, asker, case_id, earlier, reply_in):
+            return
+        if self.ctx.config.feature("slack_knowledge_first") and await self.answer_from_knowledge(msg, who, asker, case_id, reply_in):
+            return
         placeholder = await self.post(msg.channel, self.markup("_Looking into it…_"), thread=reply_in)
         prompt = self.prompt(msg, who, case_id, earlier)
+        answered = False
         try:
-            result = await self.ctx.runtime.ask(prompt, origin=self.surface, operator=who.id if who else None, case_id=case_id)
+            result = await self.ctx.runtime.ask(prompt, origin=self.surface, operator=who.id if who else None, case_id=case_id, asker=asker)
+            answered = bool(result.text.strip()) and result.stop_reason == "end_turn"
             text = result.text.strip() or "(I have nothing to add.)"
         except Exception as e:  # BrainUnavailable, or a failed run: say so in the thread instead of going quiet
             log.exception("%s: answering %s failed", self.name, msg.user)
             text = f"I couldn't answer that ({type(e).__name__}: {e})."
         shown = text if msg.dm and who is not None else private(text)  # nobody known: no contact details, even in a DM
-        await self.update(placeholder.channel, placeholder.id, self.markup(self.escape(shown)[:12000]))
+        rows = self.teach_rows(msg, who, case_id, text, reply_in) if answered else None
+        shown = self.markup(self.escape(shown)[:12000])
+        if rows and len(shown) > BUTTON_TEXT:
+            await self.update(placeholder.channel, placeholder.id, shown)
+            await self.post(msg.channel, "Is this worth keeping?", thread=reply_in, rows=rows)
+        else:
+            await self.update(placeholder.channel, placeholder.id, shown, **({"rows": rows} if rows else {}))
+
+    # ----- before the AI: intent and knowledge -------------------------------------------------
+
+    async def routed(self, msg: ChatMessage, who: Any, asker: str, case_id: str | None, earlier: list[tuple[str, str, str]],
+                     reply_in: str | None) -> bool:
+        """features.slack_intent: Jev reads what the message wants. True when it was dealt with here; False for a question,
+        and whenever Jev isn't sure or can't be asked. Nothing is approved or rejected here."""
+        jev = self.ctx.runtime.jev
+        if jev.unavailable_reason() is not None:
+            return False
+        state = {"message": private(msg.text[:2000]), "where": "a direct message" if msg.dm else "a channel",
+                 "thread_is_about_a_case": case_id is not None,
+                 "earlier": [{"from": "teammate" if author else "Athena", "text": private(text[:400])} for _, author, text in earlier[-4:]]}
+        intent = chat_intent.decide(await jev.ask(chat_intent.questions(), state, purpose="intent", case_id=case_id, asker=asker),
+                                    msg.text, case_id)
+        self.ctx.db.audit(self.ctx.config.organization_id, asker, "ask.intent", case_id, intent=intent.kind, command=intent.command,
+                          why=intent.why, via=self.surface)
+        if intent.kind == "command":
+            async def respond(text: str) -> None:  # only the asker sees it, as with /athena
+                if msg.dm:
+                    await self.post(msg.channel, text, thread=reply_in)
+                else:
+                    await self.ephemeral(msg.channel, msg.user, text, thread=reply_in)
+
+            await self.command(msg.user, intent.command, respond)
+        elif intent.kind == "approval":
+            await self.point_at_cards(msg, who, case_id, reply_in)
+        elif intent.kind == "chit_chat":
+            await self.post(msg.channel, self.markup(SMALL_TALK), thread=reply_in)
+        else:
+            return False
+        return True
+
+    async def point_at_cards(self, msg: ChatMessage, who: Any, case_id: str | None, reply_in: str | None) -> None:
+        """Someone wrote "approve it": show them the card again, where a click is checked for who, which revision and which
+        text. Only drafts they may see, named by id or on this thread's case; in a channel only that case's own."""
+        from .. import permissions
+        from ..scope import scope_for
+
+        if who is None:
+            await self.ephemeral(msg.channel, msg.user, self._unmapped(), thread=reply_in)
+            return
+        dispatcher = self.ctx.dispatcher
+        named = set(_DRAFT_ID.findall(msg.text))
+        waiting = [] if permissions.lacks(who, "approve") else dispatcher.pending(scope=scope_for(who))
+        cards = [d for d in waiting if (d.id in named or (not named and case_id and d.case_id == case_id))
+                 and (msg.dm or (case_id and d.case_id == case_id))]
+        await self.post(msg.channel, self.markup(ON_THE_CARD + ("" if cards else " `/athena approvals` lists what is waiting.")), thread=reply_in)
+        for d in cards[:3]:
+            described = dispatcher.describe(d)
+            await self.post(msg.channel, self.escape(self.headline(described)), thread=reply_in, draft=described)
+
+    async def answer_from_knowledge(self, msg: ChatMessage, who: Any, asker: str, case_id: str | None, reply_in: str | None) -> bool:
+        """features.slack_knowledge_first: a verified entry answers the question, word for word and named as such. Only of
+        products the asker may see (the thread's case's product when it has one), never one customer's own entry, and
+        internal entries only for people Athena knows. False when none does."""
+        from ..knowledge import best_verified_answer
+        from ..scope import scope_for
+
+        scope, runtime = scope_for(who), self.ctx.runtime
+        product_id = self._case_product(case_id, scope)
+        allowed = scope.knowledge_products()
+        products = [p.id for p in runtime.products.all() if allowed is None or p.id in allowed]
+        if product_id and product_id not in products:
+            return False
+        hit = best_verified_answer(runtime, msg.text, product=product_id, products=products, audience="team" if who is not None else "customer")
+        if hit is None:
+            return False
+        about = f" about {hit['product']}" if hit.get("product") else ""
+        text = f"**From our verified knowledge{about}: {hit['title']}**\n\n{hit['answer']}\n\n"
+        if hit.get("visibility") == "internal":
+            text += "_Internal: for the team, not to quote to a customer._\n"
+        text += f"_Entry {hit['id']}. Not what you meant? Ask again with more detail and I'll look into it._"
+        self.ctx.db.audit(self.ctx.config.organization_id, asker, "ask.answered_from_kb", case_id, knowledge_id=hit["id"], score=hit["score"],
+                          via=self.surface)
+        shown = text if msg.dm and who is not None else private(text)
+        await self.post(msg.channel, self.markup(self.escape(shown)[:12000]), thread=reply_in)
+        return True
+
+    def _case_product(self, case_id: str | None, scope: Any) -> str | None:
+        """The product of the case a thread is about, when the person may see that case."""
+        if not case_id:
+            return None
+        with self.ctx.db.session() as s:
+            row = s.get(Case, case_id)
+            return row.product_id if row is not None and scope.allows_case(row) else None
+
+    # ----- Teach Athena --------------------------------------------------------------------------
+
+    def teach_rows(self, msg: ChatMessage, who: Any, case_id: str | None, answer: str, reply_in: str | None) -> list[Row] | None:
+        """The Teach Athena button for an answer (features.slack_teach). What it would propose is kept, scrubbed, for
+        TEACH_KEEP: a button can't carry a whole answer."""
+        if not self.ctx.config.feature("slack_teach") or who is None:
+            return None
+        from ..scope import scope_for
+
+        question, answer = self.ctx.runtime.candidates.scrub_for(case_id, msg.text, answer)
+        db, key = self.ctx.db, new_id("ans")
+        with db.session() as s:
+            s.execute(delete(KV).where(KV.namespace == TEACH_NS, KV.updated_at < now() - TEACH_KEEP))
+        db.kv_set(TEACH_NS, key, {"question": question[:4000], "answer": answer[:12000], "case_id": case_id, "thread": reply_in,
+                                  "product_id": self._case_product(case_id, scope_for(who))})
+        return [Row("", [Button("Teach Athena", TEACH_ACTION, key)])]
+
+    async def teach(self, *, user: str, value: str, channel: str, thread: str | None) -> None:
+        """Someone pressed Teach Athena: the answer becomes proposed, internal knowledge of one product they may see. It
+        answers nothing until a person verifies it on the Knowledge page."""
+        from .. import permissions
+        from ..scope import scope_for
+
+        who = await self.principal(user)
+        if who is None or (permissions.lacks(who, "work_cases") and permissions.lacks(who, "knowledge")):
+            await self.ephemeral(channel, user, self._unmapped() if who is None else "Your role doesn't add knowledge here.", thread=thread)
+            return
+        db, runtime = self.ctx.db, self.ctx.runtime
+        key, _, picked = value.partition("|")
+        saved = db.kv_get(TEACH_NS, key) if self.ctx.config.feature("slack_teach") else None
+        if not saved:
+            await self.ephemeral(channel, user, "That answer is too old to propose from here. Ask me again, or add it on the Knowledge page.",
+                                 thread=thread)
+            return
+        thread = thread or saved.get("thread")  # Mattermost's clicks don't say which thread they were in
+        if saved.get("knowledge_id"):
+            await self.ephemeral(channel, user, f"Already proposed as {saved['knowledge_id']}.", thread=thread)
+            return
+        scope = scope_for(who)
+        mine = [p for p in runtime.products.all() if scope.allows_knowledge(p.id)]
+        product_id = saved.get("product_id") or picked or (mine[0].id if len(mine) == 1 else None)
+        if product_id is None and mine:
+            buttons = [Button(p.name or p.slug, TEACH_ACTION, f"{key}|{p.id}") for p in mine[:25]]
+            await self.post(channel, "Which product is this about?", thread=thread,
+                            rows=[Row("", buttons[i:i + 5]) for i in range(0, len(buttons), 5)])
+            return
+        if product_id not in {p.id for p in mine}:
+            await self.ephemeral(channel, user, "That product's knowledge isn't yours to add to.", thread=thread)
+            return
+        entry = runtime.candidates.propose(question=saved["question"], answer=saved["answer"], kind="answer", product_id=product_id,
+                                           case_id=saved.get("case_id"), visibility="internal", source=f"chat:{self.surface}", by=who.id)
+        if entry is None:
+            await self.ephemeral(channel, user, "Nothing to add: the answer is too short, or this product already has it.", thread=thread)
+            return
+        db.kv_set(TEACH_NS, key, {**saved, "knowledge_id": entry.id})
+        await self.post(channel, self.markup(self.escape(f"{who.display_name} proposed this as knowledge ({entry.id}). "
+                                                         "I'll use it once someone verifies it on the Knowledge page.")), thread=thread)
 
     def prompt(self, msg: ChatMessage, who: Any, case_id: str | None, earlier: list[tuple[str, str, str]]) -> str:
         if who is not None:

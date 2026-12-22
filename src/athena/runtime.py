@@ -1084,11 +1084,13 @@ class Athena:
     async def ask(self, prompt: str, *, history: list[Any] | None = None, listener: Listener | None = None,
                   permission: PermissionFn | None = None, cancel: asyncio.Event | None = None,
                   extra_tools: list[Tool] | None = None, origin: str = "cli", operator: str | None = None,
-                  model_id: str | None = None, case_id: str | None = None, product_id: str | None = None) -> RunResult:
+                  model_id: str | None = None, case_id: str | None = None, product_id: str | None = None,
+                  asker: str | None = None) -> RunResult:
         """Someone talking to Athena directly (terminal, ACP client, web chat, team chat), on any configured model.
 
         `case_id` is the case the conversation is about, such as a case thread in Slack. Drafts Athena queues land on it.
         `product_id` is the product the chat is about (the chat app's project): knowledge tools use that product's only.
+        `asker` names a chat user Athena doesn't know, so what they ask is counted in the ledger; else it is the operator.
         `operator` is the person. In the chat app (ACP, ai_connections.CHAT_ORIGINS) their chat runs only on their own
         Claude Code or Codex; elsewhere on the AI they picked, else their own when they connected one, else the team's.
         Only here does a run get a person's own sign-in.
@@ -1100,7 +1102,8 @@ class Athena:
         if product_id and (self.products.get(product_id) is None or (operator and not scope.scope_for(
                 self.identity.get(operator)).allows_knowledge(product_id))):
             product_id = None  # not a product, or not theirs: no way into another team's knowledge
-        ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id, product_id=product_id)
+        ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id, product_id=product_id,
+                          extra={"asker": asker} if asker else {})
         model_id, run_env = ai_connections.for_chat(self, operator, model_id, origin=origin)
         # Tools that act as them (person_tools.py): their own FreeScout (one MCP session for this run, closed after) and,
         # in their own chat, their own Slack.

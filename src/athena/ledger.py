@@ -14,15 +14,16 @@ The contract other code calls (keyword-only; it never raises, a failure is logge
 
     record_model_call(athena_or_db, *, case_id=None, run_id=None, provider, model, purpose, question_id=None,
                       input_tokens=0, output_tokens=0, cache_read_tokens=0, cost_usd=None, latency_ms=None,
-                      outcome="ok") -> str | None
+                      outcome="ok", asker=None) -> str | None
 
 - `athena_or_db`: an Athena (nothing is written while features.model_ledger is off) or a Database (the caller checks).
 - `purpose`: jev | draft | triage | check | ask | holding, or another short word (eval, onboarding, ...).
 - `cost_usd`: None when the price isn't known; `cost_of(config, model, ...)` prices tokens from the table.
+- `asker`: who asked, for a chat (asker_of); None for Athena's own work. `asker_cost(db, asker)` is their day so far.
 - `outcome`: ok | error | cancelled. Returns the row id, or None when nothing was written.
 
 Reading it back: `case_cost(db, case_id)` (one case's total) and `spend(db, since=..., by="day"|"model"|"purpose"|
-"provider"|"product")` (totals for a period, for metrics). trace.py builds a case's timeline from it.
+"provider"|"product"|"asker")` (totals for a period, for metrics). trace.py builds a case's timeline from it.
 """
 
 from __future__ import annotations
@@ -32,9 +33,9 @@ from collections import defaultdict
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from .db import Case
+from .db import Case, now
 from .db_ledger import ModelCall
 
 if TYPE_CHECKING:
@@ -86,6 +87,14 @@ def purpose_for(ctx: ToolContext | None) -> str:
     return PURPOSE_BY_ORIGIN.get(ctx.origin, ctx.origin or "")[:32]
 
 
+def asker_of(ctx: ToolContext | None) -> str | None:
+    """Whose ask a run is: ctx.extra["asker"] when the caller says (a chat user Athena doesn't know), else the person
+    chatting. None for work nobody asked for in a chat (background runs, drafts, claim checks)."""
+    if ctx is None or PURPOSE_BY_ORIGIN.get(ctx.origin) != "ask":
+        return None
+    return str(ctx.extra.get("asker") or ctx.operator or "")[:100] or None
+
+
 def _key(model: str) -> str:
     """A model id as the price table writes it: no provider prefix (anthropic/...), dashes for dots, lower case."""
     name = (model or "").strip().lower().lstrip("~")
@@ -128,7 +137,7 @@ def cost_of(config: Config | None, model: str, *, input_tokens: int = 0, output_
 def record_model_call(athena_or_db: Any, *, case_id: str | None = None, run_id: str | None = None, provider: str, model: str,
                       purpose: str, question_id: str | None = None, input_tokens: int = 0, output_tokens: int = 0,
                       cache_read_tokens: int = 0, cost_usd: float | None = None, latency_ms: int | None = None,
-                      outcome: str = "ok") -> str | None:
+                      outcome: str = "ok", asker: str | None = None) -> str | None:
     """Write one ledger row. Never raises: the ledger must never cost a reply or a judgment."""
     try:
         db = athena_or_db
@@ -141,7 +150,8 @@ def record_model_call(athena_or_db: Any, *, case_id: str | None = None, run_id: 
                         input_tokens=max(0, int(input_tokens or 0)), output_tokens=max(0, int(output_tokens or 0)),
                         cache_read_tokens=max(0, int(cache_read_tokens or 0)),
                         cost_usd=None if cost_usd is None else round(float(cost_usd), 8),
-                        latency_ms=None if latency_ms is None else max(0, int(latency_ms)), outcome=(outcome or "ok")[:16])
+                        latency_ms=None if latency_ms is None else max(0, int(latency_ms)), outcome=(outcome or "ok")[:16],
+                        asker=asker[:100] if asker else None)
         with db.session() as s:
             s.add(row)
         return row.id
@@ -150,13 +160,13 @@ def record_model_call(athena_or_db: Any, *, case_id: str | None = None, run_id: 
         return None
 
 
-def ledger_for(athena_or_db: Any, config: Config) -> Any:
-    """The callable a RunRequest carries (RunRequest.ledger), or None while the ledger is off."""
+def ledger_for(athena_or_db: Any, config: Config, *, asker: str | None = None) -> Any:
+    """The callable a RunRequest carries (RunRequest.ledger), or None while the ledger is off. `asker` goes on each row."""
     if not enabled(config):
         return None
 
     def write(**kw: Any) -> str | None:
-        return record_model_call(athena_or_db, **kw)
+        return record_model_call(athena_or_db, **{"asker": asker, **kw})
 
     return write
 
@@ -174,7 +184,8 @@ def jev_hook(db: Database, config: Config) -> Any:
                           model=str(call.get("model") or ""), purpose="jev",
                           question_id=f"{asked}:{ids}" if asked else (ids or None), input_tokens=int(call.get("input_tokens") or 0),
                           cost_usd=call.get("cost_usd"),
-                          latency_ms=call.get("latency_ms"), outcome="ok" if call.get("ok") else "error")
+                          latency_ms=call.get("latency_ms"), outcome="ok" if call.get("ok") else "error",
+                          asker=call.get("asker"))
 
     return hook
 
@@ -197,15 +208,24 @@ def case_cost(db: Database, case_id: str) -> dict[str, Any]:
     return totals(rows)
 
 
-GROUPS = ("day", "model", "purpose", "provider", "product")
+def asker_cost(db: Database, asker: str, *, since: datetime | None = None) -> float:
+    """What one person's asks have cost since `since` (default: today, UTC, as Jev's budget counts), in US dollars. A call
+    whose price isn't known counts as nothing, so a model without a price needs one in `prices:` to be bounded."""
+    since = since or now().replace(hour=0, minute=0, second=0, microsecond=0)
+    with db.session() as s:
+        total = s.scalar(select(func.sum(ModelCall.cost_usd)).where(ModelCall.asker == asker, ModelCall.created_at >= since))
+    return round(float(total or 0.0), 6)
+
+
+GROUPS = ("day", "model", "purpose", "provider", "product", "asker")
 
 
 def spend(db: Database, *, since: datetime, until: datetime | None = None, by: str = "day",
           product_ids: set[str | None] | None = None) -> list[dict[str, Any]]:
     """Totals of model calls made since `since` (and before `until`), grouped `by` day (YYYY-MM-DD, UTC), model,
-    purpose, provider or product (the case's products.id; None for calls on no case). `product_ids` keeps only calls on
-    cases of those products (None in it: calls on no product). Each entry: {key, calls, cost_usd, input_tokens,
-    output_tokens, unpriced}, largest cost first (by day: oldest first)."""
+    purpose, provider, asker (None: Athena's own work) or product (the case's products.id; None for calls on no case).
+    `product_ids` keeps only calls on cases of those products (None in it: calls on no product). Each entry: {key, calls,
+    cost_usd, input_tokens, output_tokens, unpriced}, largest cost first (by day: oldest first)."""
     if by not in GROUPS:
         raise ValueError(f"group by one of: {', '.join(GROUPS)}")
     stmt = (select(ModelCall, Case.product_id).outerjoin(Case, Case.id == ModelCall.case_id)

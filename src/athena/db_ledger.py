@@ -24,5 +24,8 @@ class ModelCall(Base):
     cache_read_tokens: Mapped[int] = mapped_column(Integer, default=0)  # the part of input_tokens read from a prompt cache
     cost_usd: Mapped[float | None] = mapped_column(Float)  # None: no price is known for the model
     latency_ms: Mapped[int | None] = mapped_column(Integer)
+    # Who asked, for a chat or an ask (people's ids, or "slack:U123" for someone Athena doesn't know); None for Athena's own
+    # work. Added by migrations/1415_model_call_asker.py.
+    asker: Mapped[str | None] = mapped_column(String(100), index=True)
     outcome: Mapped[str] = mapped_column(String(16), default="ok")  # ok | error | cancelled
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)

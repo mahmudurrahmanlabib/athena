@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import Any
 
 from . import permissions
@@ -35,7 +36,8 @@ NEEDS_WORDS = {"approve": "approve customer replies", "work_cases": "work cases"
 
 
 def status_text(athena: Any, who: Any) -> str:
-    """/status: the supervisor's heartbeat and, with alone mode on, who is on shift for each product this person sees."""
+    """/status: the supervisor's heartbeat and, with alone mode on, who is on shift for each product this person sees and
+    how much waits in its queue for the next shift."""
     from .overview import coverage_rows, duty
 
     lines = [duty(athena)["label"] + "."]
@@ -43,8 +45,18 @@ def status_text(athena: Any, who: Any) -> str:
     if rows is None:
         lines.append("Alone mode is off (features.off_hours).")
     else:
-        lines += [f"- {r['label']}" for r in rows] or ["- No products you work."]
+        lines += [f"- {r['label']}{_queued(athena, r['product_id'])}" for r in rows] or ["- No products you work."]
     return "\n".join(lines)
+
+
+def _queued(athena: Any, product_id: str | None) -> str:
+    """" · 3 queued (1 L5, 2 L4)": what alone mode holds for a product's next shift (queue.py), or that nothing is."""
+    from . import queue
+
+    levels = Counter(q.level for q in queue.pending(athena, product_id) if q.product_id == product_id)
+    if not levels:
+        return " · nothing queued"
+    return f" · {sum(levels.values())} queued ({', '.join(f'{n} L{level}' for level, n in sorted(levels.items(), reverse=True))})"
 
 
 async def run_command(athena: Any, text: str, listener: Listener, *, via: str, operator: Any | None = None) -> str:

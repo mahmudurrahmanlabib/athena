@@ -41,7 +41,7 @@ Each person's own FreeScout (through one shared freescout-mcp) is separate from 
 | `email` | IMAP UNSEEN | SMTP, threaded via `In-Reply-To` | `imap_host`, `smtp_host`, `username`, `password`, `from_address` |
 | `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
 | `mattermost` | WebSocket (mentions, DMs), buttons and dialogs, `/athena` (tokens) | case threads, approval cards, answers | `url`, `bot_token`, `channel`, `alert_channel`, `action_token`, `command_token`; needs `features: {mattermost_bot: true}` |
-| `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`, `shared_counts`; needs `features: {slack_bot: true}` |
+| `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`, `ask_cost_per_day_usd`, `shared_counts`; needs `features: {slack_bot: true}` |
 | `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues, issue comments | `token` or `app_id` + `installation_id` + `private_key`, `repo`, `release_repos`, `webhook_secret`, `labels`, `oauth_client_id` |
 | `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
 | `webwatch` | page fetch → normalized text → diff | — | `pages: [{url, label, region_regex, ignore_regex, min_changed_chars}]` |
@@ -276,7 +276,7 @@ The connector's name is the URL path: a connector named `slack` listens at `/web
   - **Reject** asks for a reason, and Athena reworks the draft from it.
   - After a decision, the card shows who decided and what happened. Errors such as a stale revision, a level that's too low, or a second click come back as a message only the clicker sees.
   - Clicks from unmapped people are refused and audited (`approval.unmapped_user`).
-- **@Athena and DMs.** Athena answers in the thread, with the thread's earlier messages as context. In a case thread it works on that case. There are no permission prompts in chat: an L3+ tool call becomes a draft that waits for approval. Each person may ask `ask_limit_per_hour` times an hour (default 20).
+- **@Athena and DMs.** Athena answers in the thread, with the thread's earlier messages as context. In a case thread it works on that case. There are no permission prompts in chat: an L3+ tool call becomes a draft that waits for approval. Each person may ask `ask_limit_per_hour` times an hour (default 20) and, with `features: {slack_ask_budget: true}`, spend `ask_cost_per_day_usd` a day (default 2.00). Intent, knowledge first and Teach Athena are described in [FEATURES.md](FEATURES.md#ways-to-work-with-athena).
 - **`/athena inbox | approvals | case <id> | briefing | status | help`** answers only the person who asked, acting as their mapped reviewer. Approving is done with the buttons.
 - **"Hello Athena" DMs** (with `features.hello_athena`). Opt-in shift briefings with quests, nudges and handoff notes. See [FEATURES.md](FEATURES.md#ways-to-work-with-athena). Proactive DMs only go to people who said "Hello Athena", and only during their hours.
 - **Privacy.** Channel posts hide emails, phone numbers, keys and card numbers, and the console shows the full draft. Customer text is escaped, so it can't mention `@channel` or inject links.
