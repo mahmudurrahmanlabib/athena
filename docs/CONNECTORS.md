@@ -124,8 +124,9 @@ FreeScout. Without the setting, or with an empty list, everyone's conversations 
   messages are no longer read by the poll or the webhook. `athena sync` and the daily pass still update it.
 - When it returns to someone on the list, what was written meanwhile comes in.
 - After the list is changed, open conversations of the people added come in too.
-- `freescout_mcp` finds the ids with `list_assignees`, read once an hour. Someone missing there, two people with the same
-  name, and the `mine` folder (which shows no owner) cost one page load per changed conversation. `folders` must
+- `freescout_mcp` finds the ids with `list_assignees`, read once an hour. Two people with the same name, and the
+  `mine` folder (which shows no owner), cost one page load per changed conversation. So does everyone else's conversation
+  when someone on your list is missing from `list_assignees` (it leaves out Admins, for one). `folders` must
   include the folders these tickets are in: `unassigned` for `-1`, `assigned` for other people, `mine` for the agent
   freescout-mcp is signed in as.
 
@@ -160,8 +161,8 @@ With `features: {helpdesk_send_guard: true}`:
 
 `freescout_mcp` reaches FreeScout through [freescout-mcp](https://github.com/ma-04/freescout-mcp), which works the inbox as a support agent, using a browser session cookie or that agent's username and password. Use it when the agent's account can't use the API & Webhooks module. See `example_config.yaml` for both the stdio and the HTTP setup.
 
-- **Intake** polls `list_conversations` for each folder in `folders` (default `unassigned`, `mine`, `assigned`) and opens only the active conversations whose thread count changed since the last poll. Each one opened is a page load on FreeScout, so keep `poll_seconds` at 120 or more on busy inboxes. There is no webhook.
-- **Long folders.** freescout-mcp lists 50 conversations per page, the newest first. A poll reads on until a page has nothing new, and at most `max_pages` pages per folder (default `10`). When it stops there it logs a warning, and the next poll goes on from that page, so a long folder is read over several polls. Once an hour every page is read, which finds an old conversation that was moved into the folder.
+- **Intake** polls `list_conversations` for each folder in `folders` (default `unassigned`, `mine`, `assigned`) and opens only the active conversations whose thread count changed, or that moved to another folder, since the last poll. Each one opened is a page load on FreeScout, so keep `poll_seconds` at 120 or more on busy inboxes. There is no webhook.
+- **Long folders.** freescout-mcp lists 50 conversations per page, the newest first. A poll reads on until a page has nothing new, and at most `max_pages` pages per folder (default `10`, at least `3`). When it stops there it logs a warning, and the next poll reads what is new at the top and goes on from that page, so a long folder is read over several polls. Once an hour every page is read, which finds an old conversation that was moved into the folder.
 - **Delivery, by default:** an approved reply is saved with `save_draft`, and that agent sends it from FreeScout. Athena counts a reply as sent once the draft is saved.
 - **Delivery with `send_replies: true`:** an approved reply is emailed to the customer with freescout-mcp's `send_reply`. See "Sending through freescout-mcp" below.
 - **Tools** match the `freescout` connector: `<name>_get_conversation`. With `ticket_actions: true` Athena can also propose `<name>_add_tag`, `<name>_set_status` (active or pending) and `<name>_close_conversation`. Each is L3: it waits as an action draft until a person approves it. `set_status` needs a freescout-mcp newer than the commit in `docker-compose.yml`; a tool the server doesn't have says so. To give Athena freescout-mcp's other tools (search, notes), also list the server under `mcp_servers` with a level per tool group.
@@ -181,14 +182,15 @@ What then holds:
 - **Approvals don't change.** Replies wait for a person exactly as before. What your levels already let Athena send on
   its own (`auto_allowed_up_to`: the follow-ups with `followups_require_approval: false`, the off-hours holding reply)
   now reaches the customer instead of becoming a draft, so check those settings first. Automatic acknowledgments are
-  only sent with `policy.auto_acknowledge: true`.
+  only sent with `policy.auto_acknowledge: true`, except the fixed text `off_hours` sends when no holding reply passes
+  its check: that follows `off_hours.holding_reply`, as on every connector.
 - **A newer answer wins.** The conversation is read right before sending. If a teammate has answered, nothing is sent. If
   FreeScout can't be read, nothing is sent either, and the draft waits for review again.
 - **A refusal is not a failure.** When freescout-mcp says it didn't send (signed out, mailbox not allowed, the same text
   as the last reply), the draft goes back to review with the reason on the case.
 - **A send that can't be confirmed is never repeated.** On `POSSIBLY SENT:`, a lost connection or no answer within two
   minutes, the Outbound becomes `unknown` and the team gets a `delivery_unknown` notice. Athena refuses to send that draft
-  again, and until a later message on the case is confirmed it sends nothing there without a person's approval. Look in
+  again, and until a later message on the case is confirmed it sends nothing there without a person's approval; auto-send doesn't count as one. Look in
   FreeScout: if the reply isn't there, answer from FreeScout or have Athena write a new draft.
 - **The assessment goes along.** After a sent reply, Athena adds an internal note with its summary, confidence and
   evidence. If that fails, it is audited (`helpdesk.note_failed`) and the reply still counts as sent.

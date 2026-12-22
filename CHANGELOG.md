@@ -9,7 +9,7 @@
 
 ### FreeScout through freescout-mcp: every page is read (issue #52)
 
-- A folder with more than 50 conversations no longer hides the rest: the poll follows the pages, up to `max_pages` per folder (default 10), stops early at a page with nothing new, and goes on from where it stopped when it runs out of pages. The first poll after the upgrade opens every active conversation once.
+- A folder with more than 50 conversations no longer hides the rest: the poll follows the pages, up to `max_pages` per folder (default 10, at least 3), stops early at a page with nothing new, and goes on from where it stopped when it runs out of pages. The first poll after the upgrade opens every active conversation once.
 - One conversation that can't be opened no longer fails the whole poll; it is tried again on the next one.
 
 ### FreeScout: work only some people's tickets (issue #57)

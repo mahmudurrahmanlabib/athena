@@ -35,6 +35,8 @@ CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "hol
 ANSWER_KINDS = ("reply", "info_request", "resolution", "community_reply")
 # Customer messages that hold the customer without answering them: the wait and its clocks go on (round 10 D11, holding.py).
 HOLDING_KINDS = ("ack", "holding")
+UNSURE = "an earlier message on this case may or may not have reached the customer, so the next one needs a person"
+AUTO_SEND = "auto_send"  # approvals.via when Athena approved for a person who let it (autosend.py): nobody read the reply
 # Customer messages that are meant for a closed case (a review invite goes out when a case closes).
 AFTER_CLOSE_KINDS = ("review_invite",)
 # features.recheck_approvals: a draft withdrawn by a check, a dismissal, a resolve or a close keeps status "superseded"
@@ -393,6 +395,8 @@ class Dispatcher:
                 self.db.audit(self.org_id, approver, "approval.refused_stale", d.case_id, draft_id=d.id, age_hours=hours, via=via)
                 raise DispatchError(f"this action was proposed {hours:.0f} hours ago and may be out of date; nothing ran. "
                                     "Check it again, or ask Athena for a fresh one.")
+            if via == AUTO_SEND and self.last_send_unsure(s, d):  # refused before anything is recorded: a person can still approve
+                raise DispatchError(UNSURE)
             s.add(Approval(draft_id=d.id, revision=d.revision, content_hash=d.content_hash, approver=approver,
                            decision="approve", note=note, via=via,
                            expires_at=now() + timedelta(hours=self.config.policy.approval_ttl_hours)))
@@ -726,18 +730,21 @@ class Dispatcher:
         if out is not None and out.status in ("unknown", "sending"):  # "sending" past its grace: nobody saw how it ended
             raise DispatchError("this may already have reached the customer, so it is not sent again. Check the conversation in "
                                 "the helpdesk; if it isn't there, answer from there or write a new draft")
-        if not d.case_id or d.kind not in CUSTOMER_KINDS:
-            return
         approved = s.scalar(select(Approval.id).where(Approval.draft_id == d.id, Approval.decision == "approve",
-                                                      Approval.revision == d.revision).limit(1))
-        if approved is not None:
-            return
+                                                      Approval.revision == d.revision, Approval.via != AUTO_SEND).limit(1))
+        if approved is None and self.last_send_unsure(s, d):
+            raise DispatchError(UNSURE)
+
+    def last_send_unsure(self, s: Any, d: Draft) -> bool:
+        """Whether the last message on this draft's case may or may not have reached the customer, on a connector that
+        can't find out: the next one then needs a person."""
+        conn = self.connectors.get(d.connector) if d.connector else None
+        if conn is None or getattr(conn, "resends_unknown", True) or not d.case_id or d.kind not in CUSTOMER_KINDS:
+            return False
         last = s.scalar(select(Outbound.status).join(Draft, Draft.id == Outbound.draft_id).where(
             Draft.case_id == d.case_id, Draft.kind.in_(CUSTOMER_KINDS), Outbound.status.in_(("sent", "unknown", "sending")))
             .order_by(Outbound.created_at.desc()).limit(1))
-        if last in ("unknown", "sending"):
-            raise DispatchError("an earlier message on this case may or may not have reached the customer, so the next one "
-                                "needs a person")
+        return last in ("unknown", "sending")
 
     async def _after_sent(self, connector: str | None, delivery: Delivery, case_id: str | None, actor: str) -> None:
         """The connector's extra step after a delivery (Connector.after_sent). A failure is audited, never raised."""

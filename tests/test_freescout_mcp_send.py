@@ -15,7 +15,7 @@ from sqlalchemy import select
 from athena import connector_tests
 from athena.connectors import freescout as fs_mod
 from athena.connectors.freescout import FreeScoutMcp, assessment_note
-from athena.db import Approval, AuditEvent, Draft, Message, Outbound
+from athena.db import Approval, AuditEvent, Case, Draft, Message, Outbound, now
 from athena.dispatch import DispatchError
 from athena.runtime import Athena
 from athena.tooling import ToolContext
@@ -216,6 +216,21 @@ async def test_after_an_unknown_send_nothing_goes_out_without_a_person(open_worl
     assert await w.calls("send_reply") == 2
 
 
+async def test_after_an_unknown_send_auto_send_does_not_count_as_a_person(open_world):
+    w = await open_world()
+    first = w.draft()
+    with w.athena.db.session() as s:
+        s.add(Outbound(draft_id=first.id, idempotency_key=f"{first.id}:r1", connector="helpdesk", status="unknown", attempts=1))
+    d = await w.athena.dispatcher.submit(w.draft("Another answer."))
+    with pytest.raises(DispatchError, match="needs a person"):
+        await w.athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash, via="auto_send",
+                                          strict_helpdesk_check=True)
+    assert await w.calls("send_reply") == 0 and w.get(d).status == "pending"
+    with w.athena.db.session() as s:
+        assert s.scalars(select(Approval).where(Approval.draft_id == d.id)).all() == []
+    assert (await w.approve(d)).status == "sent" and await w.calls("send_reply") == 1  # a person may
+
+
 # ----- a send that didn't happen --------------------------------------------------------------------------------------
 
 
@@ -301,6 +316,18 @@ async def test_an_acknowledgment_reaches_the_customer_only_with_auto_acknowledge
     await w.athena.dispatcher.submit(d)
     assert await w.calls("send_reply") == sent
     assert await w.threads("note") == []
+
+
+async def test_the_fixed_text_sent_when_nobody_is_on_shift_follows_the_off_hours_switch(open_world, monkeypatch):
+    w = await open_world(policy={"auto_acknowledge": False})
+    monkeypatch.setattr(w.athena.offhours, "alone_on", lambda case_id: True)
+    with w.athena.db.session() as s:
+        s.get(Case, w.case_id).waiting_since = now()
+    d = await w.athena.dispatcher.acknowledge(w.case_id, stage="held")
+    assert d.status == "sent" and await w.calls("send_reply") == 1
+    monkeypatch.setattr(w.athena.offhours, "alone_on", lambda case_id: False)
+    assert (await w.athena.dispatcher.acknowledge(w.case_id, stage="held")).status != "sent"  # someone is on shift now
+    assert await w.calls("send_reply") == 1
 
 
 # ----- ticket actions -------------------------------------------------------------------------------------------------

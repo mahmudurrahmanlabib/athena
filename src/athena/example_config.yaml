@@ -125,7 +125,7 @@ connectors:
     mailbox_id: 1                # omit to poll every mailbox the agent can see
     folders: [unassigned, mine, assigned]
     # assignees: [-1, 12]        # only tickets assigned to these FreeScout user ids; -1 is unassigned
-    max_pages: 10                # list pages (50 conversations each) read per folder per poll; the next poll goes on
+    max_pages: 10                # list pages (50 conversations each) read per folder per poll, at least 3
     send_replies: false          # true: approved replies are emailed to the customer (docs/CONNECTORS.md)
     ticket_actions: false        # true: Athena may propose tags, a status or closing; a person approves each
     poll_seconds: 120            # every changed conversation is a page load on FreeScout

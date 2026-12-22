@@ -42,7 +42,9 @@ PACE = 0.25  # seconds between two requests to FreeScout (setting pace_seconds)
 NAMES_EVERY = 600  # seconds between two reads of the mailbox list
 USERS_EVERY = 86400  # seconds between two reads of FreeScout's user list (who replied, round 10)
 MCP_MAX_PAGES = 10  # freescout_mcp: list pages per folder per poll, 50 conversations each (setting max_pages)
+MCP_LEAST_PAGES = 3  # the top of the list, one page read before, and one further on: less would never get to the end
 MCP_FULL_READ_EVERY = 3600  # seconds between two reads of every page of a folder, unchanged or not
+MCP_MIN_BODY = 200  # the shortest cut of a message's text freescout-mcp accepts, for reads that need no texts
 MCP_ROWS_KEEP = 20000  # list rows remembered, to see which conversations changed
 MCP_MAX_BODY = 50000  # characters send_reply takes
 NOTE_EVIDENCE, NOTE_MAX = 10, 5000  # evidence lines and characters in the note under a sent reply
@@ -1021,13 +1023,14 @@ class _McpPoll:
     """What one poll of freescout-mcp has read so far."""
 
     seen: dict[str, int]  # conversation id -> its newest thread already reported
-    rows: dict[str, str]  # conversation id -> its list row when it was last read
+    rows: dict[str, dict[str, str]]  # conversation id -> folder -> its list row there when it was last read
     reported: dict[str, str]  # conversation id -> the status last reported (status_event)
     left: dict[str, str]  # conversation id -> the owner it went to, outside `assignees`, once that was reported
     known: set[str]  # conversations Athena has a case for
     events: list[InboundEvent] = field(default_factory=list)
     found: dict[str, tuple[str, str]] = field(default_factory=dict)  # conversation id -> (mailbox id, name), for record()
-    done: set[str] = field(default_factory=set)
+    listed: dict[str, set[str]] = field(default_factory=dict)  # conversation id -> the folders this poll saw it in
+    done: dict[str, tuple[str, str]] = field(default_factory=dict)  # conversation id -> (row, owner) when this poll read it
     read: int = 0
     failed: RuntimeError | None = None
 
@@ -1123,7 +1126,7 @@ class FreeScoutMcp(Connector):
     async def _look(self, thread_ref: str) -> dict[str, Any]:
         """The conversation as it is now, without its texts. Reading twice is harmless, so a session that had died since
         the last call gets a second try."""
-        wanted = {"id": int(thread_ref), "max_body_chars": 1}
+        wanted = {"id": int(thread_ref), "max_body_chars": MCP_MIN_BODY}
         try:
             return await self.call("get_conversation", wanted)
         except RuntimeError:
@@ -1163,13 +1166,13 @@ class FreeScoutMcp(Connector):
         """One folder, page by page. FreeScout lists the newest first, so a page with nothing new on it ends the reading.
         Two things can sit further down: what a poll that ran out of pages (max_pages) left, which the next poll goes on
         with, and an old conversation moved into the folder, found by reading every page once an hour. Returns the
-        folder's new mark: when every page was last read (`at`), the page to go on from (`next`), and whether a
-        conversation failed to open on the way (`retry`)."""
-        cap = max(1, int(self.setting("max_pages", MCP_MAX_PAGES)))
-        behind, retry = mark.get("next"), bool(mark.get("retry"))
+        folder's new mark: when every page was last read (`at`), the page to go on from (`next`), and whether something
+        was passed over on the way (`retry`), so that every page is read once more."""
+        cap = max(MCP_LEAST_PAGES, int(self.setting("max_pages", MCP_MAX_PAGES)))
+        behind, retry = int(mark.get("next") or 0), bool(mark.get("retry"))
         full = bool(behind) or time.time() - float(mark.get("at") or 0) >= MCP_FULL_READ_EVERY
-        page, newest = 1, True  # newest: still among the pages with news at the top of the list
-        for left in range(cap - 1, -1, -1):
+        page = 1
+        for n in range(1, cap + 1):
             listing = await self.call("list_conversations", {"mailbox_id": int(box[0]), "folder": folder,
                                                              **({"page": page} if page > 1 else {})})
             changed, opened = await self._take_rows(run, box, folder, listing.get("conversations") or [])
@@ -1177,12 +1180,14 @@ class FreeScoutMcp(Connector):
             if not listing.get("has_next_page"):
                 return {"at": 0 if retry else time.time()}
             page += 1
-            if newest and not changed:
-                newest = False
-                if not full:
-                    return {"at": 0} if retry else mark
-                if behind:  # one page back when there is room: conversations that left the folder moved the rest up
-                    page = max(page, int(behind) - (1 if left > 1 else 0))
+            if not changed and not full:
+                return {"at": 0} if retry else mark
+            if behind and (not changed or n >= cap - 2):
+                # On to where the last poll stopped. Two pages are kept for that however much is new at the top, or a busy
+                # folder would never be read to its end; one page back, as conversations that left moved the rest up.
+                if page < behind - 1:
+                    retry, page = retry or changed, behind - 1
+                behind = 0
         log.warning("%s: stopped after %d pages of folder %s in mailbox %s (max_pages); the next poll goes on from page %d",
                     self.name, cap, folder, box[0], page)
         return {"at": 0, "next": page, "retry": retry}
@@ -1195,31 +1200,33 @@ class FreeScoutMcp(Connector):
         for row in rows:
             cid, count = str(row["id"]), row.get("thread_count")
             run.found[cid] = box
-            if cid in run.done:
-                continue  # listed in two folders, or moved down a page while this poll was reading
-            mark = f"{row.get('status')}|{count}"
+            run.listed.setdefault(cid, set()).add(folder)
+            state = mark = f"{row.get('status')}|{count}"
             owner = str(row.get("assignee") or "").strip() or ("" if folder == "unassigned" else f"?{folder}")
             if wanted is not None:  # a new owner, or a changed list of owners, makes the row news again
                 mark += f"|{owner}|{sorted(wanted)}"
-            if count is not None and run.rows.get(cid) == mark:
-                run.rows[cid] = run.rows.pop(cid)  # re-insert at the end: the ones still listed are kept when trimmed
+            marks = run.rows[cid] = run.rows.pop(cid, {})  # re-insert at the end: the ones still listed are kept when trimmed
+            if count is not None and marks.get(folder) == mark:
                 continue
             changed = True
-            # Each conversation opened is a page load on FreeScout, so only an active one with news is, and someone else's
-            # only to put its new owner on the case Athena has.
-            others = wanted is not None and await self._is_listed(owner, wanted) is False
-            if row.get("status") == OPEN_STATUS and not (others and (cid not in run.known or run.left.get(cid) == owner)):
-                try:
-                    await self._read_new(run, box, cid, owner, others)
-                except RuntimeError as e:
-                    if str(e).startswith("AuthError"):
-                        raise  # signed out: every other one would fail too
-                    log.warning("%s: conversation %s could not be read, trying again on the next poll: %s", self.name, cid, e)
-                    run.failed, opened = e, False
-                    continue
-            run.done.add(cid)
-            run.rows.pop(cid, None)
-            run.rows[cid] = mark
+            # One conversation can be listed in two folders ("mine" and "assigned"), or move down a page while this poll
+            # reads: once is enough, unless it changed in between.
+            read = run.done.get(cid)
+            if read is None or read[0] != state or (not owner.startswith("?") and owner != read[1]):
+                # Each conversation opened is a page load on FreeScout, so only an active one with news is, and someone
+                # else's only to put its new owner on the case Athena has.
+                others = wanted is not None and await self._is_listed(owner, wanted) is False
+                if row.get("status") == OPEN_STATUS and not (others and (cid not in run.known or run.left.get(cid) == owner)):
+                    try:
+                        run.done[cid] = (state, await self._read_new(run, box, cid, owner, others))
+                    except RuntimeError as e:
+                        if str(e).startswith("AuthError"):
+                            raise  # signed out: every other one would fail too
+                        log.warning("%s: conversation %s could not be read, trying again on the next poll: %s", self.name, cid, e)
+                        run.failed, opened = e, False
+                        continue
+            # What it looked like in a folder it has left is forgotten, so coming back there is news.
+            run.rows[cid] = {**{f: m for f, m in marks.items() if f in run.listed[cid]}, folder: mark}
         return changed, opened
 
     async def _is_listed(self, owner: str, wanted: frozenset[int]) -> bool | None:
@@ -1243,25 +1250,28 @@ class FreeScoutMcp(Connector):
             for person in listed:
                 people.setdefault(str(person.get("name") or "").strip(), set()).add(int(person["id"]))
             self._people = (time.time(), people)
-        ids = people.get(owner)
-        if not ids or (ids & wanted and ids - wanted):
-            return None
-        return ids <= wanted
+        ids = people.get(owner) or set()
+        if ids and ids <= wanted:
+            return True
+        unnamed = wanted - {UNASSIGNED} - set().union(*people.values())  # on the list, but we don't know their names
+        return None if not ids or ids & wanted or unnamed else False
 
-    async def _read_new(self, run: _McpPoll, box: tuple[str, str], cid: str, owner: str = "", others: bool = False) -> None:
+    async def _read_new(self, run: _McpPoll, box: tuple[str, str], cid: str, owner: str = "", others: bool = False) -> str:
         """Everything new in one conversation: customer messages, the team's replies (without text) and its status. Someone
         else's (setting `assignees`) brings only one status report, when Athena has its case; `seen` then stays where it
-        is, so what is written meanwhile comes in if the conversation returns to someone on the list."""
+        is, so what is written meanwhile comes in if the conversation returns to someone on the list. Returns its owner's name."""
         conv = with_owner(await self.call("get_conversation", {"id": int(cid)}))
         run.read += 1
         wanted, now_with = included_assignees(self.settings), conv.get("assignee_id")
+        who = conv.get("assignee")
+        whose = str((who.get("name") if isinstance(who, dict) else who) or "").strip() or ("" if owner.startswith("?") else owner)
         if wanted is not None and (now_with not in wanted if isinstance(now_with, int) else others):
-            if cid in run.known and run.left.get(cid) != owner:
+            if cid in run.known and run.left.get(cid) != whose:
                 turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, cid))
                 if (status := status_event(self.name, {**conv, "id": cid}, turns, run.reported)) is not None:
                     run.events.append(status)
-                run.left[cid] = owner
-            return
+                run.left[cid] = whose
+            return whose
         run.left.pop(cid, None)
         after = run.seen.get(cid, 0)
         turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, cid))
@@ -1271,10 +1281,11 @@ class FreeScoutMcp(Connector):
             run.events.append(status)
         if ids := [t["thread_id"] for t in conv.get("threads", []) if t.get("thread_id")]:
             run.seen[cid] = max(ids)
+        return whose
 
     async def read_conversation(self, thread_ref: str) -> dict[str, Any] | None:
         """One conversation with its threads, for `athena sync helpdesk` (helpdesk_sync.py)."""
-        conv = await self.call("get_conversation", {"id": int(thread_ref), "max_body_chars": 1})
+        conv = await self.call("get_conversation", {"id": int(thread_ref), "max_body_chars": MCP_MIN_BODY})
         return {**conv, "id": str(conv.get("id") or thread_ref)} if conv else None
 
     def sync_events(self, conv: dict[str, Any]) -> list[InboundEvent]:
@@ -1335,7 +1346,10 @@ class FreeScoutMcp(Connector):
         """Email the approved reply with send_reply, once. Only an answer that proves nothing was sent puts the draft back
         in review; anything else that isn't a sent reply (a lost connection, no answer in time, an unreadable one) is
         "may have been sent", which nobody and nothing sends again."""
-        if d.kind == "ack" and not d.meta.get("approved_by") and not self.ctx.config.policy.auto_acknowledge:
+        # The fixed text for a customer who writes while nobody is on shift (stage "held") is part of off_hours, which has
+        # its own switch and its own check right before the send (holding.py).
+        if (d.kind == "ack" and d.meta.get("stage") != "held" and not d.meta.get("approved_by")
+                and not self.ctx.config.policy.auto_acknowledge):
             raise SendRefused("automatic acknowledgments are off (policy.auto_acknowledge)")
         body = f"<div>{as_html(d.body)}</div>"  # HTML, so freescout-mcp never reads a customer's quoted markup as ours
         if len(body) > MCP_MAX_BODY:

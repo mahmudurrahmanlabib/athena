@@ -176,6 +176,37 @@ async def test_mcp_two_people_with_one_name_are_told_apart(mcp, monkeypatch):
     assert arrived(await conn.poll()) == {"7", "20"}
 
 
+async def test_mcp_a_listed_person_who_shares_a_name_is_found_when_list_assignees_leaves_them_out(mcp):
+    _, conn = mcp
+    conn.settings["assignees"] = [40]
+    conn._people = (1e12, {"Theo Park": {12}})
+    await conn.call("change", {"conversation_id": 20, "fields": '{"assignee_id": 40, "assignee_name": "Theo Park"}'})
+    assert arrived(await conn.poll()) == {"20"}
+
+
+@pytest.mark.parametrize("folders", [["unassigned", "mine", "assigned"], ["assigned", "mine", "unassigned"]])
+async def test_mcp_a_ticket_listed_in_two_folders_is_read_and_reported_once(mcp, folders):
+    athena, conn = mcp
+    conn.settings["folders"] = folders
+    await athena.poll_connectors(force=True)
+    await conn.call("change", {"conversation_id": 7, "fields": '{"assignee_id": 11, "folder": "mine", "also": "assigned"}'})
+    [event] = await conn.poll()
+    assert event.event_type == "case.status.changed" and event.payload["assignee"]["external_user_id"] == "11"
+    before = await opened(conn)
+    assert await conn.poll() == [] and await conn.poll() == [] and await opened(conn) == before
+    await conn.call("customer_writes", {"conversation_id": 7, "body": "Hello?"})
+    assert await conn.poll() == [] and await opened(conn) <= before + 1  # Mina isn't on the list: nothing more to report
+
+
+async def test_mcp_a_ticket_that_goes_and_comes_back_is_reported_both_times(mcp):
+    athena, conn = mcp
+    await athena.poll_connectors(force=True)
+    await conn.call("change", {"conversation_id": 7, "fields": '{"assignee_id": 12, "folder": "assigned"}'})
+    assert [e.payload["assignee"]["external_user_id"] for e in await conn.poll()] == ["12"]
+    await conn.call("change", {"conversation_id": 7, "fields": '{"assignee_id": null, "folder": "unassigned"}'})
+    assert [e.payload["assignee"] for e in await conn.poll()] == [None]
+
+
 # ----- the settings page ----------------------------------------------------------------------------------------------
 
 

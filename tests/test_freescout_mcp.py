@@ -88,20 +88,66 @@ async def test_a_page_of_closed_conversations_does_not_hide_the_next_page(helpde
     assert arrived(await helpdesk.poll()) == set(map(str, range(100, 170)))
 
 
-async def test_a_poll_that_runs_out_of_pages_says_so_and_the_next_one_goes_on(athena, caplog):
-    conn = ConnectorSet([helpdesk_config(max_pages=2, folders=["unassigned"])], athena.ctx).get("helpdesk")
+@pytest.fixture
+async def short_polls(athena):
+    """A connector that reads three list pages per folder and poll, over the unassigned folder only."""
+    conn = ConnectorSet([helpdesk_config(max_pages=3, folders=["unassigned"])], athena.ctx).get("helpdesk")
+    yield conn
+    await conn.stop()
+
+
+async def test_a_poll_that_runs_out_of_pages_says_so_and_the_next_one_goes_on(short_polls, caplog):
+    await short_polls.call("fill", {"first": 100, "count": 249})
+    first = arrived(await short_polls.poll())
+    assert len(first) == 150 and await pages(short_polls) == [1, 2, 3]
+    assert "max_pages" in caplog.text and "page 4" in caplog.text
+    second = arrived(await short_polls.poll())
+    assert await pages(short_polls) == [1, 3, 4] and len(second) == 50  # page 3 again: tickets that left moved the rest up
+    third = arrived(await short_polls.poll())
+    assert await pages(short_polls) == [1, 4, 5]
+    assert first | second | third == {"7", *map(str, range(100, 349))}
+
+
+async def test_news_at_the_top_of_a_long_folder_does_not_hold_up_the_rest_of_it(short_polls):
+    await short_polls.call("fill", {"first": 100, "count": 349})
+    busy = (440, 390, 340)  # one on each of the first three pages, kept in its place
+    for cid in busy:
+        await short_polls.call("change", {"conversation_id": cid, "fields": f'{{"moved": {cid * 10}}}'})
+    found = arrived(await short_polls.poll())
+    for _ in range(6):  # each has news before every poll
+        for cid in busy:
+            await short_polls.call("customer_writes", {"conversation_id": cid, "body": "Any news?"})
+        found |= arrived(await short_polls.poll())
+    assert found == {"7", *map(str, range(100, 449))}
+
+
+async def test_a_rush_of_new_tickets_while_a_long_folder_is_read_hides_none(short_polls):
+    await short_polls.call("fill", {"first": 100, "count": 299})
+    found = arrived(await short_polls.poll())
+    await short_polls.call("fill", {"first": 1000, "count": 120})  # more than the pages left for the top of the list
+    for _ in range(12):
+        found |= arrived(await short_polls.poll())
+    assert found == {"7", *map(str, range(100, 399)), *map(str, range(1000, 1120))}
+
+
+@pytest.mark.parametrize("max_pages", [0, 1, 2])
+async def test_too_low_a_max_pages_still_reaches_the_end_of_a_long_folder(athena, max_pages):
+    conn = ConnectorSet([helpdesk_config(max_pages=max_pages, folders=["unassigned"])], athena.ctx).get("helpdesk")
     try:
-        await conn.call("fill", {"first": 100, "count": 199})
-        first = arrived(await conn.poll())
-        assert len(first) == 100 and await pages(conn) == [1, 2]
-        assert "max_pages" in caplog.text and "page 3" in caplog.text
-        second = arrived(await conn.poll())
-        assert await pages(conn) == [1, 3] and len(second) == 50
-        third = arrived(await conn.poll())
-        assert await pages(conn) == [1, 4]
-        assert first | second | third == {"7", *map(str, range(100, 299))}
+        await conn.call("fill", {"first": 100, "count": 249})
+        found = set().union(*[arrived(await conn.poll()) for _ in range(5)])
+        assert found == {"7", *map(str, range(100, 349))}
     finally:
         await conn.stop()
+
+
+async def test_a_page_already_read_in_another_folder_does_not_hide_the_next_one(helpdesk):
+    await helpdesk.poll()
+    await helpdesk.call("fill", {"first": 1000, "count": 50, "folder": "mine"})
+    for i in range(1000, 1050):
+        await helpdesk.call("change", {"conversation_id": i, "fields": '{"also": "assigned"}'})
+    await helpdesk.call("fill", {"first": 100, "count": 30, "folder": "assigned"})
+    assert arrived(await helpdesk.poll()) == {*map(str, range(100, 130)), *map(str, range(1000, 1050))}
 
 
 async def test_an_old_conversation_moved_into_a_long_folder_is_found_within_the_hour(helpdesk, monkeypatch):
@@ -152,6 +198,11 @@ async def test_get_conversation_tool(helpdesk):
     out = await tool.handler({"conversation_id": "9"}, ToolContext())
     assert out["untrusted"] is True and out["threads"][0]["untrusted"] is True
     assert out["subject"] == "Slow admin" and [t["type"] for t in out["threads"]] == ["customer", "note"]
+
+
+async def test_a_conversation_is_read_for_a_sync_within_the_servers_limits(helpdesk):
+    assert (await helpdesk.read_conversation("7"))["id"] == "7"
+    assert (await helpdesk.live_state("7"))["status"] == "active"
 
 
 async def test_reconnects_after_the_server_dies(helpdesk):

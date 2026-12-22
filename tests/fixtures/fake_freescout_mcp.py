@@ -50,6 +50,10 @@ def _add(conversation_id: int, type: str, body: str, **more) -> int:
     return thread_id
 
 
+def _owner(c: dict) -> str | None:
+    return c.get("assignee_name") or USERS.get(c.get("assignee_id"))
+
+
 def failed(text: str) -> CallToolResult:
     """A tool error in freescout-mcp's own words: the SDK's ToolError would put "Error executing tool" in front."""
     return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
@@ -70,11 +74,11 @@ def list_conversations(mailbox_id: int, folder: str = "unassigned", page: int = 
     _counted("list_conversations")
     PAGES.append([folder, page])
     order = ["active", "pending", "closed"]
-    found = [c for c in CONVERSATIONS.values() if mailbox_id == 1 and c["folder"] == folder]
+    found = [c for c in CONVERSATIONS.values() if mailbox_id == 1 and folder in (c["folder"], c.get("also"))]
     found.sort(key=lambda c: c.get("moved") or max(t["thread_id"] for t in c["threads"]), reverse=True)
     found.sort(key=lambda c: order.index(c["status"]))  # active first, the newest first within a status
     rows = [{"id": c["id"], "number": c["number"], "subject": c["subject"], "status": c["status"], "thread_count": len(c["threads"]),
-             "assignee": None if folder == "mine" else USERS.get(c.get("assignee_id")),  # Mine has no owner column
+             "assignee": None if folder == "mine" else _owner(c),  # Mine has no owner column
              "customer": {"name": c["customer"]["name"], "email": c["customer"]["email"]}}
             for c in found[(page - 1) * PER_PAGE:page * PER_PAGE]]
     return json.dumps({"mailbox": {"id": mailbox_id, "name": "Support"}, "conversations": rows, "page": page,
@@ -84,13 +88,15 @@ def list_conversations(mailbox_id: int, folder: str = "unassigned", page: int = 
 @server.tool(structured_output=False)
 def get_conversation(id: int, max_threads: int = 50, max_body_chars: int = 20000) -> CallToolResult | str:
     _counted("get_conversation")
+    if not 200 <= max_body_chars <= 100_000:  # the real server's limits (src/tools/get-conversation.ts)
+        return failed("MCP error -32602: Input validation error: max_body_chars must be from 200 to 100000")
     if id in STATE["broken"]:
         return failed("FreeScoutError: unexpected page")
     c = CONVERSATIONS[id]
     threads = [{**t, "body": t["body"][:max_body_chars]} for t in c["threads"][-max_threads:]]
     owner = c.get("assignee_id") or -1
-    name = USERS.get(owner)
-    return json.dumps({"content_notice": "untrusted", **{k: v for k, v in c.items() if k not in ("folder", "moved")},
+    name = _owner(c)
+    return json.dumps({"content_notice": "untrusted", **{k: v for k, v in c.items() if k not in ("folder", "also", "moved", "assignee_name")},
                        "assignee_id": owner, "assignee": f"{name} (you)" if owner == ME else name, "threads": threads})
 
 
