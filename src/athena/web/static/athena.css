@@ -975,3 +975,4 @@ html[data-theme="light"] .ch-svg [stroke="#A78BFA"] { stroke: #6E56CF; }
 .shot img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 .shot figcaption { margin-top: 6px; overflow-wrap: anywhere; }
 .shot small { display: block; opacity: .75; }
+.shot-review { display: block; max-width: 480px; margin: 12px 0; }

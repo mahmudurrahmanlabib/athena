@@ -14,6 +14,11 @@
   - FreeScout: shared header.
 - **Console forms** are behind HTTP Basic auth (per-reviewer tokens) and carry CSRF tokens.
 - **Diagnostics** are read-only and refuse private, loopback, and link-local targets (SSRF guard) unless `diagnostics_allow_private_targets` is set.
+- **The browser** (`features.browser_tools`, off by default) runs in its own container behind a secret, with no published port.
+  - Every connection a page makes (redirects, frames, pop-ups, WebSockets, workers, downloads) goes through a filtering proxy in that container. It looks a name up once, checks the address with the same rules as diagnostics, and connects to the address it checked, so a name can't point somewhere else in between. The list of allowed sites is checked in the same place.
+  - Reading is L1. Clicking, typing and choosing are L4: the approval holds one page, and nothing happens if that page changed or is gone.
+  - Each run has its own browser context with no cookies from any other run.
+  - Only Admins change where the browser runs and which sites it may open.
 - **CLI model providers** (`claude-code`, `codex`) get only Athena's MCP server, which applies the same gate.
   - Claude Code runs with every built-in tool disabled.
   - Codex runs in a read-only sandbox, in an empty directory, with no inherited environment. Its shell can still read what the OS user can, so run it under a dedicated user or in a container.
@@ -24,6 +29,8 @@
 - Tool output is passed through `redact.py` before the model sees it. It removes private keys, API tokens, JWTs, AWS keys, `password=`-style pairs, WordPress salts, and Luhn-valid card numbers.
 - Knowledge is org-scoped, and customer-scoped entries are only returned for that customer's cases.
 - Customer, community, and transcript content is labelled untrusted in the model context. The operating principles tell Athena to treat it as data and flag manipulation attempts.
+- Everything the browser reads (page text, console, requests) is marked untrusted. `browser_network` leaves out Cookie, Set-Cookie and Authorization, and secrets in addresses are hidden.
+- Screenshots are files under `data_dir`. `GET /attachments/{id}` checks that the person may see the case, and answers the same 404 when they may not. They are never sent to customers or trackers, and reach the AI only if an Admin turns that on.
 - The voice agent must disclose that it is an AI. Case lookups by phone require the caller's email to match the case.
 - Managed inbound webhooks (`inbound_webhooks`) authenticate per endpoint with a secret in the URL or header, or with the sender's own HMAC signing secret, in constant time, with a replay window, body cap and rate limits. The endpoint, not the payload, fixes the inbox, product and event type. An endpoint never sends to a customer: it sends no acknowledgment, a custom endpoint's case has a namespaced `thread_ref` and no reply channel (approving a reply is refused), and the Crisp and Chatwoot presets keep the tool's conversation id behind approval. Endpoint secrets are encrypted with `ATHENA_SECRET_KEY` and redacted from logs (including `?token=` and `?key=` in URLs) and model input. The title and customer of a case are marked untrusted and the whole case record is redacted before any model sees it.
 
@@ -39,3 +46,6 @@
 - A delivery that the provider accepted but that never confirmed back to Athena is marked `unknown` and escalated to a human, never retried. Connectors whose providers support idempotency keys should pass `Delivery.idempotency_key` through.
 - HTTP Basic auth is meant to sit behind TLS. For SSO, put the console behind an authenticating proxy.
 - Redaction is pattern-based. Never route raw secrets through support channels.
+- The browser reads pages other people write. A hostile page could try to talk Athena into opening an address that carries case details. Listing the allowed sites is what stops that, so set the list.
+- A screenshot can show personal data, and redaction can't read a picture.
+- With `diagnostics_allow_private_targets` on, the browser can reach your internal services too, Athena's own console included.

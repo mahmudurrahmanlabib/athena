@@ -10,7 +10,7 @@ git clone https://github.com/mahmudurrahmanlabib/athena.git && cd athena
 `install.sh`:
 
 1. Checks Docker and the Compose plugin.
-2. Writes `.env` with random secrets (`ATHENA_SECRET_KEY`, the intake and monitoring tokens, the PostgreSQL password, n8n's encryption key) and `chmod 600`. Keep a copy of `ATHENA_SECRET_KEY`: without it, the secrets stored in the database can't be read.
+2. Writes `.env` with random secrets (`ATHENA_SECRET_KEY`, the intake and monitoring tokens, the PostgreSQL password, n8n's encryption key, the browser's secret) and `chmod 600`. Keep a copy of `ATHENA_SECRET_KEY`: without it, the secrets stored in the database can't be read.
 3. Writes a minimal `athena.yaml`: accounts and the setup wizard on, Services and Watched pages on, `web.trusted_proxies` covering the compose network, and the Uptime Kuma webhook connector.
 4. Runs `docker compose up -d --build`.
 5. Waits for Athena, and creates the first Admin when you pass `--admin-email`. It prints the temporary password; sign in and choose your own.
@@ -19,7 +19,7 @@ It never overwrites an existing `.env` or `athena.yaml`, so running it again is 
 
 Options:
 - `--sqlite`: SQLite instead of PostgreSQL.
-- `--with n8n,uptime-kuma`: bundle the companions.
+- `--with n8n,uptime-kuma,browser`: bundle the companions.
 - `--build-webui`: build the chat app from `webui/` in this repository instead of pulling its image. `--webui-src PATH` builds it from another AgentWebUI checkout.
 - `--no-start`: write the files only.
 - `-y`: take the defaults without asking.
@@ -38,6 +38,7 @@ Then put a model key in `.env` and run `docker compose up -d`.
 | `n8n` | n8n on `127.0.0.1:5678`. Set it to "Bundled" in Settings → Services. | Settings → Services → n8n → existing (URL and API key) |
 | `uptime-kuma` | Uptime Kuma on `127.0.0.1:3001`. Point its webhook notification at `http://athena:8088/webhooks/monitoring` with `Authorization: Bearer <ATHENA_MONITORING_TOKEN>`. | Settings → Services → Uptime Kuma → existing |
 | `freescout-mcp` | [freescout-mcp](https://github.com/ma-04/freescout-mcp) in HTTP mode, built from GitHub at commit `36f6c17`, for people's own FreeScout (below). Not published: only the compose network reaches `http://freescout-mcp:8787/mcp`. | your own freescout-mcp: its address and token in Settings → Connections → FreeScout |
+| `browser` | A browser (Chromium) Athena uses to look at web pages and take screenshots (below). Not published: only Athena and the chat app reach `http://browser:8090`, with a secret. It may use up to 2 GB of memory. | the same service on another server: its address and secret in Settings → Services → Browser |
 
 Athena's own console isn't published by any profile. Reach it on the server at `127.0.0.1:8088`.
 
@@ -68,6 +69,45 @@ them in their chats (docs/CONNECTORS.md). That goes through one shared freescout
 
 Leave `FREESCOUT_REPLY_ENABLED` unset: then freescout-mcp has no tool that emails a customer, and Athena never asks for
 one either way. Customer replies are approved in Athena and delivered by the API connector, as before.
+
+### The browser (the `browser` profile)
+
+Athena can open a web page the way a customer sees it, read it and keep a screenshot with the case
+([CONNECTORS.md](CONNECTORS.md#browser)). Chromium runs in its own container, never inside Athena. A new install gets it
+with `./install.sh --with browser`. On an install you already have:
+
+1. In `.env`:
+
+   ```sh
+   COMPOSE_PROFILES=core,browser                  # add it to the profiles you already use
+   BROWSER_SERVICE_TOKEN=$(openssl rand -hex 32)  # paste the value; at least 24 characters
+   ```
+
+2. In `athena.yaml`, or in Settings → Configuration:
+
+   ```yaml
+   features:
+     companion_services: true
+     browser_tools: true
+   ```
+
+3. `docker compose up -d --build`. The first build downloads Chromium and takes a few minutes. Athena and the chat app
+   restart too, because they join the browser's network and read the secret.
+4. Settings → Services → **Browser**: choose **Bundled**, list the sites Athena may open, save, and press
+   **Test the browser**. The test starts Chromium and opens no site.
+
+The container has no published port, a read-only disk, no Linux capabilities and none of Athena's other secrets. It
+keeps nothing: screenshots go to Athena, under `data_dir`, so back that folder up with the database.
+
+**If the test says the browser didn't start.** Chromium's own sandbox needs user namespaces. Some servers (Ubuntu 23.10
+and later, hardened kernels) refuse them to containers. Look at `docker compose logs browser`, then either allow them on
+the server (`sysctl kernel.apparmor_restrict_unprivileged_userns=0` on Ubuntu), or set `BROWSER_SANDBOX=0` in `.env` and
+restart the browser. Without the sandbox, only the container stands between a hostile page and the server, so keep the
+list of sites short if you do that.
+
+**On another server.** Build `deploy/browser`, run it with `BROWSER_SERVICE_TOKEN` and the same limits as in
+`docker-compose.yml`, and put HTTPS in front. In Settings → Services → Browser choose **Your own** and enter its address and
+secret. Athena never sends the bundled browser's secret from `.env` to another address.
 
 Images for amd64 and arm64 are built by `.github/workflows/images.yml` and pushed to GHCR on version tags (`v*`): `athena` from the `Dockerfile`, and `athena-webui` from `deploy/agentwebui/Dockerfile` with `webui/`.
 

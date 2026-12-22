@@ -55,9 +55,9 @@
   <section class="section when bundled existing" aria-labelledby="browser-rules">
     {{ ui.section_head("What Athena may open", id="browser-rules") }}
     <div class="form-rows">
-      <div class="frow"><label class="frow-label" for="browser-domains">Allowed sites</label><textarea id="browser-domains" name="set_domains" form="browser-form" rows="4" placeholder="example.com&#10;*.example.com" spellcheck="false"{{ locked }}>{{ svc.settings.get('domains', '') }}</textarea>
+      <div class="frow cb-stack"><label class="frow-label" for="browser-domains">Allowed sites</label><textarea id="browser-domains" name="set_domains" form="browser-form" rows="4" placeholder="example.com&#10;*.example.com" spellcheck="false"{{ locked }}>{{ svc.settings.get('domains', '') }}</textarea>
         <span class="frow-hint">One per line. <code>example.com</code> is that site only; <code>*.example.com</code> is its subdomains. Empty: any public site. The list also covers what a page loads, such as fonts and scripts from other sites.</span></div>
-      <div class="frow"><label class="frow-label" for="browser-vision">Screenshots</label><select id="browser-vision" name="set_vision" form="browser-form"{{ locked }}><option value="off"{% if svc.settings.get('vision') != 'on' %} selected{% endif %}>For people only</option><option value="on"{% if svc.settings.get('vision') == 'on' %} selected{% endif %}>The team's AI sees them too</option></select>
+      <div class="frow cb-stack"><label class="frow-label" for="browser-vision">Screenshots</label><select id="browser-vision" name="set_vision" form="browser-form"{{ locked }}><option value="off"{% if svc.settings.get('vision') != 'on' %} selected{% endif %}>For people only</option><option value="on"{% if svc.settings.get('vision') == 'on' %} selected{% endif %}>The team's AI sees them too</option></select>
         <span class="frow-hint">A screenshot can show personal data. With the second choice it is sent to Claude through the API; other AIs never get it.</span></div>
     </div>
     <p class="section-foot">Only http and https. {% if private_on %}<b>Addresses inside your network are allowed</b>, because diagnostics_allow_private_targets is on.{% else %}Addresses inside your network are always refused.{% endif %} We recommend a list: a page Athena reads could try to talk her into opening an address that gives away what she knows.</p>
@@ -104,6 +104,6 @@
 </div>
 
 {% call ui.dev_details() %}
-<p class="note mb-0">Tools: <code>browser_navigate</code>, <code>browser_snapshot</code>, <code>browser_screenshot</code>, <code>browser_wait_for</code>, <code>browser_console</code>, <code>browser_network</code>, <code>browser_close</code> (L1); <code>browser_click</code>, <code>browser_type</code>, <code>browser_select</code> (L4). API: <code>PUT /api/services/browser</code>, <code>POST /api/services/browser/test</code>. See docs/DEPLOYMENT.md (Browser).</p>
+<p class="note mb-0">Tools: <code>browser_navigate</code>, <code>browser_snapshot</code>, <code>browser_screenshot</code>, <code>browser_wait_for</code>, <code>browser_console</code>, <code>browser_network</code>, <code>browser_close</code> (L1); <code>browser_click</code>, <code>browser_type</code>, <code>browser_select</code> (L4). API: <code>PUT /api/services/browser</code>, <code>POST /api/services/browser/test</code>. See docs/DEPLOYMENT.md (The browser).</p>
 {% endcall %}
 {% endblock %}

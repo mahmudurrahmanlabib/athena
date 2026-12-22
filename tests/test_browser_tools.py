@@ -413,6 +413,16 @@ async def test_a_change_waits_for_approval_and_runs_on_the_page_that_was_seen(at
     assert len(attachments.for_case(athena, case_id)) == 2
 
 
+async def test_the_approval_card_shows_the_page(athena: Athena, service: Service) -> None:
+    """The link in the draft's text can't be clicked, so the picture itself is on the card."""
+    case_id = new_case(athena)
+    ctx = await ready(athena, case_id)
+    d = draft_of(athena, (await ask(athena, "browser_click", ctx, ref="e3")).queued_draft)
+    shot = attachments.for_case(athena, case_id)[0]
+    page = TestClient(create_app(athena, run_loop=False)).get(f"/drafts/{d.id}", auth=("lead", "lead-token")).text
+    assert f'<img src="/attachments/{shot.id}"' in page
+
+
 async def test_an_approval_fails_clearly_when_the_page_is_gone_and_does_nothing_else(athena: Athena, service: Service) -> None:
     ctx = await ready(athena, new_case(athena))
     out = await ask(athena, "browser_click", ctx, ref="e3")
