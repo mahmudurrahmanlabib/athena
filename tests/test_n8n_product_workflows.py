@@ -11,7 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from athena import trace
 from athena.config import N8nWorkflowConfig
+from athena.connectors.slack import Slack
 from athena.db import Message
 from athena.dispatch import DispatchError
 from athena.runtime import Athena
@@ -69,6 +71,9 @@ async def test_an_l4_refund_is_queued_then_run_once_by_an_l4_reviewer_and_its_re
     out = await athena.toolbox.call("n8n_refund_klasio", {"order_id": "A-1001"}, ToolContext(origin="proactive", case_id=case_id))
     assert out.queued_draft and athena.n8n_calls == []  # queued, never run without a person
     d = athena.dispatcher.get(out.queued_draft)
+    slack = Slack("slack", {"channel": "C1"}, athena.ctx)
+    buttons = next(b for b in slack.blocks(athena.dispatcher.describe(d)) if b["type"] == "actions")["elements"]
+    assert buttons[0]["text"]["text"] == "Run refund"  # a click runs it, and the button says so
     await athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash)
     await athena.dispatcher.execute(d.id, actor="lead")
     [call] = athena.n8n_calls  # once
@@ -85,6 +90,8 @@ async def test_an_l4_refund_is_queued_then_run_once_by_an_l4_reviewer_and_its_re
     assert client.post(f"{url.path}?{url.query}", json={"refunded": True}).json()["said"] == "already recorded"
     with athena.db.session() as s:
         notes = [m.body for m in s.scalars(select(Message).where(Message.case_id == case_id, Message.author == "n8n"))]
+    whats = [i["what"] for i in trace.build(athena, case_id)["items"]]
+    assert "n8n workflow run: refund_klasio" in whats and "n8n workflow answered: n8n_refund_klasio" in whats
     assert notes == ['n8n n8n_refund_klasio result: {"refunded": true, "amount": "49.00"}']
 
 

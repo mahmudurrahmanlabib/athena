@@ -82,3 +82,26 @@ async def test_telegram_notices_hide_customer_emails_and_phones(athena):
     assert "priya@example.com" not in text and "1712-345678" not in text and "123-4567" not in text
     assert text.count("[email]") == 4 and text.count("[phone]") == 2
     assert sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"a:{d.id}:{d.revision}:{d.content_hash[:16]}"
+
+
+async def test_close_on_a_shift_start_card_is_a_persons_click(athena):
+    from athena.db import Case
+
+    from conftest import message_event
+
+    case_id = (await athena.ingest(message_event("Checkout is broken"))).case_id
+    bot, calls = bot_for(athena, [-100])
+    brief = athena.dispatcher.case_brief(case_id)
+    for kind in ("shift_start", "ready_to_close"):
+        await bot.notify("Waiting for you", case=brief, kind=kind)
+        assert calls[-1]["reply_markup"] == {"inline_keyboard": [[{"text": "Close", "callback_data": f"c:{case_id}"}]]}
+    await bot.notify("Case gone quiet", case=brief, kind="stalled")
+    assert calls[-1]["reply_markup"] is None
+
+    async def press(who: int) -> str:
+        await bot._on_decision({"id": "cb", "from": {"id": who}, "data": f"c:{case_id}", "message": {"chat": {"id": -100}, "message_id": 7}})
+        with athena.db.session() as s:
+            return s.get(Case, case_id).status
+
+    assert await press(999) != "closed" and "not mapped" in calls[-1]["text"]
+    assert await press(111) == "closed" and calls[-1]["text"].startswith("Closed")

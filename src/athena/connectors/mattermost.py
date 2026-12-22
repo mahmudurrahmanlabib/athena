@@ -95,7 +95,7 @@ class Mattermost(ChatBot):
         else:
             value = approval_key(draft)
             attachment["actions"] = [
-                {"id": "approve", "name": "Approve", "style": "primary", "integration": self._integration(APPROVE, value)},
+                {"id": "approve", "name": draft.get("approve_label") or "Approve", "style": "primary", "integration": self._integration(APPROVE, value)},
                 {"id": "reject", "name": "Reject", "style": "danger", "integration": self._integration(REJECT, value)},
             ]
         return [attachment]

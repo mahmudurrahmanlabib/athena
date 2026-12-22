@@ -20,13 +20,14 @@ from __future__ import annotations
 
 import difflib
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import or_, select
 
-from .db import Approval, Case, Draft, Knowledge
-from .knowledge import MATCH, qa_body, qa_parts, question_score
-from .learning import SIMILAR, classify, corrected_facts
+from .db import Approval, Case, Customer, Draft, Knowledge
+from .knowledge import MATCH, qa_body, qa_parts, question_score, says_otherwise
+from .learning import _NUMBERISH, _SENTENCE, SIMILAR, classify, corrected_facts
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -59,7 +60,7 @@ class KnowledgeCandidates:
             return None
         with self.db.session() as s:
             approved = s.scalars(select(Approval.id).where(Approval.draft_id == draft.id, Approval.revision == draft.revision,
-                                                           Approval.decision == "approve").limit(1)).first()
+                                                           Approval.decision == "approve", Approval.via != "auto_send").limit(1)).first()
         if approved is None:
             return None
         original = self.athena.learning.chain(draft)[-1]
@@ -67,14 +68,20 @@ class KnowledgeCandidates:
         before, answer = self._scrub(original.body, names), self._scrub(draft.body, names)
         factual = original.id != draft.id and "factual" in classify(before, answer)
         used = str((draft.meta or {}).get("knowledge_id") or "")
-        if used and not factual:
+        edited_entry = bool(used) and original.id != draft.id and says_otherwise(before, answer)  # it says something else now
+        if used and not (factual or edited_entry):
             return None  # adapted from an entry that already says this
         note, kind = "", "solved" if draft.kind == "resolution" else "answer"
-        if factual:
+        if factual or edited_entry:
             removed, added = corrected_facts(before, answer)
+            if not (removed or added):  # no number or link changed: the sentences that did
+                old, new = ([x.strip() for x in _SENTENCE.split(text) if x.strip()] for text in (before, answer))
+                removed, added = [x for x in old if x not in new], [x for x in new if x not in old]
             kind = "correction"
             note = "A reviewer corrected Athena's draft.\nAthena wrote:\n" + "\n".join(f"- {x}" for x in removed[:5]) + \
                    "\nThe approved reply says:\n" + "\n".join(f"- {x}" for x in added[:5])
+            if used:
+                note += f"\nIt was adapted from {used}, which still says the old thing: deprecate or edit that one."
         elif kind == "solved":
             note = self._evidence_note((draft.meta or {}).get("evidence") or draft.evidence or [], names)
         return self.propose(question=state.get("message") or state.get("subject") or "", answer=answer, kind=kind, case_id=draft.case_id,
@@ -103,7 +110,7 @@ class KnowledgeCandidates:
         if not product_id or not question or len(answer.strip()) < MIN_ANSWER:
             return None
         customer_id = self._customer_scope(case_id)
-        if self._known(question, answer, product_id, customer_id, visibility):
+        if self._known(question, answer, product_id, customer_id, visibility, exact=kind == "correction"):
             return None
         entry = self.athena.knowledge.add(question[:200], qa_body(question, answer, note), kind=kind, product_id=product_id,
                                           source=source or f"case:{case_id}", status="proposed", customer_id=customer_id,
@@ -114,8 +121,15 @@ class KnowledgeCandidates:
         return entry
 
     def scrub_for(self, case_id: str | None, *texts: str) -> list[str]:
-        """Texts without secrets, contact details or the name of the case's customer."""
+        """Texts without secrets, contact details, the name of the case's customer, or of any customer they name: an answer
+        given in a team chat may be about anyone."""
         _, names, _ = self.athena.evals.state(case_id, None)
+        words = " ".join(" ".join(texts).split())
+        with self.db.session() as s:
+            for name in s.scalars(select(Customer.name).where(Customer.org_id == self.org_id, Customer.name != "").distinct()):
+                full = " ".join(name.split())
+                if len(full) >= 3 and full.lower() in words.lower() and re.search(rf"(?i)\b{re.escape(full)}\b", words):
+                    names = [*names, full, name, *(p for p in full.split() if len(p) >= 3)]
         return [self._scrub(t, names) for t in texts]
 
     def _scrub(self, text: str, names: list[str]) -> str:
@@ -136,9 +150,12 @@ class KnowledgeCandidates:
             own = s.scalars(select(Knowledge.id).where(Knowledge.org_id == self.org_id, Knowledge.customer_id == case.customer_id).limit(1)).first()
             return case.customer_id if own is not None else None
 
-    def _known(self, question: str, answer: str, product_id: str, customer_id: str | None, visibility: str) -> bool:
+    def _known(self, question: str, answer: str, product_id: str, customer_id: str | None, visibility: str, *,
+               exact: bool = False) -> bool:
         """The product already has this question with nearly this answer, in any state: a rejected one isn't asked again.
-        An internal entry doesn't hold back an answer that may go to customers."""
+        An internal entry doesn't hold back an answer that may go to customers. Two answers with different numbers or
+        links are never the same, however alike they read; a correction (`exact`) is only known word for word."""
+        facts, said_now = set(_NUMBERISH.findall(answer)), " ".join(answer.lower().split())
         where = [Knowledge.org_id == self.org_id, Knowledge.product_id == product_id, Knowledge.body.startswith("Question:"),
                  or_(Knowledge.customer_id.is_(None), Knowledge.customer_id == customer_id)]
         if visibility != "internal":
@@ -146,7 +163,11 @@ class KnowledgeCandidates:
         with self.db.session() as s:
             for body in s.scalars(select(Knowledge.body).where(*where)):
                 asked, said = qa_parts(body) or ("", "")
-                if (asked == question or question_score(question, asked) >= MATCH) and \
-                        difflib.SequenceMatcher(None, said.lower(), answer.strip().lower()).ratio() >= SIMILAR:
+                if asked != question and question_score(question, asked) < MATCH:
+                    continue
+                if exact or set(_NUMBERISH.findall(said)) != facts:
+                    if " ".join(said.lower().split()) == said_now:
+                        return True
+                elif difflib.SequenceMatcher(None, said.lower(), answer.strip().lower()).ratio() >= SIMILAR:
                     return True
         return False

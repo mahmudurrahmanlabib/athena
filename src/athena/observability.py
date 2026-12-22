@@ -543,6 +543,14 @@ def _jev_alerts(athena: Athena, at: datetime) -> list[Alert]:
                          "Brain and Athena's own rules until it answers again. Settings → Health says why.")]
 
 
+async def _probe_jev(athena: Athena, at: datetime) -> None:
+    """Nobody asks Jev anything while messages are quiet, so one failed call would look like a long outage. Before saying
+    so, and until it recovers, ask it something small: an answer clears its health marker."""
+    if athena.jev.unavailable_reason() is None and jev_state(athena, at)["unavailable_seconds"] > \
+            athena.config.observability.jev_down_minutes * 60:
+        await athena.jev.ask_yes_no("Is this message a health check?", {"message": "health check"}, purpose="health")
+
+
 def _queue_alerts(athena: Athena, at: datetime) -> list[Alert]:
     """One per product. A queued action is late after `queue_sla_minutes`, or else its own case's first-reply target,
     counted only while somebody is on shift: overnight it waits on purpose, and the shift-start card brings it up."""
@@ -603,6 +611,7 @@ async def tick(athena: Athena, at: datetime | None = None) -> dict[str, int] | N
     org = athena.config.organization_id
     active, raised, cleared = _active(athena), 0, 0
     failure: Exception | None = None
+    await _probe_jev(athena, at)
     for name, check in ALERTS.items():
         try:
             found = {a.key: a for a in check(athena, at)}

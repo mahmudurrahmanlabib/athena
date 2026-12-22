@@ -334,16 +334,21 @@ def moved_secrets(after: Any, before: Any, base: Any, trusted: dict[str, Any] | 
 DB_WORDS = "Only Admins change database_url or data_dir: they hold every case, sign-in and secret"
 ENABLED_WORDS = "Only Admins turn the dashboard's changes on or off"
 PROVIDER_WORDS = "Only an Admin changes the model provider: its key and endpoint go with it"
+WORKFLOWS = "automation.n8n.workflows"  # each sends its secret to its URL, and is saved at start as the operator's own
+WORKFLOW_WORDS = "Only Admins declare n8n workflows in the configuration: each sends its secret to its URL"
 HELD = ("database_url", "data_dir")  # top-level settings only an Admin changes, besides what Athena runs
 
 
 def held(tree: Any) -> dict[str, Any]:
-    """What only an Admin changes in these merged settings, by path: what Athena runs, where its data lives, and the
-    model's provider (which key is sent, and where)."""
+    """What only an Admin changes in these merged settings, by path: what Athena runs, where its data lives, the
+    model's provider (which key is sent, and where), and the n8n workflows it declares (the same)."""
     out = {**programs(tree), **{k: tree[k] for k in HELD if isinstance(tree, dict) and tree.get(k) is not None}}
     provider = raw_get(tree, ["model", "provider"])
     if provider not in (MISSING, None):
         out["model.provider"] = provider
+    workflows = raw_get(tree, WORKFLOWS.split("."))
+    if workflows is not MISSING and workflows:
+        out[WORKFLOWS] = workflows
     return out
 
 
@@ -358,7 +363,8 @@ def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, 
     for path in now.keys() | then.keys():
         value = now.get(path)
         if value != then.get(path) and not (isinstance(value, str) and value in given and athena_named_key(path, value, after)):
-            return DB_WORDS if path in HELD else PROVIDER_WORDS if path == "model.provider" else PROGRAMS_WORDS
+            return (DB_WORDS if path in HELD else PROVIDER_WORDS if path == "model.provider"
+                    else WORKFLOW_WORDS if path == WORKFLOWS else PROGRAMS_WORDS)
     known = (ref_leaves(before), ref_leaves(base))
     if any(not (ref_name(v) in given or any(k.get(p) == v for k in known)) for p, v in ref_leaves(after).items()):
         return REFS_WORDS

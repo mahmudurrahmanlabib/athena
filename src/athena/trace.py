@@ -50,6 +50,11 @@ ACTIONS = {
     "autosend.sent": "send", "case.replied_in_helpdesk": "send",
     "case.marked": "mark", "case.resolved": "mark", "case.closed": "mark", "case.closed_without_reply": "mark",
     "no_reply.proposed": "mark",
+    # While nobody is on shift, and what an L4 or L5 step waits for (tasks H, I, J, K, L, P, R)
+    "callback.judged": "check", "knowledge.answered": "route", "holding.fallback": "check", "holding.sent": "send",
+    "queue.added": "gate", "page.started": "gate", "page.sent": "gate", "page.exhausted": "gate", "page.acked": "approval",
+    "auto.done": "send", "dev_issue.linked": "send", "n8n_tool.called": "send", "n8n_tool.result": "send",
+    "case.mark_held": "mark", "followup.skipped": "mark", "stall.held": "mark",
 }
 
 WORDS = {
@@ -67,6 +72,12 @@ WORDS = {
     "autosend.sent": "Auto-sent", "case.replied_in_helpdesk": "Replied in the helpdesk", "case.marked": "Marked",
     "case.resolved": "Resolved", "case.closed": "Closed by a person", "case.closed_without_reply": "Closed without a reply",
     "no_reply.proposed": "No reply needed, proposed",
+    "knowledge.answered": "Answered from verified knowledge", "holding.sent": "Holding reply sent (holding=true)",
+    "holding.fallback": "No holding reply passed the check: the fixed acknowledgment instead", "queue.added": "Queued for the next shift",
+    "page.started": "A person is being paged", "page.sent": "Page sent", "page.exhausted": "Nobody acknowledged the page",
+    "page.acked": "Page acknowledged", "auto.done": "Done automatically while nobody was on shift",
+    "dev_issue.linked": "Linked to an issue filed already", "n8n_tool.called": "n8n workflow run", "n8n_tool.result": "n8n workflow answered",
+    "case.mark_held": "Ready-to-close mark held", "followup.skipped": "Follow-up not needed", "stall.held": "Stall alert held",
 }
 
 
@@ -112,6 +123,10 @@ def _audit_item(a: AuditEvent, athena: Athena) -> list[Item]:
         what = "Jev sorted the message" + (": " + "; ".join(f"{k} {v}" for k, v in answers.items()) if answers else " (no answer)")
     elif a.action == "jev.judged":
         what = "Jev judged: " + "; ".join(f"{v.get('text')} {v.get('confidence')}" for v in (d.get("answers") or {}).values())
+    elif a.action == "callback.judged":
+        what = f"The customer wrote again: {str(d.get('kind') or '').replace('_', ' ')}"
+    elif a.action in ("auto.done", "n8n_tool.called", "n8n_tool.result") and d.get("tool"):
+        what = f"{what}: {d['tool']}"
     elif a.action == "case.marked":
         what = f"Marked {d.get('kind') or d.get('mark') or ''}".strip()
     elif a.action == "draft.created":

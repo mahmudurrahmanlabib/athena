@@ -318,3 +318,91 @@ async def test_the_brain_can_still_draft_after_a_failed_adaptation(tmp_path, mon
     with athena.db.session() as s:
         assert "knowledge_id" not in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "reply")).one().meta
         assert s.scalars(select(Message).where(Message.body == "Drafted.")).first() is not None
+
+
+# ----- found in review ---------------------------------------------------------------------------------------------------
+
+LONG = ("Open Site, then Domains, press Add domain, point an A record at your server and wait up to 5 minutes for the "
+        "certificate to be issued.")
+
+
+async def adapted(athena, thread: str = "t") -> tuple[str, Draft]:
+    case_id = await case_with(athena, ASKED)
+    await athena.work_case(case_id)
+    with athena.db.session() as s:
+        return case_id, s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "reply")).one()
+
+
+async def test_the_reviewers_note_is_never_read_out(tmp_path, monkeypatch):
+    athena = build(tmp_path, monkeypatch)
+    await send(athena, await case_with(athena, "What is the domain limit on my plan?"), "Your plan allows 5 domains for each site you run.",
+               edited="Your plan allows 25 domains for each site you run.")
+    [k] = entries(athena)
+    assert "Note for the reviewer" in k.body and "allows 5 domains" in k.body  # the person who verifies it sees why
+    athena.knowledge.set_status(k.id, "verified", "lead")
+    for audience in ("customer", "team"):
+        [hit] = athena.knowledge.search("domain limit plan", audience=audience)
+        assert "25 domains" in hit["excerpt"] and "Note for the reviewer" not in hit["excerpt"] and "5 domains f" not in hit["excerpt"].replace("25", "")
+    assert athena.knowledge.search("reviewer corrected draft", audience="customer") == []  # nor found by it
+
+
+@pytest.mark.parametrize("old, new", [("5 minutes", "60 minutes"), ("Open Site, then Domains", "Open Settings, then Networking")])
+async def test_correcting_an_adapted_answer_is_proposed_however_alike_it_reads(tmp_path, monkeypatch, old, new):
+    athena = build(tmp_path, monkeypatch, edit_learning=True, script=[response(text_block(LONG))])
+    known = verified(athena, answer=LONG)
+    _, d = await adapted(athena)
+    assert d.meta["knowledge_id"] == known.id
+    e = athena.dispatcher.edit(d.id, body=LONG.replace(old, new), editor="lead")
+    await athena.dispatcher.approve(e.id, "lead", revision=e.revision, content_hash=e.content_hash)
+    [fix] = [k for k in entries(athena) if k.id != known.id]
+    assert (fix.kind, fix.status) == ("correction", "proposed") and new in fix.body and known.id in fix.body
+
+
+async def test_a_style_edit_of_an_adapted_answer_is_not_a_correction(tmp_path, monkeypatch):
+    athena = build(tmp_path, monkeypatch, edit_learning=True, script=[response(text_block(LONG))])
+    verified(athena, answer=LONG)
+    _, d = await adapted(athena)
+    e = athena.dispatcher.edit(d.id, body="Hi there, thanks for writing! " + LONG, editor="lead")
+    await athena.dispatcher.approve(e.id, "lead", revision=e.revision, content_hash=e.content_hash)
+    assert len(entries(athena)) == 1
+
+
+async def test_an_internal_proposal_that_repeats_public_docs_blocks_no_reply(tmp_path, monkeypatch):
+    athena = build(tmp_path, monkeypatch)
+    known = verified(athena, answer=LONG)
+    secret = "Our own servers in the second rack run the certificate job every night at two and restart on failure."
+    athena.candidates.propose(question="How would someone set up their own web address?", answer=f"{LONG} {secret}", kind="answer",
+                              product_id=known.product_id, visibility="internal", source="chat:slack", by="lead")
+    assert athena.knowledge.internal_quote(LONG) is None
+    assert athena.knowledge.internal_quote(f"{LONG} {secret}") is not None  # what only the internal one says still counts
+
+
+@pytest.mark.parametrize("what", ["drafted", "closed"])
+async def test_a_case_that_moved_on_while_adapting_gets_no_second_draft(tmp_path, monkeypatch, what):
+    from athena import closing
+
+    athena = build(tmp_path, monkeypatch, script=[response(text_block(LONG))])
+    verified(athena, answer=LONG)
+    case_id = await case_with(athena, ASKED)
+    real = athena.kb_answers._ask
+
+    async def slow(*a, **k):
+        out = await real(*a, **k)
+        if what == "drafted":
+            athena.dispatcher.create_draft(kind="reply", body="Written by hand", case_id=case_id, created_by="lead")
+        else:
+            await closing.close_by_person(athena, case_id, "lead", via="web")
+        return out
+
+    athena.kb_answers._ask = slow
+    await athena.work_case(case_id)
+    with athena.db.session() as s:
+        drafts = [(d.created_by, d.status) for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "reply"))]
+    assert drafts == ([("lead", "pending")] if what == "drafted" else [])
+
+
+async def test_an_auto_sent_reply_was_approved_by_no_one_so_it_teaches_nothing(tmp_path, monkeypatch):
+    athena = build(tmp_path, monkeypatch)
+    d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=await case_with(athena)))
+    await athena.dispatcher.approve(d.id, "lead", revision=1, content_hash=d.content_hash, via="auto_send")
+    assert entries(athena) == []

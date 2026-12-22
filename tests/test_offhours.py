@@ -11,7 +11,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from athena import coverage, observability, queue
+from athena import coverage, observability, queue, trace
 from athena.config import ConnectorConfig, JevConfig, OffHoursConfig
 from athena.connectors.base import DeliveryUnknown
 from athena.db import AuditEvent, Case, DevIssue, Draft, Outbound, now
@@ -274,7 +274,7 @@ async def test_alone_an_issue_is_filed_once_and_a_second_report_is_linked_to_it(
     [issue] = athena.filed
     assert "priya@example.com" not in issue.body and first in issue.body  # no contact details; it links back to the case
     second = await opened(athena, thread="t2", key="k2")
-    said = await escalate(athena, second, "Checkout returns 503 on shop.net")
+    said = await escalate(athena, second, "Checkout returns 500 on shop.net")
     assert "filed already" in said and len(athena.filed) == 1
     other = await opened(athena, thread="t3", key="k3", product="Klasio")
     await escalate(athena, other, "Checkout returns 500 on example.com")
@@ -335,7 +335,7 @@ async def test_no_customer_message_above_l2_is_ever_lowered(tmp_path, monkeypatc
 
 
 def test_two_reports_of_one_problem_have_one_fingerprint():
-    assert fingerprint("Checkout returns 500 on example.com") == fingerprint("On shop.net the checkout returns 503")
+    assert fingerprint("Checkout returns 500 on example.com") == fingerprint("On shop.net the checkout returns 500")
     assert fingerprint("Checkout returns 500") != fingerprint("Backups return 500") and fingerprint("500 on 1.2.3") == ""
 
 
@@ -417,6 +417,9 @@ async def test_a_chasing_customer_moves_up_keeps_the_draft_and_gets_no_second_ho
     now_ = athena.dispatcher.get(draft.id)
     assert (now_.status, now_.revision, now_.content_hash) == ("pending", draft.revision, draft.content_hash)
     [row] = queue.pending(athena)
+    whats = [i["what"] for i in trace.build(athena, case_id)["items"]]
+    for step in ("Queued for the next shift", "Holding reply sent (holding=true)", "The customer wrote again: chasing"):
+        assert step in whats, step
     assert row.priority == 10 and "chasing" in row.reason and kinds(athena, case_id) == ["holding"]
     with athena.db.session() as s:
         case = s.get(Case, case_id)

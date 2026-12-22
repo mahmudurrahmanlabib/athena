@@ -155,6 +155,13 @@ def qa_parts(body: str) -> tuple[str, str] | None:
     return question.strip(), (answer if noted else rest).strip()
 
 
+def shown_body(body: str) -> str:
+    """An entry's body as anything that reads, quotes or searches it sees it: without the note for the reviewer, which
+    may hold internal evidence or the sentence a correction replaced."""
+    parts = qa_parts(body)
+    return qa_body(*parts) if parts else body
+
+
 def _stem(word: str) -> str:
     """Enough of a stem to match "domains" with "domain" and "failed" with "failing". English only."""
     if not word.isascii() or not word.isalpha() or len(word) < 4:
@@ -178,6 +185,13 @@ def question_terms(text_: str) -> set[str]:
     text_ = re.sub(r"n['’]t\b", " not", text_.replace("cannot", "can not"))
     chars = "".join(c if unicodedata.category(c)[0] in "LNM" else " " for c in text_)
     return {_stem(w) for w in chars.split() if (len(w) >= 2 or w.isdigit()) and w not in _FILLER}
+
+
+def says_otherwise(before: str, after: str) -> bool:
+    """Whether an edit changed what a text says, not only how: telling words were replaced by others, or a "not" came or
+    went. Added or cut sentences alone are length."""
+    a, b = question_terms(before), question_terms(after)
+    return bool((a - b) and (b - a)) or bool(a & _NEGATIVE) != bool(b & _NEGATIVE)
 
 
 def question_score(asked: str, known: str) -> float:
@@ -414,7 +428,9 @@ class KnowledgeStore:
 
     def internal_quote(self, text_: str) -> Knowledge | None:
         """The internal entry a customer-facing text repeats word for word, if any (INTERNAL_QUOTE_WORDS in a row).
-        A link the entry also has doesn't count: linking the same public doc as a ticket note is not quoting it."""
+        A link the entry also has doesn't count: linking the same public doc as a ticket note is not quoting it. Nor do
+        words a verified public entry of the same product has too: an internal proposal that repeats our public docs must
+        not stop every reply that says the same."""
         pieces = _pieces(text_)
         links = {value for kind, value in pieces if kind == "u"}
         everything = _grams(_draft_words(pieces, set()))  # no shared link: every link read as words
@@ -428,9 +444,22 @@ class KnowledgeStore:
                 entry_pieces = _pieces(learned[1] if learned else entry.body)
                 shared = links & {value for kind, value in entry_pieces if kind == "u"}
                 grams = _grams(_draft_words(pieces, shared)) if shared else everything
-                if any(g in grams for run in _entry_runs(entry_pieces) for g in _grams(run)):
+                quoted = {g for run in _entry_runs(entry_pieces) for g in _grams(run) if g in grams}
+                if quoted and not quoted <= self._public_grams(s, entry.product_id, shared):
                     return entry
         return None
+
+    def _public_grams(self, s: Any, product_id: str | None, shared: set[str]) -> set[str]:
+        """Every run of words in the product's verified public entries. Read only once a reply matched an internal one."""
+        out: set[str] = set()
+        for body in s.scalars(select(Knowledge.body).where(
+                Knowledge.org_id == self.org_id, Knowledge.product_id == product_id, Knowledge.status == "verified",
+                Knowledge.customer_id.is_(None), or_(Knowledge.visibility.is_(None), Knowledge.visibility != "internal"))):
+            said = qa_parts(body)
+            pieces = _pieces(said[1] if said else body)
+            for run in (*_entry_runs(pieces), _draft_words(pieces, shared)):
+                out |= _grams(run)
+        return out
 
     def set_status(self, entry_id: str, status: str, actor: str) -> Knowledge | None:
         with self.db.session() as s:
@@ -513,7 +542,7 @@ class KnowledgeStore:
                 return
             s.execute(
                 text("INSERT INTO knowledge_fts (kid, title, body) VALUES (:k, :t, :b)"),
-                {"k": entry.id, "t": entry.title, "b": entry.body},
+                {"k": entry.id, "t": entry.title, "b": shown_body(entry.body)},
             )
 
 
@@ -541,7 +570,7 @@ def _as_citation(k: Knowledge, names: dict[str, str] | None = None) -> dict[str,
                 "version": k.version,
                 "source": k.source, "updated_at": k.updated_at.isoformat(timespec="minutes"), "visibility": "internal",
                 "note": "INTERNAL: use it to understand the problem; never quote or paraphrase it closely to a customer.",
-                "excerpt": k.body[:1500]}
+                "excerpt": shown_body(k.body)[:1500]}
     return {
         "id": k.id,
         "title": k.title,
@@ -552,5 +581,5 @@ def _as_citation(k: Knowledge, names: dict[str, str] | None = None) -> dict[str,
         "version": k.version,
         "source": k.source,
         "updated_at": k.updated_at.isoformat(timespec="minutes"),
-        "excerpt": k.body[:1500],
+        "excerpt": shown_body(k.body)[:1500],
     }

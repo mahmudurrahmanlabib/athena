@@ -72,6 +72,8 @@ def add(athena: Athena, *, case_id: str | None, kind: str, level: int, reason: s
             s.flush()
             action = "queue.added"
         else:
+            if row.state == "shown" and ((draft_id and draft_id != row.draft_id) or (tool_call is not None and tool_call != row.tool_call)):
+                row.state = "pending"  # its card showed something else: the next shift gets a new one
             row.level = max(row.level, int(level))
             row.priority = max(row.priority, int(priority))
             if draft_id:
@@ -91,6 +93,15 @@ def add(athena: Athena, *, case_id: str | None, kind: str, level: int, reason: s
     found = get(athena, item_id)
     assert found is not None
     return found
+
+
+def settle(athena: Athena, item_id: str, state: str, *, by: str, note: str = "") -> bool:
+    """mark(), for a row that something else may have finished in the meantime: then nothing changes and it says False."""
+    try:
+        mark(athena, item_id, state, by=by, note=note)
+    except QueueError:
+        return False
+    return True
 
 
 def get(athena: Athena, item_id: str) -> QueuedAction | None:

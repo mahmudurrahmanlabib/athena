@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
@@ -433,6 +434,7 @@ async def test_a_products_own_budget_is_its_own_condition(tmp_path):
 async def test_jev_down_for_more_than_ten_minutes_is_told_once_and_again_after_it_recovered(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "fake-key")
     athena = build(tmp_path, features={"jev": True}, jev=JevConfig())
+    athena.jev.transport = httpx.MockTransport(lambda r: httpx.Response(500))  # what the check before the alert hears
     start = now()
 
     def fails(at: datetime) -> None:
@@ -573,3 +575,15 @@ async def test_a_products_alert_goes_to_its_alert_channel_and_the_rest_to_the_te
     await observability.tick(athena)
     assert [c for c, _, _ in posted] == ["C_ALERTS", "C_FLYWP", "C_ALERTS"] and all(t is None for _, _, t in posted)
     assert "FlyWP" in posted[1][1] and "Klasio" in posted[2][1]
+
+
+async def test_one_failed_jev_call_in_a_quiet_hour_is_no_outage(tmp_path, monkeypatch):
+    from athena.jev import noul
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fake-key")
+    athena = build(tmp_path, features={"jev": True}, jev=JevConfig())
+    athena.jev.transport = httpx.MockTransport(lambda r: httpx.Response(500))
+    assert await athena.jev.ask({"q": noul("Is it?")}, {}) is None
+    athena.jev.transport = httpx.MockTransport(lambda r: httpx.Response(200, json={"answers": {"q": {"type": "noul", "noul": 0.9}}}))
+    assert (await observability.tick(athena, now() + timedelta(minutes=11)))["raised"] == 0  # asked again first: it answers
+    assert notices(athena) == [] and athena.jev.status()["reachable"] is True

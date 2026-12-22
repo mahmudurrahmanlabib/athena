@@ -330,6 +330,17 @@ class Crisp(Connector):
                 return "someone replied in Crisp"
         return None
 
+    async def replied_since(self, thread_ref: str, created: datetime, own: set[str]) -> str | None:
+        """Right before Athena writes by itself (dispatch.py): has a person answered since the draft, or since the visitor's
+        last message? Crisp's webhook doesn't record operators' replies, so the chat itself is read. Hugo is no person."""
+        msgs = sorted(await self.api.messages(thread_ref), key=lambda m: float(m.get("timestamp") or 0))
+        line = min(created.replace(tzinfo=UTC).timestamp() * 1000,
+                   max((float(m.get("timestamp") or 0) for m in msgs if m.get("from") == "user"), default=float("inf")))
+        for m in msgs:
+            if float(m.get("timestamp") or 0) > line and self.is_person_reply(m) and str(m.get("fingerprint")) not in own:
+                return str((m.get("user") or {}).get("nickname") or "a teammate")
+        return None
+
     def tools(self) -> list[Tool]:
         take = []
         if self.hugo_mode_set():
