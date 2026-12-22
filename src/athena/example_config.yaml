@@ -446,3 +446,8 @@ mcp_servers: []
 #     prefix: athena/                        # optional folder in the bucket
 #     access_key_id: ${S3_ACCESS_KEY_ID}     # leave both out to use the server's own identity (IAM role, workload identity)
 #     secret_access_key: ${S3_SECRET_ACCESS_KEY}
+
+# The folder of Settings → Backups' archives on this server. The default is backups/ in the data folder; another disk is
+# safer. The schedule and the rest are on that page. docs/DEPLOYMENT.md, "Backups".
+# backups:
+#   dir: /mnt/backups/athena

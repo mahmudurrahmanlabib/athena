@@ -279,7 +279,7 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
         ready = dialect == "postgresql"
         _row(g, "Search by meaning", "Full text plus pgvector similarity", "Ready" if ready else "Needs PostgreSQL",
              "ok" if ready else "warn")
-    _row(g, "Backups", "Yours to run: the database and athena.yaml", "Reminder", "warn")
+    _backups_row(g, athena, at)
 
     _storage_row(g, athena, at)
 
@@ -337,6 +337,22 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
             "summary": {"total": len(checks), "pass": passing, "warn": warns, "bad": len(bads), "headline": headline,
                         "needs_you": first if first and first["level"] != "ok" else None,
                         "attention": sum(1 for g in groups.values() if g["status"] != "ok")}}
+
+
+def _backups_row(g: dict[str, Any], athena: Athena, at: Any) -> None:
+    """Whether backups run, and when the last good one was. The reason of a failure is on the Admins' page."""
+    now_in = athena.backups.state()
+    good = now_in["last_good"]
+    when = good.started_at if good else now_in["command_line_copy"]
+    meta = f"Last good one {ago(when, at)}" if when else "None yet"
+    _row(g, "Backups", meta + (f" · {now_in['schedule'].lower()}" if now_in["schedule"] != "Off" else ""), now_in["word"], now_in["level"],
+         href="/settings/backups", href_label="Open")
+    if now_in["level"] == "bad":
+        _check(g, "bad", f"backups: {now_in['word'][:1].lower()}{now_in['word'][1:]}", "/settings/backups", "Open Backups")
+    elif now_in["level"] == "warn":
+        _check(g, "warn", "no backup is scheduled", "/settings/backups", "Set up backups")
+    else:
+        _check(g, "ok", "backups run")
 
 
 def _storage_row(g: dict[str, Any], athena: Athena, at: Any) -> None:

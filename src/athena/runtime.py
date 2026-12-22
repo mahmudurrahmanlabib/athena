@@ -35,6 +35,7 @@ from .accounts import Accounts, DbIdentityProvider
 from .automation.levels import ActionLevels
 from .automation.n8n import N8nTools
 from .background import Background
+from .backups import BackupService
 from .brain import Brain, BrainUnavailable, Listener, RunResult
 from .callback import Callback
 from .chatsetup import ChatSetup
@@ -232,6 +233,7 @@ class Athena:
         self.dispatcher.on_review.append(self.offhours.on_review)
         self.pager.alone = self.alone.for_pager  # pager.page_l5 "alone" pages only while nobody covers the product
         self.storage = StorageService(self.db, config, lambda: self.secret_box)  # original uploads: this server or a bucket
+        self.backups = BackupService(self.db, config, lambda: self.secret_box, self.storage)  # Settings → Backups
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -407,6 +409,7 @@ class Athena:
         if ok and shift is not None:
             stats["shift_start"] = shift
         await self._step("storage", self.storage.tick)  # a bucket's hourly check, on its own thread
+        await self._step("backups", self._backups)  # one that is due starts on its own thread, whatever Background says
         await self._step("daily_briefing", self._maybe_daily_briefing)
         ok, digest = await self._step("weekly_digest", lambda: adoption.tick(self))  # features.weekly_digest, Mondays
         if ok and digest is not None:
@@ -480,6 +483,15 @@ class Athena:
         if wait and self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
         return stats
+
+    async def _backups(self) -> None:
+        await asyncio.to_thread(self.backups.tick)
+        for backup_id, words in await asyncio.to_thread(self.backups.alerts):
+            try:
+                await self.dispatcher.notify_team(words, kind="backup_failed")
+            except Exception:
+                self.backups.unclaim(backup_id)  # the next check tells them
+                raise
 
     async def _step(self, name: str, run: Callable[[], Any]) -> tuple[bool, Any]:
         """Run one tick step. A failure is logged and kept in kv("health", "tick_errors") until the step works again."""

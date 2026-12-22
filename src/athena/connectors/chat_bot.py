@@ -58,7 +58,7 @@ COUNT_WORDS = {
     "approval": "1 approval waiting", "sla_risk": "1 first reply running late", "stalled": "1 case gone quiet",
     "delivery_failed": "1 send failed", "delivery_unknown": "1 send not confirmed", "dev_overdue": "1 engineering update overdue",
     "reminder": "1 reminder due", "agent_failed": "1 case Athena couldn't finish", "handoff": "1 handoff note",
-    "ready_to_close": "1 case ready to close",
+    "ready_to_close": "1 case ready to close", "backup_failed": "1 backup failed",
 }
 CLOSE_KINDS = ("ready_to_close", "shift_start")  # notices with a Close button
 CLOSE_ACTION = "athena_case_close"  # the Close button on a "Ready to close" notice (closing.py): a person closes

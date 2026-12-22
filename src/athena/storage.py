@@ -42,6 +42,7 @@ from sqlalchemy import func, select
 
 from .config import Config, S3Config, StorageConfig
 from .db import Database, Knowledge, now
+from .db_backups import Backup
 from .db_storage import StoredFile
 from .redact import forget_known, remember
 from .secretbox import SecretBox, SecretBoxError, mask
@@ -665,7 +666,11 @@ class StorageService:
         return {"local": 0, "s3": 0, **{b: n for b, n in rows}}
 
     def in_bucket(self) -> int:
-        return self.counts()["s3"]
+        """Everything Athena still needs from the bucket: originals and backups."""
+        with self.db.session() as s:
+            backups = s.scalar(select(func.count()).select_from(Backup).where(
+                Backup.org_id == self.org_id, Backup.destination == "s3", Backup.status == "ok")) or 0
+        return self.counts()["s3"] + backups
 
     def keep(self, filename: str, data: bytes, *, content_type: str, by: str) -> StoredFile:
         """Store an uploaded file. attach() then ties it to the entry made from it, or discard() drops it."""
@@ -781,8 +786,11 @@ class StorageService:
         return {"moved": done, "failed": failed}
 
 
-def copy_checked(source: Storage, target: Storage, key: str, sha256: str, content_type: str = "application/octet-stream") -> None:
-    """Copy one file and read the copy back. Both reads must match the checksum, or the copy is removed again."""
+def copy_checked(source: Storage, target: Storage, key: str, sha256: str, content_type: str = "application/octet-stream", *,
+                 to_key: str = "") -> None:
+    """Copy one file and read the copy back. Both reads must match the checksum, or the copy is removed again. `to_key`
+    when the file is called something else over there."""
+    to_key = to_key or key
     with tempfile.TemporaryFile() as held:
         digest, size = hashlib.sha256(), 0
         for chunk in source.get(key):
@@ -792,7 +800,7 @@ def copy_checked(source: Storage, target: Storage, key: str, sha256: str, conten
         if digest.hexdigest() != sha256:
             raise StorageError("the stored file is damaged, so it wasn't copied")
         held.seek(0)
-        target.put(key, held, size, content_type)  # type: ignore[arg-type]
-    if sha256_of(target.get(key))[0] != sha256:
-        target.delete(key)
+        target.put(to_key, held, size, content_type)  # type: ignore[arg-type]
+    if sha256_of(target.get(to_key))[0] != sha256:
+        target.delete(to_key)
         raise StorageError("the copy didn't match, so it wasn't used")

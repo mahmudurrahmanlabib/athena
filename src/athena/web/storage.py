@@ -47,6 +47,7 @@ def install(app: FastAPI, athena: Athena, *, auth: Any, page: Callable[..., HTML
             values = {**typed, "s3": {**typed["s3"], **kept}}
         done = {"saved": "Saved. New uploads go there from now on.", "yaml": "athena.yaml decides again."}.get(request.query_params.get("done", ""))
         response = page(request, "settings_storage.html", p, tab="storage", st=current, v=values, backends=BACKENDS, counts=storage.counts(),
+                        in_bucket=storage.in_bucket(),
                         last=storage.last_check(), problem=error, tested=tested, saved=done,
                         folder=str(storage.local.root), private_ok=athena.config.diagnostics_allow_private_targets)
         response.status_code = status

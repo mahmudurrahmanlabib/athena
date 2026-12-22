@@ -64,7 +64,7 @@ jobs:
       - run: ruff check src tests webui
       - run: pytest -q -n auto
 
-  s3:  # uploads and backups in a real S3-compatible bucket (tests/test_storage.py uses a fake server)
+  s3:  # uploads and backups in a real S3-compatible bucket and on a real PostgreSQL (the other tests use a fake and SQLite)
     needs: gate
     if: github.event_name != 'schedule' && needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
@@ -73,6 +73,7 @@ jobs:
       ATHENA_TEST_S3_ENDPOINT: http://127.0.0.1:9000
       ATHENA_TEST_S3_KEY: athena-ci
       ATHENA_TEST_S3_SECRET: athena-ci-not-a-secret
+      ATHENA_TEST_POSTGRES_URL: postgresql://athena:athena-ci-not-a-secret@127.0.0.1:55432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,7 +90,32 @@ jobs:
             -e MINIO_ROOT_PASSWORD="$ATHENA_TEST_S3_SECRET" \
             chainguard/minio@sha256:bfa661bc333439608b9b8c84e97db9c9129345c03f200de971f75ab80f97f01b server /tmp/data
           curl -sf --retry 30 --retry-delay 1 --retry-all-errors "$ATHENA_TEST_S3_ENDPOINT/minio/health/ready" || { docker logs minio; exit 1; }
-      - run: pytest -q -rs tests/test_storage_minio.py tests/test_storage.py
+      - name: Start PostgreSQL 16  # the image docker-compose.yml uses, with the runner's own version 16 client
+        run: |
+          docker run -d --name db -p 127.0.0.1:55432:5432 -e POSTGRES_USER=athena -e POSTGRES_PASSWORD="$ATHENA_TEST_S3_SECRET" pgvector/pgvector:pg16
+          for _ in $(seq 60); do docker exec db pg_isready -q -h 127.0.0.1 -U athena && break; sleep 1; done
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/pg_dump --version
+      - name: Test against both  # a skipped test here means a server wasn't used
+        run: |
+          pytest -q -rs tests/test_storage_minio.py tests/test_backups_servers.py | tee out.txt
+          ! grep -q skipped out.txt
+        shell: bash  # with pipefail
+
+  image:  # the Docker image builds, has pg_dump 16, and can make and restore a backup as its own user
+    needs: gate
+    if: github.event_name != 'schedule' && needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t athena-ci .
+      - run: docker run --rm athena-ci pg_dump --version | tee /dev/stderr | grep -q ' 16\.'
+      - run: |
+          docker run --rm -e ATHENA_SECRET_KEY=ci-not-a-secret-ci-not-a-secret-00 athena-ci sh -ec '
+            athena backup create && athena backup restore "$(ls /data/backups | head -1)" && athena backup list'
 
   webui:  # the chat app in webui/ (Athena's copy of AgentWebUI) keeps its own package and tests
     needs: gate

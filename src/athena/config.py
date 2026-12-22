@@ -677,6 +677,13 @@ class StorageConfig(BaseModel):
     s3: S3Config = Field(default_factory=S3Config)
 
 
+class BackupsConfig(BaseModel):
+    """Where Settings → Backups puts archives kept on this server. The schedule and the rest are set on that page."""
+
+    model_config = ConfigDict(extra="forbid")
+    dir: str = ""  # empty = backups/ in data_dir; another disk is better
+
+
 class Config(BaseModel):
     organization_id: str = "default"
     organization_name: str = ""  # the company Athena works for; empty = Athena names no company
@@ -716,6 +723,7 @@ class Config(BaseModel):
     off_hours: OffHoursConfig = Field(default_factory=OffHoursConfig)  # features.off_hours: alone mode (coverage.py)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)  # features.observability: metrics and alerts
     storage: StorageConfig = Field(default_factory=StorageConfig)  # original uploads: this server or a bucket (storage.py)
+    backups: BackupsConfig = Field(default_factory=BackupsConfig)
     # Model prices for the ledger (features.model_ledger), by model id: they win over Athena's own table (ledger.PRICES)
     prices: dict[str, ModelPrice] = Field(default_factory=dict)
 
@@ -792,8 +800,9 @@ REMOVE_KEY = "_remove"  # in an override's connectors or mcp_servers: {name: x, 
 KEYED_LISTS = {"connectors": "name", "mcp_servers": "name"}  # merged item by item; every other list replaces
 # Settings only athena.yaml may hold: the console's override never changes them. `code` names folders on the server
 # that the model may read, so only whoever runs the install chooses them. `storage` says where files go: in the console
-# it has its own page for Admins (Settings → Storage), never Configuration, which Leads can edit.
-YAML_ONLY = frozenset({"code", "storage"})
+# it has its own page for Admins (Settings → Storage), never Configuration, which Leads can edit. `backups` names a folder
+# Athena writes to and deletes from.
+YAML_ONLY = frozenset({"code", "storage", "backups"})
 FILE_ENV: set[str] = set()  # variables load_env took from a .env file (a restart reads those files again)
 
 

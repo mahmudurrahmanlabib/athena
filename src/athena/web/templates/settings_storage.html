@@ -20,6 +20,7 @@
         <span class="row-meta">{% if st.backend == 'local' %}{{ folder }}{% else %}{{ st.s3.bucket }}{% if st.s3.prefix %}/{{ st.s3.prefix }}{% endif %} · {{ st.s3.endpoint or 'AWS S3' }}{% endif %} · set in {{ 'this page' if st.source == 'console' else 'athena.yaml' }}</span></span>
       <span class="row-end">{{ ui.pill('In use' if ok else 'Not reachable', 'ok' if ok else 'bad', dot=true) }}</span></div>
     <div class="row">{{ ui.tile('file-text') }}<span class="row-main"><span class="row-title">Original files</span><span class="row-meta">{{ counts.local }} on this server · {{ counts.s3 }} in the bucket</span></span></div>
+    <a class="row" href="/settings/backups">{{ ui.tile('archive') }}<span class="row-main"><span class="row-title">Backups</span><span class="row-meta">Their schedule and place are on their own page</span></span><span class="row-end">{{ ui.icon('chevron-right', 16) }}</span></a>
   </div>
   {% if not ok and last and last.detail %}<p class="section-foot">Last check: {{ last.detail }}.</p>{% endif %}
   {% set elsewhere = counts.s3 if st.backend == 'local' else counts.local %}
@@ -57,7 +58,7 @@
           {{ ui.field("KMS key ID", "kms_key_id", s3.kms_key_id, hint="Only for SSE-KMS.") }}
         </div></details>
       <p class="note mb-0">Keep the bucket private: Athena checks, and refuses one that anyone can read. The key needs to read, write, list and delete objects in it.</p>
-      {% if counts.s3 %}<label class="check"><input type="checkbox" name="moved"> <span>I’m changing the bucket and already copied its {{ counts.s3 }} file{{ 's' if counts.s3 != 1 }} to the new one myself</span></label>{% endif %}
+      {% if in_bucket %}<label class="check"><input type="checkbox" name="moved"> <span>I’m changing the bucket and already copied its {{ in_bucket }} file{{ 's' if in_bucket != 1 }} to the new one myself</span></label>{% endif %}
     </fieldset>
     <div class="cluster">
       <button class="primary">Save</button>

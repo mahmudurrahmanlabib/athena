@@ -37,6 +37,7 @@ from ..secretbox import SecretBoxError
 from ..timefmt import iso_z as _iso
 from ..tools import case_snapshot
 from . import agent as agent_web
+from . import backups as backups_page
 from . import companions, config_page, connections, embed, ui
 from . import issues as issues_web
 from . import overview as overview_web
@@ -187,6 +188,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
         install_background(app, athena, auth=auth, page=page, check_csrf=check_csrf)
     storage_page.install(app, athena, auth=auth, page=page, check_csrf=check_csrf)  # Settings → Storage (Admins)
+    backups_page.install(app, athena, auth=auth, page=page, check_csrf=check_csrf)  # Settings → Backups (Admins)
     companions.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Phase 3 §4 (flags inside)
     connections.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Settings → Connections
     agent_web.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # /welcome, /morning, C1, C2

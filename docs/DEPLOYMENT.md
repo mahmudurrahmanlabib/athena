@@ -304,7 +304,8 @@ athena storage migrate --to s3    # copy to the bucket set in Settings → Stora
 athena storage migrate --to local # copy back to this server
 ```
 
-Every copy is read back and checked before Athena uses it. The old copies stay until you add `--remove-source`. It is
+It moves uploaded originals and the backups listed in Settings → Backups. Every copy is read back and checked before
+Athena uses it. The old copies stay until you add `--remove-source`. It is
 safe to run again: it takes only what is still in the other place.
 
 **To go back to local:** choose "This server" in Settings → Storage and save, then run
@@ -316,28 +317,68 @@ data was deleted. Add a lifecycle rule that removes old versions after the days 
 
 ## Backups
 
+Two ways, and you can use both:
+
+- **Settings → Backups** (Admins only): whole backups on a schedule, on this server or in the bucket of Settings →
+  Storage. Works with SQLite and PostgreSQL. It is off until an Admin turns it on.
+- **The nightly job** in `deploy/backup/`: a copy of the SQLite database, the console's changes and the chat app's chats,
+  taken from outside the containers.
+
 Everything that can't be rebuilt from the repository:
 
-| What | Where it lives | How it is backed up |
-|---|---|---|
-| Athena's database: cases, accounts, audit, encrypted secrets | `athena.db` in the `athena-data` volume | `athena backup`, nightly |
-| The console's changes | `athena.override.yaml` in the `athena-data` volume | copied by `athena backup` beside the database |
-| The chat app's chats | `chats.db` in the chat app's data volume | `agentwebui backup`, nightly |
-| `athena.yaml`, `agentwebui.env` | the compose folder (`/opt/athena/app`) | keep a copy off the server; `deploy/release.sh` carries them between releases |
-| `.env` | the compose folder | **by hand, in a password manager** (below) |
+| What | Where it lives | Settings → Backups | Nightly job |
+|---|---|---|---|
+| Athena's database: cases, drafts, knowledge, people, connectors, audit | `athena.db` in the `athena-data` volume, or PostgreSQL | yes | SQLite only |
+| The console's changes | `athena.override.yaml` in the `athena-data` volume | yes | yes |
+| `athena.yaml` | the compose folder (`/opt/athena/app`) | yes | keep a copy off the server |
+| Uploaded originals, avatars, logos | the `athena-data` volume | yes; those in a bucket are listed, not copied | no |
+| The chat app's chats | `chats.db` in the chat app's data volume | no | yes |
+| People's own AI sign-ins | `ai/` in the `athena-data` volume | no: people connect their AI again | no |
+| `.env`, `agentwebui.env` | the compose folder | **no: by hand, in a password manager** | no |
 
-**`.env` is never in a backup.** It holds `ATHENA_SECRET_KEY`, and without that key the secrets Athena stores
-(connector tokens, people's own AI sign-ins) cannot be read, even from a perfect database backup. Keep `.env` in the
-team's password manager and update it there whenever it changes.
+**The secret key is never in a backup.** `ATHENA_SECRET_KEY` (in `.env`) or `secret.key` (in the data folder) reads the
+secrets Athena stores: connector tokens, API keys, 2FA. Without it even a perfect backup can't bring those back. Keep
+`.env` in the team's password manager and update it there whenever it changes. A file in the data folder that holds the
+key stops the backup, with a message that names the file.
 
-### `athena backup`
+### Settings → Backups
+
+- **Schedule**: every hour, day or week, in the install's `timezone`. It runs inside `athena serve`, whatever Settings →
+  Background says and with nobody signed in. A time that passed while Athena was down is recorded as missed, and a backup
+  is made as soon as Athena is back.
+- **Back up now** makes one in the background. One runs at a time.
+- **Where**: `backups/` in the data folder (or `backups.dir` in `athena.yaml`, such as another disk), or the bucket. A
+  backup on the same disk as Athena is lost with that disk.
+- **How long**: the newest N, everything younger than N days, or both, in which case either rule keeps a backup. Backups
+  made by hand count too. Old ones go only after a new good one; the last good one and files Athena didn't make always stay.
+- **Encryption** (optional): AES-256-GCM with `ATHENA_BACKUP_KEY` from `.env`, at least 16 characters
+  (`openssl rand -base64 32`). Keep that key in the password manager as well: nobody can open an encrypted backup
+  without it. Changing it does not change older backups, which still need the old key.
+- **When one fails** or is missed, the team is told once, and Health shows it until the next good one.
+
+Every archive is read back in full before it counts. It is a `.tar.gz` with a `manifest.json` that holds the version,
+the database type, the applied migrations and a SHA-256 for every file. An archive holds every case and every customer
+message, so treat a downloaded one like the database itself. When you delete a customer's data, older backups keep it
+until they are rotated away. With a bucket, turn on versioning, so a deleted original can be brought back.
+
+The Docker image has `pg_dump` 16, like the `db` service. On bare metal with PostgreSQL, install the client programs of
+your server's version.
+
+On the command line (in Docker, `docker compose exec athena athena ...`):
+
+```bash
+athena backup create      # one whole backup now, where Settings → Backups says
+athena backup list        # the archives here and in the bucket
+```
+
+### `athena backup` alone: the database's copy
 
 `athena backup [--out DIR] [--keep N] [--verify]` writes a consistent copy of the SQLite database while Athena runs,
 named `athena-<UTC time>.db` (mode 600), plus `athena.override-<UTC time>.yaml` when the console has saved changes.
 It prints the paths, keeps the newest `--keep` copies (default 14) and leaves other files in the folder alone.
 `--verify` opens the copy and runs SQLite's integrity check before it counts. The default folder is `backups/` beside
-`athena.yaml`. Run it as the user Athena runs as. With PostgreSQL it stops and points you to `pg_dump`
-(`docker compose exec -T db pg_dump -U athena athena | gzip > athena-$(date -u +%Y%m%dT%H%M%SZ).sql.gz`).
+`athena.yaml`. Run it as the user Athena runs as. With PostgreSQL it stops and points you to `pg_dump`:
+use Settings → Backups or `athena backup create` there.
 
 ### The nightly job (Docker Compose)
 
@@ -363,6 +404,40 @@ never rotated away, as long as their names differ from the nightly ones (for exa
 On bare metal (systemd, no Docker), run `athena backup --verify` from a timer or cron as the `athena` user instead.
 
 ### Restore
+
+`athena backup restore <name or file>` puts a whole backup back. It is on the command line only. Before it changes
+anything it reads the whole archive and refuses a wrong checksum, a backup from a newer Athena, one from the other
+database type, and a data folder that a running Athena or chat app uses (`--force` skips only that last check). What
+was there before moves to `before-restore-<time>/` in the data folder. If a step fails, everything goes back.
+
+In Docker, from the compose folder:
+
+```bash
+cd /opt/athena/app
+sudo docker compose exec athena athena backup list
+sudo docker compose stop athena agentwebui
+sudo docker compose run --rm --no-deps athena athena backup restore <name>
+sudo docker compose up -d
+sudo docker compose exec athena athena doctor
+```
+
+With PostgreSQL, leave the `db` service running. To restore a file from outside the volume, add
+`-v /path/to/folder:/restore:ro` to `run` and name `/restore/<file>`. It must be readable by uid 10001.
+
+**Onto a new server:** install Athena as usual, put the original `.env` back first, then restore. If the backup is in a
+bucket, download it with the bucket's own tools, because a new install doesn't know the bucket yet.
+
+Afterwards:
+
+- Everybody signs in again, and people connect their own AI again.
+- Someone removed since the backup is back. Check Settings → People.
+- Replies Athena had planned to send by itself wait for a person.
+- Tickets since the backup come in again as new messages. A connector that acknowledges automatically may do so twice.
+- `athena.yaml` is mounted read-only in Docker, so it isn't replaced. When it differs, the backup's copy is
+  `athena.yaml.from-backup` in the data folder: compare them by hand.
+- Delete `before-restore-<time>/` once all is well: it holds the old database.
+
+### Restore a nightly copy
 
 Restore onto a stopped stack, so nothing writes while the file is replaced. From the compose folder, with the backup
 you want (here `athena-20261124T203000Z.db`):

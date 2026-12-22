@@ -16,6 +16,12 @@ RUN if [ -n "$AGENTS" ]; then \
       && npm cache clean --force && rm -rf /var/lib/apt/lists/*; \
     fi
 
+# pg_dump and pg_restore for backups, of the version of compose's `db` (PostgreSQL 16). Debian's own is newer, and what a
+# newer pg_dump writes can't always be restored into 16. From PostgreSQL's own package repository.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates postgresql-common \
+ && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
+ && apt-get install -y --no-install-recommends postgresql-client-16 && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 # The exact, hash-checked versions from requirements.lock (base, postgres, s3 and dev extras), then Athena itself.
 COPY requirements.lock ./
