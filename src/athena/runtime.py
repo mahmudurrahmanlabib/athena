@@ -22,6 +22,7 @@ from . import (
     helpdesk_sync,
     ledger,
     model_router,
+    observability,
     owner_sla,
     permissions,
     person_tools,
@@ -404,6 +405,9 @@ class Athena:
         ok, rechecked = await self._step("recheck", self.recheck.tick)  # features.recheck_approvals + recheck.scheduled
         if ok and rechecked is not None:
             stats["recheck"] = rechecked
+        ok, alerts = await self._step("alerts", lambda: observability.tick(self))  # features.observability: each told once
+        if ok and alerts is not None:
+            stats["alerts"] = alerts
         ok, notices = await self._step("notices", self.dispatcher.drain_notices)  # team notices a channel refused before
         if ok:
             stats["notices"] = notices

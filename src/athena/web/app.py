@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from .. import model_health, permissions, verification
+from .. import model_health, observability, permissions, verification
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
@@ -50,6 +50,7 @@ from .chat import WebChat
 from .feedback_api import feedback_public_router, feedback_router
 from .flags_api import flags_router
 from .knowledge import can_assign, is_lead, may_propose, may_read
+from .metrics_api import metrics_router
 from .recheck_api import recheck_router, withdrawn_on_case
 from .techwatch_api import techwatch_router
 from .views_api import views_router
@@ -279,6 +280,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         r = await athena.ingest(ev)
         return {"event_id": r.event_id, "deduped": r.deduped, "case_id": r.case_id, "incident_id": r.incident_id}
 
+    app.include_router(metrics_router(athena, auth))  # /metrics: features.observability, its own token (metrics_api.py)
+
     # ----- JSON API (reviewers) -----------------------------------------------------
 
     app.include_router(techwatch_router(athena, reviewer))  # /api/techwatch: features.vuln_watch
@@ -450,7 +453,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     @app.get("/api/metrics")
     async def api_metrics(days: int = 7, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
-        return metrics(athena, days, scope=scope_for(r))
+        out = metrics(athena, days, scope=scope_for(r))
+        if observability.enabled(athena):
+            since = now() - timedelta(days=max(1, min(days, 90)))
+            out["observability"] = observability.snapshot(athena, since=since, scope=scope_for(r))
+        return out
 
     @app.get("/api/knowledge")
     async def api_knowledge(request: Request, status: str = "proposed", q: str = "", product: str = "",

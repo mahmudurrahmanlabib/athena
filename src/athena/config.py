@@ -234,6 +234,7 @@ FEATURES: dict[str, str] = {
     "model_routing": "Named models per task (`routing:`, model_router.py): drafts on the draft model (Claude Sonnet 5.5), heavy work and deep triage on the heavy model (Claude Opus 5.5); drafts say which model wrote them",
     "model_ledger": "The model-call ledger: every model call (Claude, OpenRouter, OpenAI-compatible, Jev) is recorded with its tokens, cost and purpose, and each case shows its trace and total cost (ledger.py, trace.py)",
     "jev_supervisor": "Supervisor judgments from Jev (jev_supervisor.py): is the customer chasing, did the fix work, is a follow-up useful, who is a stalled case waiting on, is it ready to close; shown on the case and chat cards. Code decides; a person closes. Needs jev",
+    "observability": "GET /metrics for Prometheus (behind its own token), more numbers and per-draft quality scores in /api/metrics, and alerts to the product's alert channel: cost over budget, Jev down, queue late, page not acknowledged (observability.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -291,6 +292,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "model_routing": ("team_ai", "setting:routing"),
     "model_ledger": (),
     "jev_supervisor": ("feature:jev", "jev_key"),
+    "observability": (),
 }
 
 
@@ -455,6 +457,21 @@ class OffHoursConfig(BaseModel):
         if self.page_level <= self.auto_upto_level:
             raise ValueError("off_hours.page_level must be above auto_upto_level")
         return self
+
+
+class ObservabilityConfig(BaseModel):
+    """Metrics and alerts (`features: {observability: true}`, observability.py). Costs need features.model_ledger too."""
+
+    model_config = ConfigDict(extra="forbid")
+    # What Prometheus sends to read GET /metrics, as ${ATHENA_METRICS_TOKEN}. It opens nothing else. Empty: only a
+    # signed-in person who sees every product can read it.
+    metrics_token: str = ""
+    daily_cost_usd: float | None = Field(None, gt=0)  # alert when all model calls since 00:00 UTC cost more; unset: no alert
+    product_daily_cost_usd: dict[str, float] = Field(default_factory=dict)  # the same per product, by slug
+    jev_down_minutes: float = Field(10, ge=0)  # alert when Jev has not answered for longer than this
+    # Alert when a queued action waits longer than this; unset: longer than its own case's first-reply target
+    queue_sla_minutes: float | None = Field(None, gt=0)
+    page_ack_minutes: float = Field(15, gt=0)  # alert when nobody acknowledged a page for longer than this
 
 
 class RoutingConfig(BaseModel):
@@ -663,6 +680,7 @@ class Config(BaseModel):
     pager: PagerConfig = Field(default_factory=PagerConfig)  # features.pager: L5 calls and pages (connectors/pager.py)
     automation: AutomationConfig = Field(default_factory=AutomationConfig)  # n8n workflows per product (features.n8n_tools)
     off_hours: OffHoursConfig = Field(default_factory=OffHoursConfig)  # features.off_hours: alone mode (coverage.py)
+    observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)  # features.observability: metrics and alerts
     # Model prices for the ledger (features.model_ledger), by model id: they win over Athena's own table (ledger.PRICES)
     prices: dict[str, ModelPrice] = Field(default_factory=dict)
 

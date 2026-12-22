@@ -4,16 +4,17 @@ reply, the queue and its shift-start cards, and the callback. Jev is httpx.MockT
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 
 import httpx
 import pytest
 from sqlalchemy import select
 
-from athena import coverage, queue
+from athena import coverage, observability, queue
 from athena.config import ConnectorConfig, JevConfig, OffHoursConfig
 from athena.connectors.base import DeliveryUnknown
-from athena.db import AuditEvent, Case, DevIssue, Draft, Outbound
+from athena.db import AuditEvent, Case, DevIssue, Draft, Outbound, now
 from athena.db_automation import ProductActionLevel
 from athena.dispatch import DispatchError
 from athena.holding import code_check
@@ -128,6 +129,8 @@ async def test_alone_an_l3_draft_is_queued_and_the_customer_gets_one_holding_rep
     with athena.db.session() as s:
         case = s.get(Case, case_id)
         assert case.waiting_since is not None and case.status != "closed"  # held, not answered
+    [holding] = [d for d in desk(athena).sent]
+    assert athena.dispatcher.get(holding.draft_id).meta["jev_check"] == 0.95  # its worst answer
     [sent] = [a for a in audits(athena, "dispatch.sent")]
     assert sent.actor == AUTO and sent.detail["kind"] == "holding"
     # The writer had no tools and the customer's words were marked as data.
@@ -387,6 +390,15 @@ async def test_the_overnight_block_counts_what_happened(tmp_path, monkeypatch, n
     assert "1 holding replies sent · 1 waiting for you" in daily_briefing(athena)
     athena.config.features["off_hours"] = False
     assert morning(athena, athena.identity.get("lead"))["overnight"] is None and "holding replies" not in daily_briefing(athena)
+
+
+async def test_the_queue_is_late_only_while_somebody_is_there_to_work_it(tmp_path, monkeypatch, night):
+    athena, _ = build(tmp_path, monkeypatch, jev=False, features={"observability": True}, off_hours=OffHoursConfig(holding_reply=False))
+    await drafted(athena, await opened(athena))
+    later = now() + timedelta(days=2)
+    assert (await observability.tick(athena, later))["raised"] == 0  # nobody on shift: it waits on purpose
+    night.alone = False
+    assert (await observability.tick(athena, later))["raised"] == 1
 
 
 # ----- K: the callback ------------------------------------------------------------------------------------------------

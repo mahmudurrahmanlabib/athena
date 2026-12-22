@@ -53,3 +53,13 @@ def test_the_report_and_the_command(tmp_path, capsys):
     with pytest.raises(SystemExit) as out:
         main(["-c", str(cfg), "readiness", "--product", "klasio"])
     assert out.value.code == 1 and "klasio: not ready" in capsys.readouterr().out
+
+
+def test_with_observability_on_every_metric_has_to_compute(tmp_path, monkeypatch):
+    from athena import observability
+
+    athena = build(tmp_path)
+    athena.config.features["observability"] = True
+    assert next(c for c in check_product(athena, "klasio") if c.name == "metrics up").detail.endswith("GET /metrics answers")
+    monkeypatch.setattr(observability, "prometheus", lambda athena: "athena_metrics_errors 1\n")
+    assert next(c for c in check_product(athena, "klasio") if c.name == "metrics up").ok is False

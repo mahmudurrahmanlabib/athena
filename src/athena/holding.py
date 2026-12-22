@@ -110,6 +110,13 @@ def jev_check(answers: dict[str, J.Answer]) -> list[str]:
     return wrong + ([WRONG["fits"]] if answers["fits"].value is False else [])
 
 
+def jev_score(answers: dict[str, J.Answer]) -> float:
+    def p(q: str) -> float:
+        return float(answers[q].probabilities.get("true", 0.5))
+
+    return round(min(p("fits"), *(1 - p(q) for q in ("promises", "gives_time", "claims_fix", "asks_data"))), 3)
+
+
 class HoldingReplies:
     def __init__(self, athena: Athena, client: Any | None = None):
         self.athena = athena
@@ -187,7 +194,7 @@ class HoldingReplies:
         draft = self.athena.dispatcher.create_draft(
             kind=KIND, body=text, case_id=case_id, required_level=Level.TEMPLATED, created_by="athena:auto",
             internal_summary="A holding reply while nobody is on shift. The real reply is queued.",
-            meta={"holding": True, "holding_check": {"passed": True, "tries": tries}, "for_draft": draft_id})
+            meta={"holding": True, "holding_check": {"passed": True, "tries": tries}, "jev_check": tries[-1]["score"], "for_draft": draft_id})
         done = await self.athena.dispatcher.submit(draft)
         if done.status == "sent":
             self._note(case_id, "sent", draft.id)
@@ -212,12 +219,14 @@ class HoldingReplies:
         return ("ack", draft.id) if draft is not None and draft.status == "sent" else ("none", None)
 
     async def _write_checked(self, case_id: str) -> tuple[str | None, list[dict[str, Any]], str]:
-        """(the text that passed or None, what each try got wrong, why there is none)."""
+        """(the text that passed or None, what each try got wrong, why there is none). A try that passed has its score, 0 to 1:
+        how far its worst answer was from breaking a rule (meta.jev_check, observability.py)."""
         if self.athena.jev is None or not self.athena.jev.enabled:
             return None, [], "Jev is off, and an unchecked reply is never sent"
         task, wrote = self._task(case_id)
         tries: list[dict[str, Any]] = []
         for attempt in (1, 2):
+            score = 0.0
             again = ""
             if tries:
                 again = ("\n\nYour last try can't be sent because " + "; ".join(tries[-1]["wrong"]) + ". Write a new one.\n"
@@ -228,9 +237,9 @@ class HoldingReplies:
                 answers = await self.athena.jev.ask(QUESTIONS, {"reply": text, "customer_wrote": wrote}, purpose="holding", case_id=case_id)
                 if answers is None:
                     return None, tries, "Jev couldn't check it"
-                wrong = jev_check(answers)
+                wrong, score = jev_check(answers), jev_score(answers)
             if not wrong:
-                return text, [*tries, {"attempt": attempt, "wrong": []}], ""
+                return text, [*tries, {"attempt": attempt, "wrong": [], "score": score}], ""
             tries.append({"attempt": attempt, "wrong": wrong, "text": text[:MAX_CHARS]})
         return None, tries, "two tries failed the check"
 

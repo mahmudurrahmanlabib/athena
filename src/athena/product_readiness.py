@@ -11,12 +11,14 @@ entries for it; the metrics compute.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 
+from . import observability
 from .db import Knowledge, now
 
 if TYPE_CHECKING:
@@ -97,7 +99,13 @@ def check_product(athena: Athena, slug: str) -> list[Check]:
 
     try:
         metrics: Any = athena.learning.acceptance()
-        out.append(Check("metrics up", True, f"{metrics['overall']['sent']} sent draft(s) measured"))
+        said = f"{metrics['overall']['sent']} sent draft(s) measured"
+        if observability.enabled(athena):  # what Prometheus reads (#108): every number has to compute
+            broken = re.search(r"^athena_metrics_errors(?:\{\})? ([\d.]+)$", observability.prometheus(athena), re.MULTILINE)
+            if broken is None or float(broken[1]):
+                raise RuntimeError("part of GET /metrics can't be computed; the log says which")
+            said += "; GET /metrics answers"
+        out.append(Check("metrics up", True, said))
     except Exception as e:  # noqa: BLE001 - a broken metric is a red line, not a crash
         out.append(Check("metrics up", False, f"{type(e).__name__}: {e}"[:200]))
     return out

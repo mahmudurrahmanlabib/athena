@@ -227,8 +227,20 @@ class ChatBot(Connector):
             return picked, False
         if case is None:
             return str(self.setting("alert_channel") or self.channel), True
+        if case.get("id", "") is None:  # about a product, not a case (Dispatcher.product_brief)
+            own = self.product_alert_channel(case) or self.project_channel(case)
+            return (own, False) if own else (str(self.setting("alert_channel") or self.channel), True)
         own = self.project_channel(case)
         return (own, False) if own else (self.channel, True)
+
+    def product_alert_channel(self, case: dict[str, Any]) -> str | None:
+        """Where the product's alerts go (pager.products.<slug>.alert_channel), the channel its pages shout in too."""
+        product = ProductStore(self.ctx.db).get(case.get("product_id"))
+        if product is None:
+            return None
+        own = self.ctx.config.pager.products
+        found = own.get(product.slug) or own.get(product.name)
+        return (found.alert_channel if found else None) or None
 
     def project_channel(self, case: dict[str, Any] | None) -> str | None:
         """The channel the case's project (product) set for this surface, if any."""
@@ -287,6 +299,8 @@ class ChatBot(Connector):
     async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
                      kind: str | None = None) -> None:
         channel, shared = self._route(case, kind)
+        if case is not None and case.get("id", "") is None:
+            case = None  # the product picked the channel; there is no case to count, thread or link
         if case is not None and shared and self.shared_counts:
             await self.post(channel, self.markup(self.escape(self.count_line(case, kind))) + self._link(case.get("console_url")))
             return
