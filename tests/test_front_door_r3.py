@@ -45,6 +45,8 @@ def test_where_console_pages_live_in_the_chat_app():
     assert chat_hash("/inbox", "kind=tickets") == "#/athena/inbox?kind=tickets" and chat_hash("/cases/c_1") == "#/athena/inbox/c_1"
     assert chat_hash("/approvals") == "#/athena/approvals" and chat_hash("/drafts/d1") == "#/athena/approvals"
     assert chat_hash("/settings/config", "s=features") == "#/athena/settings?p=/settings/config%3Fs%3Dfeatures"
+    assert chat_hash("/incidents/inc_1") == "#/athena/incidents/inc_1" and chat_hash("/knowledge") == "#/athena/knowledge"
+    assert chat_hash("/knowledge", "entry=kn_1") == "#/athena/knowledge?p=/knowledge%3Fentry%3Dkn_1"
     assert chat_hash("/projects/new") == "#/athena/projects?p=/projects/new"
     assert [section(p) for p in ("/products/x", "/settings/users", "/goals", "/watched-pages", "/setup/brain", "/account")] == [
         "projects", "people", "goals", "watched", "setup", "settings"]

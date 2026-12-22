@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Global search (#45)
+
+- **One search box on every console page** (⌘K, Ctrl+K or `/`), and in the chat app's ⌘K palette: cases, drafts waiting for approval, knowledge, incidents and engineering issues, grouped, with the matching words highlighted and "Show more" per type. It replaces the top bar's Ask Athena box; asking Athena is its last option.
+- **Only what you may open.** Your scope is applied before ranking, paging and snippets. Engineers don't find incidents or drafts without a case. See [Global search](docs/FEATURES.md#global-search).
+- **Words stay private:** `POST /api/search`, never logged or audited. The chat app's own chat search now also asks with POST, and a failing embeddings endpoint no longer writes its error text (which can repeat the words) to the log.
+- **New index** `search_docs` (migration 1601), filled by database triggers. The first start after the update builds it.
+- **New pages:** `/incidents/{id}` and `/knowledge?entry=<id>`.
+
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 
 Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.

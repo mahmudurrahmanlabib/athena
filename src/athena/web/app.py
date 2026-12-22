@@ -52,6 +52,7 @@ from .flags_api import flags_router
 from .knowledge import can_assign, is_lead, may_propose, may_read
 from .metrics_api import metrics_router
 from .recheck_api import recheck_router, withdrawn_on_case
+from .search_api import search_router
 from .techwatch_api import techwatch_router
 from .views_api import views_router
 
@@ -292,6 +293,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     app.include_router(autosend_router(athena, reviewer))  # /api/me/auto-sends: features.auto_send
     app.include_router(recheck_router(athena, reviewer))  # /api/approvals/check and /dismiss (recheck.py)
     app.include_router(views_router(athena, reviewer))  # the chat app's Athena views: /api/inbox/stats, /api/me/now, ...
+    app.include_router(search_router(athena, reviewer, page))  # /api/search (search.py) and /incidents/{id}
 
     @app.get("/api/inbox")
     async def api_inbox(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:

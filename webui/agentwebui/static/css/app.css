@@ -200,6 +200,14 @@ a.crumb-root:hover { background: var(--bg-hover); color: var(--tx); }
 .pal-row { gap: 12px; padding: 0 12px; font-size: 13.5px; }
 .pal-ico { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; background: var(--bg-active); color: var(--tx-2); flex: none; }
 .pal-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.pal-rec { height: auto; min-height: 44px; padding-top: 7px; padding-bottom: 7px; align-items: flex-start; text-align: left; }
+.pal-rec .pal-label { display: flex; flex-direction: column; gap: 2px; line-height: 1.35; }
+.pal-rec b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pal-rec small { font-size: 12.5px; color: var(--tx-3); white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
+.pal-rec .pal-meta { font-size: 12px; -webkit-line-clamp: 1; line-clamp: 1; }
+.pal-rec mark { background: var(--ac-soft); color: var(--ac-tx); border-radius: 3px; font-weight: 600; }
+.pal-stale { opacity: .5; }
+.pal-note { padding: 10px 12px; font-size: 13px; color: var(--tx-3); }
 .pal-empty { padding: 40px 16px; text-align: center; color: var(--tx-3); font-size: 13.5px; }
 .pal-foot { display: flex; align-items: center; gap: 16px; height: 42px; padding: 0 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--tx-3); }
 .pal-foot > span { display: flex; align-items: center; gap: 6px; }

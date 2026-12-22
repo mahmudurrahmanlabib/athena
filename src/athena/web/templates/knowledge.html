@@ -159,8 +159,8 @@
                     'sources': ('Sources', 'Athena re-reads each source on its schedule. A re-sync keeps every entry’s id, so citations stay valid.'),
                     'unassigned': ('Unassigned', 'Only Admins see these. Pick the product each belongs to; until then Athena doesn’t search or cite it.')} %}
   <div class="spread ev-list-head">
-    <div><h2 id="list-title" class="ev-h2">{{ 'Results for “' ~ q ~ '”' if q and tab != 'sources' else titles[tab][0] }}</h2><p class="meta">{{ titles[tab][1] }}</p></div>
-    <span class="meta cluster">{% if q and tab != 'sources' %}<a class="btn sm ghost" href="{{ kb_url(tab, none, none, none, false) }}">{{ ui.icon('x', 14) }}Clear search</a>{% endif %}{% if tab == 'sources' %}{{ sources|length }} source{{ '' if sources|length == 1 else 's' }}{% else %}{{ rows|length }} shown{% if not q %} of {{ counts[tab] }}{% endif %}{% endif %}</span>
+    <div><h2 id="list-title" class="ev-h2">{{ 'Results for “' ~ q ~ '”' if q and tab != 'sources' else ('One entry' if one else titles[tab][0]) }}</h2><p class="meta">{{ 'The entry you opened.' if one else titles[tab][1] }}</p></div>
+    <span class="meta cluster">{% if q and tab != 'sources' %}<a class="btn sm ghost" href="{{ kb_url(tab, none, none, none, false) }}">{{ ui.icon('x', 14) }}Clear search</a>{% elif one %}<a class="btn sm ghost" href="{{ '/project?to=' ~ (kb_product.id|urlencode) ~ '&next=/knowledge' if kb_product else kb_url(tab) }}">Show all entries</a>{% endif %}{% if tab == 'sources' %}{{ sources|length }} source{{ '' if sources|length == 1 else 's' }}{% else %}{{ rows|length }} shown{% if not q %} of {{ counts[tab] }}{% endif %}{% endif %}</span>
   </div>
 
   {% if not kb_product and not unassigned %}

@@ -54,6 +54,14 @@ class Embedder(Protocol):
     async def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
+class EmbeddingsError(RuntimeError):
+    """The embeddings endpoint refused. Its answer can repeat the text it was sent, so search logs only the status."""
+
+    def __init__(self, status: int, answer: str):
+        super().__init__(f"embeddings endpoint answered HTTP {status}: {answer}")
+        self.status = status
+
+
 class OpenAICompatibleEmbedder:
     """POST {base_url}/embeddings with {model, input}. Works with OpenAI, Ollama's /v1, vLLM, LiteLLM and Voyage."""
 
@@ -73,7 +81,7 @@ class OpenAICompatibleEmbedder:
         async with httpx.AsyncClient(timeout=self.cfg.timeout_seconds, transport=self.transport) as http:
             r = await http.post(f"{self.cfg.base_url.rstrip('/')}/embeddings", json=body, headers=headers)
         if r.status_code >= 400:
-            raise RuntimeError(f"embeddings endpoint answered HTTP {r.status_code}: {r.text[:200]}")
+            raise EmbeddingsError(r.status_code, r.text[:200])
         data = sorted(r.json()["data"], key=lambda d: d.get("index", 0))
         return [[float(x) for x in d["embedding"]] for d in data]
 
@@ -233,7 +241,9 @@ class HybridSearch:
             [vector] = await self.embedder.embed([query])
             nearest = self.index.nearest(self.org_id, vector, self.embedder.model, limit * 4)
         except Exception as e:  # the embeddings endpoint is down: still answer, from full-text
-            log.warning("vector search failed, using full-text only: %s", e)
+            # Never the error's own text: a database error lists the query's values, and people search for names.
+            why = f"HTTP {e.status}" if isinstance(e, EmbeddingsError) else type(e).__name__
+            log.warning("vector search failed, using full-text only: %s", why)
             nearest = []
         semantic = self._allowed(nearest, where, customer_id, include_proposed)
         merged = rrf([lexical, semantic])[:limit]
