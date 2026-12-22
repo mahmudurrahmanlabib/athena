@@ -238,9 +238,6 @@ class OffHours:
             lines.append(f"Holding reply sent: {' '.join(held.split())[:400]}")
         if (back := (meta.get("callback") or {}).get("said")):
             lines.append(f"Jev: {back}")
-        for judged in (meta.get("judgments") or {}).values():  # the supervisor's judgments (features.jev_supervisor)
-            if isinstance(judged, dict) and judged.get("text"):
-                lines.append(f"Jev: {judged['text']}, {float(judged.get('confidence') or 0):.2f}")
         lines += [f"Waiting: {r.reason}" for r in rows if r.reason]
         return "\n".join(lines)
 

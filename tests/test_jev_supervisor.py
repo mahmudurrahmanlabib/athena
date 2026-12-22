@@ -165,6 +165,7 @@ async def test_the_mark_waits_only_when_jev_says_the_case_is_not_ready(tmp_path,
     await athena.supervisor.tick(now() + timedelta(minutes=1))
     assert ("ready_to_close" in marks(athena, case_id)) is marked and get(athena, case_id).status == "resolved"
     assert len(notices(athena, "Ready to close")) == int(marked) and len(audits(athena, "case.mark_held")) == int(not marked)
+    assert len(notices(athena, "Not ready to close")) == int(not marked)  # held, but a person is asked to look
     if marked:
         assert marks(athena, case_id)["ready_to_close"]["by"] == "supervisor"
         assert "Both follow-ups went out" in marks(athena, case_id)["ready_to_close"]["reason"]

@@ -182,6 +182,9 @@ class Supervisor:
                 if answers is not None and judged.no(answers["ready_to_close"]):
                     self.db.audit(self.org_id, "supervisor", "case.mark_held", case.id, mark="ready_to_close",
                                   reason=f"Jev: not ready to close ({answers['ready_to_close'].reason})")
+                    # Nothing else looks at a resolved case again, so a person is told: held in silence is lost
+                    await self.dispatcher.notify_team(f"Not ready to close: {case.id} \"{case.title}\". {reason} But something still "
+                                                      "looks open in the conversation (judged by Jev). Please look.", case=case.id, kind="stalled")
                     return
                 await self._mark_ready(case.id, reason, by="supervisor", statuses=("resolved",))
         elif job.kind == judged.JUDGE_REPLY:

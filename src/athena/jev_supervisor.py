@@ -7,7 +7,7 @@ Where a step needs a judgment about what people wrote, Jev answers a typed quest
 |----------------------------------|----------------------------------|----------------------------------------------------------|
 | a follow-up is due (24 h, 72 h)  | followup_useful, fix_worked      | not useful (p < 0.3): no draft. If the fix worked too    |
 |   after the code rules passed    |                                  |   (p > 0.7): mark ready to close, drop the other one     |
-| the mark job after follow-up 2   | ready_to_close                   | clearly not (p < 0.3): hold the mark, tell nobody        |
+| the mark job after follow-up 2   | ready_to_close                   | clearly not (p < 0.3): hold the mark, ask a person to look |
 | the customer wrote on a case     | fix_worked, ready_to_close       | both yes (p > 0.7): mark ready to close and tell the     |
 |   that was resolved              |                                  |   team; a person closes                                  |
 | a stall alert is due             | stalled (choice), chasing        | chasing (p > 0.7): the alert says so. Waiting on the     |
