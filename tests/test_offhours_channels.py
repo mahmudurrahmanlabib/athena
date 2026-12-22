@@ -82,6 +82,15 @@ async def test_no_holding_reply_goes_out_when_the_helpdesk_cant_say_whether_some
     assert [r.draft_id for r in queue.pending(athena)] == [draft.id]
 
 
+async def test_a_channel_that_only_saves_drafts_gets_no_holding_reply(tmp_path, monkeypatch, night):  # noqa: F811
+    athena, jev = build(tmp_path, monkeypatch, script=says(GOOD))
+    monkeypatch.setattr(type(athena.connectors.get("desk")), "reaches_customer", False)
+    case_id = (await athena.ingest(message_event("Checkout is broken", product="FlyWP"))).case_id
+    draft = await drafted(athena, case_id)
+    assert athena.connectors.get("desk").sent == [] and jev.asked == []
+    assert [r.draft_id for r in queue.pending(athena)] == [draft.id]  # it still waits for the next shift
+
+
 async def test_the_ladder_overnight(tmp_path, monkeypatch, night):  # noqa: F811
     """L1 note, L2 issue, L3 reply held, chasing, L4 refund and L5 rotation queued, then a person comes on shift."""
     athena, jev = build(tmp_path, monkeypatch, script=says(GOOD), features={"pager": True, "mark_only_close": True},

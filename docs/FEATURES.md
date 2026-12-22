@@ -259,7 +259,8 @@ alone, `queue.py` keeps what waits, and `offhours.py`, `holding.py` and `callbac
 - **One holding reply** (#102). When an L3 or L4 step stalls, the customer gets one short reply in the product's voice.
   The writer has no tools. Code and Jev check that it promises nothing, gives no time, claims no fix and asks for
   nothing. A failed check gets one rewrite; a second failure, or Jev being unavailable, sends the fixed L2
-  acknowledgment instead (not twice). Unchecked text is never sent. The customer still counts as waiting.
+  acknowledgment instead (not twice). Unchecked text is never sent. The customer still counts as waiting. A
+  channel that only saves drafts (FreeScout through `freescout_mcp`) gets none: it would not reach the customer.
 - **Shift start** (#103). When someone comes on shift, each waiting case is one card: what the customer wrote, the
   holding reply they got, then every waiting draft with its Approve and Reject. L5 first, then L4, then L3 by waiting
   time, at most 10 per product and tick. The morning page and the daily briefing count what ran, was held and waits.

@@ -898,6 +898,7 @@ class FreeScoutMcp(Connector):
 
     type = "freescout_mcp"
     capabilities = frozenset({"intake", "deliver", "tools"})
+    reaches_customer = False  # save_draft: a person sends it from FreeScout
     adds_signature = True  # the agent sends the saved draft from FreeScout, which signs it
 
     def __init__(self, *args: Any, **kwargs: Any):

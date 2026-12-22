@@ -130,6 +130,8 @@ class HoldingReplies:
         conn = self.athena.connectors.get(case.connector)
         if conn is None or "deliver" not in conn.capabilities or not conn.auto_acknowledge:
             return "this channel gets no automatic message"
+        if not conn.reaches_customer:
+            return "this channel only saves drafts, so nobody would be told anything"
         if not has_reply_channel(case.thread_ref, meta) or meta.get("inbound_endpoint"):
             return "the case has no conversation to answer in"
         if case.status in ("resolved", "closed") or case.waiting_since is None:
