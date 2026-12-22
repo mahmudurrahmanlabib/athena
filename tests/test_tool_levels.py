@@ -44,11 +44,16 @@ def hosting(tmp_path, monkeypatch):
     c.__exit__(None, None, None)
 
 
+def mark(c: TestClient, query: str) -> str:
+    """The page's own mark of what was saved when it was opened."""
+    return hidden(c.get(f"/setup/tools?{query}").text, "opened")[0]
+
+
 def table(c: TestClient, stored: dict | None, **changes: str) -> dict:
     """The whole table as the page posts it: every tool on, at its saved level unless `changes` says otherwise."""
     levels = stored["levels"] if stored else {"list_sites": 1, "list_users": 1, "update_site": 3, "update_user": 3, "update_plan": 3,
                                               "delete_site": 5}
-    return {"token": c.csrf, "do": "save", "allow": list(levels), **{f"level:{t}": str(n) for t, n in levels.items()},
+    return {"token": c.csrf, "do": "save", "opened": mark(c, "server=hosting" if stored else "review=1"), "allow": list(levels), **{f"level:{t}": str(n) for t, n in levels.items()},
             **{f"level:{t}": v for t, v in changes.items()}}
 
 
@@ -65,7 +70,8 @@ def follow(c: TestClient, page: str, form: dict) -> dict:
     levels = dict(re.findall(r'name="level:([^"]+)" value="(\d)" form="[^"]+" checked', page))
     bulk = dict(re.findall(r'name="bulk:([^"]+)" value="(\d)"', page))
     return {"token": c.csrf, "do": "save", "allow": form["allow"], **{f"level:{t}": n for t, n in levels.items()},
-            **{f"bulk:{t}": n for t, n in bulk.items()}, "seen": hidden(page, "seen"), "new_default": hidden(page, "new_default")[:1]}
+            **{f"bulk:{t}": n for t, n in bulk.items()}, "seen": hidden(page, "seen"), "opened": hidden(page, "opened")[0],
+            "new_default": hidden(page, "new_default")[:1]}
 
 
 def last_audit(c: TestClient, action: str) -> dict:
@@ -167,7 +173,7 @@ def test_a_bulk_change_that_makes_no_sense_says_so(hosting):
 
 
 def test_a_save_that_leaves_a_tool_out_keeps_its_level(hosting):
-    hosting.post(URL, data={"token": hosting.csrf, "allow": ["update_site"]})
+    hosting.post(URL, data={"token": hosting.csrf, "opened": mark(hosting, "server=hosting"), "allow": ["update_site"]})
     assert saved(hosting)["allow"] == ["update_site"] and saved(hosting)["levels"]["delete_site"] == 5
 
 
@@ -243,6 +249,58 @@ def test_a_page_opened_before_someone_elses_save_never_undoes_it_unseen(hosting)
     again = {**follow(hosting, r.text, old), "opened": hidden(r.text, "opened")[0]}
     assert hosting.post(URL, data=again, follow_redirects=False).status_code == 303
     assert saved(hosting)["levels"]["update_site"] == 3
+
+
+def test_a_page_opened_before_someone_changed_who_gets_the_tools_says_so_first(hosting):
+    old = {**table(hosting, saved(hosting)), "origins_shown": "1", "origins": list(mcp_store.ORIGIN_CHOICES)}
+    assert hosting.post(URL, data={**old, "origins": ["chat", "draft"]}, follow_redirects=False).status_code == 303
+    r = hosting.post(URL, data=old)
+    assert "saved again after you opened this page" in r.text and "“Offered to” changes too" in r.text
+    assert saved(hosting)["origins"] == ["chat", "draft"]
+    again = {**follow(hosting, r.text, old), "origins_shown": "1", "origins": old["origins"]}
+    assert hosting.post(URL, data=again, follow_redirects=False).status_code == 303 and saved(hosting)["origins"] is None
+
+
+def test_a_page_without_its_mark_counts_as_an_old_one(hosting):
+    form = table(hosting, saved(hosting), update_site="2")
+    for lost in ({k: v for k, v in form.items() if k != "opened"}, {**form, "opened": ""}):
+        r = hosting.post(URL, data=lost)
+        assert r.status_code == 200 and "can&#39;t tell whether these tools were saved again" in r.text
+        assert saved(hosting)["levels"]["update_site"] == 3
+
+
+@pytest.mark.parametrize("name", ["prod", "staging"])
+def test_add_never_adds_another_server_than_the_page_shows(hosting, name):
+    def find(name: str, url: str) -> None:
+        hosting.post("/setup/tools/check", data={"token": hosting.csrf, "name": name, "url": url, "level": "3"})
+
+    find("staging", "https://staging.example.com/mcp")
+    form = table(hosting, None)
+    find(name, "https://prod.example.com/mcp")  # in another tab
+    r = hosting.post("/setup/tools/add", data=form)
+    assert r.status_code == 200 and "https://prod.example.com/mcp" in r.text and "found another server's tools" in r.text.replace("&#39;", "'")
+    assert hosting.athena.setup.mcp.get(name) is None
+    assert "added" in hosting.post("/setup/tools/add", data=follow(hosting, r.text, form), follow_redirects=False).headers["location"]
+
+
+def test_a_tool_someone_turned_off_is_marked_where_this_page_has_it_on(hosting):
+    old = table(hosting, saved(hosting))
+    hosting.post(URL, data={**old, "allow": [t for t in old["allow"] if t != "list_sites"]})
+    page = hosting.post(URL, data=old).text
+    assert page.count(">was off<") == 1 and page.index('data-tool="list_sites"') < page.index(">was off<") < page.index('data-tool="list_users"')
+
+
+def test_a_default_level_without_a_choice_of_tools_leaves_the_ones_set_by_hand(hosting):
+    hosting.post(URL, data=table(hosting, saved(hosting), update_site="4"))
+    page = hosting.post(URL, data={**table(hosting, saved(hosting)), "do": "default", "default_to": "1"}).text
+    assert 'name="level:update_site" value="4" form="edit-form" checked' in page and "Kept 1 level set by hand" in page
+
+
+def test_a_connected_server_that_starts_listing_a_name_twice_shows_and_keeps_one(hosting):
+    mcp_store.connection(hosting.athena, "hosting").tools = [*TOOLS, tool_called("delete_site", read_only=True)]
+    assert hosting.get("/setup/tools?server=hosting").text.count('data-tool="delete_site"') == 1
+    r = hosting.post(URL, data=table(hosting, saved(hosting), update_site="4"), follow_redirects=False)
+    assert "saved" in r.headers["location"] and hosting.athena.toolbox.tools["mcp__hosting__delete_site"].kind == "delete"
 
 
 def test_a_page_nobody_saved_over_saves_at_once(hosting):

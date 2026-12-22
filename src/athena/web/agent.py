@@ -143,7 +143,9 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         briefing = None
         if member is not None and member.opted_in_at:
             briefing = {"at": member.briefing_time, "sent": athena.db.kv_get("team_briefing", member.id) == today}
-        left = [s["key"] for s in (my_setup(p) or {"steps": []})["steps"] if not s["state"]]  # as the chat app's card counts them
+        # What is still open here (my_setup) and in /welcome too: a step they pressed Continue on is not asked for again,
+        # since the link would bring them straight back.
+        left = [s["key"] for s in (my_setup(p) or {"steps": []})["steps"] if not s["state"] and not setup.step_state(profile, s["key"])]
         streak = None
         if data.get("quests"):  # quests are on: show the streak beside them (days they don't work don't break it)
             from .. import goals

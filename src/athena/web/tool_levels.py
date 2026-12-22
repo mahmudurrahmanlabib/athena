@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from ..config import McpServerConfig
 from ..mcp_store import guarded
 
 ASK_FROM = 2  # a save that takes a reviewer from this many tools, unseen, is shown first; one is a deliberate click
@@ -39,10 +40,10 @@ def _tools(n: int) -> str:
     return f"{n} tool{'' if n == 1 else 's'}"
 
 
-def version(server: str, rows: Iterable[dict[str, Any]], default: int) -> str:
-    """A short mark of a server's tools as they are saved. The page sends it back, so a page opened before someone else's
-    save can't quietly undo it."""
-    saved = [server, default, *([r["name"], r["was"], r["was_allowed"]] for r in rows)]
+def version(cfg: McpServerConfig, rows: Iterable[dict[str, Any]]) -> str:
+    """A short mark of a server and its tools as they are saved (or were found). The page sends it back, so a page opened
+    before someone else's save can't quietly undo it, or add another server than the one it lists."""
+    saved = [cfg.name, cfg.url, sorted(cfg.headers), cfg.level, cfg.origins, *([r["name"], r["was"], r["was_allowed"]] for r in rows)]
     return hashlib.sha256(json.dumps(saved).encode()).hexdigest()[:16]
 
 
@@ -60,14 +61,16 @@ class Draft:
     error: str = ""
     asked: bool = False  # a save was held back to show what it lowers
     opened: str = ""  # version() of what was saved when the page was opened
-    stale: bool = False  # it has been saved again since
+    stale: bool = False  # it has been saved again since, or the page didn't say
+    more: bool = False  # saving does something outside the table too: adds the server, or changes who it is offered to
 
     @classmethod
-    def read(cls, form: Any, rows: Iterable[dict[str, Any]], *, url: str | None, default: int,
-             reviewers: Callable[[int], int], server: str = "") -> Draft:
+    def read(cls, form: Any, rows: Iterable[dict[str, Any]], cfg: McpServerConfig, *, reviewers: Callable[[int], int],
+             more: bool = False) -> Draft:
         """The posted table. A tool the form left out keeps its saved level: an older page can't reset it."""
+        url, default = cfg.url, cfg.level
         rows, allow = list(rows), set(form.getlist("allow"))
-        opened, now = str(form.get("opened") or ""), version(server, rows, default)
+        opened, now = str(form.get("opened") or ""), version(cfg, rows)
         out = []
         for row in rows:
             name = row["name"]
@@ -79,7 +82,8 @@ class Draft:
                 by_hand, bulk = row["by_hand"] or level != row["was"], False
             out.append({**row, "level": level, "allowed": name in allow, "by_hand": by_hand, "bulk": bulk})
         return cls(out, url, default, reviewers, _level(form.get("new_default"), default),
-                   frozenset(v for v in form.getlist("seen") if isinstance(v, str)), opened=opened, stale=opened not in ("", now))
+                   frozenset(v for v in form.getlist("seen") if isinstance(v, str)), opened=opened, stale=opened != now,
+                   more=more)
 
     # ----- changing many --------------------------------------------------------------------------
 
@@ -161,9 +165,9 @@ class Draft:
 
     def must_show(self) -> bool:
         """Saving would take a reviewer from several tools the Admin has not been shown, or would undo what was saved
-        after they opened the page."""
+        after they opened the page, or add a server they were not looking at."""
         c = self.changes
-        if self.stale and (c["levels"] or c["on"] or c["off"] or c["default"] is not None):
+        if self.stale and (self.more or c["levels"] or c["on"] or c["off"] or c["default"] is not None):
             return True
         return sum(1 for r in self.lowered if f"{r['name']}:{r['level']}" not in self.seen) >= ASK_FROM
 

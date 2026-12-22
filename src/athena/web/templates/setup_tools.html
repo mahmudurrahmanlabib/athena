@@ -17,7 +17,7 @@
   <li class="row wrap tool-row" data-tool="{{ t.name }}" data-was="{{ t.was }}"{% if t.was_allowed %} data-was-on{% endif %}>
     {% if t.bulk %}<input type="hidden" name="bulk:{{ t.name }}" value="{{ t.level }}" form="{{ form_id }}">{% endif %}
     <label class="toggle"><input type="checkbox" role="switch" name="allow" value="{{ t.name }}"{% if form_id %} form="{{ form_id }}"{% endif %}{% if t.allowed %} checked{% endif %}{% if disabled %} disabled{% endif %} aria-label="Allow {{ t.name }}"><span class="toggle-track" aria-hidden="true"></span></label>
-    <span class="row-main"><span class="row-title"><span class="mono">{{ t.name }}</span>{% if t.hint %} {{ ui.tag(t.hint, 'bad' if t.hint == 'destructive' else 'ok') }}{% endif %}{% if t.by_hand %} {{ ui.tag('set by hand', 'muted') }}{% endif %}{% if t.level != t.was %} {{ ui.tag('was L' ~ t.was, 'warn') }}{% endif %}</span>{% if t.description %}<span class="row-meta">{{ t.description }}</span>{% endif %}</span>
+    <span class="row-main"><span class="row-title"><span class="mono">{{ t.name }}</span>{% if t.hint %} {{ ui.tag(t.hint, 'bad' if t.hint == 'destructive' else 'ok') }}{% endif %}{% if t.by_hand %} {{ ui.tag('set by hand', 'muted') }}{% endif %}{% if t.level != t.was %} {{ ui.tag('was L' ~ t.was, 'warn') }}{% endif %}{% if t.allowed != t.was_allowed %} {{ ui.tag('was on' if t.was_allowed else 'was off', 'warn') }}{% endif %}</span>{% if t.description %}<span class="row-meta">{{ t.description }}</span>{% endif %}</span>
     {{ su.level_picker('level:' ~ t.name, t.level, 'Level for ' ~ t.name, disabled, form_id) }}
   </li>
   {% else %}
@@ -44,7 +44,8 @@
 {% macro change_box(form_id, save) -%}
 {% if draft.error %}{{ ui.callout(draft.error, 'bad', role='alert') }}
 {% else %}
-{% if draft.stale %}{{ ui.callout("These tools were saved again after you opened this page. The list below is yours, marked where it differs from what is saved now. " ~ save ~ " keeps yours. Cancel drops it.", 'warn', role='alert') }}{% endif %}
+{% if draft.stale and review %}{{ ui.callout("You found another server's tools after you opened this page. This is " ~ review.name ~ " at " ~ review.url ~ ". Check that it is the one you want: " ~ save ~ " adds it.", 'warn', role='alert') }}
+{% elif draft.stale %}{{ ui.callout(("These tools were saved again after you opened this page." if draft.opened else "This page can't tell whether these tools were saved again after it was opened.") ~ " The list below is yours, marked where it differs from what is saved now. " ~ save ~ " keeps yours. Cancel drops it.", 'warn', role='alert') }}{% endif %}
 {% call ui.callout(tone='warn' if changes.lowered or changes.on_alone or changes.default_lower else 'info', title='Not saved yet. Check what this ' ~ ('lowers' if changes.lowered else 'changes') ~ ', then press ' ~ save ~ ' again.' if draft.asked else draft.note, role='alert' if draft.asked else 'status') %}
   {% set risky = changes.lowered|selectattr('hint', 'equalto', 'destructive')|list|length %}
   {% if changes.lowered %}<span>{% if changes.lowered|length == 1 %}1 tool loses a reviewer{% else %}{{ changes.lowered|length }} tools lose a reviewer{% endif %}{% if risky %}, {{ risky }} of them destructive{% endif %}: Athena could use {{ 'it' if changes.lowered|length == 1 else 'them' }} with fewer people saying yes first.</span>
@@ -53,7 +54,8 @@
   </details>{% elif changes.levels %}<span>No tool loses a reviewer.</span>{% endif %}
   {% if changes.on_alone %}<span>{{ changes.on_alone }} of the tools turned on run{{ 's' if changes.on_alone == 1 }} without asking anyone.</span>{% endif %}
   {% if changes.default_lower %}<span>Tools added later would start with {{ level_people[changes.default] }} instead of {{ level_people[draft.default] }}.</span>{% endif %}
-  {% if not draft.asked and (changes.levels or changes.on or changes.off or changes.default is not none) %}<span>Press {{ save }} to keep this, or change more first.</span>{% endif %}
+  {% if editing and draft.more %}<span>“Offered to” changes too. Check it below the tools.</span>{% endif %}
+  {% if not draft.asked and (changes.levels or changes.on or changes.off or changes.default is not none or (editing and draft.more)) %}<span>Press {{ save }} to keep this, or change more first.</span>{% endif %}
 {% endcall %}
 {% for r in changes.lowered %}<input type="hidden" name="seen" value="{{ r.name }}:{{ r.level }}" form="{{ form_id }}">{% endfor %}
 {% endif %}

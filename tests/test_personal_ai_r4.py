@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -21,6 +22,7 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from athena import agent_setup
 from athena import ai_connections as ai
 from athena.agent_setup import step_state
 from athena.brain import BrainUnavailable
@@ -555,6 +557,18 @@ def test_the_cli_is_found_where_the_admin_put_it(athena, monkeypatch, clis):
 
 def my_ai_step(client: TestClient) -> str:
     return next(s for s in client.get("/api/me/morning").json()["my_setup"]["steps"] if s["key"] == "claude")["state"]
+
+
+def test_the_morning_never_asks_to_finish_a_setup_the_link_says_is_done(athena):
+    client = signed_in(athena, "sam@example.com")
+    href = re.search(r'<a href="(/welcome[^"]*)">Continue your setup', client.get("/morning").text).group(1)
+    assert client.get(href).status_code == 200
+    t = csrf(client, "/welcome/claude")
+    for step in agent_setup.steps_for(athena):  # Continue on Connect your AI without connecting one; the rest is skipped
+        client.post(f"/welcome/{'' if step == 'claude' else 'skip/'}{step}", data={"token": t}, follow_redirects=False)
+    assert client.get("/welcome", follow_redirects=False).headers["location"] == "/morning"
+    assert "Finish setting up" not in client.get("/morning").text
+    client.__exit__(None, None, None)
 
 
 def test_hiding_an_ai_takes_it_off_my_lists_only_and_never_disconnects_it(athena):

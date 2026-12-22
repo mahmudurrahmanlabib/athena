@@ -29,11 +29,11 @@ def test_the_settings_page_keeps_hidden_ones_in_their_own_list():
 
 # The browser things prefs.js and actions.js touch while they load.
 BROWSER = """
-const kept = {};
-globalThis.localStorage = { getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; }, removeItem: (k) => { delete kept[k]; } };
+// Like a browser's: what is kept shows up as the object's own keys, its methods don't.
+globalThis.localStorage = Object.create({ getItem(k) { return this[k] ?? null; }, setItem(k, v) { this[k] = v; }, removeItem(k) { delete this[k]; } });
 const inert = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : inert), apply: () => inert, construct: () => inert, set: () => true });
 globalThis.window = globalThis;
-for (const name of ['document', 'matchMedia', 'addEventListener', 'history', 'MutationObserver']) globalThis[name] = inert;
+for (const name of ['document', 'matchMedia', 'addEventListener', 'history', 'MutationObserver', 'getComputedStyle']) globalThis[name] = inert;
 globalThis.location = { hash: '', origin: 'http://chat.example.com', pathname: '/', search: '' };
 """
 
@@ -44,6 +44,7 @@ def in_browser(script: str):
 const {{ store }} = await import('{js_dir}/lib.js');
 const prefs = await import('{js_dir}/prefs.js');
 const actions = await import('{js_dir}/actions.js');
+const JS = '{js_dir}';
 {script}
 process.exit(0);"""))
 
@@ -66,3 +67,18 @@ const left = (id) => {
   return [s.athenaUser.id, s.signedIn, Object.keys(s.live)];
 };
 console.log(JSON.stringify([left('ada'), left('lee')]));""") == [["ada", True, ["c1"]], ["lee", True, []]]
+
+
+def test_the_default_for_new_chats_follows_a_hidden_model_and_a_reset():
+    """What the Default for new chats select shows: it moves on when its model is hidden, and back after a reset."""
+    assert in_browser("""
+const settings = await import(`${JS}/settings.js`);
+const model = (id) => ({ id: `openai/${id}`, model: id, provider: 'openai', provider_name: 'OpenAI' });
+store.set({ config: { agents: [{ id: 'codex', name: 'Codex' }], models: [model('big'), model('small')] }, chatPrefs: prefs.loadChatPrefs() });
+const seen = [];
+const look = () => { const [value, ...offered] = settings.defaultChoice(store.get()); seen.push([value, offered.length]); };
+look();
+prefs.setChatPrefs({ hiddenModels: { 'model:openai/big': true } }); look();
+localStorage.setItem('awl.defaultTarget', '"agent:codex"'); look();
+prefs.resetEverything(); look();
+console.log(JSON.stringify(seen));""") == [["model:openai/big", 3], ["model:openai/small", 2], ["agent:codex", 2], ["model:openai/big", 3]]

@@ -439,8 +439,8 @@ def test_add_review_edit_and_remove_an_mcp_server(admin, fake_mcp, tmp_path):
     assert 'name="level:purge_cache" value="3" form="add-form" checked' in page  # no hint: the server's default
     assert 'name="level:delete_site" value="5" form="add-form" checked' in page  # destructive: two people
     assert "3 of 3 allowed · 1 need a reviewer · 1 need two people" in page
-    r = admin.post("/setup/tools/add", data={"token": admin.csrf, "allow": ["site_status", "purge_cache"], "level:site_status": "1",
-                                             "level:purge_cache": "2", "level:delete_site": "5"}, follow_redirects=False)
+    r = admin.post("/setup/tools/add", data={"token": admin.csrf, "opened": opened(page), "allow": ["site_status", "purge_cache"],
+                                             "level:site_status": "1", "level:purge_cache": "2", "level:delete_site": "5"}, follow_redirects=False)
     assert r.headers["location"] == "/setup/tools?done=added%3Ahosting"
     stored = athena.setup.mcp.get("hosting")
     assert stored["allow"] == ["site_status", "purge_cache"] and stored["levels"]["purge_cache"] == 2
@@ -455,7 +455,9 @@ def test_add_review_edit_and_remove_an_mcp_server(admin, fake_mcp, tmp_path):
     again = Athena(make_config(tmp_path, features=dict(athena.config.features), reviewers=[]), client=FakeClient([]))
     assert [(m.name, m.headers) for m in again.config.mcp_servers] == [("hosting", {"Authorization": secret})]
     # Edit its tools: only delete_site, at L5.
-    r = admin.post("/setup/tools/hosting/tools", data={"token": admin.csrf, "allow": ["delete_site"], "level:delete_site": "5",
+    page = admin.get("/setup/tools?server=hosting").text
+    r = admin.post("/setup/tools/hosting/tools", data={"token": admin.csrf, "opened": opened(page), "allow": ["delete_site"],
+                                                       "level:delete_site": "5",
                                                        "level:site_status": "1"}, follow_redirects=False)
     assert r.headers["location"] == "/setup/tools?done=saved%3Ahosting"
     assert {n: t.level for n, t in athena.toolbox.tools.items() if t.source == "mcp:hosting"} == {"mcp__hosting__delete_site": 5}
@@ -465,6 +467,11 @@ def test_add_review_edit_and_remove_an_mcp_server(admin, fake_mcp, tmp_path):
     admin.post("/setup/tools/hosting/remove", data={"token": admin.csrf})
     assert athena.setup.mcp.list() == [] and athena.config.mcp_servers == []
     assert not any(t.source == "mcp:hosting" for t in athena.toolbox.tools.values())
+
+
+def opened(page: str) -> str:
+    """The tool table's mark of what was saved when the page was opened."""
+    return re.search(r'name="opened" value="(\w+)"', page).group(1)
 
 
 def find_tools(c, name="hosting") -> None:
@@ -477,7 +484,7 @@ def test_the_buttons_come_before_a_long_tool_list(admin, fake_mcp):
     find_tools(admin)
     page = admin.get("/setup/tools?review=1").text
     assert page.index("tools-bar") < page.index("Add server</button>") < page.index("tool-list") and page.count("Add server</button>") == 1
-    admin.post("/setup/tools/add", data={"token": admin.csrf, "allow": ["site_status"]})
+    admin.post("/setup/tools/add", data={"token": admin.csrf, "opened": opened(page), "allow": ["site_status"]})
     page = admin.get("/setup/tools?server=hosting").text
     assert page.index("Save tools</button>") < page.index("tool-list") and page.count("Save tools</button>") == 1
 

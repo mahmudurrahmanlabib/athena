@@ -89,9 +89,13 @@ class McpConnection:
             raise RuntimeError(text)
         return text
 
+    def each_tool(self) -> list[Any]:
+        """The server's tools, one of each name. A call goes by name, so a second tool of the same name can't be reached."""
+        return list({t.name: t for t in reversed(self.tools)}.values())[::-1]
+
     def as_tools(self) -> list[Tool]:
         out = []
-        for t in self.tools:
+        for t in self.each_tool():
             if self.cfg.allow is not None and t.name not in self.cfg.allow:
                 continue
 

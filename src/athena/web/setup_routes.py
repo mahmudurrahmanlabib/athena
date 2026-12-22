@@ -699,17 +699,18 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     def server_rows(cfg: McpServerConfig) -> list[dict[str, Any]]:
         """A running server's tools as they are saved. One it has added since is off and starts from its own hints."""
         conn, stored = mcp_store.connection(athena, cfg.name), setup.mcp.get(cfg.name)
-        infos = mcp_store.tool_infos(conn.tools, cfg.level, cfg.url) if conn else []
+        infos = mcp_store.tool_infos(conn.each_tool(), cfg.level, cfg.url) if conn else []
         if stored and cfg.allow is not None:
             fresh = {t.name: t.suggested for t in infos if t.name not in cfg.levels and t.name not in cfg.allow}
             cfg = cfg.model_copy(update={"levels": {**fresh, **cfg.levels}})
         return tool_rows(infos, cfg, mcp_store.set_by_hand(stored, infos) if stored else None)
 
-    async def read_draft(request: Request, rows: list[dict[str, Any]], cfg: McpServerConfig) -> tuple[tool_levels.Draft, bool]:
+    async def read_draft(request: Request, rows: list[dict[str, Any]], cfg: McpServerConfig, *,
+                         more: bool = False) -> tuple[tool_levels.Draft, bool]:
         """The posted tool table, with the bulk change it asks for applied; and whether to save it now. A bulk change
-        that was filled in but not previewed is previewed, never skipped."""
+        that was filled in but not previewed is previewed, never skipped. `more`: saving does more than the table says."""
         raw = await request.form()
-        draft = tool_levels.Draft.read(raw, rows, url=cfg.url, default=cfg.level, reviewers=reviewers, server=cfg.name)
+        draft = tool_levels.Draft.read(raw, rows, cfg, reviewers=reviewers, more=more)
         to, do, preview = str(raw.get("bulk_to") or ""), raw.get("do"), False
         default = str(raw.get("default_to") or draft.new_default)
         if do == "default" or default != str(draft.new_default):
@@ -734,7 +735,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         """`draft`: a tool table posted but not saved, for `server`, or for the server under review when that is None."""
         def opened(cfg: McpServerConfig, rows: list[dict[str, Any]]) -> str:
             """What this page shows as saved. After an error nothing was shown, so the page keeps the mark it came with."""
-            return draft.opened if draft and draft.error and draft.opened else tool_levels.version(cfg.name, rows, cfg.level)
+            return draft.opened if draft and draft.error and draft.opened else tool_levels.version(cfg, rows)
 
         q = request.query_params
         runs = "command" if q.get("runs") == "command" else "url"
@@ -799,7 +800,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         if found is None:
             return go("/setup/tools", "that server's tool list expired; find its tools again")
         cfg, infos = found
-        draft, save = await read_draft(request, tool_rows(infos, None), cfg)
+        draft, save = await read_draft(request, tool_rows(infos, None), cfg, more=True)
         if not save:
             return tools_page(request, p, status=422 if draft.error else 200, draft=draft)
         new = draft.stored()  # the default level was chosen with the URL; the review only sets the tools'
@@ -823,12 +824,13 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         cfg = next((m for m in athena.config.mcp_servers if m.name == name), None)
         if setup.mcp.get(name) is None or cfg is None or mcp_store.connection(athena, name) is None:
             return go("/setup/tools", f"{name} isn't running or wasn't added here")
-        draft, save = await read_draft(request, server_rows(cfg), cfg)
         raw = await request.form()
         origins: list[str] | None | object = ...  # a form without the "Offered to" boxes leaves them as they were
         if raw.get("origins_shown"):
             picked = [o for o in raw.getlist("origins") if isinstance(o, str)]
             origins = None if set(picked) >= set(mcp_store.ORIGIN_CHOICES) else picked
+        moved = origins is not ... and set(origins or mcp_store.ORIGIN_CHOICES) != set(cfg.origins or mcp_store.ORIGIN_CHOICES)
+        draft, save = await read_draft(request, server_rows(cfg), cfg, more=moved)
         if not save:
             return tools_page(request, p, status=422 if draft.error else 200, draft=draft, server=name, origins=origins)
         try:
