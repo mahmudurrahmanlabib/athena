@@ -546,6 +546,14 @@ def cmd_demo(args: argparse.Namespace) -> None:
     asyncio.run(go())
 
 
+def cmd_readiness(args: argparse.Namespace) -> None:
+    from .product_readiness import report
+
+    athena = _athena(args)
+    slugs = args.product or [p.slug for p in athena.products.all()]
+    text, ok = report(athena, slugs)
+    print(text)
+    raise SystemExit(0 if ok else 1)
 def cmd_eval_replay(args: argparse.Namespace) -> None:
     from . import evals
 
@@ -640,6 +648,9 @@ def main(argv: list[str] | None = None) -> None:
     t.set_defaults(fn=cmd_team)
     t = team.add_parser("list", help="people who said Hello Athena, their hours and settings")
     t.set_defaults(fn=cmd_team)
+    p = sub.add_parser("readiness", help="is each product ready: models, Jev, alone mode, pager test, n8n, knowledge, metrics")
+    p.add_argument("--product", action="append", help="a product slug (repeat for several); default: every product")
+    p.set_defaults(fn=cmd_readiness)
     p = sub.add_parser("eval", help="eval cases from rejects and edits; replay a change on them (features: eval_cases)")
     ev = p.add_subparsers(dest="eval_command", required=True)
     k = ev.add_parser("replay", help="draft past eval cases in shadow with today's setup and a changed one; report per case")
