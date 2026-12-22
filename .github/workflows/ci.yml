@@ -89,6 +89,45 @@ jobs:
       - run: pytest -q -n auto
       - run: node --test tests/js/*.test.mjs  # the reply renderer (static/js/markdown.js); no npm, Node's own runner
 
+  browser:  # the browser service (deploy/browser): its image, its sandbox as compose starts it, and the tests with real Chromium
+    needs: gate
+    if: github.event_name != 'schedule' && needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BROWSER_SERVICE_TOKEN: ci-only-not-a-secret-0000000000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            deploy/browser/requirements.lock
+      - run: echo "POSTGRES_PASSWORD=unused" > .env && docker compose --profile browser up -d --build --wait --wait-timeout 90 browser
+      - name: Chromium starts in its sandbox, and nothing is published
+        run: |
+          docker compose exec -T browser python - <<'PY'
+          import json, os, urllib.request
+          call = urllib.request.Request("http://127.0.0.1:8090/v1/status", b"{}", {"Authorization": "Bearer " + os.environ["BROWSER_SERVICE_TOKEN"]})
+          got = json.load(urllib.request.urlopen(call, timeout=60))
+          print(got)
+          assert got["ok"] and got["sandbox"] is True
+          PY
+          test -z "$(docker inspect "$(docker compose ps -q browser)" --format '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostPort}}{{end}}{{end}}')"
+      - if: failure()
+        run: docker compose logs browser
+      - run: docker compose --profile browser down
+      - run: pip install -r requirements.lock && pip install -r deploy/browser/requirements.lock && pip install --no-deps -e ".[dev]"
+      - run: playwright install --with-deps --only-shell chromium
+      - run: pytest -q -n 2 tests/test_browser_service.py tests/test_browser_tools.py
+        env:
+          REQUIRE_BROWSER: "1"
+          BROWSER_SANDBOX: "0"  # the runner itself doesn't allow Chromium's sandbox; the step above checked it in the container
+
   upstream:  # weekly: today's releases of every dependency, unpinned, to notice upstream breakage before a lockfile bump
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest

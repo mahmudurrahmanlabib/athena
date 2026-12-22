@@ -443,6 +443,21 @@ async def test_an_approved_click_runs_once_on_the_page_that_was_shown(site: Site
     assert len([h for h in site.hits if "/save" in h]) == 1 and s.runs[RUN].page.url.endswith(f"test:{site.port}/")
 
 
+async def test_a_page_opened_under_other_rules_is_not_used_for_a_case(site: Site, make: Any) -> None:
+    from athena_browser.sessions import Problem
+
+    site.html("/", FORM)
+    s = make()
+    shown = (await s.navigate(RUN, site.url("a.example.test"), OPEN))["snapshot"]
+    narrower = Policy(domains=(("a.example.test",),))
+    s.same_rules(OPEN, run=RUN)
+    with pytest.raises(Problem, match="other rules"):
+        s.same_rules(narrower, run=RUN)
+    held, _ = await s.prepare(RUN, ref_of(shown, 'button "Save"'), "click")
+    with pytest.raises(Problem, match="other rules"):  # the list was narrowed while the approval waited
+        s.same_rules(narrower, hold=held["hold"])
+
+
 async def test_typing_and_choosing_work_on_an_approved_page(site: Site, make: Any) -> None:
     site.html("/", FORM)
     site.html("/save", "<h1>Saved</h1>")

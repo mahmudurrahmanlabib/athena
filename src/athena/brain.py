@@ -184,6 +184,10 @@ class Brain:
             self._finish(run, result, error=f"{type(e).__name__}: {e}"[:500])
             self._note_run(provider, req, result, started, "cancelled" if isinstance(e, asyncio.CancelledError) else "error")
             raise
+        finally:  # however it ended, the run's own browser page closes (browser.py)
+            browser = getattr(self.toolbox.athena, "browser", None)
+            if browser is not None:
+                await browser.finish(run.id)
         self._finish(run, result)
         self._note_run(provider, req, result, started, "cancelled" if result.stop_reason == "cancelled" else "ok")
         if not own:

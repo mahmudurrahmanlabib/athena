@@ -349,6 +349,9 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                               "internal": bool(k and k.visibility == "internal")})
         # Plain lines keep their {text, url}; an external agent's items add where each came from and whether it was checked.
         evidence = [{k: v for k, v in evidence_view(e).items() if k in ("text", "url") or v is not None} for e in (d.evidence or [])]
+        for e in evidence:  # a screenshot opens in the console, which the chat app may reach at another address
+            if (e["url"] or "").startswith("/"):
+                e["url"] = athena.config.web.public_url.rstrip("/") + e["url"]
         checked = verification.view(d)  # the claim check of this revision (features.draft_verification)
         return {
             "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "kind_words": word,

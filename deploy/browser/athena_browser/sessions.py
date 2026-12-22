@@ -294,6 +294,13 @@ class Sessions:
             finally:
                 s.used = self.clock()
 
+    def same_rules(self, policy: Policy, *, run: str = "", hold: str = "") -> None:
+        """A picture or a click belongs to a case: the page must have been opened under that case's rules, as they are now."""
+        s = self.holds.get(hold) if hold else self.runs.get(run)
+        if s is not None and s.policy != policy:
+            raise Problem("this page was opened under other rules than the case's (its product or the allowed sites differ), so nothing "
+                          "was done. Open it again with browser_navigate and the case_id.", "changed")
+
     def _get(self, run: str) -> Session:
         s = self.runs.get(run)
         if s is None:

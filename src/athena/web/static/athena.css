@@ -968,3 +968,10 @@ html[data-theme="light"] .ch-svg [stroke="#A78BFA"] { stroke: #6E56CF; }
 .sla-panel .cluster { margin-left: auto; gap: 6px; }
 .sla-panel form { margin: 0; }
 .sla-said { font-weight: 600; }
+
+/* A case's screenshots (case.html) */
+.shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 16px; margin-bottom: 16px; }
+.shot { margin: 0; min-width: 0; }
+.shot img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.shot figcaption { margin-top: 6px; overflow-wrap: anywhere; }
+.shot small { display: block; opacity: .75; }

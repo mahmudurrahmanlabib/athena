@@ -39,16 +39,23 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
     async def navigate(b: dict[str, Any]) -> dict[str, Any]:
         return await sessions.navigate(run_of(b), str(b.get("url") or ""), Policy.of(b.get("policy")))
 
+    def same_rules(b: dict[str, Any], **which: str) -> None:
+        if "policy" in b:
+            sessions.same_rules(Policy.of(b["policy"]), **which)
+
     async def screenshot(b: dict[str, Any]) -> dict[str, Any]:
+        same_rules(b, run=run_of(b))
         return answer(*await sessions.screenshot(run_of(b), b.get("full_page") is True))
 
     async def wait_for(b: dict[str, Any]) -> dict[str, Any]:
         return await sessions.wait_for(run_of(b), str(b.get("text") or "")[:500], str(b.get("text_gone") or "")[:500], float(b.get("seconds") or 0))
 
     async def prepare(b: dict[str, Any]) -> dict[str, Any]:
+        same_rules(b, run=run_of(b))
         return answer(*await sessions.prepare(run_of(b), str(b.get("ref") or ""), str(b.get("action") or "")))
 
     async def act(b: dict[str, Any]) -> dict[str, Any]:
+        same_rules(b, hold=str(b.get("hold") or ""))
         return answer(*await sessions.act(str(b.get("hold") or ""), str(b.get("fingerprint") or ""), str(b.get("action") or ""),
                                           str(b.get("text") or ""), b.get("submit") is True, [str(v) for v in b.get("values") or []]))
 

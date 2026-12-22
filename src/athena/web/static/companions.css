@@ -173,3 +173,10 @@ html[data-theme="light"] .cb-hero .brand-tile { box-shadow: 0 12px 28px -16px rg
 .ov-replies { flex: 1 1 320px; margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
 .ov-replies th, .ov-replies td { padding: 6px 10px; text-align: left; white-space: nowrap; }
 .ov-replies td { color: var(--tx-2); }
+
+/* The Browser page: the product lists (service_browser.html) */
+.cb-sites { display: grid; gap: 12px; }
+.cb-sites form { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr) auto; gap: 12px; align-items: start; }
+.cb-sites label { font-weight: 600; padding-top: 6px; overflow-wrap: anywhere; }
+.cb-main textarea { width: 100%; min-width: 0; font-family: var(--mono, ui-monospace, monospace); font-size: 13px; }
+@media (max-width: 640px) { .cb-sites form { grid-template-columns: minmax(0, 1fr); } .cb-sites label { padding-top: 0; } }

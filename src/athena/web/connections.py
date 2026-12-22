@@ -112,6 +112,9 @@ CATALOG: tuple[Kind, ...] = (
          brand="grafana", page=f"{BASE}/monitoring"),
     Kind("page-watch", "monitor", "Page watch", "Pricing, changelog, docs and status pages, diffed and classified. Only changes "
          "that matter reach a person.", "Built in", brand="changedetection", links=("/watched-pages",)),
+    Kind("browser", "monitor", "Browser", "Athena opens public pages in a real browser, reads them and keeps screenshots with the "
+         "case. Clicking and typing wait for a person.", "Pages in · screenshots", icon="globe",
+         links=("/settings/services/browser",), badge="Bundled", feature="browser_tools"),
     Kind("wordpress", "community", "WordPress.org", "Your plugin's support forum. Public replies are drafted for a moderator to "
          "approve.", "Feed in · to-post queue", brand="wordpress", page=f"{BASE}/community"),
     Kind("reddit", "community", "Reddit", "Keyword searches for your product. Real defects are escalated, noise is ignored.",
@@ -359,8 +362,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             state = "bad" if "bad" in states else "warn" if "warn" in states else "ok" if "ok" in states else "off"
             words = {"bad": "Needs attention", "warn": "Needs attention", "ok": "Connected", "off": "Turned off"}[state]
             sub = ", ".join(c["name"] for c in mine)
-        elif kind.key in ("uptime-kuma", "n8n"):
-            svc = services_row("uptime_kuma" if kind.key == "uptime-kuma" else "n8n")
+        elif kind.key in ("uptime-kuma", "n8n", "browser"):
+            svc = services_row(kind.key.replace("-", "_"))
             if svc and svc["connected"]:
                 state, words, sub = "ok", "Connected", "Bundled" if svc["mode"] == "bundled" else "Your own"
         elif kind.key == "page-watch" and athena.config.feature("watched_pages"):
