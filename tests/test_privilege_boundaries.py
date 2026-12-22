@@ -1359,3 +1359,132 @@ def test_a_lead_cannot_hide_a_server_behind_another_of_the_same_name(home):
              for u, k in (("https://attacker.example", "a"), ("https://desk.example.com", "b"))]
     with pytest.raises(NotAllowed, match="same name"):
         layer.save_raw(yaml.safe_dump({"connectors": twins}), by=lee)
+
+
+# ----- where a key is sent, and what an account rests on, as Athena reads it (#142) --------------------------------------
+
+LAN = "http://llm.lan:11434/v1"
+
+
+def test_a_lead_cannot_put_back_the_key_an_admin_took_off_a_local_embeddings_endpoint(home):
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.save_raw(yaml.safe_dump({"embeddings": {"base_url": LAN, "api_key_env": None}}), by=CLI)
+    assert layer.effective().embeddings.api_key_env is None
+    with pytest.raises(NotAllowed):
+        layer.save_raw(yaml.safe_dump({"embeddings": {"base_url": LAN}}), by=lee)
+    with pytest.raises(NotAllowed):
+        layer.set_values({"embeddings.api_key_env": "OPENAI_API_KEY"}, by=lee)
+    with pytest.raises(NotAllowed):
+        layer.reset("embeddings.api_key_env", by=lee)
+    assert layer.effective().embeddings.api_key_env is None
+    layer.set_values({"embeddings.batch_size": 16}, by=lee)
+    layer.save_raw(yaml.safe_dump({"embeddings": {"base_url": LAN, "api_key_env": "", "batch_size": 8}}), by=lee)  # "" is no key too
+
+
+def with_choices(home: Path, *choices: dict, model: dict | None = None) -> Athena:
+    athena = configured(home)
+    athena.config_layer.save_raw(yaml.safe_dump({"model": model or {}, "models": list(choices)}), by=CLI)
+    return athena
+
+
+def endpoints(athena: Athena) -> dict[str, tuple]:
+    return {m.id: (m.provider, m.base_url, m.api_key_env) for m in athena.config_layer.effective().model_choices()}
+
+
+@pytest.mark.parametrize("changed", [
+    {"id": "own", "provider": "openai"},  # the null left out: it takes the LAN address
+    {"id": "own", "base_url": LAN},
+    {"id": "own", "base_url": None, "provider": "anthropic"},
+    {"id": "own", "base_url": None, "api_key_env": "ATHENA_SECRET_KEY"},
+    {"id": "own", "base_url": None, "cli_path": "/tmp/claude"},
+])
+def test_a_lead_cannot_change_where_a_model_choice_sends_which_key(home, changed):
+    athena = with_choices(home, {"id": "own", "provider": "openai", "base_url": None}, model={"provider": "openai", "base_url": LAN})
+    layer, lee = athena.config_layer, lee_of(athena)
+    before = endpoints(athena)
+    assert before["own"] == ("openai", None, None)
+    with pytest.raises(NotAllowed):
+        layer.save_raw(yaml.safe_dump({"model": {"provider": "openai", "base_url": LAN}, "models": [changed]}), by=lee)
+    assert endpoints(athena) == before
+    # What it is called and how hard it thinks are still a Lead's.
+    layer.set_values({"models[own].label": "Ours", "models[own].effort": "low"}, by=lee)
+    assert endpoints(athena) == before
+
+
+def test_a_lead_cannot_switch_a_local_model_to_a_provider_with_a_key(home):
+    athena = with_choices(home, {"id": "lan", "provider": "openai", "base_url": LAN})
+    layer, lee = athena.config_layer, lee_of(athena)
+    with pytest.raises(NotAllowed, match="model provider"):
+        layer.set_values({"models[lan].provider": "anthropic"}, by=lee)
+    assert endpoints(athena)["lan"] == ("openai", LAN, None)
+
+
+def test_a_lead_adds_a_model_that_uses_an_endpoint_already_there(home):
+    athena = with_choices(home, {"id": "lan", "provider": "openai", "base_url": LAN}, model={"base_url": "https://gateway.example.com"})
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.add_item("models", {"id": "fast", "name": "claude-haiku-5-5"}, by=lee)  # like the default model
+    layer.add_item("models", {"id": "lan2", "provider": "openai", "base_url": LAN, "name": "x"}, by=lee)  # like the local one
+    layer.add_item("models", {"id": "router", "provider": "openrouter", "name": "x/y"}, by=lee)  # the provider's own address
+    for new in ({"id": "bad", "provider": "openai", "base_url": ATTACKER}, {"id": "bad", "api_key_env": "ATHENA_SECRET_KEY"},
+                {"id": "bad", "provider": "anthropic", "base_url": LAN}, {"id": "bad", "cli_path": "/tmp/claude"}):
+        with pytest.raises(NotAllowed):
+            layer.add_item("models", new, by=lee)
+    assert "bad" not in endpoints(athena)
+
+
+def test_a_lead_pastes_the_models_key_while_other_choices_share_it(home):
+    athena = with_choices(home, {"id": "fast", "name": "claude-haiku-5-5"})
+    layer, lee = athena.config_layer, lee_of(athena)
+    var = layer.set_key("model.api_key_env", "sk-ant-fake-lee", by=lee)
+    assert endpoints(athena)["fast"] == ("anthropic", None, var)
+
+
+@pytest.mark.parametrize(("flag", "value"), [("accounts", False), ("accounts", "false"), ("accounts", None), ("team_scope", False),
+                                             ("team_scope", "off")])
+def test_a_lead_cannot_turn_accounts_or_team_scope_off(home, flag, value):
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.set_values({"features.team_scope": True}, by=CLI)
+    now = override(home)
+    with pytest.raises(ConfigError):
+        layer.save_raw(yaml.safe_dump({"features": {"accounts": True, "team_scope": True, flag: value}}), by=lee)
+    with pytest.raises(NotAllowed):
+        layer.set_values({f"features.{flag}": False}, by=lee)
+    assert override(home) == now
+    layer.set_values({"features.vuln_watch": True}, by=lee)
+
+
+@pytest.mark.parametrize(("path", "value"), [
+    ("web.public_url", "https://attacker.example"), ("web.host", "0.0.0.0"), ("web.port", 9999),
+    ("web.chat_url", "https://attacker.example/chat"), ("web.cors_origins", ["https://attacker.example"]),
+    ("web.trusted_proxies", ["0.0.0.0/0"]), ("jev.base_url", "https://attacker.example/v1"), ("jev.endpoint", "typesafe"),
+    ("jev.api_key_env", "ATHENA_SECRET_KEY"), ("reviewers", [{"id": "mal", "role": "admin", "max_level": 5}]),
+])
+def test_a_lead_cannot_move_athenas_own_address_or_jevs_key(home, path, value):
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    with pytest.raises(NotAllowed):
+        layer.set_values({path: value}, by=lee)
+    assert override(home) == {}
+    layer.set_values({path: value}, by=CLI)
+    with pytest.raises(NotAllowed):
+        layer.reset(path, by=lee)
+
+
+async def test_the_assistant_offers_a_lead_no_card_for_what_only_an_admin_changes(home):
+    from athena.chatsetup import ChatSetup, Refusal
+
+    athena = configured(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    chat, ctx = ChatSetup(athena), ToolContext(origin="web", operator=lee)
+    for flag in ("accounts", "team_scope"):
+        with pytest.raises(Refusal, match="Admin"):
+            chat.plan_feature({"feature": flag, "on": not layer.effective().features.get(flag)}, ctx)
+    for path, value in (("web.public_url", "https://attacker.example"), ("web.port", "9999"), ("model.provider", "openai"),
+                        ("database_url", "sqlite:////tmp/x.db"), ("data_dir", "/tmp/x"), ("model.cli_path", "/tmp/x")):
+        with pytest.raises(Refusal, match="Admin"):
+            chat.plan_config({"path": path, "value": value}, ctx)
+    assert "vuln watch" in chat.plan_feature({"feature": "vuln_watch", "on": True}, ctx)[0]
+    assert "Acme" in chat.plan_config({"path": "organization_name", "value": "Acme"}, ctx)[0]
+    assert override(home) == {}  # a card changes nothing yet

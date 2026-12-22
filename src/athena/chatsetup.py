@@ -42,15 +42,11 @@ from .automation.levels import LevelError
 from .config import FEATURES
 from .config_layer import (
     LIVE,
-    PROGRAMS_WORDS,
-    REFS_WORDS,
     ConfigError,
     Form,
-    new_refs,
     parse_path,
     parse_value,
     raw_get,
-    runs_program,
     spec_for,
 )
 from .db import Product, now
@@ -853,6 +849,14 @@ class ChatSetup:
                           "Configuration first.")
         return layer
 
+    @staticmethod
+    def _allowed(layer: Any, values: dict[str, Any], p: Principal) -> None:
+        """Refuse before a card is shown what saving it would refuse this person (config_layer.lead_refusal)."""
+        try:
+            layer.plan_values(values, by=p.id)
+        except ConfigError as e:
+            raise Refusal(f"{e}. Ask an Admin.") from None
+
     def plan_feature(self, i: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
         p = self.person(ctx)
         layer = self._layer(p, "turn features on or off")
@@ -863,6 +867,7 @@ class ChatSetup:
                           f"{' (it waits for a restart)' if bool(self.athena.config.features.get(name)) != on else ''}.")
         if on and "Needs accounts" in FEATURES[name] and not eff.features.get("accounts"):
             raise Refusal(f"{name} needs accounts: turn on accounts first.")
+        self._allowed(layer, {f"features.{name}": on}, p)
         words = name.replace("_", " ")
         return (f"Turn {'on' if on else 'off'} {words} for this Athena (features.{name}); it takes effect after a restart",
                 {"p": p, "layer": layer})
@@ -925,11 +930,7 @@ class ChatSetup:
             raise Refusal(str(e)) from None
         if value == current:
             raise Refusal(f"{spec.label} ({path}) is already {current}. Nothing to change.")
-        if normalize_role(p.role) != "admin":  # the Configuration page's rules (config_page.programs_guard, refs_guard)
-            if runs_program(path):
-                raise Refusal(PROGRAMS_WORDS + ". Ask an Admin.")
-            if new_refs({path: value}, {path: raw_get(layer.merged_raw(), segs)}):
-                raise Refusal(REFS_WORDS + ". Ask an Admin.")
+        self._allowed(layer, {path: value}, p)
         when = "it applies at once" if spec.live else "it takes effect after a restart"
         return (f"Set {spec.label} ({path}) to {value} (now {current}); {when}",
                 {"p": p, "layer": layer, "value": value, "live": spec.live})

@@ -420,22 +420,105 @@ def same_names(tree: Any, top: str) -> bool:
 DB_WORDS = "Only Admins change database_url or data_dir: they hold every case, sign-in and secret"
 ENABLED_WORDS = "Only Admins turn the dashboard's changes on or off"
 PROVIDER_WORDS = "Only an Admin changes the model provider: its key and endpoint go with it"
-WORKFLOWS = "automation.n8n.workflows"  # each sends its secret to its URL, and is saved at start as the operator's own
 WORKFLOW_WORDS = "Only Admins declare n8n workflows in the configuration: each sends its secret to its URL"
-HELD = ("database_url", "data_dir")  # top-level settings only an Admin changes, besides what Athena runs
+REVIEWERS_WORDS = "Only Admins change Reviewers: they are accounts, Admins’ among them"
+SCOPE_WORDS = "Only Admins turn accounts or team scope on or off: who signs in, and who sees which product, rests on them"
+WEB_WORDS = ("Only Admins change Athena's own address, its chat app's, or who it trusts there (web.*): sign-in links and "
+             "sessions rest on them")
+# Single settings only an Admin changes, and what a Lead is told. A new one that says where a key or a sign-in goes, or
+# what an account rests on, belongs here.
+HELD = {
+    "database_url": DB_WORDS, "data_dir": DB_WORDS, "reviewers": REVIEWERS_WORDS,
+    "features.accounts": SCOPE_WORDS, "features.team_scope": SCOPE_WORDS,
+    **{f"web.{name}": WEB_WORDS for name in ("public_url", "host", "port", "chat_url", "cors_origins", "trusted_proxies")},
+    "automation.n8n.workflows": WORKFLOW_WORDS,  # each sends its secret to its URL, saved at start as the operator's own
+    "model.provider": PROVIDER_WORDS, "model.base_url": PROGRAMS_WORDS, "model.api_key_env": PROGRAMS_WORDS,
+    "model.cli_path": PROGRAMS_WORDS, "embeddings.base_url": PROGRAMS_WORDS, "embeddings.api_key_env": PROGRAMS_WORDS,
+    "techwatch.nvd_api_key_env": PROGRAMS_WORDS,
+    **{f"jev.{name}": PROGRAMS_WORDS for name in ("endpoint", "base_url", "api_key_env")},
+}
+ITEMS_HELD = tuple(p for p in RUNS_PROGRAMS if p.startswith(("mcp_servers.", "connectors.")))
+CHOICE_FIELDS = ("provider", "base_url", "api_key_env", "cli_path")
+
+
+def resolved(tree: Any, path: str) -> Any:
+    """A setting as Athena reads it from these settings: left out, it has its default, which a written `null` has not
+    (embeddings.api_key_env: null sends no key, leaving it out sends OPENAI_API_KEY). Every way to say "nothing" is None."""
+    top, *rest = path.split(".")
+    value = tree.get(top, MISSING) if isinstance(tree, dict) else MISSING
+    if value is MISSING:
+        value = Config.model_fields[top].get_default(call_default_factory=True)
+    for name in rest:
+        if isinstance(value, dict) and name in value:
+            value = value[name]
+        elif isinstance(value, BaseModel):
+            value = getattr(value, name)
+        else:  # left out of a block that is there
+            value = _default(path) if isinstance(value, dict) else None
+            break
+    if path == "model.api_key_env" and not value:  # the provider's usual variable, which Athena reads then
+        value = PROVIDER_KEY_ENV.get(str(resolved(tree, "model.provider")))
+    return None if value is None or value in ("", [], {}) else value
+
+
+def _default(path: str) -> Any:
+    top, *rest = path.split(".")
+    value = Config.model_fields[top].get_default(call_default_factory=True)
+    for name in rest:
+        value = value.get(name, False) if isinstance(value, dict) else getattr(value, name)  # a feature flag is off
+    return value
+
+
+def model_choices(tree: Any) -> dict[str, tuple[dict[str, Any], set[str]]]:
+    """Every model people can pick, by id: its provider, endpoint, key variable and CLI path once filled in from `model`
+    as Config.model_choices does, and which of them it takes from `model`."""
+    base = {f: resolved(tree, f"model.{f}") for f in CHOICE_FIELDS}
+    own = tree.get("model") if isinstance(tree, dict) else None
+    out = {str((own or {}).get("id") or "default") if isinstance(own, dict) else "default": (base, set(CHOICE_FIELDS))}
+    items = tree.get("models") if isinstance(tree, dict) else None
+    for x in items if isinstance(items, list) else []:
+        if not isinstance(x, dict) or x.get("id") is None:
+            continue
+        other = x.get("provider", base["provider"]) != base["provider"]
+        inherited = {f for f in CHOICE_FIELDS if f not in x and not (other and f in ("base_url", "api_key_env"))}
+        fields = {f: base[f] if f in inherited else (x.get(f) or None) for f in CHOICE_FIELDS}
+        fields["api_key_env"] = fields["api_key_env"] or PROVIDER_KEY_ENV.get(str(fields["provider"]))
+        out[str(x["id"])] = (fields, inherited)
+    return out
 
 
 def held(tree: Any) -> dict[str, Any]:
-    """What only an Admin changes in these merged settings, by path: what Athena runs, where its data lives, the
-    model's provider (which key is sent, and where), and the n8n workflows it declares (the same)."""
-    out = {**programs(tree), **{k: tree[k] for k in HELD if isinstance(tree, dict) and tree.get(k) is not None}}
-    provider = raw_get(tree, ["model", "provider"])
-    if provider not in (MISSING, None):
-        out["model.provider"] = provider
-    workflows = raw_get(tree, WORKFLOWS.split("."))
-    if workflows is not MISSING and workflows:
-        out[WORKFLOWS] = workflows
+    """What only an Admin changes in these merged settings, by path, as Athena reads it: HELD, and what its MCP servers
+    and connectors run. Model choices are judged apart (choice_refusal): much of one comes from `model`."""
+    out = {path: resolved(tree, path) for path in HELD}
+    for pattern in ITEMS_HELD:
+        top, _, name = pattern.split(".")
+        items = tree.get(top) if isinstance(tree, dict) else None
+        for x in items if isinstance(items, list) else []:
+            if isinstance(x, dict) and not x.get(REMOVE_KEY) and x.get(name):
+                out[f"{top}[{item_key(x, ITEM_FIELD[top])}].{name}"] = x[name]
     return out
+
+
+def choice_refusal(before: Any, after: Any, own_key: Callable[[str, Any], bool]) -> str | None:
+    """Why a non-Admin may not leave the model choices like this: one there before keeps its provider, endpoint, key and
+    CLI path, and a new one uses what another choice has, or its provider's own address and key."""
+    then, now = model_choices(before), model_choices(after)
+    known = [fields for fields, _ in then.values()]
+    for mid, (fields, inherited) in now.items():
+        if mid in then:
+            was, had = then[mid]
+            for f in CHOICE_FIELDS:  # one that follows `model` before and after changes only as `model` may
+                if fields[f] != was[f] and not (f in inherited and f in had) and not (
+                        f == "api_key_env" and own_key(f"models[{mid}].{f}", fields[f])):
+                    return PROVIDER_WORDS if f == "provider" else PROGRAMS_WORDS
+            continue
+        ends = {f: fields[f] for f in ("provider", "base_url", "api_key_env")}
+        usual = {"provider": fields["provider"], "base_url": None, "api_key_env": PROVIDER_KEY_ENV.get(str(fields["provider"]))}
+        if not ((ends == usual or any(ends.items() <= k.items() for k in known))
+                and ("cli_path" in inherited or fields["cli_path"] in [k["cli_path"] for k in known])):
+            return PROGRAMS_WORDS
+    return None
 
 
 def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, Any],
@@ -447,12 +530,16 @@ def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, 
     given = {k for k, v in (env or {}).items() if v is not None}  # secrets typed in with this change
     if any(same_names(after, top) and after.get(top) != before.get(top) for top in ITEM_FIELD):
         return SAME_NAME_WORDS  # everything below tells entries apart by name
+
+    def own_key(path: str, value: Any) -> bool:
+        return isinstance(value, str) and value in given and athena_named_key(path, value, after)
+
     now, then = held(after), held(before)
-    for path in now.keys() | then.keys():
-        value = now.get(path)
-        if value != then.get(path) and not (isinstance(value, str) and value in given and athena_named_key(path, value, after)):
-            return (DB_WORDS if path in HELD else PROVIDER_WORDS if path == "model.provider"
-                    else WORKFLOW_WORDS if path == WORKFLOWS else PROGRAMS_WORDS)
+    for path in sorted(now.keys() | then.keys(), key=lambda p: p != "model.provider"):  # the clearest reason first
+        if now.get(path) != then.get(path) and not own_key(path, now.get(path)):
+            return HELD.get(path, PROGRAMS_WORDS)
+    if why := choice_refusal(before, after, own_key):
+        return why
     known = (ref_leaves(before), ref_leaves(base))
     if any(not (any(k.get(p) == v for k in known) or pasted_secret(p, v, given, after)) for p, v in ref_leaves(after).items()):
         return REFS_WORDS
@@ -923,21 +1010,28 @@ class ConfigLayer:
 
     # ----- writing -----------------------------------------------------------------------------------------------------
 
+    def check(self, over: dict[str, Any], env: dict[str, str | None] | None = None, *, by: str) -> str:
+        """The role this person changes the settings with. Raises NotAllowed when that role may not leave the override
+        like this (lead_refusal). Writes nothing."""
+        role = self.role_of(by)
+        if role is None:
+            raise NotAllowed(GONE_WORDS)
+        if role != "admin":  # as if the override were on: what an Admin turns on later is checked now
+            base, current = self.read_base(), self.read_override()
+            why = ENABLED_WORDS if self.enabled(current) != self.enabled(over) else lead_refusal(
+                merge_config(base, current), merge_config(base, over), base, env, self.read_trusted())
+            if why:
+                raise NotAllowed(why)
+        return role
+
     def write(self, over: dict[str, Any], env: dict[str, str | None] | None = None, *, by: str) -> int:
         """Validate the merged result, then write the override (and .env) atomically, keeping backups. Returns how many
         literal secrets moved from YAML into .env."""
         env = dict(env or {})
         over = copy.deepcopy(over)
-        role = self.role_of(by)
-        if role is None:
-            raise NotAllowed(GONE_WORDS)
         base, current, trusted = self.read_base(), self.read_override(), self.read_trusted()
-        before = merge_config(base, current)  # as if the override were on: what an Admin turns on later is checked now
-        if role != "admin":  # before secrets move to .env: they'd look like new ${VAR}s
-            why = ENABLED_WORDS if self.enabled(current) != self.enabled(over) else lead_refusal(
-                before, merge_config(base, over), base, env, trusted)
-            if why:
-                raise NotAllowed(why)
+        role = self.check(over, env, by=by)  # before secrets move to .env: they'd look like new ${VAR}s
+        before = merge_config(base, current)
         asked = set(env)
         moved = self._externalize(over, env)
         over = _prune(over)
@@ -1092,6 +1186,19 @@ class ConfigLayer:
                    over: dict[str, Any] | None = None) -> list[str]:
         """Set settings (path → JSON-like value), each written only where it differs from athena.yaml. Returns the
         paths that changed."""
+        over, changed = self._with_values(values, over)
+        if changed or env:
+            self.write(over, env, by=by)
+        return changed
+
+    def plan_values(self, values: dict[str, Any], *, by: str) -> list[str]:
+        """What set_values would change, or its NotAllowed, without writing: asked before someone is offered a change."""
+        over, changed = self._with_values(values)
+        if changed:
+            self.check(over, by=by)
+        return changed
+
+    def _with_values(self, values: dict[str, Any], over: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[str]]:
         over = copy.deepcopy(self.read_override() if over is None else over)
         if not self.enabled(over):
             raise ConfigError("Dashboard changes are off: turn on \"Overrides athena.yaml\" first")
@@ -1110,9 +1217,7 @@ class ConfigLayer:
                 _delete(over, segs, base_raw)
             else:
                 _set(over, segs, value, self.merged_raw(over=over, base=base_raw))
-        if changed or env:
-            self.write(over, env, by=by)
-        return changed
+        return over, changed
 
     def reset(self, path: str, *, by: str) -> None:
         """Back to athena.yaml's value (or the default): the override forgets the setting, and its secret."""
