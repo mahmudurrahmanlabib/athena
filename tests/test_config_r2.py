@@ -152,19 +152,19 @@ def test_secrets_go_to_env_never_to_yaml(home):
     assert "ATHENA_CFG_WEB_INTAKE_TOKEN=new-intake-token" in env
     assert env.startswith("# mine\nCFG_TEST_INTAKE=intake-123\nKEEP_ME='spaced value'\n")  # other lines kept
     assert stat.S_IMODE((home / ".env").stat().st_mode) == 0o600
-    assert read_env_file(home / ".env")["ATHENA_CFG_CONNECTORS_MONITORING_TOKEN"] == "mon's \"quoted\" token"
+    assert read_env_file(home / ".env")[cl.env_var_for(cl.parse_path("connectors[monitoring].token"))] == "mon's \"quoted\" token"
     again = load_config(home / "athena.yaml")
     assert again.web.intake_token == "new-intake-token"
     # A literal secret written as YAML moves to .env on save (here, a whole list copied into the override).
     layer.set_values({"reviewers[lead].name": "Lead Person"}, by=CLI)
     over = (home / "athena.override.yaml").read_text()
-    assert "lead-token" not in over and "${ATHENA_CFG_REVIEWERS_LEAD_TOKEN}" in over
+    assert "lead-token" not in over and "${ATHENA_CFG_REVIEWERS_LEAD_TOKEN_" in over
     assert load_config(home / "athena.yaml").reviewer("lead").token == "lead-token"
     moved = layer.save_raw("policy: {stall_hours: 5}\nweb: {intake_token: typed-in-plain}\n", by=CLI)
     assert moved == 1 and "typed-in-plain" not in (home / "athena.override.yaml").read_text()
     # Clearing a secret empties it and drops the console's variable.
     layer.set_secret("connectors[monitoring].token", None, by=CLI)
-    assert "ATHENA_CFG_CONNECTORS_MONITORING_TOKEN" not in read_env_file(home / ".env")
+    assert cl.env_var_for(cl.parse_path("connectors[monitoring].token")) not in read_env_file(home / ".env")
 
 
 def test_env_values_round_trip(tmp_path):

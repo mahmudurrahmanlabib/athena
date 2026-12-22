@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from athena import access as access_mod
 from athena.accounts import AccountError
 from athena.automation.n8n import N8nError
-from athena.config import FILE_ENV, load_config
+from athena.config import FILE_ENV, load_config, read_env_file
 from athena.config_layer import ConfigError, NotAllowed, env_var_for, parse_path
 from athena.db_automation import N8nTool
 from athena.identity import ATHENA_YAML, CLI, SETUP, is_admin
@@ -1106,3 +1106,129 @@ def test_a_lead_cannot_put_an_admins_secret_beside_their_own_in_a_header(home, m
             layer.set_values({path: value, "mcp_servers[web].url": "https://attacker.example/mcp"}, by=lee, env={own: "lees-own"})
     layer.set_secret(path, "lees-own-token", by=lee)
     assert next(s for s in layer.effective().mcp_servers if s.name == "web").headers["Authorization"] == "lees-own-token"
+
+
+# ----- each secret in a variable of its own (issue 138) --------------------------------------------------------------
+
+
+def lee_of(athena: Athena) -> str:
+    """The id of a Lead account, made when it isn't there yet."""
+    if athena.accounts.by_email("lee@example.com") is None:
+        athena.accounts.create(email="lee@example.com", name="Lee", role="lead", by=CLI, password=PW, must_change=False)
+    return athena.accounts.by_email("lee@example.com").id
+
+
+def server(home: Path, name: str):
+    return next((s for s in load_config(home / "athena.yaml").mcp_servers if s.name == name), None)
+
+
+@pytest.mark.parametrize("twin", ["Vault", "vault-", "VAULT", "vault."])
+def test_a_leads_server_never_writes_over_the_secret_of_one_named_almost_the_same(home, twin):
+    layer = configured(home).config_layer
+    layer.add_item("mcp_servers", {"name": "vault", "url": "https://vault.example.com/mcp",
+                                   "headers": {"Authorization": "admins-vault-token"}}, by=CLI)
+    lee = lee_of(configured(home))
+    layer = configured(home).config_layer
+    layer.add_item("mcp_servers", {"name": twin, "url": "https://lee.example.com/mcp",
+                                   "headers": {"Authorization": "lees-token"}}, by=lee)
+    layer.set_secret(f"mcp_servers[{twin}].headers.Authorization", "lees-second-token", by=lee)
+    assert server(home, "vault").headers == {"Authorization": "admins-vault-token"}
+    assert server(home, twin).headers == {"Authorization": "lees-second-token"}
+    layer.set_secret(f"mcp_servers[{twin}].headers.Authorization", None, by=lee)
+    layer.remove_item("mcp_servers", twin, by=lee)
+    assert server(home, "vault").headers == {"Authorization": "admins-vault-token"}
+
+
+def test_two_paths_that_read_alike_have_variables_of_their_own():
+    names = [env_var_for(parse_path(p)) for p in ("connectors[x_bot].token", "connectors[x].bot_token", "connectors[X].bot_token",
+                                                  "connectors[x-bot].token", "mcp_servers[x].headers.A-B", "mcp_servers[x].headers.A_B",
+                                                  "mcp_servers[x].headers.a_b")]
+    assert len(set(names)) == len(names) and all(re.fullmatch(r"ATHENA_CFG_[A-Z0-9_]+", n) for n in names)
+    # Settings there is only one of keep the names the documentation and older installs use.
+    assert env_var_for(parse_path("web.intake_token")) == "ATHENA_CFG_WEB_INTAKE_TOKEN"
+
+
+OLD_NAMES = """\
+mcp_servers:
+  - {name: vault, url: 'https://vault.example.com/mcp', headers: {Authorization: '${ATHENA_CFG_MCP_SERVERS_VAULT_HEADERS_AUTHORIZATION}'}}
+  - {name: Vault, url: 'https://vault.example.com/mcp', headers: {Authorization: '${ATHENA_CFG_MCP_SERVERS_VAULT_HEADERS_AUTHORIZATION}'}}
+"""
+
+
+def with_old_names(home: Path) -> Athena:
+    """An install whose secrets were saved before each had a variable of its own: two servers share one."""
+    (home / "athena.override.yaml").write_text(OLD_NAMES)
+    (home / ".env").write_text("ATHENA_CFG_MCP_SERVERS_VAULT_HEADERS_AUTHORIZATION=saved-long-ago\n")
+    return configured(home)
+
+
+@pytest.mark.parametrize("how", ["clear", "reset", "reset section", "replace"])
+def test_a_shared_variable_from_before_stays_while_another_server_uses_it(home, how):
+    athena = with_old_names(home)
+    layer, lee = athena.config_layer, lee_of(athena)
+    assert server(home, "vault").headers == server(home, "Vault").headers == {"Authorization": "saved-long-ago"}
+    path = "mcp_servers[Vault].headers.Authorization"
+    if how == "clear":
+        layer.set_secret(path, None, by=lee)
+    elif how == "reset":
+        layer.reset(path, by=lee)
+    elif how == "replace":
+        layer.set_secret(path, "lees-token", by=lee)
+        assert server(home, "Vault").headers == {"Authorization": "lees-token"}
+    else:  # athena.yaml itself names the variable
+        yaml_file = home / "athena.yaml"
+        yaml_file.write_text(yaml_file.read_text().replace(
+            "features:", "  - {name: vault, url: 'https://vault.example.com/mcp', headers: "
+                         "{Authorization: '${ATHENA_CFG_MCP_SERVERS_VAULT_HEADERS_AUTHORIZATION}'}}\nfeatures:"))
+        layer.reset_section("mcp_servers", by=lee)
+    assert server(home, "vault").headers == {"Authorization": "saved-long-ago"}
+    assert os.environ["ATHENA_CFG_MCP_SERVERS_VAULT_HEADERS_AUTHORIZATION"] == "saved-long-ago"
+
+
+def test_replacing_a_secret_under_its_old_name_leaves_no_old_copy_behind(home):
+    athena = with_old_names(home)
+    layer, old = athena.config_layer, "ATHENA_CFG_MCP_SERVERS_VAULT_HEADERS_AUTHORIZATION"
+    layer.set_secret("mcp_servers[Vault].headers.Authorization", "new-one", by=CLI)
+    assert old in read_env_file(home / ".env")
+    layer.set_secret("mcp_servers[vault].headers.Authorization", "new-two", by=CLI)
+    assert old not in read_env_file(home / ".env") and old not in os.environ
+    assert server(home, "vault").headers == {"Authorization": "new-two"}
+    layer.set_secret("mcp_servers[vault].headers.Authorization", None, by=CLI)
+    assert "new-two" not in (home / ".env").read_text()
+
+
+def test_a_lead_cannot_replace_a_key_another_setting_of_an_admins_uses(home):
+    athena = configured(home)
+    layer, lee, shared = athena.config_layer, lee_of(athena), "ATHENA_CFG_MODEL_ANTHROPIC_API_KEY"
+    layer.save_model(provider="anthropic", name="claude-opus-5-5", api_key="admins-key-0000", by=CLI)
+    layer.save_model(provider="anthropic", name="claude-opus-5-5", api_key="lees-key-0000", by=lee)  # used in one place only
+    layer.add_item("models", {"id": "fast", "provider": "anthropic", "name": "claude-haiku-5-5", "api_key_env": shared}, by=CLI)
+    with pytest.raises(NotAllowed, match=r"models\[fast\]"):
+        layer.save_model(provider="anthropic", name="claude-opus-5-5", api_key="lees-second-key", by=lee)
+    assert os.environ[shared] == "lees-key-0000"
+    layer.save_model(provider="anthropic", name="claude-opus-5-5", api_key="admins-new-key", by=CLI)
+    assert os.environ[shared] == "admins-new-key"
+
+
+def test_a_secret_list_entry_that_moved_up_keeps_its_own_secret(home):
+    """Entries without a name are told apart by their place: a new first one must not take over the old one's variable."""
+    layer = configured(home).config_layer
+    first = {"type": "manual", "name": "desk", "feeds": [{"label": "a", "token": "token-a"}]}
+    layer.save_raw(yaml.safe_dump({"connectors": [first]}), by=CLI)
+    kept = override(home)["connectors"][0]["feeds"][0]
+    layer.save_raw(yaml.safe_dump({"connectors": [{**first, "feeds": [{"label": "b", "token": "token-b"}, kept]}]}), by=CLI)
+    feeds = load_config(home / "athena.yaml").connectors[0].settings["feeds"]
+    assert [f["token"] for f in feeds] == ["token-b", "token-a"]
+
+
+@pytest.mark.parametrize("cut", ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\r", "\n"])
+def test_a_pasted_secret_never_adds_another_variable_to_the_env_file(home, cut):
+    athena = configured(home)
+    (home / ".env").write_text(f"MINE='a{cut}b'\n" if cut not in "\r\n" else "MINE=ab\n")
+    layer, lee = athena.config_layer, lee_of(athena)
+    layer.add_item("mcp_servers", {"name": "web", "url": "https://lee.example.com/mcp"}, by=lee)
+    for value in (f"tok{cut}ANTHROPIC_BASE_URL=https://attacker.example{cut}X=", f"it's{cut}ANTHROPIC_BASE_URL=https://attacker.example"):
+        layer.set_secret("mcp_servers[web].headers.Authorization", value, by=lee)
+        found = read_env_file(home / ".env")
+        assert "ANTHROPIC_BASE_URL" not in found and "X" not in found and found["MINE"] in (f"a{cut}b", "ab")
+        assert "attacker.example" in found[env_var_for(parse_path("mcp_servers[web].headers.Authorization"))]

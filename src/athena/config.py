@@ -893,7 +893,7 @@ def read_env_file(path: Path) -> dict[str, str]:
     except OSError:  # another user's .env (mode 600), as for a chat agent in its own container: nothing to read
         return {}
     out: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines(): a pasted secret holding U+2028 or \x85 would start a line of its own
         m = _ENV_LINE.match(line)
         if m and not line.lstrip().startswith("#"):
             out[m.group(1)] = parse_env_value(m.group(2))

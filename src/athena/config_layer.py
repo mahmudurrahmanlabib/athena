@@ -205,6 +205,13 @@ def removed_programs(over: Any, base: Any) -> set[str]:
 REFS_WORDS = "Only Admins point a setting at an environment variable (${...}): it could show a server secret"
 
 
+def _entry(segs: tuple[Seg, ...], i: int, v: Any) -> Seg:
+    """How a path names an entry of the list at `segs`: by its name or id where people edit the list item by item, else
+    by its place (as _externalize does)."""
+    key = item_key(v, ITEM_FIELD[str(segs[0])]) if len(segs) == 1 and str(segs[0]) in ITEM_FIELD else None
+    return Item(key) if key else str(i)
+
+
 def ref_leaves(tree: Any, segs: tuple[Seg, ...] = ()) -> dict[tuple[Seg, ...], str]:
     """Every string in these settings that names an environment variable (${VAR}), by where it sits."""
     out: dict[tuple[Seg, ...], str] = {}
@@ -213,8 +220,7 @@ def ref_leaves(tree: Any, segs: tuple[Seg, ...] = ()) -> dict[tuple[Seg, ...], s
             out.update(ref_leaves(v, (*segs, str(k))))
     elif isinstance(tree, list):
         for i, v in enumerate(tree):
-            key = (item_key(v, "name") or v.get("id")) if isinstance(v, dict) else None  # a connector may have only a type
-            out.update(ref_leaves(v, (*segs, Item(str(key)) if key is not None else str(i))))
+            out.update(ref_leaves(v, (*segs, _entry(segs, i, v))))
     elif has_ref(tree):
         out[segs] = tree
     return out
@@ -407,9 +413,37 @@ def is_secret_path(segs: list[Seg], connector_type: str | None = None) -> bool:
 
 
 def env_var_for(segs: list[Seg]) -> str:
-    """The .env variable the dashboard keeps a secret in: ATHENA_CFG_ and the setting's path."""
+    """The .env variable the dashboard keeps a secret in: ATHENA_CFG_ and the setting's path. Paths into a list end in
+    a hash of the exact path, because people name the items: `Vault` and `vault-` read the same once in capitals, and
+    one would take the other's secret. Long enough that nobody finds a name with another one's hash."""
     parts = [s.key if isinstance(s, Item) else s for s in segs]
-    return ENV_PREFIX + re.sub(r"[^A-Z0-9]+", "_", "_".join(parts).upper()).strip("_")
+    name = ENV_PREFIX + re.sub(r"[^A-Z0-9]+", "_", "_".join(parts).upper()).strip("_")
+    if not any(isinstance(s, Item) for s in segs):
+        return name
+    exact = json.dumps([[s.key] if isinstance(s, Item) else s for s in segs])
+    return f"{name}_{hashlib.sha256(exact.encode()).hexdigest()[:16].upper()}"
+
+
+def variable_users(*trees: Any) -> dict[str, set[tuple[Seg, ...]]]:
+    """Which settings read each environment variable, as a ${VAR} or by its bare name in a field ending in _env."""
+    out: dict[str, set[tuple[Seg, ...]]] = {}
+
+    def names(node: Any, segs: tuple[Seg, ...]) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(v, str) and v and str(k).endswith("_env") and not has_ref(v):
+                    out.setdefault(v, set()).add((*segs, str(k)))
+                names(v, (*segs, str(k)))
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                names(v, (*segs, _entry(segs, i, v)))
+
+    for tree in trees:
+        for segs, value in ref_leaves(tree).items():
+            for var in _refs(value):
+                out.setdefault(var, set()).add(segs)
+        names(tree, ())
+    return out
 
 
 def quote_env(value: str) -> str:
@@ -835,8 +869,10 @@ class ConfigLayer:
                 merge_config(base, current), merge_config(base, over), base, env, self.read_trusted())
             if why:
                 raise NotAllowed(why)
+        asked = set(env)
         moved = self._externalize(over, env)
         over = _prune(over)
+        self._keep_variables(over, env, asked, role)
         meta = over.get(DASHBOARD_KEY) if isinstance(over.get(DASHBOARD_KEY), dict) else {}
         meta = {"enabled": meta.get("enabled", True) is not False,
                 "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "updated_by": str(by)}
@@ -879,31 +915,60 @@ class ConfigLayer:
     def _externalize(self, over: dict[str, Any], env: dict[str, str | None]) -> int:
         """Literal values of secret fields move to .env; the override keeps ${VAR}."""
         moved = 0
+        users = variable_users(self.read_base(), over)
 
         def walk(node: Any, segs: list[Seg], top: str | None) -> None:
             nonlocal moved
             if isinstance(node, dict):
                 kind = node.get("type") if top == "connectors" and len(segs) == 2 else None
                 for k, v in list(node.items()):
-                    here = [*segs, k]
+                    here = [*segs, str(k)]
                     secret = isinstance(v, str) and v and not has_ref(v) and is_secret_path(here, kind)
                     if secret:
-                        var = env_var_for(here)
+                        var = name = env_var_for(here)
+                        n = 1
+                        while var in env or users.get(var, set()) - {tuple(here)}:  # another secret is in it
+                            n += 1
+                            var = f"{name}_{n}"
                         env[var] = v
                         node[k] = "${" + var + "}"
                         moved += 1
                     else:
                         walk(v, here, top)
             elif isinstance(node, list):
-                field_name = ITEM_FIELD.get(top or "")
                 for i, v in enumerate(node):
-                    key = item_key(v, field_name) if field_name else None
-                    walk(v, [*segs, Item(key) if key else str(i)], top)
+                    walk(v, [*segs, _entry(tuple(segs), i, v)], top)
 
         for top, value in over.items():
             if not top.startswith("_"):
                 walk(value, [top], top)
         return moved
+
+    def _keep_variables(self, over: dict[str, Any], env: dict[str, str | None], asked: set[str], role: str) -> None:
+        """Before .env changes: a variable that another setting reads is neither overwritten nor removed. Installs from
+        before each secret had a variable of its own may have two settings on one."""
+        base = self.read_base()
+        users = variable_users(base, over)
+        for var in asked:
+            if env.get(var) is None:
+                continue
+            places = users.get(var, set())
+            own = [p for p in places if var == env_var_for(list(p)) or athena_named_key(path_str(list(p)), var, merge_config(base, over))]
+            others = places - set(own[:1])
+            # A model key several settings share by name is one key: an Admin replaces it for all of them.
+            if others and not (role == "admin" and all(pattern_of(list(p)) in KEY_REFS for p in places)):
+                where = ", ".join(sorted(path_str(list(p)) for p in others))
+                raise NotAllowed(f"The variable {var} is also read by {where}: an Admin gives that one a secret of its own first")
+        # A replaced secret has moved to its new variable: the old copy goes, unless something still reads it.
+        now = ref_leaves(over)
+        for segs, value in ref_leaves(self.read_override()).items():
+            new = now.get(segs)
+            if new is not None and new != value and any(env.get(v) for v in _refs(new)):
+                for var in _refs(value):
+                    if var.startswith(ENV_PREFIX):
+                        env.setdefault(var, None)
+        for var in [v for v, value in env.items() if value is None and v in users]:
+            env.pop(var)
 
     def _backup(self, *, env_too: bool) -> None:
         folder = self.override_file.parent / BACKUPS
@@ -922,7 +987,8 @@ class ConfigLayer:
         return sorted(folder.glob(f"{self.override_file.name}.*"), reverse=True) if folder.is_dir() else []
 
     def _write_env(self, changes: dict[str, str | None]) -> None:
-        lines = self.env_file.read_text().splitlines() if self.env_file.is_file() else []
+        text = self.env_file.read_text() if self.env_file.is_file() else ""
+        lines = text.removesuffix("\n").split("\n") if text else []  # as read_env_file splits them
         out, done = [], set()
         for line in lines:
             m = _ENV_LINE.match(line)
@@ -979,11 +1045,7 @@ class ConfigLayer:
         segs = parse_path(path)
         old = raw_get(over, segs)
         _delete(over, segs, self.read_base())
-        env = {}
-        var = ref_name(old)
-        if var and var.startswith(ENV_PREFIX):
-            env[var] = None
-        self.write(over, env, by=by)
+        self.write(over, {var: None for var in _refs(old) if var.startswith(ENV_PREFIX)}, by=by)
 
     def reset_section(self, key: str, *, by: str) -> None:
         over = self.read_override()
@@ -1004,8 +1066,9 @@ class ConfigLayer:
             raise ConfigError(f"{path} isn't a secret")
         var = env_var_for(segs)
         over = self.read_override()
-        if value is None:
-            self.set_values({path: ""}, by=by, env={var: None}, over=over)
+        if value is None:  # an older save may have kept it under another name than today's
+            old = _refs(raw_get(over, segs))
+            self.set_values({path: ""}, by=by, env={v: None for v in (var, *old) if v.startswith(ENV_PREFIX)}, over=over)
             return
         if not value.strip():
             raise ConfigError("enter the new value, or use Clear")
