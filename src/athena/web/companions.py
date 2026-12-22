@@ -276,8 +276,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             if not isinstance(values, dict):
                 raise HTTPException(422, "settings must be an object")
             try:
-                return services.save(service_name(name), by=p.id, mode=str(payload.get("mode", "off")), url=payload.get("url"), values=values,
-                                     admin=p.role == "admin")
+                return services.save(service_name(name), by=p.id, mode=str(payload.get("mode", "off")), url=payload.get("url"),
+                                     values=values, admin=p.role == "admin")
             except (AccountError, SecretBoxError) as e:
                 raise HTTPException(404 if str(e).startswith("unknown service") else 422, str(e)) from None
 

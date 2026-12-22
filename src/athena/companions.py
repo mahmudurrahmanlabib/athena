@@ -110,17 +110,22 @@ class Services:
         plain = dict(raw.get("settings") or {})
         stored = self.box.decrypt_json(raw.get("secrets")) if raw.get("secrets") else {}
         secret = dict(stored)
+        entered = set()
         for k, v in (values or {}).items():
             if k in spec.secrets:
                 if v in (None, "") or (isinstance(v, str) and v.startswith("••••")):
                     continue  # unchanged: the masked value came back
                 secret[k] = str(v)
+                entered.add(k)
             else:
                 plain[k] = "" if v is None else str(v).strip()
         url = url if mode != "bundled" or url != spec.bundled_url else ""  # bundled's own address is the default
-        kept = [k for k in spec.secrets if stored.get(k) and secret.get(k) == stored[k]]
+        # By what was entered, never by comparing: the answer would tell a Lead whether a guessed password is right.
+        kept = [k for k in spec.secrets if stored.get(k) and k not in entered]
         if not admin and kept and (mode, url) != (raw.get("mode", "off"), raw.get("url") or ""):
             keys = " and ".join(SECRET_WORDS[k] for k in kept)
+            if mode == "off" and not url:
+                raise AccountError(f"Only Admins turn {spec.label} off while it keeps its stored {keys}. Ask an Admin to turn it off.")
             raise AccountError(f"Only Admins change {spec.label}'s mode or URL while it keeps its stored {keys}, which would go "
                                f"to the new address. Enter a new {keys} with the change, or ask an Admin to make it.")
         self.db.kv_set("services", name, {"mode": mode, "url": url, "settings": plain,

@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 import athena.tools as tools_mod
 import athena.web.companions as companions_web
+from athena.accounts import AccountError
 from athena.companions import check_service, set_watch_mode, watch_mode
 from athena.config import ConnectorConfig
 from athena.db import Case, Product
@@ -140,6 +141,31 @@ def test_a_lead_cannot_point_a_service_elsewhere_while_it_keeps_the_admins_key(a
                                                        "mode": "existing", "url": here}, auth=ADMIN, follow_redirects=False)
         assert "done=saved" in r.headers["location"]  # an Admin still moves it with the key it has
         assert athena.services.get(name)["url"] == here
+
+
+def test_a_refused_change_never_tells_whether_a_guessed_password_is_right(athena):
+    """A Lead who leaves one key as it is and guesses the other gets the same answer for a right guess and a wrong one."""
+    athena.services.save("uptime_kuma", by="cto", admin=True, mode="existing", url="https://kuma.example.com",
+                         values={"password": KUMA_PASSWORD, "api_key": "uk1_0123456789abcdef"})
+    said = []
+    for guess in ("wrong", KUMA_PASSWORD):
+        with pytest.raises(AccountError) as e:
+            athena.services.save("uptime_kuma", by="lead", mode="existing", url="https://attacker.example", values={"password": guess})
+        said.append(str(e.value))
+    assert said[0] == said[1] and "API key" in said[0]
+
+
+def test_a_lead_cannot_move_a_service_in_steps_and_is_told_what_to_do_about_off(athena):
+    save = athena.services.save
+    save("n8n", by="cto", admin=True, mode="bundled", values={"api_key": N8N_KEY})
+    with pytest.raises(AccountError, match="Enter a new API key"):  # bundled, but at another address
+        save("n8n", by="lead", mode="bundled", url="https://attacker.example")
+    with pytest.raises(AccountError) as e:
+        save("n8n", by="lead", mode="off")
+    assert "Ask an Admin to turn it off" in str(e.value) and "new address" not in str(e.value)
+    save("n8n", by="cto", admin=True, mode="off")
+    with pytest.raises(AccountError, match="Enter a new API key"):  # off keeps the key, so turning it on elsewhere is refused too
+        save("n8n", by="lead", mode="existing", url="https://attacker.example")
 
 
 def test_a_lead_sets_up_a_service_that_has_no_stored_key(athena):
