@@ -367,8 +367,9 @@ async def call_tool(athena: Athena, p: Principal, name: str, args: dict[str, Any
             if d is not None and repeats_a_note(d.meta):
                 # It repeats an internal note: a list reply_check let through only because a person reads it, or a quote a
                 # person's edit added. An agent holding this token could have drafted it itself, so a person approves it
-                # in Athena, where the whole warning and the whole reply are shown.
-                athena.dispatcher.may_approve(d.id, p.id)
+                # in Athena, where the whole warning and the whole reply are shown. Out of scope it is "draft not found",
+                # audited as approve audits it.
+                athena.dispatcher.may_approve(d.id, p.id, audit_scope=True)
                 case_id, refused = d.case_id, "internal_note"
                 raise DispatchError("this reply repeats an internal note, so a person approves it in Athena (the console or "
                                     f"the chat app), not through this connection: {_draft_url(athena, d.id)}")

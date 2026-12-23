@@ -539,6 +539,25 @@ def test_an_agent_cannot_approve_a_reply_that_repeats_an_internal_note_over_mcp(
     assert refused == ["internal_note"]
 
 
+
+# Out of scope, a note reply is "draft not found" over MCP too, audited as Dispatcher.approve audits it, and nothing in the
+# answer or the tool's audit row says it repeats a note (round 10).
+def test_an_attempt_on_a_note_reply_out_of_scope_over_mcp_is_audited_and_says_nothing(world):
+    athena, _, cases = world
+    kim = athena.identity.get("kim")  # an Engineer on Klasio only
+    meta = {"internal_list": [{"knowledge_id": "k1", "title": "Ticket note", "labels": ["Name", "Email", "Phone"]}]}
+    d = athena.dispatcher.create_draft(kind="reply", body="Please check Name, Email and Phone.", case_id=cases["dokan"], meta=meta)
+    text, error = asyncio.run(call_tool(athena, kim, "approve_draft", {"draft_id": d.id, "revision": d.revision,
+                                                                       "content_hash": d.content_hash}))
+    assert error and "draft not found" in text and "note" not in text and "/drafts/" not in text, text
+    assert athena.dispatcher.get(d.id).status == "pending"
+    with athena.db.session() as s:
+        denied = list(s.scalars(select(AuditEvent).where(AuditEvent.action == "approval.denied")))
+        rows = [a for a in s.scalars(select(AuditEvent).where(AuditEvent.action == "mcp.tool")) if a.detail.get("tool") == "approve_draft"]
+    assert [(a.actor, a.case_id, a.detail["reason"], a.detail["draft_id"]) for a in denied] == [("kim", cases["dokan"], "out of scope", d.id)]
+    [row] = rows
+    assert "refused" not in row.detail and "note" not in json.dumps(row.detail)
+
 # With internal_quote_lists off the tool list reads as on main; the sentence about note replies comes with the flag (round 8, 2a).
 @pytest.mark.parametrize("on", [False, True], ids=["lists off", "lists on"])
 def test_approve_draft_mentions_note_replies_only_with_the_list_flag(world, on):
