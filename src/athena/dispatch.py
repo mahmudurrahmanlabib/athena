@@ -36,6 +36,8 @@ CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "hol
 ANSWER_KINDS = ("reply", "info_request", "resolution", "community_reply")
 # Customer messages that hold the customer without answering them: the wait and its clocks go on (round 10 D11, holding.py).
 HOLDING_KINDS = ("ack", "holding")
+UNSURE = "an earlier message on this case may or may not have reached the customer, so the next one needs a person"
+AUTO_SEND = "auto_send"  # approvals.via when Athena approved for a person who let it (autosend.py): nobody read the reply
 # Customer messages that are meant for a closed case (a review invite goes out when a case closes).
 AFTER_CLOSE_KINDS = ("review_invite",)
 # features.recheck_approvals: a draft withdrawn by a check, a dismissal, a resolve or a close keeps status "superseded"
@@ -85,6 +87,10 @@ NOTICE_HISTORY = timedelta(days=7)
 
 class DispatchError(Exception):
     pass
+
+
+class HelpdeskUnchecked(DispatchError):
+    """The helpdesk couldn't say whether a teammate already answered. Nothing was sent."""
 
 
 HASH_PREFIX = 16  # what chat buttons and typed commands carry: Telegram allows 64 bytes of button data
@@ -390,6 +396,8 @@ class Dispatcher:
                 self.db.audit(self.org_id, approver, "approval.refused_stale", d.case_id, draft_id=d.id, age_hours=hours, via=via)
                 raise DispatchError(f"this action was proposed {hours:.0f} hours ago and may be out of date; nothing ran. "
                                     "Check it again, or ask Athena for a fresh one.")
+            if via == AUTO_SEND and self.last_send_unsure(s, d):  # refused before anything is recorded: a person can still approve
+                raise DispatchError(UNSURE)
             s.add(Approval(draft_id=d.id, revision=d.revision, content_hash=d.content_hash, approver=approver,
                            decision="approve", note=note, via=via,
                            expires_at=now() + timedelta(hours=self.config.policy.approval_ttl_hours)))
@@ -523,7 +531,8 @@ class Dispatcher:
         """Round 10: has a teammate answered in the helpdesk since this draft was written? Checked in Athena's record
         (replies the connector already reported) and, when the connector can, in the helpdesk itself right now, since
         the last poll may be a minute old. Returns who answered, or None. `strict`: when the helpdesk doesn't answer,
-        raise instead of letting the send go ahead (auto-send, where no person is looking)."""
+        raise instead of letting the send go ahead (auto-send, where no person is looking, and a connector that asks for
+        it: must_confirm_unanswered)."""
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
             if d is None or not (d.kind in ANSWER_KINDS or on_hold(d)) or not d.case_id:
@@ -537,6 +546,7 @@ class Dispatcher:
             own = {str(r) for r in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).where(
                 Draft.case_id == case.id, Outbound.provider_ref.is_not(None)))}
         conn = self.connectors.get(connector_name) if connector_name else None
+        strict = strict or getattr(conn, "must_confirm_unanswered", False)
         check = getattr(conn, "answered_since", None)
         if check is None and strict:  # a live chat: a person who approves may send beside a teammate, Athena alone may not
             check = getattr(conn, "replied_since", None)
@@ -547,7 +557,7 @@ class Dispatcher:
         except Exception as e:  # noqa: BLE001 - the helpdesk didn't answer; a person's send goes ahead as it always did
             log.warning("could not check %s for a newer reply before sending draft %s", connector_name, draft_id, exc_info=True)
             if strict:
-                raise DispatchError("couldn't confirm nobody answered in the helpdesk; left for a person") from e
+                raise HelpdeskUnchecked("couldn't confirm nobody answered in the helpdesk; left for a person") from e
             return None
 
     def _skip_answered(self, draft_id: str, actor: str, who: str) -> None:
@@ -578,7 +588,15 @@ class Dispatcher:
             raise
 
     async def _execute(self, draft_id: str, *, actor: str, strict_helpdesk_check: bool) -> Outbound:
-        if (who := await self._already_answered(draft_id, strict=strict_helpdesk_check)) is not None:
+        try:
+            who = await self._already_answered(draft_id, strict=strict_helpdesk_check)
+        except HelpdeskUnchecked as e:
+            d = self.get(draft_id)
+            conn = self.connectors.get(d.connector) if d is not None else None
+            if d is not None and d.status == "approved" and getattr(conn, "must_confirm_unanswered", False):
+                self._refused(draft_id, None, actor, str(e))  # back to review, not left "approved" and unsent
+            raise
+        if who is not None:
             self._skip_answered(draft_id, actor, who)
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
@@ -601,6 +619,8 @@ class Dispatcher:
                 return out  # already delivered: never send twice
             if out is not None and out.status == "sending" and out.created_at > now() - IN_FLIGHT_GRACE:
                 raise DispatchError("delivery already in flight")
+            if d.kind not in ("action", "no_reply"):
+                self._refuse_resend(s, d, out)
             # This revision was tried before and ended failed or unknown: a re-send (plan 037 checks for a duplicate).
             was = out.status if out is not None and out.status in ("failed", "unknown") else None
             retry_of = out.created_at if was else None
@@ -685,9 +705,11 @@ class Dispatcher:
                     case.status = "awaiting_customer"
                 case.last_activity_at = now()
             out = o
-        sender = {k: delivery.meta[k] for k in ("sent_as", "sender_note") if delivery.meta.get(k)}  # who it went out as (plan 037)
+        sender = {k: delivery.meta[k] for k in ("sent_as", "sender_note", "send_warning") if delivery.meta.get(k)}  # who it went out as (plan 037)
         self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref,
                       **({"waited_min": waited} if waited is not None else {}), **sender)
+        if kind not in ("action", "no_reply"):
+            await self._after_sent(connector_name, delivery, d.case_id, actor)
         for other in stale:  # after the send is recorded: a failure here must not undo it
             try:
                 self.withdraw(other, actor=actor, code="answered", via="send", reason=f"draft {draft_id} answered the customer first")
@@ -700,6 +722,45 @@ class Dispatcher:
                 log.exception("on_sent hook failed for %s", draft_id)
         return out
 
+    def _refuse_resend(self, s: Any, d: Draft, out: Outbound | None) -> None:
+        """On a connector that can't tell whether a lost send arrived (resends_unknown False): that send is never tried
+        again, and until a later one is confirmed nothing goes to that customer without a person's approval."""
+        conn = self.connectors.get(d.connector) if d.connector else None
+        if conn is None or getattr(conn, "resends_unknown", True):
+            return
+        if out is not None and out.status in ("unknown", "sending"):  # "sending" past its grace: nobody saw how it ended
+            raise DispatchError("this may already have reached the customer, so it is not sent again. Check the conversation in "
+                                "the helpdesk; if it isn't there, answer from there or write a new draft")
+        approved = s.scalar(select(Approval.id).where(Approval.draft_id == d.id, Approval.decision == "approve",
+                                                      Approval.revision == d.revision, Approval.via != AUTO_SEND).limit(1))
+        if approved is None and self.last_send_unsure(s, d):
+            raise DispatchError(UNSURE)
+
+    def last_send_unsure(self, s: Any, d: Draft) -> bool:
+        """Whether the last message on this draft's case may or may not have reached the customer, on a connector that
+        can't find out: the next one then needs a person."""
+        conn = self.connectors.get(d.connector) if d.connector else None
+        if conn is None or getattr(conn, "resends_unknown", True) or not d.case_id or d.kind not in CUSTOMER_KINDS:
+            return False
+        last = s.scalar(select(Outbound.status).join(Draft, Draft.id == Outbound.draft_id).where(
+            Draft.case_id == d.case_id, Draft.kind.in_(CUSTOMER_KINDS), Outbound.status.in_(("sent", "unknown", "sending")))
+            .order_by(Outbound.created_at.desc()).limit(1))
+        return last in ("unknown", "sending")
+
+    async def _after_sent(self, connector: str | None, delivery: Delivery, case_id: str | None, actor: str) -> None:
+        """The connector's extra step after a delivery (Connector.after_sent). A failure is audited, never raised."""
+        conn = self.connectors.get(connector) if connector else None
+        if conn is None:
+            return
+        try:
+            ref = await conn.after_sent(delivery)
+        except Exception as e:  # noqa: BLE001 - the customer has the reply: this must not look like a failed send
+            log.warning("%s: nothing was added after draft %s was sent: %s", connector, delivery.draft_id, e)
+            self.db.audit(self.org_id, actor, "helpdesk.note_failed", case_id, draft_id=delivery.draft_id, error=str(e)[:500])
+            return
+        if ref:
+            self.db.audit(self.org_id, actor, "helpdesk.note_added", case_id, draft_id=delivery.draft_id, ref=str(ref)[:100])
+
     def _send_context(self, s: Any, d: Draft, out_id: str, retry_of: datetime | None) -> dict[str, Any]:
         """What a connector's guardrails need beyond the draft (plan 037): who approved this revision last, and, with
         features.helpdesk_send_guard, when an earlier send of a reply on this case ended failed or unknown, so the
@@ -709,6 +770,7 @@ class Dispatcher:
                                                             Approval.decision == "approve").order_by(Approval.created_at.desc()))
         if approver:
             extra["approved_by"] = approver
+        extra["assessment"] = {"summary": d.internal_summary, "confidence": d.confidence, "evidence": d.evidence}
         if self.config.feature("helpdesk_send_guard"):
             drafts = select(Draft.id).where(Draft.case_id == d.case_id) if d.case_id else select(Draft.id).where(Draft.id == d.id)
             first = s.scalar(select(func.min(Outbound.created_at)).where(
@@ -719,13 +781,13 @@ class Dispatcher:
                 extra["resend_since"] = first.isoformat()
         return extra
 
-    def _refused(self, draft_id: str, out_id: str, actor: str, reason: str, *, keep: str | None = None) -> None:
+    def _refused(self, draft_id: str, out_id: str | None, actor: str, reason: str, *, keep: str | None = None) -> None:
         """A connector's guardrail refused the send (plan 037). Nothing left Athena, so this is not a failure: the draft
         goes back to review with its approvals for this revision withdrawn, the reason is put on the case for the
         reviewer, and it is audited. A refused re-send keeps its earlier failed or unknown status (`keep`), so later sends
         on the case still check for the words that may have landed. Always raises."""
         with self.db.session() as s:
-            o = s.get(Outbound, out_id)
+            o = s.get(Outbound, out_id) if out_id else None
             if o is not None:
                 o.status, o.error = keep or "refused", reason[:2000]
             d = s.get(Draft, draft_id)

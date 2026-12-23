@@ -18,16 +18,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from .config import McpServerConfig
-from .connectors.mcp import McpConnection, hint
+from .connectors.mcp import McpConnection, hint, is_destructive
 from .db import now
 from .policy import Level
 from .redact import remember
 from .secretbox import SecretBoxError
+from .tool_levels import may_lower, refusal
 
 if TYPE_CHECKING:
     from .db import Database
@@ -105,7 +107,7 @@ def guard_config(cfg: McpServerConfig) -> McpServerConfig:
 def suggested_level(tool: Any, default: int, url: str | None = None) -> tuple[str, int]:
     """(hint, level) from a tool's MCP annotations: destructive → L5, read-only → at most L1, else the default.
     On Crisp's official server, the guard can raise it (`guarded`)."""
-    if hint(tool, "destructive") and not hint(tool, "readOnly"):
+    if is_destructive(tool):
         return "destructive", 5
     if hint(tool, "readOnly"):
         return "read-only", guarded(url, tool.name, min(default, 1))
@@ -121,12 +123,21 @@ def tool_infos(tools: list[Any], default: int, url: str | None = None) -> list[T
     return out
 
 
+def set_by_hand(stored: dict[str, Any], tools: list[ToolInfo]) -> set[str]:
+    """The tools whose level a person chose one by one. A server saved before that was kept: the ones whose level is not
+    what their hints suggest."""
+    if stored.get("by_hand") is not None:
+        return set(stored["by_hand"])
+    levels = stored.get("levels") or {}
+    return {t.name for t in tools if levels.get(t.name, t.suggested) != t.suggested}
+
+
 async def probe(cfg: McpServerConfig, timeout: float = 20.0) -> list[Any]:
     """Connect once, list the server's tools, disconnect. Raises McpStoreError with a reason to show."""
     conn = McpConnection(cfg)
     try:
         await conn.open(timeout=timeout)
-        return list(conn.tools)
+        tools = list(conn.tools)
     except TimeoutError:
         raise McpStoreError(f"{cfg.url or cfg.name} didn't answer within {int(timeout)} seconds") from None
     except Exception as e:  # noqa: BLE001  (any failure to connect is shown to the admin)
@@ -134,6 +145,11 @@ async def probe(cfg: McpServerConfig, timeout: float = 20.0) -> list[Any]:
         raise McpStoreError(f"couldn't list its tools: {type(cause).__name__}: {str(cause)[:200]}") from None
     finally:
         await conn.close()
+    names = [t.name for t in tools]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:  # one name is one level: with two, nobody could say which of them it is for
+        raise McpStoreError(f"it lists more than one tool named {', '.join(twice[:3])}, so Athena can't tell them apart")
+    return tools
 
 
 class McpStore:
@@ -141,6 +157,9 @@ class McpStore:
         self.db = db
         self.box = box
         self.org_id = org_id
+        # The role a person acts with right now (identity.actor_role); set by Athena, which knows people. A store used on
+        # its own (no Athena) has only its caller to answer to.
+        self.role_of: Callable[[str], str | None] = lambda by: "admin"
 
     # ----- rows -------------------------------------------------------------------------
 
@@ -156,7 +175,8 @@ class McpStore:
         for r in self._rows():
             level, levels = _guard_levels(r["url"], r.get("level", 3), r.get("allow"), dict(r.get("levels") or {}))
             out.append({"name": r["name"], "url": r["url"], "headers": sorted(r.get("headers") or {}), "level": level,
-                        "allow": r.get("allow"), "levels": levels, "origins": r.get("origins"), "added_by": r.get("added_by"), "added_at": r.get("added_at")})
+                        "allow": r.get("allow"), "levels": levels, "origins": r.get("origins"), "by_hand": r.get("by_hand"),
+                        "added_by": r.get("added_by"), "added_at": r.get("added_at")})
         return out
 
     def get(self, name: str) -> dict[str, Any] | None:
@@ -193,22 +213,39 @@ class McpStore:
         if level not in LEVELS:
             raise McpStoreError("the level is L0 to L5")
 
-    def add(self, cfg: McpServerConfig, *, by: str, taken: set[str]) -> None:
+    def _may_level(self, before: McpServerConfig | None, after: McpServerConfig, tools: list[ToolInfo] | None, by: str) -> None:
+        """Only an Admin or a Lead leaves a destructive tool below the level it had (tool_levels.py). A server that listed
+        nothing counts as one whose tools nobody has seen."""
+        if may_lower(self.role_of(by)):
+            return
+        if why := refusal(before, after, {t.name: t.hint == "destructive" for t in tools} if tools else None):
+            raise McpStoreError(why)
+
+    def add(self, cfg: McpServerConfig, *, by: str, taken: set[str], tools: list[ToolInfo] | None = None,
+            by_hand: list[str] | None = None, lost_reviewer: list[str] | None = None) -> None:
+        """`tools`: what the server offers, with each tool's hint; left out, any of them could be destructive.
+        `by_hand`: the tools whose level was chosen one by one. `lost_reviewer`: the ones now approved by fewer people
+        than their hints suggest, for the audit log."""
         self.check(name=cfg.name, url=cfg.url or "", level=cfg.level, taken=taken)
         cfg = guard_config(cfg)
+        self._may_level(None, cfg, tools, by)
         rows = self._rows()
         remember(*cfg.headers.values())
         rows.append({"name": cfg.name, "url": cfg.url, "headers": {k: self.box.encrypt(v) for k, v in cfg.headers.items()},
-                     "level": cfg.level, "allow": cfg.allow, "levels": dict(cfg.levels), "added_by": by,
+                     "level": cfg.level, "allow": cfg.allow, "levels": dict(cfg.levels), "by_hand": by_hand, "added_by": by,
                      "added_at": now().isoformat() + "Z"})
         self._save(rows)
         self.db.audit(self.org_id, by, "mcp.server_added", server=cfg.name, url=cfg.url, level=cfg.level,
-                      tools=None if cfg.allow is None else len(cfg.allow), headers=sorted(cfg.headers))
+                      tools=None if cfg.allow is None else len(cfg.allow), headers=sorted(cfg.headers),
+                      levels=dict(cfg.levels), lost_reviewer=lost_reviewer or [])
 
     def set_tools(self, name: str, *, allow: list[str] | None, levels: dict[str, int], by: str,
-                  origins: list[str] | None | object = ...) -> None:
-        """`origins`: the runs offered this server's tools (None: every run); left out, they stay as they were."""
-        if any(v not in LEVELS for v in levels.values()):
+                  origins: list[str] | None | object = ..., tools: list[ToolInfo] | None = None,
+                  by_hand: list[str] | None = None, lost_reviewer: list[str] | None = None, level: int | None = None) -> None:
+        """`origins`: the runs offered this server's tools (None: every run). `level`: the server's default, for tools with
+        no level of their own. Left out, each stays as it was. `tools`: what the server offers, as for add.
+        `by_hand` and `lost_reviewer`: as in `add`; the audit log also gets each level that changed, from and to."""
+        if any(v not in LEVELS for v in [*levels.values(), *([] if level is None else [level])]):
             raise McpStoreError("a level is L0 to L5")
         if origins is not ... and origins is not None and not set(origins) <= set(ORIGIN_CHOICES):  # type: ignore[arg-type]
             raise McpStoreError("those aren't runs Athena knows")
@@ -216,13 +253,20 @@ class McpStore:
         row = next((r for r in rows if r["name"] == name), None)
         if row is None:
             raise McpStoreError(f"no MCP server named {name} was added here")
-        row["level"], levels = _guard_levels(row["url"], row.get("level", 3), allow, dict(levels))
-        row["allow"], row["levels"] = allow, levels
+        before, was = dict(row.get("levels") or {}), row.get("level", 3)
+        saved = guard_config(McpServerConfig(name=name, url=row["url"], level=was, allow=row.get("allow"), levels=before))
+        level, levels = _guard_levels(row["url"], was if level is None else level, allow, dict(levels))
+        self._may_level(saved, saved.model_copy(update={"level": level, "allow": allow, "levels": levels}), tools, by)
+        row["level"], row["allow"], row["levels"] = level, allow, levels
+        if by_hand is not None:
+            row["by_hand"] = sorted(by_hand)
         if origins is not ...:
             row["origins"] = None if origins is None else sorted(origins)  # type: ignore[arg-type]
         self._save(rows)
         self.db.audit(self.org_id, by, "mcp.tools_changed", server=name, allowed=None if allow is None else sorted(allow),
-                      levels=dict(levels), origins=row.get("origins"))
+                      levels=dict(levels), origins=row.get("origins"), lost_reviewer=lost_reviewer or [],
+                      default_level=[was, row["level"]] if row["level"] != was else None,
+                      changed={t: [before.get(t, was), v] for t, v in sorted(levels.items()) if v != before.get(t, was)})
 
     def remove(self, name: str, *, by: str) -> None:
         rows = self._rows()

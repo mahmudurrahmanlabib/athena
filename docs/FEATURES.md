@@ -53,7 +53,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **One event contract.** Every source is normalized to an `InboundEvent` with a type, source, idempotency key, correlation id, and payload.
 - **Deduplication.** Redelivered webhooks and overlapping polls are ignored, keyed by `source + idempotency_key`.
 - **Threading.** Replies join their existing case by channel thread. Customers are matched by email or per-channel id.
-- **Automatic acknowledgment.** New tickets get a templated acknowledgment (L2) with their case reference. Turn this off with `auto_acknowledge: false`.
+- **Automatic acknowledgment.** Off by default. With `policy.auto_acknowledge: true`, new tickets get a templated acknowledgment (L2) with their case reference, sent without a person reading it. It was on by default before issue #51: an install that relied on that must now set it. A value already in `athena.yaml`, or saved in the setup wizard or in Settings, is kept.
 - **Continuous conversation.** When a customer replies, follow-ups that haven't been sent are cancelled and pending drafts are superseded, so nobody approves a reply written before the customer's latest message.
 - **Reopening.** A message on a resolved or recently closed case (within `reopen_window_days`) reopens it. An older closed case gets a new, linked case.
 - **Statuses.** new → triaged → investigating → awaiting_customer / escalated → resolved → closed.
@@ -85,7 +85,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 | L2 | templated acknowledgments, engineering tickets, team notices | automatic by policy |
 | L3 | individual customer and community replies | one reviewer |
 | L4 | restarts and production config changes (connector or MCP tools) | reviewer cleared for L4 |
-| L5 | deletion, credential rotation, destructive restores | With `features.pager`, Athena calls a person, who approves; without it, two different reviewers. Never the author. `policy.restricted_reviewers` overrides |
+| L5 | deletion, credential rotation, destructive restores | With `features.pager`, Athena calls a person, who approves; without it, two different reviewers. Never the author. `policy.restricted_reviewers` overrides. Only Admins and Leads reduce the number |
 
 - **Enforced in code.** Levels are checked when a tool is called and again at delivery. No prompt can bypass them.
 - **Drafts with revisions.** Each draft carries a revision number, a content hash, a summary for the reviewer, evidence, and confidence. The console, Slack, Mattermost and Telegram cards all show the confidence and the evidence. Editing creates a new revision.
@@ -114,7 +114,7 @@ Behind `features: {no_reply_needed: true}` (`src/athena/no_reply.py`, plan 034).
 - **Approve.** The conversation is closed in the helpdesk (FreeScout: status closed, as the approver's FreeScout user when Athena knows it; Crisp: resolved) and the case is closed in Athena. The customer is sent nothing, follow-ups and reminders are cancelled, and no review invite goes out. Audited as `case.closed_without_reply`. A helpdesk Athena can't close (`freescout_mcp`, the fake desk) is closed in Athena only, and the case note says to close it there too.
 - **Reject.** The case stays open and comes back to Athena with the reviewer's reason. Athena can't propose closing it again until the customer writes again.
 - **Always a person.** The proposal is created at L3, or the first level above it the policy holds for a person; a product's levels can't lower it. The close itself refuses to run without a person's recorded approval. A new customer message, a teammate's reply or a close in the helpdesk sets a waiting proposal aside. On approval Athena checks again, in its own record and live in FreeScout or Crisp (the poll can be minutes behind), that nobody wrote since; if someone did, or the helpdesk can't be read, nothing is closed and the case is flagged. A proposal can't be edited, only approved or rejected.
-- **Before turning it on.** Set `policy.auto_acknowledge: false` (or use `owner_sla`), or a new ticket is acknowledged at intake before Athena can judge it. Crisp's token needs the scope `website:conversation:states`.
+- **Before turning it on.** Leave `policy.auto_acknowledge` off, its default (or use `owner_sla`), or a new ticket is acknowledged at intake before Athena can judge it. Crisp's token needs the scope `website:conversation:states`.
 
 ### Draft verification
 
@@ -260,7 +260,8 @@ alone, `queue.py` keeps what waits, and `offhours.py`, `holding.py` and `callbac
   The writer has no tools. Code and Jev check that it promises nothing, gives no time, claims no fix and asks for
   nothing. A failed check gets one rewrite; a second failure, or Jev being unavailable, sends the fixed L2
   acknowledgment instead (not twice). Unchecked text is never sent. The customer still counts as waiting. A
-  channel that only saves drafts (FreeScout through `freescout_mcp`) gets none: it would not reach the customer.
+  channel that only saves drafts (FreeScout through `freescout_mcp` without `send_replies`) gets none: it would not
+  reach the customer.
 - **Shift start** (#103). When someone comes on shift, each waiting case is one card: what the customer wrote, the
   holding reply they got and a Close button, then every waiting draft with its Approve and Reject (an n8n workflow says
   what it runs: "Run refund"). L5 first, then L4, then L3 by waiting
@@ -385,6 +386,7 @@ Behind `features: {customer_technical_level: true}` (`src/athena/technical_level
 - **Per-product action levels** (`features: {product_levels: true}`). A lead raises or lowers the level of any tool (`add_note`, `escalate_to_engineering`, an MCP or n8n tool) or draft kind (`draft:reply`, `draft:ack`, …) for one product (`PUT /api/levels/products/{slug}`). Floors are enforced in code:
   - Anything that needs a person by default (L3+, such as individual customer messages) always does.
   - L4 and L5 actions can only be raised.
+  - Only Admins and Leads lower a destructive tool's level, or reset one that was raised.
   - Routine internal work below the approval line can move freely.
 
   The gate uses the case's product, both for tool calls and for new drafts. `GET /api/levels/products/{slug}` shows each action's default, floor, override and effective level.
@@ -533,7 +535,7 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 | Connector | In | Out | Tools |
 |---|---|---|---|
 | FreeScout | polling + webhooks | thread replies | read conversation |
-| FreeScout via freescout-mcp | polling | reply drafts for an agent to send | read conversation |
+| FreeScout via freescout-mcp | polling | reply drafts for an agent to send, or thread replies with `send_replies` | read conversation; with `ticket_actions`: tag, status, close (L3) |
 | Crisp | webhooks (signed), plus a catch-up poll (`crisp_history`) | operator chat messages | read conversation, add private note (`crisp_history`) |
 | Chatwoot | webhooks (signed) | agent messages on any Chatwoot channel | read conversation |
 | Email | IMAP | SMTP, threaded | |

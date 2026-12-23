@@ -1,5 +1,6 @@
 // Command palette ⌘K (Command palette board): actions, chats (titles and message text), and settings.
 import { html, useState, useEffect, useRef, store, useStore, api, navigate, dayGroup, mod } from './lib.js';
+import { split } from './hidden.js';
 import { Icon } from './icons.js';
 import { Dialog } from './ui.js';
 import { newChat, openPicker, toggleSidebar, exportChat } from './actions.js';
@@ -22,7 +23,7 @@ export function Palette({ onClose }) {
   const n = q.trim().toLowerCase();
   const actions = [
     { label: 'New chat', keys: `${mod}N`, icon: 'plus', run: () => newChat() },
-    ...(config?.agents || []).map((a) => ({ label: `New chat with ${a.name}`, icon: 'agent', run: () => newChat(`agent:${a.id}`) })),
+    ...split(config?.agents || [], store.get().chatPrefs?.hiddenProviders, 'agent')[0].map((a) => ({ label: `New chat with ${a.name}`, icon: 'agent', run: () => newChat(`agent:${a.id}`) })),
     { label: 'New temporary chat', icon: 'temporary', run: () => newChat(undefined, { temporary: true }) },
     ...(canAddProduct() ? [{ label: 'New product', icon: 'layers', run: () => addProduct() }] : []),
     ...(config?.athena?.enabled ? [{ label: 'Open Athena', icon: 'shield', run: () => navigate('#/athena') },

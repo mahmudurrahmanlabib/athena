@@ -61,7 +61,7 @@ from ..projects import (
 )
 from ..scope import scope_for
 from ..sources import _GH_TREE, MAX_UPLOAD_BYTES, UPLOAD_TYPES, SourceError, hidden_upload
-from . import ui
+from . import forms, ui
 from .ui import SettingsLink, add_settings_link
 
 if TYPE_CHECKING:
@@ -729,6 +729,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             if action == "find":
                 page_url = str(form.get("brand_guidelines_url") or (p.settings or {}).get("brand_guidelines_url") or "").strip()
                 found = await find_logo(athena, page_url, skip=int(str(form.get("skip") or "0") or 0))
+                forms.still_allowed(request)
                 if found is None:
                     set_settings(p, r.id, brand_guidelines_url=page_url)
                     return go(back, error="No usable logo on that page. Upload one instead.")
@@ -1021,9 +1022,11 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                 set_settings(product, r.id, logo=save_logo(athena.config.data_dir, product_id, logo_bytes), logo_source="upload")
             elif logo_mode == "brand" and values.get("logo_url", "").strip():
                 _, data = await fetch_logo(athena, values["logo_url"].strip())
+                forms.still_allowed(request)
                 set_settings(product, r.id, logo=save_logo(athena.config.data_dir, product_id, data), logo_source=values["logo_url"].strip())
             elif logo_mode == "brand" and brand_url:
                 found = await find_logo(athena, brand_url)
+                forms.still_allowed(request)
                 if found is None:
                     notices.append(f"No usable logo on {host(brand_url)}; upload one on the product page.")
                 else:
@@ -1032,6 +1035,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             notices.append(f"Logo: {e}")
 
         # who works it, and its inboxes (an Admin's or Lead's call)
+        forms.still_allowed(request)  # reading the files above can take minutes
         if is_admin(r):
             wanted = set(lists["members"])
             for t in teams():

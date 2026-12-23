@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from athena.config import ConnectorConfig
 from athena.connector_store import is_secret
+from athena.identity import CLI
 from athena.redact import redact
 from athena.runtime import Athena
 from athena.secretbox import SecretBox
@@ -35,7 +36,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a.accounts.hasher = FAST
     for email, role in (("ada@example.com", "admin"), ("olga@example.com", "lead"), ("kim@example.com", "engineer"),
                         ("vic@example.com", "viewer")):
-        user, temp = a.accounts.create(email=email, role=role, by="test")
+        user, temp = a.accounts.create(email=email, role=role, by=CLI)
         a.accounts.change_password(user.id, temp, PW)
     return a
 

@@ -116,7 +116,12 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     async def unassigned_form(request: Request, p: Principal = Depends(admin)) -> Response:
         """Cases with no product yet: visible to Engineers too (so someone triages), or only to those who see every product."""
         form = await form_of(request, p)
-        accounts.update_settings({"unassigned_cases_visible": (form.get("visible") or [""])[-1] == "on"}, by=p.id)
+        try:
+            accounts.update_settings({"unassigned_cases_visible": (form.get("visible") or [""])[-1] == "on"}, by=p.id)
+        except AccountError as e:
+            if wants_json(request):
+                return JSONResponse({"ok": False, "error": str(e)}, status_code=422)
+            return RedirectResponse(f"/settings/teams?error={quote(str(e))}", status_code=303)
         if wants_json(request):
             return JSONResponse({"ok": True, "saved": "Saved"})
         return RedirectResponse("/settings/teams?done=saved", status_code=303)

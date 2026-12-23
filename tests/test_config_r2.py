@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from athena import config_layer as cl
 from athena import restart
 from athena.config import FEATURES, FILE_ENV, Config, McpOrigin, load_config, merge_config, read_env_file
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -78,7 +79,7 @@ def make(home: Path) -> Athena:
 
 def client(athena: Athena, role: str = "admin", email: str = "ada@example.com") -> TestClient:
     if athena.accounts.by_email(email) is None:
-        athena.accounts.create(email=email, name=email.split("@")[0], role=role, by="test", password=PW, must_change=False)
+        athena.accounts.create(email=email, name=email.split("@")[0], role=role, by=CLI, password=PW, must_change=False)
     c = TestClient(create_app(athena, run_loop=False))
     c.__enter__()
     assert c.post("/api/auth/login", json={"email": email, "password": PW}).status_code == 200
@@ -143,27 +144,27 @@ def test_override_goes_to_data_dir_when_athena_yaml_has_no_writable_folder(tmp_p
 def test_secrets_go_to_env_never_to_yaml(home):
     athena = make(home)
     layer = athena.config_layer
-    layer.set_secret("web.intake_token", "new-intake-token", by="ada")
-    layer.set_secret("connectors[monitoring].token", "mon's \"quoted\" token", by="ada")
+    layer.set_secret("web.intake_token", "new-intake-token", by=CLI)
+    layer.set_secret("connectors[monitoring].token", "mon's \"quoted\" token", by=CLI)
     over = (home / "athena.override.yaml").read_text()
     env = (home / ".env").read_text()
     assert "new-intake-token" not in over and "${ATHENA_CFG_WEB_INTAKE_TOKEN}" in over
     assert "ATHENA_CFG_WEB_INTAKE_TOKEN=new-intake-token" in env
     assert env.startswith("# mine\nCFG_TEST_INTAKE=intake-123\nKEEP_ME='spaced value'\n")  # other lines kept
     assert stat.S_IMODE((home / ".env").stat().st_mode) == 0o600
-    assert read_env_file(home / ".env")["ATHENA_CFG_CONNECTORS_MONITORING_TOKEN"] == "mon's \"quoted\" token"
+    assert read_env_file(home / ".env")[cl.env_var_for(cl.parse_path("connectors[monitoring].token"))] == "mon's \"quoted\" token"
     again = load_config(home / "athena.yaml")
     assert again.web.intake_token == "new-intake-token"
     # A literal secret written as YAML moves to .env on save (here, a whole list copied into the override).
-    layer.set_values({"reviewers[lead].name": "Lead Person"}, by="ada")
+    layer.set_values({"reviewers[lead].name": "Lead Person"}, by=CLI)
     over = (home / "athena.override.yaml").read_text()
-    assert "lead-token" not in over and "${ATHENA_CFG_REVIEWERS_LEAD_TOKEN}" in over
+    assert "lead-token" not in over and "${ATHENA_CFG_REVIEWERS_LEAD_TOKEN_" in over
     assert load_config(home / "athena.yaml").reviewer("lead").token == "lead-token"
-    moved = layer.save_raw("policy: {stall_hours: 5}\nweb: {intake_token: typed-in-plain}\n", by="ada")
+    moved = layer.save_raw("policy: {stall_hours: 5}\nweb: {intake_token: typed-in-plain}\n", by=CLI)
     assert moved == 1 and "typed-in-plain" not in (home / "athena.override.yaml").read_text()
     # Clearing a secret empties it and drops the console's variable.
-    layer.set_secret("connectors[monitoring].token", None, by="ada")
-    assert "ATHENA_CFG_CONNECTORS_MONITORING_TOKEN" not in read_env_file(home / ".env")
+    layer.set_secret("connectors[monitoring].token", None, by=CLI)
+    assert cl.env_var_for(cl.parse_path("connectors[monitoring].token")) not in read_env_file(home / ".env")
 
 
 def test_env_values_round_trip(tmp_path):
@@ -176,27 +177,27 @@ def test_validation_refuses_and_writes_nothing(home):
     athena = make(home)
     layer = athena.config_layer
     with pytest.raises(cl.ConfigError, match="model.effort"):
-        layer.set_values({"model.effort": "extreme"}, by="ada")
+        layer.set_values({"model.effort": "extreme"}, by=CLI)
     with pytest.raises(cl.ConfigError, match="feedback.reviews.template"):
-        layer.set_values({"feedback.reviews.template": "Leave a positive review for a discount!"}, by="ada")
+        layer.set_values({"feedback.reviews.template": "Leave a positive review for a discount!"}, by=CLI)
     with pytest.raises(cl.ConfigError):
-        layer.save_raw("policy: [not, a, mapping]\n", by="ada")
+        layer.save_raw("policy: [not, a, mapping]\n", by=CLI)
     with pytest.raises(cl.ConfigError, match="YAML"):
-        layer.save_raw("policy: {stall_hours: 1\n", by="ada")
+        layer.save_raw("policy: {stall_hours: 1\n", by=CLI)
     assert not (home / "athena.override.yaml").exists()
 
 
 def test_only_differences_are_saved_and_backups_keep_ten(home):
     athena = make(home)
     layer = athena.config_layer
-    assert layer.set_values({"policy.stall_hours": 24.0, "web.public_url": "http://localhost:8088"}, by="ada") == []
+    assert layer.set_values({"policy.stall_hours": 24.0, "web.public_url": "http://localhost:8088"}, by=CLI) == []
     assert not (home / "athena.override.yaml").exists()
     for hours in range(1, 14):
-        layer.set_values({"policy.stall_hours": float(hours)}, by="ada")
+        layer.set_values({"policy.stall_hours": float(hours)}, by=CLI)
     assert len(layer.backups()) == 10
     assert yaml.safe_load((home / "athena.override.yaml").read_text())["policy"] == {"stall_hours": 13.0}
     # Back to athena.yaml's value: the override forgets it.
-    layer.set_values({"policy.stall_hours": 24.0}, by="ada")
+    layer.set_values({"policy.stall_hours": 24.0}, by=CLI)
     assert "policy" not in yaml.safe_load((home / "athena.override.yaml").read_text())
     assert (home / "athena.yaml").read_text() == YAML.format(data=home / "data")  # never written
 
@@ -204,25 +205,25 @@ def test_only_differences_are_saved_and_backups_keep_ten(home):
 def test_items_add_change_and_remove(home):
     athena = make(home)
     layer = athena.config_layer
-    layer.set_values({"connectors[monitoring].enabled": False}, by="ada")
-    layer.remove_item("connectors", "intake", by="ada")
-    layer.add_item("mcp_servers", {"name": "linear", "url": "https://mcp.linear.app/mcp", "level": 3}, by="ada")
-    layer.add_item("models", {"id": "haiku", "name": "claude-haiku-5-5"}, by="ada")
+    layer.set_values({"connectors[monitoring].enabled": False}, by=CLI)
+    layer.remove_item("connectors", "intake", by=CLI)
+    layer.add_item("mcp_servers", {"name": "linear", "url": "https://mcp.linear.app/mcp", "level": 3}, by=CLI)
+    layer.add_item("models", {"id": "haiku", "name": "claude-haiku-5-5"}, by=CLI)
     with pytest.raises(cl.ConfigError, match="already"):
-        layer.add_item("models", {"id": "haiku"}, by="ada")
+        layer.add_item("models", {"id": "haiku"}, by=CLI)
     over = yaml.safe_load((home / "athena.override.yaml").read_text())
     assert {"name": "intake", "_remove": True} in over["connectors"]
     cfg = load_config(home / "athena.yaml")
     assert [c.name for c in cfg.connectors] == ["monitoring"] and cfg.connectors[0].enabled is False
     assert [m.name for m in cfg.mcp_servers] == ["hosting", "linear"] and [m.id for m in cfg.models] == ["haiku"]
-    layer.remove_item("models", "haiku", by="ada")
+    layer.remove_item("models", "haiku", by=CLI)
     assert "models" not in yaml.safe_load((home / "athena.override.yaml").read_text())
 
 
 def test_source_labels(home):
     athena = make(home)
     layer = athena.config_layer
-    layer.set_values({"policy.stall_hours": 12.0}, by="ada")
+    layer.set_values({"policy.stall_hours": 12.0}, by=CLI)
     over, base = layer.read_override(), layer.read_base()
 
     def src(path):
@@ -232,7 +233,7 @@ def test_source_labels(home):
     assert src("timezone") == "athena.yaml"
     assert src("web.public_url") == "environment"
     assert src("policy.first_followup_hours") == "default"
-    layer.set_secret("web.intake_token", "x" * 12, by="ada")
+    layer.set_secret("web.intake_token", "x" * 12, by=CLI)
     over = layer.read_override()
     assert src("web.intake_token") == "dashboard"
 
@@ -242,7 +243,7 @@ def test_live_settings_apply_and_the_rest_wait_for_a_restart(home):
     layer = athena.config_layer
     before = layer.effective().model_dump(mode="json")
     layer.set_values({"organization_name": "Northwind", "policy.stall_hours": 3.0, "web.port": 9000,
-                      "features.vuln_watch": True}, by="ada")
+                      "features.vuln_watch": True}, by=CLI)
     assert sorted(layer.apply_live(athena, before)) == ["organization_name", "policy"]
     assert athena.config.organization_name == "Northwind" and athena.config.policy.stall_hours == 3
     assert "Northwind" in athena.brain.system_prompt
@@ -254,7 +255,7 @@ def test_version_changes_with_any_file(home):
     v1 = layer.version()
     (home / "athena.yaml").write_text((home / "athena.yaml").read_text() + "\n# touched\n")
     v2 = layer.version()
-    layer.set_values({"policy.stall_hours": 2.0}, by="ada")
+    layer.set_values({"policy.stall_hours": 2.0}, by=CLI)
     v3 = layer.version()
     assert len({v1, v2, v3}) == 3
 
@@ -520,9 +521,9 @@ def test_every_mcp_header_and_env_value_and_a_webhook_url_is_kept_as_a_secret(ho
     athena = make(home)
     layer = athena.config_layer
     layer.add_item("mcp_servers", {"name": "linear", "url": "https://mcp.example.com/mcp", "level": 1,
-                                   "headers": {"X-API-Key": "fake-header-111"}}, by="ada")
+                                   "headers": {"X-API-Key": "fake-header-111"}}, by=CLI)
     layer.save_raw("mcp_servers:\n  - {name: hosting, env: {GITHUB_PAT: fake-pat-222}}\n"
-                   "connectors:\n  - {type: chat_webhook, name: hook, url: 'https://hooks.example.com/fake-333'}\n", by="ada")
+                   "connectors:\n  - {type: chat_webhook, name: hook, url: 'https://hooks.example.com/fake-333'}\n", by=CLI)
     over = (home / "athena.override.yaml").read_text()
     assert not any(x in over for x in ("fake-header-111", "fake-pat-222", "fake-333"))
     env = read_env_file(home / ".env")
@@ -551,7 +552,7 @@ def test_saving_one_setting_leaves_untouched_references_out_of_the_override(home
     athena = make(home)
     # What the section form posts: yaml fields as written (${VAR}), the one changed setting beside them.
     athena.config_layer.set_values({"mcp_servers[hosting].env": {"TOKEN": "${HOSTING_TOKEN}"},
-                                    "mcp_servers[hosting].level": 2}, by="ada")
+                                    "mcp_servers[hosting].level": 2}, by=CLI)
     saved = yaml.safe_load((home / "athena.override.yaml").read_text())
     assert saved["mcp_servers"] == [{"name": "hosting", "level": 2}]
 

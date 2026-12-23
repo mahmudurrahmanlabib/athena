@@ -43,7 +43,7 @@ from . import overview as overview_web
 from . import posting as posting_web
 from . import products as products_web
 from . import releases as releases_web
-from .auth import WebAuth
+from .auth import CheckOnArrival, WebAuth
 from .automation_api import automation_router
 from .autosend_api import autosend_router
 from .chat import WebChat
@@ -80,6 +80,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         await athena.stop()
 
     app = FastAPI(title="Athena", lifespan=lifespan, docs_url="/api/docs")
+    app.add_middleware(CheckOnArrival)  # first, so it is the innermost
     if athena.config.web.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=athena.config.web.cors_origins, allow_credentials=True,
                            allow_methods=["GET", "POST"], allow_headers=["authorization", "content-type"])

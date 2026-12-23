@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from athena.db import now
 from athena.db_accounts import User
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web import brands, ui
 from athena.web.app import create_app
@@ -42,7 +43,7 @@ def client(athena):
         yield c
 
 
-def _person(athena: Athena, email: str, role: str, name: str, *, by: str = "test") -> User:
+def _person(athena: Athena, email: str, role: str, name: str, *, by: str = CLI) -> User:
     user, temp = athena.accounts.create(email=email, role=role, name=name, by=by)
     athena.accounts.change_password(user.id, temp, GOOD)
     return user
@@ -199,7 +200,7 @@ def test_forgot_password_lists_admins_by_name_only(athena, client):
 
 def test_an_expired_temporary_password_says_so(athena, client):
     _person(athena, "ada@example.com", "admin", "Ada Lovelace")
-    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", name="Sam", by="ada")
+    user, temp = athena.accounts.create(email="sam@example.com", role="engineer", name="Sam", by=CLI)
     with athena.db.session() as s:
         s.get(User, user.id).temp_password_at = now() - timedelta(hours=100)
     r = client.post("/login", data={"email": "sam@example.com", "password": temp})
