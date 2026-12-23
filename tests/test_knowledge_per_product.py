@@ -18,6 +18,7 @@ from athena.acp.server import _product
 from athena.db import Case, Database, Knowledge, Product, SchemaMigration
 from athena.db_sources import KnowledgeReview, ProductSource, SourcePage
 from athena.events import InboundEvent
+from athena.identity import CLI
 from athena.migrations import run as run_migrations
 from athena.runtime import Athena
 from athena.tooling import ToolContext
@@ -130,10 +131,10 @@ async def test_a_chat_product_reaches_the_tools_only_when_the_person_may_see_it(
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     athena = Athena(make_config(tmp_path, products=["Klasio", "Dokan"], features={"accounts": True, "team_scope": True}),
                     client=FakeClient([]))
-    user, _ = athena.accounts.create(email="sam@example.com", role="support_engineer", by="test")
-    team = athena.access.create_team("Klasio squad", by="test")
-    athena.access.set_members(team.id, [user.id], by="test")
-    athena.access.set_products(team.id, [pid(athena, "Klasio")], by="test")
+    user, _ = athena.accounts.create(email="sam@example.com", role="support_engineer", by=CLI)
+    team = athena.access.create_team("Klasio squad", by=CLI)
+    athena.access.set_members(team.id, [user.id], by=CLI)
+    athena.access.set_products(team.id, [pid(athena, "Klasio")], by=CLI)
     seen: list[ToolContext] = []
 
     async def fake_run(prompt: str, *, ctx: ToolContext, **kw: Any) -> Any:

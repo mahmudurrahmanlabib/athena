@@ -34,6 +34,7 @@
       'moved': 'Saved the override. Secrets written in it moved to .env.'}.get(saved, 'Saved.'), 'ok', role='status') }}{% endif %}
 {%- if q.get('error') and not q.get('field') %}{{ ui.callout(q.get('error'), 'bad', role='alert') }}{% endif %}
 {%- if q.get('error') and q.get('field') %}{{ ui.callout(q.get('error'), 'bad', role='alert', title='Not saved') }}{% endif %}
+{%- if refused %}{{ ui.callout(refused, 'bad', role='alert', title='Not saved') }}{% endif %}
 {%- if layer_error %}{{ ui.callout(layer_error, 'bad', title='The override isn’t in use') }}{% endif %}
 
 <nav class="tabs" aria-label="Configuration views">

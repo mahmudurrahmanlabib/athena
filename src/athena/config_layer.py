@@ -37,9 +37,12 @@ from pydantic import BaseModel
 from . import config_help
 from .config import (
     _ENV_LINE,
+    _ENV_PATTERN,
+    ADDRESS_FIELDS,
     DASHBOARD_KEY,
     FEATURES,
     FILE_ENV,
+    INBOUND_ONLY_SETTINGS,
     KEYED_LISTS,
     REMOVE_KEY,
     YAML_ONLY,
@@ -51,6 +54,8 @@ from .config import (
     override_location,
     read_env_file,
 )
+from .identity import GONE_WORDS
+from .tool_levels import may_lower
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -59,7 +64,7 @@ MISSING: Any = object()
 ENV_PREFIX = "ATHENA_CFG_"
 BACKUPS = ".athena-backups"
 KEEP_BACKUPS = 10
-REF = re.compile(r"\$\{([A-Za-z0-9_]+)(?::-[^}]*)?\}")
+REF = _ENV_PATTERN  # exactly what Athena fills in: another reading of ${...} would miss a variable, or see one that isn't
 # A field holding a secret, by its name (any depth: connector settings, MCP env and headers too).
 SECRET_NAME = re.compile(r"(?i)(^|[_-])(token|secret|password|passwd|private_key|api_key|apikey|cookie|key|authorization)$")
 # Every value under these is a secret, whatever its name (X-Workspace, GITHUB_PAT): MCP servers' and connectors' env
@@ -91,7 +96,8 @@ class ConfigError(ValueError):
 
 
 class NotAllowed(ConfigError):
-    """A change only an Admin makes (lead_refusal): refused as a whole, whatever else in it is fine."""
+    """A change this person's role may not make (lead_refusal, level_refusal): refused as a whole, whatever else in it is
+    fine."""
 
 
 # ----- paths: "policy.stall_hours", "connectors[chat].key", "reviewers[lead].token" ----------------------------------
@@ -166,95 +172,77 @@ PROGRAMS_WORDS = ("Only Admins add or change what Athena runs (MCP server comman
                   "(its key is sent there), which variable a key is read from, or FreeScout's allow_http")
 
 
-def programs(tree: Any) -> dict[str, Any]:
-    """What in these settings (athena.yaml's shape, or the override's) names a program Athena starts, by its path:
-    mcp_servers[hosting].command, model.cli_path, models[fast].cli_path. Empty values start nothing and are left out."""
-    out: dict[str, Any] = {}
-    if not isinstance(tree, dict):
-        return out
-    for pattern in RUNS_PROGRAMS:
-        top, *rest = pattern.split(".")
-        node = tree.get(top)
-        if rest[0] == "*":
-            for x in node if isinstance(node, list) else []:
-                if isinstance(x, dict) and not x.get(REMOVE_KEY) and x.get(rest[1]):
-                    out[f"{top}[{item_key(x, ITEM_FIELD[top])}].{rest[1]}"] = x[rest[1]]
-        elif isinstance(node, dict) and node.get(rest[0]):
-            out[pattern] = node[rest[0]]
-    return out
-
-
-def removed_programs(over: Any, base: Any) -> set[str]:
-    """Items an Admin removed whose athena.yaml entry starts a program, by path (mcp_servers[hosting]). Dropping the
-    removal brings the program back, so it counts as a change to what Athena runs."""
-    out: set[str] = set()
-    if not isinstance(over, dict):
-        return out
-    for path in programs(base):
-        if "[" not in path:
-            continue
-        top, key = path.split("[", 1)[0], path.split("[", 1)[1].split("]", 1)[0]
-        if any(isinstance(x, dict) and x.get(REMOVE_KEY) and item_key(x, ITEM_FIELD[top]) == key
-               for x in over.get(top) or []):
-            out.add(f"{top}[{key}]")
-    return out
-
-
+# Every ${VAR} in a value counts, not only its first: "${MINE}-${ATHENA_SECRET_KEY}" shows both.
 REFS_WORDS = "Only Admins point a setting at an environment variable (${...}): it could show a server secret"
 
 
-def ref_leaves(tree: Any, prefix: str = "") -> dict[str, str]:
+def _entry(segs: tuple[Seg, ...], i: int, v: Any) -> Seg:
+    """How a path names an entry of the list at `segs`: by its name or id where people edit the list item by item, else
+    by its place (as _externalize does)."""
+    key = item_key(v, ITEM_FIELD[str(segs[0])]) if len(segs) == 1 and str(segs[0]) in ITEM_FIELD else None
+    return Item(key) if key else str(i)
+
+
+def ref_leaves(tree: Any, segs: tuple[Seg, ...] = ()) -> dict[tuple[Seg, ...], str]:
     """Every string in these settings that names an environment variable (${VAR}), by where it sits."""
-    out: dict[str, str] = {}
+    out: dict[tuple[Seg, ...], str] = {}
     if isinstance(tree, dict):
         for k, v in tree.items():
-            out.update(ref_leaves(v, f"{prefix}.{k}" if prefix else str(k)))
+            out.update(ref_leaves(v, (*segs, str(k))))
     elif isinstance(tree, list):
         for i, v in enumerate(tree):
-            key = (item_key(v, "name") or v.get("id")) if isinstance(v, dict) else None  # a connector may have only a type
-            out.update(ref_leaves(v, f"{prefix}[{key if key is not None else i}]"))
+            out.update(ref_leaves(v, (*segs, _entry(segs, i, v))))
     elif has_ref(tree):
-        out[prefix] = tree
+        out[segs] = tree
     return out
 
 
-def runs_program(path: str) -> bool:
-    """Whether this setting (or something inside it) names a program Athena starts."""
-    pattern = pattern_of(parse_path(path))
-    return any(pattern == r or pattern.startswith(r + ".") for r in RUNS_PROGRAMS)
+MOVES_REFS_WORDS = ("Only Admins change where an item that holds a secret (${...}) connects: the secret goes with it. "
+                    "Paste a key of your own with the new address, or ask an Admin")
+SAME_NAME_WORDS = "Two entries have the same name: only Admins save that, since one hides what the other holds"
 
 
-def new_refs(wanted: Any, *before: Any) -> bool:
-    """Whether `wanted` holds a ${VAR} that none of the `before` trees already has at the same place."""
-    known = [ref_leaves(tree) for tree in before]
-    return any(not any(k.get(path) == v for k in known) for path, v in ref_leaves(wanted).items())
+def pasted_secret(segs: tuple[Seg, ...], value: str, given: set[str] | frozenset[str], tree: Any) -> bool:
+    """A secret field holding nothing but the variable Athena itself keeps that field's secret in, filled in with this
+    very change. Anything around it, or another ${VAR} beside it, isn't what someone pasted; and a field that holds no
+    secret is shown to people, so no variable belongs there."""
+    item = raw_get(tree, list(segs[:2])) if segs[0] == "connectors" else None
+    var = env_var_for(list(segs))
+    return (value == "${" + var + "}" and var in given
+            and is_secret_path(list(segs), item.get("type") if isinstance(item, dict) else None))
 
 
-# Where an MCP server or connector connects. Its ${VAR}s are sent there, so moving it is moving the secret.
-ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host")
-MOVES_REFS_WORDS = "Only Admins change where an item that holds a secret (${...}) connects: the secret goes with it"
+def provider_key_var(provider: str) -> str:
+    """The variable a key pasted for the team's model goes in, one per provider."""
+    return f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY"
 
 
-def addresses(tree: Any) -> dict[str, Any]:
-    """Every MCP server's and connector's address, by path: mcp_servers[web].url."""
-    out: dict[str, Any] = {}
-    for top in ("mcp_servers", "connectors"):
-        for x in tree.get(top) or [] if isinstance(tree, dict) else []:
-            key = item_key(x, "name")  # keyed as merge_config keys them: by name, else (a connector) by type
-            if key is not None:
-                out.update({f"{top}[{key}].{f}": x[f] for f in ADDRESS_FIELDS if f in x})
-    return out
+def is_provider_key_var(var: str) -> bool:
+    from .setup import PROVIDERS  # setup reads the database: not at import time
+
+    return var in {provider_key_var(p) for p in PROVIDERS}
 
 
-def moves_refs(values: dict[str, Any], tree: Any) -> bool:
-    """Whether these settings (by path) change the address of an item in `tree` that holds a ${VAR}."""
-    for path, value in values.items():
-        segs = parse_path(path)
-        now = raw_get(tree, segs)
-        if (len(segs) == 3 and segs[0] in ("mcp_servers", "connectors") and str(segs[-1]) in ADDRESS_FIELDS
-                and (value or None) != (None if now is MISSING else now or None) and ref_leaves(raw_get(tree, segs[:-1]))):
-            return True
-    return False
+def is_setting(segs: list[Seg]) -> bool:
+    """Whether there is such a setting. Athena ignores one there isn't, but a secret saved for it would still take a
+    variable in .env, perhaps one that holds another setting's."""
+    at: Any = Config
+    for seg in segs:
+        at, _ = _unwrap(at)
+        if _is_model(at):
+            if isinstance(seg, Item):
+                return False
+            known = at.model_fields.get(seg)
+            if known is None:
+                return at.model_config.get("extra") == "allow"  # a connector's settings are its own
+            at = known.annotation
+        elif get_origin(at) is list and (isinstance(seg, Item) or seg.isdigit()):
+            at = get_args(at)[0]
+        elif get_origin(at) is dict and not isinstance(seg, Item):
+            at = get_args(at)[1]
+        else:
+            return at is Any or at is dict
+    return True
 
 
 def athena_named_key(path: str, value: Any, tree: Any) -> bool:
@@ -263,39 +251,39 @@ def athena_named_key(path: str, value: Any, tree: Any) -> bool:
     segs = parse_path(path)
     if pattern_of(segs) not in KEY_REFS or not isinstance(value, str):
         return False
-    provider = raw_get(tree, ["model", "provider"])
     return value == env_var_for([*segs[:-1], str(segs[-1]).removesuffix("_env")]) or (
-        path == "model.api_key_env" and isinstance(provider, str)
-        and value == f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY")
+        path == "model.api_key_env" and value == provider_key_var(str(resolved(tree, "model.provider"))))
 
 
-def _secret_leaves(item: Any, segs: list[Seg], kind: str | None) -> list[list[Seg]]:
-    """Where an MCP server or connector holds a secret: a ${VAR}, or a value under a secret's name."""
-    out: list[list[Seg]] = []
-    if isinstance(item, dict):
-        for k, v in item.items():
-            out += _secret_leaves(v, [*segs, k], kind)
-    elif isinstance(item, list):
-        for i, v in enumerate(item):
-            out += _secret_leaves(v, [*segs, str(i)], kind)
-    elif isinstance(item, str) and item and (has_ref(item) or is_secret_path(segs, kind)):
-        out.append(segs)
-    return out
+def _secret_leaves(node: Any, segs: list[Seg], kind: str | None) -> list[str]:
+    """The secrets an MCP server or connector sends to its address: every ${VAR}, and every value under a secret's name,
+    but not a connector's secrets that only check what comes in."""
+    if segs[0] == "connectors" and len(segs) == 3 and segs[2] in INBOUND_ONLY_SETTINGS:
+        return []
+    if isinstance(node, dict):
+        return [found for k, v in node.items() for found in _secret_leaves(v, [*segs, str(k)], kind)]
+    if isinstance(node, list):
+        return [found for i, v in enumerate(node) for found in _secret_leaves(v, [*segs, str(i)], kind)]
+    if node in (None, "") or isinstance(node, bool):
+        return []
+    return [str(node)] if has_ref(node) or is_secret_path(segs, kind) else []
 
 
-def held_secrets(tree: Any) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
-    """Each MCP server and connector that holds a secret, by item (mcp_servers[web]): its address, and its secrets by
-    path."""
-    out: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+def held_secrets(tree: Any) -> dict[str, tuple[dict[str, str], list[str]]]:
+    """Each MCP server and connector that holds a secret, by item (mcp_servers[web]): its address (as text: YAML reads
+    some as dates or numbers), with a connector's type, which decides where some of them connect; and its secrets."""
+    out: dict[str, tuple[dict[str, str], list[str]]] = {}
     for top in ("mcp_servers", "connectors"):
-        for x in tree.get(top) or [] if isinstance(tree, dict) else []:
+        items = tree.get(top) if isinstance(tree, dict) else None
+        for x in items if isinstance(items, list) else []:
             key = item_key(x, "name")  # keyed as merge_config keys them: by name, else (a connector) by type
             if key is None or not isinstance(x, dict) or x.get(REMOVE_KEY):
                 continue
-            leaves = {"/".join(map(str, segs[2:])): raw_get(x, segs[2:])
-                      for segs in _secret_leaves(x, [top, Item(key)], x.get("type") if top == "connectors" else None)}
+            kind = x.get("type") if top == "connectors" else None
+            leaves = _secret_leaves(x, [top, Item(key)], kind)
             if leaves:
-                out[f"{top}[{key}]"] = ({f: x[f] for f in ADDRESS_FIELDS if x.get(f)}, leaves)
+                fields = (*ADDRESS_FIELDS, "type") if top == "connectors" else ADDRESS_FIELDS
+                out[f"{top}[{key}]"] = ({f: str(x[f]) for f in fields if x.get(f)}, leaves)
     return out
 
 
@@ -303,70 +291,234 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(str(value).encode()).hexdigest()
 
 
-def trust_of(tree: Any) -> dict[str, Any]:
-    """What an Admin's settings say about secrets: where each item that holds one connects, and which secrets (as
-    hashes, so the file holds none) they hold. A Lead's save may not put one of these secrets anywhere else."""
-    items = held_secrets(tree)
-    return {"addresses": {k: addr for k, (addr, _) in items.items()},
-            "secrets": sorted({_digest(v) for _, leaves in items.values() for v in leaves.values()})}
+Pair = tuple[str, str]  # an address (as JSON) and the hash of a secret sent there
 
 
-def moved_secrets(after: Any, before: Any, base: Any, trusted: dict[str, Any] | None,
+def secret_pairs(tree: Any) -> dict[str, set[Pair]]:
+    """Which secret goes to which address, by item."""
+    return {item: {(json.dumps(addr, sort_keys=True), _digest(v)) for v in leaves}
+            for item, (addr, leaves) in held_secrets(tree).items()}
+
+
+@dataclass
+class TrustRecord:
+    """What athena.override.yaml.trusted.json remembers between saves (hashes, no secrets): which secret an Admin sends
+    to which address, and which secrets in the override a Lead pasted. Every other secret counts as an Admin's, so a
+    record that is missing, restored from an older backup or written by an older Athena only makes Leads paste again."""
+
+    pairs: dict[str, set[Pair]] = field(default_factory=dict)  # besides athena.yaml's own, which are read from it
+    pasted: set[str] = field(default_factory=set)
+
+    @classmethod
+    def load(cls, text: str) -> TrustRecord | None:
+        try:
+            loaded = json.loads(text)
+            if loaded["version"] != 2:
+                return None
+            return cls({str(k): {(str(a), str(d)) for a, d in v} for k, v in loaded["pairs"].items()},
+                       {str(d) for d in loaded["pasted"]})
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return None
+
+    def dump(self) -> str:
+        return json.dumps({"version": 2, "pairs": {k: sorted(v) for k, v in sorted(self.pairs.items())},
+                           "pasted": sorted(self.pasted)})
+
+    def after_save(self, before: Any, after: Any, base: Any, given: set[str], *, admin: bool) -> TrustRecord:
+        """The record once `after` is saved. An Admin's save vouches only for what that save itself changed: a Lead may
+        have staged the rest."""
+        then, now, own = secret_pairs(before), secret_pairs(after), secret_pairs(base)
+        typed = {item: {_digest(v) for v in leaves if _all_given(v, given)} for item, (_, leaves) in held_secrets(after).items()}
+        pairs, pasted = {k: set(v) for k, v in self.pairs.items()}, set(self.pasted)
+        if admin:
+            for item in then.keys() | now.keys():
+                was, new = then.get(item, set()), now.get(item, set())
+                fresh = (new - was) | {p for p in new if p[1] in typed.get(item, set())}
+                if fresh or was - new:
+                    pairs[item] = (fresh | (pairs.get(item, set()) & new)) - own.get(item, set())
+                    pasted -= {digest for _, digest in fresh}
+        else:
+            pasted |= {digest for digests in typed.values() for digest in digests}
+        present = {digest for v in now.values() for _, digest in v}
+        return TrustRecord({k: v for k, v in pairs.items() if v}, pasted & present)
+
+
+def _all_given(value: Any, given: set[str] | frozenset[str]) -> bool:
+    refs = _refs(value)
+    return bool(refs) and given.issuperset(refs)
+
+
+def moved_secrets(after: Any, before: Any, base: Any, trusted: TrustRecord | None,
                   given: set[str] | frozenset[str] = frozenset()) -> list[str]:
-    """MCP servers and connectors whose final settings put an Admin's secret (one in athena.yaml or the override as an
-    Admin last saved it) at an address the Admin didn't choose. Judged on the result, not the step, so stripping the
-    secret, moving the item and putting the secret back is caught. A key just typed in (`given`) is the typist's own;
-    a pairing that was already there before this save sends nothing new."""
-    ours, theirs = trust_of(base), trusted or trust_of(base)
-    known = {*ours["secrets"], *theirs.get("secrets", [])}
-    then = held_secrets(before)
+    """MCP servers and connectors whose final settings send an Admin's secret to an address no Admin sent it to. Judged
+    on the result, not the step, so stripping the secret, moving the item and putting the secret back is caught. A key
+    just typed in (`given`) or pasted by a Lead before is not an Admin's; a pair that was there before this save sends
+    nothing new; and athena.yaml's own pairs hold unless an Admin has since moved that item."""
+    record = trusted or TrustRecord()
+    then, own = secret_pairs(before), secret_pairs(base)
+    in_base = {digest for pairs in own.values() for _, digest in pairs}
+    known = in_base | {digest for pairs in then.values() for _, digest in pairs}
     out = []
     for item, (addr, leaves) in held_secrets(after).items():
-        if addr == theirs.get("addresses", {}).get(item, {}):
-            continue
-        old_addr, old_leaves = then.get(item, ({}, {}))
-        if any(ref_name(v) not in given and _digest(v) in known and not (old_addr == addr and old_leaves.get(p) == v)
-               for p, v in leaves.items()):
+        # An address that is itself a secret pasted with this change (a chat webhook's URL) is a new one.
+        new_address = bool(given.intersection(_refs(addr)))
+        where = json.dumps(addr, sort_keys=True)
+        chosen = then.get(item, set()) | record.pairs.get(item, set())
+        for value in leaves:
+            digest = _digest(value)
+            if _refs(value):
+                if _all_given(value, given) or (digest in record.pasted and digest not in in_base):
+                    continue
+            elif digest not in known:
+                continue
+            pair = (where, digest)
+            if not new_address and (pair in chosen or (pair in own.get(item, set()) and not any(d == digest for _, d in chosen))):
+                continue
             out.append(item)
+            break
     return out
+
+
+def same_names(tree: Any, top: str) -> bool:
+    """Whether two entries of this list go by the same name (or id)."""
+    items = tree.get(top) if isinstance(tree, dict) else None
+    keys = [k for x in (items if isinstance(items, list) else []) if (k := item_key(x, ITEM_FIELD[top])) is not None]
+    return len(keys) != len(set(keys))
 
 
 DB_WORDS = "Only Admins change database_url or data_dir: they hold every case, sign-in and secret"
 ENABLED_WORDS = "Only Admins turn the dashboard's changes on or off"
 PROVIDER_WORDS = "Only an Admin changes the model provider: its key and endpoint go with it"
-WORKFLOWS = "automation.n8n.workflows"  # each sends its secret to its URL, and is saved at start as the operator's own
 WORKFLOW_WORDS = "Only Admins declare n8n workflows in the configuration: each sends its secret to its URL"
-HELD = ("database_url", "data_dir")  # top-level settings only an Admin changes, besides what Athena runs
+REVIEWERS_WORDS = "Only Admins change Reviewers: they are accounts, Admins’ among them"
+SCOPE_WORDS = "Only Admins turn accounts or team scope on or off: who signs in, and who sees which product, rests on them"
+PRIVATE_WORDS = "Only Admins let Athena fetch from private network addresses (diagnostics, watched pages, sources)"
+WEB_WORDS = ("Only Admins change Athena's own address, its chat app's, or who it trusts there (web.*): sign-in links and "
+             "sessions rest on them")
+# Single settings only an Admin changes, and what a Lead is told. A new one that says where a key or a sign-in goes, or
+# what an account rests on, belongs here.
+HELD = {
+    "database_url": DB_WORDS, "data_dir": DB_WORDS, "reviewers": REVIEWERS_WORDS,
+    "features.accounts": SCOPE_WORDS, "features.team_scope": SCOPE_WORDS,
+    **{f"web.{name}": WEB_WORDS for name in ("public_url", "host", "port", "chat_url", "cors_origins", "trusted_proxies")},
+    "diagnostics_allow_private_targets": PRIVATE_WORDS,
+    "automation.n8n.workflows": WORKFLOW_WORDS,  # each sends its secret to its URL, saved at start as the operator's own
+    "model.provider": PROVIDER_WORDS, "model.base_url": PROGRAMS_WORDS, "model.api_key_env": PROGRAMS_WORDS,
+    "model.cli_path": PROGRAMS_WORDS, "embeddings.base_url": PROGRAMS_WORDS, "embeddings.api_key_env": PROGRAMS_WORDS,
+    "techwatch.nvd_api_key_env": PROGRAMS_WORDS,
+    **{f"jev.{name}": PROGRAMS_WORDS for name in ("endpoint", "base_url", "api_key_env")},
+}
+ITEMS_HELD = tuple(p for p in RUNS_PROGRAMS if p.startswith(("mcp_servers.", "connectors.")))
+CHOICE_FIELDS = ("provider", "base_url", "api_key_env", "cli_path")
 
 
-def held(tree: Any) -> dict[str, Any]:
-    """What only an Admin changes in these merged settings, by path: what Athena runs, where its data lives, the
-    model's provider (which key is sent, and where), and the n8n workflows it declares (the same)."""
-    out = {**programs(tree), **{k: tree[k] for k in HELD if isinstance(tree, dict) and tree.get(k) is not None}}
-    provider = raw_get(tree, ["model", "provider"])
-    if provider not in (MISSING, None):
-        out["model.provider"] = provider
-    workflows = raw_get(tree, WORKFLOWS.split("."))
-    if workflows is not MISSING and workflows:
-        out[WORKFLOWS] = workflows
+def resolved(tree: Any, path: str) -> Any:
+    """A setting as Athena reads it from these settings: left out, it has its default, which a written `null` has not
+    (embeddings.api_key_env: null sends no key, leaving it out sends OPENAI_API_KEY). Every way to say "nothing" is None."""
+    top, *rest = path.split(".")
+    value = tree.get(top, MISSING) if isinstance(tree, dict) else MISSING
+    if value is MISSING:
+        value = Config.model_fields[top].get_default(call_default_factory=True)
+    for name in rest:
+        if isinstance(value, dict) and name in value:
+            value = value[name]
+        elif isinstance(value, BaseModel):
+            value = getattr(value, name)
+        else:  # left out of a block that is there
+            value = _default(path) if isinstance(value, dict) else None
+            break
+    if path == "model.api_key_env" and not value:  # the provider's usual variable, which Athena reads then
+        value = PROVIDER_KEY_ENV.get(str(resolved(tree, "model.provider")))
+    return None if value is None or value in ("", [], {}) else value
+
+
+def _default(path: str) -> Any:
+    top, *rest = path.split(".")
+    value = Config.model_fields[top].get_default(call_default_factory=True)
+    for name in rest:
+        value = value.get(name, False) if isinstance(value, dict) else getattr(value, name)  # a feature flag is off
+    return value
+
+
+def model_choices(tree: Any) -> dict[str, tuple[dict[str, Any], set[str]]]:
+    """Every model people can pick, by id: its provider, endpoint, key variable and CLI path once filled in from `model`
+    as Config.model_choices does, and which of them it takes from `model`."""
+    base = {f: resolved(tree, f"model.{f}") for f in CHOICE_FIELDS}
+    own = tree.get("model") if isinstance(tree, dict) else None
+    out = {str((own or {}).get("id") or "default") if isinstance(own, dict) else "default": (base, set(CHOICE_FIELDS))}
+    items = tree.get("models") if isinstance(tree, dict) else None
+    for x in items if isinstance(items, list) else []:
+        if not isinstance(x, dict) or x.get("id") is None:
+            continue
+        other = x.get("provider", base["provider"]) != base["provider"]
+        inherited = {f for f in CHOICE_FIELDS if f not in x and not (other and f in ("base_url", "api_key_env"))}
+        fields = {f: base[f] if f in inherited else (x.get(f) or None) for f in CHOICE_FIELDS}
+        fields["api_key_env"] = fields["api_key_env"] or PROVIDER_KEY_ENV.get(str(fields["provider"]))
+        out[str(x["id"])] = (fields, inherited)
     return out
 
 
+def held(tree: Any) -> dict[str, Any]:
+    """What only an Admin changes in these merged settings, by path, as Athena reads it: HELD, and what its MCP servers
+    and connectors run. Model choices are judged apart (choice_refusal): much of one comes from `model`."""
+    out = {path: resolved(tree, path) for path in HELD}
+    for pattern in ITEMS_HELD:
+        top, _, name = pattern.split(".")
+        out.update({f"{top}[{item_key(x, 'name')}].{name}": x[name] for x in _items(tree, top) if x.get(name)})
+    return out
+
+
+def _items(tree: Any, top: str) -> list[dict[str, Any]]:
+    """The MCP servers or connectors in these settings, without the ones an override only removes."""
+    items = tree.get(top) if isinstance(tree, dict) else None
+    return [x for x in (items if isinstance(items, list) else []) if isinstance(x, dict) and not x.get(REMOVE_KEY)]
+
+
+def choice_refusal(before: Any, after: Any, own_key: Callable[[str, Any], bool]) -> str | None:
+    """Why a non-Admin may not leave the model choices like this: one there before keeps its provider, endpoint, key and
+    CLI path, and a new one uses all four as another choice has them. A provider no Admin chose would send customers'
+    words to another company, or run a program (claude-code, codex) with the server's own login."""
+    then, now = model_choices(before), model_choices(after)
+    known = [fields for fields, _ in then.values()]
+    for mid, (fields, inherited) in now.items():
+        if mid in then:
+            was, had = then[mid]
+            for f in CHOICE_FIELDS:  # one that follows `model` before and after changes only as `model` may
+                if fields[f] != was[f] and not (f in inherited and f in had) and not (
+                        f == "api_key_env" and own_key(f"models[{mid}].{f}", fields[f])):
+                    return PROVIDER_WORDS if f == "provider" else PROGRAMS_WORDS
+            continue
+        if fields not in known:
+            return PROVIDER_WORDS if fields["provider"] not in [k["provider"] for k in known] else PROGRAMS_WORDS
+    return None
+
+
 def lead_refusal(before: dict[str, Any], after: dict[str, Any], base: dict[str, Any],
-                 env: dict[str, str | None] | None = None, trusted: dict[str, Any] | None = None) -> str | None:
+                 env: dict[str, str | None] | None = None, trusted: TrustRecord | None = None) -> str | None:
     """Why a non-Admin may not make this change to the merged settings (athena.yaml with the override), or None.
     Compared as a whole, before and after, so every way of getting there is caught: a reset, a raw save that leaves
     an Admin's line out, an item removed and added back. Whoever calls it merges as if the override were on, so a
     change staged while it is off is caught too."""
     given = {k for k, v in (env or {}).items() if v is not None}  # secrets typed in with this change
+    if any(same_names(after, top) and after.get(top) != before.get(top) for top in ITEM_FIELD):
+        return SAME_NAME_WORDS  # everything below tells entries apart by name
+
+    def own_key(path: str, value: Any) -> bool:
+        return isinstance(value, str) and value in given and athena_named_key(path, value, after)
+
     now, then = held(after), held(before)
-    for path in now.keys() | then.keys():
+    items = {f"{top}[{item_key(x, 'name')}]" for top in KEYED_LISTS for x in _items(after, top)}
+    for path in sorted(now.keys() | then.keys(), key=lambda p: p != "model.provider"):  # the clearest reason first
+        if path not in HELD and path.rpartition(".")[0] not in items:
+            continue  # the whole server or connector is gone: that runs and sends nothing
         value = now.get(path)
-        if value != then.get(path) and not (isinstance(value, str) and value in given and athena_named_key(path, value, after)):
-            return (DB_WORDS if path in HELD else PROVIDER_WORDS if path == "model.provider"
-                    else WORKFLOW_WORDS if path == WORKFLOWS else PROGRAMS_WORDS)
+        # A secret typed in now for a variable the setting already names changes it too, though it reads the same.
+        if (value != then.get(path) or given.intersection(_refs(value))) and not own_key(path, value):
+            return HELD.get(path, PROGRAMS_WORDS)
+    if why := choice_refusal(before, after, own_key):
+        return why
     known = (ref_leaves(before), ref_leaves(base))
-    if any(not (ref_name(v) in given or any(k.get(p) == v for k in known)) for p, v in ref_leaves(after).items()):
+    if any(not (any(k.get(p) == v for k in known) or pasted_secret(p, v, given, after)) for p, v in ref_leaves(after).items()):
         return REFS_WORDS
     if moved_secrets(after, before, base, trusted, given):
         return MOVES_REFS_WORDS
@@ -395,9 +547,37 @@ def is_secret_path(segs: list[Seg], connector_type: str | None = None) -> bool:
 
 
 def env_var_for(segs: list[Seg]) -> str:
-    """The .env variable the dashboard keeps a secret in: ATHENA_CFG_ and the setting's path."""
+    """The .env variable the dashboard keeps a secret in: ATHENA_CFG_ and the setting's path. Paths into a list end in
+    a hash of the exact path, because people name the items: `Vault` and `vault-` read the same once in capitals, and
+    one would take the other's secret. Long enough that nobody finds a name with another one's hash."""
     parts = [s.key if isinstance(s, Item) else s for s in segs]
-    return ENV_PREFIX + re.sub(r"[^A-Z0-9]+", "_", "_".join(parts).upper()).strip("_")
+    name = ENV_PREFIX + re.sub(r"[^A-Z0-9]+", "_", "_".join(parts).upper()).strip("_")
+    if not any(isinstance(s, Item) for s in segs):
+        return name
+    exact = json.dumps([[s.key] if isinstance(s, Item) else s for s in segs])
+    return f"{name}_{hashlib.sha256(exact.encode()).hexdigest()[:16].upper()}"
+
+
+def variable_users(*trees: Any) -> dict[str, set[tuple[Seg, ...]]]:
+    """Which settings read each environment variable, as a ${VAR} or by its bare name in a field ending in _env."""
+    out: dict[str, set[tuple[Seg, ...]]] = {}
+
+    def names(node: Any, segs: tuple[Seg, ...]) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(v, str) and v and str(k).endswith("_env") and not has_ref(v):
+                    out.setdefault(v, set()).add((*segs, str(k)))
+                names(v, (*segs, str(k)))
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                names(v, (*segs, _entry(segs, i, v)))
+
+    for tree in trees:
+        for segs, value in ref_leaves(tree).items():
+            for var in _refs(value):
+                out.setdefault(var, set()).add(segs)
+        names(tree, ())
+    return out
 
 
 def quote_env(value: str) -> str:
@@ -682,14 +862,21 @@ class ConfigLayer:
         self.override_file = Path(config.override_path) if config.override_path else override_location(
             self.config_file, self._base_fallback)
         self.env_file = self.override_file.parent / ".env"
-        # Where each item holding a secret connects, as an Admin last saved it (trust_of): a Lead keeps secrets there.
+        # Which secret an Admin sends where, and which ones a Lead pasted (TrustRecord): a Lead moves only their own.
         self.trusted_file = self.override_file.with_name(self.override_file.name + ".trusted.json")
         self.boot = copy.deepcopy(config._boot_dump) if config._boot_dump is not None else config.model_dump(mode="json")
         self.error: str | None = config._override_error
         self._yaml_error: str | None = None
         self._version: tuple[tuple[Any, ...], str] | None = None
-        # Whether a write by this person is held to lead_refusal (anyone but an Admin); set by Athena, which knows people.
-        self.restricted: Callable[[str], bool] | None = None
+        # The role a person acts with right now (identity.actor_role), None for an account that is gone; set by Athena,
+        # which knows people. A layer used on its own (no Athena) has only its caller to answer to.
+        self.role_of: Callable[[str], str | None] = lambda by: "admin"
+        # The model an older install's setup wizard keeps in the database, as `model:` would say it. It runs while neither
+        # athena.yaml nor the override sets a model, so it is what a change is compared with then. Set by Athena too.
+        self.wizard_model: Callable[[], dict[str, Any] | None] = lambda: None
+        # Why someone who is neither an Admin nor a Lead may not go from one set of settings to another: it would lower a
+        # destructive tool (tool_levels.config_refusal). Set by Athena, which knows each server's tools.
+        self.level_refusal: Callable[[Config, Config], str | None] = lambda before, after: None
 
     # ----- reading ---------------------------------------------------------------------------------------------------
 
@@ -710,13 +897,12 @@ class ConfigLayer:
             return {}
         return loaded if isinstance(loaded, dict) else {}
 
-    def read_trusted(self) -> dict[str, Any] | None:
-        """The settings as an Admin last saved them (trust_of); None before the first save, when athena.yaml stands in."""
+    def read_trusted(self) -> TrustRecord | None:
+        """None without a record this Athena wrote: then every secret in the override counts as an Admin's."""
         try:
-            loaded = json.loads(self.trusted_file.read_text())
+            return TrustRecord.load(self.trusted_file.read_text())
         except (OSError, ValueError):
             return None
-        return loaded if isinstance(loaded, dict) else None
 
     def read_override_text(self) -> str:
         return self.override_file.read_text() if self.override_file.is_file() else ""
@@ -807,23 +993,65 @@ class ConfigLayer:
 
     # ----- writing -----------------------------------------------------------------------------------------------------
 
+    def check(self, over: dict[str, Any], env: dict[str, str | None] | None = None, *, by: str) -> str:
+        """The role this person changes the settings with. Raises NotAllowed when that role may not leave the override
+        like this (lead_refusal, level_refusal). Writes nothing."""
+        role = self.role_of(by)
+        if role is None:
+            raise NotAllowed(GONE_WORDS)
+        if role != "admin":  # as if the override were on: what an Admin turns on later is checked now
+            base, current = self.read_base(), self.read_override()
+            why = ENABLED_WORDS if self.enabled(current) != self.enabled(over) else lead_refusal(
+                self._as_run(merge_config(base, current)), self._as_run(merge_config(base, over)), base, env, self.read_trusted())
+            if why is None and not may_lower(role):
+                why = self.level_refusal(self._if_on(current), self._if_on(over, env or {}))
+            if why:
+                raise NotAllowed(why)
+        return role
+
+    def _if_on(self, over: dict[str, Any], env: dict[str, str | None] | None = None) -> Config:
+        """The settings Athena would run with this override switched on, as it reads them."""
+        try:
+            return self.build(self._as_run(merge_config(self.read_base(), over)), self.environ(env))
+        except ValueError as e:
+            if env is None:  # what is there now doesn't load, so athena.yaml alone runs
+                return self.base_config()
+            raise ConfigError(first_error(e), error_path(e)) from None
+
+    def _as_run(self, tree: dict[str, Any]) -> dict[str, Any]:
+        """These merged settings with the wizard's model, where nothing else sets one."""
+        wizard = None if "model" in tree else self.wizard_model()
+        return {**tree, "model": wizard} if wizard else tree
+
+    def _take_over_wizard(self, over: dict[str, Any]) -> dict[str, str | None]:
+        """The first model setting in the override switches the wizard's model off, so all of that model comes along: its
+        settings into `over`, its key (returned) into .env, or the provider and key would change unasked."""
+        merged = self.merged_raw(over=over)
+        wizard = None if "model" in merged else self.wizard_model()
+        if not wizard:
+            return {}
+        over["model"] = model = {k: v for k, v in wizard.items() if v is not None}
+        key = self.environ().get(model.pop("api_key_env", ""))
+        if not key:
+            return {}
+        model["api_key_env"] = provider_key_var(model["provider"])
+        return {model["api_key_env"]: key}
+
     def write(self, over: dict[str, Any], env: dict[str, str | None] | None = None, *, by: str) -> int:
         """Validate the merged result, then write the override (and .env) atomically, keeping backups. Returns how many
         literal secrets moved from YAML into .env."""
         env = dict(env or {})
         over = copy.deepcopy(over)
-        if self.restricted is not None and self.restricted(by):  # before secrets move to .env: they'd look like new ${VAR}s
-            base, current = self.read_base(), self.read_override()
-            # Both merged as if the override were on: what an Admin turns on later is checked now.
-            why = ENABLED_WORDS if self.enabled(current) != self.enabled(over) else lead_refusal(
-                merge_config(base, current), merge_config(base, over), base, env, self.read_trusted())
-            if why:
-                raise NotAllowed(why)
+        base, current, trusted = self.read_base(), self.read_override(), self.read_trusted()
+        role = self.check(over, env, by=by)  # before secrets move to .env: they'd look like new ${VAR}s
+        before = merge_config(base, current)
+        asked = set(env)
         moved = self._externalize(over, env)
         over = _prune(over)
+        self._keep_variables(over, env, asked, role)
         meta = over.get(DASHBOARD_KEY) if isinstance(over.get(DASHBOARD_KEY), dict) else {}
         meta = {"enabled": meta.get("enabled", True) is not False,
-                "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "updated_by": by}
+                "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "updated_by": str(by)}
         ordered = {DASHBOARD_KEY: meta}
         for name in Config.model_fields:
             if name in over:
@@ -835,20 +1063,26 @@ class ConfigLayer:
         if unknown:
             raise ConfigError(f"unknown setting{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)}")
         try:  # checked even while switched off, so turning it on can't break the next start
-            self.build(merge_config(self.read_base(), ordered), self.environ(env))
+            self.build(merge_config(base, ordered), self.environ(env))
         except ValueError as e:
             raise ConfigError(first_error(e), error_path(e)) from None
+        given = {k for k, v in env.items() if v is not None}
+        # Without a record, what is in place now is what Athena already sends, and none of it is a Lead's.
+        record = trusted or TrustRecord({k: rest for k, v in secret_pairs(before).items()
+                                         if (rest := v - secret_pairs(base).get(k, set()))})
+        record = record.after_save(before, merge_config(base, ordered), base, given, admin=role == "admin")
         self._backup(env_too=bool(env))
-        if env:
-            self._write_env(env)
+        # All before the override, so it never holds a secret the record knows nothing about. An Admin's record goes
+        # first and a Lead's after their secret: whatever is cut short, no Admin's secret is on record as a Lead's.
+        steps = [lambda: atomic_write(self.trusted_file, record.dump(), 0o600), lambda: self._write_env(env) if env else None]
+        for step in steps if role == "admin" else reversed(steps):
+            step()
         header = ("# Written by Athena's console (Settings → Configuration). Merged over athena.yaml when Athena starts;\n"
                   "# athena.yaml itself is never changed. Mappings merge, lists replace; connectors and mcp_servers merge\n"
                   "# by name ({name: x, _remove: true} drops one). Secrets aren't kept here: each ${VAR} is in the .env\n"
                   "# beside this file. Turn the whole file off with _dashboard: {enabled: false}.\n")
         body = yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, default_flow_style=False, width=120)
         atomic_write(self.override_file, header + body, 0o600)
-        if self.restricted is None or not self.restricted(by):  # an Admin's (or the operator's) settings are the trusted ones
-            atomic_write(self.trusted_file, json.dumps(trust_of(merge_config(self.read_base(), ordered))), 0o600)
         for k, v in env.items():  # this process sees them now; a restart reads the files again
             if v is None:
                 if k.startswith(ENV_PREFIX):
@@ -863,31 +1097,68 @@ class ConfigLayer:
     def _externalize(self, over: dict[str, Any], env: dict[str, str | None]) -> int:
         """Literal values of secret fields move to .env; the override keeps ${VAR}."""
         moved = 0
+        base = self.read_base()
+        users, merged = variable_users(base, over), merge_config(base, over)
 
         def walk(node: Any, segs: list[Seg], top: str | None) -> None:
             nonlocal moved
             if isinstance(node, dict):
-                kind = node.get("type") if top == "connectors" and len(segs) == 2 else None
+                kind = None
+                if top == "connectors" and len(segs) == 2:  # its type may be in athena.yaml alone
+                    item = raw_get(merged, segs)
+                    kind = item.get("type") if isinstance(item, dict) else node.get("type")
                 for k, v in list(node.items()):
-                    here = [*segs, k]
+                    here = [*segs, str(k)]
                     secret = isinstance(v, str) and v and not has_ref(v) and is_secret_path(here, kind)
                     if secret:
-                        var = env_var_for(here)
+                        var = name = env_var_for(here)
+                        n = 1
+                        # Another secret is in it, or waits there for switching the model's provider back.
+                        while var in env or users.get(var, set()) - {tuple(here)} or is_provider_key_var(var):
+                            n += 1
+                            var = f"{name}_{n}"
                         env[var] = v
                         node[k] = "${" + var + "}"
                         moved += 1
                     else:
                         walk(v, here, top)
             elif isinstance(node, list):
-                field_name = ITEM_FIELD.get(top or "")
                 for i, v in enumerate(node):
-                    key = item_key(v, field_name) if field_name else None
-                    walk(v, [*segs, Item(key) if key else str(i)], top)
+                    walk(v, [*segs, _entry(tuple(segs), i, v)], top)
 
         for top, value in over.items():
             if not top.startswith("_"):
                 walk(value, [top], top)
         return moved
+
+    def _keep_variables(self, over: dict[str, Any], env: dict[str, str | None], asked: set[str], role: str) -> None:
+        """Before .env changes: a variable that another setting reads is neither overwritten nor removed. Installs from
+        before each secret had a variable of its own may have two settings on one."""
+        base = self.read_base()
+        users = variable_users(base, over)
+        provider = resolved(self._as_run(merge_config(base, over)), "model.provider")
+        if role != "admin" and any(is_provider_key_var(var) and var != provider_key_var(str(provider)) for var in env):
+            raise NotAllowed("Only Admins change the key kept for a model provider that isn't in use")
+        for var in asked:
+            if env.get(var) is None:
+                continue
+            places = users.get(var, set())
+            own = [p for p in places if var == env_var_for(list(p)) or athena_named_key(path_str(list(p)), var, merge_config(base, over))]
+            others = places - set(own[:1])
+            # A model key several settings share by name is one key: an Admin replaces it for all of them.
+            if others and not (role == "admin" and all(pattern_of(list(p)) in KEY_REFS for p in places)):
+                where = ", ".join(sorted(path_str(list(p)) for p in others))
+                raise NotAllowed(f"The variable {var} is also read by {where}: an Admin gives that one a secret of its own first")
+        # A replaced secret has moved to its new variable: the old copy goes, unless something still reads it.
+        now = ref_leaves(over)
+        for segs, value in ref_leaves(self.read_override()).items():
+            new = now.get(segs)
+            if new is not None and new != value and any(env.get(v) for v in _refs(new)):
+                for var in _refs(value):
+                    if var.startswith(ENV_PREFIX):
+                        env.setdefault(var, None)
+        for var in [v for v, value in env.items() if value is None and v in users]:
+            env.pop(var)
 
     def _backup(self, *, env_too: bool) -> None:
         folder = self.override_file.parent / BACKUPS
@@ -906,7 +1177,8 @@ class ConfigLayer:
         return sorted(folder.glob(f"{self.override_file.name}.*"), reverse=True) if folder.is_dir() else []
 
     def _write_env(self, changes: dict[str, str | None]) -> None:
-        lines = self.env_file.read_text().splitlines() if self.env_file.is_file() else []
+        text = self.env_file.read_text() if self.env_file.is_file() else ""
+        lines = text.removesuffix("\n").split("\n") if text else []  # as read_env_file splits them
         out, done = [], set()
         for line in lines:
             m = _ENV_LINE.match(line)
@@ -935,6 +1207,21 @@ class ConfigLayer:
                    over: dict[str, Any] | None = None) -> list[str]:
         """Set settings (path → JSON-like value), each written only where it differs from athena.yaml. Returns the
         paths that changed."""
+        over, changed, kept = self._with_values(values, over)
+        if changed or env:
+            self.write(over, {**kept, **(env or {})}, by=by)
+        return changed
+
+    def plan_values(self, values: dict[str, Any], *, by: str, env: dict[str, str | None] | None = None) -> list[str]:
+        """What set_values would change, or its NotAllowed, without writing: asked before someone is offered a change."""
+        over, changed, kept = self._with_values(values)
+        if changed:
+            self.check(over, {**kept, **(env or {})}, by=by)
+        return changed
+
+    def _with_values(self, values: dict[str, Any], over: dict[str, Any] | None = None
+                     ) -> tuple[dict[str, Any], list[str], dict[str, str | None]]:
+        """The override with these settings, the paths that change, and the wizard's key when its model comes along."""
         over = copy.deepcopy(self.read_override() if over is None else over)
         if not self.enabled(over):
             raise ConfigError("Dashboard changes are off: turn on \"Overrides athena.yaml\" first")
@@ -942,20 +1229,24 @@ class ConfigLayer:
         eff = self.effective().model_dump(mode="json")
         base = self.base_config().model_dump(mode="json")
         eff_raw = self.merged_raw(over=over, base=base_raw)
-        changed = []
+        eff["model"] = {**eff["model"], **(self._as_run(eff_raw).get("model") or {} if "model" not in eff_raw else {})}
+        changed: list[str] = []
+        kept: dict[str, str | None] = {}
         for path, value in values.items():
             segs = parse_path(path)
             # Compared as written too: yaml fields come back with their ${VAR}s, not the values filled in.
             if value == raw_get(eff, segs) or value == raw_get(eff_raw, segs):
                 continue
             changed.append(path)
-            if value in (raw_get(base, segs), raw_get(base_raw, segs)):  # athena.yaml (or the default) says the same
+            if segs[0] == "model":
+                kept.update(self._take_over_wizard(over))
+            if value in (raw_get(base, segs), raw_get(base_raw, segs)) and not (
+                    segs[0] == "model" and self.wizard_model()):  # said out loud, or the wizard's would come back
+                # athena.yaml (or the default) says the same
                 _delete(over, segs, base_raw)
             else:
                 _set(over, segs, value, self.merged_raw(over=over, base=base_raw))
-        if changed or env:
-            self.write(over, env, by=by)
-        return changed
+        return over, changed, kept
 
     def reset(self, path: str, *, by: str) -> None:
         """Back to athena.yaml's value (or the default): the override forgets the setting, and its secret."""
@@ -963,11 +1254,7 @@ class ConfigLayer:
         segs = parse_path(path)
         old = raw_get(over, segs)
         _delete(over, segs, self.read_base())
-        env = {}
-        var = ref_name(old)
-        if var and var.startswith(ENV_PREFIX):
-            env[var] = None
-        self.write(over, env, by=by)
+        self.write(over, {var: None for var in _refs(old) if var.startswith(ENV_PREFIX)}, by=by)
 
     def reset_section(self, key: str, *, by: str) -> None:
         over = self.read_override()
@@ -986,10 +1273,13 @@ class ConfigLayer:
         item = raw_get(self.merged_raw(), segs[:2]) if segs[0] == "connectors" else None
         if not is_secret_path(segs, item.get("type") if isinstance(item, dict) else None):
             raise ConfigError(f"{path} isn't a secret")
+        if not is_setting(segs):
+            raise ConfigError(f"no such setting: {path}")
         var = env_var_for(segs)
         over = self.read_override()
-        if value is None:
-            self.set_values({path: ""}, by=by, env={var: None}, over=over)
+        if value is None:  # an older save may have kept it under another name than today's
+            old = _refs(raw_get(over, segs))
+            self.set_values({path: ""}, by=by, env={v: None for v in (var, *old) if v.startswith(ENV_PREFIX)}, over=over)
             return
         if not value.strip():
             raise ConfigError("enter the new value, or use Clear")
@@ -1005,23 +1295,22 @@ class ConfigLayer:
             raise ConfigError("enter the key")
         var = env_var_for([*segs[:-1], str(segs[-1]).removesuffix("_env")])
         over = self.read_override()
+        if segs[0] == "model":
+            self._take_over_wizard(over)  # without its key: this one replaces it
         _set(over, segs, var, self.merged_raw(over=over))
         self.write(over, {var: value.strip()}, by=by)
         return var
 
-    def save_model(self, *, provider: str, name: str = "", base_url: str = "", api_key: str = "", by: str,
-                   endpoint_fixed: bool = False) -> list[str]:
+    def save_model(self, *, provider: str, name: str = "", base_url: str = "", api_key: str = "", by: str) -> list[str]:
         """The setup wizard's brain step: provider, model, endpoint and key, as an override of athena.yaml's `model:`.
-        A new key goes to .env (one variable per provider, so switching back keeps it). "none" = supervisor only.
-        `endpoint_fixed` (anyone but an Admin): another provider or a new endpoint is refused, since the model's key is
-        sent there."""
+        A new key goes to .env (one variable per provider, so switching back keeps it). "none" = supervisor only."""
         from .setup import PROVIDERS
 
         if provider != "none" and provider not in PROVIDERS:
             raise ConfigError(f"provider must be one of: {', '.join([*PROVIDERS, 'none'])}")
         eff = self.effective().model_dump(mode="json")["model"]
-        if endpoint_fixed and provider != eff["provider"]:
-            raise NotAllowed(PROVIDER_WORDS, "model.provider")
+        if "model" not in (merged := self.merged_raw()):
+            eff.update(self._as_run(merged).get("model") or {})
         base = self.base_config().model_dump(mode="json")["model"]
         values: dict[str, Any] = {"model.provider": provider}
         env: dict[str, str | None] = {}
@@ -1034,7 +1323,7 @@ class ConfigLayer:
                 values["model.base_url"] = base_url.strip()
             elif switching:  # an endpoint belongs to the provider it was written for
                 values["model.base_url"] = base["base_url"] if base["provider"] == provider else None
-            var = f"{ENV_PREFIX}MODEL_{provider.upper().replace('-', '_')}_API_KEY"
+            var = provider_key_var(provider)
             stored = self.environ()
             if api_key.strip():
                 env[var] = api_key.strip()
@@ -1044,9 +1333,8 @@ class ConfigLayer:
                     base["api_key_env"] if base["provider"] == provider else None)
             key_env = values.get("model.api_key_env", eff["api_key_env"]) or PROVIDER_KEY_ENV.get(provider)
             if info["key"] and not (env.get(var) or (key_env and self.environ(env).get(key_env))):
+                self.plan_values(values, by=by, env=env)  # someone who may not choose this provider hears that first
                 raise ConfigError(f"{info['label']} needs an API key", "model.api_key_env")
-        if endpoint_fixed and values.get("model.base_url") and values["model.base_url"] != eff["base_url"]:
-            raise ConfigError(PROGRAMS_WORDS, "model.base_url")
         return self.set_values(values, env=env, by=by) or (list(env) and ["model.api_key_env"])
 
     def key_status(self, segs: list[Seg], cfg: Config | None = None) -> dict[str, Any]:
@@ -1125,6 +1413,10 @@ class ConfigLayer:
         raw = self.merged_raw()
         cfg = athena.config
         changed = [k for k in LIVE if before.get(k) != after.get(k)]
+        # The wizard's model was running, which neither `before` nor `after` shows, and something took its place.
+        if athena.setup is not None and athena.setup.runs_wizard_model and "model" not in changed and (
+                "model" in raw or not self.wizard_model()):
+            changed.append("model")
         for key in changed:
             setattr(cfg, key, copy.deepcopy(getattr(after_cfg, key)))
             if key not in raw:  # not set anywhere: the wizard's own value may apply again

@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
@@ -367,6 +368,9 @@ class SchemaMigration(Base):
     applied_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
+_TRANSACTION: ContextVar[tuple[Database, Session] | None] = ContextVar("athena_transaction", default=None)
+
+
 class Database:
     def __init__(self, url: str):
         self.url = url
@@ -391,7 +395,23 @@ class Database:
                 conn.execute(text("CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(kid UNINDEXED, title, body, tokenize='porter unicode61')"))
 
     @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Everything written inside, by whichever helper, is saved together or not at all: session() joins it. For a
+        few quick writes; nothing slow or awaited belongs inside."""
+        with self.session() as s:
+            token = _TRANSACTION.set((self, s))
+            try:
+                yield
+            finally:
+                _TRANSACTION.reset(token)
+
+    @contextmanager
     def session(self) -> Iterator[Session]:
+        joined = _TRANSACTION.get()
+        if joined is not None and joined[0] is self:
+            yield joined[1]
+            joined[1].flush()
+            return
         s = self._sessions()
         try:
             yield s

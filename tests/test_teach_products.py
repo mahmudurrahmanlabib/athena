@@ -18,6 +18,7 @@ from athena import access, permissions
 from athena.crawl import Crawler, CrawlLimits
 from athena.db import AuditEvent, Case, Knowledge, now
 from athena.db_sources import ProductSource, SourcePage
+from athena.identity import CLI
 from athena.knowledge_coverage import coverage
 from athena.overview import checklist
 from athena.runtime import Athena
@@ -69,7 +70,7 @@ def build(tmp_path: Any, monkeypatch: Any, names: list[str] | None = None, **fea
     athena.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("nadia@example.com", "lead", "Nadia Karim")):
-        user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = athena.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         athena.accounts.change_password(user.id, temp, PW)  # type: ignore[union-attr]
     athena.sources.crawler_factory = lambda src: Crawler(client=SITE.client, guard=public, limits=CrawlLimits(delay_seconds=0))
     return athena
@@ -329,7 +330,7 @@ def test_products_i_cannot_see_are_not_changed(tmp_path, monkeypatch):
     nadia = athena.accounts.by_email("nadia@example.com").id  # type: ignore[union-attr]
     # An Admin narrows Leads to their own products, and gives Nadia Klasio only.
     athena.permissions.save({"lead": {"perms": {"see_all": False}}}, actor=person(athena, "ada@example.com"))
-    access.set_user_projects(athena.db, nadia, [klasio], by="test")
+    access.set_user_projects(athena.db, nadia, [klasio], by=CLI)
     permissions.invalidate()
     with TestClient(create_app(athena, run_loop=False)) as c:
         login(c, "nadia")

@@ -12,6 +12,7 @@ from athena.config import ConnectorConfig
 from athena.db import Case
 from athena.dispatch import DispatchError
 from athena.events import InboundEvent
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.scope import Scope, scope_for
 from athena.tooling import ToolContext
@@ -36,7 +37,7 @@ def world(tmp_path, monkeypatch):
     for email, role in (("ada@example.com", "admin"), ("kim@example.com", "engineer"), ("vic@example.com", "viewer"),
                         ("sam@example.com", "engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator"),
                         ("lou@example.com", "lead")):
-        user, temp = athena.accounts.create(email=email, role=role, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, by=CLI)
         athena.accounts.change_password(user.id, temp, PW)
         people[user.id] = user
     products = {p.slug: p.id for p in athena.products.all()}

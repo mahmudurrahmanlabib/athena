@@ -39,7 +39,7 @@ from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, FormField
 from ..connector_store import row as connector_row
 from ..connectors.base import REGISTRY
 from ..db import Event, Product
-from ..identity import Principal
+from ..identity import Principal, is_admin
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
 from . import chat_voice as chat_voice_web
@@ -439,7 +439,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return "Saving here needs the connector store: turn on features: {connector_store: true} in athena.yaml."
         if name in store.yaml_names:
             return f"'{name}' is managed in athena.yaml; change it there."
-        admin = getattr(athena.identity.get(by), "role", None) == "admin"  # what starts a program is an Admin's to set
+        admin = is_admin(athena.identity, by)  # what starts a program is an Admin's to set
         try:
             if store.get(name) is not None:
                 store.update(name, by=by, settings=settings, remove=remove, admin=admin, **fields)

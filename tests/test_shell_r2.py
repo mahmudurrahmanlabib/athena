@@ -10,6 +10,7 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from athena.config import FEATURES
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -26,7 +27,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a = Athena(make_config(tmp_path, features=features, products=["Klasio"]), client=FakeClient([]))
     a.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
     for role in ("admin", "viewer", "engineer"):
-        user, temp = a.accounts.create(email=f"{role}@example.com", role=role, by="test", name=role.title())
+        user, temp = a.accounts.create(email=f"{role}@example.com", role=role, by=CLI, name=role.title())
         a.accounts.change_password(user.id, temp, PW)
     return a
 

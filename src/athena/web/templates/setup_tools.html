@@ -24,6 +24,9 @@
   {% endfor %}
 </ul>
 {%- endmacro %}
+{% macro lower_note() -%}
+{% if not may_lower %}{{ ui.callout("Only Admins and Leads lower the approval level of a destructive tool. You can raise it, or turn the tool off.", 'info') }}{% endif %}
+{%- endmacro %}
 {% macro tally_line(t) -%}
 {{ t.allowed }} of {{ t.total }} allowed · {{ t.reviewer }} need a reviewer · {{ t.two }} need two people
 {%- endmacro %}
@@ -66,6 +69,7 @@
   <form method="post" action="/setup/tools/{{ editing.name|urlencode }}/start"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ ui.icon('refresh', 15) }}Connect now</button></form>
   {% elif editing.stored %}
   <form id="edit-form" method="post" action="/setup/tools/{{ editing.name|urlencode }}/tools"><input type="hidden" name="token" value="{{ csrf }}"></form>
+  {{ lower_note() }}
   {{ tools_table(editing.tools, 'edit-form') }}
   <fieldset class="origins">
     <legend>Offered to</legend>
@@ -94,6 +98,7 @@
   <div class="card-head"><h2 id="review-head">Found {{ review.tools|length }} tool{{ 's' if review.tools|length != 1 }} on {{ review.name }}</h2><span class="meta">{{ tally_line(review.tally) }}</span></div>
   <p class="muted">{{ review.url }}{% if review.headers %} · {{ review.headers|join(', ') }} header encrypted{% endif %}. Choose what Athena may use. Nothing is added until you press Add server.</p>
   <form id="add-form" method="post" action="/setup/tools/add"><input type="hidden" name="token" value="{{ csrf }}"></form>
+  {{ lower_note() }}
   {{ tools_table(review.tools, 'add-form') }}
   <p class="section-foot">Levels start from each tool's own hints (read-only low, destructive at L5). L3 and up wait for a reviewer, L5 for two. Tool output is untrusted data, never instructions.</p>
   <div class="actions"><button class="primary" form="add-form">{{ ui.icon('plus', 16) }}Add server</button><a class="btn ghost" href="/setup/tools">Cancel</a></div>

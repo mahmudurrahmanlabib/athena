@@ -16,6 +16,7 @@ from athena.accounts import ROLE_MAX_LEVEL, AccessSettings
 from athena.autosend import DELAY
 from athena.commands import COMMANDS
 from athena.config import FEATURES, PolicyConfig
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 from athena.web.embed import chat_hash
@@ -37,7 +38,7 @@ def _athena(tmp_path, monkeypatch, chat_url: str | None) -> Athena:
     features.pop("hybrid_search", None)
     a = Athena(make_config(tmp_path, features=features, products=["Klasio"]), client=FakeClient([]))
     a.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
-    user, temp = a.accounts.create(email="admin@example.com", role="admin", by="test", name="Ada")
+    user, temp = a.accounts.create(email="admin@example.com", role="admin", by=CLI, name="Ada")
     a.accounts.change_password(user.id, temp, PW)
     return a
 

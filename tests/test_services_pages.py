@@ -233,7 +233,7 @@ def test_a_workflow_tool_saved_under_the_old_n8n_names_says_so_and_can_be_fixed_
     assert "n8n_licence_lookup" not in athena.toolbox.tools  # every call would fail
     with TestClient(create_app(athena, run_loop=False)) as c:
         page = c.get("/settings/services/n8n", auth=ADMIN).text
-        assert "Rename" in page and "ATHENA_N8N_" in page
+        assert "An Admin renames" in page and "ATHENA_N8N_" in page and 'name="secret_env" class' in page
         token = token_of(page)
         r = c.post(f"/settings/services/n8n/tools/{tool.id}", data={"token": token, "level": "2"}, auth=ADMIN,
                    follow_redirects=False)  # unchecked: off
