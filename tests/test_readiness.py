@@ -21,6 +21,7 @@ from athena.connectors.chat_bot import ChatBot
 from athena.db import AuditEvent, Case, Draft, Product, TeamMember, now
 from athena.db_automation import N8nTool
 from athena.db_feedback import ReviewInvite
+from athena.identity import CLI
 from athena.readiness import met, waiting_for
 from athena.readiness import readiness as readiness_of
 from athena.runtime import Athena
@@ -254,7 +255,7 @@ def home(tmp_path, monkeypatch):
 def test_the_features_page_groups_working_waiting_and_off(home: Path):
     athena = Athena(load_config(home / "athena.yaml"), client=FakeClient([]))
     athena.accounts.hasher = FAST
-    athena.accounts.create(email="ada@example.com", name="Ada", role="admin", by="test", password=PW, must_change=False)
+    athena.accounts.create(email="ada@example.com", name="Ada", role="admin", by=CLI, password=PW, must_change=False)
     with TestClient(create_app(athena, run_loop=False)) as c:
         assert c.post("/api/auth/login", json={"email": "ada@example.com", "password": PW}).status_code == 200
         page = c.get("/settings/config?s=features").text

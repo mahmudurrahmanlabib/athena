@@ -15,7 +15,7 @@ Every endpoint except `/api/health` signs in like the console, with HTTP Basic a
 
 ## The chat page
 
-Open `http://localhost:8088/chat`. The console shows Athena's own chat app (`webui/`) there, signed in with the same account. Tell the console where the chat app is with `web.chat_url` (or `ATHENA_CHAT_URL`), and let the console frame it with `FRAME_ANCESTORS=<console address>` and `ATHENA_CONSOLE_COOKIE=athena_session` in the chat app's .env. `/chat?ask=...` starts a new chat with that question; the top bar's Ask Athena box uses it.
+Open `http://localhost:8088/chat`. The console shows Athena's own chat app (`webui/`) there, signed in with the same account. Tell the console where the chat app is with `web.chat_url` (or `ATHENA_CHAT_URL`), and let the console frame it with `FRAME_ANCESTORS=<console address>` and `ATHENA_CONSOLE_COOKIE=athena_session` in the chat app's .env. `/chat?ask=...` starts a new chat with that question. The search box's **Ask Athena** hands its question over as `/chat#ask=...` instead, which the browser never sends to a server, so it stays out of access logs. With the chat app in front, ⌘K / Ctrl+K opens its palette, which searches Athena's records too (see [Global search](FEATURES.md#global-search)).
 
 The Pydantic AI chat page that used to live at `/chat` is gone; the chat API below stays for other clients.
 
@@ -58,6 +58,7 @@ The chat app in `webui/` (Athena's customized Agent WebUI, see `webui/UPSTREAM.m
 | `GET /api/incidents/{id}` | One incident with its resources and cases |
 | `GET /api/knowledge?status=&q=` | Knowledge entries (`proposed` by default), or search results for `q` |
 | `POST /api/knowledge/{id}/status` | `{"status": "verified" \| "rejected" \| "deprecated"}` |
+| `POST /api/search` | `{"q": "refund priya"}`: what you may open that has those words, by type; `type` and `offset` page through one type |
 | `GET /api/usage?days=` | Runs, errors and tokens: totals, by model, by origin and per day |
 | `GET /api/status` | Organization, default model and every model with availability, connectors, policy, and the signed-in reviewer |
 

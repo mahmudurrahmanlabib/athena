@@ -100,7 +100,8 @@ class PolicyConfig(BaseModel):
     # Highest level Athena may perform without anyone (L2 = templated acks, internal tasks).
     auto_allowed_up_to: int = 2
     approval_ttl_hours: float = 48
-    auto_acknowledge: bool = True
+    # Off since issue #51: an acknowledgment reaches a customer without a person reading it, so an install asks for it.
+    auto_acknowledge: bool = False
     acknowledgment_template: str = (
         "Hi {customer_name},\n\nThanks for reaching out. We've received your request "
         "(reference {case_id}) and are looking into it now. We'll follow up as soon as we "
@@ -658,6 +659,35 @@ class CodeConfig(BaseModel):
     timeout_seconds: float = Field(15, gt=0, le=120)  # a search slower than this stops with what it found
 
 
+class S3Config(BaseModel):
+    """An S3-compatible bucket: AWS S3, Cloudflare R2, MinIO, Backblaze B2, DigitalOcean Spaces."""
+
+    model_config = ConfigDict(extra="forbid")
+    endpoint: str = ""  # https://<account>.r2.cloudflarestorage.com; empty = AWS S3
+    region: str = ""  # e.g. eu-central-1; auto for R2
+    bucket: str = ""
+    prefix: str = ""  # a folder in the bucket, when other things live there too
+    access_key_id: str = ""  # both keys empty = the server's own identity (IAM role, IRSA, workload identity, AWS_* variables)
+    secret_access_key: str = ""
+    encryption: Literal["auto", "sse-kms"] = "auto"  # auto = SSE-S3 where the provider has it
+    kms_key_id: str = ""
+
+
+class StorageConfig(BaseModel):
+    """Where original uploads (and backups sent to the bucket) are kept. Settings → Storage wins over this once saved."""
+
+    model_config = ConfigDict(extra="forbid")
+    backend: Literal["local", "s3"] = "local"
+    s3: S3Config = Field(default_factory=S3Config)
+
+
+class BackupsConfig(BaseModel):
+    """Where Settings → Backups puts archives kept on this server. The schedule and the rest are set on that page."""
+
+    model_config = ConfigDict(extra="forbid")
+    dir: str = ""  # empty = backups/ in data_dir; another disk is better
+
+
 class Config(BaseModel):
     organization_id: str = "default"
     organization_name: str = ""  # the company Athena works for; empty = Athena names no company
@@ -696,6 +726,8 @@ class Config(BaseModel):
     automation: AutomationConfig = Field(default_factory=AutomationConfig)  # n8n workflows per product (features.n8n_tools)
     off_hours: OffHoursConfig = Field(default_factory=OffHoursConfig)  # features.off_hours: alone mode (coverage.py)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)  # features.observability: metrics and alerts
+    storage: StorageConfig = Field(default_factory=StorageConfig)  # original uploads: this server or a bucket (storage.py)
+    backups: BackupsConfig = Field(default_factory=BackupsConfig)
     # Model prices for the ledger (features.model_ledger), by model id: they win over Athena's own table (ledger.PRICES)
     prices: dict[str, ModelPrice] = Field(default_factory=dict)
 
@@ -767,12 +799,19 @@ class Config(BaseModel):
 
 
 OVERRIDE_NAME = "athena.override.yaml"
+# Where an MCP server or connector connects: its secrets are sent there, so moving it is moving them.
+ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host", "imap_port", "smtp_port")
+# A connector's secrets that only check what comes in (webhooks, Slack's signature, Mattermost's slash command): never sent
+# to its address, so it may move with them. A secret that is also sent anywhere doesn't belong here.
+INBOUND_ONLY_SETTINGS = frozenset({"webhook_secret", "signing_secret", "command_token"})
 DASHBOARD_KEY = "_dashboard"  # the override's own settings: {enabled: true|false, updated_at, updated_by}
 REMOVE_KEY = "_remove"  # in an override's connectors or mcp_servers: {name: x, _remove: true} drops x
 KEYED_LISTS = {"connectors": "name", "mcp_servers": "name"}  # merged item by item; every other list replaces
 # Settings only athena.yaml may hold: the console's override never changes them. `code` names folders on the server
-# that the model may read, so only whoever runs the install chooses them.
-YAML_ONLY = frozenset({"code"})
+# that the model may read, so only whoever runs the install chooses them. `storage` says where files go: in the console
+# it has its own page for Admins (Settings → Storage), never Configuration, which Leads can edit. `backups` names a folder
+# Athena writes to and deletes from.
+YAML_ONLY = frozenset({"code", "storage", "backups"})
 FILE_ENV: set[str] = set()  # variables load_env took from a .env file (a restart reads those files again)
 
 
@@ -896,7 +935,7 @@ def read_env_file(path: Path) -> dict[str, str]:
     except OSError:  # another user's .env (mode 600), as for a chat agent in its own container: nothing to read
         return {}
     out: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines(): a pasted secret holding U+2028 or \x85 would start a line of its own
         m = _ENV_LINE.match(line)
         if m and not line.lstrip().startswith("#"):
             out[m.group(1)] = parse_env_value(m.group(2))

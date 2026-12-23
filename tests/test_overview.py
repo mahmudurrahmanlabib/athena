@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from athena import health
 from athena.db import Case, now
+from athena.identity import CLI
 from athena.overview import duty, overview
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -150,7 +151,7 @@ def _accounts_athena(tmp_path, monkeypatch, **features) -> Athena:
 
 
 def _person(athena: Athena, email: str, role: str, name: str):
-    user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")
+    user, temp = athena.accounts.create(email=email, role=role, name=name, by=CLI)
     athena.accounts.change_password(user.id, temp, GOOD)
     return user
 

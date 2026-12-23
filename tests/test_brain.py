@@ -10,6 +10,7 @@ from conftest import FakeClient, message_event, response, text_block, tool_block
 
 
 async def test_proactive_run_drafts_but_never_sends(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     case_id = (await athena.ingest(message_event())).case_id
     athena.brain.provider._client = FakeClient([
         response(tool_block("search_knowledge", {"query": "site down"}, "t1")),

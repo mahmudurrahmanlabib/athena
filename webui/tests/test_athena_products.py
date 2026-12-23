@@ -63,6 +63,18 @@ def test_the_model_menu_marks_own_ai_that_isnt_connected():
         {"connected": False, "words": "Not connected"}, None, None]
 
 
+def test_hidden_ai_leaves_the_model_menu_and_the_not_set_up_note():
+    none = "{allowed: ['claude-code', 'codex'], listed: ['codex'], connected: [], use: null}"
+    gone = "{allowed: ['codex'], listed: [], connected: [], use: null}"
+    assert pick(f"[p.ownModelFor({none}, null), p.ownModelFor({gone}, null), p.needsAi({none}), p.needsAi({gone}),"
+                " p.needsAi({allowed: ['codex'], connected: []}), p.needsAi({allowed: ['codex'], connected: ['codex']}), p.needsAi(null)]") == [
+        "personal:codex", "personal:codex", True, False, True, False, False]
+    ai = "{connections: [{provider: 'claude-code', hidden: 'team'}, {provider: 'codex', hidden: null}]}"
+    assert pick(f"[p.ownAiHidden('personal:claude-code', {ai}, 'personal:codex'), p.ownAiHidden('personal:claude-code', {ai}, 'personal:claude-code'),"
+                f" p.ownAiHidden('personal:codex', {ai}, null), p.ownAiHidden('sonnet', {ai}, null), p.ownAiHidden('personal:codex', null, null)]") == [
+        True, False, False, False, False]  # the one a chat uses is never left out
+
+
 def test_every_picker_is_the_one_product_picker():
     product = (JS / "athena-product.js").read_text()
     assert "Projects are Athena" not in product and "Add a product" in product

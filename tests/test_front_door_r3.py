@@ -8,6 +8,7 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from athena.config import FEATURES
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 from athena.web.embed import chat_hash, section
@@ -27,7 +28,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     features.pop("hybrid_search", None)
     a = Athena(make_config(tmp_path, features=features, products=["Klasio"]), client=FakeClient([]))
     a.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
-    user, temp = a.accounts.create(email="admin@example.com", role="admin", by="test", name="Ada")
+    user, temp = a.accounts.create(email="admin@example.com", role="admin", by=CLI, name="Ada")
     a.accounts.change_password(user.id, temp, PW)
     return a
 
@@ -45,6 +46,8 @@ def test_where_console_pages_live_in_the_chat_app():
     assert chat_hash("/inbox", "kind=tickets") == "#/athena/inbox?kind=tickets" and chat_hash("/cases/c_1") == "#/athena/inbox/c_1"
     assert chat_hash("/approvals") == "#/athena/approvals" and chat_hash("/drafts/d1") == "#/athena/approvals"
     assert chat_hash("/settings/config", "s=features") == "#/athena/settings?p=/settings/config%3Fs%3Dfeatures"
+    assert chat_hash("/incidents/inc_1") == "#/athena/incidents/inc_1" and chat_hash("/knowledge") == "#/athena/knowledge"
+    assert chat_hash("/knowledge", "entry=kn_1") == "#/athena/knowledge?p=/knowledge%3Fentry%3Dkn_1"
     assert chat_hash("/projects/new") == "#/athena/projects?p=/projects/new"
     assert [section(p) for p in ("/products/x", "/settings/users", "/goals", "/watched-pages", "/setup/brain", "/account")] == [
         "projects", "people", "goals", "watched", "setup", "settings"]
@@ -131,7 +134,7 @@ def test_a_switched_off_athena_yaml_connector_does_not_lock_its_page(tmp_path, m
     cfg.connectors.append(ConnectorConfig(type="freescout", name="helpdesk", enabled=False, url="https://support.example.com"))
     a = Athena(cfg, client=FakeClient([]))
     a.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
-    user, temp = a.accounts.create(email="admin@example.com", role="admin", by="test", name="Ada")
+    user, temp = a.accounts.create(email="admin@example.com", role="admin", by=CLI, name="Ada")
     a.accounts.change_password(user.id, temp, PW)
     c = signed_in(a)
     page = c.get("/settings/connections/freescout").text

@@ -40,7 +40,7 @@ from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, FormField
 from ..connector_store import row as connector_row
 from ..connectors.base import REGISTRY
 from ..db import Event, Product
-from ..identity import Principal
+from ..identity import Principal, is_admin
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
 from . import chat_voice as chat_voice_web
@@ -439,7 +439,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return "Saving here needs the connector store: turn on features: {connector_store: true} in athena.yaml."
         if name in store.yaml_names:
             return f"'{name}' is managed in athena.yaml; change it there."
-        admin = getattr(athena.identity.get(by), "role", None) == "admin"  # what starts a program is an Admin's to set
+        admin = is_admin(athena.identity, by)  # what starts a program is an Admin's to set
         try:
             if store.get(name) is not None:
                 store.update(name, by=by, settings=settings, remove=remove, admin=admin, **fields)
@@ -648,12 +648,14 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         test_details = ((current or {}).get("test") or {}).get("details") or {}
         mailboxes = found.get("mailboxes") or test_details.get("mailboxes") or {}
         teams = athena.access.teams() if athena.access is not None else []
+        live = athena.connectors.get(name) if mode == "mcp" else None
         from ..freescout_people import team_view  # round 5: People's own FreeScout access (the team's freescout-mcp)
 
         return kind_page(request, p, "connections_freescout.html", "freescout", mode=mode, conn=current, cname=name,
                          read_only=read_only, mailboxes=mailboxes, fs_users=found.get("users") or [], teams=teams,
                          products=products(), revealed=revealed, people_access=team_view(athena),
                          people_done=request.query_params.get("done", ""),
+                         delivery_mode=live.delivery_mode() if live is not None and hasattr(live, "delivery_mode") else "",
                          boxes=mailbox_rows(name, (current or {}).get("settings") or {}, mailboxes) if mode == "api" else None)
 
     def mailbox_rows(name: str, settings: dict[str, Any], mailboxes: dict[str, Any]) -> dict[str, Any]:
@@ -696,6 +698,15 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if out:
             athena.db.kv_set("connections", f"freescout:{name}", out)
 
+    def bad_assignees(settings: dict[str, Any]) -> str | None:
+        from ..connectors.freescout import included_assignees
+
+        try:
+            included_assignees(settings)
+        except ValueError as e:
+            return str(e)
+        return None
+
     @app.post(f"{BASE}/freescout", include_in_schema=False)
     async def freescout_save(request: Request, p: Principal = Depends(manager)) -> Response:
         data = await form_of(request, p)
@@ -732,8 +743,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     return back(here, error=f"{key} is {' or '.join(allowed)}")
                 if key in settings:
                     settings[key] = str(settings[key]).lower()
-            if current is not None and "send_mailboxes" in data and not settings.get("send_mailboxes"):
-                remove = [*(remove or []), "send_mailboxes"]
+            for key in ("send_mailboxes", "assignees"):
+                if current is not None and key in data and not settings.get(key):
+                    remove = [*(remove or []), key]
+            if (wrong := bad_assignees(settings)) is not None:
+                return back(here, error=wrong)
             owner = str(data.get("belongs") or "")
             if owner in ("me", "team") or owner.startswith("team:"):
                 fields = {"owner_user_id": p.id if owner == "me" else None,
@@ -755,7 +769,18 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 settings["mailbox_id"] = int(str(data["mailbox_id"]).strip())
             if str(data.get("bearer") or "").strip():
                 settings["headers"] = {"Authorization": f"Bearer {str(data['bearer']).strip()}"}
-            problem = await save("freescout_mcp", name, settings, p.id)
+            if data.get("switches") == "1":  # the form was shown with its switches: one that isn't ticked is off
+                settings.update({k: data.get(k) == "on" for k in ("send_replies", "ticket_actions") if current is not None or data.get(k) == "on"})
+            remove = None
+            if "assignees" in data:
+                settings["assignees"] = [x.strip() for x in str(data["assignees"]).split(",") if x.strip()]
+                if (wrong := bad_assignees(settings)) is not None:
+                    return back(here, error=wrong)
+                settings["assignees"] = [int(x) for x in settings["assignees"]]
+                if not settings["assignees"]:
+                    del settings["assignees"]
+                    remove = ["assignees"] if current is not None else None
+            problem = await save("freescout_mcp", name, settings, p.id, remove=remove)
         if problem:
             return back(here, error=problem)
         await test(name)

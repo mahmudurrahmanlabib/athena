@@ -1,3 +1,6 @@
+{% macro evidence_row(e) %}<li>{{ e.claim }}{% if e.source %} <span class="note">{{ '· ' if e.claim }}{{ e.source }}</span>{% endif %}{% if e.link %} <a href="{{ e.link[0] }}" target="_blank" rel="noopener noreferrer">{{ e.link[1] }}</a>{% elif e.left_out %} <span class="note">· link left out</span>{% endif %}{% if e.checked is true %} <span class="chip ok">Checked</span>{% elif e.checked is false %} <span class="chip warn">Not checked</span>{% endif %}</li>{% endmacro %}
+{% macro evidence_fold(d) %}{% set rows = d.evidence|evidence_rows %}
+  {% if rows %}<details class="fold fx-evidence"{% if d.status == 'pending' %} open{% endif %}><summary><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg><span>Evidence ({{ rows|length }})</span><svg class="i chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><ol class="fold-body">{% for e in rows[:5] %}{{ evidence_row(e) }}{% endfor %}</ol>{% if rows|length > 5 %}<details class="fx-evidence-more"><summary>{{ rows|length - 5 }} more</summary><ol class="fold-body" start="6">{% for e in rows[5:] %}{{ evidence_row(e) }}{% endfor %}</ol></details>{% endif %}</details>{% endif %}{% endmacro %}
 <div class="panel">
   <div class="actions" style="margin-top:0">
     {% set no_reply = d.kind == 'no_reply' %}
@@ -10,16 +13,17 @@
     {% if written %}<span class="chip" title="The model that wrote this draft">{{ written }}</span>{% endif %}
     {% if handed %}<span class="chip warn" title="Written by a teammate's own agent outside Athena. Read it as you would a stranger's work.">External agent</span>{% endif %}
     {% if d.case_id %}{% set link = (case_links or {}).get(d.case_id) %}{% if link %}<a class="chip chip-ext" href="{{ link.url }}" target="_blank" rel="noopener" title="{{ link.title }}">{{ link.label }} ↗</a>{% endif %}<a href="/cases/{{ d.case_id }}">{{ d.case_id }}</a>{% endif %}
-    <span class="note">by {{ d.created_by }} · {{ d.created_at.strftime('%Y-%m-%d %H:%M') }} UTC{% if d.confidence is not none %} · confidence {{ '%.0f' % (d.confidence * 100) }}%{% endif %}</span>
+    <span class="note">by {{ d.created_by }} · {{ d.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</span>
   </div>
   {% set gone = (d.meta or {}).get('withdrawn') %}
   {% if gone %}<p class="note"><span class="chip warn">{{ 'Dismissed' if gone.dismissed else 'Withdrawn' }}</span> by {{ gone.by }}{% if gone.at %} · {{ gone.at }}{% endif %}{% if gone.via %} · via {{ gone.via }}{% endif %}: {{ gone.reason }}. Nothing was sent.</p>{% endif %}
   {% if handed %}<p class="note"><b>Handed over by {{ handed.submitted_by_name or handed.submitted_by }}'s agent</b>{% if handed.client %} ({{ handed.client }}){% endif %}. Athena did not check it. Nothing is sent until a person approves.</p>{% endif %}
+  {% set sure = d|confidence_line %}
+  {% if sure %}<p class="note"><b>{{ sure.split(':')[0] }}:</b>{{ sure.split(':', 1)[1] }}</p>{% endif %}
   {% if d.internal_summary %}<p class="note"><b>For the reviewer:</b> {{ d.internal_summary }}</p>{% endif %}
   {% if handed and handed.unconfirmed %}<p class="note"><b>Could not confirm:</b></p><ul class="note">{% for x in handed.unconfirmed %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
   {% if handed and handed.suggested_tags %}<p class="note"><b>Suggested tags:</b> {% for x in handed.suggested_tags %}<span class="chip">{{ x }}</span> {% endfor %}</p>{% endif %}
   {% if handed and handed.suggested_actions %}<p class="note"><b>Suggested next steps</b> (nothing runs them):</p><ul class="note">{% for x in handed.suggested_actions %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
-  {% if d.evidence %}<details class="fold fx-evidence"><summary><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg><span>Evidence ({{ d.evidence|length }})</span><svg class="i chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><ul class="fold-body">{% for item in d.evidence %}{% set e = item|evidence_view %}<li>{% if e.url %}<a href="{{ e.url }}" target="_blank" rel="noopener noreferrer">{{ e.text }}</a>{% else %}{{ e.text }}{% endif %}{% if e.source %} <span class="note">· {{ e.source }}</span>{% endif %}{% if e.checked is true %} <span class="chip ok">Checked</span>{% elif e.checked is false %} <span class="chip warn">Not checked</span>{% endif %}</li>{% endfor %}</ul></details>{% endif %}
   {% set v = d|verification_view %}
   {% if v %}<div class="fx-verification">{% if v.status == 'running' %}<p class="note"><span class="chip">Checking claims…</span></p>
   {% elif v.status == 'not_verified' %}<p class="note"><span class="chip warn">Not verified</span>{% if v.reason %} {{ v.reason }}.{% endif %}{% if v.fallback and v.reason != v.fallback %} ({{ v.fallback }}){% endif %} Check the claims against the evidence yourself.</p>
@@ -40,6 +44,7 @@
     <div class="actions"><button>Save as new revision</button><span class="note">Editing creates r{{ d.revision + 1 }}; approve that one.</span></div>
   </form>
   {% endif %}
+  {{ evidence_fold(d) }}
   {% set issue_card = d.kind in ('dev_issue', 'dev_issue_comment') and d.action and features and features.get('github_drafts') %}
   {% if issue_card %}
   <div class="actions">
@@ -73,5 +78,6 @@
   </div>
   {% else %}
   <pre class="body">{{ d.body }}</pre>
+  {{ evidence_fold(d) }}
   {% endif %}
 </div>

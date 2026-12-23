@@ -19,6 +19,7 @@ from athena.closing import close as close_case
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent, Case, Message
 from athena.db_inbound import WebhookEndpoint
+from athena.identity import CLI
 from athena.redact import redact
 from athena.runtime import Athena
 from athena.secretbox import SecretBox
@@ -42,7 +43,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a.accounts.hasher = FAST
     for email, role in (("ada@example.com", "admin"), ("olga@example.com", "lead"), ("kim@example.com", "engineer"),
                         ("sam@example.com", "engineer")):
-        user, temp = a.accounts.create(email=email, role=role, by="test")
+        user, temp = a.accounts.create(email=email, role=role, by=CLI)
         a.accounts.change_password(user.id, temp, PW)
     products = {p.slug: p.id for p in a.products.all()}
     k, d = a.access.create_team("Klasio squad", by="ada"), a.access.create_team("Dokan crew", by="ada")
@@ -1315,6 +1316,7 @@ def test_settings_webhooks_is_closed_to_those_without_the_connections_permission
 
 
 def test_the_recheck_never_reads_the_helpdesk_for_a_webhook_case_and_never_takes_it_as_gone(athena, client):
+    athena.config.policy.auto_acknowledge = True
     import asyncio
 
     from athena.events import InboundEvent

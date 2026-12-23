@@ -110,7 +110,7 @@ Types: `case.message.received`, `voice.call.completed`, `monitor.alert`, `commun
 
 ## Data model
 
-`customers`, `cases`, `messages`, `events`, `audit_events`, `drafts`, `approvals`, `outbound`, `scheduled_jobs`, `incidents`, `incident_resources`, `dev_issues`, `knowledge` (+ `knowledge_fts` on SQLite), `agent_runs`, `model_calls`, `kv`, `products`, `team_members`, `quest_log`, `schema_migrations`.
+`customers`, `cases`, `messages`, `events`, `audit_events`, `drafts`, `approvals`, `outbound`, `scheduled_jobs`, `incidents`, `incident_resources`, `dev_issues`, `knowledge` (+ `knowledge_fts` on SQLite), `search_docs` (global search; filled by database triggers, + `search_fts` on SQLite), `agent_runs`, `model_calls`, `kv`, `products`, `team_members`, `quest_log`, `schema_migrations`.
 
 All tables are org-scoped where it matters. Knowledge is additionally scoped per customer: an entry with `customer_id` is only ever returned for that customer's cases.
 

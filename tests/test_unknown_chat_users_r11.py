@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from athena.db import Case, DevIssue, Incident
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.tooling import ToolContext
 from athena.web.app import create_app
@@ -31,7 +32,7 @@ def world(tmp_path, monkeypatch):
     athena = Athena(cfg, client=FakeClient([]))
     athena.accounts.hasher = FAST
     for email, role in (("ada@example.com", "admin"), ("kim@example.com", "engineer"), ("sam@example.com", "engineer")):
-        user, temp = athena.accounts.create(email=email, role=role, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, by=CLI)
         athena.accounts.change_password(user.id, temp, PW)
     products = {p.slug: p.id for p in athena.products.all()}
     k = athena.access.create_team("Klasio squad", by="ada")

@@ -137,7 +137,7 @@ services:
       MCP_HOST: 0.0.0.0                            # inside the container only: nothing is published
       MCP_PORT: "8787"
       MCP_ALLOW_PUBLIC_BIND: "1"                   # needed for 0.0.0.0; the compose network is the only way in
-      # FREESCOUT_REPLY_ENABLED stays unset, so freescout-mcp has no tool that emails a customer. Customer replies go out
+      # FREESCOUT_REPLY_ENABLED stays unset here, so this server has no tool that emails a customer. Customer replies go out
       # only after an approval in Athena, through the Admin's `freescout` API connector.
     expose: ["8787"]
     read_only: true

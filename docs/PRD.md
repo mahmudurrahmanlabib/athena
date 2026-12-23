@@ -90,7 +90,7 @@ The agent core is built; what's missing is mostly packaging, UI-based setup, two
 | Telegram (own bot) | athena | Built | Alerts, approve/reject, optional customer chat |
 | Crisp | athena | Partial | Webhook in, operator reply out; no history tool; team has a Crisp MCP repo |
 | Chatwoot | athena | Built | Signed webhook, replies on any Chatwoot channel |
-| FreeScout | athena | Built | API module or freescout-mcp (reply drafts) |
+| FreeScout | athena | Built | API module or freescout-mcp (reply drafts, or sent replies with `send_replies`) |
 | Uptime monitors | athena | Partial | Uptime Kuma, Alertmanager, generic JSON webhook; not bundled |
 | n8n | athena | Partial | Can post to `/api/events`; not bundled; no outbound workflow tools |
 | Change detection | athena | Partial | Built-in `webwatch` page diffs; no changedetection.io integration |
@@ -134,7 +134,7 @@ Routing sends each product, severity or case kind to its own channel.
 
 | Channel | In | Out | New in this PRD |
 | --- | --- | --- | --- |
-| FreeScout | API polling + webhook, or freescout-mcp polling | Thread reply, or a reply draft an agent sends | UI setup; notes and tags through freescout-mcp tools at set levels |
+| FreeScout | API polling + webhook, or freescout-mcp polling | Thread reply; through freescout-mcp a reply draft an agent sends, or the reply itself with `send_replies` | UI setup; notes and tags through freescout-mcp tools at set levels |
 | Crisp | Signed webhook | Operator message | Conversation-history and private-note tools, a catch-up poll for missed webhooks, through Crisp's API or an MCP server, whichever fits best |
 | Chatwoot | Signed webhook | Agent message on the conversation's channel | UI setup |
 | Email | IMAP | SMTP, threaded | UI setup |

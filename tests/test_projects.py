@@ -18,6 +18,7 @@ from athena import access
 from athena.crawl import Crawler, CrawlLimits
 from athena.db import Knowledge, Product
 from athena.db_sources import ProductProposal
+from athena.identity import CLI
 from athena.projects import LogoError, clean_logo, instruction_flags, learning_progress, logo_candidates, logo_url, sanitize_svg, sniff
 from athena.runtime import Athena
 from athena.scope import scope_for
@@ -93,7 +94,7 @@ def with_accounts(tmp_path: Any, monkeypatch: Any, script: list[Any] | None = No
     a.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("nadia@example.com", "lead", "Nadia Karim")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PW)  # type: ignore[union-attr]
     return a
 
@@ -475,8 +476,8 @@ def test_the_logo_route_refuses_paths_outside_the_logo_folder(tmp_path):
 
 def test_admins_choose_who_works_a_project_its_inboxes_and_what_athena_may_send(tmp_path, monkeypatch):
     athena = with_accounts(tmp_path, monkeypatch, team_scope=True)
-    athena.connector_store.create(type="crisp", name="klasio-chat", settings={"website_id": "w-1"}, by="test")
-    athena.connector_store.create(type="freescout", name="desk-mail", settings={"url": "https://help.acme.com", "mailbox_id": 3}, by="test")
+    athena.connector_store.create(type="crisp", name="klasio-chat", settings={"website_id": "w-1"}, by=CLI)
+    athena.connector_store.create(type="freescout", name="desk-mail", settings={"url": "https://help.acme.com", "mailbox_id": 3}, by=CLI)
     p = athena.products.resolve("klasio")
     sam, nadia = user_id(athena, "sam@example.com"), user_id(athena, "nadia@example.com")
     with TestClient(create_app(athena, run_loop=False)) as c:
@@ -523,10 +524,10 @@ def test_adding_a_product_assigns_people_teams_and_inboxes(tmp_path, monkeypatch
     athena = with_accounts(tmp_path, monkeypatch, team_scope=True)
     athena.brain.provider.mark_unavailable("no key")
     serve(athena, site())
-    athena.connector_store.create(type="crisp", name="mobile-chat", settings={"website_id": "w-2"}, by="test")
+    athena.connector_store.create(type="crisp", name="mobile-chat", settings={"website_id": "w-2"}, by=CLI)
     sam, nadia = user_id(athena, "sam@example.com"), user_id(athena, "nadia@example.com")
-    team = athena.access.create_team("Mobile crew", by="test")
-    athena.access.set_members(team.id, [nadia], by="test")
+    team = athena.access.create_team("Mobile crew", by=CLI)
+    athena.access.set_members(team.id, [nadia], by=CLI)
     with TestClient(create_app(athena, run_loop=False)) as c:
         login(c, "ada")
         form = c.get("/projects/new")

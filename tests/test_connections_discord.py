@@ -12,6 +12,7 @@ import pytest
 
 from athena.config import ConnectorConfig
 from athena.connectors import discord_gateway
+from athena.identity import CLI
 from athena.web.connections_discord import settings_from
 from test_connections import build, csrf, person, signed_in
 from test_discord import ALERTS, FORUM, HELP, LEAD, OMAR, TEAM, TOKEN, FakeDiscord
@@ -104,7 +105,7 @@ def test_a_lead_can_set_themselves_but_not_an_admin(tmp_path, monkeypatch, disco
         page = post(c, f"{PAGE}/people", **{f"discord_{ada.id}": OMAR})
         assert athena.accounts.by_chat("discord", OMAR) is None and 'role="alert"' in page
         # nor put the id of somebody mapped already on another account
-        athena.accounts.update(ada.id, by="test", discord_user_id=OMAR)
+        athena.accounts.update(ada.id, by=CLI, discord_user_id=OMAR)
         post(c, f"{PAGE}/people", **{f"discord_{lena.id}": OMAR})
         assert athena.accounts.by_chat("discord", OMAR).id == ada.id
 

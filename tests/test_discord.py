@@ -21,6 +21,7 @@ from athena.connectors.discord import watched_channels
 from athena.connectors.discord_gateway import Gateway
 from athena.connectors.discord_intake import SAME_TALK, SWEEP_EVERY, said
 from athena.db import Approval, AuditEvent, Case, Draft, Message, Outbound
+from athena.identity import CLI
 from athena.redact import forget_url_secrets
 from athena.runtime import Athena
 
@@ -762,8 +763,8 @@ async def test_a_viewer_and_a_person_without_the_product_cannot_approve(tmp_path
     athena, bot, fake = build(tmp_path, features={"discord_bot": True, "accounts": True, "team_scope": True}, products=["Klasio", "Dokan"],
                               channels=[{"id": HELP, "product": "dokan"}])
     for user_id, role in ((OMAR, "viewer"), (PRIYA, "engineer")):
-        user, _ = athena.accounts.create(email=f"{role}@example.com", role=role, name=role.title(), by="test")
-        athena.accounts.update(user.id, by="lead", discord_user_id=user_id)
+        user, _ = athena.accounts.create(email=f"{role}@example.com", role=role, name=role.title(), by=CLI)
+        athena.accounts.update(user.id, by=CLI, discord_user_id=user_id)
     ids = {p.slug: p.id for p in athena.products.all()}
     team = athena.access.create_team("Squad", by="lead")
     athena.access.set_members(team.id, [athena.identity.find_by_chat("discord", PRIYA).id], by="lead")

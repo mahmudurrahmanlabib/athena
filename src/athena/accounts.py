@@ -26,7 +26,18 @@ from . import permissions, totp
 from .db import Database, now
 from .db_accounts import LoginEvent, User, UserSession
 from .db_mcp import OAuthToken as McpToken
-from .identity import CHAT_SURFACES, ROLE_ALIASES, ROLES, Principal, normalize_role, read_only, read_only_words
+from .identity import (
+    ATHENA_YAML,
+    CHAT_SURFACES,
+    GONE_WORDS,
+    ROLE_ALIASES,
+    ROLES,
+    Operator,
+    Principal,
+    normalize_role,
+    read_only,
+    read_only_words,
+)
 from .secretbox import SecretBox
 
 # The most a role may approve (PRD R15, four roles since round 8), as configured in Settings → Roles & permissions
@@ -186,6 +197,8 @@ class Accounts:
         return AccessSettings.model_validate(self.db.kv_get("access", "settings", {}) or {})
 
     def update_settings(self, changes: dict[str, Any], *, by: str) -> AccessSettings:
+        if not isinstance(by, Operator):
+            self.live(by)
         current = self.settings().model_dump()
         unknown = set(changes) - set(current)
         if unknown:
@@ -311,7 +324,7 @@ class Accounts:
                 raise AccountError("no such account")
             role = changes.get("role", u.role)
             from_role, from_level = u.role, effective_level(u.role, u.max_level)
-            if by != "athena.yaml" and self.yaml_locked(u) and (
+            if by is not ATHENA_YAML and self.yaml_locked(u) and (
                     role != u.role or ("max_level" in changes and changes["max_level"] is not None
                                        and int(changes["max_level"]) != from_level)):
                 raise AccountError(yaml_locked_words(u.id))
@@ -361,10 +374,11 @@ class Accounts:
         Otherwise it takes "Manages People" (Settings → Roles & permissions; Leads by default), and whatever that says,
         nobody but an Admin changes an Admin's account, makes anyone an Admin, changes someone above their own role or
         gives a role above their own. Anyone may change their own account, never their role upward (someone who
-        manages People may step down). Athena's own actors (athena.yaml, setup, the CLI) aren't accounts and may."""
-        actor = self.get(by) if by else None
-        if actor is None:
+        manages People may step down). The operator (identity.Operator: athena.yaml, setup, the CLI) may; an account that
+        was deleted or disabled since the request started may not."""
+        if isinstance(by, Operator):
             return
+        actor = self.live(by)
         mine = normalize_role(actor.role)
         if mine == "admin":
             return
@@ -387,6 +401,13 @@ class Accounts:
             raise NotAllowed(f"{label}s can't change the account of someone above their own role: ask an Admin")
         if new is not None and rank.get(new, 0) > rank[mine]:
             raise NotAllowed(f"{label}s can't give a role above their own: ask an Admin")
+
+    def live(self, by: str | None) -> User:
+        """The account `by`, else NotAllowed: one that was deleted or disabled changes nothing any more."""
+        actor = self.get(by) if by else None
+        if actor is None or actor.disabled:
+            raise NotAllowed(GONE_WORDS)
+        return actor
 
     def may_change(self, by: str | None, target: User | None) -> bool:
         """check_actor as a yes or no, for pages that show or hide a control."""
@@ -542,9 +563,9 @@ class Accounts:
                     emails.add(email)
                 added.append(r.id)
         for rid in added:
-            self.db.audit(self.org_id, "athena.yaml", "user.seeded", user_id=rid)
+            self.db.audit(self.org_id, ATHENA_YAML, "user.seeded", user_id=rid)
         for uid, detail in synced:
-            self.db.audit(self.org_id, "athena.yaml", "user.updated", user_id=uid, **detail)
+            self.db.audit(self.org_id, ATHENA_YAML, "user.updated", user_id=uid, **detail)
         self.yaml_ids = frozenset(r.id for r in reviewers)
         return added
 

@@ -11,6 +11,7 @@ from argon2 import PasswordHasher
 from sqlalchemy import select
 
 from athena.db import AuditEvent, Case, Draft
+from athena.identity import CLI
 from athena.runtime import Athena
 from test_approvals_e2e_r9 import posted_replies, signed_in
 from test_freescout_scope_r6 import PW, cases_by_ref, fake, poll, project  # noqa: F401  (fake is a fixture)
@@ -31,10 +32,10 @@ def world(tmp_path, monkeypatch) -> tuple[Athena, str]:
     athena = Athena(make_config(tmp_path, features={"accounts": True, "team_scope": True}, products=["Klasio"]),
                     client=FakeClient([]))
     athena.accounts.hasher = FAST  # type: ignore[union-attr]
-    user, temp = athena.accounts.create(email=ENGINEER, role="engineer", by="test")
+    user, temp = athena.accounts.create(email=ENGINEER, role="engineer", by=CLI)
     athena.accounts.change_password(user.id, temp, PW)
     klasio = next(p.id for p in athena.products.all() if p.slug == "klasio")
-    athena.access.set_user_projects(user.id, [klasio], by="test")
+    athena.access.set_user_projects(user.id, [klasio], by=CLI)
     entry = athena.knowledge.add("Exporting quizzes", "Quiz export is a Pro plan feature. Upgrade under Settings > Billing.",
                                  kind="doc", product_id=klasio, status="verified", created_by="test")
     return athena, entry.id

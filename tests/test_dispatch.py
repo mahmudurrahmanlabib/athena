@@ -17,6 +17,7 @@ async def _case(athena):
 
 
 async def test_customer_reply_needs_approval(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     case_id = await _case(athena)
     d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=case_id))
     assert d.status == "pending"
@@ -49,6 +50,7 @@ async def test_stale_revision_is_rejected(athena):
 
 
 async def test_an_approval_must_name_the_hash_the_reviewer_saw(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     case_id = await _case(athena)
     d = athena.dispatcher.create_draft(kind="reply", body="Hello", case_id=case_id)
     for shown in ("", d.content_hash[:15], "0" * 16):  # none, too short to mean anything, or another text's
@@ -132,6 +134,7 @@ async def test_no_messages_to_closed_cases(athena):
 
 async def test_sending_an_answer_withdraws_the_other_waiting_answers(athena, channel):
     """An AI info_request written before a reviewer's reply went out would answer the customer twice, and contradict it."""
+    athena.config.policy.auto_acknowledge = True
     case_id = await _case(athena)
     asked = athena.dispatcher.create_draft(kind="info_request", body="Could you send ssh -vvv?", case_id=case_id)
     action = athena.dispatcher.create_draft(kind="action", body="restart", case_id=case_id, action={"tool": "noop"})

@@ -21,6 +21,7 @@ from sqlalchemy import select
 
 from athena import ai_connections as ai
 from athena.db import AgentRun, AuditEvent, Case, Draft, Message
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -63,7 +64,7 @@ def build(tmp_path, *, team_ai: bool, script: list[Any] | None = None, team_scop
     a.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("vic@example.com", "viewer", "Vic Viewer")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
     return a
 
@@ -134,7 +135,7 @@ async def test_without_any_ai_the_person_is_told_how_to_connect(tmp_path, clis):
 async def test_the_draft_run_sees_only_the_persons_products(tmp_path, clis):
     """Kim works Klasio only. Her draft run can't read a Dokan case, and drafts on her Klasio case for approval."""
     athena = build(tmp_path, team_ai=True, team_scope=True, products=["Klasio", "Dokan"])
-    kim, _ = athena.accounts.create(email="kim@example.com", role="engineer", name="Kim Lee", by="test")  # type: ignore[union-attr]
+    kim, _ = athena.accounts.create(email="kim@example.com", role="engineer", name="Kim Lee", by=CLI)  # type: ignore[union-attr]
     products = {p.slug: p.id for p in athena.products.all()}
     team = athena.access.create_team("Klasio squad", by="alex")
     athena.access.set_members(team.id, [kim.id], by="alex")

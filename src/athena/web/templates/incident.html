@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{#- One incident: what's affected and the cases on it. Search results open here (web/search_api.py incident_page). -#}
+{% import "_ui.html" as ui %}
+{% block title %}{{ inc.title }}{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Inbox', '/inbox'), ('Incident', none)]) }}{% endblock %}
+{% block content %}
+{{ ui.page_head(inc.title) }}
+<div class="cluster fx-case-chips">
+  <span class="chip mono">{{ inc.id }}</span><span class="chip">{{ inc.status|capitalize }}</span>
+  <span class="chip {{ inc.severity }}">{{ inc.severity.upper().replace('SEV', 'Sev ') }}</span>
+  <span class="chip">First seen {{ (inc.first_seen|string|replace('T', ' '))[:16] }} UTC</span>
+  <span class="chip">Last seen {{ (inc.last_seen|string|replace('T', ' '))[:16] }} UTC</span>
+</div>
+{% if inc.summary %}<div class="panel"><b>Summary</b><pre class="body">{{ inc.summary }}</pre></div>{% endif %}
+<section class="section" aria-labelledby="inc-res">
+  {{ ui.section_head("What's affected", id='inc-res') }}
+  {% if inc.resources %}
+  <ul class="list">
+    {% for r in inc.resources %}<li>{% call ui.row(r.resource, r.last_message or none, icon='alert-triangle') %}{{ ui.tag(r.status|capitalize, 'bad' if r.status == 'down' else 'muted') }}{% endcall %}</li>{% endfor %}
+  </ul>
+  {% else %}<p class="note">Nothing is listed for this incident.</p>{% endif %}
+</section>
+<section class="section" aria-labelledby="inc-cases">
+  {{ ui.section_head("Cases", id='inc-cases') }}
+  {% if inc.linked_cases %}
+  <ul class="list">
+    {% for c in inc.linked_cases %}<li>{% call ui.row(c.title or c.id, c.id, href='/cases/' ~ c.id, icon='inbox') %}{{ ui.tag(c.status|replace('_', ' ')|capitalize, 'muted') }}{% endcall %}</li>{% endfor %}
+  </ul>
+  {% else %}<p class="note">No case is linked to this incident.</p>{% endif %}
+</section>
+{% endblock %}

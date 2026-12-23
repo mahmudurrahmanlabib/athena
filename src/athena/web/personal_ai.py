@@ -16,6 +16,7 @@ Pages (signed in; every POST carries the CSRF token; `back` may send the person 
 - POST /account/ai/antigravity/cancel      stop that sign-in
 - POST /account/ai/{provider}/test         a tiny run with the person's own sign-in
 - POST /account/ai/{provider}/disconnect   forget it (row, encrypted secret and the person's folder for it)
+- POST /account/ai/{provider}/hide|show    leave it out of this person's lists, or put it back; never disconnects it
 - POST /account/ai/use                     what the person's chats use: claude-code | codex (round 8: a person's
                                            chats run only on their own AI; "team" is refused)
 - POST /account/ai/background              "Draft my waiting tickets on my AI" (background_ai) and its daily limit
@@ -23,12 +24,13 @@ Pages (signed in; every POST carries the CSRF token; `back` may send the person 
 - POST /account/ai/check                   the model and effort claim checks on my AI use (check_model, check_effort;
                                            issue #74), for the signed-in person only
 JSON (the person's own only; POST bodies are application/json):
-- GET  /api/me/ai                          allowed, connections (words first, never a secret), use (claude-code,
+- GET  /api/me/ai                          allowed, listed (allowed and not hidden), connections (words first, never a secret), use (claude-code,
                                            codex, or null when none is connected), team (background work), page
 - POST /api/me/ai/claude {token} · /api/me/ai/codex/device · /api/me/ai/codex/cancel · /api/me/ai/codex/key {key}
 - GET  /api/me/ai/codex/device             where Sign in with ChatGPT is (waiting with link and code, connected, …)
 - GET/POST /api/me/ai/antigravity/login · POST /api/me/ai/antigravity/code {code} · /api/me/ai/antigravity/cancel
 - POST /api/me/ai/{provider}/test · /api/me/ai/{provider}/disconnect · /api/me/ai/use {use}
+- POST /api/me/ai/{provider}/hide · /api/me/ai/{provider}/show
 - POST /api/me/ai/background {on, cap}     the same switch and limit; `background` in GET /api/me/ai says today's count
 - POST /api/me/ai/check {model, effort}    the same model and effort for claim checks ("" for the AI's own)
 """
@@ -43,6 +45,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from .. import ai_connections as personal
+from .. import permissions
 from ..profile import ProfileError, get_profile, update_profile
 from . import forms
 
@@ -93,12 +96,16 @@ def view(athena: Athena, p: Principal) -> dict[str, Any]:
         c["tagline"] = TAGLINES[c["provider"]]
     usable = personal.connected(athena.db, p.id)
     allowed = personal.allowed(athena.db)
-    options = [(name, personal.PERSONAL_LABELS[name], name not in usable) for name in allowed]
+    use = personal.preferred(athena, p.id)
+    listed = personal.listed(athena.db, p.id)
+    # The one in use stays a choice while it's hidden: a picker must be able to show what is picked.
+    options = [(name, personal.PERSONAL_LABELS[name], name not in usable) for name in allowed if name in listed or name == use]
     team = team_ai(athena)
     admins = []
     if athena.accounts is not None:
         admins = sorted((u.name or u.email or u.id).strip() for u in athena.accounts.admins())
-    return {"cards": cards, "allowed": allowed, "connected": usable, "use": personal.preferred(athena, p.id),
+    return {"cards": [c for c in cards if not c["hidden"]], "hidden": [c for c in cards if c["hidden"]],
+            "team_choice": athena.background is not None and permissions.allows(p, "settings"), "allowed": allowed, "connected": usable, "use": use,
             "use_options": options, "need_connect": any(o[2] for o in options), "team": team, "admins": admins, "waiting": any(
                 (c.get("login") or {}).get("state") == "waiting" for c in cards), "background": background(athena, p)}
 
@@ -106,8 +113,8 @@ def view(athena: Athena, p: Principal) -> dict[str, Any]:
 def body(athena: Athena, p: Principal) -> dict[str, Any]:
     """GET /api/me/ai."""
     cards = personal.status_for(athena, p.id)
-    return {"allowed": personal.allowed(athena.db), "connections": cards, "connected": personal.connected(athena.db, p.id),
-            "use": personal.preferred(athena, p.id), "team": team_ai(athena), "page": personal.PAGE,
+    return {"allowed": personal.allowed(athena.db), "listed": personal.listed(athena.db, p.id), "connections": cards,
+            "connected": personal.connected(athena.db, p.id), "use": personal.preferred(athena, p.id), "team": team_ai(athena), "page": personal.PAGE,
             "chat_link": personal.CHAT_LINK, "background": background(athena, p)}
 
 
@@ -270,6 +277,23 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         personal.disconnect(athena, p.id, provider, by=p.id)
         return back_to(form, done=f"{provider}-removed", anchor=f"ai-{provider}")
 
+    async def hide_or_show(provider: str, hide: bool, request: Request, p: Principal) -> Response:
+        provider_or_404(provider)
+        form = await form_of(request, p)
+        try:
+            personal.set_hidden(athena.db, p.id, provider, hide, by=p.id, org_id=athena.config.organization_id)
+        except personal.ConnectError as e:
+            return back_to(form, error=str(e), anchor="ai-hidden")
+        return back_to(form, done=f"{provider}-{'hidden' if hide else 'shown'}", anchor="ai-hidden" if hide else f"ai-{provider}")
+
+    @app.post("/account/ai/{provider}/hide", include_in_schema=False)
+    async def ai_hide(provider: str, request: Request, p: Principal = Depends(require)) -> Response:
+        return await hide_or_show(provider, True, request, p)
+
+    @app.post("/account/ai/{provider}/show", include_in_schema=False)
+    async def ai_show(provider: str, request: Request, p: Principal = Depends(require)) -> Response:
+        return await hide_or_show(provider, False, request, p)
+
     # ----- JSON -----------------------------------------------------------------------------------------------------
 
     def refused(e: personal.ConnectError) -> HTTPException:
@@ -395,4 +419,23 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         provider_or_404(provider)
         await json_of(request)
         personal.disconnect(athena, p.id, provider, by=p.id)
+        return body(athena, p)
+
+    @app.post("/api/me/ai/{provider}/hide", tags=["me"])
+    async def api_ai_hide(provider: str, request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        """Leave this AI out of your own lists. It never disconnects it."""
+        return await api_hide_or_show(provider, True, request, p)
+
+    @app.post("/api/me/ai/{provider}/show", tags=["me"])
+    async def api_ai_show(provider: str, request: Request, p: Principal = Depends(require)) -> dict[str, Any]:
+        """Put an AI you hid back in your lists. One an Admin hid for everyone stays hidden (422)."""
+        return await api_hide_or_show(provider, False, request, p)
+
+    async def api_hide_or_show(provider: str, hide: bool, request: Request, p: Principal) -> dict[str, Any]:
+        provider_or_404(provider)
+        await json_of(request)
+        try:
+            personal.set_hidden(athena.db, p.id, provider, hide, by=p.id, org_id=athena.config.organization_id)
+        except personal.ConnectError as e:
+            raise refused(e) from None
         return body(athena, p)

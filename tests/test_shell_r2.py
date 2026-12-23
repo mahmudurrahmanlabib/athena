@@ -10,6 +10,7 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from athena.config import FEATURES
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -26,7 +27,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a = Athena(make_config(tmp_path, features=features, products=["Klasio"]), client=FakeClient([]))
     a.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
     for role in ("admin", "viewer", "engineer"):
-        user, temp = a.accounts.create(email=f"{role}@example.com", role=role, by="test", name=role.title())
+        user, temp = a.accounts.create(email=f"{role}@example.com", role=role, by=CLI, name=role.title())
         a.accounts.change_password(user.id, temp, PW)
     return a
 
@@ -52,11 +53,13 @@ def test_nav_order_puts_chat_under_overview_and_goals_before_settings(athena):
     assert labels[-2] == "Watched pages"
 
 
-def test_one_ask_athena_box_and_a_round_avatar(athena):
+def test_one_search_box_and_a_round_avatar(athena):
     html = client(athena, "admin").get("/").text
     top = html[html.index('<header class="topbar">'):html.index("</header>")]
-    assert 'action="/chat"' in top and 'name="ask"' in top and "Search knowledge" not in top
-    assert top.count("Ask Athena") >= 1 and 'class="btn sm" href="/chat"' not in top  # no second Ask button
+    box = top[top.index("<form"):top.index("</form>")]
+    assert top.count('role="search"') == 1 and 'role="search"' in box and "Search Athena" in box and 'role="combobox"' in box
+    assert " name=" not in box and "GET" not in box  # its words never end up in an address
+    assert 'class="btn sm" href="/chat"' not in top  # asking Athena is the box's last choice, not a second button
     assert 'class="avatar-btn"' in top and 'class="who"' not in top  # the picture only
 
 

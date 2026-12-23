@@ -14,6 +14,7 @@ import athena.tools as tools_mod
 from athena.accounts import AccountError
 from athena.config import ConnectorConfig
 from athena.htmlselect import SelectorError, select
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.watch import validate
 from athena.web.app import create_app
@@ -182,11 +183,11 @@ def test_watched_pages_api_roles(tmp_path, monkeypatch):
     athena.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
     ids = {p.slug: p.id for p in athena.products.all()}
     for email, role in (("kim@example.com", "lead"), ("sam@example.com", "engineer"), ("vic@example.com", "viewer")):
-        user, temp = athena.accounts.create(email=email, role=role, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, by=CLI)
         athena.accounts.change_password(user.id, temp, "correct horse battery staple")
-    team = athena.access.create_team("Klasio", by="test")
-    athena.access.set_members(team.id, ["kim", "sam"], by="test")
-    athena.access.set_products(team.id, [ids["klasio"]], by="test")
+    team = athena.access.create_team("Klasio", by=CLI)
+    athena.access.set_members(team.id, ["kim", "sam"], by=CLI)
+    athena.access.set_products(team.id, [ids["klasio"]], by=CLI)
     athena.watches.add(by="test", url="https://dokan.example.com/changelog", product_id=ids["dokan"])
     with TestClient(create_app(athena, run_loop=False)) as c:
         c.post("/api/auth/login", json={"email": "sam@example.com", "password": "correct horse battery staple"})

@@ -37,7 +37,7 @@ from typing import Any, ClassVar
 
 from sqlalchemy import delete
 
-from .. import chat_intent, ledger
+from .. import chat_intent, evidence, ledger
 from ..db import KV, Case, new_id, now
 from ..products import ProductStore
 from ..redact import redact
@@ -58,7 +58,7 @@ COUNT_WORDS = {
     "approval": "1 approval waiting", "sla_risk": "1 first reply running late", "stalled": "1 case gone quiet",
     "delivery_failed": "1 send failed", "delivery_unknown": "1 send not confirmed", "dev_overdue": "1 engineering update overdue",
     "reminder": "1 reminder due", "agent_failed": "1 case Athena couldn't finish", "handoff": "1 handoff note",
-    "ready_to_close": "1 case ready to close",
+    "ready_to_close": "1 case ready to close", "backup_failed": "1 backup failed",
 }
 CLOSE_KINDS = ("ready_to_close", "shift_start")  # notices with a Close button
 CLOSE_ACTION = "athena_case_close"  # the Close button on a "Ready to close" notice (closing.py): a person closes
@@ -66,6 +66,7 @@ TEACH_ACTION = "athena_teach"  # the Teach Athena button: "<saved answer>" or "<
 TEACH_NS = "chat_answers"  # kv: answers the button can propose, scrubbed, kept TEACH_KEEP
 TEACH_KEEP = timedelta(days=30)
 ASK_COST_PER_DAY = 2.00  # US dollars per person (ask_cost_per_day_usd, features.slack_ask_budget)
+MAX_NOTE = 2000  # characters of the reviewer note on a card: what comes after it has to fit too
 BUTTON_TEXT = 2800  # Slack shows this much text above a button; a longer answer gets its button in a message of its own
 SMALL_TALK = "Hi! Ask me about a case or a product, or try `status`, `inbox` or `approvals`."
 ON_THE_CARD = ("I can't approve or reject from a message. Press **Approve** or **Reject** on the draft's card, so what goes out is "
@@ -207,6 +208,14 @@ class ChatBot(Connector):
     def markup(self, markdown: str) -> str:
         """Athena writes Markdown; turn it into this surface's markup."""
         return markdown
+
+    def plain(self, text: str) -> str:
+        """Untrusted text as words only: escaped, and without this surface's bold, code or link marks (evidence)."""
+        return self.escape(text)
+
+    def web_link(self, url: str, words: str) -> str:
+        """A link evidence.web_link() found safe, in this surface's own markup. It is not passed through markup()."""
+        return f"[{self.plain(words)}]({url})"
 
     # ----- background work: chat surfaces want an answer within seconds ---------------------
 
@@ -405,8 +414,9 @@ class ChatBot(Connector):
     def card_text(self, draft: dict[str, Any]) -> tuple[str, str]:
         """(summary, body) of an approval card, made safe for a team channel."""
         summary = (f"**{self.escape(self.headline(draft))}**\n"
-                   f"Case: {self.escape(private(draft.get('case_title') or draft.get('case_id') or '-'))}\n"
-                   f"Reviewer note: {self.escape(private(draft.get('internal_summary') or '-'))}")
+                   f"Case: {self.escape(evidence.clip(private(draft.get('case_title') or draft.get('case_id') or '-'), 300))}\n"
+                   f"{self.escape(sure) + chr(10) if (sure := evidence.confidence_line(draft)) else ''}"
+                   f"Reviewer note: {self.escape(evidence.clip(private(draft.get('internal_summary') or '-'), MAX_NOTE))}")
         from .. import verification  # it imports the dispatcher, which imports the connectors
 
         if checked := verification.card_line(draft.get("verification")):  # the claim check (features.draft_verification)
@@ -427,6 +437,11 @@ class ChatBot(Connector):
         if note:
             quoted += f"\n_({', '.join(note)}: the console shows the full text)_"
         return self.markup(summary), self.markup(quoted)
+
+    def evidence_block(self, draft: dict[str, Any], limit: int) -> tuple[str, str] | None:
+        """(title, lines) of the strongest evidence, ready to post as it is: after the reply, above the buttons."""
+        shown = evidence.lines(draft.get("evidence"), hide=private, limit=limit, plain=self.plain, link=self.web_link)
+        return (f"Evidence ({evidence.count(draft.get('evidence'))})", "\n".join(shown)) if shown else None
 
     async def decision(self, user: str, verb: str, draft_id: str, revision: int, note: str = "",
                        content_hash: str = "") -> tuple[bool, str]:

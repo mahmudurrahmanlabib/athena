@@ -21,10 +21,13 @@ from urllib.parse import quote, urlparse
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from starlette.types import ASGIApp, Message, Receive, Send
+from starlette.types import Scope as ASGIScope
 
 from .. import permissions
 from ..accounts import REVIEWER_ROLES, ROLE_LABELS, AccountError, NotAllowed, normalize_email, principal_of, user_row
-from ..identity import Principal, read_only, read_only_words
+from ..identity import GONE_WORDS, Principal, read_only, read_only_words
+from ..scope import Scope, scope_for
 from ..secretbox import SecretBoxError
 
 if TYPE_CHECKING:
@@ -38,13 +41,14 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 DURING_CHANGE = {"/api/auth/session", "/api/auth/password", "/api/auth/logout", "/account", "/account/password", "/logout"}
 # The only writes a Viewer may make (round 8: Viewers see everything and change nothing): their own sign-in essentials
 # (sign out, their password, two-factor, an MCP client's sign-in), chatting with Athena (whose tools refuse a Viewer
-# anything that changes something: tools.Toolbox.call), its read-aloud and dictation, and marking their own
-# notifications seen. Every other POST, PUT, PATCH and DELETE is refused in WebAuth.require.
+# anything that changes something: tools.Toolbox.call), its read-aloud and dictation, marking their own notifications
+# seen, and searching (a read; a POST only to keep the words out of addresses). Every other POST, PUT, PATCH and DELETE
+# is refused in WebAuth.require.
 VIEWER_WRITES = frozenset({
     "/api/auth/login", "/api/auth/logout", "/api/auth/password", "/login", "/logout", "/account/password",
     *(f"{base}/{verb}" for base in ("/api/auth/totp", "/account/totp") for verb in ("setup", "enable", "disable")),
     "/oauth/consent", "/api/chat", "/api/chats/messages", "/api/ag-ui", "/api/voice/speak", "/api/voice/transcribe",
-    "/notifications/seen", "/api/me/notifications/seen",
+    "/notifications/seen", "/api/me/notifications/seen", "/api/search",
 })
 LOGIN_ERRORS = {
     "bad_credentials": (401, "Wrong email or password."),
@@ -72,6 +76,65 @@ class Who:
     via: str  # cookie | bearer | basic
     token: str | None = None
     must_change: bool = False
+
+
+class CheckOnArrival:
+    """Ask again who is sending, once a request's whole body is in. A route decides what someone may do before it reads
+    the body, and the sender chooses how long that takes: meanwhile an Admin may have changed their role, taken a
+    permission or a product away, or signed them out. Innermost, so the refusal is an answer like any other."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: ASGIScope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] in SAFE_METHODS:
+            return await self.app(scope, receive, send)
+        answering = False
+
+        async def arriving() -> Message:
+            message = await receive()
+            if message["type"] == "http.request" and not message.get("more_body") and not answering:
+                still = scope.get("state", {}).get("still_allowed")  # set by WebAuth.require; none before it ran
+                if still is not None:
+                    still()
+            return message
+
+        async def sending(message: Message) -> None:
+            nonlocal answering
+            answering = True
+            await send(message)
+
+        await self.app(scope, arriving, sending)
+
+
+def _narrower(before: frozenset[str] | None, now: frozenset[str] | None) -> bool:
+    return now is not None and (before is None or bool(before - now))
+
+
+@dataclass(frozen=True)
+class Reach:
+    """What someone may do at one moment, to tell whether they lost any of it since."""
+
+    role: str
+    max_level: int
+    config: permissions.RoleConfig | None  # None for an Admin, who may do everything
+    scope: Scope
+
+    @classmethod
+    def of(cls, p: Principal) -> Reach:
+        return cls(p.role, p.max_level, permissions.current().get(p.role), scope_for(p))
+
+    def lost_since(self, before: Reach) -> bool:
+        if self.role != before.role or self.max_level < before.max_level:
+            return True
+        if self.config is not None and before.config is not None and (
+                self.config.cap < before.config.cap or any(on and not self.config.perms.get(k) for k, on in before.config.perms.items())):
+            return True
+        was, now = before.scope, self.scope
+        if any(now.levels.get(k, self.max_level) < was.levels.get(k, before.max_level) for k in was.levels.keys() | now.levels.keys()):
+            return True
+        return (not now.everything and (was.everything or bool(was.products - now.products) or (was.unassigned and not now.unassigned))
+                or _narrower(was.inboxes, now.inboxes) or _narrower(was.mailboxes, now.mailboxes))
 
 
 class WebAuth:
@@ -165,7 +228,19 @@ class WebAuth:
             if area is not None and permissions.lacks(who.principal, area):
                 raise HTTPException(403, permissions.only_words(area))
         request.state.who = who
+        if request.method not in SAFE_METHODS and not hasattr(request.state, "still_allowed"):
+            before = Reach.of(who.principal)
+            request.state.still_allowed = lambda: self._still_allowed(request, who.principal.id, before)
         return who.principal
+
+    def _still_allowed(self, request: Request, person: str, before: Reach) -> None:
+        """Refuse a request whose sender may do less than when it started, or is no longer signed in."""
+        who = self.identify(request)
+        if who is None or (who.must_change and request.url.path not in DURING_CHANGE):
+            raise HTTPException(403, GONE_WORDS if self.athena.identity.get(person) is None else
+                                "you were signed out while this was being sent, so nothing was saved: sign in again")
+        if Reach.of(who.principal).lost_since(before):
+            raise HTTPException(403, "what you may do changed while this was being sent, so it stopped: reload the page")
 
     def require_admin(self, request: Request) -> Principal:
         """The Admin pages (People, Settings, connections, Health…): open to those who see every product (Admins,
