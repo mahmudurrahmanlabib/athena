@@ -187,3 +187,18 @@ def test_previews_and_titles():
     assert preview("first line\nsecond\nthird") == "first line … +2 lines"
     assert preview("") == "(no output)"
     assert tool_title("search_knowledge", {"query": "backup quota", "limit": 3}) == 'search_knowledge(query: backup quota, limit: 3)'
+
+
+async def test_the_approve_suggestions_mark_a_reply_that_repeats_internal_knowledge(athena):
+    cases = [(await athena.ingest(message_event(thread=f"t{n}", key=f"m{n}"))).case_id for n in range(3)]  # one reply each
+    listed = athena.dispatcher.create_draft(kind="reply", body="Set memory limit, upload size", case_id=cases[0],
+                                            meta={"internal_list": [{"knowledge_id": "k1", "title": "Ticket note", "labels": ["a"]}]})
+    quoted = athena.dispatcher.create_draft(kind="reply", body="Restart the worker", case_id=cases[1],
+                                            meta={"internal_quote": {"knowledge_id": "k1", "title": "Ticket note"}})
+    plain = athena.dispatcher.create_draft(kind="reply", body="Try clearing the cache", case_id=cases[2])
+    async with running(athena) as (tui, _type, _out):
+        tui.refresh_status()
+        for hints in (dict(tui.status.drafts), {k.split()[0]: v for k, v in tui.status.approvals}):
+            assert "[internal list] Set memory limit" in hints[listed.id]
+            assert "[internal note] Restart the worker" in hints[quoted.id]
+            assert "[internal" not in hints[plain.id]

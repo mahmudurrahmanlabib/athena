@@ -82,7 +82,7 @@ def rules_of(product: Product | None) -> str:
 # with ~~~ (another fence some editors draw as a block), an HTML comment (<!--), which can hide a fence from the
 # person reading the rules, and HTML's own blocks (<pre, <code), which can wrap a fence. One or two backticks are
 # ordinary text.
-_HTML_BLOCK = re.compile(r"<!--|<pre|<code", re.IGNORECASE)
+_HTML_BLOCK = re.compile(r"<!--|</?(?:pre|code)(?=[\s/>]|$)", re.IGNORECASE)  # the tag name ends there: not <preferred date>, <code_name>
 _FENCE_OPEN = re.compile(r" {0,3}```[^`]*")
 _FENCE_CLOSE = re.compile(r" {0,3}```[ \t]*")
 CODE_BLOCK_PROBLEM = ("A code block in these rules isn't written in a way Athena can read, so no wording in them counts as "

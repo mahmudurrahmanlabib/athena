@@ -20,7 +20,7 @@ from .db_inbound import has_reply_channel
 from .db_notices import Notice
 from .helpdesk import ATHENA, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
-from .knowledge import listed_line
+from .knowledge import KnowledgeStore, listed_line, reply_check
 from .policy import Level, Policy
 from .redact import forget_known
 from .scope import Scope, scope_for
@@ -197,15 +197,17 @@ class Dispatcher:
 
     def needs_person(self, d: Draft) -> bool:
         """Whether a person must approve this revision before it goes out: its level under policy, or a reply that
-        repeats a list from an internal note (meta "internal_list", knowledge.reply_check), which a person always reads
-        whatever the policy lets run on its own."""
-        return self.policy.needs_human(d.required_level) or bool((d.meta or {}).get("internal_list"))
+        repeats a list from an internal note (meta "internal_list", knowledge.reply_check) or, after a person's edit, an
+        internal note word for word (meta "internal_quote", edit): a person always reads those, whatever the policy lets
+        run on its own."""
+        meta = d.meta or {}
+        return self.policy.needs_human(d.required_level) or bool(meta.get("internal_list") or meta.get("internal_quote"))
 
     async def submit(self, draft: Draft) -> Draft:
         """Auto-execute what policy allows; route the rest to reviewers."""
         if not self.policy.needs_human(draft.required_level) and self.needs_person(draft):
             self.db.audit(self.org_id, "athena", "draft.needs_person", draft.case_id, draft_id=draft.id,
-                          revision=draft.revision, reason="internal_list")
+                          revision=draft.revision, reason="internal_quote" if (draft.meta or {}).get("internal_quote") else "internal_list")
         if not self.needs_person(draft):
             try:
                 actor = (self.auto_actor(draft) if self.auto_actor is not None else None) or "policy"
@@ -256,7 +258,7 @@ class Dispatcher:
             if ((case.meta or {}).get("helpdesk_draft") or {}).get("wait") == wait:
                 return None  # one was saved (or is being saved) for this wait already
             owner, thread_ref, connector = case.assignee, case.thread_ref, case.connector
-        if (draft.meta or {}).get("internal_list"):
+        if (draft.meta or {}).get("internal_list") or (draft.meta or {}).get("internal_quote"):
             # It repeats a list from an internal note: someone could send it from FreeScout without the warning a
             # reviewer sees in Athena, so it stays in Athena (once per draft in the audit log, whatever its revisions).
             if not self.db.kv_get(HELPDESK_LIST_SKIP_NS, draft.id):
@@ -351,6 +353,9 @@ class Dispatcher:
                 raise DispatchError("draft not found")
         # A claim check (verification.py) is of one revision's words: the edit says it wasn't checked, not the old result.
         meta = {k: v for k, v in (old.meta or {}).items() if k != "verification"}
+        if old.kind in ANSWER_KINDS and self.config.feature("internal_quote_lists"):
+            meta = {k: v for k, v in meta.items() if k not in ("internal_list", "internal_quote")}
+            meta.update(self._quote_record(body, old.case_id))
         checked = isinstance((old.meta or {}).get("verification"), dict)
         draft = self.create_draft(
             kind=old.kind, body=body, case_id=old.case_id, incident_id=old.incident_id, connector=old.connector,
@@ -366,6 +371,15 @@ class Dispatcher:
                                                                  "reason": "edited", "at": now().isoformat(timespec="seconds") + "Z"}}
             draft = self.get(draft.id) or draft
         return draft
+
+    def _quote_record(self, body: str, case_id: str | None) -> dict[str, Any]:
+        """What an edited reply's new words repeat from internal knowledge (features.internal_quote_lists), for its meta:
+        a list (as reply_check records it), or a note word for word. A person's edit is never refused (edits never
+        were), but either record keeps the reply waiting for a person (needs_person) and shows every approver why."""
+        found, meta = reply_check(KnowledgeStore(self.db, self.org_id), self.config, body, case_id)
+        if found is None:
+            return meta
+        return {"internal_quote": {"knowledge_id": found.entry.id, "title": (found.entry.title or "")[:200]}}
 
     # ----- decisions --------------------------------------------------------------
 

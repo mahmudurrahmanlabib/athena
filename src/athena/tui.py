@@ -100,6 +100,14 @@ def _short(value: Any, width: int = 60) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
+def _draft_hint(d: Any) -> str:
+    """A draft's line in the /approve and /draft suggestions. A reply that repeats internal knowledge says so first, so
+    nobody approves it from the suggestion without knowing (knowledge.listed_line has the full line)."""
+    meta = d.meta or {}
+    mark = "[internal note] " if meta.get("internal_quote") else "[internal list] " if meta.get("internal_list") else ""
+    return f"{d.kind} · L{d.required_level} · {mark}{_short(d.internal_summary or d.body, 50)}"
+
+
 def tool_title(name: str, tool_input: dict[str, Any], width: int = 90) -> str:
     args = ", ".join(f"{k}: {_short(v, 40)}" for k, v in tool_input.items())
     return f"{name}({_short(args, max(10, width - len(name) - 2)) if args else ''})"
@@ -265,9 +273,8 @@ class Tui:
         seen = {c.id for c in cases}
         self.status = _Status(
             attention=len(cases) + len(incidents),
-            drafts=[(d.id, f"{d.kind} · L{d.required_level} · {_short(d.internal_summary or d.body, 50)}") for d in drafts],
-            approvals=[(f"{d.id} {d.revision} {short_hash(d.content_hash)}",
-                        f"{d.kind} · L{d.required_level} · {_short(d.internal_summary or d.body, 50)}") for d in drafts],
+            drafts=[(d.id, _draft_hint(d)) for d in drafts],
+            approvals=[(f"{d.id} {d.revision} {short_hash(d.content_hash)}", _draft_hint(d)) for d in drafts],
             cases=[(c.id, f"[{c.severity}] {_short(c.title, 50)}") for c in cases + [c for c in recent if c.id not in seen]],
         )
 

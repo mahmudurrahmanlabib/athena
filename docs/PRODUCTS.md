@@ -60,7 +60,7 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
 
 - `search_knowledge` returns them marked internal, with a note.
 - Voice answers (`search_product_knowledge`) leave them out.
-- `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry. A link the entry also has is left out of the draft's count, so a reply that links the same public doc as a ticket note is not refused for the link (issue #88). Any other link in the draft counts as words, so internal text can't hide in an address. In the entry, every link breaks the run: two short phrases around different links don't join into one quote. Athena reads the draft and the entry as written, tags and all. With `internal_quote_lists` on it also reads both with HTML tags, `&nbsp;` and zero-width characters taken out, and refuses when either reading repeats the entry, so wrapping words in `<...>` hides nothing.
+- `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry. A link the entry also has is left out of the draft's count, so a reply that links the same public doc as a ticket note is not refused for the link (issue #88). Any other link in the draft counts as words, so internal text can't hide in an address. In the entry, every link breaks the run: two short phrases around different links don't join into one quote. Athena reads the draft and the entry as written, tags and all. With `internal_quote_lists` on it also reads both as an HTML channel shows them (tags read as spaces, entities such as `&nbsp;`, `&#160;` and `&lt;` decoded) and as a plain-text channel shows them, each time with unicode spaces read as a space and invisible characters (zero-width, soft hyphen, direction marks) taken out, and refuses when any reading repeats the entry. So tags, entities and invisible characters around or inside words hide nothing. These readings only add refusals. With the flag off a draft dressed that way is checked as written, as before the flag: that is unchanged, not a new gap. A reply a person edits is checked again (see below).
   Three more things don't count as a quote, each only for the words it covers (the rest of the draft is still checked):
   - words an **earlier reply on the same case** already sent to this customer, when Athena has that reply's text. The
     helpdesk isn't asked (issue #179). This one has no flag: the customer already has those words from the team;
@@ -73,17 +73,25 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
   - with `internal_quote_lists` on, a **short list of labels**, such as the field names of a settings form in the order
     the panel shows them (issue #179). Athena takes the whole run of words the draft and the entry share, as far as it
     goes both ways, and lets it through only when all of it lies inside one list of the entry. How the draft lays the
-    labels out doesn't matter (commas, "and", bullets, backticks, bold, HTML); HTML tags are read as spaces on both
-    sides, but only to let a list through: a draft whose words as written repeat the entry outside a list is still
-    refused. In the entry, a list is items split by exactly one comma, semicolon or pipe, or by a line break and a bullet
-    (`- `, `* `, `+ `, `•`, nested or not), so the cells of a one-row table count too. Sentence punctuation, a bare line
-    break or a table row edge ends it. Every item is one to three words, with no article, pronoun, auxiliary or
+    labels out doesn't matter (commas, "and", bullets, backticks, bold, HTML). The exception is judged in each reading
+    on its own, and the extra readings only ever add refusals: a draft that repeats the entry outside a list in any
+    reading is refused. In the entry, a list is items split by exactly one comma, semicolon or pipe, or by a line break
+    and a bullet (`- `, `* `, `+ `, `•`, nested or not), so the cells of a one-row table count too. Sentence
+    punctuation, a bare line break or a table row edge ends it. After the last separator one "and" or "or" may join a
+    final item; a second one ends the list, so "a, b and c" is a list and "a, b and c and d" runs past it. A list has
+    at most 12 items; a longer one is read as the entry's prose. Every item is at most three words, with no article, pronoun, auxiliary or
     negation ("the worker", "we restarted", "do not"), no digit, and none of password, passwd, pass, pin, token,
     secret, key, login, credential or auth (`upload_max_filesize` is fine). A run that reaches one word past the list
     into the entry's prose is refused. Such a reply **always waits for a person**, whatever the policy (audited as
     `draft.needs_person`, reason `internal_list`), auto-send never sends it, and every approval card shows "Repeats a
-    list from an internal note: <entry title>" (the title on one line, at most 80 characters). With `helpdesk_drafts`
-    on it isn't saved as a FreeScout draft, where someone could send it without that line.
+    list from an internal note: <entry title> (<every label>)" (the title on one line, at most 80 characters). The
+    approver sees every label the reply repeats, never a shortened list: a reply that would need more than 20 labels,
+    or a label longer than 80 characters, is refused instead. With `helpdesk_drafts` on it isn't saved as a FreeScout
+    draft, where someone could send it without that line.
+- **A person's edit is checked again** (with `internal_quote_lists` on). The new words get the list line when they
+  pass through a list and lose it when they don't. An edit that repeats an internal note word for word is kept, since
+  a person wrote it, but it can't go out without a person either: it waits for approval whatever the policy, and every
+  card shows "Repeats an internal note word for word: <entry title>".
 - The refusal names the entry and says how the draft repeats it (word for word, as a list that runs on into the note's
   own words, or as a list whose items hold numbers or credential words). It shows the draft's words, never the note's. With both flags off it reads as it did before them.
 
