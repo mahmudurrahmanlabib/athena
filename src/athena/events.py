@@ -401,7 +401,9 @@ class Intake:
                                    author=str((p.get("customer") or {}).get("name") or ""), url=str(p.get("reply_to") or ""),
                                    body=body.rsplit("\n\n[", 1)[0])
         elif self.config.proactive.new_message_alerts and now() - written <= NEW_MESSAGE_AGE and (created or reopened or waits_again or spoke_up) \
-                and not p.get("bring_in"):  # issue #180: what the bring-in reads is old news, however recently it was stored
+                and (not p.get("bring_in") or spoke_up):
+            # Issue #180: what the bring-in reads is old news, however recently it was stored, unless it is the
+            # customer's first word after the bring-in (a pass finishing a case can read it before the poll does).
             what = "New" if created else ("Customer came back" if reopened else "Customer replied")
             excerpt = " ".join(body.split())
             excerpt = excerpt[:300] + ("…" if len(excerpt) > 300 else "")

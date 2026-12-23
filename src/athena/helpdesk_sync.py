@@ -1277,6 +1277,13 @@ def _after_bring_in(athena: Athena, brought: BringInResult) -> None:
                     retry_in_minutes=BUSY_RETRY // 60)
 
 
+def _bring_in_waits(athena: Athena) -> bool:
+    """Whether the bring-in was put off until later (FreeScout asked to slow down, or another one was running): a
+    mailbox's first bring-in waits for that too."""
+    due = athena.db.kv_get(NS, "bring_in_due")
+    return due is not None and time.time() < float(due)
+
+
 def _bring_in_due(athena: Athena) -> bool:
     due = athena.db.kv_get(NS, "bring_in_due")
     return due is not None and time.time() >= float(due)
@@ -1308,7 +1315,7 @@ def tick(athena: Athena) -> str | None:
     if athena.db.kv_get(NS, "daily") != now().date().isoformat():
         task = asyncio.create_task(daily(athena))
         state = "started"
-    elif _open_tickets(athena) and (due := _first_bring_in_due(athena)):
+    elif _open_tickets(athena) and not _bring_in_waits(athena) and (due := _first_bring_in_due(athena)):
         task = asyncio.create_task(first_bring_in(athena, due))
         state = "bringing in"
     elif _open_tickets(athena) and _bring_in_due(athena):

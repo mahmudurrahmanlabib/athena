@@ -202,7 +202,8 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
                      + (f" · {synced['closed']} closed" if synced.get("closed") else "")
                      + (f" · {synced['brought_in']} open tickets brought in" if synced.get("brought_in") else "")
                      + (f" · {synced['left']} left for the next pass" if synced.get("left") else "")
-                     + (f" · {synced['errors']} couldn't be read" if synced.get("errors") else ""))
+                     + (f" · {synced['errors']} couldn't be read" if synced.get("errors") else "")
+                     + (" · FreeScout asked Athena to slow down: open tickets are brought in later" if synced.get("slowed") else ""))
             _row(g, "Daily helpdesk check", "Athena's record against FreeScout", "OK", "ok", poll=words,
                  test=ago_iso(synced.get("at"), at))
         else:

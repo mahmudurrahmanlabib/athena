@@ -2505,6 +2505,8 @@ def test_a_daily_check_freescout_asked_to_slow_down_leaves_the_bring_in_for_late
     last = asyncio.run(helpdesk_sync.daily(athena))
     assert fake.calls[-1].url.path == f"/api/conversations/{first}"  # no listing for the bring-in after it
     assert (last["errors"], last["sync_errors"], last["bring_in_errors"]) == (1, 1, 0) and last["slowed"]
+    [row] = [r for g in health.collect(athena)["groups"] for r in g["rows"] if r["title"] == "Daily helpdesk check"]
+    assert "slow down: open tickets are brought in later" in row["poll"]  # Health says why nothing came in
     due = athena.db.kv_get(helpdesk_sync.NS, "bring_in_due")
     assert due is not None and due > time.time() + helpdesk_sync.BUSY_RETRY - 60
     monkeypatch.setattr(FakeFreeScout, "__call__", plain)  # FreeScout answers as usual again, ten minutes later
@@ -2636,3 +2638,67 @@ def test_not_found_cases_left_undecided_by_a_429_are_read_first_next_time(tmp_pa
     fake.calls.clear()
     asyncio.run(sync(athena, pace=0, limit=2))
     assert fake.reads() == [gone, busy]  # neither was decided, so both are first in line
+
+
+# ----- round 8: the customer's new word alerts whichever pass reads it first (item 2); F1's wait holds at first (item 3) --
+
+
+def new_message_alerts(athena) -> list[str]:
+    athena.config.proactive.new_message_alerts = True
+    sent: list[str] = []
+
+    async def notify_team(text: str, **kw: Any) -> None:
+        if kw.get("kind") == "new_message":
+            sent.append(text)
+
+    athena.dispatcher.notify_team = notify_team  # type: ignore[method-assign]
+    return sent
+
+
+@pytest.mark.parametrize("first", ["finishing pass", "poll"])
+def test_a_new_message_on_a_half_built_case_alerts_once_whichever_pass_reads_it_first(tmp_path, monkeypatch, fake, first):
+    athena, case_id = half_built(tmp_path, monkeypatch, fake)
+    sent = new_message_alerts(athena)
+    thread(fake, 11, "customer", minutes_ago=1)  # the customer writes again, after the bring-in
+    fake.convs[11]["updatedAt"] = at(1)
+    waited_out(athena)
+    if first == "poll":
+        poll(athena)
+        bring(athena)
+    else:
+        bring(athena)
+        poll(athena)
+    assert inbound(athena, case_id) == 3
+    assert len(sent) == 1 and "Customer replied" in sent[0]
+
+
+def test_a_finishing_pass_that_reads_only_old_messages_sends_no_alert(tmp_path, monkeypatch, fake):
+    athena, case_id = half_built(tmp_path, monkeypatch, fake)
+    sent = new_message_alerts(athena)
+    waited_out(athena)
+    bring(athena)
+    assert inbound(athena, case_id) == 2 and sent == []
+
+
+def test_after_a_429_the_first_bring_in_of_a_mailbox_waits_too(tmp_path, monkeypatch, fake):
+    athena = taken_in(tmp_path, monkeypatch, fake)  # its mailboxes were never swept
+    plain = FakeFreeScout.__call__
+
+    def slow(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append(request)
+        return httpx.Response(SLOW_DOWN[0], headers=SLOW_DOWN[1], content=SLOW_DOWN[2])
+
+    monkeypatch.setattr(FakeFreeScout, "__call__", slow)
+    asyncio.run(helpdesk_sync.daily(athena))
+    monkeypatch.setattr(FakeFreeScout, "__call__", plain)
+    fake.calls.clear()
+
+    async def ticked() -> str | None:
+        state = helpdesk_sync.tick(athena)
+        if (task := helpdesk_sync._DAILY.get(str(athena.config.data_dir))) is not None:
+            await task
+        return state
+
+    assert asyncio.run(ticked()) is None and fake.calls == []  # not before the ten minutes are up
+    athena.db.kv_set(helpdesk_sync.NS, "bring_in_due", time.time() - 1)
+    assert asyncio.run(ticked()) == "bringing in" and any(r.url.path == "/api/conversations" for r in fake.calls)
