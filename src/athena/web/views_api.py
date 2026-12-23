@@ -365,7 +365,8 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                                           any(k["internal"] for k in knowledge)),
                                          ("It cites knowledge nobody has verified yet.",
                                           any(k["status"] in ("proposed", "needs_review") for k in knowledge)),
-                                         ((checked or {}).get("warning") or "", bool((checked or {}).get("warning")))) if on],
+                                         ((checked or {}).get("warning") or "", bool((checked or {}).get("warning"))),
+                                         ((checked or {}).get("rules_warning") or "", bool((checked or {}).get("rules_warning")))) if on],
             "verification": checked,
             "scheduled": scheduled,
         }

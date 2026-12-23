@@ -61,6 +61,15 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
 - `search_knowledge` returns them marked internal, with a note.
 - Voice answers (`search_product_knowledge`) leave them out.
 - `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry. A link the entry also has is left out of the draft's count, so a reply that links the same public doc as a ticket note is not refused for the link (issue #88). Any other link in the draft counts as words, so internal text can't hide in an address. In the entry, every link breaks the run: two short phrases around different links don't join into one quote.
+  Three more things don't count as a quote, each only for the words it covers (the rest of the draft is still checked):
+  - wording inside a ``` code block of the **reply rules of the case's product** (below). Another product's rules
+    exempt nothing, and rule text outside a code block exempts nothing (issue #177);
+  - words an **earlier reply on the same case** already sent to this customer, when Athena has that reply's text. The
+    helpdesk isn't asked (issue #179);
+  - a **short list** in the draft: the matched words are only items of one to three words separated by commas, such as
+    the field names of a settings form in the order the panel shows them. A 12-word sentence with commas is still a
+    quote (issue #179).
+- The refusal names the repeated words, so the writer can see what to reword.
 
 MCP imports only call tools their server marks `readOnlyHint`. For a tool that isn't marked, a lead must check it and set `settings.read_only_confirmed: true`. The tool's answer can be a JSON list of documents (`title`, and one of `body`, `content`, `text` or `markdown`, plus `url` or `id`), or a single text.
 
@@ -150,7 +159,7 @@ What uses the applied settings today:
 | Setting | Used by |
 |---|---|
 | Acknowledgment template | That product's auto-acknowledgments |
-| Tone, signature, brief | Every run that may draft for one of the product's cases (see below) |
+| Tone, signature, brief, reply rules | Every run that may draft for one of the product's cases (see below) |
 | Brief, categories, tone, signature | The `get_product` tool, for a question about the product itself |
 | SLAs | Stored for the per-product SLAs in Phase 4 |
 | Watched pages, monitors | Stored for `webwatch` and monitoring setup in Phase 3 |
@@ -175,9 +184,40 @@ alike. This needs no feature flag, and it does not need `get_product` or a learn
 - A brief longer than 6,000 characters is cut at a line, and the model is told to search the knowledge for the rest.
 - Nothing is appended to a draft by code: the draft a person approves is the text that goes out.
 
+### Reply rules
+
+A product's reply rules are the team's standing instructions for every reply on it: no apologies, how an update request
+is worded, the closing policy. They need no feature flag.
+
+- **Who writes them.** A Lead or Admin who can see the product, directly: on its page (Reply rules), with
+  `PUT /api/products/{id}/rules`, or with `athena product rules <slug> --file rules.md` (`-` reads standard input;
+  `--as <person>` names who made the change, else the audit says `cli`). Anyone who can see the product reads them
+  (`GET /api/products/{id}/rules`, the page, `athena product rules <slug>`). A Lead narrowed to some products can't
+  read or change another's.
+- **Up to 8,000 characters.** Every save is audited (`product.rules_changed`) and the text it replaces is kept: the
+  last 10 versions, with who saved them and when. Put one back on the page, or with `--previous` and `--restore N`.
+- **Learning never changes them.** An onboarding proposal has no reply rules, and approving one leaves them as they are.
+- **How Athena reads them.** They go into the `<product_voice>` block of every run that may draft for the product's
+  cases, and into `get_case`'s `product_voice.rules`, as the team's instructions that come before the learned style.
+- **Approved wording.** Text inside ``` code blocks in the rules is wording the team approved for customers. The
+  internal-quote guard lets a draft on that product repeat it, even when an internal note says the same.
+- **The claim check reads them** (with `draft_verification` on): broken rules are listed apart from the claims, as
+  `rule_violations`, with the rule, the words that break it and a note. The reviewer sees them on every card. A broken
+  rule never blocks a person's approval and doesn't lower the confidence, but it keeps the draft from going out on its
+  own (auto-send), and so does a check that didn't read the rules.
+- A product with no rules is worked exactly as before.
+
+### Tone and sign-off
+
+A Lead or Admin can also change a product's tone and sign-off directly, on its page (Tone and sign-off) or with
+`PUT /api/products/{id}/voice` (`{tone?, signature?}`; a field left out stays as it is). It is saved at once and audited
+(`product.voice_changed`, with the earlier values), with no approval draft and no "I now own support" notice, and
+nothing else about the product changes. Tone holds up to 1,000 characters, the sign-off 300; a proposal's tone may now
+be as long.
+
 ## API
 
-All endpoints need the feature flag. Reading needs a reviewer who can see the product. Changes need a lead (L4).
+All endpoints need the feature flag, except reply rules and voice. Reading needs a reviewer who can see the product. Changes need a lead (L4).
 
 | Method | Path | |
 |---|---|---|
@@ -189,6 +229,9 @@ All endpoints need the feature flag. Reading needs a reviewer who can see the pr
 | POST | `/api/products/{id}/proposal` | `{settings}`: a lead's edit, which replaces the pending proposal |
 | POST | `/api/products/{id}/knowledge/upload` | multipart `file`, `visibility=internal\|public` |
 | GET | `/api/products/{id}/progress` | How far learning is: stage, pages read and skipped, sources, recent activity, flags |
+| GET | `/api/products/{id}/rules` | The reply rules, who saved them, and earlier versions |
+| PUT | `/api/products/{id}/rules` | Leads: `{rules}`, saved at once and audited |
+| PUT | `/api/products/{id}/voice` | Leads: `{tone?, signature?}`, saved at once and audited |
 | PUT | `/api/products/{id}/project` | Admins: `{auto_send?, slack_channel?, brand_guidelines_url?}` |
 | POST | `/api/projects/logo/find` | Leads: `{url, skip?}`, the logo on a brand page as a preview (nothing is stored) |
 

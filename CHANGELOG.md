@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Reply rules per product, and a quote guard that knows lists and earlier replies (issues #177, #179)
+
+- **Reply rules.** Each product has the team's own instructions for every reply on it (`products.reply_rules`, migration `1416_product_reply_rules`), up to 8,000 characters. A Lead or Admin who can see the product writes them directly on its page, with `PUT /api/products/{id}/rules`, or with `athena product rules <slug> --file F` (`--show`, `--previous`, `--restore N`, `--as PERSON`). Every save is audited (`product.rules_changed`) and the last 10 versions are kept. An onboarding proposal never changes them. No feature flag: a product with no rules is worked as before.
+- **Athena follows them.** They go into the `<product_voice>` block and `get_case`'s `product_voice.rules`, as the team's instructions that come before the learned style.
+- **The claim check reads them.** With `draft_verification` on, broken rules come back as `rule_violations`, apart from the claims, and every approval card shows them (console, chat app, Slack, Mattermost, Telegram). A broken rule never blocks a person's approval; it keeps the draft from auto-send, and so does a check that didn't read the rules.
+- **Tone and sign-off saved directly.** A Lead or Admin changes them on the product's page or with `PUT /api/products/{id}/voice`: audited (`product.voice_changed`), no approval draft, no "I now own support" notice, nothing else changed. A proposal's tone may now be 1,000 characters, as long as a saved one.
+- **The internal-quote guard** (`draft_reply`, `draft_resolution`, auto-send, knowledge answers) no longer counts, word for word only: wording in a ``` code block of the case's own product's reply rules, words an earlier reply on the same case already sent, and a short comma-separated list such as a settings form's field names in panel order. A 12-word sentence, commas or not, is still refused, and so is anything another product's rules say. The refusal now names the repeated words.
+
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 
 Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.

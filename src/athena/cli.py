@@ -295,9 +295,9 @@ def cmd_team(args: argparse.Namespace) -> None:
         state = "opted in" if m.opted_in_at else f"setup: {(m.setup or {}).get('step', '-')}"
         print(f"{m.principal_id or '(unlinked)'} · {m.surface} {m.chat_user_id} · {state} · {m.timezone} "
               f"{m.work_start}-{m.work_end} · notify {m.notify_level}{' · paused' if m.paused_until else ''}")
-def _product(args: argparse.Namespace) -> tuple[Any, Any]:
+def _product(args: argparse.Namespace, *, needs_onboarding: bool = True) -> tuple[Any, Any]:
     athena = _athena(args)
-    if not athena.config.feature("product_onboarding"):
+    if needs_onboarding and not athena.config.feature("product_onboarding"):
         sys.exit("Products are off. Turn them on with `features: {product_onboarding: true}` in athena.yaml.")
     if getattr(args, "slug", None) is None:
         return athena, None
@@ -364,6 +364,53 @@ def cmd_product_import(args: argparse.Namespace) -> None:
         except (SourceError, OSError) as e:
             sys.exit(f"{raw}: {e}")
         print(f"{raw}: {entry.id} ({entry.visibility})")
+
+
+def cmd_product_rules(args: argparse.Namespace) -> None:
+    """The team's reply rules for one product: print them, an earlier version, or save new ones. A save is the CLI's
+    own (actor "cli") unless --as names a person; it is audited and the text it replaces is kept."""
+    from . import product_voice
+
+    athena, product = _product(args, needs_onboarding=False)
+    record = product_voice.rules_record(product)
+    if args.previous:
+        if not record["previous"]:
+            sys.exit(f"{product.name} has no earlier reply rules.")
+        for n, old in enumerate(record["previous"]):
+            print(f"--- {n}: saved by {old.get('saved_by') or 'unknown'} {old.get('saved_at') or ''}".rstrip())
+            print(old.get("text") or "(empty)")
+        return
+    if args.file is None and args.restore is None:
+        if not record["rules"]:
+            print(f"{product.name} has no reply rules.", file=sys.stderr)
+            return
+        print(record["rules"])
+        return
+    actor = "cli"
+    if args.actor:
+        person = athena.identity.get(args.actor)
+        if person is None:
+            sys.exit(f"Nobody called '{args.actor}' can sign in here.")
+        actor = person.id
+    if args.restore is not None:
+        if not 0 <= args.restore < len(record["previous"]):
+            sys.exit(f"No earlier version {args.restore}. See `athena product rules {product.slug} --previous`.")
+        text, via = record["previous"][args.restore]["text"], "cli (put back)"
+    else:
+        try:
+            text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        except OSError as e:
+            sys.exit(f"{args.file}: {e}")
+        via = "cli"
+    try:
+        changed = product_voice.save_rules(athena.db, athena.config.organization_id, product.id, text, actor=actor, via=via)
+    except product_voice.VoiceError as e:
+        sys.exit(str(e))
+    if not changed:
+        print(f"{product.name}'s reply rules were already that text.")
+        return
+    print(f"Saved {product.name}'s reply rules ({len(product_voice.rules_of(athena.products.get(product.id)))} characters). "
+          f"The earlier text is kept: `athena product rules {product.slug} --previous`.")
 
 
 def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
@@ -665,7 +712,7 @@ def main(argv: list[str] | None = None) -> None:
     k = ev.add_parser("list", help="recent eval cases")
     k.add_argument("--limit", type=int, default=30)
     k.set_defaults(fn=cmd_eval_list)
-    p = sub.add_parser("product", help="products: sources, sync, onboarding (features: product_onboarding)")
+    p = sub.add_parser("product", help="products: sources, sync, onboarding (features: product_onboarding), reply rules")
     prod = p.add_subparsers(dest="product_command", required=True)
     k = prod.add_parser("list", help="products, their sources, and onboarding status")
     k.set_defaults(fn=cmd_product_list)
@@ -691,6 +738,15 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("paths", nargs="+")
     k.add_argument("--public", action="store_true", help="customer-quotable rather than internal")
     k.set_defaults(fn=cmd_product_import)
+    k = prod.add_parser("rules", help="print or save the team's reply rules for a product (Lead or Admin work; audited)")
+    k.add_argument("slug")
+    how = k.add_mutually_exclusive_group()
+    how.add_argument("--show", action="store_true", help="print the rules (the default)")
+    how.add_argument("--file", metavar="F", help="save the rules from this file, or - for standard input")
+    how.add_argument("--previous", action="store_true", help="print the earlier versions, newest first")
+    how.add_argument("--restore", type=int, metavar="N", help="put back earlier version N (0 is the newest)")
+    k.add_argument("--as", dest="actor", help="the person making the change, for the audit log (default: cli)")
+    k.set_defaults(fn=cmd_product_rules)
 
     p = sub.add_parser("sync", help="bring Athena's record in line with another system")
     sync_sub = p.add_subparsers(dest="sync_command", required=True)

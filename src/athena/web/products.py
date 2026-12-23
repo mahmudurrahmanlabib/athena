@@ -7,6 +7,10 @@ AdminProjects, ProductAdd, ProductLearning, ProductHandover).
   the brand page's logo), public and internal sources, settings to start from, inboxes, people and channel. Starting
   creates the product, its sources, and an onboarding run.
 - Learning (`/products/{id}/learning`): real progress from the run's record (pages read, skipped, stages, activity).
+- Reply rules and voice (on the product's page, `/products/{id}/rules` and `/products/{id}/voice`; API
+  `GET|PUT /api/products/{id}/rules`, `PUT /api/products/{id}/voice`): a Lead or Admin saves the team's reply rules,
+  tone and sign-off directly, audited, with no proposal and no notice (product_voice.py). Anyone who can see the product
+  reads them.
 - Review & go live (`/products/{id}/review`): the cited brief, entries to verify, the settings proposal (edit, ask
   Athena for changes, approve as an ordinary L4 draft approval through the Dispatcher), and who works it.
 
@@ -33,7 +37,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .. import access as access_mod
-from .. import permissions
+from .. import permissions, product_voice
 from ..accounts import ROLE_LABELS, AccountError, NotAllowed
 from ..config import Reviewer
 from ..db import Case, Knowledge, Product, now
@@ -227,6 +231,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             **summary(p, entry_counts()),
             "tone": p.tone or "", "signature": p.signature or "", "categories": p.categories or [],
             "settings": p.settings or {}, "brief": p.brief or "", "brief_meta": p.brief_meta or {},
+            "reply_rules": product_voice.rules_record(p),
             "sources": source_rows(athena.sources.list(p.id), athena.sources.page_counts(p.id)),
             "proposal": None if prp is None else {"id": prp.id, "draft_id": prp.draft_id, "settings": prp.settings,
                                                   "note": prp.note, "created_by": prp.created_by,
@@ -698,6 +703,80 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             s.get(Product, p.id).description = line
         athena.db.audit(athena.config.organization_id, r.id, "product.description_changed", product_id=p.id)
         return go(back_to(request, f"/products/{p.id}"), notice="Saved the line about " + (p.name or p.slug) + ".")
+
+    # ----- reply rules, tone and sign-off (issue #177) -----------------------------------------------------------------
+    # Saved directly by a Lead or Admin who can see the product: no proposal, no approval draft, no notice to the team.
+
+    def save_rules(p: Product, text: str, by: str, via: str) -> bool:
+        try:
+            return product_voice.save_rules(athena.db, athena.config.organization_id, p.id, text, actor=by, via=via)
+        except product_voice.VoiceError as e:
+            raise HTTPException(400, str(e)) from e
+
+    def save_voice(p: Product, data: Any, by: str, via: str) -> list[str]:
+        try:
+            return product_voice.save_voice(athena.db, athena.config.organization_id, p.id, actor=by, via=via,
+                                            tone=None if data.get("tone") is None else str(data.get("tone")),
+                                            signature=None if data.get("signature") is None else str(data.get("signature")))
+        except product_voice.VoiceError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.get("/api/products/{product_id}/rules")
+    async def api_rules(product_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """A product's reply rules, who saved them, and the versions they replaced (newest first)."""
+        p = visible(product_id, r)
+        return {"product_id": p.id, **product_voice.rules_record(athena.products.get(p.id) or p)}
+
+    @app.put("/api/products/{product_id}/rules")
+    async def api_save_rules(product_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        p = visible(product_id, r)
+        lead(r)
+        changed = save_rules(p, str(payload.get("rules") or ""), r.id, "api")
+        return {"product_id": p.id, "changed": changed, **product_voice.rules_record(athena.products.get(p.id) or p)}
+
+    @app.put("/api/products/{product_id}/voice")
+    async def api_save_voice(product_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
+        """Tone and sign-off, saved directly. A field left out stays as it is."""
+        p = visible(product_id, r)
+        lead(r)
+        changed = save_voice(p, payload, r.id, "api")
+        now_p = athena.products.get(p.id) or p
+        return {"product_id": p.id, "changed": changed, "tone": now_p.tone or "", "signature": now_p.signature or ""}
+
+    @app.post("/products/{product_id}/rules", include_in_schema=False)
+    async def form_rules(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> RedirectResponse:
+        """Save the rules typed on the product's page, or put back an earlier version (`restore`: its place, 0 newest)."""
+        form = await request.form()
+        check_csrf(r, str(form.get("token") or ""))
+        p = visible(product_id, r)
+        lead(r)
+        back = back_to(request, f"/products/{p.id}") + "#rules-h"
+        restore = str(form.get("restore") or "")
+        if restore:
+            earlier = product_voice.rules_record(p)["previous"]
+            if not restore.isdigit() or int(restore) >= len(earlier):
+                return go(back, error="That earlier version isn't kept any more.")
+            text, via, done = earlier[int(restore)]["text"], "console (put back)", "Put back the earlier reply rules."
+        else:
+            text, via, done = str(form.get("rules") or ""), "console", "Saved the reply rules."
+        try:
+            changed = save_rules(p, text, r.id, via)
+        except HTTPException as e:
+            return go(back, error=str(e.detail))
+        return go(back, notice=done if changed else "The reply rules were already that text.")
+
+    @app.post("/products/{product_id}/voice", include_in_schema=False)
+    async def form_voice(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> RedirectResponse:
+        form = await request.form()
+        check_csrf(r, str(form.get("token") or ""))
+        p = visible(product_id, r)
+        lead(r)
+        back = back_to(request, f"/products/{p.id}") + "#voice-h"
+        try:
+            changed = save_voice(p, {"tone": form.get("tone"), "signature": form.get("signature")}, r.id, "console")
+        except HTTPException as e:
+            return go(back, error=str(e.detail))
+        return go(back, notice="Saved the tone and sign-off." if changed else "Nothing changed.")
 
     # ----- logos ------------------------------------------------------------------------------------------------------
 
@@ -1226,6 +1305,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                     members=members_of(p.id), people=people(), teams=teams(), inboxes=all_inboxes,
                     attached=[i for i in all_inboxes if i["product_id"] == p.id], channels=known_channels(),
                     auto_send_labels=AUTO_SEND_LABELS, kind_labels=KIND_LABELS, kc=knowledge_counts(p.id),
+                    voice_limits={"tone": product_voice.TONE_CHARS, "signature": product_voice.SIGNATURE_CHARS},
                     source_kinds=[(k, KIND_LABELS.get(k, k)) for k in ("website", "docs", "status", "pricing", "changelog", "internal_kb",
                                                                        "marketplace", "github_repo")],
                     flags=athena.onboarding.status(p.id).get("flags") or [], notice=request.query_params.get("notice") or "",

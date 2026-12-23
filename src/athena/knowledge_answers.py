@@ -118,7 +118,7 @@ class KnowledgeAnswers:
         if result.stop_reason != "end_turn" or not text or NO_MATCH in text:
             self._note(case_id, knowledge_id, "no match")
             return None
-        if self.athena.knowledge.internal_quote(text) is not None or self._entry(case_id, knowledge_id) is None:
+        if self.athena.knowledge.internal_quote(text, case_id) is not None or self._entry(case_id, knowledge_id) is None:
             self._note(case_id, knowledge_id, "the text or the entry can't be used")
             return None
         if self._moved_on(case_id, newest):  # it took up to TIMEOUT: a person may have answered or closed it meanwhile

@@ -21,6 +21,7 @@ from sqlalchemy import select
 from .db import Draft, Knowledge, Product, now
 from .db_sources import CRAWLED_KINDS, ProductProposal, ProductSource, SourcePage
 from .policy import Level
+from .product_voice import SIGNATURE_CHARS, TONE_CHARS
 from .projects import host, instruction_flags, short_path
 from .sources import DEFAULT_PAGE_CAPS, SyncReport
 from .tooling import Tool, ToolContext, schema
@@ -46,13 +47,15 @@ MAX_FLAGS = 50
 
 
 class ProductSettingsProposal(BaseModel):
-    """What onboarding proposes for a product. A lead may edit any of it before approving."""
+    """What onboarding proposes for a product. A lead may edit any of it before approving. The product's reply rules are
+    not part of it: a Lead or Admin edits them directly (product_voice.save_rules), and approving a proposal leaves them
+    as they are."""
 
     model_config = ConfigDict(extra="forbid")
 
     description: str = Field("", max_length=2000)
-    tone: str = Field("", max_length=500)
-    signature: str = Field("", max_length=300)
+    tone: str = Field("", max_length=TONE_CHARS)  # the same limit as a tone saved directly (product_voice.save_voice)
+    signature: str = Field("", max_length=SIGNATURE_CHARS)
     categories: list[str] = Field(default_factory=list, max_length=40)
     # minutes to first response and hours to resolution, per severity
     sla: dict[str, dict[str, float]] = Field(default_factory=dict)

@@ -12,6 +12,7 @@
   - Chatwoot: `X-Chatwoot-Signature` with a 5-minute timestamp window, when configured.
   - Monitoring and manual intake: bearer tokens.
   - FreeScout: shared header.
+- **Internal knowledge is never quoted to a customer.** `draft_reply` and `draft_resolution` refuse a draft that repeats 12 words in a row of an internal entry, and auto-send holds one. The only exceptions are the words a public entry of the product, a ``` code block in the case's own product's reply rules, or an earlier reply on the same case already has, and a short comma-separated list; each covers only the words it matches. Reply rules are written only by a Lead or Admin who can see the product, and every change is audited.
 - **Console forms** are behind HTTP Basic auth (per-reviewer tokens) and carry CSRF tokens.
 - **Diagnostics** are read-only and refuse private, loopback, and link-local targets (SSRF guard) unless `diagnostics_allow_private_targets` is set.
 - **CLI model providers** (`claude-code`, `codex`) get only Athena's MCP server, which applies the same gate.

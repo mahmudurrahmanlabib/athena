@@ -105,6 +105,51 @@
         {% else %}<p class="pj-muted">No brief yet. Learning writes one, citing the knowledge behind every line.</p>{% endif %}
       </section>
 
+      {% set rr = p.reply_rules %}
+      <section class="card pj-form-card" aria-labelledby="rules-h">
+        <h2 id="rules-h" class="pj-h">Reply rules</h2>
+        <p class="pj-muted">The team's instructions for every reply on {{ p.name }}. Athena follows them before her learned style, and the claim check flags a reply that breaks one. Wording inside ``` code blocks is approved for customers, so she may quote it even when an internal note says the same.</p>
+        {% if is_lead %}
+        <form method="post" action="/products/{{ p.id }}/rules" class="pj-stack" style="gap:8px">
+          <input type="hidden" name="token" value="{{ csrf }}">
+          <label class="field-label" for="f-rules">Rules</label>
+          <textarea id="f-rules" name="rules" rows="10" maxlength="{{ rr.limit }}" placeholder="One rule per line. Put approved wording in ``` code blocks.">{{ rr.rules }}</textarea>
+          <p class="field-hint">Up to {{ rr.limit }} characters. Saved at once, no approval needed. Learning again never changes them.</p>
+          <div><button>Save the rules</button></div>
+        </form>
+        {% elif rr.rules %}
+        <pre class="pj-rules">{{ rr.rules }}</pre>
+        {% else %}<p class="pj-muted">No rules yet. A Lead or Admin can add them here.</p>{% endif %}
+        {% if rr.saved_by %}<p class="pj-meta">Last saved by {{ rr.saved_by }}{% if rr.saved_at %}, {{ rr.saved_at.replace('T', ' ') }} UTC{% endif %}.</p>{% endif %}
+        {% if rr.previous %}
+        <details>
+          <summary>Earlier versions ({{ rr.previous|length }})</summary>
+          {% for old in rr.previous %}
+          <div class="pj-stack" style="gap:4px">
+            <p class="pj-meta">Saved by {{ old.saved_by or 'unknown' }}{% if old.saved_at %}, {{ old.saved_at.replace('T', ' ') }} UTC{% endif %}</p>
+            <pre class="pj-rules">{{ old.text or '(empty)' }}</pre>
+            {% if is_lead %}<form method="post" action="/products/{{ p.id }}/rules"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="restore" value="{{ loop.index0 }}"><button class="sm ghost">Put this version back</button></form>{% endif %}
+          </div>
+          {% endfor %}
+        </details>
+        {% endif %}
+      </section>
+
+      {% if is_lead %}
+      <section class="card pj-form-card" aria-labelledby="voice-h">
+        <h2 id="voice-h" class="pj-h">Tone and sign-off</h2>
+        <form method="post" action="/products/{{ p.id }}/voice" class="pj-stack" style="gap:8px">
+          <input type="hidden" name="token" value="{{ csrf }}">
+          <label class="field-label" for="f-tone">Tone</label>
+          <textarea id="f-tone" name="tone" rows="3" maxlength="{{ voice_limits.tone }}">{{ p.tone }}</textarea>
+          <label class="field-label" for="f-signature">Sign-off</label>
+          <input type="text" id="f-signature" name="signature" value="{{ p.signature }}" maxlength="{{ voice_limits.signature }}">
+          <p class="field-hint">Saved at once, with no approval draft and no notice to the team.</p>
+          <div><button>Save tone and sign-off</button></div>
+        </form>
+      </section>
+      {% endif %}
+
       {% if p.onboarded_at and p.settings.sla %}
       <section class="card pj-form-card" aria-labelledby="applied-h">
         <h2 id="applied-h" class="pj-h">Approved settings</h2>
@@ -116,7 +161,7 @@
           <li><span class="k">Watched pages</span><span class="v">{{ (p.settings.watched_pages or [])|length }}</span></li>
           {% if p.tone %}<li><span class="k">Tone</span><span class="v">{{ p.tone }}</span></li>{% endif %}
         </ul>
-        <p class="pj-meta">Approved {{ p.onboarded_at.replace('T', ' ') }} UTC. To change them, learn again and approve the new proposal.</p>
+        <p class="pj-meta">Approved {{ p.onboarded_at.replace('T', ' ') }} UTC. To change them, learn again and approve the new proposal. Tone and sign-off can also be edited above.</p>
       </section>
       {% endif %}
 

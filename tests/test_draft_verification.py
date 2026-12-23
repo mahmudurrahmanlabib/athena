@@ -552,3 +552,61 @@ async def test_a_check_is_left_out_of_the_adoption_run_counts(tmp_path):
     await draft(athena, await new_case(athena))
     assert len(runs(athena)) == 1 and runs(athena)[0].error  # a failed check isn't counted as failed AI work either
     assert adoption(athena, now() - timedelta(days=1), now() + timedelta(minutes=1))["ai"]["runs"] is None
+
+
+# ----- the product's reply rules (issue #177) ------------------------------------------------------------------------------
+
+RULE = "Never promise a refund before billing confirms it."
+RULED = json.dumps({"claims": json.loads(CLEAN)["claims"],
+                    "rule_violations": [{"rule": RULE, "quote": "A refund is on its way", "note": "Billing hasn't confirmed one."}]})
+KEPT = json.dumps({"claims": json.loads(CLEAN)["claims"], "rule_violations": []})
+
+
+async def ruled_case(athena: Athena) -> str:
+    from athena import product_voice
+
+    product_voice.save_rules(athena.db, "default", athena.products.resolve("Klasio").id, f"- {RULE}", actor="lead", via="test")
+    return (await athena.ingest(message_event("The quiz shows last week's questions.", product="Klasio"))).case_id
+
+
+async def test_a_broken_reply_rule_is_shown_to_the_reviewer_and_never_blocks_approval(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    athena = build(tmp_path, verifier=[response(text_block(RULED))], products=["Klasio"])
+    channel = athena.connectors.get("desk")
+    d = await draft(athena, await ruled_case(athena))
+    task = str(athena.verifier.client.requests[-1]["messages"])
+    assert "<team_rules>" in task and RULE in task and "rule_violations" in task
+    found = d.meta["verification"]
+    assert found["rules_checked"] is True and found["rule_violations"][0]["rule"] == RULE
+    assert "breaks 1 of the team's reply rules" in found["rules_warning"] and d.confidence == 0.9  # advice, not a penalty
+    assert audits(athena, "draft.verified")[0].detail["rule_violations"] == 1
+    assert "Breaks the team's rules: “Never promise a refund" in verification.card_line(d)
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        page = c.get(f"/drafts/{d.id}", auth=("agent", "agent-token")).text
+        assert "Reply rules:" in page and RULE in page and "Billing hasn&#39;t confirmed one." in page
+        rows = c.get("/api/approvals", auth=("agent", "agent-token")).json()
+    [row] = [x for x in rows["drafts"] if x["id"] == d.id]
+    assert row["verification"]["rule_violations"][0]["quote"] == "A refund is on its way"
+    assert any("reply rules" in w for w in row["warnings"])
+    sent = await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)
+    assert sent.status == "sent" and [x.body for x in channel.sent if x.draft_id == d.id] == [BODY]
+
+
+async def test_a_reply_that_keeps_the_rules_says_so_and_no_rules_means_no_rule_check(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    athena = build(tmp_path, verifier=[response(text_block(KEPT)), response(text_block(CLEAN))], products=["Klasio", "Dokan"])
+    kept = (await draft(athena, await ruled_case(athena))).meta["verification"]
+    assert kept["rules_checked"] is True and kept["rule_violations"] == [] and "rules_warning" not in kept
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        rows = c.get("/api/approvals", auth=("agent", "agent-token")).json()["drafts"]
+    assert rows[0]["verification"]["rules_checked"] is True
+    other = await athena.ingest(message_event("Second question", product="Dokan", thread="t2", key="m2"))
+    plain = (await draft(athena, other.case_id)).meta["verification"]
+    assert plain["status"] == "verified" and "rules_checked" not in plain
+    assert "<team_rules>" not in str(athena.verifier.client.requests[-1]["messages"])
+
+
+async def test_a_checker_that_ignores_the_rules_leaves_the_reply_not_verified(tmp_path):
+    athena = build(tmp_path, verifier=[response(text_block(CLEAN))], products=["Klasio"])
+    d = await draft(athena, await ruled_case(athena))
+    assert d.meta["verification"]["status"] != "verified" and d.status == "pending"

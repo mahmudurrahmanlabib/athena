@@ -630,3 +630,26 @@ def test_the_word_lists():
     assert matches(PROMISE, "Wait 5 minutes, then refresh the page.") == []
     assert matches(PROMISE, "Clear the cache in Settings.") == []
     assert matches(PROMISE, "on March 3") == ["on March 3"]
+
+
+# ----- the product's reply rules (issue #177) ------------------------------------------------------------------------------
+
+
+async def test_a_reply_that_breaks_or_skipped_the_reply_rules_waits_for_a_person(tmp_path):
+    from athena import product_voice
+
+    athena = build(tmp_path, checked=False)
+    product_voice.save_rules(athena.db, "default", klasio(athena), "Never promise a date.", actor="lead", via="test")
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena), evidence=[kb(athena)])
+
+    def checked_as(**check: Any) -> Draft:
+        with athena.db.session() as s:
+            row = s.get(Draft, d.id)
+            row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, **PASSED_CHECK, **check}}
+        return athena.dispatcher.get(d.id)  # type: ignore[return-value]
+
+    skipped = verdict(athena, checked_as())
+    assert skipped.reason == "reply_rules" and "didn't read them" in skipped.detail
+    broken = verdict(athena, checked_as(rules_checked=True, rule_violations=[{"rule": "Never promise a date.", "quote": "by Friday"}]))
+    assert broken.reason == "reply_rules" and "Never promise a date." in broken.detail
+    assert verdict(athena, checked_as(rules_checked=True, rule_violations=[])).plan is not None

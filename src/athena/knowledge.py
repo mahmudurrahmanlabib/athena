@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import column, false, func, or_, select, table, text
 
-from .db import Database, Knowledge, Product, now
+from .db import Case, Database, Knowledge, Message, Product, now
 from .db_everyday import KnowledgeVersion
+from .product_voice import approved_wording
 from .products import product_named
 
 VISIBILITIES = ("public", "internal")
@@ -103,6 +105,92 @@ def _draft_words(pieces: list[tuple[str, str]], shared: set[str]) -> list[str]:
 def _grams(words: list[str]) -> set[str]:
     n = INTERNAL_QUOTE_WORDS
     return {" ".join(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+
+def _text_grams(body: str, shared: set[str]) -> set[str]:
+    """Every run of words in a text the draft may repeat (a public entry, an earlier reply, approved wording): each
+    stretch between its links, and its words with the links the draft shares skipped, as the draft's are read."""
+    pieces = _pieces(body)
+    out: set[str] = set()
+    for run in (*_entry_runs(pieces), _draft_words(pieces, shared)):
+        out |= _grams(run)
+    return out
+
+
+# A list of labels (issue #179). A reply that names the fields of a settings form in the order the panel shows them
+# repeats any internal note that lists them the same way, yet quotes nothing: they are words the customer sees on their
+# own screen. A matched run is let through when, in the draft, it is only a comma-separated list of short items.
+LIST_ITEM_WORDS = 3
+_LIST_JOINERS = frozenset(("and", "or"))
+
+
+def _raw_words(text_: str) -> tuple[list[str], list[str]]:
+    """A draft's words, lower-cased, and what stands between each word and the next."""
+    found = list(_WORD.finditer(text_))
+    return [m.group().lower() for m in found], [text_[a.end():b.start()] for a, b in zip(found, found[1:], strict=False)]
+
+
+def _only_a_list(words: list[str], gaps: list[str], start: int) -> bool:
+    """Whether the run of words from `start` is a comma-separated list of items of one to LIST_ITEM_WORDS words and
+    nothing else: between two words there is only a space or a comma, and "and"/"or" may open an item. A sentence with
+    commas has a longer stretch between two of them, or other punctuation, and stays a quote."""
+    items: list[list[str]] = [[words[start]]]
+    for k in range(start, start + INTERNAL_QUOTE_WORDS - 1):
+        gap = gaps[k].strip()
+        if gap == ",":
+            items.append([])
+        elif gap:
+            return False
+        items[-1].append(words[k + 1])
+    if len(items) < 2:
+        return False
+    return all(len(item[1:] if len(item) > 1 and item[0] in _LIST_JOINERS else item) <= LIST_ITEM_WORDS for item in items)
+
+
+def _lists(text_: str) -> Callable[[str], bool]:
+    """For a draft: whether a matched run is, everywhere the draft has it, only a list of short items."""
+    words, gaps = _raw_words(text_)
+    n = INTERNAL_QUOTE_WORDS
+    at: dict[str, list[int]] = {}
+    for i in range(len(words) - n + 1):
+        at.setdefault(" ".join(words[i:i + n]), []).append(i)
+
+    def listed(gram: str) -> bool:
+        places = at.get(gram)
+        return bool(places) and all(_only_a_list(words, gaps, i) for i in places)
+    return listed
+
+
+def _words_of(grams: set[str], words: list[str]) -> str:
+    """The draft's words that the matched runs cover, as the stretches they make in the draft (at most two)."""
+    n = INTERNAL_QUOTE_WORDS
+    covered = [False] * len(words)
+    for i in range(len(words) - n + 1):
+        if " ".join(words[i:i + n]) in grams:
+            covered[i:i + n] = [True] * n
+    stretches: list[str] = []
+    i = 0
+    while i < len(words):
+        if covered[i]:
+            j = i
+            while j < len(words) and covered[j]:
+                j += 1
+            stretches.append(" ".join(words[i:j]))
+            i = j
+        else:
+            i += 1
+    if not stretches:  # every run went through a link the draft shares: show one run as it matched
+        return sorted(grams)[0]
+    shown = " … ".join(f"\u201c{x[:300]}\u201d" for x in stretches[:2])
+    return shown + (f" and {len(stretches) - 2} more" if len(stretches) > 2 else "")
+
+
+@dataclass(frozen=True)
+class InternalQuote:
+    """An internal entry a customer-facing text repeats, and the repeated words as the text has them."""
+
+    entry: Knowledge
+    words: str
 
 
 class KnowledgeError(ValueError):
@@ -426,17 +514,33 @@ class KnowledgeStore:
         self._index(s, entry)
         return live.version + 1
 
-    def internal_quote(self, text_: str) -> Knowledge | None:
-        """The internal entry a customer-facing text repeats word for word, if any (INTERNAL_QUOTE_WORDS in a row).
-        A link the entry also has doesn't count: linking the same public doc as a ticket note is not quoting it. Nor do
-        words a verified public entry of the same product has too: an internal proposal that repeats our public docs must
-        not stop every reply that says the same."""
+    def internal_quote(self, text_: str, case_id: str | None = None) -> Knowledge | None:
+        """The internal entry a customer-facing text repeats word for word, if any (internal_match)."""
+        found = self.internal_match(text_, case_id)
+        return found.entry if found is not None else None
+
+    def internal_match(self, text_: str, case_id: str | None = None) -> InternalQuote | None:
+        """The internal entry a customer-facing text repeats word for word (INTERNAL_QUOTE_WORDS in a row), with the
+        repeated words, or None. A matched run of words doesn't count when:
+        - it is a link the entry also has: linking the same public doc as a ticket note is not quoting it (#88);
+        - a verified public entry of the entry's product has it too: an internal proposal that repeats our public docs
+          must not stop every reply that says the same;
+        - (with `case_id`) it lies inside a ``` code block of the reply rules of the case's product: wording the team
+          approved for customers (#177). Another product's rules exempt nothing;
+        - (with `case_id`) an earlier reply stored on the case already sent it to this customer (#179). Only replies
+          whose text Athena has count; the helpdesk isn't asked;
+        - in the text, it is only a comma-separated list of short items, such as the field names of a settings form
+          (#179).
+        Each exception covers only the runs it matches: the rest of the text is still checked."""
         pieces = _pieces(text_)
         links = {value for kind, value in pieces if kind == "u"}
         everything = _grams(_draft_words(pieces, set()))  # no shared link: every link read as words
         if not everything:
             return None  # fewer words than a run, even with every link read as words
+        listed: Callable[[str], bool] | None = None
         with self.db.session() as s:
+            public: dict[tuple[str | None, frozenset[str]], set[str]] = {}
+            on_case: dict[frozenset[str], set[str]] = {}
             stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.visibility == "internal",
                                            Knowledge.status.in_(("verified", "proposed", "needs_review")))
             for entry in s.scalars(stmt):
@@ -445,8 +549,22 @@ class KnowledgeStore:
                 shared = links & {value for kind, value in entry_pieces if kind == "u"}
                 grams = _grams(_draft_words(pieces, shared)) if shared else everything
                 quoted = {g for run in _entry_runs(entry_pieces) for g in _grams(run) if g in grams}
-                if quoted and not quoted <= self._public_grams(s, entry.product_id, shared):
-                    return entry
+                if not quoted:
+                    continue
+                # Everything below is read only once a reply matched an internal entry, and once per set of shared links.
+                key = frozenset(shared)
+                if (entry.product_id, key) not in public:
+                    public[(entry.product_id, key)] = self._public_grams(s, entry.product_id, shared)
+                quoted -= public[(entry.product_id, key)]
+                if quoted and case_id:
+                    if key not in on_case:
+                        on_case[key] = self._case_grams(s, case_id, shared)
+                    quoted -= on_case[key]
+                if quoted:
+                    listed = listed or _lists(text_)
+                    quoted = {g for g in quoted if not listed(g)}
+                if quoted:
+                    return InternalQuote(entry=entry, words=_words_of(quoted, _draft_words(pieces, shared)))
         return None
 
     def _public_grams(self, s: Any, product_id: str | None, shared: set[str]) -> set[str]:
@@ -456,9 +574,23 @@ class KnowledgeStore:
                 Knowledge.org_id == self.org_id, Knowledge.product_id == product_id, Knowledge.status == "verified",
                 Knowledge.customer_id.is_(None), or_(Knowledge.visibility.is_(None), Knowledge.visibility != "internal"))):
             said = qa_parts(body)
-            pieces = _pieces(said[1] if said else body)
-            for run in (*_entry_runs(pieces), _draft_words(pieces, shared)):
-                out |= _grams(run)
+            out |= _text_grams(said[1] if said else body, shared)
+        return out
+
+    def _case_grams(self, s: Any, case_id: str, shared: set[str]) -> set[str]:
+        """Runs of words a draft on this case may repeat: the approved wording in its product's reply rules, and the
+        replies already sent on it whose text Athena has."""
+        case = s.get(Case, case_id)
+        if case is None:
+            return set()
+        out: set[str] = set()
+        product = s.get(Product, case.product_id) if case.product_id else None
+        if product is not None:
+            for wording in approved_wording(product.reply_rules):
+                out |= _text_grams(wording, shared)
+        for body in s.scalars(select(Message.body).where(Message.case_id == case_id, Message.direction == "outbound")):
+            if body:
+                out |= _text_grams(body, shared)
         return out
 
     def set_status(self, entry_id: str, status: str, actor: str) -> Knowledge | None:

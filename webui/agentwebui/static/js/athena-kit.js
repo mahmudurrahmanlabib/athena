@@ -345,12 +345,19 @@ function ClaimCheck({ check, id }) {
   }
   const n = check.counts || {};
   const claims = Array.isArray(check.claims) ? check.claims : [];
+  // The team's reply rules for the product (issue #177): what the checker says the draft breaks. The warning line
+  // itself comes with the draft's warnings; this lists each broken rule. Advice only: approving is still the person's.
+  const broken = Array.isArray(check.rule_violations) ? check.rule_violations : [];
   return html`<section class="ath-sources" aria-labelledby=${`${id}-chk`}>
     <h4 id=${`${id}-chk`} class="cap">Claim check<span class="meta">${n.supported || 0} supported · ${n.unsupported || 0} unsupported · ${n.unverifiable || 0} unverifiable</span></h4>
     ${claims.length > 0 && html`<ul>${claims.map((c, i) => html`<li key=${`c${i}`} class="ath-source">
       <span class=${cx('pill', CLAIM_PILL[c.status] || 'warn')}>${show(c.status)}</span>
       <span class="ath-grow ath-wrapline">${show(c.claim)}${c.note ? html` <span class="meta">${show(c.note)}</span>` : null}</span>
       ${Array.isArray(c.evidence) && c.evidence.length > 0 && html`<span class="tn">evidence ${c.evidence.join(', ')}</span>`}</li>`)}</ul>`}
+    ${broken.length > 0 && html`<p class="meta">Reply rules this draft breaks:</p><ul>${broken.map((v, i) => html`<li key=${`r${i}`} class="ath-source">
+      <span class="pill bad">breaks</span>
+      <span class="ath-grow ath-wrapline">${show(v.rule)}${v.quote ? html` <span class="meta">“${show(v.quote)}”</span>` : null}${v.note ? html` <span class="meta">${show(v.note)}</span>` : null}</span></li>`)}</ul>`}
+    ${check.rules_checked && broken.length === 0 ? html`<p class="meta"><span class="pill ok">Rules kept</span> The team's reply rules were checked too.</p>` : null}
     ${check.by ? html`<p class="meta">Checked by ${show(check.by)}${check.fallback ? ` (the team's checker: ${show(check.fallback)})` : ''}.</p>` : null}
     ${check.same_as_writer ? html`<p class="meta"><span class="pill warn">Same model</span> The model that wrote this draft also checked it.</p>` : null}
   </section>`;
