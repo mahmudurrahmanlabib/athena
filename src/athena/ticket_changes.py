@@ -24,9 +24,16 @@ NOTES = "ticket_notes"  # why part of the request was left out, shown on the dra
 # or a get_case read marker), never what the case holds when the draft is saved; a draft without one never closes.
 # Set by the server alone, kept through edits, not part of the hash.
 SEEN = "ticket_seen"
+# The customer's messages that have no helpdesk thread (a survey rating or comment, a review opt-out, a caller's note;
+# Message.id) the writer was shown whole. FreeScout can't show those, so the close checks them against the case: one
+# that isn't in this list skips it. Kept apart from SEEN, which is matched against FreeScout's threads. Only stored
+# when there is one; a draft without the list had none in front of it.
+SEEN_ROWS = "ticket_seen_rows"
 RUN_READ = "seen_threads"  # ToolContext.extra: case id -> the threads this run was shown
+RUN_ROWS = "seen_rows"  # ToolContext.extra: case id -> the customer messages without a thread this run was shown
 QUEUED_READ = "queued_seen"  # ToolContext.extra of an approved action: what its queued draft_reply was written from
-MARKERS = "read_marker"  # kv namespace: marker -> {case_id, seen, at}
+QUEUED_ROWS = "queued_seen_rows"
+MARKERS = "read_marker"  # kv namespace: marker -> {case_id, seen, rows, at}
 MARKER_PREFIX = "rm_"
 MARKER_SHAPE = re.compile(r"rm_[A-Za-z0-9_-]{16,40}")
 MARKER_DAYS = 7  # long enough for a chat that picks a case up again the next day; get_case gives a new one any time
@@ -135,20 +142,31 @@ def change_line(meta: dict[str, Any] | None) -> str | None:
     return line({KEY: ticket})
 
 
-def ran_read(extra: dict[str, Any], case_id: str | None, seen: list[str] | None) -> None:
-    """A run was shown these helpdesk threads of a case (its case record, or a get_case answer): add them to what the
-    run has read. One record per run (`seen_threads`), shared by all its tool calls (runtime.ask, run_bridge)."""
+def ran_read(extra: dict[str, Any], case_id: str | None, seen: list[str] | None, rows: list[str] | None = None) -> None:
+    """A run was shown these helpdesk threads of a case (its case record, or a get_case answer), and these customer
+    messages without one: add them to what the run has read. One record per run (`seen_threads`, `seen_rows`), shared
+    by all its tool calls (runtime.ask, run_bridge)."""
     if case_id and seen is not None:
         runs = extra.setdefault(RUN_READ, {})
         runs[case_id] = sorted(set(runs.get(case_id) or []) | set(seen))
+        if rows:
+            had = extra.setdefault(RUN_ROWS, {})
+            had[case_id] = sorted(set(had.get(case_id) or []) | set(rows))
 
 
-def run_read(extra: dict[str, Any], case_id: str) -> list[str] | None:
+def run_read(extra: dict[str, Any], case_id: str) -> tuple[list[str] | None, list[str]]:
     seen = (extra.get(RUN_READ) or {}).get(case_id)
-    return sorted(seen) if seen is not None else None
+    return (sorted(seen), sorted((extra.get(RUN_ROWS) or {}).get(case_id) or [])) if seen is not None else (None, [])
 
 
-def new_marker(db: Any, case_id: str, seen: list[str], who: str) -> str:
+def read_meta(seen: list[str] | None, rows: list[str]) -> dict[str, Any]:
+    """What a draft stores of what it was written from: nothing without a record, the rows only when there are some."""
+    if seen is None:
+        return {}
+    return {SEEN: seen, **({SEEN_ROWS: sorted(set(rows))} if rows else {})}
+
+
+def new_marker(db: Any, case_id: str, seen: list[str], who: str, rows: list[str] | None = None) -> str:
     """A read marker for one get_case answer: the server keeps which threads that answer held, under a random name the
     caller hands back with draft_reply or draft_resolution. Only the newest MARKERS_PER_CASE of a case and
     MARKERS_PER_PERSON of one person are kept; the supervisor drops the ones older than MARKER_DAYS (`expire_markers`)."""
@@ -157,7 +175,8 @@ def new_marker(db: Any, case_id: str, seen: list[str], who: str) -> str:
     from .db import KV, now
 
     marker = MARKER_PREFIX + secrets.token_urlsafe(18)
-    db.kv_set(MARKERS, marker, {"case_id": case_id, "seen": sorted(set(seen)), "at": now().isoformat(), "by": who})
+    db.kv_set(MARKERS, marker, {"case_id": case_id, "seen": sorted(set(seen)), **({"rows": sorted(set(rows))} if rows else {}),
+                                "at": now().isoformat(), "by": who})
     with db.session() as s:
         rows = s.execute(select(KV.key, KV.value, KV.updated_at).where(KV.namespace == MARKERS)).all()
         rows.sort(key=lambda r: (r.updated_at, str((r.value or {}).get("at") if isinstance(r.value, dict) else "")), reverse=True)
@@ -181,22 +200,23 @@ def expire_markers(db: Any) -> int:
         return s.execute(delete(KV).where(KV.namespace == MARKERS, KV.updated_at < now() - timedelta(days=MARKER_DAYS))).rowcount or 0
 
 
-def marker_read(db: Any, marker: Any, case_id: str) -> tuple[list[str] | None, str | None]:
-    """The threads a read marker stands for, or None with the reason a close can't use it, in words for the writer."""
+def marker_read(db: Any, marker: Any, case_id: str) -> tuple[list[str] | None, list[str], str | None]:
+    """The threads and customer messages without one a read marker stands for, or None with the reason a close can't
+    use it, in words for the writer."""
     from .db import now
 
     if not isinstance(marker, str) or not MARKER_SHAPE.fullmatch(marker):
-        return None, "that read_marker isn't one get_case gave"
+        return None, [], "that read_marker isn't one get_case gave"
     kept = db.kv_get(MARKERS, marker)
     try:
         fresh = isinstance(kept, dict) and datetime.fromisoformat(str(kept.get("at"))) >= now() - timedelta(days=MARKER_DAYS)
     except ValueError:
         fresh = False
     if not fresh:
-        return None, f"that read_marker is unknown, more than {MARKER_DAYS} days old, or replaced by newer ones"
+        return None, [], f"that read_marker is unknown, more than {MARKER_DAYS} days old, or replaced by newer ones"
     if kept.get("case_id") != case_id:
-        return None, "that read_marker is for another case"
-    return [str(x) for x in kept.get("seen") or []], None
+        return None, [], "that read_marker is for another case"
+    return [str(x) for x in kept.get("seen") or []], [str(x) for x in kept.get("rows") or []], None
 
 
 def asks_tags(meta: dict[str, Any] | None) -> bool:

@@ -43,7 +43,7 @@ def sent(athena, case_id: str, ref: str, at: datetime, kind: str = "reply") -> N
     """A draft Athena delivered, as dispatch records it: the draft, its outbound row and the message share the ref."""
     with athena.db.session() as s:
         d = Draft(case_id=case_id, thread_key=f"{kind}-{ref}", kind=kind, body="We fixed it.", content_hash="x",
-                  connector="helpdesk", status="sent", meta={"emailed": True})
+                  connector="helpdesk", status="sent", meta={})
         s.add(d)
         s.flush()
         s.add(Outbound(draft_id=d.id, idempotency_key=f"{d.id}:r1", connector="helpdesk", status="sent", provider_ref=ref))
@@ -53,7 +53,7 @@ def sent(athena, case_id: str, ref: str, at: datetime, kind: str = "reply") -> N
 
 def blocked(athena, case_id: str) -> bool:
     """Nothing read from the case record may close the ticket: no shown threads, and a reason."""
-    _, _, shown, why = case_read(athena, case_id)
+    _, _, shown, _, why = case_read(athena, case_id)
     return shown is None and why is not None
 
 
@@ -94,7 +94,7 @@ def test_the_note_says_why_and_that_a_person_can_close_it_in_freescout(athena):
     case_id = hold_case(athena, "helpdesk", "11")
     customer(athena, case_id, "101", T)
     notes(athena, case_id)
-    assert case_read(athena, case_id)[3] == OLDER_NOTE
+    assert case_read(athena, case_id)[4] == OLDER_NOTE
     assert "older than the ones shown" in OLDER_NOTE and "close it in FreeScout" in OLDER_NOTE
 
 
@@ -110,7 +110,7 @@ def test_older_rows_that_arent_the_customers_dont_block(athena):
                       external_id="102", created_at=T + timedelta(minutes=2)))
         s.add(Message(case_id=case_id, direction="internal", author="athena", body="Status: active", created_at=T + timedelta(minutes=3)))
     notes(athena, case_id)
-    _, older, shown, why = case_read(athena, case_id)
+    _, older, shown, _, why = case_read(athena, case_id)
     assert why is None and shown is not None and set(older) == {"100", "101", "102"}
 
 
@@ -118,7 +118,7 @@ def test_exactly_thirty_rows_dont_block_and_a_thirty_first_does(athena):
     case_id = hold_case(athena, "helpdesk", "11")
     customer(athena, case_id, "101", T)
     notes(athena, case_id, n=29)
-    _, older, shown, why = case_read(athena, case_id)
+    _, older, shown, _, why = case_read(athena, case_id)
     assert why is None and older == [] and shown is not None and "101" in shown
     notes(athena, case_id, n=1)
     assert blocked(athena, case_id)
@@ -142,7 +142,7 @@ def test_the_check_makes_no_query_beyond_the_read_of_the_case(athena):
     customer(athena, old, "200", T)
     notes(athena, old)
     said = statements(athena)
-    assert case_read(athena, plain)[3] is None
+    assert case_read(athena, plain)[4] is None
     quiet = len(said)
     assert blocked(athena, old)
     assert len(said) - quiet == quiet and not [q for q in said if "from outbound" in q]

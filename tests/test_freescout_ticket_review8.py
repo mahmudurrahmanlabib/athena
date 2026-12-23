@@ -372,7 +372,7 @@ def test_a_run_shown_a_cut_message_has_no_record_to_close_from(tmp_path, monkeyp
     fake.convs[11]["threads"][0]["body"] = "word " * 1400 + "PLEASE DO NOT CLOSE, still broken"
     athena = build(tmp_path, monkeypatch, bring_in=["1", "2"], allow_close_on_send=True)
     poll(athena)
-    _, _, shown, _ = case_read(athena, case_for(athena, "11").id)
+    _, _, shown, _, _ = case_read(athena, case_for(athena, "11").id)
     assert shown is None  # the runs (work_case, draft_for) record nothing to close from
 
 

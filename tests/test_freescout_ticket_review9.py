@@ -56,7 +56,7 @@ def test_thirty_notes_dont_make_an_older_customer_message_read(tmp_path, monkeyp
     out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, ASK))
     got = json.loads(out.content)
     assert "read_marker" not in got and got["ticket_note"] == tools.OLDER_NOTE
-    assert case_read(athena, case_id)[2:] == (None, tools.OLDER_NOTE)  # work_case and draft_for record nothing either
+    assert case_read(athena, case_id)[2::2] == (None, tools.OLDER_NOTE)  # work_case and draft_for record nothing either
     draft_reply(athena, close_ticket=True)
     approve(athena, last_draft(athena))
     assert not closed(fake)
@@ -97,7 +97,7 @@ def test_an_older_customer_message_a_teammate_answered_still_blocks_the_close(tm
     poll(athena)
     case_id = case_for(athena, "11").id
     notes(athena, case_id)
-    _, older, shown, why = case_read(athena, case_id)
+    _, older, shown, _, why = case_read(athena, case_id)
     assert why == tools.OLDER_NOTE and shown is None and str(fake.convs[11]["threads"][0]["id"]) in older
     assert read_marker(athena, case_id) is None
 

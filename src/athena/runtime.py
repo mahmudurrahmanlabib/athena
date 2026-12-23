@@ -88,7 +88,7 @@ from .supervisor import Supervisor
 from .team import TeamDesk
 from .techwatch.runner import TechWatch
 from .tooling import MUTATING_KINDS, Tool, ToolContext
-from .tools import PermissionFn, Toolbox, case_read, case_snapshot, incident_snapshot
+from .tools import PermissionFn, Toolbox, case_read, case_snapshot, incident_snapshot, may_close
 from .upkeep import Upkeep
 from .verification import Verifier
 
@@ -806,11 +806,12 @@ class Athena:
                 return None
             case.needs_attention = False  # claim it; new activity will raise the flag again
             learning = bool((case.meta or {}).get("learning_pending"))
+            connector = case.connector
         run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
-        snapshot, older, shown, _ = case_read(self, case_id)
+        snapshot, older, shown, rows, _ = case_read(self, case_id)
         # Issue 178: the task holds this record whole, so the run was shown every thread in it, and those before it.
-        if shown is not None:  # a record that cuts a message, or misses an unanswered one, records nothing to close from
-            ticket_changes.ran_read(run_ctx.extra, case_id, [t for t in [*older, *shown] if t])
+        if shown is not None:  # a record that cuts a message, or misses an older customer one, records nothing to close from
+            ticket_changes.ran_read(run_ctx.extra, case_id, [t for t in [*older, *shown] if t], self.rows_read(connector, rows))
         if learning:
             reason = "This case is closed. Put on the knowledge hat: capture anything reusable it taught, then stop."
         elif (snapshot["case"]["meta"] or {}).get("awaiting_approval"):
@@ -842,6 +843,11 @@ class Athena:
                     case.meta = {k: v for k, v in (case.meta or {}).items() if k != "learning_pending"}
                     case.needs_attention = False
         return result
+
+    def rows_read(self, connector: str | None, rows: list[str]) -> list[str]:
+        """Issue 178: the customer's messages without a helpdesk thread a run's task shows whole (case_read), kept only
+        where the connection may close its ticket; elsewhere a draft stores nothing new."""
+        return [r for r in rows if r] if any(rows) and may_close(self, connector) else []
 
     def _case_task(self, case_id: str, reason: str, *, snapshot: dict[str, Any] | None = None, work: str = "Proactive work") -> str:
         """What a run on a case is told: the assignment, the case record, the voice the product's team set (its tone,
@@ -892,7 +898,7 @@ class Athena:
             case = s.get(Case, case_id)
             if case is None:
                 return None
-            product_id, wait = case.product_id, _this_wait(case)
+            product_id, wait, connector = case.product_id, _this_wait(case), case.connector
             before = set(s.scalars(select(Draft.id).where(Draft.case_id == case_id)))
             if background:
                 case.needs_attention = False  # claimed, as work_case claims it; new activity raises the flag again
@@ -908,9 +914,9 @@ class Athena:
         else:
             reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
             work = f"Draft requested by {name}"
-        snapshot, older, shown, _ = case_read(self, case_id)
+        snapshot, older, shown, rows, _ = case_read(self, case_id)
         if shown is not None:  # issue 178: as in work_case
-            ticket_changes.ran_read(ctx.extra, case_id, [t for t in [*older, *shown] if t])
+            ticket_changes.ran_read(ctx.extra, case_id, [t for t in [*older, *shown] if t], self.rows_read(connector, rows))
         task = self._case_task(case_id, reason, snapshot=snapshot, work=work)
         if run_env is None:  # the team's AI: Sonnet drafts, Opus takes heavy cases (features.model_routing)
             model_id = self._route(ctx, "draft", case_id, current=model_id) or model_id
