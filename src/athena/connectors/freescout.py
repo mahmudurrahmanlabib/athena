@@ -363,6 +363,7 @@ def live_state(conv: dict[str, Any] | None, turns: list[Turn]) -> dict[str, Any]
 
 @register
 class FreeScout(Connector):
+    backs_off = True
     type = "freescout"
     capabilities = frozenset({"intake", "deliver", "webhook", "tools"})
     adds_signature = True  # the mailbox's signature goes below every reply FreeScout sends

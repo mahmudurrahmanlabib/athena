@@ -277,6 +277,8 @@ With `features: {crisp_history: true}`:
   - `<name>_get_conversation` (L0): a conversation's recent messages, including private notes. Visitor messages are marked untrusted.
   - `<name>_add_note` (L1): a private note only operators see.
 
+**Rate limits.** A website token may make 10,000 requests a day; for a plugin token set `daily_limit` to its quota. An unread chat is read again only when it changed (and every 30 minutes), so a poll a minute costs about 2,900 requests a day however many chats wait. When Crisp or FreeScout answers "too many requests" (429 or 420), Athena stops polling it for as long as it asks, or 1 minute doubling up to 15; a first reply it turned away is tried again, and an approved reply waits for approval again. The team gets an `ops_alert` notice when a helpdesk or chat can't be read for 5 minutes, when it works again, and at 80% of the daily limit (`connection_watch.py`).
+
 **Hugo first** (`hugo: escalations_only` on the connector, off by default; or `{"crisp": {"hugo": "escalations_only"}}`
 in the product's settings when the connector names its `product`). Crisp's AI agent Hugo answers first, and Athena
 doesn't race it for the same chat:

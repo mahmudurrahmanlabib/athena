@@ -14,7 +14,7 @@ Every tick (plain code, no model), for customer cases of `first_reply.products` 
 It is sent through the approval a click makes, recorded as theirs with via "auto_send", so scope, clearance and the audit
 log apply. It needs their own auto-send choice to be on, stops while an Admin has paused auto-send, and never goes to an
 automated sender, to a public thread, twice on a case, or after a teammate answered. One try per case: a failed send is
-reported (delivery_failed) and left to a person.
+reported (delivery_failed) and left to a person. Only "too many requests" is tried again, because nothing was taken.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.first_reply")
 
 FEATURE = "first_reply"
+SLOWED = "slowed"  # the service said "too many requests" and took nothing: it is tried again once the wait is over
 NS = "first_reply"  # "since" -> when it came on; case id -> what was done about its first reply
 
 
@@ -62,7 +63,7 @@ async def tick(athena: Athena, at: datetime | None = None) -> dict[str, int] | N
             .order_by(Case.created_at)))
     stats = {"taken": 0, "sent": 0}
     for case in cases:
-        if athena.db.kv_get(NS, case.id) is not None:
+        if (athena.db.kv_get(NS, case.id) or {"what": SLOWED})["what"] != SLOWED:
             continue
         try:
             took, sent = await _one(athena, case, at)
@@ -122,6 +123,8 @@ async def _one(athena: Athena, case: Case, at: datetime) -> tuple[int, int]:
     profile = get_profile(athena.db, mine.person)
     if profile.auto_send == "off" or not profile.auto_send_permitted or autosend.paused(athena.db):
         return took, 0  # not remembered: turned back on in time, it still goes
+    if conn.slowed():
+        return took, 0
     name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
     text = (mine.chat_text if chat else mine.ticket_text).replace("{customer_name}", name)
     # Remembered before it is sent, so a crash half way can't greet the customer twice.
@@ -133,7 +136,8 @@ async def _one(athena: Athena, case: Case, at: datetime) -> tuple[int, int]:
         sent = await dispatcher.approve(draft.id, mine.person, revision=draft.revision, content_hash=draft.content_hash,
                                         via=AUTO_SEND, note=FEATURE, strict_helpdesk_check=True)
     except DispatchError as e:
-        _done(athena, case, "refused", str(e))
+        # Only a send the service turned away as too many: after any other failure the words may have reached them.
+        _done(athena, case, SLOWED if conn.slowed() and dispatcher.nothing_left(draft.id) else "refused", str(e))
         try:  # it must not wait for approval: by the time someone presses the button, it would be a late greeting
             dispatcher.withdraw(draft.id, actor="athena", code="first_reply", via=FEATURE, reason=f"not sent: {e}",
                                 statuses=("pending", "approved"))

@@ -34,7 +34,7 @@ from urllib.parse import quote
 from ..events import InboundEvent
 from ..policy import Level
 from ..tooling import Tool, ToolContext, schema
-from .base import Connector, Delivery, register
+from .base import Connector, Delivery, SlowDown, register
 
 API = "https://api.crisp.chat/v1"
 log = logging.getLogger("athena.crisp")
@@ -67,6 +67,8 @@ def _at(msg: dict[str, Any]) -> str | None:
 
 # Not something said to the visitor: a private note, "Tyler resolved the chat", a scripted set of choices.
 NOT_WRITTEN = ("note", "event", "picker")
+REREAD_AFTER = 1800  # seconds: an unread chat that didn't change is still read again this often, in case Crisp didn't say
+WEBSITE_TOKEN_DAILY = 10_000  # requests a day for a website token (docs.crisp.chat, Website Token, Limitations)
 FOLLOW_PER_POLL = 10  # chats read per poll to follow what the team did in them
 
 
@@ -124,10 +126,17 @@ class CrispRest:
         return [r.get("details") or r for r in rows if isinstance(r, dict)]
 
 
+def _seen(conv: dict[str, Any]) -> str:
+    """What a chat looked like when it was read. Its `updated_at` is the last message's time, so resolving a chat leaves
+    it as it was: the state counts too."""
+    return f"{conv.get('updated_at') or 0}:{conv.get('state') or ''}"
+
+
 @register
 class Crisp(Connector):
     type = "crisp"
     capabilities = frozenset({"deliver", "webhook"})
+    backs_off = True
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
@@ -138,6 +147,12 @@ class Crisp(Connector):
             self.poll_seconds = float(self.settings.get("poll_seconds", 300))
         self.api = CrispRest(self)
         self._operators: list[dict[str, Any]] | None = None
+        self._unread: dict[str, list[Any]] | None = None  # what the last poll read, saved once its messages are stored
+
+    def daily_limit(self) -> int | None:
+        """A website token has a fixed daily quota; a plugin's own quota differs, so it is set with `daily_limit`."""
+        own = self.setting("daily_limit")
+        return int(own) if own else (WEBSITE_TOKEN_DAILY if self.setting("tier", "plugin") == "website" else None)
 
     def url_for(self, thread_ref: str) -> str | None:
         """The chat in Crisp's operator inbox (round 10, D5): the address the Crisp app itself uses."""
@@ -310,12 +325,17 @@ class Crisp(Connector):
         return [ev] if ev else []
 
     async def poll(self) -> list[InboundEvent]:
-        """Catch up on visitor messages a webhook missed, from the last `catchup_hours` (default 24)."""
+        """Catch up on visitor messages a webhook missed, from the last `catchup_hours` (default 24). An unread chat is
+        read again only when it changed, so chats nobody opens don't use up Crisp's daily quota."""
         if not self.history:
             return []
         since_ms = (time.time() - float(self.setting("catchup_hours", 24)) * 3600) * 1000
         events = []
         hugo = self.hugo_mode == "escalations_only"
+        before: dict[str, list[Any]] = self.cursor("unread_read", {}) or {}
+        marks: dict[str, list[Any]] = {}
+        read: dict[str, list[dict[str, Any]]] = {}  # chats this poll read, so _follow doesn't ask for them again
+        self._unread = None
         for conv in await self.api.unread_conversations():
             session = conv.get("session_id")
             if not session:
@@ -325,15 +345,36 @@ class Crisp(Connector):
             if hugo and not self.escalated_already_had_case(session):
                 events += await self.pickup(session)
                 continue
-            for msg in await self.api.messages(session):
+            # The time of the last message, and how many are unread: a new visitor message always changes the count.
+            changed = [conv["updated_at"], (conv.get("unread") or {}).get("operator")] if conv.get("updated_at") else None
+            last = before.get(session)
+            if changed and last and last[0] == changed and 0 <= time.time() - last[1] < REREAD_AFTER:
+                marks[session] = last
+                continue
+            try:
+                read[session] = await self.api.messages(session)
+            except SlowDown:
+                if not events:
+                    raise
+                self._unread = {**before, **marks}
+                return events  # what was read is kept; the rest waits until Crisp lets Athena back in
+            if changed:
+                marks[session] = [changed, time.time()]
+            for msg in read[session]:
                 if float(msg.get("timestamp") or 0) < since_ms:
                     continue
                 ev = self.event(msg, session)
                 if ev:
                     events.append(ev)
-        return events + await self._follow(since_ms, hugo=hugo)
+        self._unread = marks
+        return events + await self._follow(since_ms, hugo=hugo, read=read)
 
-    async def _follow(self, since_ms: float, *, hugo: bool) -> list[InboundEvent]:
+    async def ingested(self, events: list[InboundEvent]) -> None:
+        if self._unread is not None:
+            self.save_cursor("unread_read", self._unread)
+            self._unread = None
+
+    async def _follow(self, since_ms: float, *, hugo: bool, read: dict[str, list[dict[str, Any]]]) -> list[InboundEvent]:
         """What happened in Crisp itself: a teammate's reply, a resolved chat, and a chat somebody opened (so it is no
         longer unread) without answering. Reads the chats that changed since the last look, then a few open cases it never
         looked at, so an old backlog is worked off over some polls."""
@@ -351,8 +392,11 @@ class Crisp(Connector):
                 Case.source == self.name, Case.thread_ref.is_not(None)).order_by(Case.created_at))}
         waiting = [ref for ref, status in known.items() if status in OPEN_STATUSES]
         seen = dict(self.cursor("followed", {}) or {})
-        rows = [c for c in await self.api.recent_conversations() if c.get("session_id")]
-        todo = [(str(c["session_id"]), c) for c in rows if seen.get(str(c["session_id"])) != c.get("updated_at")
+        try:
+            rows = [c for c in await self.api.recent_conversations() if c.get("session_id")]
+        except SlowDown:
+            return []  # the visitors' messages that were read still go in
+        todo = [(str(c["session_id"]), c) for c in rows if seen.get(str(c["session_id"])) != _seen(c)
                 and (str(c["session_id"]) in waiting or (not hugo and str(c["session_id"]) not in known
                                                          and float(c.get("updated_at") or 0) >= since_ms))]
         listed = {str(c["session_id"]) for c in rows}
@@ -361,14 +405,16 @@ class Crisp(Connector):
         for session, conv in todo[:FOLLOW_PER_POLL]:
             try:
                 conv = conv if conv is not None else await self.api.conversation(session)
-                msgs = await self.api.messages(session)
+                msgs = read[session] if session in read else await self.api.messages(session)
+            except SlowDown:
+                break
             except Exception as e:  # noqa: BLE001 - one chat that can't be read leaves the others
                 log.warning("%s: could not follow chat %s: %s", self.name, session, type(e).__name__)
                 seen[session] = seen.get(session) or 0  # a deleted chat isn't asked for again until it changes
                 continue
             msgs = [m for m in msgs if str(m.get("fingerprint")) not in holding]
             events += self._followed(session, conv, msgs, since_ms, has_case=session in known)
-            seen[session] = conv.get("updated_at") or 0
+            seen[session] = _seen(conv)
         keep = listed | set(waiting)
         self.save_cursor("followed", {k: v for k, v in seen.items() if k in keep})
         return events

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from . import (
     adoption,
     ai_connections,
+    connection_watch,
     freescout_mailboxes,
     freescout_people,
     helpdesk_sync,
@@ -388,6 +389,7 @@ class Athena:
         # so a broken connector or a bad row never silently stops all of Athena's work.
         stats: dict[str, Any] = {}
         ok, ingested = await self._step("polling", lambda: self.poll_connectors(force=force_poll))
+        await self._step("connection_watch", lambda: connection_watch.tick(self))  # a helpdesk Athena can't read
         if ok:
             stats["ingested"] = ingested
         ok, retried = await self._step("intake_retry", self.retry_unprocessed)  # events that failed before (events.py)
