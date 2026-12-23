@@ -118,7 +118,7 @@
           </div>
         </div>
 
-        {% if is_lead %}
+        {% if may_revise %}
         <details class="fold"{% if request.query_params.get('edit') %} open{% endif %}>
           <summary>{{ ui.icon('edit', 16) }}<span>Edit these settings</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
           <form method="post" action="/products/{{ p.id }}/review/settings{{ q }}" class="pj-edit">
@@ -171,7 +171,7 @@
           </form>
           {% else %}<p class="pj-meta">A Lead or Admin approves this. It's waiting in their Approvals.</p>{% endif %}
         </div>
-        {% if is_lead %}
+        {% if may_revise %}
         <details class="fold">
           <summary>{{ ui.icon('message-square', 16) }}<span>Request changes</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
           <form method="post" action="/products/{{ p.id }}/review/changes{{ q }}" class="pj-edit">

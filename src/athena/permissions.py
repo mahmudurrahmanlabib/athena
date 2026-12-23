@@ -1,9 +1,10 @@
 """Roles & permissions (round 9): what a Lead, an Engineer and a Viewer may do, set by an Admin in Settings → Roles &
-permissions. The defaults are round 8's four roles exactly:
+permissions. The defaults:
 
 - Admin:    everything; approves up to L5. Fixed: no setting changes what an Admin may do.
 - Lead:     everything but an Admin's account; approves up to L4.
-- Engineer: only the products an Admin or Lead assigned; works their cases; approves up to L3 there.
+- Engineer: only the products an Admin or Lead assigned; works their cases, looks after those products (knowledge,
+  goals, sources, settings, inboxes); approves up to L3 there.
 - Viewer:   sees everything, changes nothing.
 
 Every check asks here, never a role name: `allows(person, "people")`, `cap(role)`, `opens(person, path)`.
@@ -22,6 +23,10 @@ Guardrails no setting changes (GUARDRAILS, also shown on the page):
 - The athena.yaml reviewers block stays Admin-only (web/config_page.py).
 - Only Admins and Leads lower the approval level of a destructive tool, or have fewer people approve an L5 action
   (tool_levels.py).
+- Only Admins and Leads raise what a product lets Athena send on her own, or lower one of its approval levels, whoever
+  holds "products" (web/products.py, automation/levels.py).
+- Someone who sees only some products never takes an inbox that works for another one (web/products.py), and never
+  changes what counts for every product (web/companions.py, web/routines.py).
 - Nobody approves above L5: a cap is L0–L5.
 - There is always at least one enabled Admin (accounts.Accounts._keep_an_admin).
 
@@ -66,7 +71,8 @@ class Permission:
         return bool(getattr(self, role))
 
 
-# The permission list, from the checks the code makes (one row each on the page). Defaults: round 8's roles.
+# The permission list, from the checks the code makes (one row each on the page). Everything an Engineer holds counts on
+# their own products only.
 PERMISSIONS: tuple[Permission, ...] = (
     Permission("see_all", "Seeing", "Sees every product",
                "Every product, inbox and case, and the Admin pages (People, Settings, Health) to read. Off: only the "
@@ -82,12 +88,12 @@ PERMISSIONS: tuple[Permission, ...] = (
                "only reads.", True, True, False),
     Permission("knowledge", "Looking after Athena", "Adds and verifies knowledge",
                "What they add is verified at once; they verify, edit, place and retire others’ entries. Off: what they "
-               "add waits as a proposal.", True, False, False),
+               "add waits as a proposal.", True, True, False),
     Permission("goals", "Looking after Athena", "Sets goals, routines and watched pages",
-               "A product’s goals, routines and tech watch, and the pages Athena watches.", True, False, False),
+               "A product’s goals, routines and tech watch, and the pages Athena watches.", True, True, False),
     Permission("products", "Looking after Athena", "Adds and edits products",
-               "Adds products and changes their sources, settings, mailboxes, who works them and their auto-send "
-               "allowance.", True, False, False),
+               "Adds products and changes their sources, settings and inboxes. Who works them needs Manages People. "
+               "Only Admins and Leads let Athena send more on her own; anyone with this can turn it down.", True, True, False),
     Permission("people", "Running the team", "Manages People",
                "Invites people, changes their roles, products and approval levels, resets and disables accounts. Never "
                "an Admin’s account, and never above their own role.", True, False, False),
@@ -126,6 +132,8 @@ GUARDRAILS = (
     "The reviewers in athena.yaml (Settings → Configuration) stay Admin-only.",
     "Only Admins and Leads lower the approval level of a destructive tool, or reduce how many people approve an L5 action, "
     "whoever may change settings.",
+    "Only Admins and Leads raise what a product lets Athena send on her own, or lower one of its approval levels.",
+    "Someone who sees only some products never takes an inbox that works for another product.",
     "Nobody approves above L5.",
     "There is always at least one enabled Admin.",
 )
@@ -153,6 +161,11 @@ def defaults() -> dict[str, RoleConfig]:
 
 
 DEFAULTS = defaults()
+# Without accounts nobody is limited to some products and there is no page to turn a permission off, so a reviewer in
+# athena.yaml below L4 doesn't get what an Engineer has on their own products.
+_OWN_PRODUCTS = ("knowledge", "goals", "products")
+WITHOUT_ACCOUNTS = {**DEFAULTS, "engineer": RoleConfig({**DEFAULTS["engineer"].perms, **dict.fromkeys(_OWN_PRODUCTS, False)},
+                                                       DEFAULT_CAPS["engineer"])}
 
 
 def parse(raw: Any) -> dict[str, RoleConfig]:
@@ -226,7 +239,7 @@ class PermissionStore:
         return self._write({**current, **new}, current, actor=actor, action="permissions.updated")
 
     def reset(self, *, actor: Any) -> list[dict[str, Any]]:
-        """Back to the defaults (round 8's four roles). Audited, with what changed."""
+        """Back to the defaults. Audited, with what changed."""
         self._only_admins(actor)
         return self._write(defaults(), self.read(), actor=actor, action="permissions.reset")
 
@@ -290,7 +303,7 @@ _lock = threading.Lock()
 
 
 def use(store: PermissionStore | None) -> None:
-    """Install the store (one Athena per process sets it at startup, as scope.use), or None for the defaults."""
+    """Install the store (one Athena per process sets it at startup, as scope.use), or None without accounts (WITHOUT_ACCOUNTS)."""
     global _store, _cache
     with _lock:
         _store, _cache = store, None
@@ -306,14 +319,14 @@ def current() -> dict[str, RoleConfig]:
     global _cache
     store, cached = _store, _cache
     if store is None:
-        return DEFAULTS
+        return WITHOUT_ACCOUNTS
     if cached is not None and time.monotonic() - cached[0] < TTL:
         return cached[1]
     try:
         config = store.read()
-    except Exception:  # never fail a request over it: the last configuration read, else the defaults
+    except Exception:  # never fail a request over it: the last configuration read, else no more than was sure before
         log.exception("reading the permissions failed")
-        config = cached[1] if cached is not None else DEFAULTS
+        config = cached[1] if cached is not None else WITHOUT_ACCOUNTS
     _cache = (time.monotonic(), config)
     return config
 
@@ -413,13 +426,14 @@ def area_of(path: str) -> str | None:
 
 def opens(who: Any, path: str) -> bool:
     """Whether an Admin page opens for them: they see every product (and with it the Admin pages, read-only unless they
-    may change them), or they hold the permission of the page's area (any of them for a page outside the areas)."""
+    may change them), or they hold the permission of the page's area. A page outside the areas is about the whole
+    install, so looking after some products (goals, products) doesn't open it."""
     if allows(who, "see_all"):
         return True
     area = area_of(path)
     if area is not None:
         return allows(who, area)
-    return any(allows(who, a) for a in AREAS)
+    return any(allows(who, a) for a in ("people", "settings", "connections"))
 
 
 ADMIN_PAGE_ROLES = ("admin", "lead", "viewer")  # web/ui.SettingsLink's default `roles`: the Admin pages

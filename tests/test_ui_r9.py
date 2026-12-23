@@ -16,7 +16,7 @@ from athena.runtime import Athena
 from athena.web import ui
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, engineers_work_cases_only, make_config
 
 PW = "correct horse battery staple"
 FRAME = {"sec-fetch-dest": "iframe"}
@@ -161,9 +161,14 @@ def test_a_settings_page_added_with_one_registration_lands_beside_its_neighbours
         ui.SETTINGS_SECTIONS.pop("r9-sec", None)
 
 
-def test_an_engineer_has_no_settings_home(athena):
+def test_an_engineers_settings_home_lists_only_what_they_look_after(athena):
     user, temp = athena.accounts.create(email="eli@example.com", role="engineer", by=CLI, name="Eli")
     athena.accounts.change_password(user.id, temp, PW)
     with TestClient(create_app(athena, run_loop=False)) as c:
         assert c.post("/api/auth/login", json={"email": "eli@example.com", "password": PW}).status_code == 200
+        home = c.get("/settings", follow_redirects=False)
+        assert home.status_code == 200 and "/settings/projects" in home.text
+        for path in ("/settings/users", "/settings/access", "/settings/connections", "/settings/health", "/settings/roles"):
+            assert f'href="{path}"' not in home.text, path
+        engineers_work_cases_only(athena)
         assert c.get("/settings", follow_redirects=False).status_code == 403

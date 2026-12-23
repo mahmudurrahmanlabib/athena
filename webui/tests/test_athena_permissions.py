@@ -40,6 +40,9 @@ def test_the_default_permissions_show_the_round_8_tabs():
     assert shown({"role": "lead", "can": lead}) == VIEWS
     assert shown({"role": "viewer", "can": viewer}) == VIEWS
     assert shown({"role": "engineer", "can": engineer}) == EVERYONE
+    # an Engineer looks after their own products by default: Products, Watched pages, and Settings, where both live
+    own = {**engineer, "knowledge": True, "goals": True, "products": True}
+    assert set(shown({"role": "engineer", "can": own})) == {*EVERYONE, "projects", "watched", "settings"}
     # an older Athena sends no permissions: the role's round-8 defaults stand in
     assert shown({"role": "engineer"}) == EVERYONE and shown({"role": "viewer"}) == VIEWS
     assert shown(None) == VIEWS  # nobody signed in yet (or Athena off): nothing hidden, as before

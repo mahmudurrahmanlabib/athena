@@ -26,7 +26,7 @@ from athena.scope import scope_for
 from athena.web.app import create_app
 from athena.web.products import web_address
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, engineers_work_cases_only, make_config
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 PW = "correct horse battery staple"
@@ -203,7 +203,8 @@ def test_the_checklist_names_the_busiest_untaught_product(tmp_path, monkeypatch)
     for who in ("ada@example.com", "nadia@example.com"):
         item = next(i for i in checklist(athena, person(athena, who))["items"] if i["key"] == "teach")
         assert item["label"] == "Teach Athena 12 of 13 products (start with Wedocs)" and not item["done"]
-    # Engineers can't add sources: they see what's theirs, not the teach page
+    # whoever can't add sources sees what's theirs, not the teach page
+    engineers_work_cases_only(athena)
     keys = {i["key"]: i for i in checklist(athena, person(athena, "sam@example.com"))["items"]}
     assert "teach" not in keys and keys["knowledge"]["href"] == "/knowledge"
 
@@ -238,6 +239,8 @@ def test_leads_find_the_teach_page_from_products(tmp_path, monkeypatch):
         login(c, "nadia")
         assert 'href="/products/teach"' in c.get("/products").text
         login(c, "sam")
+        assert 'href="/products/teach"' in c.get("/products").text
+        engineers_work_cases_only(athena)
         assert 'href="/products/teach"' not in c.get("/products").text
 
 
@@ -285,8 +288,9 @@ def test_a_bad_address_is_reported_on_its_row_and_the_rest_are_saved(tmp_path, m
     assert athena.sources.list(dokan) == []
 
 
-def test_an_engineer_cannot_open_the_teach_page(tmp_path, monkeypatch):
+def test_an_engineer_without_products_turned_on_cannot_open_the_teach_page(tmp_path, monkeypatch):
     athena = build(tmp_path, monkeypatch)
+    engineers_work_cases_only(athena)
     klasio = pid(athena, "Klasio")
     with TestClient(create_app(athena, run_loop=False)) as c:
         login(c, "sam")

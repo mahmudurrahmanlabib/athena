@@ -576,7 +576,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             raise HTTPException(403, "only an Admin or a Lead can move knowledge between products")
         visible_knowledge(r, entry_id)
         found = athena.products.find(str(payload.get("product_id") or payload.get("product") or ""))
-        if found is None:
+        if found is None or not scope_for(athena.identity.get(r.id) or r).allows_knowledge(found.id):
             raise HTTPException(422, "pick the product it belongs to")
         entry = athena.knowledge.assign(entry_id, found.id, r.id)
         if entry is None:

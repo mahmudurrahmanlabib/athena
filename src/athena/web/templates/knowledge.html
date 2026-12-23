@@ -45,7 +45,7 @@
   {% if panel == 'write' and not products %}
   {{ ui.empty("No products yet", "Knowledge belongs to a product. An admin adds products first.", "layers") }}
   {% elif panel == 'write' %}
-  <p class="muted">{{ 'As a lead, what you save is verified right away and Athena can cite it in the next reply.' if is_lead else 'Anyone can add knowledge. A lead verifies it before Athena relies on it.' }}</p>
+  <p class="muted">{{ 'What you save is verified right away and Athena can cite it in the next reply.' if is_lead else 'Anyone can add knowledge. Someone who verifies knowledge checks it before Athena relies on it.' }}</p>
   <form class="form ev-write" method="post" action="/knowledge/entries">
     <input type="hidden" name="token" value="{{ csrf }}">
     {{ ui.field("Title", "title", required=true, placeholder="Reset a student's password") }}
@@ -86,7 +86,7 @@
       <p class="field-hint">Uploads start internal. Pick “Can be quoted” only for text you would publish.</p>
     </fieldset>
     </div>
-    <div class="ev-form-foot"><span class="meta">{{ 'Files you upload are verified right away.' if is_lead else 'Each file becomes a proposed entry that a lead verifies.' }}</span>
+    <div class="ev-form-foot"><span class="meta">{{ 'Files you upload are verified right away.' if is_lead else 'Each file becomes a proposed entry that someone verifies.' }}</span>
       <a class="btn ghost" href="{{ link() }}">Cancel</a><button class="primary">{{ 'Upload' if is_lead else 'Upload and propose' }}</button></div>
   </form>
   {% else %}
@@ -135,7 +135,7 @@
     <div class="field"><label class="field-label" for="src-schedule">Read it again</label>
       <select id="src-schedule" name="schedule">{% for k, label in schedules %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
     </div>
-    <div class="ev-form-foot"><span class="meta">{{ 'It syncs as soon as you add it.' if is_lead else 'A lead approves a new source before its first sync.' }}</span>
+    <div class="ev-form-foot"><span class="meta">{{ 'It syncs as soon as you add it.' if is_lead else 'Someone who verifies knowledge approves a new source before its first sync.' }}</span>
       <a class="btn ghost" href="{{ link() }}">Cancel</a><button class="primary">{{ 'Add and sync' if is_lead else 'Propose source' }}</button></div>
   </form>
   {% else %}
@@ -154,10 +154,10 @@
 
   {%- set titles = {'all': ('Recently changed', 'The newest entries first. Search to find anything else.'),
                     'verified': ('Verified', 'Athena relies on these and cites them by id.'),
-                    'proposed': ('To review', 'Athena and your team proposed these. ' ~ ('Verify what is right, edit what is close, reject the rest.' if is_lead else 'A lead verifies each one before Athena relies on it.')),
+                    'proposed': ('To review', 'Athena and your team proposed these. ' ~ ('Verify what is right, edit what is close, reject the rest.' if is_lead else 'Someone who verifies knowledge checks each one before Athena relies on it.')),
                     'internal': ('Internal only', 'They help the team and Athena understand a problem. Never quoted to customers.'),
                     'sources': ('Sources', 'Athena re-reads each source on its schedule. A re-sync keeps every entry’s id, so citations stay valid.'),
-                    'unassigned': ('Unassigned', 'Only Admins see these. Pick the product each belongs to; until then Athena doesn’t search or cite it.')} %}
+                    'unassigned': ('Unassigned', 'Only people who see every product see these. Pick the product each belongs to; until then Athena doesn’t search or cite it.')} %}
   <div class="spread ev-list-head">
     <div><h2 id="list-title" class="ev-h2">{{ 'Results for “' ~ q ~ '”' if q and tab != 'sources' else ('One entry' if one else titles[tab][0]) }}</h2><p class="meta">{{ 'The entry you opened.' if one else titles[tab][1] }}</p></div>
     <span class="meta cluster">{% if q and tab != 'sources' %}<a class="btn sm ghost" href="{{ kb_url(tab, none, none, none, false) }}">{{ ui.icon('x', 14) }}Clear search</a>{% elif one %}<a class="btn sm ghost" href="{{ '/project?to=' ~ (kb_product.id|urlencode) ~ '&next=/knowledge' if kb_product else kb_url(tab) }}">Show all entries</a>{% endif %}{% if tab == 'sources' %}{{ sources|length }} source{{ '' if sources|length == 1 else 's' }}{% else %}{{ rows|length }} shown{% if not q %} of {{ counts[tab] }}{% endif %}{% endif %}</span>
@@ -231,7 +231,7 @@
           <label><input type="radio" name="visibility" value="public"{% if (e.visibility or 'public') == 'public' and not r.locked %} checked{% endif %}{% if r.locked %} disabled{% endif %}><span>Can be quoted to customers</span></label>
           <label><input type="radio" name="visibility" value="internal"{% if e.visibility == 'internal' or r.locked %} checked{% endif %}><span>Internal only</span></label>
         </div>
-        <p class="field-hint">{% if will_propose %}A lead verifies your change. Until then the current version stays live, and the id stays {{ e.id }}.{% else %}The id stays {{ e.id }}, so replies that already cite it keep working.{% endif %}</p>
+        <p class="field-hint">{% if will_propose %}Someone who verifies knowledge checks your change. Until then the current version stays live, and the id stays {{ e.id }}.{% else %}The id stays {{ e.id }}, so replies that already cite it keep working.{% endif %}</p>
         {% if r.history|length > 1 %}
         <details class="fold"><summary>{{ ui.icon('history', 16) }}<span>Version history</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
           <div class="fold-body"><ol class="ev-history">
@@ -267,7 +267,7 @@
           {% if s.saved %}<p class="ev-entry-note{% if s.saved.failed %} warn{% endif %}">{{ s.saved.text }}{% if s.saved.url %} (<a href="{{ s.saved.url }}" target="_blank" rel="noopener">pull request</a>){% endif %}</p>{% endif %}
         </div>
         <div class="ev-entry-end"><div class="ev-actions">
-          {% if is_lead and s.pending %}
+          {% if is_lead and s.approvable %}
           <form method="post" action="/knowledge/sources/{{ s.src.id }}/approve"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ok">Approve and sync</button></form>
           {% elif is_lead and not s.uploads %}
           <form method="post" action="/knowledge/sources/{{ s.src.id }}/sync"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm"{% if s.syncing %} disabled{% endif %} aria-label="Sync {{ s.name }} now">{{ 'Syncing…' if s.syncing else 'Sync now' }}</button></form>

@@ -257,13 +257,26 @@ async def test_only_product_managers_edit_or_delete_products(client, tmp_path):
             assert await status_and_error(response) == (403, "Only people who manage products change them."), (email, method, url)
     assert projects.get_project(plain["id"])["instructions"] == "Be kind."
 
-    # Someone given "Adds and edits products" manages only the products they may open.
+    # Someone with "Adds and edits products" who sees only some products manages those: not another product's, and not
+    # one without a link, whose instructions are in everyone's chats.
     await as_(client, "eve@example.com")
-    assert (await client.patch(f"/api/projects/{plain['id']}", json={"instructions": "Be brief again."})).status == 200
     for method, url, body in [("PATCH", f"/api/projects/{flywp['id']}", {"instructions": "x"}),
                               ("DELETE", f"/api/projects/{flywp['id']}", None),
-                              ("PATCH", f"/api/projects/{plain['id']}", {"config": {"athena_product": "prd_b"}})]:
+                              ("POST", "/api/projects", {"name": "FlyWP 2", "instructions": "x", "config": {"athena_product": "prd_b"}})]:
         assert await status_and_error(await client.request(method, url, json=body)) == (403, product_folders.NOT_YOURS)
+    own = await client.post("/api/projects", json={"name": "Klasio", "instructions": "x", "config": {"athena_product": "prd_a"}})
+    assert own.status == 201
+    mine = (await own.json())["id"]
+    assert (await client.patch(f"/api/projects/{mine}", json={"instructions": "Be brief."})).status == 200
+    for method, url, body in [("PATCH", f"/api/projects/{plain['id']}", {"instructions": "x"}),
+                              ("PATCH", f"/api/projects/{plain['id']}", {"config": {"athena_product": "prd_a"}}),
+                              ("DELETE", f"/api/projects/{plain['id']}", None),
+                              ("POST", "/api/projects", {"name": "Everyone's", "instructions": "x"}),
+                              ("PATCH", f"/api/projects/{mine}", {"config": {}})]:
+        assert await status_and_error(await client.request(method, url, json=body)) == (
+            403, "Only people who see every product change one that isn’t linked to a product in Athena."), (method, url)
+    assert projects.get_project(plain["id"])["instructions"] == "Be kind."
+    assert (await client.delete(f"/api/projects/{mine}")).status == 204
 
     # Picking one of your products for the first time links it (athena-product.js), and only that: no instructions,
     # not someone else's product, not a second link.

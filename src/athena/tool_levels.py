@@ -3,7 +3,8 @@ the operator (owner decisions 2026-12-23).
 
 An Admin can give the `settings` permission to Engineers and Viewers. Without this rule they could take a tool that
 deletes things from L5 to no approval at all. A Lead still needs `settings`, as before. Raising a level, turning a tool
-off, and a tool that isn't destructive are nobody's concern here.
+off, and a tool that isn't destructive are nobody's concern here. A product's own levels are stricter: whoever holds
+`products` raises any of them, and only Admins and Leads lower one.
 
 Every way of saving asks this module:
 - Setup → Tools & MCP (mcp_store.McpStore.add and set_tools);
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 
 MAY_LOWER = ("admin", "lead")
 LOWER_WORDS = "Only Admins and Leads lower the approval level of a destructive tool"
+LOWER_PRODUCT_WORDS = "Only Admins and Leads lower a product's approval level"
 FEWER_WORDS = "Only Admins and Leads reduce how many people approve an L5 action"
 REST = None  # the tools nobody named, on a server that allows them all: no tool can have this name, as "*" could
 

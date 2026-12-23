@@ -189,7 +189,7 @@ All endpoints need the feature flag. Reading needs a reviewer who can see the pr
 | POST | `/api/products/{id}/proposal` | `{settings}`: a lead's edit, which replaces the pending proposal |
 | POST | `/api/products/{id}/knowledge/upload` | multipart `file`, `visibility=internal\|public` |
 | GET | `/api/products/{id}/progress` | How far learning is: stage, pages read and skipped, sources, recent activity, flags |
-| PUT | `/api/products/{id}/project` | Admins: `{auto_send?, slack_channel?, brand_guidelines_url?}` |
+| PUT | `/api/products/{id}/project` | `products` permission, on a product you work; only Admins and Leads raise `auto_send`: `{auto_send?, slack_channel?, brand_guidelines_url?}` |
 | POST | `/api/projects/logo/find` | Leads: `{url, skip?}`, the logo on a brand page as a preview (nothing is stored) |
 
 Approve the proposal with the existing draft endpoints (`/api/drafts/{draft_id}/approve`), or on its page at `/drafts/{draft_id}`.

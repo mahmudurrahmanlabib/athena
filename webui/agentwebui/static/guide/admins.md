@@ -13,6 +13,7 @@ Who sees a mailbox's cases: Admins and Leads see all of them. Someone who connec
 
 - **Invite**: [People](#/athena/people) → *Invite people*. Paste a list of emails, pick each person's role, products and inboxes, then *Create*. Each temporary password is shown **once**: send the sign-in link and the password in separate messages. Unused, it stops working after 72 hours (Settings → Access).
 - **Give Engineers products**: open the person → *Products and inboxes*. Narrow them to some inboxes if you like; none picked means every inbox of those products. **Teams** (Settings → Teams) give many people the same products at once.
+- **Engineers look after their own products**: they verify knowledge, set goals, routines and watched pages, and edit the products they work. They never take another product's inbox or raise what Athena sends on her own. Turn it off in Settings → Roles & permissions.
 - **Approval level per product**: on the same page, set someone lower on one product, for example L1 while they learn it. Never above their role's cap.
 - **Roles**: the person's page → *Role*. It shows exactly what changes before it saves. Athena never changes a role or a level from a chat.
 - **Locked out?** There's no reset link or email. Make a new temporary password on the person's page: it's shown once and signs them out everywhere.

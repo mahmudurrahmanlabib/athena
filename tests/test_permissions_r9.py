@@ -38,8 +38,8 @@ WORDS = "Viewers can look but not change anything"
 DEFAULT_MATRIX = {
     "lead": {"see_all": True, "work_cases": True, "approve": True, "chat_tools": True, "knowledge": True, "goals": True,
              "products": True, "people": True, "settings": True, "connections": True, "change": True, "cap": 4},
-    "engineer": {"see_all": False, "work_cases": True, "approve": True, "chat_tools": True, "knowledge": False,
-                 "goals": False, "products": False, "people": False, "settings": False, "connections": False,
+    "engineer": {"see_all": False, "work_cases": True, "approve": True, "chat_tools": True, "knowledge": True,
+                 "goals": True, "products": True, "people": False, "settings": False, "connections": False,
                  "change": True, "cap": 3},
     "viewer": {"see_all": True, "work_cases": False, "approve": False, "chat_tools": False, "knowledge": False,
                "goals": False, "products": False, "people": False, "settings": False, "connections": False,
@@ -282,6 +282,9 @@ def test_knowledge_follows_its_permission(athena, clients):
     klasio = _pid(athena, "klasio")
     sam = clients("sam")
     r = sam.post("/api/knowledge", json={"title": "Reset a quiz", "body": "Open Quizzes, then Reset.", "product_id": klasio})
+    assert r.status_code == 200 and r.json()["status"] == "verified"
+    _set(athena, "engineer", knowledge=False)
+    r = sam.post("/api/knowledge", json={"title": "Print a quiz", "body": "Quizzes, then Print.", "product_id": klasio})
     assert r.status_code == 200 and r.json()["status"] == "proposed"
     _set(athena, "engineer", knowledge=True)
     r = sam.post("/api/knowledge", json={"title": "Export grades", "body": "Grades, then Export.", "product_id": klasio})
@@ -422,7 +425,8 @@ def test_people_pages_describe_a_changed_role_from_its_permissions(athena, clien
     _set(athena, "engineer", see_all=True, cap=4)
     page = clients("ada").get("/settings/users/sam").text
     assert "Engineers see every product and inbox, so there is nothing to assign" in page
-    assert "Sees every product, works cases and chats with tools that change things. Approves up to L4." in page
+    assert ("Sees every product, works cases, chats with tools that change things, adds and verifies knowledge, sets goals, "
+            "routines and watched pages and adds and edits products. Approves up to L4.") in page
     # a role still at its defaults keeps round 8's words
     assert "Has all access, but can’t override an Admin. Approves up to L4." in page
 

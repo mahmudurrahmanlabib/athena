@@ -34,7 +34,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import false, func, or_, select
 
-from .. import permissions
+from .. import permissions, product_reach
 from ..db import Knowledge, Product, now
 from ..db_sources import ProductSource, SourcePage
 from ..identity import Principal, sees_all
@@ -74,7 +74,7 @@ def reads_like_instructions(text: str) -> bool:
 
 def is_lead(p: Principal | None) -> bool:
     """Who verifies knowledge, and whose additions are verified at once: "Adds and verifies knowledge" (Settings →
-    Roles & permissions; Admins and Leads by default). Someone without a role (athena.yaml before roles): L4 and up."""
+    Roles & permissions; everyone but Viewers by default). Someone without a role (athena.yaml before roles): L4 and up."""
     if p is None:
         return False
     return permissions.allows(p, "knowledge") if permissions.known(p) else p.max_level >= Level.PRIVILEGED
@@ -91,8 +91,8 @@ def is_admin(p: Principal | None) -> bool:
 
 
 def can_assign(p: Principal | None) -> bool:
-    """Who moves knowledge into a product: "Adds and verifies knowledge" (Admins and Leads by default; a Viewer looks,
-    never changes)."""
+    """Who moves knowledge into a product: "Adds and verifies knowledge" (a Viewer looks, never changes), and only
+    into a product they see."""
     return p is not None and permissions.allows(p, "knowledge")
 
 
@@ -285,7 +285,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 "was": (e.product or "").strip() if not e.product_id else "",
             })
 
-        source_rows = sources_view({cur.id: cur} if cur is not None else {})
+        source_rows = sources_view({cur.id: cur} if cur is not None else {}, principal)
         drafts = internal_drafts(principal)
 
         def kb_url(t: str | None = None, panel_: str | None = None, edit_: str | None = None, anchor: str | None = None,
@@ -311,7 +311,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         people = athena.identity.all()
         return sorted((x.name or x.id) for x in people if permissions.allows(x, "knowledge"))[:4]  # who verifies
 
-    def sources_view(products: dict[str, Product]) -> list[dict[str, Any]]:
+    def sources_view(products: dict[str, Product], me: Principal) -> list[dict[str, Any]]:
         if not products:
             return []
         with athena.db.session() as s:
@@ -344,6 +344,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 last = "Not synced yet"
             out.append({"src": src, "name": name, "where": where, "product": products.get(src.product_id), "internal": src.trust == "internal",
                         "schedule": dict(SCHEDULES).get(st.get("requested_schedule") or src.schedule, src.schedule), "pages": n,
+                        "approvable": pending and not product_reach.source_refusal(athena, me, kind=src.kind, url=src.url, mcp_server=src.mcp_server),
                         "uploads": bool(st.get("uploads")), "pending": pending, "last": last, "failed": bool(src.last_error) and not pending,
                         "syncing": src.status == "syncing", "github": _is_github(src), "exclude": ", ".join(st.get("exclude") or []),
                         "store": bool(st.get("store")), "store_folder": st.get("store_folder") or "athena",
@@ -468,17 +469,21 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 settings = {"tool": tool, **({"arguments": {"query": str(form["query"]).strip()}} if str(form.get("query") or "").strip() else {})}
             else:
                 raise ValueError("pick a kind of source")
-            if not is_lead(p):
+            refused = product_reach.source_refusal(athena, athena.identity.get(p.id) or p, kind=kind, url=url, mcp_server=server)
+            if refused and not server:
+                raise ValueError(refused)
+            verified = is_lead(p) and not refused  # an MCP server reads for every product: someone who sees them all approves it
+            if not verified:
                 settings.update({"pending_approval": True, "requested_schedule": schedule, "proposed_by": p.id})
-            src = athena.sources.add(product.id, kind=kind, url=url, mcp_server=server, schedule=schedule if is_lead(p) else "manual",
+            src = athena.sources.add(product.id, kind=kind, url=url, mcp_server=server, schedule=schedule if verified else "manual",
                                      settings=settings, actor=p.id)
         except (ValueError, SourceError) as e:
             return RedirectResponse(back(panel="source", error=str(e)) + "#panel", status_code=303)
-        if is_lead(p):
+        if verified:
             spawn(athena.sources.sync(src.id, actor=p.id))
             msg = f"Added it to {product.name}. The first sync is running."
         else:
-            msg = f"Proposed it for {product.name}. A lead approves it before the first sync."
+            msg = f"Proposed it for {product.name}. {'Someone who sees every product' if refused else 'A lead'} approves it before the first sync."
         return RedirectResponse(back(tab="sources", done=msg), status_code=303)
 
     # Registered before source_action, whose "/{verb}" would otherwise take this path.
@@ -523,6 +528,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if verb == "export":
             return await send_to_github(src, p)
         if verb == "approve":
+            refused = product_reach.source_refusal(athena, athena.identity.get(p.id) or p, kind=src.kind, url=src.url,
+                                                   mcp_server=src.mcp_server)
+            if refused:
+                raise HTTPException(403, refused)
             settings = dict(src.settings or {})
             schedule = settings.pop("requested_schedule", "nightly")
             settings.pop("pending_approval", None)
@@ -608,7 +617,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             raise HTTPException(403, "only an Admin or a Lead can move knowledge between products")
         entry = visible_entry(p, entry_id)
         product = athena.products.get(product_id)
-        if product is None:
+        if product is None or not scope_for(athena.identity.get(p.id) or p).allows_knowledge(product.id):
             return RedirectResponse(back(tab=UNASSIGNED[0], error="pick the product it belongs to") + f"#e-{entry_id}", status_code=303)
         store.assign(entry_id, product.id, p.id)
         return RedirectResponse(back(tab=UNASSIGNED[0] if not entry.product_id else None,

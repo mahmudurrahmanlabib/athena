@@ -25,7 +25,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 
-from .. import permissions, routines
+from .. import permissions, product_reach, routines
 from ..db import Product, now
 from ..db_techwatch import VulnItem
 from ..identity import Principal, read_only, sees_all
@@ -40,7 +40,7 @@ from .ui import SettingsLink, add_settings_link, current_project_id
 if TYPE_CHECKING:
     from ..runtime import Athena
 
-LEAD_ROLES = permissions.RolesWith("goals")  # who changes goals and routines (Admins and Leads by default)
+LEAD_ROLES = permissions.RolesWith("goals")  # who changes goals and routines (Settings → Roles & permissions)
 SOURCE_INFO = {
     "osv": ("OSV", "Packagist, npm, PyPI, Go and more", "package"),
     "ghsa": ("GitHub Security Advisories", "Reviewed advisories with affected ranges", "github"),
@@ -393,7 +393,8 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         product = resolve_product(athena, slug, p)
         if not in_flow(request):
             return RedirectResponse(page_url(product, "techwatch"), status_code=303)
-        return page(request, "techwatch.html", p, choices=projects_for_page(athena, p), **watch_view(product),
+        return page(request, "techwatch.html", p, limited=product_reach.limited(athena.identity.get(p.id) or p),
+                    choices=projects_for_page(athena, p), **watch_view(product),
                     **flow(athena, product, "techwatch"))
 
     @app.get("/settings/routines/{slug}/tech-watch", response_class=HTMLResponse, include_in_schema=False)
@@ -401,7 +402,8 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
         """The console's Tech watch: a Settings page under Routines."""
         manager(p)
         product = resolve_product(athena, slug, p)
-        return page(request, "techwatch.html", p, choices=projects_for_page(athena, p), **watch_view(product),
+        return page(request, "techwatch.html", p, limited=product_reach.limited(athena.identity.get(p.id) or p),
+                    choices=projects_for_page(athena, p), **watch_view(product),
                     **console(product, "settings_layout.html"))
 
     def tw_url(product: Product, form: Any) -> str:
@@ -452,15 +454,20 @@ def install(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Principal],
 
     @app.post("/routines/{slug}/tech-watch/settings", include_in_schema=False)
     async def techwatch_settings(slug: str, request: Request, p: Principal = Depends(reviewer)) -> Response:
-        """Security owner, repos, which advisory sources this project asks, and the daily run hour (every project)."""
+        """Security owner, repos, which advisory sources this project asks, and the daily run hour (every project, so only
+        for someone who sees them all)."""
         manager(p)
         product = resolve_product(athena, slug, p)
         form = await form_of(request, p)
+        if form.get("run_hour") not in (None, "") and product_reach.limited(athena.identity.get(p.id) or p):
+            raise HTTPException(403, "the daily run is one time for every product, so only someone who sees every product changes it")
         changes: dict[str, Any] = {}
         if "security_owner" in form:
             changes["security_owner"] = str(form.get("security_owner") or "")
         if "repos" in form:
             changes["repos"] = [r.strip() for r in str(form.get("repos", "")).replace("\n", ",").split(",") if r.strip()]
+            if refusal := product_reach.repos_refusal(athena, athena.identity.get(p.id) or p, changes["repos"]):
+                return back(tw_url(product, form), error=refusal)
         if form.get("sources_form"):
             picked = set(form.getlist("sources"))
             changes["sources_off"] = sorted(sid for sid in ("osv", "ghsa", "nvd", "feeds") if sid not in picked)

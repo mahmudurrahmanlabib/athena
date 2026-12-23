@@ -19,7 +19,7 @@ from athena.runtime import Athena
 from athena.watch import validate
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, engineers_work_cases_only, make_config
 
 PAGE = """<html><body><nav>Home Pricing</nav><main><div class="notes"><h2>v{v}</h2><p>{body}</p></div>
 <p class="footer">Visitors today: {n}</p></main></body></html>"""
@@ -175,7 +175,8 @@ def test_default_watches_come_from_product_sources(tmp_path):
 
 
 def test_watched_pages_api_roles(tmp_path, monkeypatch):
-    """Admins and Leads look after watched pages on every product, Viewers read them, Engineers don't (round 8)."""
+    """Admins and Leads look after watched pages on every product, Viewers read them, Engineers look after their
+    products' pages unless an Admin turns that off."""
     from argon2 import PasswordHasher
 
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
@@ -191,6 +192,8 @@ def test_watched_pages_api_roles(tmp_path, monkeypatch):
     athena.watches.add(by="test", url="https://dokan.example.com/changelog", product_id=ids["dokan"])
     with TestClient(create_app(athena, run_loop=False)) as c:
         c.post("/api/auth/login", json={"email": "sam@example.com", "password": "correct horse battery staple"})
+        assert c.get("/api/watched-pages").json() == []  # Dokan's page isn't theirs
+        engineers_work_cases_only(athena)
         assert c.get("/api/watched-pages").status_code == 403
         c.post("/api/auth/login", json={"email": "vic@example.com", "password": "correct horse battery staple"})
         assert [w["url"] for w in c.get("/api/watched-pages").json()] == ["https://dokan.example.com/changelog"]

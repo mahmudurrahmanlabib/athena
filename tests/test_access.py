@@ -18,7 +18,7 @@ from athena.scope import Scope, scope_for
 from athena.tooling import ToolContext
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config, message_event
+from conftest import FakeClient, engineers_work_cases_only, make_config, message_event
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 PW = "correct horse battery staple"
@@ -356,7 +356,11 @@ def test_the_handoff_quests_and_incident_tool_stay_in_the_persons_products(world
     snap = asyncio.run(athena.toolbox.call("get_incident", {"incident_id": incident_id}, ToolContext(origin="slack", operator="lou")))
     assert cases["dokan"] in snap.content
     later = now() + timedelta(minutes=1)
-    assert not [q for q in athena.team.quests(kim, later, member) if q.kind == "knowledge"]  # Engineers don't verify knowledge
+    sam = athena.identity.get("sam")
+    assert [q for q in athena.team.quests(kim, later, member) if q.kind == "knowledge"]  # Klasio's, which Kim works
+    assert not [q for q in athena.team.quests(sam, later, member) if q.kind == "knowledge"]  # Sam works Dokan
+    engineers_work_cases_only(athena)
+    assert not [q for q in athena.team.quests(kim, later, member) if q.kind == "knowledge"]
     assert [q for q in athena.team.quests(lou, later, member) if q.kind == "knowledge"]
 
 

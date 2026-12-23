@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Engineers look after their own products
+
+- **On by default for Engineers:** *Adds and verifies knowledge*, *Sets goals, routines and watched pages*, and *Adds and edits products*, on the products they work. Settings, connections and People stay off, and they still approve up to L3.
+- **Never another inbox.** Someone who sees only some products can attach an inbox that no product uses, or one already on a product they work. Any other shows as unavailable, and a refused form saves nothing. The same holds for a new product, knowledge, watched pages, tech watch, chat and the JSON API.
+- **Admins and Leads only:** raising what a product lets Athena send on her own, and lowering any of a product's approval levels. Anyone who edits the product can turn sending down or raise a level.
+- **For every product at once** (watched pages without a product, the watch mode, the tech watch hour, MCP server sources): only people who see every product.
+
+**Upgrading:** Engineers can now verify knowledge, set goals, routines and watched pages, edit the products they work, and add products. To turn it off: Settings → Roles & permissions, the Engineer column. If an Admin changed anything in that column before, those saved choices stay as they are, and one turned on and off again stays off (migration `1801_engineer_permission_choices`). Engineers who already had *Adds and edits products* or *goals* can no longer raise a product's auto-send allowance, lower its approval levels, or change what counts for every product.
+
 ### Athena can look at web pages (#49, phase 1)
 
 - **A browser next to Athena.** The compose profile `browser` runs Chromium in its own container, set up and tested in Settings → Services → Browser. Off until `features: {browser_tools: true}`. Athena's own install needs no browser.

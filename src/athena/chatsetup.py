@@ -3,9 +3,10 @@ a person's own hours and auto-send, feature flags and settings, and the setup ch
 
 Every tool asks who is talking (the person in ToolContext: `ctx.operator`, else the reviewer marked `acp: true`) and
 allows exactly what the matching console page allows, through the same services and the same role checks:
-- Goals and routines: Admins and Leads, on every product (web/goals.py and web/routines.py: can_manage, scope).
-- Watched pages: Admins and Leads change them; Viewers read them (web/companions.py: WATCH_ROLES, own_product).
-- Adding a product: Admins and Leads (web/products.py: is_lead), with product_onboarding on.
+- Goals and routines: whoever sets them (Settings → Roles & permissions), on the products they see (web/goals.py and
+  web/routines.py: can_manage, scope). Lowering a product's approval level: Admins and Leads (automation/levels.py).
+- Watched pages: the same people, each for the products they see; Viewers read them (web/companions.py: page_product).
+- Adding a product: whoever adds products (web/products.py: is_lead, product_reach.py), with product_onboarding on.
 - Giving an Engineer products, feature flags and settings: Admins and Leads (Settings → People, Settings →
   Configuration). The setup wizard's steps: Admins.
 - Viewers read everything and change nothing: tools.Toolbox.call refuses them every tool here that changes something.
@@ -35,7 +36,7 @@ from urllib.parse import urlparse
 from sqlalchemy.exc import IntegrityError
 
 from . import goals as goals_mod
-from . import permissions
+from . import permissions, product_reach
 from . import routines as routines_mod
 from .accounts import ROLE_LABELS, AccountError
 from .automation.levels import LevelError
@@ -51,12 +52,12 @@ from .config_layer import (
     spec_for,
 )
 from .db import Product, now
-from .identity import normalize_role, sees_all
+from .identity import actor_role, normalize_role, sees_all
 from .policy import Level
 from .products import auto_send_mode, slugify
 from .profile import AUTO_SEND, DAY_NAMES, DAYS, Profile, ProfileError, get_profile, mark_onboarding, update_profile
 from .scope import scope_for
-from .tool_levels import FEWER_WORDS, LOWER_WORDS
+from .tool_levels import FEWER_WORDS, LOWER_PRODUCT_WORDS, LOWER_WORDS, may_lower
 from .tooling import Tool, ToolContext, schema
 
 if TYPE_CHECKING:
@@ -188,7 +189,7 @@ class ChatSetup:
         """Goals and routines: "Sets goals, routines and watched pages" (Settings → Roles & permissions)."""
         if not permissions.allows(p, "goals"):
             raise Refusal(f"Only {permissions.holders_words('goals')} change a product's {what}. You can see them with "
-                          "show_projects; ask your Lead to change them.")
+                          "show_projects; ask one of them to change them.")
 
     @staticmethod
     def admin(p: Principal, what: str, *, perm: str | None = "people") -> None:
@@ -207,7 +208,7 @@ class ChatSetup:
         if store is None:
             raise Refusal("Watched pages are off for this Athena (features.watched_pages). An Admin can turn them on.")
         if p.role not in WATCH_ROLES:  # a live view: who sees every product or sets watched pages
-            raise Refusal(f"{permissions.holders_words('goals')} look after watched pages. Ask your Lead to watch a page "
+            raise Refusal(f"{permissions.holders_words('goals')} look after watched pages. Ask one of them to watch a page "
                           "for you.")
         scope = scope_for(p)
         return store, None if scope.everything or sees_all(p) else set(scope.products)
@@ -448,6 +449,8 @@ class ChatSetup:
                 raise Refusal(f"{r.name} can't go below L{floor} for a product: what needs a person by default always "
                               "does.")
             current = self.athena.levels.for_draft(kind, x.id, row["level"])
+            if int(level) < current and not may_lower(actor_role(self.athena.identity, p.id)):
+                raise Refusal(f"{LOWER_PRODUCT_WORDS}. {r.name} for {name} stays at L{current}.")
             if int(level) != current:
                 shared = sorted(n for rid, k in ROUTINE_DRAFTS.items() if k == kind and rid != r.id
                                 for n in [routines_mod.BY_ID[rid].name])
@@ -510,8 +513,8 @@ class ChatSetup:
             raise Refusal(str(e)[0].upper() + str(e)[1:] + ".") from None
         existing = next((w for w in store.all() if w.url == clean["url"]), None)
         if existing is not None:
-            if ids is not None and existing.product_id and existing.product_id not in ids:
-                raise Refusal("That page is already watched for a product you don't work.")
+            if ids is not None and existing.product_id not in ids:
+                raise Refusal("That page is already watched, and not for a product you work on. Ask an Admin or a Lead.")
             changes = {k: v for k, v in clean.items() if k != "url" and getattr(existing, k) != v}
             if not existing.enabled:
                 changes["enabled"] = True
@@ -524,6 +527,8 @@ class ChatSetup:
                      "turn it back on" if changes.get("enabled") else ""]
             return (f"Change how {existing.label or existing.url} is watched: {', '.join(w for w in words if w)}",
                     {"p": p, "store": store, "page": existing, "changes": changes})
+        if ids is not None and product is None:
+            raise Refusal(f"Which product is it for? Yours: {_names(self.projects(p))}.")
         clean.setdefault("every_minutes", 60)
         clean.setdefault("label", f"{product.name or product.slug} · {urlparse(url).hostname}" if product is not None
                          else urlparse(url).hostname or url)
@@ -547,6 +552,8 @@ class ChatSetup:
         p = self.person(ctx)
         store, ids = self.watches(p)
         page = self._page(store, ids, str(i["page"]))
+        if ids is not None and not page.product_id:
+            raise Refusal(product_reach.PAGE_FOR_ALL)
         return f"Stop watching {page.label or page.url} ({page.url})", {"p": p, "store": store, "page": page}
 
     async def stop_watching_page(self, i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -559,7 +566,7 @@ class ChatSetup:
     def plan_project(self, i: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
         p = self.person(ctx)
         if not permissions.allows(p, "products"):  # web/products.py is_lead
-            raise Refusal(f"{permissions.holders_words('products')} add products. Ask your Lead or an Admin.")
+            raise Refusal(f"{permissions.holders_words('products')} add products. Ask one of them.")
         if not self.athena.config.feature("product_onboarding"):
             raise Refusal("Learning products is off for this Athena (features.product_onboarding). An Admin can turn "
                           "it on.")
@@ -567,6 +574,9 @@ class ChatSetup:
         if not slugify(name):
             raise Refusal("Give the product a name.")
         existing = self.athena.products.resolve(name)
+        refused = product_reach.name_refusal(self.athena, p, name)
+        if refused or (existing is not None and not scope_for(p).allows(existing.id)):
+            raise Refusal(refused or product_reach.NAME_REFUSED)
         if existing is not None and (existing.onboarded_at is not None or self.athena.sources.list(existing.id)
                                      or self.athena.onboarding.status(existing.id)):
             raise Refusal(f"There's already a product called {existing.name}. Add sources to it from its page in "
@@ -611,8 +621,13 @@ class ChatSetup:
                     s.flush()
                     product_id = row.id
             except IntegrityError:
-                raise Refusal(f"There's already a product called {name}.") from None
+                raise Refusal(product_reach.NAME_REFUSED if product_reach.limited(p)
+                              else f"There's already a product called {name}.") from None
         athena.db.audit(self.org, p.id, "product.created", product_id=product_id, name=name, via="chat")
+        if not sees_all(p) and athena.access is not None and p.id not in access_mod.project_members(athena.db, product_id):
+            # someone who adds a product works it (with per-product access on, they'd otherwise not see it)
+            access_mod.set_user_projects(athena.db, p.id, [*access_mod.user_projects(athena.db, p.id), product_id],
+                                         by=p.id, org_id=self.org)
         notes = []
         from .sources import SourceError
 
@@ -621,10 +636,6 @@ class ChatSetup:
                 athena.sources.add(product_id, kind=kind, url=url, schedule=schedule, actor=p.id)
             except SourceError as e:
                 notes.append(f"{url[:80]}: {e}")
-        if not sees_all(p) and athena.access is not None and p.id not in access_mod.project_members(athena.db, product_id):
-            # someone who adds a product works it (with per-product access on, they'd otherwise not see it)
-            access_mod.set_user_projects(athena.db, p.id, [*access_mod.user_projects(athena.db, p.id), product_id],
-                                         by=p.id, org_id=self.org)
         said = f"Added {name}."
         if plan["learn"]:
             said += " " + self.learn(product_id, by=p.id, here=ctx.origin == "web")

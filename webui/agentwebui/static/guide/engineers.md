@@ -59,7 +59,16 @@ You approve up to L3 on your products. A draft above that says *Needs a reviewer
 
 When you answer something Athena didn't know, write it down so it can cite it next time: [Knowledge](#/athena/knowledge) → *Add knowledge*. Give it a title, a kind (FAQ, how-to, known issue, limit, policy or document), the product and the text.
 
-Yours is saved as **proposed**. A Lead or Admin verifies it before Athena cites it, and Athena never uses it on another product's cases or chats.
+What you add on your products is **verified** right away, so Athena can cite it in the next reply, and you verify or edit what others propose there. Athena never uses it on another product's cases or chats. If an Admin turned this off for Engineers, yours waits as *proposed* until a Lead or Admin verifies it.
+
+## Look after your products
+
+On the products you work, you also set up how Athena works, unless an Admin turned it off for Engineers:
+
+- [Products](#/athena/projects): their sources, settings and inboxes, or add a new one. You can add an inbox that no product uses yet, never one that works for another product.
+- Goals, routines and [Watched pages](#/athena/watched).
+
+You can turn down what Athena sends on her own. Only an Admin or Lead turns it up, lowers an approval level, or gives people products.
 
 ## Ask Athena in chat
 

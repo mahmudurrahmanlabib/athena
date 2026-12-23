@@ -24,7 +24,7 @@ from athena.tooling import ToolContext
 from athena.tools import _describe_action
 from test_acp import Pipe
 
-from conftest import FakeClient, make_config, response, text_block, tool_block
+from conftest import FakeClient, engineers_work_cases_only, make_config, response, text_block, tool_block
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 FEATURES = {"accounts": True, "team_scope": True, "setup_ui": True, "watched_pages": True, "product_onboarding": True,
@@ -137,6 +137,7 @@ async def test_a_lead_sets_their_projects_goals_in_the_records_the_goals_page_re
 
 
 async def test_goal_refusals_come_before_the_card(athena):
+    engineers_work_cases_only(athena)
     for who, args, words in (
             ("sam", {"metric": "csat"}, "Only Admins and Leads change a product's goals"),
             ("priya", {"metric": "csat"}, "Which product?"),  # a Lead works every product (round 8): she names one
@@ -168,6 +169,9 @@ async def test_a_lead_switches_a_routine_and_its_level(athena):
         out, asked = await call(athena, "priya", "set_routine", args)
         assert out.is_error and words in out.content and asked == [], args
     out, _ = await call(athena, "sam", "set_routine", {"routine": "csat", "on": True})
+    assert not out.is_error  # an Engineer, on the product they work
+    engineers_work_cases_only(athena)
+    out, _ = await call(athena, "sam", "set_routine", {"routine": "csat", "on": True})
     assert out.is_error and "Only Admins and Leads" in out.content
 
 
@@ -198,6 +202,7 @@ async def test_watched_pages_stay_with_the_people_and_projects_the_console_allow
     assert out.is_error and "Viewers can look but not change anything" in out.content and len(athena.watches.all()) == 1
     out, asked = await call(athena, "priya", "stop_watching_page", {"page": "https://dokan.example/status"})
     assert not out.is_error and athena.watches.all() == []  # a Lead works every product (round 8)
+    engineers_work_cases_only(athena)
     out, _ = await call(athena, "sam", "watch_page", {"url": "https://x.example"})
     assert out.is_error and "Admins and Leads look after watched pages" in out.content
     out, _ = await call(athena, "priya", "watch_page", {"url": "ftp://x.example"})
@@ -225,6 +230,7 @@ async def test_a_lead_adds_a_project_and_the_server_starts_learning_it(athena, m
     assert athena.chatsetup.tick() == 1 and started == [(acme.id, "priya")] and athena.db.kv_get(*LEARN) == {}
     out, _ = await call(athena, "alex", "add_project", {"name": "Nimbus", "status": "https://status.nimbus.example"})
     assert started[-1] == (athena.products.resolve("Nimbus").id, "alex")  # the console's own chat starts it at once
+    engineers_work_cases_only(athena)
     for who, args, words in (("sam", {"name": "X", "website": "https://x.example"}, "Admins and Leads add products"),
                              ("priya", {"name": "Acme CRM", "website": "https://a.example"}, "already a product"),
                              ("priya", {"name": "Y"}, "at least one address"),
@@ -256,6 +262,9 @@ async def test_who_sees_people_and_projects(athena):
     for who in ("priya", "vic", "alex"):  # Leads and Viewers see everyone, like Admins (round 8)
         out, _ = await call(athena, who, "list_people", {})
         assert "Sam" in out.content and "Alex" in out.content and "Vic" in out.content and "every product" in out.content
+    out, _ = await call(athena, "sam", "show_projects", {})
+    assert "Klasio" in out.content and "Dokan" not in out.content and "goals and routines of these products" in out.content
+    engineers_work_cases_only(athena)
     out, _ = await call(athena, "sam", "show_projects", {})
     assert "Klasio" in out.content and "Dokan" not in out.content and "Admins and Leads change goals" in out.content
     out, _ = await call(athena, "priya", "show_projects", {"project": "Klasio"})

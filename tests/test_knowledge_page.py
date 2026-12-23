@@ -18,7 +18,7 @@ from athena.runtime import Athena
 from athena.web.app import create_app
 from athena.web.knowledge import reads_like_instructions
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, engineers_work_cases_only, make_config
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 GOOD = "correct horse battery staple"
@@ -95,18 +95,20 @@ def done(r: Any) -> str:
 
 
 def test_the_page_offers_write_upload_and_source_not_chat(sam, athena):
+    engineers_work_cases_only(athena)
     html = sam.get("/knowledge").text
     for words in ("Knowledge", "Write an entry", "Upload files", "Add a source", "no chat needed", "Every change is versioned",
                   "How Athena searches", "Keyword search", "Search by meaning too", "Recently changed", "Nothing here yet."):
         assert words in html, words
     write = sam.get("/knowledge?panel=write").text
-    assert "A lead verifies it before Athena relies on it." in write and ">Propose<" in write
+    assert "Someone who verifies knowledge checks it before Athena relies on it." in write and ">Propose<" in write
     for kind in ("FAQ", "How-to", "Known issue", "Limit", "Internal note"):
         assert kind in write
     assert "Can be quoted to customers" in write and "Internal only" in write and "Klasio" in write
 
 
 def test_a_support_engineer_proposes_and_a_lead_verifies(sam, lead, athena, klasio):
+    engineers_work_cases_only(athena)
     r = sam.post("/knowledge/entries", data={"token": token(sam), "title": "Reset a student's password", "kind": "faq", "product_id": klasio.id,
                                              "body": "A teacher resets it from the class roster.", "visibility": "public"}, follow_redirects=False)
     assert "A lead verifies it" in done(r)
@@ -184,6 +186,7 @@ def test_a_lead_edits_in_place_and_every_text_is_kept(lead, athena):
 
 
 def test_a_support_engineers_change_to_verified_knowledge_waits_for_a_lead(sam, lead, athena):
+    engineers_work_cases_only(athena)
     k = athena.knowledge.add("Student seats per plan", "Basic: 30 seats.", status="verified", product="Klasio")
     r = sam.post(f"/knowledge/{k.id}/edit", data={"token": token(sam), "title": k.title, "body": "Basic: 40 seats.", "visibility": "public"},
                  follow_redirects=False)
@@ -210,6 +213,7 @@ def test_a_support_engineers_change_to_verified_knowledge_waits_for_a_lead(sam, 
 
 
 def test_a_support_engineer_updates_a_proposal_directly(sam, athena):
+    engineers_work_cases_only(athena)
     k = athena.knowledge.add("Import limit", "500 MB.", status="proposed", created_by="athena", product="Klasio")
     r = sam.post(f"/knowledge/{k.id}/edit", data={"token": token(sam), "title": k.title, "body": "Imports above 500 MB time out.", "visibility": "public"},
                  follow_redirects=False)
@@ -228,6 +232,7 @@ def test_a_resynced_page_keeps_its_id_and_its_old_text(athena):
 
 
 def test_uploads_become_entries_proposed_unless_a_lead_uploads(sam, lead, athena, klasio):
+    engineers_work_cases_only(athena)
     files = [("files", ("refund-playbook.md", b"# Refund playbook\n\nRefunds wait for an L4 approval.", "text/markdown"))]
     r = sam.post("/knowledge/upload", data={"token": token(sam), "product_id": klasio.id, "visibility": "internal"}, files=files,
                  follow_redirects=False)
@@ -249,6 +254,7 @@ def test_uploads_become_entries_proposed_unless_a_lead_uploads(sam, lead, athena
 
 
 def test_sources_with_trust_labels_proposed_then_approved(sam, lead, athena, klasio, syncs):
+    engineers_work_cases_only(athena)
     r = lead.post("/knowledge/sources", data={"token": token(lead), "how": "web", "what": "docs", "url": "https://docs.klasio.example/",
                                               "product_id": klasio.id, "schedule": "nightly"}, follow_redirects=False)
     assert "first sync is running" in done(r)

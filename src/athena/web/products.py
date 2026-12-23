@@ -11,8 +11,10 @@ AdminProjects, ProductAdd, ProductLearning, ProductHandover).
   Athena for changes, approve as an ordinary L4 draft approval through the Dispatcher), and who works it.
 
 Learning, sources and proposals are behind the `product_onboarding` feature flag. Reading needs any reviewer whose
-scope includes the product; changing sources, onboarding and proposals needs a lead (L4); people, inboxes and the
-auto-send allowance are an Admin's.
+scope includes the product; changing sources, onboarding, settings and inboxes needs "Adds and edits products" (Admins,
+Leads and, on their own products, Engineers by default). Who works a product needs "Manages People", editing a proposal
+L4, and letting Athena send more on her own an Admin or a Lead. Someone who works only some products never takes an
+inbox from another one (product_reach.py).
 """
 
 from __future__ import annotations
@@ -33,12 +35,12 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .. import access as access_mod
-from .. import permissions
+from .. import permissions, product_reach
 from ..accounts import ROLE_LABELS, AccountError, NotAllowed
 from ..config import Reviewer
 from ..db import Case, Knowledge, Product, now
 from ..dispatch import DispatchError
-from ..identity import read_only
+from ..identity import actor_role, read_only
 from ..knowledge_coverage import coverage
 from ..onboarding import ACK_FIELDS, FEATURE, source_rows, start_from
 from ..overview import ago
@@ -61,6 +63,7 @@ from ..projects import (
 )
 from ..scope import scope_for
 from ..sources import _GH_TREE, MAX_UPLOAD_BYTES, UPLOAD_TYPES, SourceError, hidden_upload
+from ..tool_levels import may_lower
 from . import forms, ui
 from .ui import SettingsLink, add_settings_link
 
@@ -95,6 +98,7 @@ SETUP_STEPS = (
 TEACH_KINDS = (("website", "Website"), ("docs", "Docs / help center"))
 TEACH_STATES = {"none": ("Not taught", "warn"), "reading": ("Reading", "info"), "failed": ("Couldn't read", "bad"), "ok": ("Taught", "ok")}
 TEACH_READS_AT_ONCE = 3  # products read at the same time after one Save; the rest wait their turn
+AUTO_SEND_RAISE = "Only Admins and Leads let Athena send more on her own. You can turn it down, not up."
 _SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.I)
 _CITE = re.compile(r"\[?\s*(kb_[0-9a-f]{12}(?:\s*,\s*kb_[0-9a-f]{12})*)\s*\]?")
 _KB = re.compile(r"kb_[0-9a-f]{12}")
@@ -188,26 +192,43 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         return p
 
     def is_lead(r: Reviewer) -> bool:
-        """A product's sources and settings: "Adds and edits products" (Settings → Roles & permissions; Admins and
-        Leads by default). Without accounts (reviewers in athena.yaml) the L4 reviewers stand in for Leads."""
+        """A product's sources and settings: "Adds and edits products" (Settings → Roles & permissions; Admins,
+        Leads and Engineers by default, on the products they see). Without accounts (reviewers in athena.yaml) the L4
+        reviewers stand in for Leads."""
         pr = principal(r)
         return permissions.allows(pr, "products") or (athena.accounts is None and pr.max_level >= Level.PRIVILEGED
                                                       and not read_only(pr))
 
     def is_admin(r: Reviewer) -> bool:
-        """Who works a product, its inboxes and its auto-send allowance: "Adds and edits products" too. Without accounts
-        (reviewers in athena.yaml) the L5 reviewers stand in for Admins."""
+        """A product's inboxes, channel and auto-send allowance: "Adds and edits products" too; who works it also needs
+        may_people, and more auto-send may_raise. Without accounts (reviewers in athena.yaml) the L5 reviewers stand in
+        for Admins."""
         pr = principal(r)
         return permissions.allows(pr, "products") or (athena.accounts is None and pr.max_level >= Level.RESTRICTED
                                                       and not read_only(pr))
 
     def lead(r: Reviewer) -> None:
         if not is_lead(r):
-            raise HTTPException(403, "only a lead (L4) can change a product's sources or settings")
+            raise HTTPException(403, permissions.only_words("products"))
 
     def admin(r: Reviewer) -> None:
         if not is_admin(r):
-            raise HTTPException(403, "only Admins and Leads can change who works a product, its inboxes or what Athena may send")
+            raise HTTPException(403, permissions.only_words("products"))
+
+    def may_people(r: Reviewer) -> bool:
+        return is_admin(r) and not permissions.lacks(principal(r), "people")
+
+    def may_raise(r: Reviewer) -> bool:
+        """Who lets Athena send more on her own: customers get those replies without a person reading them first."""
+        return is_admin(r) and may_lower(actor_role(athena.identity, r.id))
+
+    def may_revise(r: Reviewer) -> bool:
+        """Who edits a proposal or sends it back (onboarding.revise checks the same)."""
+        return is_lead(r) and principal(r).max_level >= Level.PRIVILEGED
+
+    def in_setup(request: Request, r: Reviewer) -> bool:
+        """The admin setup's "First product" step: only for those who may change Settings."""
+        return request.query_params.get("setup") == "1" and not permissions.lacks(principal(r), "settings")
 
     def entry_counts() -> dict[str, int]:
         with athena.db.session() as s:
@@ -241,6 +262,10 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                 settings = json.loads(settings or "{}")
             except ValueError as e:
                 raise HTTPException(400, f"settings must be JSON: {e}") from e
+        refused = product_reach.source_refusal(athena, principal(r), kind=str(payload.get("kind") or ""), url=payload.get("url"),
+                                               mcp_server=payload.get("mcp_server"))
+        if refused:
+            raise HTTPException(403, refused)
         try:
             src = athena.sources.add(p.id, kind=str(payload.get("kind") or ""), url=payload.get("url"), mcp_server=payload.get("mcp_server"),
                                      trust=payload.get("trust") or None, schedule=payload.get("schedule") or "nightly",
@@ -264,8 +289,19 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                 "max_level": level, "user": pr,
                 "reach": f"{role}, approves up to L{level}" if level else f"{role}, no approvals"}
 
-    def people() -> list[dict[str, Any]]:
-        return [person_row(pr) for pr in athena.identity.all()]
+    def inbox_rows(r: Reviewer) -> list[dict[str, Any]]:
+        """Every inbox, with why this person can't add it to a product ("" when they can). `title` is its name, left out
+        when that would tell them about a product they can't see; `kept`: attached or not, it isn't theirs to change."""
+        rows, me = inboxes(), principal(r)
+        blocked = product_reach.inbox_blocks(athena, me, rows)
+        hidden = product_reach.hidden_words(athena, me) if blocked else set()
+        return [{**row, "blocked": blocked.get(row["name"], ""), "kept": blocked.get(row["name"]) == product_reach.INBOX_NOT_YOURS,
+                 "title": "" if row["name"] in blocked and any(w in slugify(row["name"]) for w in hidden) else row["name"]}
+                for row in rows]
+
+    def people(r: Reviewer | None = None) -> list[dict[str, Any]]:
+        """Everyone; for a form, only when `r` may change who works a product."""
+        return [] if r is not None and not may_people(r) else [person_row(pr) for pr in athena.identity.all()]
 
     def members_of(product_id: str) -> list[dict[str, Any]]:
         out = []
@@ -275,8 +311,8 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                 out.append(person_row(pr))
         return out
 
-    def teams() -> list[dict[str, Any]]:
-        if athena.access is None:
+    def teams(r: Reviewer | None = None) -> list[dict[str, Any]]:
+        if athena.access is None or (r is not None and not may_people(r)):
             return []
         return [{"id": t.id, "name": t.name or t.slug, "members": athena.access.members(t.id), "products": athena.access.team_products(t.id)}
                 for t in athena.access.teams()]
@@ -299,16 +335,20 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                          "enabled": rec.enabled, "where": host(where) or where})
         return rows
 
-    def known_channels() -> list[str]:
+    def seen_products(r: Reviewer) -> list[Product]:
+        scope = scope_for(athena.identity.get(r.id))
+        return [p for p in athena.products.all() if scope.allows(p.id)]
+
+    def known_channels(r: Reviewer) -> list[str]:
         seen: list[str] = []
-        for p in athena.products.all():
+        for p in seen_products(r):
             st = p.settings or {}
             for ch in (st.get("slack_channel"), (st.get("routing") or {}).get("channel")):
                 if ch and ch not in seen:
                     seen.append(str(ch))
         return seen
 
-    def assign_members(product_id: str, wanted: set[str], r: Reviewer) -> None:
+    def assign_members(product_id: str, wanted: set[str], r: Reviewer, *, dry_run: bool = False) -> None:
         """Add or remove this project from each person's projects (the people contract); unchanged people are left alone.
         Who works a product is People's business: it needs the people permission, and goes through the People guards
         (access.Access: a Lead never changes an Admin's access, nor gives products beyond their own reach)."""
@@ -322,8 +362,8 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
         def give(uid: str, products: list[str]) -> None:
             if athena.access is not None:
-                athena.access.set_user_projects(uid, products, by=r.id)
-            else:  # reviewers in athena.yaml: no accounts, so no account to guard
+                athena.access.set_user_projects(uid, products, by=r.id, dry_run=dry_run)
+            elif not dry_run:  # reviewers in athena.yaml: no accounts, so no account to guard
                 access_mod.set_user_projects(athena.db, uid, products, by=r.id, org_id=athena.config.organization_id)
 
         for uid in sorted(adding):
@@ -331,15 +371,23 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         for uid in sorted(dropping):
             give(uid, [x for x in access_mod.user_projects(athena.db, uid) if x != product_id])
 
-    def attach_inboxes(product_id: str, names: set[str], by: str) -> None:
-        store = athena.connector_store
-        if store is None:
-            return
-        for row in inboxes():
-            if row["name"] in names and row["product_id"] != product_id:
-                store.update(row["name"], by=by, product_id=product_id)
-            elif row["name"] not in names and row["product_id"] == product_id:
-                store.update(row["name"], by=by, product_id=None)
+    def inbox_changes(product_id: str | None, names: set[str], r: Reviewer) -> list[tuple[str, str | None]]:
+        """What saving these inboxes on a product changes, as (inbox, its product after). Someone who works only some
+        products is refused an inbox that isn't free or theirs, before anything is saved. `product_id` None: a product
+        that isn't there yet."""
+        rows = inbox_rows(r)
+        adding = [x for x in rows if x["name"] in names and (product_id is None or x["product_id"] != product_id)]
+        dropping = [x for x in rows if x["name"] not in names and product_id is not None and x["product_id"] == product_id]
+        if product_reach.limited(principal(r)):
+            if names - {x["name"] for x in rows} or any(x["blocked"] for x in adding):
+                raise NotAllowed(product_reach.INBOX_REFUSED)
+            if any(x["blocked"] == product_reach.INBOX_NOT_YOURS for x in dropping):
+                raise NotAllowed(product_reach.INBOX_KEPT)
+        return [*((x["name"], product_id) for x in adding), *((x["name"], None) for x in dropping)]
+
+    def attach_inboxes(product_id: str, names: set[str], r: Reviewer) -> None:
+        for name, owner in inbox_changes(product_id, names, r):
+            athena.connector_store.update(name, by=r.id, product_id=owner)
 
     def set_settings(p: Product, by: str, **changes: Any) -> None:
         with athena.db.session() as s:
@@ -420,10 +468,10 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                     "wizard_steps": setup_steps(request), "wizard_current": current, "wizard_steps_title": "Admin setup", **extra}
         return {"layout": "settings_layout.html", "setup": False, **extra}
 
-    def others(p: Product | None) -> list[dict[str, Any]]:
+    def others(p: Product | None, r: Reviewer) -> list[dict[str, Any]]:
         today = today_counts()
         return [{"id": o.id, "name": o.name or o.slug, "logo": logo_url(o), "settings": o.settings or {}, "state": project_state(athena, o),
-                 "today": today.get(o.id, 0)} for o in sorted(athena.products.all(), key=lambda x: (x.name or x.slug).lower())
+                 "today": today.get(o.id, 0)} for o in sorted(seen_products(r), key=lambda x: (x.name or x.slug).lower())
                 if p is None or o.id != p.id]
 
     def copy_summary(o: Product) -> dict[str, str]:
@@ -438,10 +486,10 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             "ack": (st.get("acknowledgment_template") or "")[:120],
         }
 
-    def models() -> list[dict[str, Any]]:
+    def models(r: Reviewer) -> list[dict[str, Any]]:
         """Projects a new one can start from: those with settings worth copying."""
         out = []
-        for o in sorted(athena.products.all(), key=lambda x: (x.name or x.slug).lower()):
+        for o in sorted(seen_products(r), key=lambda x: (x.name or x.slug).lower()):
             summ = copy_summary(o)
             if any(summ.values()):
                 out.append({"id": o.id, "name": o.name or o.slug, "logo": logo_url(o), "settings": o.settings or {}, "summary": summ})
@@ -522,11 +570,11 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         rows = settings_rows(p, settings, start) if settings else []
         pr = principal(r)
         st = athena.onboarding.status(p.id)
-        all_inboxes = inboxes()
+        all_inboxes = inbox_rows(r)
         return {"proposal": prp, "draft": draft, "settings": settings, "sections": sections, "cites": cite_rows,
                 "dropped": len((p.brief_meta or {}).get("dropped_uncited") or []), "entries": entry_rows,
                 "pending_entries": len([e for e in entry_rows if e["status"] == "proposed"]), "rows": rows, "start": start,
-                "flags": st.get("flags") or [], "members": members_of(p.id), "people": people(), "teams": teams(),
+                "flags": st.get("flags") or [], "members": members_of(p.id), "people": people(r), "teams": teams(r),
                 "inboxes": all_inboxes, "attached": [i for i in all_inboxes if i["product_id"] == p.id],
                 "can_approve": draft is not None and athena.policy.can_approve(pr, draft.required_level),
                 "auto_ack": athena.config.policy.auto_acknowledge, "notes": (prp.note.splitlines() if prp and prp.note else []),
@@ -657,19 +705,24 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
     @app.put("/api/products/{product_id}/project", dependencies=[Depends(enabled)])
     async def api_project(product_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
-        """Contract C5 from the API: auto_send (off|routine|all), slack_channel, brand_guidelines_url (Admins)."""
+        """Contract C5 from the API: auto_send (off|routine|all), slack_channel, brand_guidelines_url. Only an
+        Admin or a Lead raises auto_send."""
         p = visible(product_id, r)
         admin(r)
-        changes = save_project_fields(p, payload, r.id)
+        changes = save_project_fields(p, payload, r)
         return {"product_id": p.id, "changed": sorted(changes), "settings": {k: (athena.products.get(p.id).settings or {}).get(k)
                                                                           for k in ("auto_send", "slack_channel", "brand_guidelines_url")}}
 
-    def save_project_fields(p: Product, data: dict[str, Any], by: str) -> dict[str, Any]:
+    def project_fields(p: Product, data: dict[str, Any], r: Reviewer) -> dict[str, Any]:
+        """The checked fields of a product's form, or a refusal; nothing is saved."""
         changes: dict[str, Any] = {}
         if "auto_send" in data:
             mode = str(data.get("auto_send") or "off")
             if mode not in AUTO_SEND_MODES:
                 raise HTTPException(400, "auto_send is off, routine or all")
+            now_mode = auto_send_mode((athena.products.get(p.id) or p).settings)  # as it is now, not when the page was opened
+            if AUTO_SEND_MODES.index(mode) > AUTO_SEND_MODES.index(now_mode) and not may_raise(r):
+                raise HTTPException(403, AUTO_SEND_RAISE)
             changes["auto_send"] = mode
         if "slack_channel" in data:
             channel = str(data.get("slack_channel") or "").strip()
@@ -681,8 +734,12 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             if url and urlparse(url).scheme not in ("http", "https"):
                 raise HTTPException(400, "the brand page is an http(s) address")
             changes["brand_guidelines_url"] = url
+        return changes
+
+    def save_project_fields(p: Product, data: dict[str, Any], r: Reviewer) -> dict[str, Any]:
+        changes = project_fields(p, data, r)
         if changes:
-            set_settings(p, by, **changes)
+            set_settings(p, r.id, **changes)
         return changes
 
     @app.post("/products/{product_id}/about", include_in_schema=False)
@@ -749,14 +806,15 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
     def list_page(request: Request, r: Reviewer, layout: str) -> HTMLResponse:
         return page(request, "projects.html", r, layout=layout, cards=cards(r), learning_on=on(), is_lead=is_lead(r),
-                    is_admin=is_admin(r), reach=reach(r, str(request.query_params.get("as") or "")) if is_admin(r) else None,
+                    is_admin=is_admin(r), reach=reach(r, str(request.query_params.get("as") or ""))
+                    if is_admin(r) and not product_reach.limited(principal(r)) else None,
                     notice=request.query_params.get("notice") or "", team_scope=athena.access is not None,
                     all_count=len(athena.products.all()))
 
     @app.get("/settings/projects", response_class=HTMLResponse)
     async def settings_projects(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         if not is_lead(r):
-            raise HTTPException(403, "Settings → Products is for Admins and Leads")
+            raise HTTPException(403, permissions.only_words("products"))
         return list_page(request, r, "settings_layout.html")
 
     @app.get("/products", response_class=HTMLResponse, dependencies=[Depends(enabled)])
@@ -862,13 +920,16 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
     # ----- add a product -----------------------------------------------------------------------------------------
 
     def new_ctx(request: Request, r: Reviewer, *, values: dict[str, Any] | None = None, error: str = "") -> dict[str, Any]:
-        setup = request.query_params.get("setup") == "1"
-        all_inboxes = inboxes()
+        setup = in_setup(request, r)
+        all_inboxes = inbox_rows(r)
         return {**layout_ctx(request, setup), "values": values or {}, "error": error, "learning_on": on(),
-                "public_kinds": PUBLIC_KINDS, "extra_kinds": EXTRA_KINDS, "mcp_servers": [m.name for m in athena.config.mcp_servers],
-                "models": models(), "copy_keys": COPY_KEYS, "free_inboxes": [i for i in all_inboxes if not i["product_id"]],
-                "people": [x for x in people() if x["role"] != "admin"], "admins": [x for x in people() if x["role"] == "admin"],
-                "teams": teams(), "channels": known_channels(), "others": others(None), "is_admin": is_admin(r),
+                "public_kinds": PUBLIC_KINDS, "extra_kinds": EXTRA_KINDS,
+                "mcp_servers": [] if product_reach.limited(principal(r)) else [m.name for m in athena.config.mcp_servers],
+                "models": models(r), "copy_keys": COPY_KEYS,
+                "free_inboxes": [i for i in all_inboxes if not i["product_id"] or i["blocked"]],
+                "people": [x for x in people(r) if x["role"] != "admin"], "admins": [x for x in people(r) if x["role"] == "admin"],
+                "teams": teams(r), "may_people": may_people(r), "limited": product_reach.limited(principal(r)),
+                "channels": known_channels(r), "others": others(None, r), "is_admin": is_admin(r),
                 "connect_href": "/settings/connections" if ui.route_exists(request.app, "/settings/connections") else "/settings/connectors",
                 "people_href": "/settings/people" if ui.route_exists(request.app, "/settings/people") else "/settings/users",
                 "back_url": next((s["href"] for s in setup_steps(request) if s["key"] == "tools"), "/setup") if setup else None,
@@ -885,7 +946,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         form = await request.form(max_files=60)
         check_csrf(r, str(form.get("token") or ""))
         lead(r)
-        setup = request.query_params.get("setup") == "1"
+        setup = in_setup(request, r)
         values = {k: str(v) for k, v in form.items() if isinstance(v, str) and k != "token"}
         lists = {k: [str(v) for v in form.getlist(k) if isinstance(v, str)] for k in
                  ("members", "teams", "inboxes", "copy", "extra_kind", "extra_url")}
@@ -902,6 +963,10 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         slug = slugify(name)
         if not slug:
             return again("Give the product a name.")
+        me = principal(r)
+        refused = product_reach.name_refusal(athena, me, name)
+        if refused:
+            return again(refused)
         existing = athena.products.resolve(name)
         if existing is not None and (existing.onboarded_at is not None or athena.sources.list(existing.id)
                                      or athena.onboarding.status(existing.id)):
@@ -926,6 +991,10 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             return again("Runbooks come from a GitHub folder, like https://github.com/acme/handbook/tree/main/support.")
         mcp_server, mcp_tool = values.get("internal_mcp", "").strip(), values.get("internal_mcp_tool", "").strip()
         mcp_args: dict[str, Any] = {}
+        for kind, url, mcp in [*((k, u, "") for k, u, _ in public), ("internal_kb", github, mcp_server)]:
+            refused = product_reach.source_refusal(athena, me, kind=kind, url=url, mcp_server=mcp)
+            if refused:
+                return again(refused)
         if mcp_server:
             if mcp_server not in {m.name for m in athena.config.mcp_servers}:
                 return again(f"There's no MCP server called {mcp_server}.")
@@ -959,8 +1028,19 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         channel = values.get("slack_channel", "").strip()
         if channel and not re.fullmatch(r"#?[\w.-]{1,80}", channel):
             return again("A channel is a name like #klasio-support or an id like C0123ABC.")
-        model = athena.products.get(values.get("start_from", "")) if values.get("start_from") else None
+        model, refused = product_reach.model_for(athena, me, values.get("start_from", ""))
+        if refused:
+            return again(refused)
         copy = [k for k in lists["copy"] if k in COPY_KEYS] if model else []
+
+        limited = product_reach.limited(me)
+        if limited:  # someone who works only some products is refused before the product is there, not after
+            if (lists["members"] or lists["teams"]) and not may_people(r):
+                return again("Only people who manage People choose who works a product. You'll work it yourself.")
+            try:
+                inbox_changes(None, set(lists["inboxes"]), r)
+            except NotAllowed as e:
+                return again(str(e))
 
         # create it
         settings: dict[str, Any] = {}
@@ -985,10 +1065,14 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                     s.flush()
                     product_id = row.id
             except IntegrityError:
-                return again(f"There's already a product called {name}.")
+                return again(product_reach.NAME_REFUSED if limited else f"There's already a product called {name}.")
         product = athena.products.get(product_id)
         assert product is not None
         athena.db.audit(athena.config.organization_id, r.id, "product.created", product_id=product_id, name=name, via="console")
+        if limited and athena.access is not None and r.id not in access_mod.project_members(athena.db, product_id):
+            # whoever adds a product works it: they'd otherwise not see it
+            access_mod.set_user_projects(athena.db, r.id, [*access_mod.user_projects(athena.db, r.id), product_id], by=r.id,
+                                         org_id=athena.config.organization_id)
 
         notices: list[str] = []
         for kind, url, schedule in public:
@@ -1034,26 +1118,24 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         except LogoError as e:
             notices.append(f"Logo: {e}")
 
-        # who works it, and its inboxes (an Admin's or Lead's call)
+        # who works it, and its inboxes
         forms.still_allowed(request)  # reading the files above can take minutes
         if is_admin(r):
             wanted = set(lists["members"])
             for t in teams():
                 if t["id"] in lists["teams"]:
                     wanted |= set(t["members"])
+            if limited:
+                wanted = wanted | {r.id} if may_people(r) else set(access_mod.project_members(athena.db, product_id))
             known = {x["id"] for x in people()}
             try:
                 assign_members(product_id, {u for u in wanted if u in known}, r)
             except AccountError as e:
                 notices.append(str(e))
             try:
-                attach_inboxes(product_id, set(lists["inboxes"]), r.id)
+                attach_inboxes(product_id, set(lists["inboxes"]), r)
             except AccountError as e:
                 notices.append(str(e))
-        elif athena.access is not None and r.id not in access_mod.project_members(athena.db, product_id):
-            # anyone else cleared for L4 who adds a product works it (with per-product access on, they'd otherwise not see it)
-            access_mod.set_user_projects(athena.db, r.id, [*access_mod.user_projects(athena.db, r.id), product_id], by=r.id,
-                                         org_id=athena.config.organization_id)
 
         if setup and athena.setup is not None:
             athena.setup.mark("product")
@@ -1069,10 +1151,10 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
     @app.get("/products/{product_id}/learning", response_class=HTMLResponse, dependencies=[Depends(enabled)])
     async def learning_page(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         p = visible(product_id, r)
-        setup = request.query_params.get("setup") == "1"
+        setup = in_setup(request, r)
         ctx = learning_ctx(p)
         name = "product_learning_live.html" if request.query_params.get("fragment") == "1" else "product_learning.html"
-        return page(request, name, r, p=p, logo=logo_url(p), is_lead=is_lead(r), others=others(p),
+        return page(request, name, r, p=p, logo=logo_url(p), is_lead=is_lead(r), others=others(p, r),
                     notice=request.query_params.get("notice") or "", **ctx, **layout_ctx(request, setup))
 
     @app.post("/products/{product_id}/learning/{verb}", dependencies=[Depends(enabled)])
@@ -1081,7 +1163,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         check_csrf(r, token)
         p = visible(product_id, r)
         lead(r)
-        back = f"/products/{p.id}/learning" + ("?setup=1" if request.query_params.get("setup") == "1" else "")
+        back = f"/products/{p.id}/learning" + ("?setup=1" if in_setup(request, r) else "")
         if verb == "pause":
             if not athena.onboarding.pause(p.id, actor=r.id):
                 return go(back, error="Athena isn't learning right now.")
@@ -1099,11 +1181,13 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
     @app.get("/products/{product_id}/review", response_class=HTMLResponse, dependencies=[Depends(enabled)])
     async def review_page(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         p = visible(product_id, r)
-        setup = request.query_params.get("setup") == "1"
+        setup = in_setup(request, r)
         return page(request, "product_review.html", r, p=p, logo=logo_url(p), is_lead=is_lead(r), is_admin=is_admin(r),
-                    state=project_state(athena, p), auto_send=auto_send_mode(p.settings), auto_send_labels=AUTO_SEND_LABELS,
+                    may_people=may_people(r), may_raise=may_raise(r), may_revise=may_revise(r),
+                    limited=product_reach.limited(principal(r)), state=project_state(athena, p),
+                    auto_send=auto_send_mode(p.settings), auto_send_labels=AUTO_SEND_LABELS,
                     severities=SEVERITIES, minutes_label=minutes_label, hours_label=hours_label, ack_fields=ACK_FIELDS,
-                    channels=known_channels(), show_all=request.query_params.get("all") == "1",
+                    channels=known_channels(r), show_all=request.query_params.get("all") == "1",
                     notice=request.query_params.get("notice") or "",
                     people_href="/settings/people" if ui.route_exists(request.app, "/settings/people") else "/settings/users",
                     **review_ctx(p, r), **layout_ctx(request, setup))
@@ -1113,7 +1197,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         form = await request.form()
         check_csrf(r, str(form.get("token") or ""))
         p = visible(product_id, r)
-        setup = request.query_params.get("setup") == "1"
+        setup = in_setup(request, r)
         back = f"/products/{p.id}/review" + ("?setup=1" if setup else "")
         if verb == "approve":
             if not athena.policy.is_reviewer(principal(r)):
@@ -1199,19 +1283,32 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
     @app.post("/products/{product_id}/access", include_in_schema=False)
     async def access_action(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> RedirectResponse:
-        """Who works the project, its inboxes, its channel and how much Athena may send on her own (Admins)."""
+        """Who works the project, its inboxes, its channel and how much Athena may send on her own."""
         form = await request.form()
         check_csrf(r, str(form.get("token") or ""))
         p = visible(product_id, r)
         admin(r)
         back = back_to(request, f"/products/{p.id}") + "#access"
+        members: set[str] | None = None
+        boxes: set[str] | None = None
+        fields = {k: form.get(k) for k in ("auto_send", "slack_channel", "brand_guidelines_url") if k in form}
         try:
             if form.get("people") == "1":
                 known = {x["id"] for x in people()}
-                assign_members(p.id, {str(u) for u in form.getlist("members") if str(u) in known}, r)
+                members = {str(u) for u in form.getlist("members") if str(u) in known}
             if form.get("inbox_list") == "1":
-                attach_inboxes(p.id, {str(x) for x in form.getlist("inboxes")}, r.id)
-            save_project_fields(p, {k: form.get(k) for k in ("auto_send", "slack_channel", "brand_guidelines_url") if k in form}, r.id)
+                boxes = {str(x) for x in form.getlist("inboxes")}
+            # the whole form is checked before any part of it is saved
+            if members is not None:
+                assign_members(p.id, members, r, dry_run=True)
+            if boxes is not None:
+                inbox_changes(p.id, boxes, r)
+            project_fields(p, fields, r)
+            if members is not None:
+                assign_members(p.id, members, r)
+            if boxes is not None:
+                attach_inboxes(p.id, boxes, r)
+            save_project_fields(p, fields, r)
         except HTTPException as e:
             return go(back, error=str(e.detail))
         except AccountError as e:
@@ -1224,11 +1321,12 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
     async def product_page(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         p = visible(product_id, r)
         d = detail(p)
-        all_inboxes = inboxes()
+        all_inboxes = inbox_rows(r)
         return page(request, "product.html", r, p=d, product=p, logo=logo_url(p), is_lead=is_lead(r), is_admin=is_admin(r),
                     proposal_json=json.dumps(d["proposal"]["settings"], indent=2) if d["proposal"] else "",
-                    members=members_of(p.id), people=people(), teams=teams(), inboxes=all_inboxes,
-                    attached=[i for i in all_inboxes if i["product_id"] == p.id], channels=known_channels(),
+                    members=members_of(p.id), people=people(r), teams=teams(r), may_people=may_people(r),
+                    may_raise=may_raise(r), may_revise=may_revise(r), limited=product_reach.limited(principal(r)), inboxes=all_inboxes,
+                    attached=[i for i in all_inboxes if i["product_id"] == p.id], channels=known_channels(r),
                     auto_send_labels=AUTO_SEND_LABELS, kind_labels=KIND_LABELS, kc=knowledge_counts(p.id),
                     source_kinds=[(k, KIND_LABELS.get(k, k)) for k in ("website", "docs", "status", "pricing", "changelog", "internal_kb",
                                                                        "marketplace", "github_repo")],

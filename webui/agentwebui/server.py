@@ -1280,8 +1280,9 @@ def _linked(project: dict[str, Any] | None) -> str:
 async def _may_not_manage(request: web.Request, *projects: dict[str, Any] | None) -> str | None:
     """Athena: with per-person sign-in, why this person may not add, change or delete these chat products, else None.
     A product's instructions go into everyone's chats in it, so only people who manage products (Athena's "Adds and
-    edits products": Admins and Leads by default) change them, and one linked to an Athena product only when they
-    may open that product. One shared PASSWORD is one person, who may."""
+    edits products", on by default for everyone but Viewers) change them: one linked to an Athena product when they may
+    open that product, and one with no link, which is in everyone's list, when they see every product. One shared
+    PASSWORD is one person, who may."""
     if await athena.person_id(request) is None:
         return None
     user = ((await athena_auth.session_of(request, athena_auth.token_of(request))) or {}).get("user") or {}
@@ -1289,6 +1290,8 @@ async def _may_not_manage(request: web.Request, *projects: dict[str, Any] | None
     manages = bool(can.get("products")) if can is not None else str(user.get("role") or "") in ("admin", "lead")
     if not manages:
         return "Only people who manage products change them."
+    if can is not None and not can.get("see_all") and any(p is not None and not _linked(p) for p in projects):
+        return "Only people who see every product change one that isn’t linked to a product in Athena."
     for pid in {_linked(project) for project in projects} - {""}:
         if not await _opens_product(request, pid):
             return product_folders.NOT_YOURS

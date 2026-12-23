@@ -176,6 +176,9 @@ class Sources:
         if product is None:
             report.error = "its product no longer exists"
             return report
+        if (src.settings or {}).get("pending_approval"):  # Knowledge → Sources: nothing is read before someone approves it
+            report.error = "waiting for approval"
+            return report
         if src.id in self._running:
             report.error = "already syncing"
             return report

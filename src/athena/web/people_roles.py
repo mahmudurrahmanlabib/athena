@@ -46,7 +46,7 @@ ROLE_LINES = permissions.RoleWords({
     "viewer": "Sees everything an Admin sees, but can’t change anything.",
 })
 # What each role may do besides approving, in words that finish "Sam …". Since round 9 every check reads Settings →
-# Roles & permissions (permissions.py); ROLE_CAN is round 8's words for the defaults, role_can() reads a changed role.
+# Roles & permissions (permissions.py); ROLE_CAN is the words for the defaults, role_can() reads a changed role.
 CAN = {
     "every_product": "sees every product and inbox",
     "people": "manages People and Settings",
@@ -61,7 +61,7 @@ CAN = {
 ROLE_CAN = {
     "admin": ("every_product", "people", "connections", "goals"),
     "lead": ("every_product", "people_not_admins", "connections", "goals"),
-    "engineer": ("assigned", "cases"),
+    "engineer": ("assigned", "goals", "products", "cases"),
     "viewer": ("every_product", "admin_pages", "read_only"),
 }
 CAN.update({"people_only": "manages People (never an Admin’s account)", "settings": "changes Settings",
@@ -70,7 +70,7 @@ CAN.update({"people_only": "manages People (never an Admin’s account)", "setti
 
 
 def role_can(role: str) -> tuple[str, ...]:
-    """What a role may do besides approving (keys of CAN): round 8's words while it keeps its default permissions,
+    """What a role may do besides approving (keys of CAN): the words above while it keeps its default permissions,
     else read from Settings → Roles & permissions."""
     role = normalize_role(role)
     if role == "admin" or permissions.is_default(role):

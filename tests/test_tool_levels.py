@@ -414,7 +414,9 @@ async def test_a_products_own_level_for_a_destructive_tool_is_lowered_by_admins_
     with pytest.raises(NotAllowed, match=LOWER_WORDS):  # nor by switching the feature off
         athena.config_layer.set_values({"features.product_levels": False}, by=desk.ids["eli"])
     athena.levels.set(product.id, "mcp__hosting__purge_cache", 5, actor=desk.ids["eli"])
-    athena.levels.set(product.id, "mcp__hosting__purge_cache", None, actor=desk.ids["eli"])  # not destructive
+    with pytest.raises(LevelNotAllowed, match="Only Admins and Leads lower a product's approval level"):  # not destructive either
+        athena.levels.set(product.id, "mcp__hosting__purge_cache", None, actor=desk.ids["eli"])
+    athena.levels.set(product.id, "mcp__hosting__purge_cache", None, actor=desk.ids["lee"])
     athena.levels.set(product.id, action, 3, actor=desk.ids["lee"])
     athena.config_layer.set_values({"features.product_levels": False}, by=desk.ids["eli"])
 

@@ -27,7 +27,7 @@ from athena.runtime import Athena
 from athena.web import charts
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, engineers_work_cases_only, make_config
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 PW = "correct horse battery staple 9"
@@ -322,7 +322,10 @@ def test_notifications_for_each_role(tmp_path):
     assert [i["detail"].split(" · ")[0] for i in sam["approval"]] == ["“Refund the annual plan”"]  # L3 on Klasio only
     assert sam["assigned"][0]["title"] == "Priya Raman is waiting on your reply" and sam["assigned"][0]["href"].startswith("/cases/")
     assert {i["title"] for i in sam["new_cases"]} == {"2 new tickets"}  # Dokan's chat isn't theirs
-    assert "incident" not in sam and "knowledge" not in sam and "password" not in sam
+    assert "incident" not in sam and "password" not in sam
+    assert [i["title"] for i in sam["knowledge"]] == ["1 knowledge entry to verify"]  # Klasio's
+    engineers_work_cases_only(athena)
+    assert "knowledge" not in kinds_for(athena, "sam@example.com")
 
     kim = kinds_for(athena, "kim@example.com")  # a Lead: every product, and People (round 8)
     assert "knowledge" in kim and "password" in kim and "assigned" not in kim

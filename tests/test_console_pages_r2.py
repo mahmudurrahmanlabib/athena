@@ -19,7 +19,7 @@ from athena.runtime import Athena
 from athena.web.app import create_app
 from athena.web.ui import PROJECT_COOKIE
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, engineers_work_cases_only, make_config
 
 PW = "correct horse battery staple"
 PEOPLE = {"alex": "admin", "priya": "lead", "sam": "engineer", "nadia": "engineer", "olu": "viewer"}
@@ -136,6 +136,9 @@ def test_settings_routines_is_for_admins_and_leads(athena, alex):
     with _client(athena, "olu") as c:
         assert c.get("/settings/routines").status_code == 200  # a Viewer looks (round 8)
     with _client(athena, "sam") as c:
+        html = c.get("/settings/routines").text
+        assert "Klasio" in html and "Dokan" not in html  # an Engineer: the products they work
+        engineers_work_cases_only(athena)
         assert c.get("/settings/routines").status_code == 403
         assert c.get("/settings/routines/klasio/tech-watch").status_code in (403, 404)
     from athena.web.ui import SETTINGS_LINKS
@@ -235,6 +238,7 @@ def test_goal_forms_save_and_stay(athena, alex):
                   follow_redirects=False)
     assert goals.leaderboard_on(athena, klasio) and r.headers["location"].startswith("/goals?project=klasio&who=team&period=month")
     assert not goals.leaderboard_on(athena, _pid(athena, "dokan"))  # per project team, off by default
+    engineers_work_cases_only(athena)
     with _client(athena, "sam") as c:
         html = c.get("/goals").text
         assert "Save goals" not in html and "Add a goal" not in html and "Whose numbers" in html
@@ -309,14 +313,19 @@ def test_the_watch_mode_is_the_admins(athena, alex):
     assert r.headers["location"].startswith("/setup/tools") and watch_mode(athena.db) == "builtin"
     with _client(athena, "olu") as c:  # a Viewer sees it, can't change it
         html = c.get("/watched-pages").text
-        assert 'name="mode" value="own"' not in html and "Set by an admin" in html
+        assert 'name="mode" value="own"' not in html and "Set for every product" in html
         assert c.post("/watched-pages/mode", data={"token": _token(html), "mode": "off"}).status_code == 403
     with _client(athena, "priya") as c:  # a Lead can (round 8)
         html = c.get("/watched-pages").text
         assert 'name="mode" value="own"' in html
         c.post("/watched-pages/mode", data={"token": _token(html), "mode": "own"})
         assert watch_mode(athena.db) == "own"
-    with _client(athena, "sam") as c:
+    with _client(athena, "sam") as c:  # an Engineer watches their products' pages, but the mode is everyone's
+        html = c.get("/watched-pages").text
+        assert 'name="mode" value="off"' not in html and "Set for every product" in html
+        assert c.post("/watched-pages/mode", data={"token": _token(html), "mode": "off"}).status_code == 403
+        assert watch_mode(athena.db) == "own"
+        engineers_work_cases_only(athena)
         assert c.get("/watched-pages").status_code == 403
 
 

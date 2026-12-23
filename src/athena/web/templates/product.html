@@ -77,9 +77,9 @@
               <div class="field"><label class="field-label" for="f-kind">Kind</label><select id="f-kind" name="kind">{% for k, l in source_kinds %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></div>
               <div class="field"><label class="field-label" for="f-schedule">Read again</label><select id="f-schedule" name="schedule">{% for k in ['nightly', 'hourly', 'weekly', 'manual'] %}<option>{{ k }}</option>{% endfor %}</select></div>
             </div>
-            {{ ui.field("Address", "url", placeholder="https://… (internal: a GitHub folder)", hint="Internal sources come from a GitHub docs folder or an MCP server's read tool.") }}
-            {% call ui.dev_details('MCP and crawl settings') %}
-              {{ ui.field("MCP server (internal)", "mcp_server", placeholder="notion") }}
+            {{ ui.field("Address", "url", placeholder="https://… (internal: a GitHub folder)", hint="Internal sources come from a GitHub docs folder." if limited else "Internal sources come from a GitHub docs folder or an MCP server's read tool.") }}
+            {% call ui.dev_details('Crawl settings' if limited else 'MCP and crawl settings') %}
+              {% if not limited %}{{ ui.field("MCP server (internal)", "mcp_server", placeholder="notion") }}{% endif %}
               {{ ui.field("Settings (JSON)", "settings", placeholder='{"tool": "search", "page_cap": 50}') }}
             {% endcall %}
             <div class="actions"><button class="primary">Add source</button></div>
@@ -154,7 +154,7 @@
         {% if o.status %}<p class="pj-muted">Last run: {{ o.status }}, started {{ o.started_at }} by {{ o.by }}{% if o.finished_at %}, finished {{ o.finished_at }}{% endif %}.</p>{% endif %}
         {% if p.proposal %}
         <p class="pj-muted">Proposal <code>{{ p.proposal.id }}</code> (draft <a href="/drafts/{{ p.proposal.draft_id }}">{{ p.proposal.draft_id }}</a>) by {{ p.proposal.created_by }} · {{ p.proposal.created_at }}</p>
-        {% if is_lead %}
+        {% if may_revise %}
         <form method="post" action="/ui/products/{{ p.id }}/proposal">
           <input type="hidden" name="token" value="{{ csrf }}">
           <label class="field-label" for="f-prp">Proposal as JSON</label>
