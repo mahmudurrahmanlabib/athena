@@ -634,7 +634,7 @@ def test_what_an_admin_hides_is_hidden_for_everyone_and_only_an_admin_shows_it_a
 def test_without_the_settings_permission_nobody_chooses_which_ai_the_team_sees(team, role):
     athena = team
     if role == "viewer":
-        athena.accounts.create(email="vic@example.com", role=role, by="test", password=PASSWORD, must_change=False)
+        athena.accounts.create(email="vic@example.com", role=role, by=CLI, password=PASSWORD, must_change=False)
     client = signed_in(athena, "vic@example.com" if role == "viewer" else "sam@example.com")
     assert "open=people-ai" not in client.get("/account/ai").text
     r = client.post("/setup/model", data={"token": csrf(client), "personal_posted": "1", "personal__codex": "off"},
