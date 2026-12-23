@@ -222,7 +222,7 @@ class RiskFlags:
         for m, case in rows:
             # A message the bring-in had read in (issue #180) is old news: no refund, legal or VIP flag for it. Decided by
             # the helpdesk's times, as the quiet is (helpdesk.note_wrote_after), never by when Athena brought it in.
-            old = stored_before(case, m.created_at)
+            old = stored_before(case, m.created_at, m.external_id)
             for signal, snippets in ({} if old else detect(m.body)).items():
                 type = SIGNAL_FLAGS[signal]
                 reason = {"refund": "The customer mentions a refund, chargeback or cancellation.",

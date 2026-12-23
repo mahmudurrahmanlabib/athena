@@ -99,6 +99,7 @@
     <section class="cx-section"><h2>freescout-mcp</h2>
       <p>When your FreeScout can't use the API module, freescout-mcp works the inbox as one support agent. An approved reply is saved as a FreeScout reply draft that agent sends, unless you let Athena send it below. Athena checks for new messages on a schedule; there is no webhook.</p>
       {% if delivery_mode %}<p><b>Now:</b> {{ delivery_mode }}</p>{% endif %}
+      {% if not_brought_in %}<p class="cx-note"><b>Open tickets:</b> {{ not_brought_in }}</p>{% endif %}
       <div class="form-rows">
         <label class="frow" for="f-mcp-url"><span class="frow-label">Server address</span><input type="text" id="f-mcp-url" name="url" value="{{ s.get('url', '') }}" placeholder="http://freescout-mcp:8787/mcp" inputmode="url"{% if read_only %} disabled{% endif %}></label>
         <label class="frow" for="f-bearer"><span class="frow-label">Access token</span><input type="password" id="f-bearer" name="bearer" autocomplete="off" placeholder="{{ 'Saved (••••)' if sec.get('headers') else 'Optional' }}"{% if read_only %} disabled{% endif %}></label>

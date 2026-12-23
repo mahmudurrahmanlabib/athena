@@ -385,7 +385,7 @@ def cmd_product_import(args: argparse.Namespace) -> None:
 
 def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
     """Round 10: record what Athena missed in the helpdesk (team replies, status, owner), reading only."""
-    from .helpdesk_sync import bring_in, sync
+    from .helpdesk_sync import NOT_BROUGHT_IN, bring_in, not_brought_in, sync
 
     if args.mailbox is not None and not args.missing:
         sys.exit("--mailbox goes with --missing")
@@ -401,6 +401,8 @@ def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
                 found = await bring_in(athena, mailbox=args.mailbox, dry_run=args.dry_run, limit=args.limit)
                 if found.busy:
                     sys.exit(f"Another bring-in is running ({found.busy}); try again when it is done.")
+                for name in not_brought_in(athena):
+                    print(f"{name}: {NOT_BROUGHT_IN}")
                 verb = "Would bring in" if args.dry_run else "Brought in"
                 for number in found.brought:
                     print(f"#{number}")

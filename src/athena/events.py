@@ -283,11 +283,14 @@ class Intake:
                 s.add(case)
                 s.flush()
             else:
-                if case.status in ("resolved", "closed", "awaiting_customer") and read_in_before(case, parse_time(p.get("at"))):
-                    # Issue #180: a message the helpdesk dates no later than the newest one the bring-in read in (an
-                    # intake retry of one, or a pass that finishes the case) is not the customer writing again. A case
-                    # a person closed or resolved meanwhile, or one waiting on the customer, keeps its status: the
-                    # message is kept, and nothing else changes. A newer one reopens it as any customer message does.
+                if case.status in ("resolved", "closed", "awaiting_customer") and p.get("bring_in") \
+                        and read_in_before(case, parse_time(p.get("at"))):
+                    # Issue #180: a message the bring-in read (an intake retry of one, or a pass that finishes the case)
+                    # that the helpdesk dates no later than the newest one it read in is not the customer writing
+                    # again. A case a person closed or resolved meanwhile, or one waiting on the customer, keeps its
+                    # status: the message is kept, and nothing else changes. A newer one, and any message a poll or
+                    # the webhook brings (even in the same second, or after the helpdesk's clock stepped back),
+                    # reopens it as any customer message does.
                     kept_closed = case.status
                 elif case.status in ("resolved", "closed"):
                     case.status, case.resolved_at, case.closed_at = "investigating", None, None
@@ -702,8 +705,9 @@ class Intake:
             target = status_after(case.status, status)
             mark = (case.meta or {}).get(BROUGHT_IN)
             waits = parse_time(p.get("waiting_since"))
-            if target == "awaiting_customer" and waits is not None and isinstance(mark, dict) \
-                    and (parse_time(mark.get("at")) is None or waits <= parse_time(mark.get("at"))):
+            untimed = "waiting_since" not in p  # a wait whose message has no readable time (status_event's keep_untimed)
+            if target == "awaiting_customer" and (waits is not None or untimed) and isinstance(mark, dict) \
+                    and (waits is None or parse_time(mark.get("at")) is None or waits <= parse_time(mark.get("at"))):
                 # A ticket brought in (issue #180) that the helpdesk keeps as pending while the customer still waits
                 # from before: the customer spoke last, so the team owes the answer, as the bring-in decided. A wait
                 # that began after the bring-in is an ordinary one: pending means what it always does.

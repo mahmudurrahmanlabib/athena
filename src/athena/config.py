@@ -245,7 +245,7 @@ FEATURES: dict[str, str] = {
     "slack_knowledge_first": "Slack and Mattermost: a question a verified knowledge entry answers gets that entry, named as such; the AI runs only when none does",
     "slack_teach": "Slack and Mattermost: a Teach Athena button under Athena's answers proposes the answer as internal knowledge, for a person to verify",
     "slack_ask_budget": "Slack and Mattermost: each person's asks are also bounded by what they cost in a day (the connector's ask_cost_per_day_usd, 2.00 by default), read from the model-call ledger",
-    "helpdesk_open_tickets": "FreeScout: tickets already open when a mailbox is brought in get a case (once, then in the daily check), without anything sent to the customer; an open case is closed, with a note, when its ticket is closed, deleted or moved out of the mailboxes brought in (helpdesk_sync.py)",
+    "helpdesk_open_tickets": "FreeScout (the API connector; freescout-mcp is not brought in): tickets already open when a mailbox is brought in get a case (once, then in the daily check), without anything sent to the customer; an open case is closed, with a note, when its ticket is closed, deleted or moved out of the mailboxes brought in (helpdesk_sync.py)",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).

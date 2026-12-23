@@ -210,7 +210,11 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
 
     # Issue #180: per mailbox brought in, its open tickets at the last pass and how many have a case. Stored by that
     # pass: this page never asks the helpdesk.
-    from .helpdesk_sync import open_counts
+    from .helpdesk_sync import NOT_BROUGHT_IN, not_brought_in, open_counts
+
+    if cfg.feature("helpdesk_open_tickets"):
+        for name in not_brought_in(athena):
+            _row(g, f"Open tickets · {name}", "freescout-mcp", "Not brought in", "muted", poll=NOT_BROUGHT_IN)
 
     for box in open_counts(athena):
         listed, with_case = int(box.get("open") or 0), int(box.get("with_case") or 0)

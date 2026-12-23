@@ -107,6 +107,9 @@ WROTE_AFTER = "wrote_after"  # in the brought-in mark: when the customer first w
 # the helpdesk dates later is a new word, whichever route stores it; helpdesk times are compared with helpdesk times,
 # never with Athena's clock, which the helpdesk's may run ahead of.
 NEWEST_READ = "newest"
+# In the brought-in mark: the ids of customer messages the bring-in read in that have no time it can read. Those are
+# old news by their id, since no time can say so (risk flags, stored_before).
+UNTIMED_READ = "untimed"
 
 
 def brought_in_quiet(case: Any) -> bool:
@@ -155,14 +158,17 @@ def read_in_before(case: Any, said: datetime | None) -> bool:
     return newest is not None and said is not None and said <= newest
 
 
-def stored_before(case: Any, stored: datetime) -> bool:
+def stored_before(case: Any, stored: datetime, external_id: str | None = None) -> bool:
     """read_in_before for a message already stored, by its stored time (risk flags). That time is the helpdesk's, or
     Athena's clock when the helpdesk's ran ahead of it, so an old message's is never later than `newest`. A new message
     whose time was cut back that way is still caught: the first one set `wrote_after` (note_wrote_after, which had the
-    helpdesk's time), and no new message is stored earlier than that."""
+    helpdesk's time), and no new message is stored earlier than that. A message the bring-in read in with no time is
+    known by its id (UNTIMED_READ): it was stored at Athena's time, after the mark."""
     mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
     if not isinstance(mark, dict):
         return False
+    if external_id is not None and str(external_id) in (mark.get(UNTIMED_READ) or []):
+        return True
     wrote = parse_time(mark.get(WROTE_AFTER))
     if wrote is not None and stored >= wrote:
         return False

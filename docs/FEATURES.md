@@ -71,7 +71,8 @@ Athena is a single agent that plays every support role. It puts on whichever rol
   pending tickets Athena has no case for get one, once when the mailbox is brought in and then in the daily helpdesk
   check, without anything sent to the customer; a ticket the team answered last waits on the customer. An open case
   whose ticket was closed, deleted or moved out of the mailboxes brought in is closed with a note; a failed read never
-  closes one. `athena sync helpdesk --missing` does the bringing in on demand. Details in [CONNECTORS.md](CONNECTORS.md).
+  closes one. `athena sync helpdesk --missing` does the bringing in on demand. It needs the FreeScout API connector; a
+  freescout-mcp connection is not brought in, and the Health page says so. Details in [CONNECTORS.md](CONNECTORS.md).
 
 ## Incidents and monitoring
 
