@@ -523,11 +523,17 @@ class Dispatcher:
 
     def may_approve(self, draft_id: str, approver: str) -> None:
         """Raise unless this person could approve this draft now: a reviewer, the case in their scope, the level within
-        their cap. For callers that change a draft (a new revision) before approving it, so a refusal changes nothing."""
+        their cap. For callers that change a draft (a new revision) before approving it, so a refusal changes nothing, and
+        for the remote MCP's approve_draft before it refuses a draft a person must approve in Athena. Every caller is an
+        attempt to approve, never a listing, so a refusal is audited as `approve` audits it; the person is told only
+        "draft not found" either way."""
         person = self.identity.get(approver)
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
-            if d is None or (person is not None and self._out_of_scope(s, d, person)):
+            if d is None:
+                raise DispatchError("draft not found")
+            if person is not None and self._out_of_scope(s, d, person):
+                self.db.audit(self.org_id, approver, "approval.denied", d.case_id, draft_id=d.id, reason="out of scope")
                 raise DispatchError("draft not found")
             if not self.policy.can_approve(person, d.required_level, self._product_of(s, d)):  # is a reviewer, within their cap
                 self.db.audit(self.org_id, approver, "approval.denied", d.case_id, draft_id=d.id, reason="not authorized")

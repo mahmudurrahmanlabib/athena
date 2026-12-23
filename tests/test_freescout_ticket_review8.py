@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -83,8 +84,53 @@ def test_mcp_still_approves_a_draft_that_leaves_the_ticket_alone(tmp_path, monke
     assert athena.dispatcher.get(row["draft_id"]).status == "sent"
 
 
-def test_the_approve_draft_tool_says_a_ticket_change_is_approved_in_athena():
-    assert "ticket" in remote_mcp.DESCRIPTIONS["approve_draft"]
+MAIN_REMOTE_TOOLS = json.loads((Path(__file__).parent / "fixtures" / "main_remote_tools.json").read_text())
+
+
+def remote_tools(athena, who: str = "lou") -> list[dict[str, Any]]:
+    """What the remote MCP's list_tools gives this person: each tool's name, words and input schema."""
+    names = remote_mcp.tools_for(athena.identity.get(who), athena)
+    return [{"name": n, "description": remote_mcp.describe(athena, n), "input_schema": remote_mcp.tool_schema(athena, n)} for n in names]
+
+
+@pytest.mark.parametrize("settings", [{}, {"status_after_reply": "pending"},
+                                      {"allow_close_on_send": False, "allow_tags_on_send": False}])
+def test_with_every_ticket_setting_off_the_remote_mcp_tools_are_mains_word_for_word(tmp_path, monkeypatch, fake, settings):
+    """tests/fixtures/main_remote_tools.json is list_tools for this person at 60e3f7b, before issue 178."""
+    athena = world(tmp_path, monkeypatch, fake, **settings)
+    assert json.loads(json.dumps(remote_tools(athena))) == MAIN_REMOTE_TOOLS
+
+
+@pytest.mark.parametrize("close, tags", [(False, False), (True, False), (False, True)])
+def test_approve_draft_mentions_ticket_changes_only_while_some_connection_may_make_them(tmp_path, monkeypatch, fake, close, tags):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=close, allow_tags_on_send=tags)
+    main = next(t["description"] for t in MAIN_REMOTE_TOOLS if t["name"] == "approve_draft")
+    said = remote_mcp.describe(athena, "approve_draft")
+    if close or tags:
+        assert said.startswith(main) and "approved in Athena by a person" in said and "approve_in_athena" in said
+    else:
+        assert said == main
+
+
+# ----- round 8 B: an out-of-scope try at a ticket change is audited like one at any draft ------------------------------
+
+
+def test_an_out_of_scope_try_at_approving_a_ticket_change_is_audited_like_any_other(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    plain = athena.dispatcher.create_draft(kind="reply", body="Done.", case_id=case_for(athena, "11").id)
+    closing = recorded_reply(athena, close_ticket=True)
+    assert ticket_changes.change_line(closing.meta)
+    monkeypatch.setattr(athena.dispatcher, "_out_of_scope", lambda s, d, person: True)  # lou can't see this case
+    for d in (plain, closing):
+        text, error = mcp(athena, "approve_draft", draft_id=d.id, revision=d.revision, content_hash=d.content_hash)
+        assert error and "draft not found" in text and "ticket" not in text  # the same answer as for a draft that doesn't exist
+    denied = audits(athena, "approval.denied")
+    assert [(a.detail["draft_id"], a.case_id, a.detail["reason"]) for a in denied] == [
+        (plain.id, plain.case_id, "out of scope"), (closing.id, closing.case_id, "out of scope")]
+    assert athena.dispatcher.get(closing.id).status == "pending" and posts(fake) == []
+    # Reading the queue tries nothing: no line per row.
+    mcp(athena, "my_queue")
+    assert len(audits(athena, "approval.denied")) == 2
 
 
 # ----- M4: with nothing allowed to change a ticket, the tools are as on main ------------------------------------------
@@ -197,7 +243,10 @@ async def test_a_tag_list_athena_cant_read_is_redacted_in_the_drafts_notes(open_
 EMAIL_LINE = "Closes the ticket after sending · Tags: + vip-sam@example.com"
 
 
-async def test_the_ticket_line_on_a_chat_card_is_masked_like_the_rest_of_it(athena):
+async def test_a_ticket_line_masking_changes_is_shown_masked_and_approved_only_in_the_console(athena):
+    """Round 8 F: a person approves a ticket change only where the whole line is shown as it is. A tag that looks like an
+    email address is masked on a chat card, so that card offers no Approve and points to the console, as for a cut line."""
+    from athena.connectors.chat_bot import TICKET_TOO_LONG
     from athena.connectors.discord import Discord
     from athena.connectors.mattermost import Mattermost
     from athena.connectors.slack import Slack
@@ -208,19 +257,42 @@ async def test_the_ticket_line_on_a_chat_card_is_masked_like_the_rest_of_it(athe
     slack = Slack("slack", {"bot_token": "xoxb-test", "signing_secret": "s" * 32, "channel": "#support"}, athena.ctx)
     blocks = slack.blocks(card)
     assert "sam@example.com" not in json.dumps(blocks) and "[email]" in blocks[0]["text"]["text"]
-    assert any(e.get("action_id") == "athena_approve" for b in blocks if b.get("type") == "actions" for e in b["elements"])
+    assert not any(e.get("action_id") == "athena_approve" for b in blocks if b.get("type") == "actions" for e in b["elements"])
+    assert TICKET_TOO_LONG in json.dumps(blocks)
     mm = Mattermost("mattermost", {"url": "https://mm.example.com", "bot_token": "mm-bot-token", "channel": "chsupport",
                                     "action_token": "mm-action-token"}, athena.ctx)
     [attachment] = mm.card(card)
-    assert "sam@example.com" not in attachment["text"] and any(a["id"] == "approve" for a in attachment["actions"])
+    assert "sam@example.com" not in json.dumps(attachment) and not any(a["id"] == "approve" for a in attachment["actions"])
+    assert TICKET_TOO_LONG in json.dumps(attachment)
     discord = Discord("discord", {"bot_token": "fake-bot-token.for-tests", "channel": "1"}, athena.ctx)
     message = discord._message("Approval needed", card, None)
-    assert "sam@example.com" not in json.dumps(message)
+    assert "sam@example.com" not in json.dumps(message) and TICKET_TOO_LONG in json.dumps(message)
+    assert not any(b.get("custom_id", "").startswith("athena_approve") or b.get("label") == (card.get("approve_label") or "Approve")
+                   for bar in message["components"] for b in bar["components"])
+    bot, calls = bot_for(athena, [-100])
+    await bot.notify("Approval needed", draft=card)
+    assert "sam@example.com" not in calls[0]["text"] and "[email]" in calls[0]["text"] and TICKET_TOO_LONG in calls[0]["text"]
+    assert not any(b.get("callback_data", "").startswith("a:") for row in calls[0]["reply_markup"]["inline_keyboard"] for b in row)
+
+
+async def test_a_ticket_line_masking_leaves_alone_keeps_approve_on_every_chat_card(athena):
+    from athena.connectors.discord import Discord
+    from athena.connectors.mattermost import Mattermost
+    from athena.connectors.slack import Slack
+    from test_telegram import bot_for
+
+    d = await closing_draft(athena)
+    card = {**athena.dispatcher.describe(d), "ticket_line": "Closes the ticket after sending · Tags: + vip"}
+    slack = Slack("slack", {"bot_token": "xoxb-test", "signing_secret": "s" * 32, "channel": "#support"}, athena.ctx)
+    assert any(e.get("action_id") == "athena_approve" for b in slack.blocks(card) if b.get("type") == "actions" for e in b["elements"])
+    mm = Mattermost("mattermost", {"url": "https://mm.example.com", "bot_token": "mm-bot-token", "channel": "chsupport",
+                                    "action_token": "mm-action-token"}, athena.ctx)
+    assert any(a["id"] == "approve" for a in mm.card(card)[0]["actions"])
+    message = Discord("discord", {"bot_token": "fake-bot-token.for-tests", "channel": "1"}, athena.ctx)._message("Approval needed", card, None)
     assert any(b.get("custom_id", "").startswith("athena_approve") or b.get("label") == (card.get("approve_label") or "Approve")
                for bar in message["components"] for b in bar["components"])
     bot, calls = bot_for(athena, [-100])
     await bot.notify("Approval needed", draft=card)
-    assert "sam@example.com" not in calls[0]["text"] and "[email]" in calls[0]["text"]
     assert any(b.get("callback_data", "").startswith("a:") for row in calls[0]["reply_markup"]["inline_keyboard"] for b in row)
 
 
@@ -341,6 +413,8 @@ def test_the_freescout_mcp_page_shows_and_saves_the_ticket_settings(tmp_path, mo
         assert "status_after_reply" in r.headers["location"] and settings["status_after_reply"] == "pending"  # refused, kept
         r, settings = save(status_after_reply="pending", allow_close_on_send="maybe")
         assert "allow_close_on_send" in r.headers["location"] and settings["allow_close_on_send"] is True
+        r, settings = save(status_after_reply="pending", allow_close_on_send="on", allow_tags_on_send="sure")
+        assert "allow_tags_on_send" in r.headers["location"] and settings["allow_tags_on_send"] is True
         _, settings = save(status_after_reply="", allow_close_on_send="off", allow_tags_on_send="off", tag_prefixes="")
         assert "status_after_reply" not in settings and "tag_prefixes" not in settings
         assert settings["allow_close_on_send"] is False and settings["allow_tags_on_send"] is False

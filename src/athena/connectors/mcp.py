@@ -67,11 +67,14 @@ class McpConnection:
 
     async def close(self) -> None:
         self._stop.set()
-        if self._task is not None:
-            try:
-                await asyncio.wait_for(self._task, 10)
-            except (TimeoutError, Exception):
-                self._task.cancel()
+        task = self._task
+        if task is None:
+            return
+        if not self._ready.is_set():  # still starting (open() failed or was cut off): nothing to wait for
+            task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=10)  # waits without raising the task's own error or cancellation
+        if not done:
+            task.cancel()
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
         result = await self.session.call_tool(name, arguments)

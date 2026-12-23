@@ -1456,7 +1456,8 @@ class FreeScoutMcp(Connector):
                                                                 "max_body_chars": MCP_MIN_BODY})
                 why = self.close_problem(conv, str(d.thread_ref), {str(x) for x in seen})
             except TimeoutError:
-                await self.drop_session()  # the read may still be running on it: the reply goes out on a fresh one
+                # The session stays: other replies may be in flight on it, and answers are matched by request id, so
+                # this read's late answer can't reach another call.
                 why = "Athena couldn't read the ticket in FreeScout before closing it (no answer in time)"
             except Exception as e:  # noqa: BLE001 - can't tell, so don't close
                 why = f"Athena couldn't read the ticket in FreeScout before closing it ({type(e).__name__})"
@@ -1479,12 +1480,6 @@ class FreeScoutMcp(Connector):
             return f"the conversation has more than {MCP_MAX_THREADS} threads, more than Athena reads before closing it"
         live = {str(t["thread_id"]) for t in conv["threads"]}
         return changed_reason(conv, live, seen) or unread_reason(mcp_turns(conv, own_threads(self.ctx.db, self.name, thread_ref)), seen)
-
-    async def drop_session(self) -> None:
-        """Close the session so the next call opens a fresh one: a call cut off by a timeout may still be running on it."""
-        conn, self._conn = self._conn, None
-        if conn is not None:
-            await conn.close()
 
     @staticmethod
     def saved_unchanged(d: Delivery) -> None:
@@ -1591,7 +1586,11 @@ class FreeScoutMcp(Connector):
         async with self._lock:
             if self._conn is None:
                 conn = McpConnection(self.server)
-                await conn.open()
+                try:
+                    await conn.open()
+                except BaseException:  # failed, or cut off by a caller's time limit: don't leave the server running
+                    await conn.close()
+                    raise
                 self._conn = conn
                 self._tools_seen = frozenset(t.name for t in conn.tools)
             return self._conn
@@ -1857,6 +1856,8 @@ class FreeScoutMcp(Connector):
             conn = await self._connect()
         except Exception as e:  # noqa: BLE001 - nothing was handed over
             raise SendRefused(f"freescout-mcp couldn't open the conversation, so nothing was sent ({_short(e)})") from e
+        if not any(t.name == "send_reply" for t in conn.tools):  # a fresh session may come from a server set up otherwise
+            raise SendRefused("the freescout-mcp session Athena reopened has no send_reply tool, so nothing was sent")
         try:
             text = await asyncio.wait_for(conn.call("send_reply", wanted), MCP_SEND_TIMEOUT)
         except RuntimeError as e:

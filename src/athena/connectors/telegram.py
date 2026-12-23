@@ -135,7 +135,7 @@ class Telegram(Connector):
                      kind: str | None = None) -> None:
         """Every team chat (or the routed one) hears it. A chat that refuses it doesn't stop the others; only when every
         chat refused it does this raise, so the dispatcher keeps the notice and tries again later."""
-        from .chat_bot import CLOSE_KINDS, TICKET_TOO_LONG, private
+        from .chat_bot import CLOSE_KINDS, TICKET_TOO_LONG, masks, private
 
         # Like Slack and Mattermost: the team chat sees the case, not the customer's email address or phone number.
         if draft is None and case and case.get("judgments"):  # features.jev_supervisor
@@ -148,7 +148,8 @@ class Telegram(Connector):
 
             key = approval_key(draft)  # a:drf_…:rev:hash16 stays inside Telegram's 64 bytes
             approve = {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"}
-            if (line := ticket_line(draft)) and line not in cut(text, MAX_TEXT):  # issue 178: no Approve for a change the cut hides
+            # Issue 178: no Approve for a ticket change the cut hides, or one masking changed (chat_bot.ticket_fits).
+            if (line := ticket_line(draft)) and (line not in cut(text, MAX_TEXT) or masks(str(draft["ticket_line"]))):
                 approve = None
                 text = f"{TICKET_TOO_LONG} {draft.get('console_url') or ''}\n\n{text}"
             markup = {"inline_keyboard": [[b for b in (approve, {"text": "✖️ Reject", "callback_data": f"r:{key}"}) if b]]}

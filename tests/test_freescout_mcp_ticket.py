@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sys
 from typing import Any
 
 import pytest
@@ -16,9 +18,11 @@ from sqlalchemy import select
 
 from athena import ticket_changes
 from athena.connectors import freescout as fs_mod
-from athena.db import Message
+from athena.db import Draft, Message
 from athena.dispatch import DispatchError
 from test_freescout_mcp_send import World, open_world  # noqa: F401  (open_world is a fixture)
+
+from conftest import hold_case
 
 TICKET_TOOLS = "send_reply,add_note,list_tags,add_tag,remove_tag"
 ON = {"allow_close_on_send": True, "allow_tags_on_send": True}
@@ -288,3 +292,91 @@ async def test_a_close_read_that_drops_the_session_still_sends_the_reply_once_wi
     assert [s.get("status") for s in (await record(w))["sent"]] == [None]
     [skipped] = w.audits("dispatch.close_skipped")
     assert "couldn't read the ticket" in skipped.detail["reason"]
+
+
+# ----- round 8 C, D, E: a dropped or slow session never turns "nothing sent" into "may have been sent" ------------------
+
+
+async def test_a_fresh_session_without_send_reply_refuses_the_send_instead_of_leaving_it_unknown(open_world, monkeypatch):
+    w = await ticket_world(open_world)
+    d = closing(w)
+    real_call, real_open = fs_mod.McpConnection.call, fs_mod.McpConnection.open
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> Any:
+        if name == "get_conversation" and close_read(arguments):
+            raise ConnectionError("the server process went away")  # call() drops this session
+        return await real_call(self, name, arguments)
+
+    async def open_(self, timeout: float = 30.0) -> None:  # the server came back without FREESCOUT_REPLY_ENABLED
+        await real_open(self, timeout)
+        self.tools = [t for t in self.tools if t.name != "send_reply"]
+
+    monkeypatch.setattr(fs_mod.McpConnection, "call", call)
+    monkeypatch.setattr(fs_mod.McpConnection, "open", open_)
+    with pytest.raises(DispatchError, match="send_reply"):
+        await w.approve(d)
+    assert w.outbound(d).status == "refused" and w.audits("dispatch.unknown") == []
+    assert w.get(d).status == "pending"  # back in review: nothing was handed over
+    [refused] = w.audits("dispatch.refused")
+    assert "send_reply" in refused.detail["reason"]
+
+
+async def test_a_close_read_that_times_out_doesnt_break_another_tickets_send(open_world, monkeypatch):
+    monkeypatch.setattr(fs_mod, "CLOSE_READ_SECONDS", 0.5, raising=False)
+    w = await ticket_world(open_world)
+    seven = closing(w)
+    other = w.athena.dispatcher.create_draft(kind="reply", body="Your invoice is attached.", case_id=hold_case(w.athena, "helpdesk", "8"))
+    real = fs_mod.McpConnection.call
+    reading = asyncio.Event()
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> Any:
+        if name == "get_conversation" and close_read(arguments):
+            reading.set()
+            await asyncio.sleep(3600)  # no answer: the read is cut off at CLOSE_READ_SECONDS
+        if name == "send_reply" and arguments.get("conversation_id") == 8:
+            await asyncio.sleep(1)  # still in flight when ticket 7's read is cut off
+        return await real(self, name, arguments)
+
+    monkeypatch.setattr(fs_mod.McpConnection, "call", call)
+
+    async def eight() -> Draft:
+        await reading.wait()
+        return await w.approve(other)
+
+    done = await asyncio.wait_for(asyncio.gather(w.approve(seven), eight()), 15)
+    assert [x.status for x in done] == ["sent", "sent"]
+    assert w.outbound(other).status == "sent" and w.audits("dispatch.unknown") == []
+    sent = (await record(w))["sent"]
+    assert sorted(s["conversation_id"] for s in sent) == [7, 8] and all(s.get("status") is None for s in sent if s["conversation_id"] == 7)
+    [skipped] = w.audits("dispatch.close_skipped")
+    assert "no answer in time" in skipped.detail["reason"]
+
+
+async def test_a_connect_cut_off_by_a_time_limit_leaves_no_server_running(open_world, tmp_path):
+    w = await ticket_world(open_world)
+    old, w.conn._conn = w.conn._conn, None
+    if old is not None:
+        await old.close()
+    pid_file, script = tmp_path / "server.pid", tmp_path / "silent_server.py"
+    script.write_text("import os, sys, time\nopen(sys.argv[1], 'w').write(str(os.getpid()))\ntime.sleep(3600)\n")
+    w.conn.server = w.conn.server.model_copy(update={"command": sys.executable, "args": [str(script), str(pid_file)], "url": None})
+    before = {t for t in asyncio.all_tasks() if not t.done()}
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(1.5):
+            await w.conn._connect()
+    pid = int(pid_file.read_text())
+    for _ in range(50):  # the stdio client gives the server two seconds to leave, then ends it
+        if not alive(pid):
+            break
+        await asyncio.sleep(0.1)
+    assert not alive(pid) and w.conn._conn is None
+    await asyncio.sleep(0)
+    assert {t for t in asyncio.all_tasks() if not t.done()} - before - {asyncio.current_task()} == set()
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True

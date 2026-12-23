@@ -165,10 +165,13 @@ reply can close the ticket and change its tags. With `allow_close_on_send` and `
 defaults) a reply is posted exactly as before and no tag endpoint is ever called. Every place a person can approve or
 sees a pending draft shows the change first, as one line ("Closes the ticket after sending · Tags: + flywp_waiting"):
 the console, the chat app, Slack, Mattermost, Telegram and Discord cards (above the reviewer note, so a long note never cuts it
-off; a card that still can't show the whole line has no Approve button and sends the reviewer to the console), `/approvals`, the terminal's approve menu, Hello Athena's approval tasks, and over MCP `my_queue` and `get_case`
+off; a card that still can't show the whole line as it is, because it is cut or because the card masks part of it
+(a tag that looks like an email address shows as `[email]`), has no Approve button and sends the reviewer to the console), `/approvals`, the terminal's approve menu, Hello Athena's approval tasks, and over MCP `my_queue` and `get_case`
 (`ticket` and `ticket_line` on each draft). Over remote MCP, `approve_draft` refuses a draft that changes the ticket
 (audited as `mcp.tool` with `refused: changes_ticket`) and answers with the draft's link in the console: a person approves
-it there. `my_queue` gives such a draft no `content_hash` to approve with, and marks it `approve_in_athena` with its
+it there. Someone outside the case's scope gets "draft not found", as for any draft, and the try is audited
+`approval.denied` with `out of scope`. The tool's description mentions this only while some connection may close a
+ticket or change its tags. `my_queue` gives such a draft no `content_hash` to approve with, and marks it `approve_in_athena` with its
 `console_url`. The change is part of the revision's content hash: a reviewer who changes
 the words, the close or the tags makes a new revision, and an approval of an older one sends nothing. A Hello Athena
 task for a draft that changes the ticket has no Approve button (Open, Snooze and Done only), and an Approve from an
@@ -181,11 +184,14 @@ approvals list are exactly as before issue 178. A change on a draft Athena can't
 no change: the reply is sent plain and the audit log has `dispatch.ticket_unreadable`.
 
 - `status_after_reply: active` (default) or `pending`: the status a reply, follow-up or resolution leaves the ticket in.
-  A question to the customer (`info_request`) always leaves it `pending`; an acknowledgment always `active`.
+  A question to the customer (`info_request`) always leaves it `pending`; an acknowledgment always `active`, and that
+  includes the first reply sent in a person's name (the first-reply feature): `status_after_reply` doesn't apply to it.
 - `allow_close_on_send: true` (off by default): `draft_reply` may carry `close_ticket: true`, shown as "Closes the
   ticket after sending". On send the ticket is set to `closed`, and the Athena case closes on the next poll, the way it
-  does when someone closes the ticket in FreeScout. With the setting off, `draft_reply` drops the request and the draft
-  says that closing on send is off for this connection. Only a reply, follow-up or resolution can close the ticket;
+  does when someone closes the ticket in FreeScout. With the setting off on every connection, the model isn't offered
+  `close_ticket` at all (the tools are as before issue 178) and a call that still passes it is refused as an unknown
+  field. With it on elsewhere but off here, `draft_reply` drops the request and the draft says that closing on send is
+  off for this connection. Only a reply, follow-up or resolution can close the ticket;
   a question to the customer or an acknowledgment can't.
 - Any draft that changes the ticket (closes it, adds or removes tags) always waits for a person, whatever the approval
   policy allows: where the policy sends replies on its own (`policy.auto_allowed_up_to` covering replies), the reply is
@@ -289,11 +295,15 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
 replies (`send_replies` on and the server offers `send_reply`). The rules are the same, with freescout-mcp's tools:
 - `send_reply` gets `status` in the same call as the reply, so there is no second call to fail or repeat: `closed` for
   an approved close, `pending` after a question, else `status_after_reply` when it is set; without it the status is
-  left as it is. No call changes the assignee.
+  left as it is. An acknowledgment, including the first reply sent in a person's name (the first-reply feature), is
+  sent without `status`, so it leaves the status as it is: `status_after_reply` doesn't apply to it. No call changes
+  the assignee.
 - Before a close Athena reads the conversation with `get_conversation` (up to 500 threads, so a longer one skips the
   close) and skips it for the same reasons as above: no answer within 10 seconds, an answer for another conversation,
-  no threads, or a thread without its `thread_id` all leave the ticket open. When that read drops freescout-mcp's
-  session, the reply goes out on a fresh one; a failure before `send_reply` is called is never "may have been sent".
+  no threads, or a thread without its `thread_id` all leave the ticket open. A read with no answer in time leaves the
+  session open, since other replies may be going out on it. When the read lost the session, the reply goes out on a
+  fresh one; if that one can't be opened, or has no `send_reply`, nothing is sent and the draft goes back for review. A
+  failure before `send_reply` is called is never "may have been sent".
 - Settings → Connections → FreeScout → freescout-mcp has the four settings, with "Leave as is" for the status;
   emptying the status or the tag prefixes removes them.
 - Tags are checked with `list_tags` and its search (`q`), which reads the Tags module's whole list. When the server
@@ -307,9 +317,11 @@ replies (`send_replies` on and the server offers `send_reply`). The rules are th
   tool.
 - `ticket_actions` is a separate switch: its `<name>_add_tag`, `<name>_set_status` and `<name>_close_conversation`
   action drafts aren't covered by `tag_prefixes`, the existing-tags-only rule or the read before a close.
-- A reply saved as a FreeScout draft (`send_replies` off, or no `send_reply` tool) changes nothing on the ticket: the
-  model's draft is written without the change and says why, and a change approved before the switch went off is
-  recorded as skipped (`dispatch.close_skipped`, and no tag call).
+- A reply saved as a FreeScout draft (`send_replies` off, or no `send_reply` tool) changes nothing on the ticket. When
+  another connection may change tickets, the model is offered the fields and its draft here is written without the
+  change and says why; when none may, the fields aren't offered at all and a call that passes them is refused as
+  unknown. A change approved before the switch went off is recorded as skipped (`dispatch.close_skipped`, and no tag
+  call).
 
 FreeScout's API (api-docs.freescout.net) as Athena uses it: `GET /api/tags` lists the helpdesk's tags in pages,
 `GET /api/conversations/{id}?embed=tags` lists a conversation's, and `PUT /api/conversations/{id}/tags` replaces the
