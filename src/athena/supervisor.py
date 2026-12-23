@@ -128,6 +128,11 @@ class Supervisor:
         stats["stalled"] = await self._stalled_cases(at)
         stats["dev_nudges"] = await self._dev_issue_updates(at)
         stats["stuck_deliveries"] = await self._stuck_deliveries(at)
+        try:  # issue 178: a sent reply whose tag step never finished is recorded, never retried
+            if lost := self.dispatcher.unrecorded_tags(at):
+                stats["unrecorded_tags"] = lost
+        except Exception:
+            log.exception("checking for unrecorded tags failed")
         return stats
 
     async def _run_due_jobs(self, at: datetime) -> int:

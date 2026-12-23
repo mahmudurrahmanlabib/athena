@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import routines, ticket_changes
 from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefused
-from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
+from .db import Approval, AuditEvent, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .db_notices import Notice
 from .helpdesk import ATHENA, freescout_user_id, team_answered
@@ -707,7 +707,8 @@ class Dispatcher:
             out = o
         sender = {k: delivery.meta[k] for k in ("sent_as", "sender_note") if delivery.meta.get(k)}  # who it went out as (plan 037)
         self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref,
-                      **({"waited_min": waited} if waited is not None else {}), **sender, **ticket_changes.sent(kind, delivery.meta)[0])
+                      **({"waited_min": waited} if waited is not None else {}), **sender, **ticket_changes.sent(kind, delivery.meta)[0],
+                      **(ticket_changes.pending(kind, delivery.meta) if self._tag_step(connector_name) else {}))
         if skipped := delivery.meta.get("ticket_close_skipped"):  # issue 178: approved to close, but left open
             self.db.audit(self.org_id, actor, "dispatch.close_skipped", d.case_id, draft_id=draft_id, reason=str(skipped)[:500])
         for other in stale:  # after the send is recorded: a failure here must not undo it
@@ -756,19 +757,34 @@ class Dispatcher:
             first = older
         return first.created_at
 
+    def _tag_step(self, connector_name: str) -> Any:
+        try:
+            return getattr(self.connectors.get(connector_name), "apply_tags", None)
+        except Exception:  # noqa: BLE001 - a connection removed since: no tag step
+            return None
+
     async def _after_tags(self, connector_name: str, delivery: Delivery, case_id: str | None, actor: str) -> None:
         """Issue 178: the tags a sent reply asks for, set after its send is recorded, so a poll in between already knows
         the reply is Athena's and a failure here can't touch the send. Audited and put on the case either way; never
-        raises, never retries, never re-opens the send."""
-        if not ticket_changes.asks_tags(delivery.meta) or delivery.kind not in ticket_changes.TAG_KINDS:
+        retries, never re-opens the send. A step that is cancelled is recorded too, then the cancellation goes on; one
+        that never ends (the process stopped) is found by the supervisor (`tags_pending` on `dispatch.sent`)."""
+        if not ticket_changes.pending(delivery.kind, delivery.meta):
             return
-        step = getattr(self.connectors.get(connector_name), "apply_tags", None)
+        step = self._tag_step(connector_name)
         if step is None:
             return
         try:
             await step(delivery)
         except Exception as e:  # noqa: BLE001 - apply_tags records its own failures; this is the one it didn't expect
             delivery.meta["ticket_tags_error"] = forget_known(f"{type(e).__name__}: {str(e)[:300]}")
+        except BaseException as e:  # cancelled or stopped mid-way: what was asked may or may not be on the ticket
+            delivery.meta["ticket_tags_unsure"] = True
+            delivery.meta["ticket_tags_error"] = f"the tag step was stopped ({type(e).__name__})"
+            self._record_tags(delivery, case_id, actor)
+            raise
+        self._record_tags(delivery, case_id, actor)
+
+    def _record_tags(self, delivery: Delivery, case_id: str | None, actor: str) -> None:
         try:
             action, fields, note = ticket_changes.tagged(delivery.meta)
             if case_id:
@@ -777,6 +793,30 @@ class Dispatcher:
             self.db.audit(self.org_id, actor, action, case_id, draft_id=delivery.draft_id, **fields)
         except Exception:
             log.exception("recording the tags of %s failed", delivery.draft_id)
+
+    def unrecorded_tags(self, at: datetime, *, after: timedelta = timedelta(minutes=5)) -> int:
+        """Issue 178, for the supervisor: a sent reply whose tags were due (`tags_pending`) and that has neither
+        `dispatch.tags_set` nor `dispatch.tags_failed` some minutes later stopped mid-way (the process died). Record it
+        as failed, with a timeline line saying the tags may not have been set. Never re-sends, never retries the tags."""
+        with self.db.session() as s:
+            sent = [a for a in s.scalars(select(AuditEvent).where(
+                AuditEvent.org_id == self.org_id, AuditEvent.action == "dispatch.sent",
+                AuditEvent.created_at <= at - after, AuditEvent.created_at >= at - timedelta(days=2)))
+                if (a.detail or {}).get("tags_pending")]
+            if not sent:
+                return 0
+            done = {(a.detail or {}).get("draft_id") for a in s.scalars(select(AuditEvent).where(
+                AuditEvent.org_id == self.org_id, AuditEvent.action.in_(("dispatch.tags_set", "dispatch.tags_failed")),
+                AuditEvent.created_at >= at - timedelta(days=2)))}
+            lost = [(a.detail["draft_id"], a.case_id) for a in sent if a.detail.get("draft_id") not in done]
+        for draft_id, case_id in lost:
+            error = "Athena stopped before the tag step finished"
+            if case_id:
+                with self.db.session() as s:
+                    s.add(Message(case_id=case_id, direction="internal", author="athena",
+                                  body=f"The reply was sent; its tags may not have been set: {error}. Check the ticket in FreeScout."))
+            self.db.audit(self.org_id, "supervisor", "dispatch.tags_failed", case_id, draft_id=draft_id, error=error, unsure=True)
+        return len(lost)
 
     def _refused(self, draft_id: str, out_id: str, actor: str, reason: str, *, keep: str | None = None) -> None:
         """A connector's guardrail refused the send (plan 037). Nothing left Athena, so this is not a failure: the draft

@@ -196,15 +196,35 @@ def sent(kind: str, meta: dict[str, Any]) -> tuple[dict[str, Any], str]:
 
 def tagged(meta: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
     """After the tag step: its audit action, the fields for that line, and a sentence for the case timeline. The
-    connector records what changed in `ticket_tags`, or why nothing did in `ticket_tags_error`."""
-    if meta.get("ticket_tags_error"):
-        error = meta["ticket_tags_error"]
-        return "dispatch.tags_failed", {"error": error}, f"The reply was sent; its tags were not changed: {error}."
+    connector records what changed in `ticket_tags`, why nothing (or only part) did in `ticket_tags_error`, and the
+    ticket's list as read and as written (`ticket_tags_read`, `ticket_tags_written`): the PUT replaces the whole list,
+    so both are kept where a tag someone else added in between could have been lost."""
     applied = meta.get("ticket_tags") or {}
     added, removed = list(applied.get("added", [])), list(applied.get("removed", []))
+    fields: dict[str, Any] = {k: meta[f"ticket_{k}"] for k in ("tags_read", "tags_written") if meta.get(f"ticket_{k}") is not None}
+    if applied.get("confirmed_after"):
+        fields["confirmed_after"] = applied["confirmed_after"]  # the PUT's answer was lost; a second read showed the tags
     changes = [f"+ {t}" for t in added] + [f"− {t}" for t in removed]
-    return ("dispatch.tags_set", {"tags_added": added, "tags_removed": removed},
+    if meta.get("ticket_tags_error"):
+        error = meta["ticket_tags_error"]
+        fields = {"error": error, **({"tags_added": added, "tags_removed": removed} if applied else {}), **fields}
+        if meta.get("ticket_tags_unsure"):
+            return "dispatch.tags_failed", {**fields, "unsure": True}, (
+                f"The reply was sent; its tags may not have been changed: {error}. Check the ticket in FreeScout.")
+        if changes:
+            return "dispatch.tags_failed", fields, f"The reply was sent; only part of its tag change is on the ticket ({', '.join(changes)}): {error}."
+        return "dispatch.tags_failed", fields, f"The reply was sent; its tags were not changed: {error}."
+    return ("dispatch.tags_set", {"tags_added": added, "tags_removed": removed, **fields},
             "Tags after the reply: " + (", ".join(changes) if changes else "already as asked") + ".")
+
+
+def pending(kind: str, meta: dict[str, Any] | None) -> dict[str, Any]:
+    """The tags a send still has to set, for its `dispatch.sent` line: a step that never finishes (the process stopped)
+    is found by the supervisor from this and recorded as failed, so approved tags are never lost without a word."""
+    if kind not in TAG_KINDS or not asks_tags(meta):
+        return {}
+    ticket = (meta or {}).get(KEY) or {}
+    return {"tags_pending": {k: list(ticket.get(k) or []) for k in ("tags_add", "tags_remove") if ticket.get(k)}}
 
 
 async def revise(conn: Any, kind: str, meta: dict[str, Any] | None, given: dict[str, Any]) -> tuple[dict[str, Any], list[str]] | None:

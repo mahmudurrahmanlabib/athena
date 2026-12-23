@@ -157,11 +157,16 @@ the words, the close or the tags makes a new revision, and an approval of an old
   ticket after sending". On send the ticket is set to `closed`, and the Athena case closes on the next poll, the way it
   does when someone closes the ticket in FreeScout. With the setting off, `draft_reply` drops the request and the draft
   says that closing on send is off for this connection. Only a reply, follow-up or resolution can close the ticket;
-  a question to the customer or an acknowledgment can't. A draft that closes the ticket always waits for a person:
-  auto-send holds it (`closes_ticket`). A draft that only changes tags is held by the usual auto-send rules, no others.
-- Right before a send that would close, Athena reads the conversation in FreeScout. If the customer or a teammate wrote
-  after the reply was first drafted (before any reviewer's edit), or the conversation can't be read, the reply goes out
-  with the usual status instead and the ticket stays open: never a close on a failed read. The case timeline says "the
+  a question to the customer or an acknowledgment can't.
+- Any draft that changes the ticket (closes it, adds or removes tags) always waits for a person: auto-send holds it
+  (`autosend.held`, reason `changes_ticket`, naming the change), so a customer's message can never talk the model into
+  a change nobody approved. The connection's own `status_after_reply` isn't a change on the draft and isn't held.
+- Right before a send that would close, Athena reads the conversation in FreeScout. The reply goes out with the usual
+  status instead, and the ticket stays open, when: the conversation holds a customer message Athena hasn't stored on the
+  case (the model never saw it, whenever it was written); the customer or a teammate wrote within two minutes before the
+  reply was first drafted (before any reviewer's edit) or later, since the two clocks may differ and FreeScout's times
+  are whole seconds; or the conversation can't be read: never a close on a failed read. Athena's own replies on the
+  conversation don't count. A customer who writes just before a fast draft therefore leaves the ticket open. The case timeline says "the
   ticket was left open" and why, and the audit log has `dispatch.close_skipped` with the reason. The same happens when
   closing on send was turned off after the draft was approved.
 - `allow_tags_on_send: true` (off by default): `draft_reply` may carry `tags_add` / `tags_remove`. With the setting
@@ -173,12 +178,20 @@ the words, the close or the tags makes a new revision, and an approval of an old
   be read (or has more pages than Athena reads), the model's draft is written without the tag change and says so, and a
   reviewer's change is refused with the reason so they can try again; saving new words with the same tags doesn't ask
   FreeScout at all. At most 50 tags a list, 100 characters a tag. Athena never creates a tag.
-- Tags are a second step, after the send is recorded exactly as without them (one `dispatch.sent`, the reply on the
-  case as Athena's own, so a poll in between never takes it for a teammate's). Athena then reads the conversation's
-  tags, checks the added ones still exist (and the setting is still on), and sends the merged list, so tags already on
-  the ticket stay. The step has its own audit line, `dispatch.tags_set` (`tags_added`, `tags_removed`) or
-  `dispatch.tags_failed` (`error`), and its own timeline line ("Tags after the reply: …" or "The reply was sent; its
-  tags were not changed: …"). A tag failure never fails, repeats or re-opens the send.
+- Tags are a second step, after the send is recorded exactly as without them (one `dispatch.sent`, which lists the
+  tags still due as `tags_pending`; the reply is on the case as Athena's own, so a poll in between never takes it for a
+  teammate's). Athena then checks the added tags still exist (and the setting is still on), reads the ticket's tags
+  last, and sends the merged list, so tags already on the ticket stay. FreeScout's call replaces the whole list: a tag
+  someone adds in FreeScout in the moment between that read and the write is lost, so the audit line keeps both lists
+  (`tags_read`, `tags_written`). A conversation that comes back without a tag list is taken as having no tags.
+- The step has its own audit line, `dispatch.tags_set` (`tags_added`, `tags_removed`) or `dispatch.tags_failed`
+  (`error`), and its own timeline line ("Tags after the reply: …" or "The reply was sent; its tags were not changed:
+  …"). The whole step has 30 seconds. When the write times out, or the step runs out of time after writing, Athena
+  reads the ticket's tags once more and records what is true (`confirmed_after` when they landed); when that read fails
+  too, it says the tags may not have been changed (`unsure`). A step that is cancelled is recorded the same way. If
+  Athena stops before recording the step, the supervisor finds the `tags_pending` send a few minutes later and records
+  `dispatch.tags_failed` with "its tags may not have been set". A tag failure never fails, repeats or re-opens the send,
+  and Athena never retries the tags on its own.
 - `dispatch.sent` records `ticket_status`, and `ticket_note` when a close didn't happen; the case timeline gets a line
   when the status differs from before (anything but `pending` after a question, `active` after the rest).
 

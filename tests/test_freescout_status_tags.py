@@ -50,6 +50,7 @@ class TaggingFreeScout(SendingFreeScout):
         self.put_fails = False
         self.page_cap: int | None = None  # a server that pages smaller than asked
         self.conv_tags: str | None = None  # "error": the conversation read fails; "missing": no _embedded.tags in it
+        self.put_times_out = False  # the PUT lands in FreeScout but its answer never comes back
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, q = request.url.path, request.url.params
@@ -70,6 +71,8 @@ class TaggingFreeScout(SendingFreeScout):
             names = json.loads(request.content)["tags"]
             self.tags += [n for n in names if n not in self.tags]
             self.on[int(path.split("/")[3])] = names
+            if self.put_times_out:
+                raise httpx.ReadTimeout("timed out", request=request)
             return httpx.Response(204)
         if request.method == "GET" and path.startswith("/api/conversations/") and path.count("/") == 3 and q.get("embed") == "tags":
             self.calls.append(request)
@@ -239,10 +242,11 @@ async def test_a_close_ticket_draft_is_never_auto_sent(tmp_path, monkeypatch):
     athena = build(tmp_path, project="all", person="all")
     closing = await reply(athena, await new_case(athena), meta={"ticket": {"close": True}})
     v = verdict(athena, closing)
-    assert v.plan is None and v.reason == "closes_ticket" and v.detail == "A reply that closes the ticket waits for a person."
+    assert v.plan is None and v.reason == "changes_ticket"
+    assert v.detail == "A reply that changes the ticket waits for a person: Closes the ticket after sending."
     assert v.user_id == "agent" and v.mode != "off"  # held like the other per-draft holds, so it is audited as one
     held = [a for a in audits(athena, "autosend.held") if a.detail.get("draft_id") == closing.id]
-    assert [a.detail["reason"] for a in held] == ["closes_ticket"] and held[0].detail["user_id"] == "agent"
+    assert [a.detail["reason"] for a in held] == ["changes_ticket"] and held[0].detail["user_id"] == "agent"
     plain = await reply(athena, await new_case(athena, n=2))  # the same reply without the close goes out on its own
     assert [r.draft_id for r in rows(athena)] == [plain.id]
     await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
@@ -639,7 +643,7 @@ def test_a_reply_found_after_a_lost_answer_still_gets_its_tags(tmp_path, monkeyp
     assert audits(athena, "dispatch.tags_set")[-1].detail["tags_added"] == ["flywp_waiting"]
 
 
-@pytest.mark.parametrize("mode", ["error", "missing"])
+@pytest.mark.parametrize("mode", ["error"])
 def test_when_the_conversations_tags_cant_be_read_nothing_is_written_over_them(tmp_path, monkeypatch, fake, mode):
     athena = world(tmp_path, monkeypatch, fake, allow_tags_on_send=True)
     fake.on[11] = ["billing", "flywp_client_issue"]
@@ -795,6 +799,9 @@ async def test_a_long_reviewer_note_never_pushes_the_ticket_line_off_a_chat_card
 # ----- round 2: closing never buries a message Athena hasn't seen ---------------------------------------------------
 
 
+UNSEEN = "the customer wrote in FreeScout and Athena hasn't seen it yet"
+
+
 def close_world(tmp_path, monkeypatch, fake, **settings: Any):
     athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True, **settings)
     assert not draft_reply(athena, close_ticket=True).is_error
@@ -810,10 +817,9 @@ def test_a_customer_message_since_the_draft_keeps_the_ticket_open_and_says_why(t
     assert len(posts(fake)) == 1 and posts(fake)[0]["status"] == "pending" and fake.convs[11]["status"] != "closed"
     assert athena.dispatcher.get(d.id).status == "sent"
     [skipped] = audits(athena, "dispatch.close_skipped")
-    assert skipped.detail == {"draft_id": d.id, "reason": "the customer wrote again in FreeScout"}
+    assert skipped.detail == {"draft_id": d.id, "reason": UNSEEN}
     assert audits(athena, "dispatch.sent")[-1].detail["ticket_status"] == "pending"
-    assert "Sent; ticket status set to pending; the ticket was left open: the customer wrote again in FreeScout." in (
-        timeline(athena, d.case_id))
+    assert f"Sent; ticket status set to pending; the ticket was left open: {UNSEEN}." in timeline(athena, d.case_id)
 
 
 def test_a_failed_look_at_the_conversation_never_closes_the_ticket(tmp_path, monkeypatch, fake):
@@ -822,7 +828,7 @@ def test_a_failed_look_at_the_conversation_never_closes_the_ticket(tmp_path, mon
     async def unreadable(thread_ref: str, since: Any) -> str | None:
         raise httpx.ConnectError("FreeScout is down")
 
-    monkeypatch.setattr(connector(athena), "activity_since", unreadable)
+    monkeypatch.setattr(connector(athena), "unseen_before_close", unreadable)
     approve(athena, d)
     assert posts(fake)[0]["status"] == "active" and athena.dispatcher.get(d.id).status == "sent"
     [skipped] = audits(athena, "dispatch.close_skipped")
@@ -834,13 +840,13 @@ def test_with_nothing_new_since_the_first_revision_the_reply_closes_the_ticket(t
     athena, first = close_world(tmp_path, monkeypatch, fake)
     edited = athena.dispatcher.edit(first.id, body="Fixed in 2.4.1. Update and it works.", editor="lou")
     conn, looked = connector(athena), []
-    real = conn.activity_since
+    real = conn.unseen_before_close
 
     async def watched(thread_ref: str, since: Any) -> str | None:
         looked.append(since)
         return await real(thread_ref, since)
 
-    monkeypatch.setattr(conn, "activity_since", watched)
+    monkeypatch.setattr(conn, "unseen_before_close", watched)
     approve(athena, edited)
     assert looked == [first.created_at]  # from when the reply was first written, not from the edit
     assert posts(fake)[0]["status"] == "closed" and audits(athena, "dispatch.close_skipped") == []
@@ -960,3 +966,190 @@ def test_a_tag_name_with_a_comma_is_refused_in_words_everywhere(tmp_path, monkey
     finally:
         c.__exit__(None, None, None)
     assert (r.status_code, r.json()["detail"]) == (409, "a tag name can't contain a comma: 'a,b'")
+
+
+# ----- round 3: the close looks at what Athena has seen, not only at the clock ----------------------------------------
+
+
+def stamped(fake, when: Any) -> None:
+    """The newest thread of conversation 11, as FreeScout stamps it: whole seconds."""
+    fake.convs[11]["threads"][-1]["createdAt"] = when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_a_customer_message_written_before_the_draft_that_athena_never_imported_keeps_the_ticket_open(tmp_path, monkeypatch, fake):
+    from test_helpdesk_truth_r10 import thread
+
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    thread(fake, 11, "customer", minutes_ago=6)  # after the last poll; the model drafts without it
+    assert not draft_reply(athena, close_ticket=True).is_error
+    d = last_draft(athena)
+    approve(athena, d)  # before the next poll
+    assert posts(fake)[0]["status"] == "active" and fake.convs[11]["status"] != "closed"
+    assert [a.detail["reason"] for a in audits(athena, "dispatch.close_skipped")] == [UNSEEN]
+
+
+@pytest.mark.parametrize("behind", [timedelta(0), timedelta(seconds=42)], ids=["same_second", "freescout_clock_42s_behind"])
+def test_a_message_athena_imported_after_the_draft_keeps_the_ticket_open_whatever_the_clocks_say(tmp_path, monkeypatch, fake, behind):
+    from test_helpdesk_truth_r10 import thread
+
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    assert not draft_reply(athena, close_ticket=True).is_error
+    d = last_draft(athena)
+    tid = thread(fake, 11, "customer", minutes_ago=0)
+    stamped(fake, d.created_at - behind)  # written after the draft, stamped in its second or by a clock behind Athena's
+    with athena.db.session() as s:  # Athena has it now (a poll would also supersede the draft), but the draft was written without it
+        s.add(Message(case_id=d.case_id, direction="inbound", body="One more thing", connector="freescout", external_id=str(tid)))
+        s.commit()
+    approve(athena, d)
+    assert posts(fake)[-1]["status"] == "active" and fake.convs[11]["status"] != "closed"
+    assert [a.detail["reason"] for a in audits(athena, "dispatch.close_skipped")] == ["the customer wrote again in FreeScout"]
+
+
+def test_athenas_own_reply_after_the_closing_draft_doesnt_stop_the_close(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    assert not draft_reply(athena, close_ticket=True).is_error
+    closing = last_draft(athena)
+    follow = athena.dispatcher.create_draft(kind="followup", body="Checking in on the export.", case_id=closing.case_id)
+    approve(athena, follow)  # Athena's own thread in FreeScout, after the closing draft was written
+    stamped(fake, closing.created_at + timedelta(seconds=5))  # a few seconds later, not in the draft's own second
+    approve(athena, athena.dispatcher.get(closing.id))
+    assert posts(fake)[-1]["status"] == "closed" and audits(athena, "dispatch.close_skipped") == []
+
+
+# ----- round 3: any ticket change waits for a person ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ticket", [{"tags_add": ["flywp_waiting"]}, {"tags_remove": ["billing"]}])
+async def test_a_draft_that_changes_tags_is_never_auto_sent(tmp_path, monkeypatch, ticket):
+    from test_autosend import build, new_case, reply, rows, verdict
+
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    athena = build(tmp_path, project="all", person="all")
+    tagging = await reply(athena, await new_case(athena), meta={"ticket": ticket})
+    v = verdict(athena, tagging)
+    assert v.plan is None and v.reason == "changes_ticket" and "Tags: " in v.detail
+    held = [a for a in audits(athena, "autosend.held") if a.detail.get("draft_id") == tagging.id]
+    assert [a.detail["reason"] for a in held] == ["changes_ticket"] and "Tags: " in held[0].detail["detail"]
+    assert rows(athena) == []
+
+
+# ----- round 3: approved tags are never lost without a word ------------------------------------------------------------
+
+
+def tag_draft(tmp_path, monkeypatch, fake, **settings: Any):
+    athena = world(tmp_path, monkeypatch, fake, allow_tags_on_send=True, **settings)
+    fake.on[11] = ["billing"]
+    assert not draft_reply(athena, tags_add=["flywp_waiting"]).is_error
+    return athena, last_draft(athena)
+
+
+def test_a_cancelled_tag_step_is_recorded_and_the_cancellation_goes_on(tmp_path, monkeypatch, fake):
+    athena, d = tag_draft(tmp_path, monkeypatch, fake)
+
+    async def cancelled(delivery: Delivery) -> None:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(connector(athena), "apply_tags", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        approve(athena, d)
+    assert athena.dispatcher.get(d.id).status == "sent" and len(audits(athena, "dispatch.sent")) == 1
+    assert audits(athena, "dispatch.sent")[0].detail["tags_pending"] == {"tags_add": ["flywp_waiting"]}
+    [failed] = audits(athena, "dispatch.tags_failed")
+    assert failed.detail["unsure"] is True and "CancelledError" in failed.detail["error"]
+    assert any(n.startswith("The reply was sent; its tags may not have been changed") for n in timeline(athena, d.case_id))
+
+
+def test_tags_left_unrecorded_by_a_stopped_process_are_found_by_the_supervisor_and_never_retried(tmp_path, monkeypatch, fake):
+    athena, d = tag_draft(tmp_path, monkeypatch, fake)
+
+    async def died(*args: Any) -> None:  # the process stopped between the send and the tags
+        return None
+
+    monkeypatch.setattr(athena.dispatcher, "_after_tags", died)
+    approve(athena, d)
+    assert athena.dispatcher.unrecorded_tags(now()) == 0  # not yet: the step may still be running
+    fake.calls.clear()
+    stats = asyncio.run(athena.supervisor.tick(now() + timedelta(minutes=6)))
+    assert stats["unrecorded_tags"] == 1
+    [failed] = audits(athena, "dispatch.tags_failed")
+    assert failed.actor == "supervisor" and failed.detail["draft_id"] == d.id and failed.detail["unsure"] is True
+    assert any("its tags may not have been set" in n for n in timeline(athena, d.case_id))
+    assert athena.dispatcher.unrecorded_tags(now() + timedelta(minutes=7)) == 0  # once
+    assert fake.puts() == [] and posts(fake) == [] and fake.on[11] == ["billing"]  # nothing re-sent, nothing retried
+
+
+def test_a_tag_call_that_times_out_after_landing_is_recorded_as_set(tmp_path, monkeypatch, fake):
+    athena, d = tag_draft(tmp_path, monkeypatch, fake)
+    fake.put_times_out = True
+    approve(athena, d)
+    assert fake.on[11] == ["billing", "flywp_waiting"]
+    [tagged] = audits(athena, "dispatch.tags_set")
+    assert tagged.detail["tags_added"] == ["flywp_waiting"] and tagged.detail["confirmed_after"] == "ReadTimeout"
+    assert audits(athena, "dispatch.tags_failed") == []
+
+
+def test_a_tag_call_that_times_out_and_cant_be_checked_says_the_tags_may_not_have_changed(tmp_path, monkeypatch, fake):
+    athena, d = tag_draft(tmp_path, monkeypatch, fake)
+    fake.put_times_out = True
+    conn, real = connector(athena), connector(athena).put_tags
+
+    async def then_unreadable(ref: str, names: list[str]) -> None:
+        fake.conv_tags = "error"
+        await real(ref, names)
+
+    monkeypatch.setattr(conn, "put_tags", then_unreadable)
+    approve(athena, d)
+    [failed] = audits(athena, "dispatch.tags_failed")
+    assert failed.detail["unsure"] is True and failed.detail["error"].startswith("ReadTimeout, and the ticket's tags couldn't be read")
+    assert any(n.startswith("The reply was sent; its tags may not have been changed: ReadTimeout") for n in timeline(athena, d.case_id))
+
+
+def test_the_tag_audit_shows_the_list_read_and_the_list_written(tmp_path, monkeypatch, fake):
+    athena, d = tag_draft(tmp_path, monkeypatch, fake)
+    conn, real = connector(athena), connector(athena).conversation_tags
+
+    async def teammate_adds_one(ref: str, **kw: Any) -> list[str]:
+        got = await real(ref, **kw)
+        fake.on[11] = [*fake.on[11], "flywp_client_issue"]  # a teammate, between Athena's read and its PUT
+        return got
+
+    monkeypatch.setattr(conn, "conversation_tags", teammate_adds_one)
+    approve(athena, d)
+    [tagged] = audits(athena, "dispatch.tags_set")
+    assert (tagged.detail["tags_read"], tagged.detail["tags_written"]) == (["billing"], ["billing", "flywp_waiting"])
+    assert fake.on[11] == ["billing", "flywp_waiting"]  # the API replaces the whole list: the teammate's tag is lost (docs say so)
+
+
+@pytest.mark.parametrize("slow", ["reading", "writing"])
+def test_the_whole_tag_step_has_one_time_limit(tmp_path, monkeypatch, fake, slow):
+    athena, d = tag_draft(tmp_path, monkeypatch, fake)
+    monkeypatch.setattr(fs_mod, "TAG_STEP_SECONDS", 0.2)
+    conn = connector(athena)
+    real_list, real_put = conn.helpdesk_tags, conn.put_tags
+
+    async def slow_list() -> list[str]:
+        await asyncio.sleep(5 if slow == "reading" else 0)
+        return await real_list()
+
+    async def slow_put(ref: str, names: list[str]) -> None:
+        await real_put(ref, names)
+        await asyncio.sleep(5 if slow == "writing" else 0)  # it landed, the answer is slow
+
+    monkeypatch.setattr(conn, "helpdesk_tags", slow_list)
+    monkeypatch.setattr(conn, "put_tags", slow_put)
+    approve(athena, d)
+    assert athena.dispatcher.get(d.id).status == "sent"
+    if slow == "reading":
+        assert fake.puts() == [] and audits(athena, "dispatch.tags_failed")[0].detail["error"] == (
+            "TimeoutError: the tag step took longer than 0.2 s")
+    else:
+        assert audits(athena, "dispatch.tags_set")[0].detail["confirmed_after"] == "TimeoutError"
+
+
+def test_a_ticket_with_no_tags_list_is_taken_as_having_none(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, allow_tags_on_send=True)
+    assert not draft_reply(athena, tags_add=["flywp_waiting"]).is_error
+    d = last_draft(athena)
+    fake.conv_tags = "missing"  # no _embedded.tags at all
+    approve(athena, d)
+    assert fake.puts() == [["flywp_waiting"]] and audits(athena, "dispatch.tags_set")[0].detail["tags_added"] == ["flywp_waiting"]
