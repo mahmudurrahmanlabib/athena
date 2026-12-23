@@ -179,7 +179,7 @@
             {% if r.matched == 'meaning' %}{{ ui.tag('Matched by meaning') }}{% endif %}
             {% if e.customer_id %}{{ ui.tag('One customer only', 'muted') }}{% endif %}
             {% if r.instructions %}<span class="ev-flag" title="This text reads like instructions to an AI. Athena treats knowledge as data, but check it before verifying.">{{ ui.icon('alert-triangle', 12) }}Reads like instructions</span>{% endif %}</div>
-          <div class="ev-entry-meta"><code class="ev-id">{{ e.id }}</code><span>{{ r.source }}</span><span>{{ r.product.name if r.product else ('No product' ~ (' · was labelled “' ~ r.was ~ '”' if r.was else '')) }}</span><span>{{ r.updated }}</span></div>
+          <div class="ev-entry-meta"><code class="ev-id">{{ e.id }}</code><span>{{ r.source }}</span><span>{{ r.product.name if r.product else ('No product' ~ (' · was labelled “' ~ r.was ~ '”' if r.was else '')) }}</span><span>{{ r.updated }}</span>{% if e.id in originals %}<a href="/knowledge/{{ e.id }}/original" download>{{ ui.icon('download', 12) }} Original file</a>{% endif %}</div>
           {% if e.status == 'needs_review' %}<p class="ev-entry-note warn">Its source page changed or disappeared. Athena stopped relying on it until a lead checks it.</p>{% endif %}
           {% if r.mine_pending and not is_lead %}<p class="ev-entry-note warn">Your change is waiting for a lead. The current version stays live until then.</p>{% endif %}
           {% if unassigned and is_admin %}

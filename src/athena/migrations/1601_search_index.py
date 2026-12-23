@@ -108,21 +108,10 @@ CREATE OR REPLACE FUNCTION athena_search_vec(t text) RETURNS tsvector LANGUAGE s
 $fn$"""
 
 
-def _postgresql(engine: Engine) -> None:
-    def locked(conn: Connection) -> None:
-        conn.execute(text("SELECT pg_advisory_xact_lock(:n)"), {"n": LOCK})
-
-    with engine.begin() as conn:
-        locked(conn)
-        conn.exec_driver_sql(PG_VECTOR.replace("%", "%%") if engine.dialect.paramstyle in ("format", "pyformat") else PG_VECTOR)
-        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_search_docs_vec ON search_docs "
-                          "USING GIN (athena_search_vec(title || ' ' || body))"))
-    for s in SOURCES:  # one transaction each, so no more than one busy table is locked at a time
-        with engine.begin() as conn:
-            locked(conn)
-            gone = f"DELETE FROM search_docs WHERE kind = '{s.kind}' AND ref = CAST(OLD.id AS VARCHAR(64))"
-            put = f"{_INTO} SELECT {s.select('NEW')} WHERE {s.fill(s.when, 'NEW')} {_UPDATE}"
-            conn.execute(text(f"""
+def _pg_trigger_function(s: Source) -> str:
+    gone = f"DELETE FROM search_docs WHERE kind = '{s.kind}' AND ref = CAST(OLD.id AS VARCHAR(64))"
+    put = f"{_INTO} SELECT {s.select('NEW')} WHERE {s.fill(s.when, 'NEW')} {_UPDATE}"
+    return f"""
 CREATE OR REPLACE FUNCTION athena_search_{s.kind}() RETURNS trigger LANGUAGE plpgsql AS $fn$
 BEGIN
   IF TG_OP = 'DELETE' THEN
@@ -135,7 +124,28 @@ BEGIN
   {put};
   RETURN NULL;
 END
-$fn$"""))
+$fn$"""
+
+
+def pg_functions() -> list[str]:
+    """The functions the index and the triggers call. A dump of tables has the triggers but no functions, so a restore
+    makes these first (postgres_tools.restore)."""
+    return [PG_VECTOR, *(_pg_trigger_function(s) for s in SOURCES)]
+
+
+def _postgresql(engine: Engine) -> None:
+    def locked(conn: Connection) -> None:
+        conn.execute(text("SELECT pg_advisory_xact_lock(:n)"), {"n": LOCK})
+
+    with engine.begin() as conn:
+        locked(conn)
+        conn.exec_driver_sql(PG_VECTOR.replace("%", "%%") if engine.dialect.paramstyle in ("format", "pyformat") else PG_VECTOR)
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_search_docs_vec ON search_docs "
+                          "USING GIN (athena_search_vec(title || ' ' || body))"))
+    for s in SOURCES:  # one transaction each, so no more than one busy table is locked at a time
+        with engine.begin() as conn:
+            locked(conn)
+            conn.execute(text(_pg_trigger_function(s)))
             there = conn.execute(text("SELECT 1 FROM pg_trigger WHERE tgname = :n AND tgrelid = CAST(:t AS regclass)"),
                                  {"n": f"search_{s.kind}", "t": s.table}).first()
             if there is None:

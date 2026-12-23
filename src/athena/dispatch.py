@@ -73,6 +73,7 @@ NOTICE_KINDS = (
     "shift_start",       # a case that waited while nobody was on shift, shown to whoever comes on (offhours.py)
     "community",         # a new public post, question, reply or review (forum feeds, marketplaces like AppSumo)
     "incident",          # a monitor went down or came back up (Uptime Kuma, Alertmanager, a marketplace that can't be read)
+    "backup_failed",     # a scheduled backup failed or was missed (backups.py)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
 # The team notice outbox (db_notices.py). A channel that failed CIRCUIT_AFTER times in a row isn't tried with every new

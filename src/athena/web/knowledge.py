@@ -18,7 +18,7 @@ Who may do what
 Routes: GET /knowledge · POST /knowledge/entries · /knowledge/upload · /knowledge/sources ·
 /knowledge/sources/{id}/{sync|approve|export|settings} · /knowledge/{id}/edit · /knowledge/{id}/status/{verified|rejected|deprecated} ·
 /knowledge/changes/{id}/{apply|reject} · /knowledge/{id}/product (Admins) · /ui/knowledge/{id}/{verb} (the older form, kept) ·
-GET /api/knowledge/{id}/versions.
+GET /api/knowledge/{id}/versions · GET /knowledge/{id}/original (the uploaded file, for whoever may read the entry).
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from ..knowledge_repo import KnowledgeRepo, clean_folder
 from ..policy import Level
 from ..scope import scope_for
 from ..sources import SourceError, hidden_upload
+from ..storage import StorageError, attachment
 from . import forms, ui
 
 if TYPE_CHECKING:
@@ -303,7 +304,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     mcp_servers=[m.name for m in athena.config.mcp_servers], drafts=drafts, name_of=name_of,
                     hybrid={"flag": athena.config.feature("hybrid_search"), "on": athena.hybrid.enabled},
                     products_on=athena.config.feature("product_onboarding"), leads=lead_names(), page_size=PAGE_SIZE,
-                    repo_store={"on": athena.config.feature(REPO_FEATURE), "admin": principal.role == "admin"})
+                    repo_store={"on": athena.config.feature(REPO_FEATURE), "admin": principal.role == "admin"},
+                    originals=athena.storage.with_original([r["e"].id for r in rows]))
 
     def lead_names() -> list[str]:
         people = athena.identity.all()
@@ -629,6 +631,20 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         msg = (f"Applied the change to “{entry.title}”: version {store.version_of(entry.id)}, credited to {name_of(change.changed_by)}."
                if verb == "apply" else "Rejected the proposed change. The current version stays.")
         return RedirectResponse(back(done=msg) + f"#e-{entry.id}", status_code=303)
+
+    @app.get("/knowledge/{entry_id}/original", tags=["knowledge"])
+    async def original(entry_id: str, p: Principal = Depends(require)) -> Response:
+        """The file an entry was uploaded from. Asked for by entry, never by storage key, so the entry's own check
+        decides; Athena reads the file itself, so a bucket's address or link never reaches the browser."""
+        visible_entry(p, entry_id)
+        kept = athena.storage.original(entry_id)
+        if kept is None:
+            raise HTTPException(404, "this entry has no original file")
+        try:
+            data = await asyncio.to_thread(athena.storage.read, kept)
+        except StorageError as e:
+            raise HTTPException(502, f"The original can't be read: {e}") from e
+        return Response(data, media_type=kept.content_type, headers=attachment(kept.filename))
 
     @app.get("/api/knowledge/{entry_id}/versions", tags=["knowledge"])
     async def api_versions(entry_id: str, p: Principal = Depends(require)) -> list[dict[str, Any]]:
