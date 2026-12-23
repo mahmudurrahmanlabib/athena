@@ -199,10 +199,11 @@ class McpStore:
             raise McpStoreError("the level is L0 to L5")
 
     def _may_level(self, before: McpServerConfig | None, after: McpServerConfig, tools: list[ToolInfo] | None, by: str) -> None:
-        """Only an Admin or a Lead leaves a destructive tool below the level it had (tool_levels.py)."""
+        """Only an Admin or a Lead leaves a destructive tool below the level it had (tool_levels.py). A server that listed
+        nothing counts as one whose tools nobody has seen."""
         if may_lower(self.role_of(by)):
             return
-        if why := refusal(before, after, None if tools is None else {t.name: t.hint == "destructive" for t in tools}):
+        if why := refusal(before, after, {t.name: t.hint == "destructive" for t in tools} if tools else None):
             raise McpStoreError(why)
 
     def add(self, cfg: McpServerConfig, *, by: str, taken: set[str], tools: list[ToolInfo] | None = None) -> None:

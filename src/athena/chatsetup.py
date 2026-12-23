@@ -44,6 +44,7 @@ from .config_layer import (
     LIVE,
     ConfigError,
     Form,
+    NotAllowed,
     parse_path,
     parse_value,
     raw_get,
@@ -855,9 +856,11 @@ class ChatSetup:
         """Refuse before a card is shown what saving it would refuse this person (config_layer.lead_refusal)."""
         try:
             layer.plan_values(values, by=p.id)
-        except ConfigError as e:
+        except NotAllowed as e:
             lead_may = str(e).startswith((LOWER_WORDS, FEWER_WORDS))
             raise Refusal(f"{e}. Ask an Admin{' or a Lead' if lead_may else ''}.") from None
+        except ConfigError as e:  # a wrong value: nobody could save it
+            raise Refusal(str(e)) from None
 
     def plan_feature(self, i: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
         p = self.person(ctx)

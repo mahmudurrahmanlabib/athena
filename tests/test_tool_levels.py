@@ -24,7 +24,7 @@ from athena.permissions import GUARDRAILS
 from athena.policy import Policy
 from athena.runtime import Athena
 from athena.tool_levels import FEWER_WORDS, LOWER_WORDS
-from athena.tooling import ToolContext
+from athena.tooling import Tool, ToolContext
 from athena.web.app import create_app
 
 from conftest import FakeClient
@@ -355,6 +355,15 @@ async def test_the_approval_line_counts_the_levels_that_run_until_a_restart(desk
         layer.set_values(LINE_UP, by=eli)
     desk.athena.config.acp_client_mcp_level = 5  # as after a restart
     layer.set_values(LINE_UP, by=eli)
+    layer.save_raw("", by=CLI)
+    # The same for a server's own default: saved at L5, and still running at L3.
+    layer.set_values(raised, by=eli)
+    running = desk.athena.config.mcp_servers[0]
+    running.level = 3
+    with pytest.raises(NotAllowed, match="one at L3 would stop waiting"):
+        layer.set_values(LINE_UP, by=eli)
+    running.level = 5
+    layer.set_values(LINE_UP, by=eli)
 
 
 def test_an_unseen_servers_default_cannot_hide_behind_a_tool_named_star(desk):
@@ -429,6 +438,61 @@ def test_the_approval_line_counts_a_products_own_level(desk):
     with pytest.raises(NotAllowed, match="one at L4 would stop waiting"):
         layer.set_values(LINE_UP, by=desk.ids["eli"])
     layer.set_values(LINE_UP, by=desk.ids["lee"])
+
+
+@pytest.mark.parametrize("first", [{}, {"features.product_levels": False}, {"mcp_servers[hosting].level": 5}])
+def test_moving_the_approval_line_cannot_bring_back_a_products_lower_level(desk, first):
+    """A product's L0, saved while the tool was at L2, is held at L3 by the approval line. The line moves at once; the
+    feature and the servers wait for a restart, so switching those first is no way around it."""
+    athena, layer, eli = desk.athena, desk.athena.config_layer, desk.ids["eli"]
+    layer.add_item("mcp_servers", {"name": "hosting", "url": URL, "level": 2}, by=CLI)
+    athena.config.mcp_servers = layer.effective().mcp_servers
+    athena.config.acp_client_mcp_level = 5
+    athena.toolbox.register(Tool("mcp__hosting__delete_site", "Delete a site", {"type": "object"}, lambda i, c: None, level=2,
+                                 source="mcp:hosting", kind="delete"))
+    with athena.db.session() as s:
+        s.add(Product(slug="orbit", name="Orbit"))
+        s.commit()
+    product, action = athena.products.find("orbit").id, "mcp__hosting__delete_site"
+    athena.levels.set(product, action, 0, actor=desk.ids["lee"])
+    layer.set_values({"mcp_servers[hosting].level": 3}, by=eli)
+    athena.config.mcp_servers = layer.effective().mcp_servers  # as after a restart
+    assert athena.levels._effective(action, 3, product) == 3
+    if first:
+        layer.set_values(first, by=eli)
+    with pytest.raises(NotAllowed, match=f"{LOWER_WORDS}.*from L3 to L0 for a product"):
+        layer.set_values({"policy.human_approval_from": 4}, by=eli)
+    with pytest.raises(NotAllowed, match=f"{LOWER_WORDS}.*from L3 to L0 for a product"):
+        layer.set_values({**first, "policy.human_approval_from": 4}, by=eli)
+    layer.set_values({"policy.human_approval_from": 4}, by=desk.ids["lee"])
+    assert layer.effective().policy.human_approval_from == 4
+
+
+async def test_chat_sends_nobody_to_an_admin_for_a_value_that_is_wrong(desk):
+    chat = ChatSetup(desk.athena)
+    with pytest.raises(Refusal) as e:
+        chat.plan_config({"path": "off_hours.auto_upto_level", "value": "5"}, ToolContext(origin="web", operator=desk.ids["eli"]))
+    assert "Ask an Admin" not in str(e.value)
+
+
+def test_a_server_that_listed_no_tools_counts_as_unseen(desk):
+    store = desk.athena.setup.mcp
+    with pytest.raises(mcp_store.McpStoreError, match=LOWER_WORDS):
+        store.add(McpServerConfig(name="hosting", url=URL, level=0), by=desk.ids["eli"], taken=set(), tools=[])
+    hosting(desk)
+    with pytest.raises(mcp_store.McpStoreError, match=LOWER_WORDS):
+        store.set_tools("hosting", allow=None, levels={}, by=desk.ids["eli"], tools=[])
+
+
+def test_a_program_running_under_a_stored_servers_name_says_nothing_about_its_tools(desk):
+    """A server with both a program and an address runs the program."""
+    hosting(desk)
+    c = desk.sign_in("eli")
+    started(c)
+    conn = mcp_store.connection(desk.athena, "hosting")
+    conn.cfg = conn.cfg.model_copy(update={"command": "other-server"})
+    conn.tools = [tool("delete_site"), tool("purge_cache"), tool("site_status")]  # none of them destructive there
+    assert refused(save(c, delete_site=0, purge_cache=3, site_status=1)) and level_of(desk) == 5
 
 
 # ----- how many people approve an L5 action -----------------------------------------------------------------------------------

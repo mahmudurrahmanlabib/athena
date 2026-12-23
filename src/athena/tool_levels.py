@@ -148,15 +148,16 @@ def _approvers_refusal(athena: Athena, before: Config, after: Config) -> str | N
 
 
 def _product_refusal(athena: Athena, before: Config, after: Config) -> str | None:
-    """Switching per-product levels off drops the ones that raise a destructive tool; on, it brings back any that
-    lower one."""
-    if before.feature("product_levels") == after.feature("product_levels"):
-        return None
-    then = _product_levels(athena, before, _servers(athena, before))
-    now = _product_levels(athena, after, _servers(athena, after))
-    for key, level in now.items():
-        if level < then.get(key, level):
-            return f"{LOWER_WORDS}, and {key[1]} would go from L{then[key]} to L{level} for a product"
+    """Switching per-product levels off drops the ones that raise a destructive tool; on, it brings back any that lower
+    one. So does moving the approval line, which holds a product's lower level up (Policy.floor). The line moves at once,
+    the feature and the servers at the next start, so both are counted: the saved ones, and those that run until then."""
+    running = {"features": athena.config.features, "mcp_servers": athena.config.mcp_servers}
+    for was, will, when in ((before, after, ""),
+                            (before.model_copy(update=running), after.model_copy(update=running), " until Athena restarts")):
+        then = _product_levels(athena, was, _servers(athena, was))
+        for key, level in _product_levels(athena, will, _servers(athena, will)).items():
+            if level < then.get(key, level):
+                return f"{LOWER_WORDS}, and {key[1]} would go from L{then[key]} to L{level} for a product{when}"
     return None
 
 

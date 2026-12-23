@@ -788,11 +788,13 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     async def setup_tools_edit(name: str, request: Request, p: Principal = Depends(admin)) -> Response:
         await form(request, p)
         conn = mcp_store.connection(athena, name)
-        if setup.mcp.get(name) is None or conn is None:
-            return go("/setup/tools", f"{name} isn't running or wasn't added here")
         stored = setup.mcp.get(name)
-        # One in athena.yaml may run under this name: its hints say nothing about the stored server's tools.
-        infos = mcp_store.tool_infos(conn.tools, stored["level"], stored["url"]) if conn.cfg.url == stored["url"] else None
+        if stored is None or conn is None:
+            return go("/setup/tools", f"{name} isn't running or wasn't added here")
+        # One in athena.yaml may run under this name: its hints say nothing about the stored server's tools. With both a
+        # program and an address, the program is what runs.
+        same = not conn.cfg.command and conn.cfg.url == stored["url"]
+        infos = mcp_store.tool_infos(conn.tools, stored["level"], stored["url"]) if same else None
         allow, levels = await chosen_tools(request, [t.name for t in conn.tools])
         raw = await request.form()
         origins: list[str] | None | object = ...  # a form without the "Offered to" boxes leaves them as they were
