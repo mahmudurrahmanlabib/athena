@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select
 
 from .config import Config, McpServerConfig
-from .connectors.mcp import is_destructive
+from .connectors.mcp import is_destructive, tool_name
 from .policy import Level, Policy
 
 if TYPE_CHECKING:
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 MAY_LOWER = ("admin", "lead")
 LOWER_WORDS = "Only Admins and Leads lower the approval level of a destructive tool"
-ANY = "*"  # a tool of a server that allows them all, while Athena hasn't seen which it has
+REST = None  # the tools nobody named, on a server that allows them all: no tool can have this name, as "*" could
 
 
 def may_lower(role: str | None) -> bool:
@@ -50,15 +50,17 @@ def refusal(before: McpServerConfig | None, after: McpServerConfig, tools: Mappi
     is off keeps its level, or turning it off, lowering it and turning it on again would get around this."""
     if before is not None and not same_server(before, after):
         before = None
-    names = {*(tools or {}), *after.levels, *(after.allow or [])}
-    if tools is None and after.allow is None:
-        names.add(ANY)
-    for name in sorted(names):
-        if tools is not None and not tools.get(name, True):
+    names: set[str | None] = {*(tools or {}), *after.levels, *(after.allow or [])}
+    if tools is None:
+        names |= set(before.levels) if before is not None else set()  # a level left out falls back to the default
+        if after.allow is None:
+            names.add(REST)
+    for name in sorted(names, key=str):
+        if tools is not None and name is not None and not tools.get(name, True):
             continue
         if not _on(after, name) and name not in after.levels:
             continue
-        if after.levels.get(name, after.level) < _had(before, name):
+        if _level(after, name) < _had(before, name):
             if tools is None:
                 return (f"{LOWER_WORDS}, and Athena hasn't seen which tools on {after.name} are. "
                         "Setup → Tools & MCP lists a server's tools before it's added")
@@ -66,21 +68,26 @@ def refusal(before: McpServerConfig | None, after: McpServerConfig, tools: Mappi
     return None
 
 
-def _on(cfg: McpServerConfig, name: str) -> bool:
+def _on(cfg: McpServerConfig, name: str | None) -> bool:
     return cfg.allow is None or name in cfg.allow
 
 
-def _had(before: McpServerConfig | None, name: str) -> int:
-    """The level this tool has to keep."""
+def _level(cfg: McpServerConfig, name: str | None) -> int:
+    return cfg.level if name is None else cfg.levels.get(name, cfg.level)
+
+
+def _had(before: McpServerConfig | None, name: str | None) -> int:
+    """The level this tool has to keep, also while it is off."""
     if before is None or (name not in before.levels and not _on(before, name)):
         return int(Level.RESTRICTED)
-    return min(before.levels.get(name, before.level), int(Level.RESTRICTED))
+    return min(_level(before, name), int(Level.RESTRICTED))
 
 
 def seen_tools(athena: Athena, cfg: McpServerConfig) -> dict[str, bool] | None:
-    """The tools of this server and whether each is destructive, from the connection Athena has to it; None without one."""
+    """The tools of this server and whether each is destructive, from the connection Athena has to it; None without one,
+    or when it listed nothing."""
     conn = next((c for c in athena.mcp.connections if c.cfg.name == cfg.name and same_server(c.cfg, cfg)), None)
-    return None if conn is None else {t.name: is_destructive(t) for t in conn.tools}
+    return None if conn is None or not conn.tools else {t.name: is_destructive(t) for t in conn.tools}
 
 
 def config_refusal(athena: Athena, before: Config, after: Config) -> str | None:
@@ -91,7 +98,7 @@ def config_refusal(athena: Athena, before: Config, after: Config) -> str | None:
             return why
     if after.acp_client_mcp_level < min(before.acp_client_mcp_level, int(Level.RESTRICTED)):
         return f"{LOWER_WORDS}, and a chat client's MCP servers may have some (acp_client_mcp_level)"
-    return _line_refusal(athena, before, after, now) or _product_refusal(athena, before, after)
+    return _line_refusal(athena, before, after) or _product_refusal(athena, before, after)
 
 
 def _servers(athena: Athena, cfg: Config) -> dict[str, McpServerConfig]:
@@ -101,29 +108,63 @@ def _servers(athena: Athena, cfg: Config) -> dict[str, McpServerConfig]:
     return {m.name: m for m in [*stored, *cfg.mcp_servers]}
 
 
-def _line_refusal(athena: Athena, before: Config, after: Config, servers: dict[str, McpServerConfig]) -> str | None:
-    """Moving the line that says which levels wait for a person takes the approval away without touching a level. L5
-    always counts: that is where a destructive tool starts."""
-    levels = {int(Level.RESTRICTED), after.acp_client_mcp_level}
-    for cfg in servers.values():
-        tools = seen_tools(athena, cfg)
-        names = {ANY, *cfg.levels, *(cfg.allow or [])} if tools is None else {n for n, bad in tools.items() if bad}
-        levels |= {cfg.levels.get(n, cfg.level) for n in names if _on(cfg, n)}
+def _line_refusal(athena: Athena, before: Config, after: Config) -> str | None:
+    """Moving the line that says which levels wait for a person takes the approval away without touching a level. The
+    line moves at once, while servers' levels wait for a restart, so the levels that run now count as well as the saved
+    ones. So do those of a tool that is off, which it is turned on again with, and a product's own. L5 always counts:
+    that is where a destructive tool starts."""
     was, will = Policy(before), Policy(after)
+    running = athena.config
+    levels = {int(Level.RESTRICTED)}
+    for cfg, servers in ((before, _servers(athena, before)), (after, _servers(athena, after)),
+                         (running, _servers(athena, running))):
+        levels |= {cfg.acp_client_mcp_level, *_product_levels(athena, cfg, servers).values()}
+        for server in servers.values():
+            tools = seen_tools(athena, server)
+            names = {REST, *server.levels, *(server.allow or [])} if tools is None else {n for n, bad in tools.items() if bad}
+            levels |= {_had(server, n) for n in names}
     freed = sorted(n for n in levels if was.needs_human(n) and not will.needs_human(n))
     return f"{LOWER_WORDS}, and one at L{freed[0]} would stop waiting for a person" if freed else None
 
 
 def _product_refusal(athena: Athena, before: Config, after: Config) -> str | None:
-    """Switching per-product levels off drops the ones that raise a destructive tool."""
+    """Switching per-product levels off drops the ones that raise a destructive tool; on, it brings back any that
+    lower one."""
+    if before.feature("product_levels") == after.feature("product_levels"):
+        return None
+    then = _product_levels(athena, before, _servers(athena, before))
+    now = _product_levels(athena, after, _servers(athena, after))
+    for key, level in now.items():
+        if level < then.get(key, level):
+            return f"{LOWER_WORDS}, and {key[1]} would go from L{then[key]} to L{level} for a product"
+    return None
+
+
+def _product_levels(athena: Athena, cfg: Config, servers: dict[str, McpServerConfig]) -> dict[tuple[str, str], int]:
+    """The level each destructive tool with a level of its own for a product runs at there, by product and tool. A tool
+    that is off, or on a server Athena isn't connected to, counts too: it comes back with that level."""
     from .db_automation import ProductActionLevel
 
-    if not before.feature("product_levels") or after.feature("product_levels"):
-        return None
     with athena.db.session() as s:
-        rows = [(r.action, int(r.level)) for r in s.scalars(select(ProductActionLevel))]
-    for action, level in rows:
-        tool = athena.toolbox.tools.get(action)
-        if tool is not None and tool.kind == "delete" and level > tool.level:
-            return f"{LOWER_WORDS}, and a product has {action} at L{level}"
-    return None
+        rows = [(r.product_id, r.action, int(r.level)) for r in s.scalars(select(ProductActionLevel))]
+    out = {}
+    for product_id, action, level in rows:
+        default = _default_level(athena, action, servers)
+        if default is not None:
+            out[product_id, action] = max(level, Policy(cfg).floor(default)) if cfg.feature("product_levels") else default
+    return out
+
+
+def _default_level(athena: Athena, action: str, servers: dict[str, McpServerConfig]) -> int | None:
+    """The level of this tool outside any product's own; None when it isn't destructive or no server has it."""
+    for server in servers.values():
+        tools = seen_tools(athena, server)
+        if tools is not None:
+            name = next((n for n, bad in tools.items() if bad and tool_name(server.name, n) == action), None)
+            if name is not None:
+                return _had(server, name)
+        elif action.startswith(tool_name(server.name, "")):
+            named = (n for n in (*server.levels, *(server.allow or [])) if tool_name(server.name, n) == action)
+            return _had(server, next(named, REST))
+    tool = athena.toolbox.tools.get(action)
+    return int(tool.level) if tool is not None and tool.kind == "delete" and not tool.source.startswith("mcp:") else None

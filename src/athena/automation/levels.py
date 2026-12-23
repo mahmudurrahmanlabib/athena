@@ -23,7 +23,7 @@ from ..db import Case, now
 from ..db_automation import ProductActionLevel
 from ..dispatch import AFTER_CLOSE_KINDS, CUSTOMER_KINDS
 from ..identity import actor_role
-from ..policy import Level
+from ..policy import Level, Policy
 from ..tool_levels import LOWER_WORDS, may_lower
 
 if TYPE_CHECKING:
@@ -58,12 +58,7 @@ class ActionLevels:
         return self.config.feature("product_levels")
 
     def floor(self, default: int) -> int:
-        approval = self.config.policy.human_approval_from
-        if default >= Level.PRIVILEGED:
-            return default
-        if default >= approval:
-            return approval
-        return Level.READ
+        return Policy(self.config).floor(default)
 
     # ----- what the gate asks -------------------------------------------------------
 

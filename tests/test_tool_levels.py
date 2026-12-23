@@ -141,13 +141,11 @@ def test_an_admin_and_a_lead_lower_a_destructive_tool(desk, who):
 
 def test_a_lead_without_settings_still_cannot_change_tools(desk):
     hosting(desk)
-    desk.athena.permissions.save({"lead": {"perms": {"settings": False}}}, actor=desk.athena.identity.get(desk.ids["ada"]))
-    c = desk.sign_in("ada")
+    c = desk.sign_in("lee")
     started(c)
-    lead = TestClient(create_app(desk.athena, run_loop=False))
-    assert lead.post("/api/auth/login", json={"email": "lee@example.com", "password": PW}).status_code == 200
-    r = lead.post("/setup/tools/hosting/tools", data={"token": c.csrf, "level:delete_site": "0"}, follow_redirects=False)
-    assert r.status_code == 403 and level_of(desk) == 5
+    desk.athena.permissions.save({"lead": {"perms": {"settings": False}}}, actor=desk.athena.identity.get(desk.ids["ada"]))
+    r = save(c, delete_site=0)  # with their own form token
+    assert r.status_code == 403 and "CSRF" not in r.text and level_of(desk) == 5
 
 
 def test_an_engineer_with_settings_still_raises_turns_off_and_changes_other_tools(desk):
@@ -320,10 +318,55 @@ async def test_chat_refuses_it_before_a_card_is_shown(desk):
     eli, lee = (ToolContext(origin="web", operator=desk.ids[n]) for n in ("eli", "lee"))
     with pytest.raises(Refusal, match=LOWER_WORDS):
         chat.plan_config(asked, eli)
-    with pytest.raises(Refusal, match=LOWER_WORDS):
+    with pytest.raises(Refusal, match=f"{LOWER_WORDS}.*Ask an Admin or a Lead"):
         await chat.set_config_value(asked, eli)
     assert "Saved" in await chat.set_config_value(asked, lee)
     assert "Saved" in await chat.set_config_value({**asked, "value": "4"}, eli)  # raising is fine
+
+
+LINE_UP = {"policy.human_approval_from": 5, "policy.auto_allowed_up_to": 4}  # L5 waits for a person, L3 and L4 don't
+
+
+def test_the_approval_line_counts_a_destructive_tool_that_is_off(desk):
+    """Off with its L3 kept, the line moved, then on again: it would run without anyone."""
+    hosting(desk, delete_site=3)
+    c, layer = desk.sign_in("eli"), desk.athena.config_layer
+    started(c)
+    layer.set_values({"mcp_servers[panel].level": 5, "acp_client_mcp_level": 5}, by=desk.ids["ada"])
+    desk.athena.config.acp_client_mcp_level = desk.athena.config.mcp_servers[0].level = 5  # as after a restart
+    assert "done=saved" in save(c, ("purge_cache",), delete_site=3, purge_cache=3).headers["location"]
+    with pytest.raises(NotAllowed, match="one at L3 would stop waiting"):
+        layer.set_values(LINE_UP, by=desk.ids["eli"])
+    assert "done=saved" in save(c, ("purge_cache",), delete_site=5, purge_cache=3).headers["location"]
+    layer.set_values(LINE_UP, by=desk.ids["eli"])  # nothing destructive below L5 any more
+
+
+async def test_the_approval_line_counts_the_levels_that_run_until_a_restart(desk):
+    """Servers' levels wait for a restart and the line doesn't, so raising them first is no way around it."""
+    await connected(desk)
+    layer, eli = desk.athena.config_layer, desk.ids["eli"]
+    raised = {"mcp_servers[panel].level": 5, "acp_client_mcp_level": 5}
+    with pytest.raises(NotAllowed, match="one at L3 would stop waiting"):
+        layer.set_values({**raised, **LINE_UP}, by=eli)
+    layer.set_values(raised, by=eli)
+    with pytest.raises(NotAllowed, match="one at L3 would stop waiting"):
+        layer.set_values(LINE_UP, by=eli)
+    desk.athena.config.acp_client_mcp_level = 5  # as after a restart
+    layer.set_values(LINE_UP, by=eli)
+
+
+def test_an_unseen_servers_default_cannot_hide_behind_a_tool_named_star(desk):
+    layer, eli = desk.athena.config_layer, desk.ids["eli"]
+    layer.set_values({"mcp_servers[panel].levels": {"*": 5, "site_status": 1}}, by=eli)
+    with pytest.raises(NotAllowed, match=LOWER_WORDS):
+        layer.set_values({"mcp_servers[panel].level": 0}, by=eli)
+
+
+def test_dropping_an_unseen_tools_own_level_lowers_it_to_the_default(desk):
+    layer = desk.athena.config_layer
+    layer.set_values({"mcp_servers[panel].level": 3, "mcp_servers[panel].levels": {"delete_site": 5}}, by=desk.ids["ada"])
+    with pytest.raises(NotAllowed, match=LOWER_WORDS):
+        layer.set_values({"mcp_servers[panel].levels": {}}, by=desk.ids["eli"])
 
 
 # ----- one product's own level ---------------------------------------------------------------------------------------------
@@ -350,3 +393,37 @@ async def test_a_products_own_level_for_a_destructive_tool_is_lowered_by_admins_
     athena.levels.set(product.id, "mcp__hosting__purge_cache", None, actor=desk.ids["eli"])  # not destructive
     athena.levels.set(product.id, action, 3, actor=desk.ids["lee"])
     athena.config_layer.set_values({"features.product_levels": False}, by=desk.ids["eli"])
+
+
+@pytest.mark.parametrize("how", ["on", "off", "stopped"])
+def test_a_products_level_is_kept_while_its_tool_is_off_or_its_server_stopped(desk, how):
+    hosting(desk, delete_site=3)
+    c, athena, eli = desk.sign_in("eli"), desk.athena, desk.ids["eli"]
+    started(c)
+    with athena.db.session() as s:
+        s.add(Product(slug="orbit", name="Orbit"))
+        s.commit()
+    athena.levels.set(athena.products.find("orbit").id, "mcp__hosting__delete_site", 5, actor=desk.ids["lee"])
+    if how == "off":
+        assert "done=saved" in save(c, ("purge_cache",), delete_site=3, purge_cache=3).headers["location"]
+    if how == "stopped":
+        athena.mcp.connections.clear()
+        athena.toolbox.unregister_source("mcp:hosting")
+    with pytest.raises(NotAllowed, match="from L5 to L3 for a product"):
+        athena.config_layer.set_values({"features.product_levels": False}, by=eli)
+    athena.config_layer.set_values({"features.product_levels": False}, by=desk.ids["lee"])
+
+
+def test_the_approval_line_counts_a_products_own_level(desk):
+    hosting(desk, delete_site=2)
+    c, athena, layer = desk.sign_in("eli"), desk.athena, desk.athena.config_layer
+    started(c)
+    layer.set_values({"mcp_servers[panel].level": 5, "acp_client_mcp_level": 5}, by=desk.ids["ada"])
+    athena.config.acp_client_mcp_level = athena.config.mcp_servers[0].level = 5  # as after a restart
+    with athena.db.session() as s:
+        s.add(Product(slug="orbit", name="Orbit"))
+        s.commit()
+    athena.levels.set(athena.products.find("orbit").id, "mcp__hosting__delete_site", 4, actor=desk.ids["lee"])
+    with pytest.raises(NotAllowed, match="one at L4 would stop waiting"):
+        layer.set_values(LINE_UP, by=desk.ids["eli"])
+    layer.set_values(LINE_UP, by=desk.ids["lee"])
